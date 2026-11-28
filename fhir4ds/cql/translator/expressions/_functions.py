@@ -6203,10 +6203,11 @@ class FunctionsMixin:
         """
         Translate age calculation functions with explicit as_of date.
 
-        These functions call DuckDB UDFs directly:
-        - AgeInYearsAt(patient_resource, as_of_date)
-        - AgeInMonthsAt(patient_resource, as_of_date)
-        - AgeInDaysAt(patient_resource, as_of_date)
+        CQL 1.5 section 22.21: ``AgeInYearsAt(asOf DateTime)`` takes ONE argument
+        and is the age of the patient in context at that date. It lowers to the
+        ``CalculateAgeInYearsAt(birthDate, asOf)`` UDF with the context
+        patient's birth date. Any other arity is a typed ``TranslationError``
+        (WP-27): ``AgeInYearsAt(birthDate, asOf)`` is not a CQL operator.
 
         In population mode this function uses birthday-aware age calculation
         from current Patient columns folded into the _patients CTE.
@@ -6224,8 +6225,8 @@ class FunctionsMixin:
 
         udf_name = udf_name_map.get(name.lower(), "AgeInYearsAt")
 
-        # Args should be (patient_resource, as_of_date)
-        # If only one arg provided, assume it's the as_of_date and use current resource
+        # CQL passes ONE argument, the as-of date; the patient is the one in
+        # context, whose birth date comes from the _patients CTE.
         if len(args) == 1:
             # Use current Patient columns folded into _patients for birthday-aware
             # age calculation. CQL §AgeAt: shorthand for CalculateAgeIn...At,
@@ -6279,10 +6280,26 @@ class FunctionsMixin:
                 # S26 (item 7): 3-tuple (attr, value SQL, deriving operator).
                 props.setdefault(current_def, ("birthDate", birth_date, calc_udf_name))
             return age_at_call
-        elif len(args) >= 2:
-            patient_resource = args[0]
-            as_of_date = args[1]
-        else:
-            return SQLNull()
+        # WP-27: CQL 1.5 section 22.21 defines `AgeInYearsAt(asOf DateTime)` - ONE
+        # argument, the as-of date; the patient is the one in context. The
+        # branches that used to be here took the DuckDB UDF's calling convention
+        # `(patient_resource, as_of_date)` for a CQL signature. An author's
+        # `AgeInYearsAt(Patient.birthDate, @2020)` therefore handed a DATE where
+        # the patient resource was expected and answered null for every patient
+        # (the Python UDF crashed instead), and `AgeInYearsAt()` answered null.
+        # Neither is a CQL operator, so both are typed errors.
+        from ...errors import TranslationError as _TE
 
-        return SQLFunctionCall(name=udf_name, args=[patient_resource, as_of_date])
+        if args:
+            raise _TE(
+                f"CQL '{udf_name}' takes one argument, the as-of date: "
+                f"{udf_name}(asOf) is the age of the patient in context at that "
+                f"date. {udf_name}(birthDate, asOf) is not a CQL operator. To age "
+                f"any birth date use Calculate{udf_name}(birthDate, asOf)."
+            )
+        raise _TE(
+            f"CQL '{udf_name}' takes one argument, the as-of date: "
+            f"{udf_name}(asOf) is the age of the patient in context at that "
+            f"date. It has no zero-argument form; the patient's age today is "
+            f"{udf_name[:-2]}()."
+        )

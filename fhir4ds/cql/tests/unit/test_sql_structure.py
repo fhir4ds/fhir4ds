@@ -428,7 +428,7 @@ class TestPatientsDuplicateCollapse:
         cql = """
             library Test version '1.0'
             context Patient
-            define "Age": AgeInYearsAt(Patient, @2026-01-01) >= 18
+            define "Age": AgeInYearsAt(@2026-01-01) >= 18
         """
         sql = self._translate_population(cql)
         assert "SELECT DISTINCT ON (p.id)" in sql
@@ -466,7 +466,7 @@ class TestPatientsDuplicateCollapse:
             """
             library Test version '1.0'
             context Patient
-            define "Age": AgeInYearsAt(Patient, @2026-01-01) >= 18
+            define "Age": AgeInYearsAt(@2026-01-01) >= 18
             """
         )
         rows = con.execute(sql).fetchall()

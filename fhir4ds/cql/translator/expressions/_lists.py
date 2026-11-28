@@ -830,6 +830,14 @@ class ListsMixin:
             concept_obj["display"] = display
         return SQLLiteral(value=_json.dumps(concept_obj, separators=(",", ":")))
 
+    def _receiver_is_context_patient(self, node: Any) -> bool:
+        """True when ``node`` is the context resource itself (``Patient`` in a
+        patient-context library) - not an alias and not a navigation of one."""
+        if not isinstance(node, Identifier) or node.quoted:
+            return False
+        symbol = self.context.resolve_symbol(node.name)
+        return symbol is None or symbol.symbol_type != "alias"
+
     def _translate_method_invocation(self, expr: MethodInvocation, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL method invocation to SQL."""
         # Check if this is a library-qualified function call (e.g., QICoreCommon.ToInterval(X))
@@ -1023,9 +1031,26 @@ class ListsMixin:
                     args=[source, SQLLiteral(value=fhirpath_expr)],
                 )
 
-        # Age methods
+        # CQL 1.5 section 22.21 Age: `AgeInYears()` - and its method spelling
+        # `Patient.ageInYears()` - is the age of the patient today and takes NO
+        # argument. The receiver is the patient, not a birth date: handing it
+        # to `_translate_age_function` as one lowered
+        # `cqlDurationBetween(CAST(<the patient resource> AS VARCHAR), ...)` and
+        # answered null for every patient (WP-27).
         if method.lower() in ("ageinyears", "ageinmonths", "ageindays"):
-            return self._translate_age_function(method, [source])
+            if expr.arguments:
+                from ...errors import TranslationError as _TE
+
+                raise _TE(
+                    f"CQL '{method}' takes no argument: {method}() is the age of "
+                    f"the patient today. {method}(asOf) is not a CQL operator; "
+                    f"the age at a given date is {method}At(asOf)."
+                )
+            if self._receiver_is_context_patient(expr.source):
+                return self._translate_age_function(method, [])
+            return self._translate_age_function(
+                method, [self._make_fhirpath_call(source, "birthDate", False)]
+            )
 
         # toInterval(): converts choice-type values (Period, DateTime, etc.)
         # to an interval.  intervalStart/End UDFs natively parse Period JSON

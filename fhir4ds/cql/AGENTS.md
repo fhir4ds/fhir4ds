@@ -317,6 +317,29 @@
 
 ## Known Fragile Areas
 
+- **The age operators take their CQL signatures (WP-27, 2026-11-28)**: CQL 1.5 §22.21
+  `AgeInYearsAt(asOf)` has ONE argument — the age of the patient in context at that
+  date — and `AgeInYears()` none. The DuckDB UDFs behind them are called
+  `AgeInYearsAt(patient_resource, as_of_date)`, and `_translate_age_at_function`
+  (`expressions/_functions.py`) took that calling convention for a CQL signature: an
+  author's `AgeInYearsAt(Patient.birthDate, @2020)` — the spelling copied from languages
+  where the birth date is an argument — handed a DATE where the patient resource was
+  expected and answered null for every patient (a crash inside the UDF on the
+  Python-supplement engine), and `AgeInYearsAt()` answered null. Both are now typed
+  `TranslationError`s naming `CalculateAgeInYearsAt(birthDate, asOf)`. The mirror defect
+  was in the method spelling of today's age: `Patient.ageInYears()`
+  (`_translate_method_invocation`) passed the receiver — the patient RESOURCE — as the
+  birth date; it now lowers exactly like `AgeInYears()`, and a query-alias receiver
+  (`P.ageInYears()`) reads `P`'s own `birthDate`. The one-argument method spelling
+  `Patient.ageInYearsAt(asOf)` is unchanged (CMS125 uses it). The gated corpora use only
+  the valid one-argument function form (161 calls in 98 files) plus that one method call.
+  A UDF's parameter list is never evidence of a CQL signature: check Appendix B before
+  accepting an argument count. Still open, carded (WP-29): the method spelling in an
+  ORDERED comparison (`P.ageInYearsAt(@d) >= 40`) is a binder error — the method path
+  emits the raw `ageInYearsAt(patient, asOf)` call, which the uncertainty-aware
+  comparison wrappers do not recognise; `CalculateAgeInYearsAt(@d)` with one argument
+  is a raw binder error; `AgeInYears(<birthDate>)` (one-argument function form) is not
+  CQL either but answers the plausible thing and is left alone.
 - **A navigation define reference is the navigation it names (FHIR4-105, 2026-11-28)**: a define
   whose body is a navigation on the context resource is stored like every navigation define, as a
   one-row list — but in CQL it is a LIST only when the FHIR schema makes the path multi-valued.
