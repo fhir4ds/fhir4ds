@@ -501,24 +501,88 @@ def _tmp_cql_path(name: str):
     return d / name
 
 
-def test_cql_string_combine_scalar_fhirpath_source_fails_typed() -> None:
-    """CQL-12 HISTORIAN QA-001 regression.
+def test_cql_string_combine_over_the_first_patients_names_joins_them_all() -> None:
+    """CQL-12 HISTORIAN QA-001's pin, moved and strengthened (WP-26).
 
-    Combine over a chained property navigation that lowers to scalar
-    fhirpath extraction (first element only) must fail at translate time
-    with a typed, actionable TranslationError — not surface later as an
-    opaque DuckDB BinderException (lambda bound against a scalar).
+    That iteration made ``Combine(First([Patient]).name.given, '+')`` a typed
+    TranslationError because the navigation lowered to a SCALAR extraction —
+    only the FIRST given name — and a scalar cannot feed the list macro. The
+    truncation was the defect, not the expression: ``First([Patient]).name.given``
+    is every given name of the patient's own Patient resource, a List<String>,
+    so ``Combine`` joins them. The navigation is now read as a list, so this
+    asserts the VALUE per patient on both engines — which the typed error never
+    could. ``First([Patient]).name.family`` is a list of one element (0..1 in R4,
+    flattened through the repeated ``name``, the FHIR4-89 typing).
     """
-    cql = "\n".join(
-        [
-            "library T version '1.0.0'",
-            "using FHIR version '4.0.1'",
-            "context Patient",
-            "define D: Combine(First([Patient]).name.given, '+')",
-        ]
-    ) + "\n"
-    with pytest.raises(TranslationError, match="List<String>"):
-        translate_cql(cql)
+    cql = """library CombineFirstPatient version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define Given: Combine(First([Patient]).name.given, '+')
+define Family: Combine(First([Patient]).name.family, '+')
+"""
+    from fhir4ds.cql import FHIRDataLoader, evaluate_measure
+
+    cql_path = _tmp_cql_path("combine_first_patient.cql")
+    cql_path.write_text(cql)
+    output_columns = {"given": "Given", "family": "Family"}
+    patients = (
+        ("p1", "Doe", ["Jane", "Ann"]),
+        ("p2", None, []),
+        ("p3", "Roe", ["Zoe"]),
+    )
+    for cpp in (False, True):
+        con = _cpp_connection() if cpp else _python_only_connection()
+        try:
+            loader = FHIRDataLoader(con)
+            loader.load_resources(
+                [
+                    {"resourceType": "Patient", "id": patient_id}
+                    | ({"name": [{"family": family, "given": given}]} if given else {})
+                    for patient_id, family, given in patients
+                ]
+            )
+            df = evaluate_measure(str(cql_path), con, output_columns=output_columns)
+            patient_column = next(c for c in df.columns if c not in output_columns.values())
+            rows = df.set_index(patient_column)
+            expected = {"p1": ("Jane+Ann", "Doe"), "p2": (None, None), "p3": ("Zoe", "Roe")}
+            def text(value: object) -> object:
+                """A missing answer (None or NaN) as None; anything else unchanged."""
+                return None if value is None or value != value else value
+
+            for patient_id, (given, family) in expected.items():
+                row = rows.loc[patient_id]
+                got = (text(row["given"]), text(row["family"]))
+                assert got == (given, family), (cpp, patient_id, row.to_dict())
+        finally:
+            con.close()
+
+
+def test_cql_string_combine_single_valued_navigation_fails_typed() -> None:
+    """CQL-12 HISTORIAN QA-001 regression, narrowed by WP-26.
+
+    ``Combine`` over a navigation that holds ONE element is still a typed,
+    actionable TranslationError at translate time — never SQL that later
+    crashes with an opaque DuckDB BinderException (the CombineSep macro's
+    list_filter lambda binds against the scalar before the macro's type guard
+    can fire). Before WP-26 the same error also covered
+    ``First([Patient]).name.given``; that navigation lowered to a scalar only
+    because the translator truncated it, and it is a value now (see the test
+    above).
+    """
+    for expression in (
+        "Combine(Patient.gender, '+')",
+        "Combine(First([Patient]).gender, '+')",
+    ):
+        cql = "\n".join(
+            [
+                "library T version '1.0.0'",
+                "using FHIR version '4.0.1'",
+                "context Patient",
+                f"define D: {expression}",
+            ]
+        ) + "\n"
+        with pytest.raises(TranslationError, match="List<String>"):
+            translate_cql(cql)
 
     # Supported Combine sources must keep translating.
     for expr in (
@@ -535,6 +599,7 @@ def test_cql_string_combine_scalar_fhirpath_source_fails_typed() -> None:
             ]
         ) + "\n"
         translate_cql(ok)
+
 
 def test_cql_string_splitonmatches_excludes_capture_groups() -> None:
     """CQL-12 EXPLORER QA-001 regression.

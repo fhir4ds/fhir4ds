@@ -2781,26 +2781,59 @@ class FunctionsMixin:
                 if isinstance(func.arguments[0], Query)
                 else None
             )
+            # WP-26: a navigation on the context resource is the list it names.
+            # Inline, a multi-valued navigation lowers to the scalar `fhirpath_text`
+            # call, which holds only the FIRST element; the list-returning
+            # `fhirpath` UDF holds the list. By reference, a stored-list define's
+            # one-row lookup ALREADY is the element list — the wrap below turned
+            # it into a list of one list, and the macro rejected it at run time.
+            from ...parser.ast_nodes import Identifier as _CombineIdentifier
+            from ...parser.ast_nodes import Property as _CombineProperty
+            from ...translator.expressions._utils import _promote_fhirpath_text_list
+
+            # A navigation that holds at most ONE element (`Patient.gender`) is a
+            # String, not a List<String>: keep its scalar lowering so the typed
+            # error below fires, exactly as before (the FHIR4-89 typing answers;
+            # the scalar marker of FHIR4-91 is not set for this shape).
+            _combine_is_scalar_navigation = (
+                isinstance(func.arguments[0], _CombineProperty)
+                and self._navigation_holds_one_element(func.arguments[0])
+            )
+            _combine_navigation_list = (
+                source_arg
+                if _combine_is_scalar_navigation
+                else _promote_fhirpath_text_list(source_arg)
+            )
+            _combine_is_stored_list = (
+                isinstance(func.arguments[0], _CombineIdentifier)
+                and self._stored_list_define_name(func.arguments[0]) is not None
+            )
             if _combine_multi_row is not None:
                 combine_args[0] = _combine_multi_row
                 source_arg = _combine_multi_row
             elif _combine_query_list is not None:
                 combine_args[0] = _combine_query_list
                 source_arg = _combine_query_list
+            elif _combine_is_stored_list and isinstance(source_arg, SQLSubquery):
+                # The define's one-row lookup is the list; nothing to wrap.
+                pass
+            elif _combine_navigation_list is not source_arg:
+                combine_args[0] = _combine_navigation_list
+                source_arg = _combine_navigation_list
             elif isinstance(source_arg, SQLSubquery) and isinstance(source_arg.query, SQLSelect):
                 combine_args[0] = _query_rows_as_list(source_arg.query)
             elif isinstance(source_arg, SQLSelect):
                 combine_args[0] = _query_rows_as_list(source_arg)
-            # CQL-12 HISTORIAN QA-001: fail fast when the Combine source
-            # lowered to a scalar fhirpath extraction. Chained property-list
-            # navigation (e.g. First([Patient]).name.given) currently lowers
-            # to fhirpath_text, which returns only the FIRST element as a
-            # scalar. Emitting that as the Combine source binds the macro's
-            # list_filter lambda against a scalar and fails much later with
-            # an opaque DuckDB BinderException at execution time. Per the
-            # no-silent-fallback rule and the QA-004 `[Resource].field`
-            # guard doctrine, raise a typed, actionable TranslationError at
-            # translate time instead.
+            # CQL-12 HISTORIAN QA-001: fail fast when the Combine source is a
+            # scalar fhirpath extraction. A multi-valued navigation was promoted
+            # to its list above (WP-26); what is left here is a navigation that
+            # holds ONE element (FHIR4-91 marks it, so it is not promoted) or
+            # another scalar `fhirpath_*` call. Emitting a scalar as the Combine
+            # source binds the macro's list_filter lambda against a scalar and
+            # fails much later with an opaque DuckDB BinderException at execution
+            # time. Per the no-silent-fallback rule and the QA-004
+            # `[Resource].field` guard doctrine, raise a typed, actionable
+            # TranslationError at translate time instead.
             if isinstance(source_arg, SQLFunctionCall) and str(
                 getattr(source_arg, "name", "")
             ).startswith("fhirpath_"):
@@ -2808,12 +2841,11 @@ class FunctionsMixin:
 
                 raise _TE(
                     "CQL string operator 'Combine' requires a List<String> source, "
-                    "but this argument lowered to scalar element extraction "
-                    "(fhirpath scalar navigation returns only the first value of a "
-                    "multi-valued element). Chained property-list navigation is not "
-                    "supported as a Combine source. Rewrite using an explicit query "
-                    "source with an alias (e.g. Combine(([Patient] P return P.name. "
-                    "given), '+')) or a literal list."
+                    "but this argument is a single value, not a list: a navigation "
+                    "that holds one element lowers to a scalar. Combine joins the "
+                    "elements of a list; to combine several values, collect them "
+                    "in a list or a query first (e.g. Combine(([Patient] P return "
+                    "P.name.given), '+'))."
                 )
             if len(combine_args) == 2:
                 return SQLFunctionCall(name="CombineSep", args=combine_args)

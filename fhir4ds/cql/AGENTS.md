@@ -317,6 +317,29 @@
 
 ## Known Fragile Areas
 
+- **`Combine` over a navigation reads the navigation's list (WP-26, 2026-11-28)**:
+  `Combine(Patient.name.given, ' ')` lowers to the list-returning projection
+  `CombineSep(from_json(fhirpath(_pt.patient_resource, 'name.given'), '["VARCHAR"]'), ' ')`,
+  and `Combine("Given", ' ')` over `define "Given": Patient.name.given` passes the
+  define's one-row lookup AS IT IS — that lookup already is the element list. Before: the
+  inline spelling was a typed TranslationError whose premise ("lowered to scalar element
+  extraction") had been stale since FHIR4-89, and the reference spelling wrapped the lookup
+  into a list of ONE list (`CQL Combine requires List<String> source` at run time). A
+  navigation that holds at most ONE element (`Patient.gender`) is a String, not a
+  List<String>: it stays a typed translate-time error, decided by the FHIR4-89 typing
+  (`_navigation_holds_one_element`) — the FHIR4-91 scalar marker is NOT set for that shape,
+  so promoting on the marker alone would turn the type error into the single value. Source
+  order in the Combine block of `_translate_function_ref`: the FHIR4-106 multi-row define,
+  an inline query (WP-30), a stored-list define (no wrap), a promotable navigation, then the
+  rows fallbacks. Tests: `duckdb/tests/integration/test_wp26_combine_navigation_source.py`
+  (the spellings sit in SEPARATE libraries: one inline `Combine` used to stop the whole
+  library from translating, which would have made the controls fail too). The CQL-12
+  HISTORIAN pin `test_cql_string_combine_scalar_fhirpath_source_fails_typed` MOVED and got
+  stronger: `Combine(First([Patient]).name.given, '+')` is asserted by VALUE on both
+  engines (`'Jane+Ann'`, NULL for a patient without names), and the typed error is still
+  pinned for the single-valued navigations (`Patient.gender`, `First([Patient]).gender`) by
+  `test_cql_string_combine_single_valued_navigation_fails_typed` — a root that is a
+  single-element function result resolves through the same typing.
 - **A list operator's inline query source is correlated to the patient (WP-30,
   2026-11-28)**: `Combine([Patient] P return P.id, '|')` wrapped its query source with
   a private rows-to-list helper that copied the UNcorrelated select verbatim, so every

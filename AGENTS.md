@@ -1586,7 +1586,15 @@ scalar before the macro's type-guard `error()` can fire). Guard lives in the
 Combine lowering step of `expressions/_functions.py`; supported sources (literal
 lists, typed-null lists, folded query subqueries, `list_apply` row shapes) are
 unaffected. Root dependency remains the deferred modelinfo chained-typing debt
-(ARCH-001). Also verified conformant this launch: Unicode (codepoint-counted
+(ARCH-001).
+NARROWED by WP-26 (2026-11-28): the guard applies to a navigation that holds at
+most ONE element (`Patient.gender`), decided by the FHIR4-89 typing — not to
+`First([Patient]).name.given`, which IS the patient's list of given names; the
+truncation that made it a scalar was the defect, and `Combine` joins it now. The
+value is pinned by `test_string_operator_parity.py::
+test_cql_string_combine_over_the_first_patients_names_joins_them_all` and the
+typed error by `::test_cql_string_combine_single_valued_navigation_fails_typed`
+(the former `test_cql_string_combine_scalar_fhirpath_source_fails_typed`). Also verified conformant this launch: Unicode (codepoint-counted
 `Length`/`Indexer`/`Substring`/`PositionOf`/`LastPositionOf`, ICU-less
 `Upper('naïve')='NAÏVE'`), regex anchors/alternation/quantifiers/empty-match
 replace/split, and `Split` with a null separator (spec-silent; returns the
