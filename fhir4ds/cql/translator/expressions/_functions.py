@@ -368,6 +368,29 @@ _NUMERIC_LIST_ELEMENT_SQL = (
     ("Integer", "INTEGER"),
 )
 
+#: The CQL 1.5 §22.21 age operators, by unit.
+_AGE_UNITS = ("years", "months", "weeks", "days", "hours", "minutes", "seconds")
+
+#: ``CalculateAgeIn*`` operators: lower-case name -> (CQL spelling, number of
+#: arguments, the ``AgeIn*`` operator that ages the patient in context).
+#: Neither is registered — a call with the right number of arguments passes
+#: through to the UDF — so the arity is checked where the call is translated
+#: (WP-29).
+_CALCULATE_AGE_OPERATORS: dict[str, tuple[str, int, str]] = {
+    **{
+        f"calculateagein{unit}": (f"CalculateAgeIn{unit.title()}", 1, f"AgeIn{unit.title()}")
+        for unit in _AGE_UNITS
+    },
+    **{
+        f"calculateagein{unit}at": (
+            f"CalculateAgeIn{unit.title()}At",
+            2,
+            f"AgeIn{unit.title()}At",
+        )
+        for unit in _AGE_UNITS
+    },
+}
+
 
 class FunctionsMixin:
     """Mixin providing function reference, exists, and age translations."""
@@ -2726,6 +2749,31 @@ class FunctionsMixin:
             )
             if expanded_cql is not None:
                 return self.translate(expanded_cql)
+
+        # WP-29: the CalculateAgeIn* family has fixed arities (CQL 1.5
+        # §22.21): `CalculateAgeInYears(birthDate)` takes ONE argument and
+        # `CalculateAgeInYearsAt(birthDate, asOf)` TWO. Neither is registered
+        # — a correct call passes through to the UDF below — so a call with
+        # another arity used to reach DuckDB as a raw binder error. Placed
+        # after the inliner so a library-defined function of the same name
+        # keeps winning.
+        _calculate_age = _CALCULATE_AGE_OPERATORS.get(name.lower())
+        if _calculate_age is not None and len(func.arguments) != _calculate_age[1]:
+            from ...errors import TranslationError as _TE
+
+            _display, _arity, _age_in_name = _calculate_age
+            if _arity == 2:
+                raise _TE(
+                    f"CQL '{_display}' takes two arguments, the birth date and the "
+                    f"as-of date: {_display}(birthDate, asOf) is the age of that birth "
+                    f"date at that date. The age of the patient in context at one "
+                    f"date is {_age_in_name}(asOf)."
+                )
+            raise _TE(
+                f"CQL '{_display}' takes one argument, the birth date: "
+                f"{_display}(birthDate) is the age of that birth date today. The age "
+                f"of the patient in context today is {_age_in_name}()."
+            )
 
         # Step 6: Collapse/Expand (need access to both raw CQL and translated args)
         if name.lower() == "collapse" and args:
@@ -6286,7 +6334,13 @@ class FunctionsMixin:
                 ))
         return op
 
-    def _translate_age_function(self, name: str, args: List[SQLExpression]) -> SQLExpression:
+    def _translate_age_function(
+        self,
+        name: str,
+        args: list[SQLExpression],
+        *,
+        birth_date: SQLExpression | None = None,
+    ) -> SQLExpression:
         """Translate AgeInYears/AgeInMonths/etc. per CQL §Age.
 
         Age operators are defined in terms of a duration calculation, so
@@ -6294,8 +6348,27 @@ class FunctionsMixin:
         birthDate below the operator precision yields an uncertainty
         interval rather than a crisp day-1-based value. AgeInYears and
         AgeInMonths use Today(); finer precisions use Now().
+
+        CQL 1.5 §22.21 defines ``AgeInYears()`` with NO argument: it is the
+        age of the patient in context. ``birth_date`` is for the METHOD
+        spelling over another Patient (``P.ageInYears()``, WP-29) and is
+        never filled from ``args``.
         """
         name_lower = name.lower()
+
+        # WP-29: the one-argument FUNCTION spelling `AgeInYears(birthDate)` is
+        # not a CQL operator either. It used to be accepted silently and
+        # answered the plausible thing (the age of that date today).
+        if args:
+            from ...errors import TranslationError as _TE
+
+            _display = "AgeIn" + name_lower[5:].title()
+            raise _TE(
+                f"CQL '{_display}' takes no argument: {_display}() is the age of "
+                f"the patient today. {_display}(birthDate) is not a CQL operator; "
+                f"the age of a given birth date today is "
+                f"Calculate{_display}(birthDate)."
+            )
 
         # Map to cqlDurationBetween precision units
         unit_map = {
@@ -6310,9 +6383,7 @@ class FunctionsMixin:
         }
         unit = unit_map.get(name_lower, "year")
 
-        if args:
-            birth_date = args[0]
-        else:
+        if birth_date is None:
             # Use the current Patient columns folded into _patients.
             self.context._needs_demographics = True
             _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
@@ -6376,7 +6447,13 @@ class FunctionsMixin:
             props.setdefault(current_def, ("birthDate", birth_date, "AgeIn" + unit.capitalize() + ("s" if not unit.endswith("s") else "")))
         return age_call
 
-    def _translate_age_at_function(self, name: str, args: List[SQLExpression]) -> SQLExpression:
+    def _translate_age_at_function(
+        self,
+        name: str,
+        args: list[SQLExpression],
+        *,
+        birth_date: SQLExpression | None = None,
+    ) -> SQLExpression:
         """
         Translate age calculation functions with explicit as_of date.
 
@@ -6385,6 +6462,10 @@ class FunctionsMixin:
         ``CalculateAgeInYearsAt(birthDate, asOf)`` UDF with the context
         patient's birth date. Any other arity is a typed ``TranslationError``
         (WP-27): ``AgeInYearsAt(birthDate, asOf)`` is not a CQL operator.
+
+        ``birth_date`` overrides the context patient's birth date; the METHOD
+        spelling over another Patient passes that patient's birth date
+        (``P.ageInYearsAt(asOf)``, WP-29).
 
         In population mode this function uses birthday-aware age calculation
         from current Patient columns folded into the _patients CTE.
@@ -6410,7 +6491,8 @@ class FunctionsMixin:
             # a duration calculation — the CalculateAgeIn*At UDFs implement
             # §22.21 uncertainty semantics (interval JSON for partial
             # birthDates) with the negative-age null convention.
-            self.context._needs_demographics = True
+            if birth_date is None:
+                self.context._needs_demographics = True
             calc_udf_map = {
                 "ageinyearsat": "CalculateAgeInYearsAt",
                 "ageinmonthsat": "CalculateAgeInMonthsAt",
@@ -6422,23 +6504,24 @@ class FunctionsMixin:
             }
             calc_udf_name = calc_udf_map.get(name.lower(), "CalculateAgeInYearsAt")
 
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
-            if _outer_pid == "_pt":
-                birth_date = SQLQualifiedIdentifier(parts=["_pt", "birth_date"])
-            else:
-                birth_date = SQLSubquery(query=SQLSelect(
-                    columns=[SQLQualifiedIdentifier(parts=["_pd", "birth_date"])],
-                    from_clause=SQLAlias(
-                        expr=SQLIdentifier(name="_patients"),
-                        alias="_pd",
-                    ),
-                    where=SQLBinaryOp(
-                        operator="=",
-                        left=SQLQualifiedIdentifier(parts=["_pd", "patient_id"]),
-                        right=SQLQualifiedIdentifier(parts=[_outer_pid, "patient_id"]),
-                    ),
-                    limit=1,
-                ))
+            if birth_date is None:
+                _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+                if _outer_pid == "_pt":
+                    birth_date = SQLQualifiedIdentifier(parts=["_pt", "birth_date"])
+                else:
+                    birth_date = SQLSubquery(query=SQLSelect(
+                        columns=[SQLQualifiedIdentifier(parts=["_pd", "birth_date"])],
+                        from_clause=SQLAlias(
+                            expr=SQLIdentifier(name="_patients"),
+                            alias="_pd",
+                        ),
+                        where=SQLBinaryOp(
+                            operator="=",
+                            left=SQLQualifiedIdentifier(parts=["_pd", "patient_id"]),
+                            right=SQLQualifiedIdentifier(parts=[_outer_pid, "patient_id"]),
+                        ),
+                        limit=1,
+                    ))
             age_at_call = SQLFunctionCall(
                 name=calc_udf_name,
                 args=[

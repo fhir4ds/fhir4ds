@@ -106,6 +106,21 @@ from ...translator.fhirpath_builder import (
     FHIRPathBuilder,
 )
 
+#: The METHOD spelling of the CQL 1.5 §22.21 age operators: lower-case method
+#: name -> the operator's CQL spelling. ``Patient.ageInYears()`` is
+#: ``AgeInYears()`` and ``Patient.ageInYearsAt(asOf)`` is ``AgeInYearsAt(asOf)``
+#: (WP-27, WP-29).
+_BUILTIN_AGE_METHOD_OPERATORS: dict[str, str] = {
+    **{
+        f"agein{unit}": f"AgeIn{unit.title()}"
+        for unit in ("years", "months", "weeks", "days", "hours", "minutes", "seconds")
+    },
+    **{
+        f"agein{unit}at": f"AgeIn{unit.title()}At"
+        for unit in ("years", "months", "weeks", "days", "hours", "minutes", "seconds")
+    },
+}
+
 
 def _stored_list_define_is_a_list(meta: Any, body_ast: Any) -> bool:
     """FHIR4-81/101: does a stored-list define hold a LIST for the indexer to index?
@@ -1039,27 +1054,6 @@ class ListsMixin:
                     args=[source, SQLLiteral(value=fhirpath_expr)],
                 )
 
-        # CQL 1.5 section 22.21 Age: `AgeInYears()` - and its method spelling
-        # `Patient.ageInYears()` - is the age of the patient today and takes NO
-        # argument. The receiver is the patient, not a birth date: handing it
-        # to `_translate_age_function` as one lowered
-        # `cqlDurationBetween(CAST(<the patient resource> AS VARCHAR), ...)` and
-        # answered null for every patient (WP-27).
-        if method.lower() in ("ageinyears", "ageinmonths", "ageindays"):
-            if expr.arguments:
-                from ...errors import TranslationError as _TE
-
-                raise _TE(
-                    f"CQL '{method}' takes no argument: {method}() is the age of "
-                    f"the patient today. {method}(asOf) is not a CQL operator; "
-                    f"the age at a given date is {method}At(asOf)."
-                )
-            if self._receiver_is_context_patient(expr.source):
-                return self._translate_age_function(method, [])
-            return self._translate_age_function(
-                method, [self._make_fhirpath_call(source, "birthDate", False)]
-            )
-
         # toInterval(): converts choice-type values (Period, DateTime, etc.)
         # to an interval.  intervalStart/End UDFs natively parse Period JSON
         # and bare datetime strings, so for Period values we pass through
@@ -1192,6 +1186,53 @@ class ListsMixin:
             )
             if expanded_cql is not None:
                 return self.translate(expanded_cql)
+
+        # CQL 1.5 section 22.21: `AgeInYears()` and `AgeInYearsAt(asOf)` are
+        # the age of the PATIENT IN CONTEXT, so their method spelling
+        # `Patient.ageInYears()` / `Patient.ageInYearsAt(asOf)` is that
+        # operator. This sits after the inliner ON PURPOSE: a library may
+        # define its own function of the same name (USCoreElements declares
+        # fluent `ageInYearsAt`), and the library's definition wins. A receiver
+        # that is another Patient is aged by its own birth date. Before this,
+        # the method spelling fell through to a raw UDF call named as written
+        # (`ageInYearsAt(<patient>, asOf)`) - a VARCHAR no comparison or
+        # arithmetic could use (WP-27, WP-29).
+        _age_operator = _BUILTIN_AGE_METHOD_OPERATORS.get(method.lower())
+        if _age_operator is not None:
+            from ...errors import TranslationError as _TE
+
+            _as_of_form = _age_operator.endswith("At")
+            if len(args) != (1 if _as_of_form else 0):
+                if _as_of_form:
+                    _method_name = _age_operator[0].lower() + _age_operator[1:]
+                    if expr.arguments:
+                        _hint = (
+                            f"{_age_operator}(birthDate, asOf) is not a CQL operator; "
+                            f"to age any birth date use "
+                            f"Calculate{_age_operator}(birthDate, asOf)."
+                        )
+                    else:
+                        _hint = (
+                            f"It has no zero-argument form; the patient's age today is "
+                            f"Patient.{_method_name[:-2]}()."
+                        )
+                    raise _TE(
+                        f"CQL '{_age_operator}' takes one argument, the as-of date: "
+                        f"Patient.{_method_name}(asOf) is the age of the patient at "
+                        f"that date. {_hint}"
+                    )
+                raise _TE(
+                    f"CQL '{method}' takes no argument: {method}() is the age of "
+                    f"the patient today. {method}(asOf) is not a CQL operator; "
+                    f"the age at a given date is {method}At(asOf)."
+                )
+            if self._receiver_is_context_patient(expr.source):
+                _birth_date = None
+            else:
+                _birth_date = self._make_fhirpath_call(source, "birthDate", False)
+            if _as_of_form:
+                return self._translate_age_at_function(method, args, birth_date=_birth_date)
+            return self._translate_age_function(method, [], birth_date=_birth_date)
 
         # Default: treat as fluent function call (fallback to function call)
         return SQLFunctionCall(name=method, args=[source] + args)

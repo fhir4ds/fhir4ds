@@ -2289,9 +2289,12 @@ class OperatorsMixin:
         if isinstance(node, (DurationBetween, DifferenceBetween)):
             return True
         # CQL §Age family: age operators are duration calculations with the
-        # same scalar-or-interval VARCHAR shape.
-        if isinstance(node, FunctionRef) and node.name.lower() in _CQL_AGE_FUNC_NAMES:
-            return True
+        # same scalar-or-interval VARCHAR shape. The METHOD spelling
+        # (`Patient.ageInYearsAt(asOf) + 1`) is the same operator (WP-29).
+        if isinstance(node, (FunctionRef, MethodInvocation)):
+            _age_name = node.name if isinstance(node, FunctionRef) else node.method
+            if _age_name.lower() in _CQL_AGE_FUNC_NAMES:
+                return True
         # Arithmetic on duration results propagates uncertainty
         if isinstance(node, BinaryExpression) and node.operator in ("+", "-", "*"):
             return (self._is_uncertain_between_expr(node.left, _depth + 1) or

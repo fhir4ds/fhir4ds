@@ -354,7 +354,27 @@
   Still open: the un-parenthesized `Combine(from [Patient] P return P.id, '|')`
   mis-parses (ParserException); the parenthesized spelling is the one that lowers.
   Tests: `duckdb/tests/integration/test_wp30_combine_query_source_correlation.py`.
-
+- **The method spelling of the age operators takes the typed lowering (WP-29,
+  2026-11-28)**: `Patient.ageInYearsAt(asOf)` is `AgeInYearsAt(asOf)` (CQL 1.5 §22.21:
+  the age of the patient in context), and `_translate_method_invocation`
+  (`expressions/_lists.py`) answers it AFTER the function inliner, never before: a library
+  may declare its own function of the same name, and the library's definition wins — CMS125,
+  the one gated measure that uses the spelling, only works because `USCoreElements`
+  declares a fluent `ageInYearsAt(patient, asOf)`. Before this the method spelling fell
+  through to a raw UDF call named as written (`ageInYearsAt(<patient>, asOf)`): the right
+  number as a VALUE, but a VARCHAR no comparison or arithmetic recognised
+  (`Cannot compare values of type VARCHAR and type INTEGER_LITERAL`,
+  `+(VARCHAR, INTEGER_LITERAL)`), and `= 40` crashed on a patient whose age is a §22.21
+  interval. Now the context-patient receiver lowers exactly like the function form
+  (`CalculateAgeInYearsAt(CAST(_pt.birth_date AS VARCHAR), CAST(asOf AS VARCHAR))`), another
+  Patient receiver is aged by its own `birthDate`, and `_is_uncertain_between_expr`
+  (`_operators.py`) recognises the METHOD spelling too, so arithmetic routes through
+  `cqlUncertainAdd`. The `CalculateAgeIn*` family has fixed arities and no registration:
+  `CalculateAgeInYearsAt(asOf)` (one argument), `CalculateAgeInDays()` (none) and the
+  one-argument FUNCTION form `AgeInYears(birthDate)` are typed `TranslationError`s
+  (`_CALCULATE_AGE_OPERATORS`, `_translate_age_function`), raised after the inliner as
+  well. `_translate_age_function` / `_translate_age_at_function` take a receiver's birth
+  date through `birth_date=`, never through `args`.
 - **The age operators take their CQL signatures (WP-27, 2026-11-28)**: CQL 1.5 §22.21
   `AgeInYearsAt(asOf)` has ONE argument — the age of the patient in context at that
   date — and `AgeInYears()` none. The DuckDB UDFs behind them are called
@@ -369,15 +389,12 @@
   (`_translate_method_invocation`) passed the receiver — the patient RESOURCE — as the
   birth date; it now lowers exactly like `AgeInYears()`, and a query-alias receiver
   (`P.ageInYears()`) reads `P`'s own `birthDate`. The one-argument method spelling
-  `Patient.ageInYearsAt(asOf)` is unchanged (CMS125 uses it). The gated corpora use only
+  `Patient.ageInYearsAt(asOf)` is the WP-29 bullet above. The gated corpora use only
   the valid one-argument function form (161 calls in 98 files) plus that one method call.
   A UDF's parameter list is never evidence of a CQL signature: check Appendix B before
-  accepting an argument count. Still open, carded (WP-29): the method spelling in an
-  ORDERED comparison (`P.ageInYearsAt(@d) >= 40`) is a binder error — the method path
-  emits the raw `ageInYearsAt(patient, asOf)` call, which the uncertainty-aware
-  comparison wrappers do not recognise; `CalculateAgeInYearsAt(@d)` with one argument
-  is a raw binder error; `AgeInYears(<birthDate>)` (one-argument function form) is not
-  CQL either but answers the plausible thing and is left alone.
+  accepting an argument count. The three neighbours carded as WP-29 — the method spelling
+  in a comparison, `CalculateAgeInYearsAt(@d)` with one argument, and
+  `AgeInYears(<birthDate>)` — are closed by the WP-29 bullet above.
 - **A navigation define reference is the navigation it names (FHIR4-105, 2026-11-28)**: a define
   whose body is a navigation on the context resource is stored like every navigation define, as a
   one-row list — but in CQL it is a LIST only when the FHIR schema makes the path multi-valued.
