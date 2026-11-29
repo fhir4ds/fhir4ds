@@ -2006,6 +2006,15 @@ class FunctionsMixin:
                 if _operand is not None:
                     arguments[index] = _operand
             func = FunctionRef(name=func.name, arguments=arguments)
+        # WP-20: a list consumer sees `X as List<T>` on a reference as X itself
+        # (`Count("G" as List<String>)` is `Count("G")`).
+        _list_casts = [self._list_cast_source(argument) for argument in (func.arguments or [])]
+        if any(_cast is not None for _cast in _list_casts):
+            arguments = list(func.arguments)
+            for index, _cast in enumerate(_list_casts):
+                if _cast is not None:
+                    arguments[index] = _cast
+            func = FunctionRef(name=func.name, arguments=arguments)
         bare_lower = name.rsplit(".", 1)[-1].lower() if "." in name else name.lower()
 
         # CQL 1.5 Appendix B-A: MinValue(T)/MaxValue(T) are compile-time

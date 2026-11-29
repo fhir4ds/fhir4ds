@@ -2947,6 +2947,109 @@ class OperatorsMixin:
         return self._structural_type_conforms(f"List<{element}>", target_name)
 
     # ------------------------------------------------------------------
+    # A list-typed define reference is its list (WP-20)
+    # ------------------------------------------------------------------
+
+    def _declared_list_type(self, node: Any) -> tuple[str, Any, Any]:
+        """``(List<T>, definition meta, parameter)`` that a reference declares.
+
+        Empty type when the reference is not a define or parameter whose type is a known
+        list: ``List<Any>`` says nothing about the elements, so the runtime check decides.
+        """
+        if not isinstance(node, Identifier) or node.name in (getattr(self.context, "includes", None) or {}):
+            return "", None, None
+        meta = self.context.definition_meta.get(node.name)
+        parameter = None
+        if meta is not None:
+            declared = str(getattr(meta, "cql_type", "") or "")
+        else:
+            parameter = (getattr(self.context, "parameters", None) or {}).get(node.name)
+            if parameter is None:
+                return "", None, None
+            declared = str(getattr(parameter, "cql_type", "") or "")
+        known = (
+            declared.startswith("List<") and declared.endswith(">")
+            and declared[5:-1].strip() not in ("", "Any", "any")
+        )
+        return (declared, meta, parameter) if known else ("", None, None)
+
+    def _list_typed_reference(self, expr: BinaryExpression) -> tuple[bool, SQLExpression] | None:
+        """WP-20: does a DEFINE or PARAMETER reference conform to a ``List<T>`` target, and
+        what is its list?
+
+        A define reference has one declared CQL type, so ``"G" is List<String>`` is a static
+        question and ``"G" as List<String>`` is the define's LIST — the value its CTE already
+        holds. The runtime check this replaces re-translated the define's BODY as a SCALAR
+        (its first element): an empty navigation define answered ``is`` FALSE and ``as`` NULL
+        although an empty list IS a ``List<String>`` (only null is not), and an element-rows
+        define hit "More than one row returned by a subquery".
+
+        Returns ``(conforms, list_value)``, or None when the reference's type is not
+        statically a known list (``List<Any>``, a single value, a library-qualified name),
+        so those keep the runtime check.
+        """
+        target_name = str(self._type_specifier_name(expr.right) or "")
+        if not target_name.startswith("List<"):
+            return None
+        declared, meta, parameter = self._declared_list_type(expr.left)
+        if not declared:
+            return None
+        if not self._structural_type_conforms(declared, target_name):
+            return False, SQLNull()
+        node = expr.left
+        if parameter is not None:
+            value = self.translate(node, usage=ExprUsage.SCALAR)
+        elif getattr(meta, "has_resource", False):
+            value = self._list_operator_full_list_source(node)
+        elif getattr(meta, "stores_list_value", False):
+            # One row per patient whose value column IS the element list.
+            value = self.translate(node, usage=ExprUsage.SCALAR)
+        elif meta.shape == RowShape.PATIENT_MULTI_VALUE:
+            value = self._multi_row_define_list(node)
+        else:
+            return None
+        if value is None:
+            return None
+        # The value is a LIST. Say so on the node: a consumer that keys on the SQL shape
+        # ("a subquery is rows") would wrap this one-row list lookup into a list of one list.
+        value.result_type = declared
+        return True, value
+
+    def _list_cast_source(self, node: Any) -> Any:
+        """WP-20: what a CONSUMER sees of ``X as List<T>`` on a define or parameter reference.
+
+        ``X`` itself when the declared type conforms to ``T`` — the cast is the identity —
+        and a typed null when it does not. Every list consumer already has a define-reference
+        path (FHIR4-65/70/109) and reads the same list as the bare spelling. Handed the
+        cast's SQL instead, it keyed on the shape ("a subquery is rows") and wrapped the
+        one-row list lookup into a list of one list: ``Count`` answered 1, ``First`` the whole
+        list, ``IndexOf`` -1 and ``exists`` TRUE for an empty list.
+
+        None — keep the cast — for a strict ``cast`` (it has to raise on a mismatch) and for
+        anything that is not a list cast on a statically list-typed reference.
+        """
+        if not (isinstance(node, BinaryExpression) and node.operator == "as" and not getattr(node, "strict", False)):
+            return None
+        if not isinstance(node.right, ListTypeSpecifier):
+            return None
+        target_name = str(self._type_specifier_name(node.right) or "")
+        declared, _meta, _parameter = self._declared_list_type(node.left)
+        if not declared or not target_name:
+            return None
+        if self._structural_type_conforms(declared, target_name):
+            return node.left
+        return BinaryExpression(operator="as", strict=False, left=Literal(value=None), right=node.right)
+
+    def _with_list_cast_sources(self, expr: BinaryExpression) -> BinaryExpression:
+        left = self._list_cast_source(expr.left)
+        right = self._list_cast_source(expr.right)
+        if left is None and right is None:
+            return expr
+        return dataclasses.replace(
+            expr, left=expr.left if left is None else left, right=expr.right if right is None else right
+        )
+
+    # ------------------------------------------------------------------
     # A navigation define reference is the navigation it names (FHIR4-105)
     # ------------------------------------------------------------------
 
@@ -3125,6 +3228,10 @@ class OperatorsMixin:
         # FHIR4-105: a reference to a define whose navigation holds at most one element
         # is that navigation; a list compared with a single value is a typed error.
         expr = self._with_scalar_navigations(expr)
+        # WP-20: for every operator but the type operators themselves, `X as List<T>` on a
+        # reference is X (so a list compared with a single value is still the typed error).
+        if not isinstance(expr.right, _STRUCTURAL_TYPE_SPECIFIER_TYPES):
+            expr = self._with_list_cast_sources(expr)
         if operator in self._LIST_COMPARISONS:
             self._reject_list_against_single_value(expr)
 
@@ -3157,6 +3264,14 @@ class OperatorsMixin:
             conforms = self._inline_navigation_conforms_to_list(expr)
             if conforms is not None:
                 return SQLLiteral(value=bool(conforms))
+            # WP-20: `"G" is List<String>` asks for the define's declared type. An empty
+            # list is still a list — only null is not.
+            reference = self._list_typed_reference(expr)
+            if reference is not None:
+                conforms, value = reference
+                if not conforms:
+                    return SQLLiteral(value=False)
+                return SQLUnaryOp(operator="IS NOT NULL", operand=value, prefix=False)
             return self._translate_is_type_check(expr)
 
         # CQL §12.1: Tuple equality/inequality requires element-wise comparison
@@ -3726,6 +3841,15 @@ class OperatorsMixin:
                     list_value = _promote_fhirpath_text_list(left)
                     if list_value is not left or _is_list_returning_sql(left):
                         return _strict_cast_result(list_value, SQLLiteral(value=True))
+                # WP-20: a list-typed define reference cast to a list type IS the define's
+                # list when the types conform and null when they do not — never a scalar
+                # re-translation of its first element.
+                reference = self._list_typed_reference(expr)
+                if reference is not None:
+                    conforms, list_value = reference
+                    if not conforms:
+                        return _strict_cast_result(SQLNull(), SQLLiteral(value=False))
+                    return _strict_cast_result(list_value, SQLLiteral(value=True))
                 type_check = self._translate_is_type_check(
                     BinaryExpression(operator="is", left=expr.left, right=expr.right)
                 )
@@ -11458,6 +11582,10 @@ class OperatorsMixin:
         _operand = self._as_scalar_navigation(expr.operand)
         if _operand is not None:
             expr = dataclasses.replace(expr, operand=_operand)
+        # WP-20: `("G" as List<String>) is null` is `"G" is null`.
+        _list_cast = self._list_cast_source(expr.operand)
+        if _list_cast is not None:
+            expr = dataclasses.replace(expr, operand=_list_cast)
 
         # Check for singleton from with component filter BEFORE translating operand
         if operator == "singleton from" and self._is_component_filter_query(expr.operand):

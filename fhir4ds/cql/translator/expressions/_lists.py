@@ -1377,6 +1377,12 @@ class ListsMixin:
 
     def _translate_indexer_expression(self, expr: IndexerExpression, boolean_context: bool = False) -> SQLExpression:
         """Translate an indexer expression (array[i]) to SQL."""
+        # WP-20: `("G" as List<String>)[0]` is `"G"[0]`.
+        import dataclasses as _dc
+
+        _list_cast = self._list_cast_source(expr.source)
+        if _list_cast is not None:
+            expr = _dc.replace(expr, source=_list_cast)
         # RESOURCE_ROWS definition aliases (``define L: [Observation]`` then
         # ``L[0].status``) must index the per-patient element LIST; generic
         # identifier translation scalarizes the reference (LIMIT-1 row or a
@@ -3412,6 +3418,11 @@ class ListsMixin:
         Retrieve expressions register JOINs instead of generating subqueries.
         """
         from ...translator.types import SQLUnion
+
+        # WP-20: `exists("G" as List<String>)` is `exists("G")`.
+        _list_cast = self._list_cast_source(node.source)
+        if _list_cast is not None:
+            node = ExistsExpression(source=_list_cast)
 
         # For backward compatibility with old callers
         if isinstance(usage, bool):

@@ -317,6 +317,39 @@
 
 ## Known Fragile Areas
 
+- **A list-typed define reference is its list (WP-20, 2026-11-29)**: `X as List<T>`,
+  `X is List<T>` and `cast X as List<T>`, where `X` names a define or a list
+  parameter, are answered from the reference's DECLARED type. `_list_typed_reference`
+  (`expressions/_operators.py`) reads `definition_meta[name].cql_type`, compares it
+  with the target, and takes the VALUE by define shape: the one-row lookup for a
+  stored list (`define "G": Patient.name.given`), `_multi_row_define_list` for
+  element rows (`[Observation] O return O.id`), `_list_operator_full_list_source`
+  for a resource define. Conforming: `as` is the list and `is` is
+  `<value> IS NOT NULL` — an EMPTY list is not null and IS a `List<T>`, a null list
+  is not. Non-conforming: `as` is NULL, `is` is FALSE, `cast` raises. The runtime
+  check this replaces re-translated the define's BODY as a scalar (its first
+  element), so an empty navigation define answered `is` FALSE and `as` NULL, an
+  element-rows define raised "More than one row returned by a subquery", and
+  `cast` raised on an empty list. A list consumer (binary operands, unary
+  operands, function arguments, `exists`, the indexer) sees `X as List<T>` as `X`
+  itself through `_list_cast_source`, so the cast spelling lowers exactly like the
+  bare reference (a consumer handed the cast's SQL keyed on its shape and wrapped
+  the one-row list lookup into a list of one list); the value node carries
+  `result_type`, the marker `_is_list_returning_sql` already reads. DO NOT widen
+  `_coerce_query_rows_to_list`'s idempotence guard (`expressions/_utils.py`) to "any
+  array projection": a tuple selector lowers to one ARRAY per row, and those rows
+  must still be gathered into one list element per row. The first draft of this card
+  did, and turned the US-Core NHSNGLYCEMICCONTROL define "SDE Location" into a
+  first-row-only scalar subquery (caught by the measure SQL diff; pinned by
+  `test_rows_that_each_carry_a_tuple_are_gathered_into_one_list`). `List<Any>`
+  keeps the runtime check. NOTE: an untyped `{}` is `List<Any>`, so
+  `{} is List<Integer>` is FALSE; the typed forms are what the CQL-05 pins say
+  (`({} as List<Integer>) is List<Integer>` is TRUE, `(null as List<Integer>) is
+  List<Integer>` is FALSE). NOT covered: a list cast as a QUERY source or a fold
+  source (`from ("G" as List<String>) Y …`), a strict `cast` nested inside a
+  consumer, a library-qualified reference. Tests:
+  `duckdb/tests/integration/test_wp20_define_reference_list_cast.py`.
+
 - **`Combine` over a navigation reads the navigation's list (WP-26, 2026-11-28)**:
   `Combine(Patient.name.given, ' ')` lowers to the list-returning projection
   `CombineSep(from_json(fhirpath(_pt.patient_resource, 'name.given'), '["VARCHAR"]'), ' ')`,
