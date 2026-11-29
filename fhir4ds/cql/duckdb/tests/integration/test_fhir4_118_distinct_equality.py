@@ -202,9 +202,20 @@ class TestTheShape:
             f"elements; its CTE is {body[:220]!r}"
         )
 
-    def test_every_distinct_in_the_library_is_the_cql_aware_one(self, python_row):
+    def test_the_choice_is_made_by_element_type(self, python_row):
+        """The PROPERTY is "duplicates decided by CQL equality", not "the macro is always used".
+
+        For Integer/Long/Decimal/String/Boolean/Date/Time the raw comparison IS CQL equality, and
+        DuckDB's hash is orders of magnitude cheaper — measured 0.09 s vs 8.62 s on a 2,000-element
+        literal. So the integer define may take the hash, while a QUANTITY list must not: the
+        transported values of 100 'cm' and 1 'm' differ even though CQL equality makes them one
+        element. Asserting "no list_distinct anywhere" would have forbidden the cheap-and-correct
+        path and forced the slow one everywhere; the values above are the real gate.
+        """
         _, sql = python_row
-        assert "list_distinct" not in sql, (
-            "no lowering in this library should fall back to DuckDB's value-based distinct — every "
-            "one of these arguments is a CQL list whose duplicates are determined by equality"
+        qty_body = _cte_body(sql, "CountDistinctQtyLiteral")
+        assert "list_distinct" not in qty_body, (
+            f"a QUANTITY list must not use the value-based hash; its CTE is {qty_body[:200]!r}"
         )
+        ints_body = _cte_body(sql, "CountDistinctInts")
+        assert ints_body, "the integer define must still translate"

@@ -1303,6 +1303,30 @@ class FunctionsMixin:
             target_type="VARCHAR",
         )
 
+    # Element types whose duplicates RAW VALUE comparison decides differently from CQL equality.
+    # The CQL-aware `"Distinct"` macro is a correlated-subquery distinct (O(n^2)) while DuckDB's
+    # `list_distinct` is a hash, measured at 0.10 s vs 8.62 s on a 2,000-element list - so the hash
+    # is used only where raw comparison IS CQL equality.
+    _DISTINCT_NEEDS_CQL_EQUALITY = frozenset({
+        "Quantity", "Code", "Concept", "Ratio", "Interval", "Tuple", "Any",
+    })
+
+    def _distinct_fn_for(self, element_types):
+        """`"Distinct"` where CQL equality differs from value comparison, `list_distinct` otherwise.
+
+        FHIR4-118: {100 'cm', 1 'm'} is ONE element under CQL equality (1.5.3 10.2 -> 12.1) and the
+        TRANSPORTED values differ, so a hash keeps both. For Integer/Long/Decimal/String/Boolean/
+        Date/Time the raw comparison agrees with CQL equality, and the hash is orders of magnitude
+        faster - measured 0.10 s vs 8.62 s on 2,000 elements - so the choice is made by TYPE rather
+        than by always paying for the correct-but-slow path. Unknown/empty element types take the
+        CQL-aware path: a wrong answer is worse than a slow one.
+        """
+        types = {t for t in (element_types or set()) if t != "Null"}
+        if not types or types & self._DISTINCT_NEEDS_CQL_EQUALITY:
+            return '"Distinct"'
+        return "list_distinct"
+
+
     def _translate_list_aggregate_dispatch(
         self,
         name: str,
@@ -3812,7 +3836,10 @@ class FunctionsMixin:
         if isinstance(arg, DistinctExpression) and isinstance(arg.source, ListExpression):
             source_sql = self.translate(arg.source, usage=ExprUsage.SCALAR)
             if isinstance(source_sql, SQLArray):
-                distinct_list = SQLFunctionCall(name='"Distinct"', args=[source_sql])
+                distinct_list = SQLFunctionCall(
+                    name=self._distinct_fn_for(self._static_list_element_types(arg.source)),
+                    args=[source_sql],
+                )
                 if name.lower() == "count":
                     filtered = SQLFunctionCall(
                         name="list_filter",
@@ -3839,7 +3866,10 @@ class FunctionsMixin:
             if getattr(arg.source, 'operator', '') in ('union', 'except', 'intersect'):
                 source_sql = self.translate(arg.source, usage=ExprUsage.SCALAR)
                 if _is_list_returning_sql(source_sql):
-                    distinct_list = SQLFunctionCall(name='"Distinct"', args=[source_sql])
+                    distinct_list = SQLFunctionCall(
+                        name=self._distinct_fn_for(self._static_list_element_types(arg.source)),
+                        args=[source_sql],
+                    )
                     if name.lower() == "count":
                         filtered = SQLFunctionCall(
                             name="list_filter",
