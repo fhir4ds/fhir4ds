@@ -6853,11 +6853,21 @@ Observed: 16.6 GB from one address-space abort, and 34 GB of dumps deleted from 
 (C: free 565 -> 598 GB after). The directory keeps only the ten newest, so it is bounded, but
 individually large.
 
-The only guard that works is `prctl(PR_SET_DUMPABLE, 0)` **in the process that will die**, set
-immediately before the fault (that is what the FHIR4-103 self-test child does for its DELIBERATE
-crash — it does not protect anything else). Owner decision pending: strict no-core for every test
-child, or a small `LD_PRELOAD` SIGABRT backtrace instead of a core (the BUGFIX-019 tracer below
-extended to SIGABRT), which keeps the diagnostic without the gigabytes.
+The only guard that works is `prctl(PR_SET_DUMPABLE, 0)` **in the process that will die**, and it
+must be set AFTER exec (the flag is reset to 1 by every exec, so a wrapper parent or a `preexec_fn`
+does nothing).
+
+**DECIDED 2026-11-28: backtrace by default, cores opt-in.** `scripts/nocore/sitecustomize.py` is a
+`sitecustomize` prelude — `scripts/capped.sh` puts its directory on `PYTHONPATH`, and
+`ml_isolation.py` adds it to every ML child's environment — that sets `PR_SET_DUMPABLE = 0` **and**
+enables `faulthandler`, so a crash still prints the Python stack that made FHIR4-103 diagnosable
+and writes nothing. `FHIR4DS_KEEP_CORES=1` restores the BUGFIX-019 workflow when the contents of
+memory matter. A compiler-free design on purpose: the LD_PRELOAD SIGABRT tracer would need a build
+step and a graceful absence path on hosts without gcc. Every step of the prelude is guarded, and a
+test simulates a host with no `libc.so.6` to prove the prelude cannot break the interpreter.
+`fhir4ds/tests/test_wp28_nocore.py` asserts the kernel's own `PR_GET_DUMPABLE` in a CHILD process —
+including a child run THROUGH `capped.sh` — and the control that the same child without the prelude
+is still dumpable.
 
 ### Never `git stash` in this repo (2026-11-28)
 

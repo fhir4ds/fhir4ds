@@ -64,6 +64,8 @@ DEFAULT_TIMEOUT_S = 1800.0
 
 #: The directory that has to be importable for the children to import ``fhir4ds``.
 REPO_ROOT = Path(__file__).resolve().parents[4]
+# WP-28: the core-dump prelude that scripts/capped.sh also uses.
+NOCORE_DIR = REPO_ROOT / "scripts" / "nocore"
 
 #: Ways a child can die that pytest itself can never report; keyed by its exit status.
 CRASH_STATUS = {
@@ -128,7 +130,15 @@ class ChildResult:
 def _child_env(results: Path | None = None) -> dict[str, str]:
     env = dict(os.environ)
     existing = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = os.pathsep.join(part for part in (str(REPO_ROOT), existing) if part)
+    # WP-28: an abort in here is the biggest core producer on this box (12.7 GB
+    # observed from one), and `ulimit -c 0` does not stop it — core_pattern pipes
+    # to wsl-capture-crash and core(5) says RLIMIT_CORE is not enforced for piped
+    # dumps. The prelude sets PR_SET_DUMPABLE=0 and enables faulthandler, so the
+    # crash keeps its Python stack (the part that made FHIR4-103 diagnosable) and
+    # writes nothing. FHIR4DS_KEEP_CORES=1 opts out; the prelude reads it.
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(REPO_ROOT), str(NOCORE_DIR), existing) if part
+    )
     env[CHILD_ENV] = "1"
     env.pop(RESULTS_ENV, None)
     if results is not None:

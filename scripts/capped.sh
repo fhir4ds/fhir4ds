@@ -24,6 +24,15 @@
 # cap passed. So an abort at that site late in a run means THIS CAP, not the
 # code under test: rerun with a larger first argument before investigating a
 # crash. Pass 100 for a list of more than a few dozen integration files.
+#
+# A THIRD thing this wrapper now does (WP-28, 2026-11-28): it disables CORE
+# DUMPS for the Python processes it starts. `ulimit -c 0` does not stop them on
+# this kernel — core_pattern pipes to /wsl-capture-crash and core(5) says
+# RLIMIT_CORE is not enforced for piped dumps — so an abort writes a multi-GB
+# core to the Windows disk (16.6 GB observed from one abort). scripts/nocore/
+# sitecustomize.py sets PR_SET_DUMPABLE=0 and enables faulthandler, so a crash
+# still prints a Python stack but writes nothing. Set FHIR4DS_KEEP_CORES=1 to
+# keep cores for the BUGFIX-019 workflow.
 # cgroup v2 memory.max would cap RSS properly, but delegation is not writable
 # for an unprivileged user here (mkdir fails).
 MEM_GB="$1"; CPUS="$2"; shift 2
@@ -34,4 +43,9 @@ MEM_GB="$1"; CPUS="$2"; shift 2
 if [ "$MEM_GB" -lt 64 ]; then MEM_GB=64; fi
 ulimit -v $((MEM_GB * 1048576))
 CORES=$(nproc); START=$((CORES - CPUS)); [ $START -lt 0 ] && START=0
+# WP-28: PYTHONPATH is the only channel that reaches every python3 the command
+# starts, including the child pytest processes of ml_isolation.py. The prelude
+# itself decides whether to act (FHIR4DS_KEEP_CORES=1 opts out).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PYTHONPATH="$SCRIPT_DIR/nocore${PYTHONPATH:+:$PYTHONPATH}"
 exec taskset -c ${START}-$((CORES - 1)) "$@"
