@@ -86,6 +86,7 @@ from ...translator.expressions._utils import (
     UNARY_OPERATOR_MAP,
     _coerce_query_rows_to_list,
     _coerce_json_list_source,
+    _row_element_column,
     _is_list_returning_sql,
     _list_has_order_by,
     _contains_sql_subquery,
@@ -1723,6 +1724,20 @@ class ListsMixin:
         elif isinstance(source_sql, SQLSubquery) and isinstance(source_sql.query, SQLSelect):
             inner_computed_cols = source_sql.query.columns
 
+        # FHIR4-125: a row-shaped source that already carries the patient key projects
+        # `(patient_id, <value>)` — the shape a multi-source query's `return` materializes.
+        # `columns[0]` is then the KEY, not the row's value, so the projection and the
+        # tie-breaker below must both read the element column instead.
+        source_value_col = _row_element_column(inner_computed_cols or [])
+        source_value_expr = (
+            (source_value_col.expr if isinstance(source_value_col, SQLAlias) else source_value_col)
+            if source_value_col is not None
+            else None
+        )
+        source_value_alias = (
+            source_value_col.alias if isinstance(source_value_col, SQLAlias) else None
+        )
+
         # Determine the value column name from the source definition
         # If source is RESOURCE_ROWS (has_resource=True), use 'resource'
         # Otherwise use the definition's value_column (typically 'value')
@@ -1802,6 +1817,13 @@ class ListsMixin:
                             break
                     if all_scalar:
                         source_is_json_resource = False
+
+        # FHIR4-125: when the source PROJECTS its own element column, that column is the
+        # row's value — there is no `resource` column to fall back to, so neither the
+        # projection nor the resource-id tie-breaker below may assume one.
+        if source_value_alias is not None:
+            value_col_name = source_value_alias
+            source_is_json_resource = False
 
         # Build ORDER BY for window function from query's sort clause
         window_order = []
@@ -1902,6 +1924,12 @@ class ListsMixin:
         # Get the FROM clause from the source query
         from_clause = None
         where_sql = None
+        # FHIR4-125: a multi-source query's rows come from a CROSS JOIN of its sources, so
+        # the JOIN list is part of the row set. Rebuilding the select with only
+        # `from_clause`/`where` left every secondary source unreferenced while its own
+        # correlation predicate stayed in the WHERE: `First(from "G" Y, "Ids" Z return Y)`
+        # raised `Referenced table "Z" not found`.
+        source_joins = None
 
         # Check for list-returning expressions FIRST, before decomposing.
         # Backbone array queries produce (SELECT list(...) FROM UNNEST(...) ...)
@@ -1944,9 +1972,11 @@ class ListsMixin:
         if isinstance(source_sql, SQLSelect):
             from_clause = source_sql.from_clause
             where_sql = source_sql.where
+            source_joins = source_sql.joins
         elif isinstance(source_sql, SQLSubquery) and isinstance(source_sql.query, SQLSelect):
             from_clause = source_sql.query.from_clause
             where_sql = source_sql.query.where
+            source_joins = source_sql.query.joins
         else:
             # source_sql is not a row-producing SELECT.  Check if it's a
             # list-returning expression — if so, First/Last should extract
@@ -2030,8 +2060,14 @@ class ListsMixin:
             window_order.append((tie_breaker, "ASC NULLS LAST"))
         else:
             # For scalar values (including promoted scalars in "resource" column),
-            # use the value column directly as tie-breaker
-            tie_breaker = SQLIdentifier(name=value_col_name)
+            # use the value column directly as tie-breaker. FHIR4-125: a source that
+            # projects its own element column has no column by that name at this FROM
+            # level — the element EXPRESSION is what binds here.
+            tie_breaker = (
+                source_value_expr
+                if source_value_expr is not None
+                else SQLIdentifier(name=value_col_name)
+            )
             window_order.append((tie_breaker, "ASC NULLS LAST"))
 
         patient_corr = SQLBinaryOp(
@@ -2061,7 +2097,12 @@ class ListsMixin:
             cols_to_check = source_sql.columns
         elif inner_computed_cols is not None:
             cols_to_check = inner_computed_cols
-        if cols_to_check:
+        if cols_to_check and source_value_col is not None:
+            # FHIR4-125: the source carries `(patient_id, <element>)`. Project ONLY the
+            # element — the key is a per-row column, not part of the value, and DuckDB
+            # resolves a bare reference to a multi-column projection's FIRST column.
+            result_columns = [source_value_col]
+        elif cols_to_check:
             first_col = cols_to_check[0]
             is_passthrough = (
                 isinstance(first_col, SQLIdentifier)
@@ -2075,6 +2116,7 @@ class ListsMixin:
             columns=result_columns,
             from_clause=from_clause,
             where=where_sql,
+            joins=source_joins or None,
             order_by=order_by_clauses,
             limit=1,
         )

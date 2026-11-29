@@ -872,17 +872,45 @@
   every patient DISJOINT values, assert the whole answer per patient, and assert that
   another patient's values are ABSENT; a one-patient fixture or a subset assertion cannot see
   a cross product at all.
-  KNOWN GAP (pre-existing, unchanged in kind by this fix, out of scope): the LIST consumers
-  of an INLINE multi-source query read the wrong column — `Count(from "G" Y, "Ids" Z return
-  Y)` projects `Z.patient_id AS __cql_list_value` instead of the element `Y`, and
-  `First(<same>)` binder-fails on `Referenced table "Z" not found`. Both reproduce on
-  `a7c8fc41463`; they belong to the query-source projection, not to the correlation. The
-  TUPLE branch (a multi-source query with NO `return` clause over list sources) now receives
+  The sibling gap on the LIST consumers of an INLINE multi-source query (`Count`/`First` over
+  `from "G" Y, "Ids" Z return Y`) is FIXED — see the FHIR4-125 bullet below. The TUPLE branch
+  (a multi-source query with NO `return` clause over list sources) now receives
   the source tie too — `from "G" Y, "G2" W` went from 6 crossed pairs per patient to 3 — but
   its `list(...)` subquery is still not correlated to `_pt`, so every patient still answers
   every patient's tuples. That is the same `PATIENT_SCALAR` outer-correlation seam the
   parent commit closed with a wrapper, NOT the source tie; do not build the outer correlation
   into the tuple branch without checking that `_pt` is in scope where that branch is emitted.
+- **A list consumer of an INLINE multi-source query reads the row's ELEMENT, not its patient
+  key (FHIR4-125, 2026-11-29)**: a multi-source query's `return` materializes its rows as
+  `(patient_id, <value>)` (`expressions/_query.py`, the `_multi_return_sql` branch — patient_id
+  FIRST, because that is what `cte_manager._add_patient_id` prepends everywhere else), and every
+  list consumer then REBUILDS its own element list out of that shape. Two rebuilds assumed a
+  single-column projection: `_utils._coerce_query_rows_to_list` projected `columns[0]` and
+  DROPPED the other columns (so `Count(from "G" Y, "Ids" Z return Y)` answered 1 for a patient
+  with two names — the "list" was the patient's own deduplicated patient id), and
+  `_lists._translate_first_last_with_window` rebuilt its select from the source's
+  `FROM`/`WHERE` only, dropping the JOIN list while its correlation predicate stayed in the
+  WHERE (`Binder Error: Referenced table "Z" not found`), then read `<alias>.resource` for its
+  tie-breaker, which an element row does not have. The rule is now ONE predicate,
+  `_utils._row_element_column`: with ≥2 columns the element is the one that is not a
+  `patient_id` column (`columns[0]` is only the element while the select is single-column);
+  `_translate_first_last_with_window` additionally carries `joins` through and tie-breaks on
+  the element EXPRESSION. `First`/`Last` over a multi-source query of two RETRIEVES was the
+  same dropped-JOIN defect and works for the same reason. Referee:
+  `duckdb/tests/integration/test_fhir4_125_inline_multi_source_list_consumers.py` (inline ==
+  NAMED define per patient, disjoint per-patient values, the EXCLUDED values asserted, the
+  empty patient, the SQL shape, and the WP-35 list-literal control — 4 of its 6 tests red on
+  `3433120225a`). STILL BROKEN, and NOT this card (each reproduces before and after, in
+  `_functions.py` — another lane's file — or in the outer-correlation seam above):
+  `Length`/`Tail`/`Take` project `columns[0] AS _val` (`_functions._wrap_list_aggregate`),
+  `Min`/`Max`/`Sum`/`Avg` do the same AND aggregate without any patient correlation
+  (`_lists.py`'s aggregate-over-query branch has the column bug but its correlation gap is the
+  seam), `Skip`/`Take`/`IndexOf`/`Combine` on the inline spelling mis-parse the second ARGUMENT
+  as a third query source (`CROSS JOIN 1 AS` → ParserException), `singleton from` feeds a
+  2-column subquery to a scalar consumer, and `Distinct` reaches the right element but the
+  define wrap still nests it once and does not correlate it. Do NOT fix the column half alone
+  where the correlation half is missing: it turns an obvious patient-id answer into a
+  plausible cross-patient one.
 - **A fold's `let` and `where` apply to the source rows, not to the list (FHIR4-77,
   2026-11-27)**: each `let` of an aggregate is computed in its own derived-table level over
   the cross-joined sources (`__l0` … `__lN`); earlier lets are visible to later lets and to the

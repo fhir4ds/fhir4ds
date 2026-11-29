@@ -746,6 +746,35 @@ def _fold_body_accumulator_sql_type(body_cql_type: str | None) -> str | None:
     return _FOLD_ACCUMULATOR_SQL_TYPES.get(body_cql_type)
 
 
+def _is_patient_key_column(column) -> bool:
+    """True when *column* is a row's patient-key column rather than its ELEMENT.
+
+    A row-shaped select that already carries the patient key puts it FIRST — that is what
+    ``cte_manager._add_patient_id`` prepends — so a consumer that reads ``columns[0]`` to find
+    the element is reading the key on every one of those shapes (FHIR4-125).
+    """
+    if isinstance(column, SQLAlias):
+        return column.alias == "patient_id"
+    if isinstance(column, SQLQualifiedIdentifier):
+        return bool(column.parts) and column.parts[-1] == "patient_id"
+    if isinstance(column, SQLIdentifier):
+        return column.name == "patient_id"
+    return False
+
+
+def _row_element_column(columns):
+    """The ELEMENT column of a row-shaped select, or None when it is not unambiguous.
+
+    ``columns[0]`` is the element only while the select is single-column. A multi-source
+    query's ``return`` materializes ``(patient_id, <value>)`` (``_query.py``'s
+    ``_multi_return_sql`` branch), so the element is the one column that is not the key.
+    """
+    if len(columns) < 2:
+        return None
+    non_keys = [c for c in columns if not _is_patient_key_column(c)]
+    return non_keys[0] if len(non_keys) == 1 else None
+
+
 def _coerce_query_rows_to_list(node):
     """Convert a row-producing single-column query into a scalar DuckDB list."""
     inner_select = None
@@ -757,7 +786,13 @@ def _coerce_query_rows_to_list(node):
     if inner_select is None or not inner_select.columns:
         return node
 
-    first_col = inner_select.columns[0]
+    # FHIR4-125: a select that already carries the patient key (`(patient_id, value)`) is
+    # NOT single-column, and its `columns[0]` is the KEY. Projecting that made the element
+    # list hold patient ids: `Count(from "G" Y, "Ids" Z return Y)` answered 1 for a patient
+    # with two names because every element was their own (deduped) patient id. The element
+    # column is the one that is not the key.
+    _element_col = _row_element_column(inner_select.columns)
+    first_col = _element_col if _element_col is not None else inner_select.columns[0]
     if isinstance(first_col, tuple):
         first_expr = first_col[0]
     elif isinstance(first_col, SQLAlias):
