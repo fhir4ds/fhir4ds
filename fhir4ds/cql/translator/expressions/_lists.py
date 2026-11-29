@@ -1569,7 +1569,16 @@ class ListsMixin:
         """
         from ...parser.ast_nodes import Identifier as CQLIdentifier
 
-        if isinstance(node.source, CQLIdentifier):
+        # WP-32: the CTE path below reads `FROM "<name>"`, which only exists for
+        # a DEFINE. A list PARAMETER is also an Identifier but has no
+        # definition metadata, and went to that path too: `distinct "P List"`
+        # became `FROM "P List" AS _dq` — CatalogException "Table with name P
+        # List does not exist!" for the whole query. A parameter is answered
+        # below, from its declared type.
+        if (
+            isinstance(node.source, CQLIdentifier)
+            and node.source.name in self.context.definition_meta
+        ):
             name = node.source.name
             meta = self.context.definition_meta.get(name)
             if (
@@ -1631,6 +1640,26 @@ class ListsMixin:
             isinstance(_probe, SQLLiteral) and _probe.value is None
         ) or self._is_static_null_case(_probe):
             return SQLNull()
+
+        # WP-32: a list PARAMETER is a value, not a row source. Its declaration
+        # says `List<T>`, so its scalar translation IS the list — including a
+        # SUPPLIED value, which arrives as raw SQL text the list-shape
+        # recogniser cannot classify, and which the LIST() wrap at the end of
+        # this function would turn into an aggregate that cannot sit next to
+        # the patient column (BinderException "patient_id must appear in the
+        # GROUP BY clause") for every supplied value, empty or not.
+        if (
+            isinstance(node.source, CQLIdentifier)
+            and node.source.name in self.context.parameters
+        ):
+            _parameter = self.context.parameters[node.source.name]
+            _declared = str(getattr(_parameter, "cql_type", "") or "")
+            if not _declared.startswith("List<"):
+                raise TranslationError(
+                    f"CQL 'distinct' takes a list: parameter "
+                    f"\"{node.source.name}\" is declared {_declared or 'without a type'}."
+                )
+            return SQLFunctionCall(name='"Distinct"', args=[_probe])
 
         # Generic fallback: translate source as list, apply order-preserving Distinct macro
         source = self.translate(node.source, usage=ExprUsage.LIST)

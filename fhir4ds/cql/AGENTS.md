@@ -317,6 +317,24 @@
 
 ## Known Fragile Areas
 
+- **`distinct` over a list PARAMETER reads the parameter's value (WP-32, 2026-11-29)**:
+  `_translate_distinct_expression` (`expressions/_lists.py`) takes its CTE path (`FROM
+  "<name>" AS _dq`) only for a DEFINE (`name in context.definition_meta`). A parameter is
+  also an `Identifier`, and took that path too: `distinct "P List"` became `FROM "P List"` —
+  `CatalogException: Table with name P List does not exist!` for the whole query. A list
+  parameter is a VALUE: its declaration says `List<T>`, so its SCALAR translation is the
+  list (`"Distinct"([1, 2])`, `"Distinct"([3])`, `"Distinct"([])`), whatever was supplied.
+  Do not send it through the generic LIST-usage path: a SUPPLIED value arrives as raw SQL
+  text that `_is_list_returning_sql` cannot classify (it answers False for `[3]` and `[]`,
+  True for a default), so that path wraps it in a `LIST()` aggregate — `BinderException:
+  column "patient_id" must appear in the GROUP BY clause` for EVERY supplied value, empty
+  or not. `distinct <non-list parameter>` is a typed `TranslationError`. NOT this card
+  (WP-33, fhir4ds lane): any OTHER consumer of a supplied list parameter in list usage
+  (`Count("Q List")`; `exists("Q List")` lowers to `[] IS NOT NULL` = True). NOT this card
+  (WP-37): `exists(<function result>)` lowers to `<result> IS NOT NULL`, which is TRUE for
+  an empty list — `exists(distinct ({} as List<Integer>))` is True with no parameter
+  involved; pinned as a strict xfail in `test_wp32_distinct_list_parameter.py`.
+
 - **A list cast as a query source is the source it casts (WP-34 / WP-36,
   2026-11-29)**: where a query takes its source, `X as List<T>` is unwrapped to
   `X` itself, so the cast spelling iterates exactly what the bare reference
