@@ -2768,9 +2768,25 @@ class FunctionsMixin:
             # joining them all (three ids -> 'o1'). Route it through the same FHIR4-65
             # gate `in`/`contains` use, which materialises the WHOLE per-patient list.
             _combine_multi_row = self._multi_row_define_list(func.arguments[0])
+            # WP-30: an INLINE query source (`Combine([Patient] P return P.id,
+            # '|')`) lowered through `_query_rows_as_list` below with NO patient
+            # correlation — the private wrap copies the uncorrelated select
+            # verbatim, so every patient was answered from EVERY patient's rows
+            # (measured: 'p2|p1|p3' for all three patients; a male patient
+            # answered with the female patient's id). The list operators'
+            # source materializer builds the same per-patient list AND
+            # correlates CTE-backed sources, like Count/First/Length do.
+            _combine_query_list = (
+                self._list_operator_full_list_source(func.arguments[0])
+                if isinstance(func.arguments[0], Query)
+                else None
+            )
             if _combine_multi_row is not None:
                 combine_args[0] = _combine_multi_row
                 source_arg = _combine_multi_row
+            elif _combine_query_list is not None:
+                combine_args[0] = _combine_query_list
+                source_arg = _combine_query_list
             elif isinstance(source_arg, SQLSubquery) and isinstance(source_arg.query, SQLSelect):
                 combine_args[0] = _query_rows_as_list(source_arg.query)
             elif isinstance(source_arg, SQLSelect):

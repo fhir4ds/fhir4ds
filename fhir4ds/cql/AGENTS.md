@@ -317,6 +317,21 @@
 
 ## Known Fragile Areas
 
+- **A list operator's inline query source is correlated to the patient (WP-30,
+  2026-11-28)**: `Combine([Patient] P return P.id, '|')` wrapped its query source with
+  a private rows-to-list helper that copied the UNcorrelated select verbatim, so every
+  patient was answered from EVERY patient's rows (`'p2|p1|p3'` for all three patients; a
+  male patient answered with the female patient's id) — no error, a wrong answer.
+  Combine's query-source argument now goes through `_list_operator_full_list_source`
+  (`expressions/_lists.py`), the same correlated per-patient list that
+  `Count`/`First`/`Length` build; a later pass rewrites the correlation to the enclosing
+  row inside a query (`X.patient_id = O.patient_id`), and a patient-independent source
+  (a list-literal query) gets none. Rule: a rows-to-list wrap must never copy a query's
+  WHERE without the patient predicate — use the shared materializer, not a private one.
+  Still open: the un-parenthesized `Combine(from [Patient] P return P.id, '|')`
+  mis-parses (ParserException); the parenthesized spelling is the one that lowers.
+  Tests: `duckdb/tests/integration/test_wp30_combine_query_source_correlation.py`.
+
 - **The age operators take their CQL signatures (WP-27, 2026-11-28)**: CQL 1.5 §22.21
   `AgeInYearsAt(asOf)` has ONE argument — the age of the patient in context at that
   date — and `AgeInYears()` none. The DuckDB UDFs behind them are called
