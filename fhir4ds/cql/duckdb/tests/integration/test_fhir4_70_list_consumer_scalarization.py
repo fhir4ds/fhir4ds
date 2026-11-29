@@ -79,6 +79,7 @@ context Patient
 
 define "Ids": ([Condition] C return C.id) X
 define "Nums": ([Condition] C return 1) X
+define "NumsDistinct": from ({1, 2, 3}) N return N
 """
 
 _EPILOGUE = """
@@ -116,7 +117,13 @@ _CONSUMERS = {
     "FlattenIds": 'Flatten({"Ids"})',
     # already-correct consumers (regression guards, FHIR4-65 audit)
     "IdsCount": 'Count("Ids")',
+    # FHIR4-112: a plain `return` de-duplicates (CQL 1.5 §Query), so the three
+    # constant 1s of `Nums` collapse to ONE element and Sum answers 1. That is
+    # the spec answer, but it cannot show that Sum consumed the whole list — so
+    # `NumsDistinctSum` carries the completeness signal: three DISTINCT elements
+    # sum to 6, where a one-row read of the define answers 1, 2 or 3.
     "IdsSum": 'Sum("Nums")',
+    "NumsDistinctSum": 'Sum("NumsDistinct")',
     "IdsLength": 'Length("Ids")',
     "IdsExists": 'Exists("Ids")',
     "IdsDistinct": 'Count(Distinct("Ids"))',
@@ -368,7 +375,14 @@ def test_already_correct_consumers_still_see_the_whole_list():
     for label, _sql, by_patient in _run_both_engines():
         p1 = by_patient["p1"]
         assert p1["IdsCount"] == 3, f"{label}: Count(Ids)"
-        assert p1["IdsSum"] == 3, f"{label}: Sum(Nums) is 3 ones"
+        # `Nums` is `([Condition] C return 1) X` — three rows, all the constant 1.
+        # A plain `return` eliminates duplicate results (CQL 1.5 §Query), so the
+        # define's value is `[1]` and Sum is 1 (FHIR4-112).
+        assert p1["IdsSum"] == 1, f"{label}: Sum(Nums) is one de-duplicated 1"
+        assert p1["NumsDistinctSum"] == 6, (
+            f"{label}: Sum over three DISTINCT elements must be 6 — a one-row "
+            f"consumption of the define answers 1, 2 or 3"
+        )
         assert p1["IdsLength"] == 3, f"{label}: Length(Ids)"
         assert p1["IdsExists"] is True, f"{label}: Exists(Ids)"
         assert p1["IdsDistinct"] == 3, f"{label}: Count(Distinct(Ids))"

@@ -9368,15 +9368,58 @@ bodies keep the CTE scan, which carries the per-patient correlation. NOT A BUG
 (eventually): `'c1' in <retrieve-backed define>` still dangles on that surface —
 identical at HEAD, because the FHIR4-109 CTE is the shared list by design.
 
-SEPARATE, PRE-EXISTING (observed here, deliberately NOT fixed): implicit
-`return` de-duplication never fires for ANY query-form definition. The parser
-wraps a definition body that is a query in an OUTER single-source `Query`, so
-`_return_clause_is_distinct`'s `root_ast is node` test is false for the inner
-query that carries the return clause — `from ({3,1,3,2}) D return D` keeps the
-duplicate (as does `define R: ([Condition] C return C.status) X` on a shape this
-card never touched). Turning it on changes the SQL of every query define, so it
-needs its own card and the FHIR4-136 root-scoping doctrine in hand. Pinned
-`xfail(strict=False)`.
+RESOLVED by FHIR4-112 (2026-11-28): implicit `return` de-duplication now fires
+for EVERY query-form definition. `_return_clause_is_distinct` asks
+`_is_definition_root_query`, which answers the real question — *is this select
+the one that materialises a DEFINE's value?* — in TWO places, because a define is
+evaluated in two:
+
+1. the definition root, through the parser's TRANSPARENT wrapper
+   (`_is_transparent_query_wrapper`: a single-source `Query` with no clause of
+   its own). The parser's wrapper for a `from`-led body is
+   `Query(alias='', …)` whose sole source expression is the query carrying the
+   `return`, so `root_ast is node` could never see it; the wrapper is descended
+   exactly ONE level and only when it is transparent. The same test recognises
+   the alias-only user spelling `( <query> ) X`. A wrapper with ANY clause of
+   its own (where/sort/let/aggregate/with/return) is NOT transparent and keeps
+   the suppression.
+2. the body of ANY definition, because consumers INLINE a define's body instead
+   of reading its CTE — `Count("<query define>")` re-translates the body into the
+   aggregate's source, so the de-duplicated LENGTH is otherwise invisible (the
+   CMS136 `Count(…) >= 2` shape). The inlined select is still the DEFINE's
+   select, so the DISTINCT lands at a materialisation boundary either way.
+
+WARNING — do not widen this to "any query". What stays suppressed is a query
+that is an OPERAND: CMS56's
+`exists( ( "THA" THAProcedure return THAProcedure.performed.toInterval() ) TotalHip
+with … )` breaks if its inner select becomes DISTINCT (54/58, QI gate 46/47), and
+it is nobody's definition body. `test_fhir4_112_return_dedup.py` pins both
+halves. `return all` is untouched everywhere (`distinct=False` answers before the
+root question is asked).
+
+MEASURED blast radius: 121-measure population-SQL digest (CTE-order-normalised,
+`PYTHONHASHSEED=0`) — 2 of 121 measures changed, both CMS1017 (+18 bytes: two
+`SELECT DISTINCT` insertions), because only 2 defines per corpus are a
+SINGLE-source `from`-led query with a plain `return`. The other 43 (qi-core) / 56
+(us-core) `from`-led plain-`return` defines are multi-source, where the parser
+LIFTS the clauses onto the outer query — they were already the definition root
+and already de-duplicated. CMS56/CMS136/CMS506/CMS190 population SQL is
+byte-identical. DQM qi-core-2025 47/47 and us-core-2025 74/74, 33,907 result
+cells with ZERO content changes.
+
+A DEFINITION-BODY query with a duplicate-bearing projection now returns FEWER
+elements, so consumers that COUNT or SUM it change: `define Nums:
+([Condition] C return 1) X` is `[1]`, not `[1,1,1]`, and `Sum("Nums")` is 1 —
+which is the spec answer, and `test_fhir4_70`'s pinned 3 was updated with a
+distinct-valued control (`NumsDistinct`) so the list-completeness claim it exists
+for survives. DOCUMENTED BOUNDARY (pinned `xfail(strict=False)`): a query written
+INLINE as a function argument (`Count(from ({3,1,3,2}) D return D)`) is not a
+definition body and still counts its duplicates — the spec answer there is 3, and
+fixing it would put DISTINCT on an inner query select, i.e. the CMS56 shape.
+
+Tests: `duckdb/tests/integration/test_fhir4_112_return_dedup.py` (values, the
+`Count(…) >= 2` predicate, the emitted-DISTINCT shape, and the two suppression
+pins) plus the FHIR4-92 `xfail` it turns green.
 
 Tests: `duckdb/tests/integration/test_fhir4_92_scalar_query_source.py`
 (multiset assertions only — a multi-row define's list is materialised per

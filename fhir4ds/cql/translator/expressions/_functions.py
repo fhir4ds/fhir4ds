@@ -1080,6 +1080,21 @@ class FunctionsMixin:
                 agg_col = SQLCast(expression=col_ref, target_type="DOUBLE", try_cast=True)
 
             aggregate_expr: SQLExpression = SQLFunctionCall(name=agg_func, args=[agg_col])
+            if agg_key == "list" and inner_query.distinct and not inner_query.order_by:
+                # A DISTINCT source select has no defined row order (de-duplication
+                # is hash-ordered), so the ORDER-SENSITIVE consumers built on this
+                # aggregate — First/Last/Tail/Take/Skip/the indexer — would answer
+                # differently on the same data, across engines and across runs.
+                # Order the projection by the element, the same rule
+                # `_coerce_query_rows_to_list` already applies to a de-duplicated
+                # projection (FHIR4-112; before de-duplication this aggregate
+                # inherited the unnest order, which was equally unspecified but
+                # happened to be deterministic).
+                aggregate_expr = SQLFunctionCall(
+                    name=agg_func,
+                    args=[agg_col],
+                    order_by=[(col_ref, "ASC")],
+                )
             if agg_key == "bool_and":
                 aggregate_expr = SQLFunctionCall(
                     name="COALESCE",

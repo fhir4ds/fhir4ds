@@ -5225,20 +5225,111 @@ class QueryMixin:
         """Handle IntervalTypeSpecifier - interval type references."""
         return SQLNull()
 
+    @staticmethod
+    def _is_transparent_query_wrapper(query) -> bool:
+        """True when a ``Query`` contributes NOTHING but an alias binding.
+
+        Two AST shapes wrap a definition body that is itself a query, and both
+        are transparent — the value of the wrapper IS the value of its sole
+        source expression:
+
+        * the PARSER's wrapper for a ``from``-led body.  ``parse_query`` enters
+          ``parse_query_source`` → ``parse_primary_expression`` → the own
+          ``from`` branch, so ``define D: from ({1,2}) X return X`` arrives as
+          ``Query(alias='', …)`` whose single source expression is the query
+          that carries the ``return``;
+        * the alias-only wrapper a user can write, ``( <query> ) X``, which
+          applies no clause of its own.
+
+        A wrapper with ANY clause of its own is not transparent: it changes the
+        value (``where``/``aggregate``/``sort``/``let``/``with``) or produces a
+        new one (``return``), and its source query is then an INNER query whose
+        DISTINCT would leak (see ``_return_clause_is_distinct``).
+        """
+        from ...parser.ast_nodes import Query as _QueryAST
+
+        if not isinstance(query, _QueryAST):
+            return False
+        if query.return_clause is not None or query.where is not None:
+            return False
+        if query.sort is not None or query.aggregate is not None:
+            return False
+        if query.let_clauses or query.with_clauses or query.relationships:
+            return False
+        return not isinstance(query.source, (list, tuple))
+
+    def _matches_definition_root(self, root_ast, node) -> bool:
+        """True when *node* is *root_ast*, or the query a transparent wrapper wraps."""
+        if root_ast is node:
+            return True
+        if not self._is_transparent_query_wrapper(root_ast):
+            return False
+        return getattr(root_ast.source, "expression", None) is node
+
+    def _is_definition_root_query(self, node) -> bool:
+        """True when ``node`` IS the query that defines a definition's value.
+
+        Two questions, both about the same thing — *is this select the one that
+        materialises a define's value?* — because a define is evaluated in two
+        places:
+
+        * the CURRENT definition's root AST, which is what
+          ``root_ast is node`` answered.  The parser wraps a ``from``-led
+          definition body in a transparent outer query
+          (``_is_transparent_query_wrapper``), so the query that actually
+          carries the ``return`` clause is never identity-equal to the root AST
+          and the wrapper is descended exactly ONE level, and only when it is
+          transparent.  A genuinely nested query keeps the suppression.
+        * the body of ANY other definition, because consumers INLINE a define's
+          body instead of reading its CTE — ``Count("<query define>")``
+          re-translates the body into the aggregate's source, and the CTE the
+          implicit default already de-duplicated is not what the consumer sees.
+          Without this half the de-duplicated LENGTH is invisible, which is
+          precisely the CMS136 ``fcd9a2f3`` ``Count(…) >= 2`` shape this rule
+          exists to protect (two same-day encounters must collapse to one, or
+          Numerator flips to true).
+
+        The inlined body's select is still the DEFINE's select — it materialises
+        that define's value list — so the DISTINCT lands at a materialisation
+        boundary either way.  What stays suppressed is the CMS56 shape: a query
+        that is an OPERAND (``exists( (…) THAProcedure return … ) TotalHip with
+        … )``), which is nobody's definition body.
+        """
+        asts = getattr(self.context, "_definition_cql_asts", None)
+        if not asts:
+            return False
+        current_definition = getattr(self.context, "_current_definition", None)
+        root_ast = asts.get(current_definition) if current_definition else None
+        if self._matches_definition_root(root_ast, node):
+            return True
+        return any(
+            self._matches_definition_root(other, node)
+            for other in asts.values()
+            if other is not root_ast
+        )
+
     def _return_clause_is_distinct(self, node) -> bool:
         """True when this query's ``return`` de-duplicates its tuples.
 
         CQL 1.5 §Query: ``return all`` keeps duplicates, while ``return`` and
         ``return distinct`` eliminate them.  The IMPLICIT default of a plain
-        ``return`` is only honoured at a definition ROOT, where the query
-        materialises into a CTE (``SELECT DISTINCT patient_id, value``): a
-        nested query select keeps its DISTINCT when its alias is inlined, and
-        that leaks into scalar property extractions —
-        ``intervalStart((SELECT DISTINCT …))`` over a multi-row set changes
-        shape and breaks ``with … such that`` correlation (CMS56 54/58, QI gate
-        46/47).  An EXPLICIT ``return distinct`` always de-duplicates, even
-        nested (CMS506 counts distinct opioid medications inside a where
+        ``return`` is honoured only where a DEFINE's value is produced — its own
+        CTE (``SELECT DISTINCT patient_id, value``) or the select a consumer
+        inlines that CTE's body into.  A query that is merely an OPERAND keeps
+        the suppression: its DISTINCT would ride into scalar property
+        extractions — ``intervalStart((SELECT DISTINCT …))`` over a multi-row set
+        changes shape and breaks ``with … such that`` correlation (CMS56 54/58,
+        QI gate 46/47).  An EXPLICIT ``return distinct`` always de-duplicates,
+        even nested (CMS506 counts distinct opioid medications inside a where
         clause).
+
+        The definition root is recognised THROUGH the parser's transparent
+        wrapper (``_is_definition_root_query``), which is what makes the
+        implicit default fire for a ``from``-led query define at all (FHIR4-112).
+        De-duplication still lands where the define MATERIALISES — the wrapper
+        contributes no select of its own, so the DISTINCT is emitted on the
+        definition's body select, never on a nested query that is merely an
+        operand of some larger expression.
 
         Single source of truth for both the single-source and multi-source
         query lowering paths.
@@ -5250,13 +5341,7 @@ class QueryMixin:
             return True
         if not getattr(return_clause, "distinct", False):
             return False
-        current_definition = getattr(self.context, "_current_definition", None)
-        root_ast = (
-            getattr(self.context, "_definition_cql_asts", {}).get(current_definition)
-            if current_definition
-            else None
-        )
-        return root_ast is node
+        return self._is_definition_root_query(node)
 
     @staticmethod
     def _value_projection_column(select) -> Tuple[bool, Any]:

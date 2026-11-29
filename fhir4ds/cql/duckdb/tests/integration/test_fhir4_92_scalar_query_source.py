@@ -188,7 +188,13 @@ class TestABareAliasReturnOverAListSourceIsAList:
             # One row per ELEMENT (the `return all` twin's shape, and the element-rows
             # doctrine CQL-19 established for every query define).
             assert shape.name == "PATIENT_MULTI_VALUE", shape
-            assert "SELECT _pt.patient_id, D AS value FROM (SELECT unnest([3, 1, 2]) AS D)" in sql, sql
+            # FHIR4-112: a plain `return` de-duplicates at the definition root,
+            # including through the parser's transparent `from`-led wrapper, so the
+            # body select is DISTINCT (with no duplicates present it is a no-op).
+            assert (
+                "SELECT DISTINCT _pt.patient_id, D AS value "
+                "FROM (SELECT unnest([3, 1, 2]) AS D)" in sql
+            ), sql
             # The scalar-subquery form that produced the card's error must be gone.
             assert "(SELECT D FROM (SELECT unnest(" not in sql, sql
             _load(con)
@@ -257,21 +263,17 @@ class TestReturnDuplicatesAreNotCollapsed:
             for pid in _CONDITIONS:
                 assert _elements(kept[pid], pid) == Counter(["1", "2", "3", "3"]), pid
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason=(
-            "PRE-EXISTING and separate from FHIR4-92: implicit `return` de-duplication never "
-            "fires for ANY query-form definition. The parser wraps a definition body that is "
-            "a query in an outer single-source Query, so `_return_clause_is_distinct`'s "
-            "`root_ast is node` test is false for the inner query that actually carries the "
-            "return clause — `define R: ([Condition] C return C.status) X` keeps duplicate "
-            "statuses today as well, on a shape this card never touched. Deliberately NOT "
-            "fixed here: the FHIR4-136 doctrine makes root-scoping load-bearing, and turning "
-            "it on for every query define changes corpus SQL."
-        ),
-    )
     def test_a_plain_return_over_a_list_source_de_duplicates(self):
-        """CQL 1.5 §Query: a plain `return` eliminates duplicate results."""
+        """CQL 1.5 §Query: a plain `return` eliminates duplicate results.
+
+        This was pinned `xfail` when FHIR4-92 landed: implicit de-duplication never fired for
+        ANY query-form definition, because the parser wraps a `from`-led body in an outer
+        single-source `Query` and `_return_clause_is_distinct` tested the root with
+        `root_ast is node`. FHIR4-112 recognises the root THROUGH that wrapper (and through
+        the alias-only `( <query> ) X` form), so the implicit default now fires where the
+        define materialises. The suppression it must not weaken — a query that is an OPERAND
+        rather than a definition body — is pinned in `test_fhir4_112_return_dedup.py`.
+        """
         for con in _engines():
             deduped = _result(con, "", "from ({3, 1, 3, 2}) D return D")
             for pid in _CONDITIONS:
