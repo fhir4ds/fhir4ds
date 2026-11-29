@@ -979,7 +979,7 @@ def _optimize_raw_fhirpath_resource_calls(
             return match.group(0)
         column_info = None
         for info in registry.get_columns(cte_name).values():
-            if info.fhirpath == path:
+            if info.answers(path):
                 column_info = info
                 break
         if not column_info:
@@ -1177,7 +1177,7 @@ def _try_optimize_fhirpath_call(
     # Look up the column in the registry
     column_info = None
     for info in registry.get_columns(cte_name).values():
-        if info.fhirpath == path:
+        if info.answers(path):
             column_info = info
             break
     column_name = column_info.column_name if column_info else None
@@ -1255,7 +1255,7 @@ def _try_optimize_scalar_subquery_fhirpath_call(
 
     column_info = None
     for info in registry.get_columns(source_cte).values():
-        if info.fhirpath == path:
+        if info.answers(path):
             column_info = info
             break
     if not column_info:

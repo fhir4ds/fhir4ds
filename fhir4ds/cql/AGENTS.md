@@ -335,6 +335,31 @@
   an empty list — `exists(distinct ({} as List<Integer>))` is True with no parameter
   involved; pinned as a strict xfail in `test_wp32_distinct_list_parameter.py`.
 
+- **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
+  ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the
+  indexer, and interval-boundary extraction over a built list — must not depend
+  on the output order of a `SELECT DISTINCT` / `GROUP BY` / hash-joined source.
+  De-duplication is the likeliest trigger, because `SELECT DISTINCT` has no
+  defined order and DuckDB's parallel hash aggregate emits groups in whatever
+  order its threads finish. Cite the measured case: the first version of the
+  FHIR4-112 fix made `list()` over a DISTINCT source hash-ordered, and `Tail`
+  answered py `[1,3]` vs native `[3,2]` on identical data; it was caught by
+  `test_list_part2_parity` and fixed by ordering the aggregate's elements —
+  measured to touch 0 of 121 corpus aggregates. **This still bites the
+  query-`return` form**: `define "Codes": [Observation] O return O.code.coding.code`
+  lowers to `(SELECT COALESCE(LIST(value), []) FROM "<distinct source>" WHERE
+  ...)` with no `ORDER BY`, so `First("Codes")` measured 6 DIFFERENT answers over
+  6 repeats of one query (`threads=1` is deterministic; the default thread pool
+  is not, and different patients get different orders inside one result).
+  DETECTION HEURISTIC: a `list()` aggregate over a DISTINCT/GROUP BY source with
+  no ORDER BY that feeds an order-sensitive operator. **Corpus greenness is not
+  evidence here** — a permutation changes a measure's answer only when the
+  consumer bound is order-sensitive and its values differ, so the referee is
+  cross-engine plus repeated-run comparison (FHIR4-110's content digests exist
+  for exactly this purpose). Pin:
+  `fhir4ds/cql/duckdb/tests/integration/test_order_hash_invariant_fhir4_123.py`
+  (a `threads=1` control that passes, plus a strict `xfail` invariant that
+  announces the gap and will fail as XPASS when determinism lands).
 - **A list cast as a query source is the source it casts (WP-34 / WP-36,
   2026-11-29)**: where a query takes its source, `X as List<T>` is unwrapped to
   `X` itself, so the cast spelling iterates exactly what the bare reference
@@ -9566,3 +9591,49 @@ us-core-2025 74/74, and the 121-measure population-SQL digest diff (0 diffs,
 is VACUOUS here — instrumenting `_query_source_contributes_elements` over all
 121 measures shows 10 consultations and ZERO True answers (CMS1218, CMS832), so
 no measure takes this path; the digest proves "nothing else moved", not coverage.
+
+## FHIR4-113(ii) — a precomputed column answers only the paths it OWNS (2026-11-29)
+
+`ColumnRegistry.lookup` compared `ColumnInfo.fhirpath == fhirpath` while
+`cte_builder` stored `fhirpath=", ".join(col_def.paths)`, so a column built from
+more than one path could never be found and navigation fell back to an inline
+`fhirpath_text`. Two halves fix it, and the SECOND is what makes the first
+sound:
+
+1. `ColumnInfo.paths: tuple[str, ...]` + `ColumnInfo.answers()`; `lookup` and
+   the three `retrieve_optimizer` path-matching sites now use it. The
+   `(self.fhirpath,)` fallback keeps any `ColumnInfo` built without `paths`
+   (older constructions, tests) behaving exactly as before.
+2. `column_generation._sanctioned_paths_for_column` keeps a path out of a
+   column's group unless `fhir_schema._type_config["column_to_fhir_paths"]`
+   authorises it for that name (with `[x]` as a choice wildcard).
+
+WHY (2) IS LOAD-BEARING — the ticket's stated cause was wrong, and acting on it
+would have shipped a wrong-value bug. Multi-path groups are NOT choice arms:
+choice arms map to DISTINCT column names (`valueQuantity` -> `value_quantity`,
+`effectiveDateTime` -> `effective_date`), so no genuine alternative-selector
+multi-path column exists. They are LAST-SEGMENT COLLISIONS from
+`property_to_column_name` (which reduces a path to its last segment):
+`gender` and `contact.gender` both become `gender`; `code` and `component.code`
+both become `code`. `is_valid_precomputed_column` cannot see this — it validates
+the column NAME for the resource type, not whether a PATH belongs to that name —
+so the writer COALESCEd unrelated elements into one column:
+
+    COALESCE(fhirpath_text(r,'contact.gender'), fhirpath_text(r,'gender'))
+
+For a patient whose contact has a different gender that column returns the
+CONTACT's (measured: `male` where `gender` is `female`). Eight such groups exist
+across the R20 schema (Condition.code, Coverage.type, Encounter.status,
+Encounter.type, MedicationDispense.type, Observation.code, Patient.gender,
+Task.type). Ticket-suggested membership matching alone would have served all
+eight from these columns. After (2) `gender` becomes a truthful single-path
+column, so it is REACHABLE — the emitted SQL is `P.gender` instead of
+`fhirpath_text(P.resource, 'gender')` — and it serves the patient's own gender.
+
+The single-path case was always correct and is the reason the collision stayed
+invisible: `lookup`'s equality test never matched the joined string, so the
+fallback produced the right answer at the cost of the column's work. A corpus
+digest therefore cannot distinguish "column unused" from "column correct".
+Pins: `fhir4ds/cql/tests/unit/test_column_registry_multipath_fhir4_113.py`
+(6 tests; 5 of them fail on the pre-fix tree, including the value assertion that
+serves `male` instead of `female` there).
