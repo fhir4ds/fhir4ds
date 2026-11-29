@@ -3775,6 +3775,13 @@ class FunctionsMixin:
                 _coerced = _cql_rows(_leaf_sql)
                 if _coerced is not _leaf_sql:
                     _leaf_sql = _coerced
+                # FHIR4-115: a leaf that is a QUERY de-duplicates its own result (CQL 1.5.3
+                # "a query returns a list of distinct results"). This IS the list boundary for
+                # `Count(<query>)`: `_collect_union_leaves` accepts a bare Query, so a
+                # single-source count lands here and the SQL UNION never runs (there is one
+                # branch), leaving every duplicate. For a real union the DISTINCT is still
+                # per-leaf, which is where the spec puts it.
+                _leaf_sql = self._dedup_query_result_list(_leaf, _leaf_sql)
                 if not _is_list_returning_sql(_leaf_sql):
                     _ok = False
                     break
@@ -3811,6 +3818,39 @@ class FunctionsMixin:
         # an aggregate inside WHERE clauses and breaks DuckDB.
         if isinstance(arg, DistinctExpression) and isinstance(arg.source, CQLQuery):
             source_sql = self.translate(arg.source, usage=ExprUsage.LIST)
+            _distinct_elems = self._static_list_element_types(arg.source)
+            # FHIR4-115: `distinct` is CQL equality (§10.2 -> §12.1), and COUNT(DISTINCT col)
+            # is a VALUE hash — `Count(distinct (from ({100 'cm', 1 'm'}) Q return Q))`
+            # answered 2 where the list has ONE element. FHIR4-118 decides the mechanism by
+            # element TYPE (`_distinct_fn_for`): the hash where raw comparison already agrees
+            # with CQL equality (Integer/Long/Decimal/String/Boolean/Date/Time — CMS117's
+            # `date from …` lists keep the fast path), the CQL-aware `"Distinct"` macro where
+            # it does not, and for a subquery's UNKNOWN element types correctness wins.
+            if self._distinct_fn_for(_distinct_elems) != "list_distinct":
+                # Patient-correlated element list, built by the SAME helper the aggregate
+                # branches use (`_wrap_list_aggregate("list", …)` is what injects the
+                # `patient_id` predicate) — a list built another way would de-duplicate
+                # every patient's rows together.
+                _wrapped = self._wrap_list_aggregate("list", source_sql)
+                if _wrapped is not None:
+                    distinct_list = SQLFunctionCall(name='"Distinct"', args=[SQLFunctionCall(
+                        name="COALESCE", args=[_wrapped, SQLArray(elements=[])],
+                    )])
+                    if name.lower() == "count":
+                        filtered = SQLFunctionCall(
+                            name="list_filter",
+                            args=[distinct_list, SQLLambda(param="_v", body=SQLUnaryOp(
+                                operator="IS NOT NULL",
+                                operand=SQLIdentifier(name="_v"),
+                                prefix=False,
+                            ))],
+                        )
+                        return self._count_non_null(filtered)
+                    dispatched = self._translate_list_aggregate_dispatch(
+                        name, distinct_list, _distinct_elems,
+                    )
+                    if dispatched is not None:
+                        return _maybe_negate(dispatched)
             result = self._wrap_list_aggregate(agg_func, source_sql)
             if result is not None:
                 # Inject DISTINCT into the aggregate function
@@ -3890,18 +3930,43 @@ class FunctionsMixin:
 
         if isinstance(arg, CQLQuery):
             source_sql = self.translate(arg, usage=ExprUsage.LIST)
+
+            def _query_element_list():
+                """The query's result as a per-patient element LIST — de-duplicated per the spec.
+
+                FHIR4-115: CQL 1.5.3 (Author's Guide, Queries -> Shaping) — "By default, a query
+                returns a list of distinct results, suppressing duplicates."  A query's RESULT is
+                a list, so an aggregate that consumes the query directly IS a list boundary:
+                `Count(from ({1,1,2,3,3}) D return D)` is 3 and `Sum` is 6, not 10.
+
+                TWO constraints decide the shape, and both are load-bearing:
+
+                * the list must come from `_wrap_list_aggregate("list", …)` — that is what injects
+                  the per-patient correlation, and a list built any other way aggregates every
+                  patient's rows (`Min(<query>)` then answers patient 2 with patient 1's value);
+                * the de-duplication goes on the LIST, never on the query's inner select — the
+                  CMS56 shape (`intervalStart((SELECT DISTINCT …))` over a multi-row set answers
+                  something else) and never around the ROW select, which is a scalar subquery
+                  over many rows.
+
+                Every branch below builds its list here, so the three aggregate families
+                (Quantity-aware, exact-typed numeric, generic) cannot drift apart.
+                """
+                wrapped = self._wrap_list_aggregate("list", source_sql)
+                if wrapped is None:
+                    return None
+                return self._dedup_query_result_list(arg, SQLFunctionCall(
+                    name="COALESCE", args=[wrapped, SQLArray(elements=[])],
+                ))
+
             # CQL-20 SKEPTIC QA-001/QA-002: Quantity-returning queries
             # (`from [Observation] O return O.value as Quantity`) must use the
             # unit-aware Quantity aggregate helpers — row aggregates over the
             # raw quantity JSON compare/sort lexicographically (Min({120,80})
             # returned 120) and TRY_CAST(JSON AS DOUBLE) silently nulls.
             if self._static_list_element_types(arg) == {"Quantity"}:
-                wrapped = self._wrap_list_aggregate("list", source_sql)
-                if wrapped is not None:
-                    quantity_list = SQLFunctionCall(
-                        name="COALESCE",
-                        args=[wrapped, SQLArray(elements=[])],
-                    )
+                quantity_list = _query_element_list()
+                if quantity_list is not None:
                     dispatched = self._translate_list_aggregate_dispatch(
                         name, quantity_list, {"Quantity"},
                     )
@@ -3939,14 +4004,22 @@ class FunctionsMixin:
             # returned 0.30000000000000004 instead of the exact 0.3.
             _query_elems = self._static_list_element_types(arg)
             if _query_elems and _query_elems <= {"Integer", "Long", "Decimal"}:
-                wrapped = self._wrap_list_aggregate("list", source_sql)
-                if wrapped is not None:
-                    numeric_list = SQLFunctionCall(
-                        name="COALESCE",
-                        args=[wrapped, SQLArray(elements=[])],
-                    )
+                numeric_list = _query_element_list()
+                if numeric_list is not None:
                     dispatched = self._translate_list_aggregate_dispatch(
                         name, numeric_list, _query_elems,
+                    )
+                    if dispatched is not None:
+                        return _maybe_negate(dispatched)
+            # FHIR4-115: aggregates whose answer changes under de-duplication and that the LIST
+            # dispatcher can serve were handled above (through `_query_element_list`); the rest
+            # (AllTrue/AnyTrue/AllFalse/AnyFalse) keep the row aggregate, where de-duplication
+            # cannot change the answer.
+            if self._return_clause_deduplicates(arg):
+                _deduped = _query_element_list()
+                if _deduped is not None:
+                    dispatched = self._translate_list_aggregate_dispatch(
+                        name, _deduped, self._static_list_element_types(arg),
                     )
                     if dispatched is not None:
                         return _maybe_negate(dispatched)

@@ -1536,6 +1536,16 @@ class ListsMixin:
             col = "value"
             if meta:
                 col = "resource" if meta.has_resource else (meta.value_column or "value")
+            # FHIR4-115: `distinct` is CQL equality (§10.2 -> §12.1), so the mechanism is chosen
+            # by ELEMENT TYPE (FHIR4-118) exactly as in the literal and aggregate spellings —
+            # a value hash where raw comparison already agrees with CQL equality, the CQL-aware
+            # `"Distinct"` macro where it does not (and for unknown types, correctness wins).
+            # Before this, the alias spelling was the last `list_distinct` bypass:
+            # `Length(distinct "<rows define>")` over `{100 'cm', 1 'm'}` answered 2.
+            _distinct_elems = None
+            _cql_type = str(getattr(meta, "cql_type", "") or "")
+            if _cql_type.startswith("List<") and _cql_type.endswith(">"):
+                _distinct_elems = {_cql_type[len("List<"):-1]}
             _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
             # Build: list_distinct((SELECT COALESCE(LIST(cte.col), []) FROM cte WHERE cte.patient_id = outer.patient_id))
             # Wrap the SELECT in SQLSubquery inside SQLFunctionCall so the CTE builder
@@ -1562,7 +1572,7 @@ class ListsMixin:
                 ),
             )
             return SQLFunctionCall(
-                name="list_distinct",
+                name=self._distinct_fn_for(_distinct_elems),
                 args=[SQLSubquery(query=inner_select)]
             )
 
@@ -2836,6 +2846,23 @@ class ListsMixin:
         return gate(node)
 
     def _list_operator_full_list_source(self, node) -> Optional[SQLExpression]:
+        """FHIR4-115: the per-patient list of a list-operator source, de-duplicated when the spec says so.
+
+        A query consumed directly as a LIST never reaches a materialisation boundary, so FHIR4-112's
+        de-duplication did not apply to it and ``Tail(from ({1,1,2,3,3}) D return D)`` kept every
+        duplicate. CQL 1.5.3 says "By default, a query returns a list of distinct results,
+        suppressing duplicates", and the query's RESULT is a list — so the de-duplication belongs
+        here, where the consumer builds it. NOT as DISTINCT on the inner select: that is the CMS56
+        shape.
+
+        ``_dedup_query_result_list`` owns the rule; this is the list-operator call site of it. Only
+        a query whose return clause de-duplicates is wrapped; ``return all`` and literal/stored
+        lists pass through untouched.
+        """
+        result = self._list_operator_full_list_source_raw(node)
+        return self._dedup_query_result_list(node, result)
+
+    def _list_operator_full_list_source_raw(self, node) -> Optional[SQLExpression]:
         """CQL-19 EXPLORER QA-002: materialize retrieve-shaped list-operator
         operands into the per-patient element list.
 

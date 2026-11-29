@@ -5343,6 +5343,71 @@ class QueryMixin:
             return False
         return self._is_definition_root_query(node)
 
+    def _return_clause_deduplicates(self, node) -> bool:
+        """FHIR4-115: does THIS query's own ``return`` clause eliminate duplicates?
+
+        The LOCAL question, with no root scoping. ``_return_clause_is_distinct`` answers a different
+        one — *where may a DISTINCT be emitted* (a materialisation boundary, FHIR4-112) — and it is
+        deliberately False for an inline query, because an inner ``SELECT DISTINCT`` is the shape
+        that once cost CMS56 58/58 -> 54/58. A consumer that BUILDS the list itself can apply the
+        de-duplication at its own boundary, and needs to know whether the spec asks for it.
+
+        The parser wraps a ``from``-led query in a TRANSPARENT outer query whose sole source is the
+        query carrying the ``return`` (``_is_transparent_query_wrapper``), so
+        ``Count(from ({1,1,2,3,3}) D return D)`` reaches the aggregate as
+        ``Query(return_clause=None) -> Query(return_clause=…)``.  Asking only the outer node
+        answered "no de-duplication" for every ``from``-led spelling, which is the shape the
+        corpus writes.  The wrapper's value IS its inner query's value, so the question is
+        inherited through exactly one transparent wrapper — the same one-level descent
+        ``_is_definition_root_query`` makes, and a wrapper with any clause of its own still
+        answers for itself only.
+        """
+        clause = getattr(node, "return_clause", None)
+        if clause is None:
+            inner = self._transparent_wrapper_inner_query(node)
+            if inner is None:
+                return False
+            return self._return_clause_deduplicates(inner)
+        return bool(getattr(clause, "explicit_distinct", False) or getattr(clause, "distinct", False))
+
+    def _transparent_wrapper_inner_query(self, node):
+        """The query a transparent wrapper wraps, or None (FHIR4-115).
+
+        ``_is_transparent_query_wrapper`` owns the definition of "transparent"; this returns the
+        inner node so callers can ask questions about the query that actually carries the clauses.
+        """
+        if not self._is_transparent_query_wrapper(node):
+            return None
+        inner = getattr(getattr(node, "source", None), "expression", None)
+        if inner is None or inner is node:
+            return None
+        return inner
+
+    def _dedup_query_result_list(self, node, list_sql):
+        """FHIR4-115: apply a de-duplicating query's ``return`` at the LIST boundary.
+
+        THE boundary rule.  CQL 1.5.3 (Author's Guide, Queries -> Shaping): "By default, a query
+        returns a list of distinct results, suppressing duplicates."  A query's RESULT is a list,
+        so the de-duplication belongs to whoever builds that list — never to an inner
+        ``SELECT DISTINCT`` (the CMS56 shape: ``intervalStart((SELECT DISTINCT …))`` over a
+        multi-row set changes what a scalar subquery answers).
+
+        FHIR4-112 put the rule at the two places a define's value is MATERIALISED.  A query that is
+        consumed directly as a list is materialised by its CONSUMER instead — ``Count(from
+        ({1,1,2,3,3}) D return D)`` — so this helper is called by each consumer that turns a query's
+        rows into a list.  ``list_sql`` must already BE the list; the de-duplication is applied on
+        top of it, using the CQL-equality ``"Distinct"`` macro (FHIR4-118) because ``{100 'cm',
+        1 'm'}`` is ONE element: a hash would keep both.
+
+        ``return all`` and every non-query source pass through untouched, and a statically-null list
+        stays null (the macro's own ``CASE WHEN lst IS NULL THEN NULL``).
+        """
+        if list_sql is None:
+            return None
+        if not self._return_clause_deduplicates(node):
+            return list_sql
+        return SQLFunctionCall(name='"Distinct"', args=[list_sql])
+
     @staticmethod
     def _value_projection_column(select) -> Tuple[bool, Any]:
         """Detect a query source whose inner select projects a VALUE.

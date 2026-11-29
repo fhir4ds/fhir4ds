@@ -483,6 +483,7 @@ define "InArithmetic": Count(7) + 1
 define "InConditional": if Count("N") = 1 then 10 else 20
 define "InQueryWhere": Count({1, 2} X where Count(X) > 0 return X)
 define "PerElement": Count({1, 2} X return Count(X))
+define "PerElementAll": Count({1, 2} X return all Count(X))
 define "DistinctOverScalar": Count(distinct "N")
 define "MixedShapes": Count("N") + Count("L")
 define "CoalescedNullSum": Coalesce(Sum("Nul"), 99)
@@ -497,6 +498,7 @@ _COMPOSITION_COLUMNS = {
     "InConditional": "InConditional",
     "InQueryWhere": "InQueryWhere",
     "PerElement": "PerElement",
+    "PerElementAll": "PerElementAll",
     "DistinctOverScalar": "DistinctOverScalar",
     "MixedShapes": "MixedShapes",
     "CoalescedNullSum": "CoalescedNullSum",
@@ -511,7 +513,13 @@ def test_singleton_aggregate_in_composition_contexts(engine):
         "InArithmetic": 2,
         "InConditional": 10,
         "InQueryWhere": 2,
-        "PerElement": 2,
+        # FHIR4-115: the inline query's plain `return` de-duplicates at the list boundary, so
+        # `{1, 2} X return Count(X)` is `[1]` (both elements project the singleton count 1) and
+        # Count of it is 1 — the same rule FHIR4-112 applied at the materialisation boundary.
+        # `return all` keeps the two elements, which is the control that the singleton aggregate
+        # still composes PER ELEMENT.
+        "PerElement": 1,
+        "PerElementAll": 2,
         "DistinctOverScalar": 1,
         "MixedShapes": 3,
         "CoalescedNullSum": 99,

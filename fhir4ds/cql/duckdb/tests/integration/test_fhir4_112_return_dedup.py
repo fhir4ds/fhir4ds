@@ -326,19 +326,27 @@ class TestTheSuppressionStaysForNestedQueries:
         assert "DISTINCT" not in body.upper(), body
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "DOCUMENTED BOUNDARY, not conformance. A query written INLINE as a function "
-        "argument is not a definition body, so it keeps the FHIR4-136 suppression: "
-        "`Count(from ({3,1,3,2}) D return D)` counts 4 where CQL's answer is 3. The "
-        "spec-correct fix would put DISTINCT on an inner query select, which is exactly "
-        "the CMS56 shape the suppression exists for (54/58, QI gate 46/47). Asserting "
-        "the spec answer keeps the gap visible if someone re-opens it."
-    ),
-)
-def test_an_inline_query_argument_still_counts_its_duplicates():
+def test_an_inline_query_argument_de_duplicates_at_the_list_boundary():
+    """FHIR4-115 replaced the boundary this test used to record as OPEN.
+
+    It was ``xfail(strict=False)`` with the reason "a query written INLINE as a function
+    argument is not a definition body, so it keeps the suppression: ``Count(from ({3,1,3,2})
+    D return D)`` counts 4 where CQL's answer is 3. The spec-correct fix would put DISTINCT
+    on an inner query select, which is exactly the CMS56 shape".
+
+    That premise was wrong: the fix does NOT need a DISTINCT on the inner select. The
+    de-duplication belongs to the LIST BOUNDARY — the consumer that materialises the query's
+    result as a list — which is what FHIR4-115 added (``_dedup_query_result_list``). So the
+    inline spelling now answers the spec value with the CMS56 suppression still in place,
+    and the `return all` control proves the de-duplication is the `return` clause's doing.
+    """
     for con in _engines():
-        answered = _results(con, 'define "N": Count(from ({3, 1, 3, 2}) D return D)\n', ["N"])
+        answered = _results(
+            con,
+            'define "N": Count(from ({3, 1, 3, 2}) D return D)\n'
+            'define "NAll": Count(from ({3, 1, 3, 2}) D return all D)\n',
+            ["N", "NAll"],
+        )
         for pid in _PATIENTS:
             assert answered["N"][pid] == 3, pid
+            assert answered["NAll"][pid] == 4, pid
