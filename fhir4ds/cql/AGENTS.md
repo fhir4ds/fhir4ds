@@ -323,17 +323,55 @@
   also an `Identifier`, and took that path too: `distinct "P List"` became `FROM "P List"` —
   `CatalogException: Table with name P List does not exist!` for the whole query. A list
   parameter is a VALUE: its declaration says `List<T>`, so its SCALAR translation is the
-  list (`"Distinct"([1, 2])`, `"Distinct"([3])`, `"Distinct"([])`), whatever was supplied.
+  list (`"Distinct"([1, 2])`, `"Distinct"([3])`, and for the empty list
+  `"Distinct"(CAST([] AS INTEGER[]))` — the node an authored `{} as List<Integer>` default
+  lowers to, see WP-33 below), whatever was supplied.
   Do not send it through the generic LIST-usage path: a SUPPLIED value arrives as raw SQL
   text that `_is_list_returning_sql` cannot classify (it answers False for `[3]` and `[]`,
   True for a default), so that path wraps it in a `LIST()` aggregate — `BinderException:
   column "patient_id" must appear in the GROUP BY clause` for EVERY supplied value, empty
-  or not. `distinct <non-list parameter>` is a typed `TranslationError`. NOT this card
-  (WP-33, fhir4ds lane): any OTHER consumer of a supplied list parameter in list usage
-  (`Count("Q List")`; `exists("Q List")` lowers to `[] IS NOT NULL` = True). NOT this card
+  or not. `distinct <non-list parameter>` is a typed `TranslationError`. Every other
+  consumer of a supplied list parameter is the next bullet (WP-33). NOT this card
   (WP-37): `exists(<function result>)` lowers to `<result> IS NOT NULL`, which is TRUE for
   an empty list — `exists(distinct ({} as List<Integer>))` is True with no parameter
   involved; pinned as a strict xfail in `test_wp32_distinct_list_parameter.py`.
+
+- **A list PARAMETER reference is its list, in every binding (WP-33, 2026-11-29)**: a list
+  parameter worked with its DEFAULT and broke when a value was SUPPLIED, and its aggregates
+  were wrong in every binding — three consumers did not know that a reference to a bound list
+  parameter IS the list. (1) `_parameter_binding_expression` (`expressions/_core.py`) lowered a
+  default — the parameter's own CQL — to a typed list node, but a supplied Python list to RAW
+  SQL TEXT (`[3]`, `[]`, `[Decimal('1.5')]`): `Count("Q List")` was `COUNT([3])` (a GROUP BY
+  binder error), `intersect`/`except` answered from the text. (2)
+  `_translate_aggregate_pre` (`expressions/_functions.py`) had no case for a parameter
+  reference: `Sum`/`Avg` were binder errors and `Min`/`Max` answered the list itself even with
+  the default. (3) The `includes`/`included in`/`properly …` overload choice asked the SQL
+  shape, which cannot tell an EMPTY list parameter (`CAST([] AS INTEGER[])`) from a scalar
+  cast: `(<empty list parameter>) included in {1, 2, 3}` took the ELEMENT overload and answered
+  False. ONE resolver, `_parameter_list_reference_ast(node)` (`expressions/_core.py`): for a
+  reference to a bound list-typed parameter it returns the list the reference stands for — the
+  default's own AST, or `_authored_list_ast`'s rebuild of a supplied Python list as the authored
+  spelling (`{3, 4, 5}` is a `ListExpression` of `Literal`s, `[]` is `{} as List<T>`; Integer,
+  Long, Decimal, String, Boolean, Quantity (a mapping, or a `(value, unit)` pair — the UCUM
+  `code` wins over a display `unit`), Date, DateTime and Time elements; anything else is a typed
+  `TranslationError` naming the parameter and its declared type) — and None for everything else,
+  so no consumer needs a second "is this a list" test: the binding lowering
+  (`_parameter_binding_expression`) and the aggregate dispatch translate that node, and
+  `_operators.py::_operand_is_a_list` asks it for the overload. Both list bindings therefore
+  lower through the SAME node, which is also the referee: per consumer, on both engines, the
+  supplied spelling gives the same SQL and the same answers as the default spelling, the empty
+  list included (`duckdb/tests/integration/test_wp33_list_parameter_operand.py`; 98 of its 121
+  tests are red on dev). NOT this card, still open: a two-element supplied list is coerced to an
+  interval pair by `translate_library_to_population_sql` BEFORE the translator sees it
+  (`[3, 4]` → `('3', '4')` → `intervalFromBounds`; `Count` is a binder error and `"P"[0]` is
+  `'{'`; fhir4ds lane) — which is why the test supplies lists of three; a list parameter as a
+  QUERY SOURCE (`from "Q List" X where X > 3 return X` → `Referenced table "X" not found`; an
+  empty one is a ParserException; fhir4ds lane); `exists(<empty list parameter>)` is True in
+  both spellings (WP-37; a strict xfail in the test); a DEFINE alias of a list parameter
+  (`define "Alias": "Q List"`) is the WP-31 family — `distinct "Alias"` is nested and
+  `"Alias" contains 3` is a binder error in every binding, and an EMPTY list through the alias
+  answers Count 1 where an alias of an empty list LITERAL answers 0. Only a Python `list` is
+  rebuilt: a `tuple` supplied for a list parameter keeps the raw-text lowering.
 
 - **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
   ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the

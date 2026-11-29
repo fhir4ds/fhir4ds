@@ -3062,6 +3062,15 @@ class FunctionsMixin:
             name = "Avg"
         from ...parser.ast_nodes import Query as CQLQuery, ListExpression, Retrieve, DistinctExpression
         arg = func.arguments[0]
+        # WP-33: an aggregate over a list PARAMETER aggregates the parameter's VALUE. The
+        # static dispatch below knows list literals and defines, not parameter references:
+        # `Sum("Q List")` reached the row-aggregate fallback (`SUM(TRY_CAST([3, 4, 5] AS
+        # DOUBLE))` beside the patient column) and `Min` answered the list itself, in every
+        # binding. The reference is replaced by the list it stands for — the default's own
+        # AST, or the authored spelling of a supplied value — before that dispatch.
+        parameter_list = self._parameter_list_reference_ast(arg)
+        if parameter_list is not None:
+            arg = parameter_list
         self._validate_static_aggregate_argument(name, arg)
 
         if name.lower() == "geometricmean":

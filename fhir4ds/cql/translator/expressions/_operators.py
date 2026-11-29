@@ -1372,6 +1372,21 @@ class OperatorsMixin:
             return None
         return self.context.definition_meta.get(name)
 
+    def _operand_is_a_list(self, sql_expr: SQLExpression, cql_expr: object) -> bool:
+        """`_is_single_list_expr`, and a reference to a bound list PARAMETER is its list.
+
+        WP-33: an EMPTY list parameter lowers to a typed empty array (`CAST([] AS
+        INTEGER[])`), which no SQL shape tells apart from a scalar cast, so
+        `(<empty list parameter>) included in {1, 2, 3}` took the ELEMENT overload and
+        answered False. The parameter's declaration says `List<T>` whatever its value: the
+        resolver that lowers the reference (`_parameter_list_reference_ast`) answers the
+        overload too.
+        """
+        return (
+            self._is_single_list_expr(sql_expr, cql_expr)
+            or self._parameter_list_reference_ast(cql_expr) is not None
+        )
+
     def _list_contains_call(
         self,
         list_sql: SQLExpression,
@@ -4252,8 +4267,8 @@ class OperatorsMixin:
                 left = _promote_fhirpath_text_list(left)
                 right = _promote_fhirpath_text_list(right)
             if self._is_list_operands(left, right, expr):
-                left_is_list = self._is_single_list_expr(left, getattr(expr, 'left', None))
-                right_is_list = self._is_single_list_expr(right, getattr(expr, 'right', None))
+                left_is_list = self._operand_is_a_list(left, getattr(expr, 'left', None))
+                right_is_list = self._operand_is_a_list(right, getattr(expr, 'right', None))
                 if left_is_list and not right_is_list:
                     # List includes element. CQL 1.5 §10.10 prose calls this
                     # a synonym of contains, but the OFFICIAL fixtures pin
@@ -4383,8 +4398,8 @@ class OperatorsMixin:
                 left = _promote_fhirpath_text_list(left)
                 right = _promote_fhirpath_text_list(right)
             if self._is_list_operands(left, right, expr):
-                left_is_list = self._is_single_list_expr(left, getattr(expr, 'left', None))
-                right_is_list = self._is_single_list_expr(right, getattr(expr, 'right', None))
+                left_is_list = self._operand_is_a_list(left, getattr(expr, 'left', None))
+                right_is_list = self._operand_is_a_list(right, getattr(expr, 'right', None))
                 if right_is_list and not left_is_list:
                     # Element included in list. Like `includes`, the OFFICIAL
                     # fixtures pin uncertainty semantics over the §10.11
@@ -4458,7 +4473,7 @@ class OperatorsMixin:
             # compared array_length(list) > array_length('Kim' literal).
             # Widen the recognition with _is_list_returning_sql.
             def _properly_is_list(node_sql, node_ast):
-                return self._is_single_list_expr(node_sql, node_ast) or _is_list_returning_sql(node_sql)
+                return self._operand_is_a_list(node_sql, node_ast) or _is_list_returning_sql(node_sql)
 
             # CQL-19 SKEPTIC QA-004: a dynamic multi-valued FHIR property
             # operand lowers to scalar fhirpath_text (first-node truncation),
@@ -4572,7 +4587,7 @@ class OperatorsMixin:
             # CQL-19 SKEPTIC QA-004: same widened list-recognition as
             # properly includes (see helper there).
             def _properly_is_list(node_sql, node_ast):
-                return self._is_single_list_expr(node_sql, node_ast) or _is_list_returning_sql(node_sql)
+                return self._operand_is_a_list(node_sql, node_ast) or _is_list_returning_sql(node_sql)
             # CQL-19 SKEPTIC QA-004: mirror the properly-includes
             # pre-promotion — a dynamic multi-valued FHIR property operand
             # must reach the list gate as a full list projection, not the

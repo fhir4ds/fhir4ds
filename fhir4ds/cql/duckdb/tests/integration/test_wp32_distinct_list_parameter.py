@@ -167,9 +167,17 @@ def test_distinct_over_a_supplied_parameter_answers_by_value(case: str) -> None:
 
 
 def test_a_supplied_value_lowers_as_the_list_literal() -> None:
-    """Shape: the SQL names the supplied list, not a table and not an aggregate."""
+    """Shape: the SQL names the supplied list, not a table and not an aggregate.
+
+    A supplied list lowers as the node an authored default produces (WP-33), so the empty
+    list is the typed empty array that ``{} as List<Integer>`` lowers to — not a bare
+    ``[]``, which no list consumer can tell from a scalar.
+    """
     columns = {"DistinctSupplied": "DistinctSupplied"}
-    spellings = {"a non-empty list": '"Distinct"([3])', "an empty list": '"Distinct"([])'}
+    spellings = {
+        "a non-empty list": '"Distinct"([3])',
+        "an empty list": '"Distinct"(CAST([] AS INTEGER[]))',
+    }
     for label, con in _engines():
         for case, expected_sql in spellings.items():
             _, sql = _population(con, _SUPPLIED_LIBRARY, columns, {"Q List": _SUPPLIED[case][0]})
