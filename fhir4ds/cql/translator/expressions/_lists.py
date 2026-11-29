@@ -949,6 +949,14 @@ class ListsMixin:
                         SQLLiteral(value=0),
                     ],
                 )
+            # FHIR4-111 item 3: `.select(<field>)` over a filtered navigation folds into the
+            # SAME navigation. Lowered separately it became `LIST_SELECT(<list>, value)`,
+            # which resolved the projection as a bare SQL column
+            # (`Binder Error: Referenced column "value" not found`).
+            if _method_lower == "select":
+                _fused_projection = self._filtered_navigation_list(expr)
+                if _fused_projection is not None:
+                    return _fused_projection
             source = _fused if _fused is not None else self.translate(expr.source, usage=source_usage)
         args = [self.translate(arg, boolean_context=False) for arg in expr.arguments]
 

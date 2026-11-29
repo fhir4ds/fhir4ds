@@ -2139,6 +2139,12 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # keeping them scalar fhirpath_text yields NULL on a non-
             # matching URL (CQL null semantics) instead of an empty list.
             #
+            # FHIR4-111 item 5: the CHOICE tails (`.valueCode`, `.valueString`,
+            # `.valueQuantity`, …) are the SAME 0..1 element of the same matched
+            # extension, so they take the same classification. Filed as lists they made
+            # every predicate silently FALSE — `extension.where(url = '…').valueCode = 'c1'`
+            # compared a List<Any> with a String while `.value = '…'` (scalar) worked.
+            #
             # FHIR4-91: a navigation over a SINGLE element (`X[i].id`,
             # `First(X).id`, `(singleton from X).id`) is the same scalar case —
             # the property translator marks it `scalar_navigation`, and the
@@ -2158,7 +2164,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 import re as _re_mod
                 if not (
                     isinstance(_dyn_path, str)
-                    and _re_mod.search(r"extension\.where\(.+\)\.value$", _dyn_path)
+                    and _re_mod.search(
+                        r"extension\.where\(.+\)\.value(?:[A-Z][A-Za-z0-9]*)?$", _dyn_path
+                    )
                 ):
                     _definition_is_dynamic_list = True
             # CQL-18 EXPLORER QA-001: deep multi-valued navigation over a
@@ -2167,6 +2175,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # per-patient element list (marked by _resource_rows_navigation).
             _definition_is_navigation_list = bool(
                 getattr(result, "stores_patient_list", False)
+                # FHIR4-111 item 1: a define whose body is a BARE filtered navigation
+                # (`define X: Patient.extension.where(url = '…')`) holds the matching
+                # elements as ONE value per patient — the same stored-list shape as
+                # `Patient.name.given`, not a row query.
+                or getattr(result, "filtered_navigation_list", False)
             )
             _definition_stores_list_value = False
 

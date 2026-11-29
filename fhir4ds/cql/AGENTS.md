@@ -426,19 +426,107 @@
   as much as inline), nor to a filter applied AFTER taking the first element (the
   alias spelling `Patient.extension E where E.url = '…'` answered with the FIRST
   extension whenever ANY matched). Recognised predicates: `=`/`!=`/`<>` with the
-  literal on either side, `and`/`or`, and `not` (rewritten — the engine answers
-  EMPTY for `not` inside `where`); `~`/`!~` are deliberately not rendered and keep
-  the previous lowering. Everything after the query is folded into the same call
-  (`.value`, `.url`, `.exists()`); `First`/`Last`/`first()`/`last()` become
+  literal on either side, `and`/`or`, `not` (rewritten — the engine answers EMPTY
+  for `not` inside `where`) and `~`/`!~` (FHIR4-111, see the bullet below).
+  Everything after the query is folded into the same call (`.value`, `.url`,
+  `.exists()`, `.select(<field>)`); `First`/`Last`/`first()`/`last()` become
   `.first()`/`.last()`; `Count`/`count()` become `ARRAY_LENGTH(fhirpath(…))`; and
   the method spelling `X.exists()` (previously an SQL function literally named
   `exists`) is `fhirpath_bool(…, '….exists()')` for ANY navigation. Conventions
   unchanged: a by-URL `.value` is the SCALAR first match (NULL when absent) because
-  `translator.py` keeps `extension.where(…).value` scalar; other tails are stored
-  lists. NOT covered: a bare filtered-navigation query as a define
-  (`define X: Patient.extension.where(url = '…')` — one fused line is needed in
-  `_translate_query`), `.select(…)`, a query with a `return` clause followed by
-  more navigation, `~`/`!~`.
+  `translator.py` keeps `extension.where(…).value` scalar, and so are the CHOICE
+  tails `.valueCode`/`.valueString`/… (FHIR4-111 item 5); other tails are stored
+  lists. Every spelling of the same filter must agree — the bare query as a define
+  body and a query with a `return` clause followed by more navigation are covered by
+  FHIR4-111.
+
+- **A filtered navigation is ONE navigation, in EVERY spelling (FHIR4-111, 2026-11-28)**:
+  the six shapes FHIR4-107 left on the step-by-step lowering are closed, and each one had the
+  same failure — a criterion or projection resolved as a bare SQL column, or a scalar-looking
+  answer produced by a list-typed lowering. Referees for all six:
+  `duckdb/tests/integration/test_fhir4_111_filtered_navigation_holes.py` (values through the
+  define body, the inline expression and the `extension E where E.url = …` alias spelling, on
+  both engines, for a patient whose FIRST extension carries a different url, plus the SQL SHAPE
+  of the define-body CTEs).
+  1. A BARE filtered navigation as a define body (`define X: Patient.extension.where(url = '…')`)
+     fuses in `_translate_query` (`_filtered_navigation_list`), and the define is filed as a
+     STORED LIST (`filtered_navigation_list` marker → `_definition_is_navigation_list`), the
+     same shape as `Patient.name.given`. It used to be a row query whose criterion was a bare
+     column, and whose alias spelling answered the WHOLE collection whenever the first element
+     matched.
+  2. `.first()`/`.last()`/`.singletonFrom()` count as ELEMENT SELECTORS
+     (`_utils._navigation_source_is_single_element`, `inference._source_collection`), and **the
+     TAIL's cardinality then decides the shape** (`_utils._navigation_tail_is_multi_valued`):
+     `…where(url = '…').first().url` is the SCALAR url (Extension.url is 0..1),
+     `First(Patient.name).family` is the SCALAR `'Montavon'` (HumanName.family 0..1), and
+     `First(Patient.name).given` / `Patient.name[0].given` stay the LIST `['Joel','Jim']`
+     (HumanName.given 0..*). Both consumers of the marker consult it —
+     `_property.py::_scalar_navigation_projection` (shape) and
+     `inference.py::_single_element_cql_type` (typing), so the metadata cannot contradict the
+     value. THE SELECTOR DOES NOT DECIDE THE SHAPE: collapsing a 0..* tail loses elements
+     silently, which is why an UNKNOWN tail PRESERVES the list. Two metadata sources answer:
+     `FHIRSchemaRegistry.is_multi_valued_element` (complete for RESOURCES, prefix-walked, so it
+     owns multi-segment tails such as `First([Patient]).name.family`, and `"Rows"[1].id` via the
+     define's `Retrieve` type) and `translator/datatype_cardinality.py` +
+     `resources/fhir/r4/datatype_cardinality.json` for COMPLEX-DATATYPE elements, which the
+     registry cannot answer because its element tables are built from resource
+     StructureDefinitions only (`HumanName.given` has no entry there). That table is generated
+     from the FHIR R4 4.0.1 datatype StructureDefinitions vendored at
+     `fhir4ds/operations/resources/schemas/datatypes/` — it is a STOPGAP, and teaching the schema
+     registry to load datatype StructureDefinitions (so the table is derived, not committed) is
+     its own card. A define reference is resolved to its BODY for this question only
+     (`First("Names").given` must ask HumanName, not the define's honest `List<Any>`), which is
+     what keeps `First("Bare").url` scalar. RECORDED BOUNDARY: a DEEPER datatype tail cannot be
+     stepped (`First(Patient.address).period.start` answers the LIST `['2020-01-01']`, since the
+     table stops at the first level and the conservative default applies) — the same follow-up
+     card should walk `path2Type.json` to close it.
+  3. `.select(<field>)` folds into the same navigation (`_filtered_navigation`'s wrapper loop
+     handles `select` alongside `first`/`last`), so it reaches every consumer — property tail,
+     `exists`, `count`, the list form. Lowered separately it was `LIST_SELECT(<list>, value)`
+     with `value` as a bare column. Only a plain field path is rendered; anything else keeps
+     the previous lowering.
+  4. A navigation over a LIST VALUE is re-serialised, not handed to `fhirpath` raw:
+     `(… return E.value).value` was `fhirpath(VARCHAR[], 'value')`, which does not even bind
+     (`No function matches … fhirpath(VARCHAR[], VARCHAR)`). `_flatten_fhirpath_source` wraps a
+     BARE DuckDB-list source via `_json_array_text_from_list_values`, which embeds each element
+     verbatim when it already parses as JSON and JSON-encodes it otherwise — a list of nodes
+     carries JSON TEXTS, a `list_transform` over primitive accessors carries RAW text, and the
+     previous plain concatenation silently produced invalid JSON for the latter. NARROWING
+     THAT MATTERS: the source must be a bare list EXPRESSION. A list-valued SUBQUERY is
+     excluded on purpose — `encounterDiagnosis().code in <valueset>` (CMS190) unnests the
+     returned Conditions element by element, and re-serialising it replaced that lowering and
+     dropped CMS190 100% → 95.2% (so did CMS0334/CMS1218/CMS506). A query define whose value
+     is a list still keeps its pre-existing `PATIENT_MULTI_VALUE` metadata, which nests the
+     list once at the population surface; that is a separate card's shape question.
+  5. `.valueCode`/`.valueString`/… are the SAME element as `.value` on the same matched
+     extension, so `translator.py`'s scalar exemption covers the choice tails, not just
+     `extension.where(…).value`. Filed as lists they made every predicate silently FALSE:
+     `extension.where(url = '…').valueCode = 'c1'` compared a `List<Any>` with a String for a
+     patient whose stored value WAS `c1`. The scalar path types them `Any` + `has_resource`
+     exactly like `.value`, so no Boolean-typed define appears (the FHIR4-104 encoding
+     hazard); the corpus digest is unchanged because no measure uses `extension.where(`.
+  6. `~`/`!~` predicates are rendered. FHIRPath `~` is case-insensitive but does NOT normalize
+     whitespace, while CQL string equivalence does (`trim(regexp_replace(lower(x), '\s+', ' '))`),
+     so the field is rendered through the two normalizations FHIRPath can express
+     (`replaceMatches('\s+', ' ').trim()`) and the operator supplies the case folding. Only
+     STRING literals are rendered (CQL's Quantity/Code `~` signatures have no FHIRPath
+     equivalent); a non-string field compared with a string literal follows FHIRPath (empty →
+     no match) where CQL would compare the transported text.
+  Note the function-form `Count(<filtered>.select(…))` still needs `_functions.py`'s
+  `_translate_aggregate_pre` gate to accept the wrapper (it only fuses a bare `Query`); the
+  method form `….select(…).count()` works. `_functions.py` is another lane's file.
+  Referees measured on the final tree: `-k "fhir4_ or list or query or property"` **665
+  passed / 5 skipped / 1 xfail** (one more test than before this card — its own — and zero
+  churn from the tail-cardinality rule); `cql/tests/unit` + `cql/tests/translator` 2286; the
+  FHIR4-107/111 + 70/81/91/101 + `test_list_part2_parity` referee set **127 passed**; DQM
+  qi-core-2025 47/47 and us-core-2025 74/74 at 100%; 121-measure population-SQL content
+  digest (CTE-order-normalised, `PYTHONHASHSEED=0`) **0 measures changed**, re-taken after
+  the tail-cardinality rule landed. MEASUREMENT
+  NOTE: that corpus evidence is VACUOUS for these six shapes — grep finds ZERO
+  `extension.where(` and ZERO `.select(` in either corpus (the only `extension E where`
+  spellings are two commented-out lines in `Harm.cql`), so the gates prove no regression,
+  never coverage. Two of them DID catch a real regression during development (the
+  un-narrowed item-4 wrap), which is what a no-regression gate is for.
 
 - **A retrieve is a table, not a list (FHIR4-78, 2026-11-27)**: a retrieve, or a define of
   retrieves, used as a source of a multi-source aggregate becomes the patient's own resources

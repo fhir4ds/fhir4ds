@@ -1317,6 +1317,7 @@ class InferenceMixin:
             FunctionRef as _NavFunctionRef,
             IndexerExpression as _NavIndexer,
             LastExpression as _NavLast,
+            MethodInvocation as _NavMethodInvocation,
             Property as _NavProperty,
             SingletonExpression as _NavSingleton,
             UnaryExpression as _NavUnary,
@@ -1331,6 +1332,11 @@ class InferenceMixin:
                 return getattr(source, "source", None)
             if isinstance(source, _NavUnary):
                 return getattr(source, "operand", None)
+            if isinstance(source, _NavMethodInvocation):
+                # FHIR4-111 item 2: `X.first()` is `First(X)`.
+                return getattr(source, "source", None) if not getattr(
+                    source, "arguments", None
+                ) else None
             if isinstance(source, _NavFunctionRef):
                 arguments = getattr(source, "arguments", []) or []
                 return arguments[0] if len(arguments) == 1 else None
@@ -1377,6 +1383,16 @@ class InferenceMixin:
         if isinstance(ast_node, _NavProperty) and _navigation_source_is_single_element(
             ast_node.source
         ):
+            # FHIR4-111: a single-element SELECTOR does not make the navigation
+            # single-valued — the TAIL's cardinality does. `First(Patient.name).given`
+            # is List<String> (0..*), so it must be typed by the ordinary list path;
+            # leaving this typed as the element would contradict the stored list.
+            from .expressions._utils import _navigation_tail_is_multi_valued
+
+            if _navigation_tail_is_multi_valued(
+                self._context, ast_node, self._infer_cql_type
+            ) is not False:
+                return None
             element = _element_cql_type(ast_node.source)
             path = getattr(ast_node, "path", None)
             if not element or not path:

@@ -111,11 +111,9 @@ EXPECTED: dict[str, dict[str, object]] = {
     "LastUrl": {"p1": URL_X, "p2": None, "p3": URL_X, "p4": URL_X, "p5": None},
     "N": {"p1": 1, "p2": 0, "p3": 1, "p4": 1, "p5": 0},
     "MethodN": {"p1": 1, "p2": 0, "p3": 1, "p4": 1, "p5": 0},
-    # The METHOD spelling `.first().url` is one navigation too, but its define is still
-    # filed as a stored list by the define-shape heuristic in translator.py (every define
-    # that ends in a navigation is): the answers are one-element lists, empty when nothing
-    # matches. Same wrap FHIR4-70 and FHIR4-81 recorded; not this card's to change.
-    "MethodFirstUrl": {"p1": [URL_X], "p2": [], "p3": [URL_X], "p4": [URL_X], "p5": []},
+    # The METHOD spelling `.first().url` is one navigation AND a SCALAR: `first()` selects
+    # one element (FHIR4-111 item 2), so the answer is the url, null when nothing matches.
+    "MethodFirstUrl": {"p1": URL_X, "p2": None, "p3": URL_X, "p4": URL_X, "p5": None},
     "MethodExists": _HAS_X,
     "YBool": {"p1": True, "p2": None, "p3": None, "p4": True, "p5": True},
     "LiteralFirstV": _VALUE_OF_X,
@@ -201,7 +199,7 @@ def test_the_define_body_is_one_navigation_on_the_resource() -> None:
         "V": f"fhirpath_text(_pt.patient_resource, '{filtered}.value')",
         "VExists": f"fhirpath_bool(_pt.patient_resource, '{filtered}.value.exists()')",
         "FirstUrl": f"fhirpath_text(_pt.patient_resource, '{filtered}.first().url')",
-        "MethodFirstUrl": f"fhirpath(_pt.patient_resource, '{filtered}.first().url')",
+        "MethodFirstUrl": f"fhirpath_text(_pt.patient_resource, '{filtered}.first().url')",
     }
     for label, con in _engines():
         _, sql = _population(con)

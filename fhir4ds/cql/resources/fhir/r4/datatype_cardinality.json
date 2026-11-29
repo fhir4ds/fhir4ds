@@ -1,0 +1,504 @@
+{
+ "_comment": "First-level element cardinality for FHIR R4 COMPLEX DATATYPES (and primitives), for the CQL translator's navigation-shape decisions. FHIRSchemaRegistry element tables are built from RESOURCE StructureDefinitions only, so HumanName.given / Extension.url have no entry there and the registry is SILENT for a datatype tail. Absence of a type here means 'unknown', which callers treat as PRESERVE THE LIST. Provenance: generated from the FHIR R4 4.0.1 StructureDefinitions vendored at fhir4ds/operations/resources/schemas/datatypes/ (snapshot.element min/max). Regenerate when those are updated; replacing this with a real datatype-aware schema registry is tracked separately.",
+ "element_types": {
+  "Address": [
+   "city",
+   "country",
+   "district",
+   "extension",
+   "id",
+   "line",
+   "period",
+   "postalCode",
+   "state",
+   "text",
+   "type",
+   "use"
+  ],
+  "Age": [
+   "code",
+   "comparator",
+   "extension",
+   "id",
+   "system",
+   "unit",
+   "value"
+  ],
+  "Annotation": [
+   "author[x]",
+   "extension",
+   "id",
+   "text",
+   "time"
+  ],
+  "Attachment": [
+   "contentType",
+   "creation",
+   "data",
+   "extension",
+   "hash",
+   "id",
+   "language",
+   "size",
+   "title",
+   "url"
+  ],
+  "CodeableConcept": [
+   "coding",
+   "extension",
+   "id",
+   "text"
+  ],
+  "Coding": [
+   "code",
+   "display",
+   "extension",
+   "id",
+   "system",
+   "userSelected",
+   "version"
+  ],
+  "ContactPoint": [
+   "extension",
+   "id",
+   "period",
+   "rank",
+   "system",
+   "use",
+   "value"
+  ],
+  "Count": [
+   "code",
+   "comparator",
+   "extension",
+   "id",
+   "system",
+   "unit",
+   "value"
+  ],
+  "DataRequirement": [
+   "codeFilter",
+   "dateFilter",
+   "extension",
+   "id",
+   "limit",
+   "mustSupport",
+   "profile",
+   "sort",
+   "subject[x]",
+   "type"
+  ],
+  "Distance": [
+   "code",
+   "comparator",
+   "extension",
+   "id",
+   "system",
+   "unit",
+   "value"
+  ],
+  "Duration": [
+   "code",
+   "comparator",
+   "extension",
+   "id",
+   "system",
+   "unit",
+   "value"
+  ],
+  "Expression": [
+   "description",
+   "expression",
+   "extension",
+   "id",
+   "language",
+   "name",
+   "reference"
+  ],
+  "Extension": [
+   "extension",
+   "id",
+   "url",
+   "value[x]"
+  ],
+  "HumanName": [
+   "extension",
+   "family",
+   "given",
+   "id",
+   "period",
+   "prefix",
+   "suffix",
+   "text",
+   "use"
+  ],
+  "Identifier": [
+   "assigner",
+   "extension",
+   "id",
+   "period",
+   "system",
+   "type",
+   "use",
+   "value"
+  ],
+  "Meta": [
+   "extension",
+   "id",
+   "lastUpdated",
+   "profile",
+   "security",
+   "source",
+   "tag",
+   "versionId"
+  ],
+  "Money": [
+   "currency",
+   "extension",
+   "id",
+   "value"
+  ],
+  "Narrative": [
+   "div",
+   "extension",
+   "id",
+   "status"
+  ],
+  "ParameterDefinition": [
+   "documentation",
+   "extension",
+   "id",
+   "max",
+   "min",
+   "name",
+   "profile",
+   "type",
+   "use"
+  ],
+  "Period": [
+   "end",
+   "extension",
+   "id",
+   "start"
+  ],
+  "Quantity": [
+   "code",
+   "comparator",
+   "extension",
+   "id",
+   "system",
+   "unit",
+   "value"
+  ],
+  "Range": [
+   "extension",
+   "high",
+   "id",
+   "low"
+  ],
+  "Ratio": [
+   "denominator",
+   "extension",
+   "id",
+   "numerator"
+  ],
+  "Reference": [
+   "display",
+   "extension",
+   "id",
+   "identifier",
+   "reference",
+   "type"
+  ],
+  "SampledData": [
+   "data",
+   "dimensions",
+   "extension",
+   "factor",
+   "id",
+   "lowerLimit",
+   "origin",
+   "period",
+   "upperLimit"
+  ],
+  "Signature": [
+   "data",
+   "extension",
+   "id",
+   "onBehalfOf",
+   "sigFormat",
+   "targetFormat",
+   "type",
+   "when",
+   "who"
+  ],
+  "Timing": [
+   "code",
+   "event",
+   "extension",
+   "id",
+   "modifierExtension",
+   "repeat"
+  ],
+  "UsageContext": [
+   "code",
+   "extension",
+   "id",
+   "value[x]"
+  ],
+  "base64Binary": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "boolean": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "canonical": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "code": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "date": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "dateTime": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "decimal": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "id": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "instant": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "integer": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "markdown": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "oid": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "positiveInt": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "string": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "time": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "unsignedInt": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "uri": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "url": [
+   "extension",
+   "id",
+   "value"
+  ],
+  "uuid": [
+   "extension",
+   "id",
+   "value"
+  ]
+ },
+ "multi_valued_elements": {
+  "Address": [
+   "extension",
+   "line"
+  ],
+  "Age": [
+   "extension"
+  ],
+  "Annotation": [
+   "extension"
+  ],
+  "Attachment": [
+   "extension"
+  ],
+  "CodeableConcept": [
+   "coding",
+   "extension"
+  ],
+  "Coding": [
+   "extension"
+  ],
+  "ContactPoint": [
+   "extension"
+  ],
+  "Count": [
+   "extension"
+  ],
+  "DataRequirement": [
+   "codeFilter",
+   "dateFilter",
+   "extension",
+   "mustSupport",
+   "profile",
+   "sort"
+  ],
+  "Distance": [
+   "extension"
+  ],
+  "Duration": [
+   "extension"
+  ],
+  "Expression": [
+   "extension"
+  ],
+  "Extension": [
+   "extension"
+  ],
+  "HumanName": [
+   "extension",
+   "given",
+   "prefix",
+   "suffix"
+  ],
+  "Identifier": [
+   "extension"
+  ],
+  "Meta": [
+   "extension",
+   "profile",
+   "security",
+   "tag"
+  ],
+  "Money": [
+   "extension"
+  ],
+  "Narrative": [
+   "extension"
+  ],
+  "ParameterDefinition": [
+   "extension"
+  ],
+  "Period": [
+   "extension"
+  ],
+  "Quantity": [
+   "extension"
+  ],
+  "Range": [
+   "extension"
+  ],
+  "Ratio": [
+   "extension"
+  ],
+  "Reference": [
+   "extension"
+  ],
+  "SampledData": [
+   "extension"
+  ],
+  "Signature": [
+   "extension",
+   "type"
+  ],
+  "Timing": [
+   "event",
+   "extension",
+   "modifierExtension"
+  ],
+  "UsageContext": [
+   "extension"
+  ],
+  "base64Binary": [
+   "extension"
+  ],
+  "boolean": [
+   "extension"
+  ],
+  "canonical": [
+   "extension"
+  ],
+  "code": [
+   "extension"
+  ],
+  "date": [
+   "extension"
+  ],
+  "dateTime": [
+   "extension"
+  ],
+  "decimal": [
+   "extension"
+  ],
+  "id": [
+   "extension"
+  ],
+  "instant": [
+   "extension"
+  ],
+  "integer": [
+   "extension"
+  ],
+  "markdown": [
+   "extension"
+  ],
+  "oid": [
+   "extension"
+  ],
+  "positiveInt": [
+   "extension"
+  ],
+  "string": [
+   "extension"
+  ],
+  "time": [
+   "extension"
+  ],
+  "unsignedInt": [
+   "extension"
+  ],
+  "uri": [
+   "extension"
+  ],
+  "url": [
+   "extension"
+  ],
+  "uuid": [
+   "extension"
+  ]
+ }
+}

@@ -136,6 +136,86 @@ def _promote_source_trail(node):
     return node
 
 
+def _json_array_text_from_list_values(node):
+    """Re-serialise a LIST VALUE (``VARCHAR[]``) as JSON array TEXT, element by element.
+
+    Differs from :func:`_json_array_text_from_fhirpath` in what an ELEMENT is. The
+    ``fhirpath()`` UDF yields one JSON TEXT per node, so raw concatenation is already
+    valid JSON. A list built by ``list_transform(…, e -> fhirpath_text(e, 'value'))``
+    holds RAW primitive text instead (``hello``, ``true``), and raw concatenation
+    produced ``[hello,true]`` — not JSON, so the navigation silently answered nothing
+    (``fhirpath_scalar: invalid JSON resource``). Each element is therefore embedded
+    verbatim when it already parses as JSON and encoded as a JSON string otherwise, which
+    is correct for both representations.
+    """
+    from ...translator.types import SQLLambda as _SQLLambda
+    from ...translator.types import SQLLiteral
+
+    param = "_jv"
+    element = SQLIdentifier(name=param)
+    as_text = SQLCast(expression=element, target_type="VARCHAR")
+    body = SQLCase(
+        when_clauses=[
+            (
+                SQLFunctionCall(name="json_valid", args=[as_text]),
+                as_text,
+            )
+        ],
+        else_clause=SQLFunctionCall(name="to_json", args=[element]),
+    )
+    joined = SQLFunctionCall(
+        name="array_to_string",
+        args=[
+            SQLFunctionCall(name="list_transform", args=[node, _SQLLambda(param=param, body=body)]),
+            SQLLiteral(value=","),
+        ],
+    )
+    array_text = SQLBinaryOp(
+        operator="||",
+        left=SQLBinaryOp(operator="||", left=SQLLiteral(value="["), right=joined),
+        right=SQLLiteral(value="]"),
+    )
+    return SQLFunctionCall(name="COALESCE", args=[array_text, SQLLiteral(value="[]")])
+
+
+def _is_duckdb_list_sql(node) -> bool:
+    """True when *node* is a BARE SQL expression whose VALUE is a DuckDB LIST.
+
+    Two narrowings matter:
+
+    * ``_is_list_returning_sql`` describes CQL SHAPE, not SQL type: ``expand`` /
+      ``collapse_intervals`` / ``cqlChildren`` are CQL lists that travel as a JSON array
+      TEXT (VARCHAR), and navigating that text is already a valid ``fhirpath`` document.
+    * a SUBQUERY is excluded on purpose. A list-valued subquery is a value source the
+      operator lowerings already handle element by element (CMS190's
+      ``encounterDiagnosis().code in <valueset>`` unnests the returned Conditions and
+      tests each code); re-serialising it here replaced that lowering and changed the
+      measure's answer. A bare list EXPRESSION (``list_transform(...)``, ``from_json(...)``,
+      a list literal) has no such lowering — DuckDB cannot pass it to ``fhirpath`` at all.
+    """
+    if node is None:
+        return False
+    if isinstance(node, SQLArray):
+        return True
+    if isinstance(node, SQLCast) and str(node.target_type).endswith("[]"):
+        return True
+    if isinstance(node, SQLFunctionCall):
+        if node.name.upper() == "COALESCE":
+            return any(_is_duckdb_list_sql(arg) for arg in node.args)
+        if node.name == "from_json" and len(node.args) >= 2:
+            spec = getattr(node.args[1], "value", None)
+            return isinstance(spec, str) and spec.lstrip().startswith("[")
+        return node.name in (
+            "list_transform", "list_filter", "list_sort", "list_distinct",
+            "list_concat", "list_intersect", "list_reverse", "list_slice",
+            "list_value", "list", "flatten", "str_split", "STR_SPLIT",
+            "string_split", "Distinct", '"Distinct"', "Skip", "Take", "Tail",
+            "Head", "TailN", "Slice", "CQLListDistinctEq", "CQLListExceptEq",
+            "CQLListIntersectEq",
+        )
+    return False
+
+
 def _navigation_source_is_single_element(source) -> bool:
     """True when a navigation source statically yields AT MOST ONE element.
 
@@ -162,6 +242,7 @@ def _navigation_source_is_single_element(source) -> bool:
         FunctionRef,
         IndexerExpression,
         LastExpression,
+        MethodInvocation,
         SingletonExpression,
         UnaryExpression,
     )
@@ -174,6 +255,16 @@ def _navigation_source_is_single_element(source) -> bool:
         operator = (getattr(source, "operator", "") or "").strip().lower()
         if operator in {"singleton from", "singletonfrom"}:
             return True
+    # FHIR4-111 item 2: the METHOD spelling `X.first()` / `X.last()` / `X.singletonFrom()`
+    # selects one element exactly as the function spelling does, so a navigation over it is
+    # a SCALAR. Without this the define-materialisation heuristic in ``translator.py``
+    # rewrapped the fused navigation as a stored list, and
+    # `Patient.extension.where(url = '…').first().url` answered `['http://x']` / `[]`
+    # instead of `'http://x'` / `null`.
+    if isinstance(source, MethodInvocation) and not getattr(source, "arguments", None):
+        method = (getattr(source, "method", "") or "").strip().lower()
+        if method in {"singletonfrom", "first", "last"}:
+            return True
     if isinstance(source, FunctionRef):
         # ``singleton from X`` parses as a UnaryExpression; the FUNCTION spellings
         # (``SingletonFrom(X)``, ``First(X)``, ``Last(X)``) arrive as FunctionRef.
@@ -181,6 +272,151 @@ def _navigation_source_is_single_element(source) -> bool:
         if name in {"singletonfrom", "first", "last"}:
             return True
     return False
+
+
+def _navigation_selector_collection(source):
+    """The collection a single-element SELECTOR selects FROM, else ``None``.
+
+    ``First(X)`` / ``X.first()`` / ``X[i]`` / ``singleton from X`` all collapse X to
+    one element, and what that element IS determines the shape of what follows.
+    """
+    from ...parser.ast_nodes import (
+        FunctionRef,
+        IndexerExpression,
+        MethodInvocation,
+        UnaryExpression,
+    )
+
+    if isinstance(source, IndexerExpression):
+        return getattr(source, "source", None)
+    if isinstance(source, UnaryExpression):
+        operator = (getattr(source, "operator", "") or "").strip().lower()
+        if operator in {"singleton from", "singletonfrom"}:
+            return getattr(source, "operand", None)
+        return None
+    if isinstance(source, MethodInvocation):
+        method = (getattr(source, "method", "") or "").strip().lower()
+        if method in {"first", "last", "singletonfrom"} and not getattr(
+            source, "arguments", None
+        ):
+            return getattr(source, "source", None)
+        return None
+    if isinstance(source, FunctionRef):
+        name = (getattr(source, "name", "") or "").strip().lower()
+        arguments = getattr(source, "arguments", []) or []
+        if name in {"first", "last", "singletonfrom"} and len(arguments) == 1:
+            return arguments[0]
+    return None
+
+
+def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
+    """Is the navigation TAIL after a single-element SELECTOR multi-valued (FHIR4-111)?
+
+    ``First(Patient.name).given`` is ``List<String>`` (``given`` is ``0..*`` on
+    HumanName) while ``First(Patient.name).family`` is a ``String`` (``0..1``), and
+    ``Patient.name[0].given`` is the same as the ``First`` spelling: the SELECTOR
+    decides how many ELEMENTS, the TAIL decides whether each of them is a list.
+    Returns ``True``/``False`` when the cardinality is knowable and ``None`` when it is
+    not — callers must then PRESERVE THE LIST (dropping elements is a wrong answer; an
+    unexpected list is a loud misuse).
+
+    The owner of the tail is the ELEMENT the selector yields — the type of
+    ``Patient.name`` (HumanName), NOT of Patient: the selector already collapsed the
+    repetition. Two metadata sources answer it:
+
+    * ``FHIRSchemaRegistry`` — complete for RESOURCES and prefix-walked, so it owns
+      multi-segment tails such as ``First([Patient]).name.family`` (multi through the
+      repeated ``name``) and ``"Rows"[1].id`` (single);
+    * ``translator.datatype_cardinality`` — the datatype StructureDefinition metadata
+      the registry does not load, which is what answers ``given`` / ``family`` /
+      ``Extension.url``.
+    """
+    from ...parser.ast_nodes import Identifier as _TailIdentifier
+    from ...parser.ast_nodes import Property as _TailProperty
+    from ...parser.ast_nodes import Query as _TailQuery
+    from ...parser.ast_nodes import QuerySource as _TailQuerySource
+    from ...parser.ast_nodes import Retrieve as _TailRetrieve
+    from ...translator.datatype_cardinality import datatype_element_cardinality
+    from ...translator.type_map import property_chain_parts as _chain_parts
+
+    source = prop.source
+    tail_segments = [prop.path] if prop.path else []
+    while isinstance(source, _TailProperty):
+        tail_segments.insert(0, getattr(source, "path", "") or "")
+        source = getattr(source, "source", None)
+    collection = _navigation_selector_collection(source)
+    if collection is None:
+        return None
+    tail_segments = [segment for segment in tail_segments if segment]
+    if not tail_segments:
+        return None
+    tail = ".".join(tail_segments)
+
+    schema = getattr(context, "fhir_schema", None)
+    owner_types: list[str] = []
+    # Walk to the expression that actually NAMES the element type:
+    #   * a define reference -> its BODY (`First("Names").given` must ask HumanName, not
+    #     the define's honest `List<Any>` metadata);
+    #   * a FILTERED NAVIGATION (`Patient.extension.where(url = '…')`) -> the source chain
+    #     of the query (`…where(…).first().url` is `Extension.url`, a 0..1 element).
+    chain_source = collection
+    definitions = getattr(context, "expression_definitions", None) or {}
+    for _ in range(5):
+        if isinstance(chain_source, _TailIdentifier):
+            body = definitions.get(chain_source.name)
+            if body is None or body is chain_source:
+                break
+            chain_source = body
+            continue
+        if isinstance(chain_source, _TailRetrieve):
+            # A resource DEFINE (`define Rows: [Condition]`): the elements are resources.
+            retrieve_type = getattr(chain_source, "type", None)
+            if retrieve_type:
+                owner_types.append(str(retrieve_type))
+            break
+        if isinstance(chain_source, _TailQuery):
+            sources = getattr(chain_source, "source", None)
+            if isinstance(sources, list):
+                sources = sources[0] if len(sources) == 1 else None
+            chain_source = (
+                getattr(sources, "expression", None)
+                if isinstance(sources, _TailQuerySource)
+                else None
+            )
+            continue
+        break
+    root_name, segments = _chain_parts(chain_source)
+    root = None if root_name is None else _TailIdentifier(name=root_name)
+    if isinstance(root, _TailIdentifier) and segments and schema is not None:
+        element = schema.get_element_type(root.name, ".".join(segments))
+        if element:
+            owner_types.append(str(element))
+    if infer_cql_type is not None:
+        try:
+            listed = str(infer_cql_type(collection))
+        except Exception:  # noqa: BLE001 - typing is best effort here
+            listed = ""
+        if listed.startswith("List<") and listed.endswith(">"):
+            owner = listed[len("List<"):-1].split("<")[0].split(".")[-1].strip()
+        else:
+            # A RESOURCE define is typed by the resource itself (`define Rows: [Condition]`).
+            owner = listed.split("<")[0].split(".")[-1].strip()
+        if owner and owner not in ("Any", "Null"):
+            owner_types.append(owner)
+    loaded = getattr(schema, "resources", {}) or {}
+    unknown = False
+    for owner in dict.fromkeys(owner_types):
+        if owner in loaded:
+            # A resource's element table is complete: the prefix walk answers
+            # multi-segment tails authoritatively.
+            return schema.is_multi_valued_element(owner, tail)
+        cardinality = datatype_element_cardinality(owner, tail_segments[0])
+        if cardinality is True:
+            return True
+        if cardinality is None or len(tail_segments) > 1:
+            # Unknown datatype, or a deeper tail this table cannot step into.
+            unknown = True
+    return None if unknown or not owner_types else False
 
 
 def _promote_fhirpath_text_list(node):

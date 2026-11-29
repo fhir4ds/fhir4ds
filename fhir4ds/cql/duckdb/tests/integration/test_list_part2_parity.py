@@ -1182,8 +1182,14 @@ define "FirstGiven": Patient.name.first().given
             "SELECT patient_id, FirstCity, LastCity, FirstGiven FROM r ORDER BY patient_id"
         ).fetchall()
         con.close()
-        assert rows[0][1] == ["Boston"], rows[0]
-        assert rows[0][2] == ["Denver"], rows[0]
+        # FHIR4-111: `.first()` selects ONE element, so the TAIL decides the shape.
+        # `city` is 0..1 on Address -> the SCALAR (was the one-element list ["Boston"],
+        # the FHIR4-70/81 wrap class); `given` is 0..* on HumanName -> still the LIST.
+        # The cardinality comes from the datatype StructureDefinition metadata (the
+        # resource schema is silent for a complex-datatype element) and an UNKNOWN tail
+        # keeps its list.
+        assert rows[0][1] == "Boston", rows[0]
+        assert rows[0][2] == "Denver", rows[0]
         assert rows[0][3] == ["John", "Jim"], rows[0]
         assert rows[1][1:] == (None, None, None), rows[1]
 

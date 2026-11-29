@@ -5379,6 +5379,20 @@ class QueryMixin:
         if isinstance(usage, bool):
             usage = ExprUsage.BOOLEAN if usage else ExprUsage.LIST
 
+        # FHIR4-111 item 1: a BARE filtered navigation is ONE navigation.
+        #
+        # FHIR4-107 fused the PROPERTY tails (`Patient.extension.where(url = '…').value`),
+        # which are lowered by the property translator. A define whose whole body IS the
+        # query (`define X: Patient.extension.where(url = '…')`) arrives here instead, and
+        # the step-by-step lowering made the criterion a bare SQL column
+        # (`Binder Error: Referenced column "url" not found`) — or, with an alias, applied
+        # the filter to the FIRST element and answered the whole collection. The value is
+        # the LIST of matching elements, so the list-returning `fhirpath` form is used and
+        # the caller keeps whatever it does with a list.
+        _filtered_navigation = self._filtered_navigation_list(node)
+        if _filtered_navigation is not None:
+            return _filtered_navigation
+
         # Handle multi-source queries (source is a list)
         _multi_source_done = False  # set True when multi-source handler builds the full result
         _multi_source_info = []  # (alias, from_sql) tuples for aggregate handler
