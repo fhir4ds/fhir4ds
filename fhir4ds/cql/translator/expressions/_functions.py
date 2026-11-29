@@ -3799,12 +3799,20 @@ class FunctionsMixin:
                 return _maybe_negate(result)
 
         # Aggregate on distinct(list literal) — e.g., Count(distinct {1,1,2,3}).
-        # Use scalar list_distinct + len instead of SQL COUNT aggregate to avoid
+        # Use scalar distinct + len instead of SQL COUNT aggregate to avoid
         # missing GROUP BY errors.
+        #
+        # FHIR4-118: this MUST be the CQL-aware "Distinct" macro, not DuckDB's list_distinct.
+        # list_distinct compares the TRANSPORTED values, so {100 'cm', 1 'm'} stayed two
+        # elements even though CQL equality makes it one (1.5.3 §10.2 defers to §12.1, where
+        # quantities are comparable across units). The operator spelling always used the macro;
+        # only these aggregate shortcuts bypassed it, so Count(distinct …) answered differently
+        # from Count(distinct <define>) for the same list. Do not swap back for speed: the macro
+        # is the semantics, and the lists that reach here are per-patient and small.
         if isinstance(arg, DistinctExpression) and isinstance(arg.source, ListExpression):
             source_sql = self.translate(arg.source, usage=ExprUsage.SCALAR)
             if isinstance(source_sql, SQLArray):
-                distinct_list = SQLFunctionCall(name="list_distinct", args=[source_sql])
+                distinct_list = SQLFunctionCall(name='"Distinct"', args=[source_sql])
                 if name.lower() == "count":
                     filtered = SQLFunctionCall(
                         name="list_filter",
@@ -3815,13 +3823,15 @@ class FunctionsMixin:
                         ))],
                     )
                     return self._count_non_null(filtered)
-                # For other aggregates (Sum, Min, Max, etc.) on distinct list literals
-                _list_agg_fn = {
-                    "sum": "list_sum", "min": "list_min", "max": "list_max",
-                    "avg": "list_avg",
-                }.get(name.lower())
-                if _list_agg_fn:
-                    return SQLFunctionCall(name=_list_agg_fn, args=[distinct_list])
+                # FHIR4-118: other aggregates go through the TYPED dispatcher rather than a plain
+                # list_sum/list_min/… map. A Quantity list needs the unit-aware helpers — list_sum
+                # over quantity JSON is NULL — and an integral Sum must keep its CQL type
+                # (FHIR4-114). `distinct_list` is the already-deduped list.
+                dispatched = self._translate_list_aggregate_dispatch(
+                    name, distinct_list, self._static_list_element_types(arg.source)
+                )
+                if dispatched is not None:
+                    return dispatched
 
         # Aggregate on distinct(union/except/intersect) — Count(distinct (X union Y)).
         from ...parser.ast_nodes import BinaryExpression as _ASTBinExpr
@@ -3829,7 +3839,7 @@ class FunctionsMixin:
             if getattr(arg.source, 'operator', '') in ('union', 'except', 'intersect'):
                 source_sql = self.translate(arg.source, usage=ExprUsage.SCALAR)
                 if _is_list_returning_sql(source_sql):
-                    distinct_list = SQLFunctionCall(name="list_distinct", args=[source_sql])
+                    distinct_list = SQLFunctionCall(name='"Distinct"', args=[source_sql])
                     if name.lower() == "count":
                         filtered = SQLFunctionCall(
                             name="list_filter",
@@ -3840,12 +3850,13 @@ class FunctionsMixin:
                             ))],
                         )
                         return self._count_non_null(filtered)
-                    _list_agg_fn = {
-                        "sum": "list_sum", "min": "list_min", "max": "list_max",
-                        "avg": "list_avg",
-                    }.get(name.lower())
-                    if _list_agg_fn:
-                        return SQLFunctionCall(name=_list_agg_fn, args=[distinct_list])
+                    # FHIR4-118: same reason as the literal branch above — the typed
+                    # dispatcher, not a plain list_sum/list_min/… map.
+                    dispatched = self._translate_list_aggregate_dispatch(
+                        name, distinct_list, self._static_list_element_types(arg.source)
+                    )
+                    if dispatched is not None:
+                        return dispatched
 
         if isinstance(arg, CQLQuery):
             source_sql = self.translate(arg, usage=ExprUsage.LIST)
