@@ -766,6 +766,49 @@
   (`from Base."Obs" O, [Condition] C aggregate A starting 0: A + 1`) fails with
   `Referenced column "Observation" not found in FROM clause` while its local spelling works
   (`from "O2" O, …` → 2) — the include path's retrieve-define source, not the list discriminator.
+- **Every PER-PATIENT source of a multi-source query is tied to one patient (WP-35,
+  2026-11-28)**: `from "G" Y, "Ids" Z return Y` with `define "G": Patient.name.given` (a
+  stored-list navigation define) and `define "Ids": ([Condition] C return C.id)` (an
+  element-rows define) must emit `Z.patient_id = Y.patient_id`. It did not: FHIR4-96's
+  `_element_source_item` made the primary's alias look like a pure ELEMENT, and the
+  correlation loop's "the primary supplies patient_id, so skip it" rule then skipped the tie
+  for EVERY source it considered a list — including that one, whose element item keeps
+  `__src.patient_id` precisely so the correlation binds. Measured consequence: the parent
+  `be0dedff2c0` emitted both predicates; FHIR4-96 emitted only `Z.patient_id = _pt.patient_id`
+  (loud: "More than one row returned by a subquery"); FHIR4-92's `PATIENT_MULTI_VALUE` +
+  `SELECT DISTINCT` projection turned it into a SILENT cross-patient answer (`p1` and `p3`
+  both answered `['Ann','Jane','Zoe']`). The gate is now "does the source expose a
+  `patient_id` column": a ROWS source does, an ELEMENT source does only when
+  `_element_source_item` kept the key (its second return value), and a list LITERAL never
+  does. EVERY key-carrying source is tied to the FIRST one (the primary when it has a key),
+  so the rows x rows shape is byte-identical: 125 of the 129 non-lateral CROSS JOINs in the
+  two DQM corpora tie their sources at the top of the owning WHERE and 4 tie each source to
+  the outer query's alias inside its EXISTS — no measure writes a multi-source query over
+  LIST sources, so this is a LATENT leak in the corpus and the 121-measure digest is
+  unchanged.
+  THE REFEREE LESSON (why the defect survived its own card): `test_fhir4_96_multi_source_
+  list_query.py` DID cover two stored-list define sources, but both were PATIENT-INDEPENDENT
+  literals (`{1,2,3}` / `{4,5,6}`), so the sources could not disagree about which patient
+  they belong to and the test passed with the tie gone. It was VACUOUS for this property: it
+  covered the SHAPE and was blind to the CORRELATION. Its per-patient case now pairs the
+  navigation define with the element-rows define and asserts the EXCLUDED rows;
+  `test_wp35_multi_source_patient_correlation.py` is the referee (both source orders, two
+  navigation defines, a where clause, the SQL shape, and a list-literal control — red on
+  `a7c8fc41463`, `496be0ee272` and `16b966fc64c`). When writing a correlation test: give
+  every patient DISJOINT values, assert the whole answer per patient, and assert that
+  another patient's values are ABSENT; a one-patient fixture or a subset assertion cannot see
+  a cross product at all.
+  KNOWN GAP (pre-existing, unchanged in kind by this fix, out of scope): the LIST consumers
+  of an INLINE multi-source query read the wrong column — `Count(from "G" Y, "Ids" Z return
+  Y)` projects `Z.patient_id AS __cql_list_value` instead of the element `Y`, and
+  `First(<same>)` binder-fails on `Referenced table "Z" not found`. Both reproduce on
+  `a7c8fc41463`; they belong to the query-source projection, not to the correlation. The
+  TUPLE branch (a multi-source query with NO `return` clause over list sources) now receives
+  the source tie too — `from "G" Y, "G2" W` went from 6 crossed pairs per patient to 3 — but
+  its `list(...)` subquery is still not correlated to `_pt`, so every patient still answers
+  every patient's tuples. That is the same `PATIENT_SCALAR` outer-correlation seam the
+  parent commit closed with a wrapper, NOT the source tie; do not build the outer correlation
+  into the tuple branch without checking that `_pt` is in scope where that branch is emitted.
 - **A fold's `let` and `where` apply to the source rows, not to the list (FHIR4-77,
   2026-11-27)**: each `let` of an aggregate is computed in its own derived-table level over
   the cross-joined sources (`__l0` … `__lN`); earlier lets are visible to later lets and to the
@@ -9139,6 +9182,42 @@ coverage: `duckdb/tests/integration/test_fhir4_72_list_operand_determinism.py`
 (shape invariant + 250 executions × 2 engines at default threads with exact
 per-patient content). `test_fhir4_67_setops_over_list_define.py` keeps its
 `SET threads=1` only for the row-order-sensitive `First`/`Last` assertions.
+
+**The SAME hazard on the UNARY wrap, fixed in the MACRO (FHIR4-123, 2026-11-29).**
+The FHIR4-72 hoist covers the list-BINARY lowerings it was wired into. It never
+covered the unary `"Distinct"(<correlated list()>)` wrap that
+`_dedup_query_result_list` emits for `Count(<query>)`, the Min/Max/Sum/Avg family
+and Tail/Skip/Take/Length/SingletonFrom — and that wrap re-evaluated its argument
+INSIDE the macro: `CQLListDistinctEq` dereferenced `lst` three times (null guard,
+item side, `prev` side) and de-duplicates by POSITION (`prev_pos < pos`), so the
+`prev` copy could be a PERMUTATION of the item copy and every element was compared
+against a shuffled version of itself. Measured on one translated library
+(patients p1={c1,c2,c3}, threads=32, same SQL, old body re-registered in
+connection): `Count(...)` 22/200 wrong (python supplements), 17/200 (desktop
+`register()`), 10/200 (no-Python) — answers 1 or 2 instead of 3, and
+`(… X)[1]` returned NULL because the collapsed list was too short. Same SQL,
+new body: 0/200 on all three.
+
+The fix is the MACRO body, deliberately not a translator materialisation: a hoist
+at the call sites we remember would leave `Except`/`Intersect` (built on
+`CQLListDistinctEq`) and every future consumer exposed, and this macro is pure SQL
+so one change reaches desktop AND the browser. The list now travels as a COLUMN
+of the item side's derived table (`_cql_distinct_all`) and the `prev` scan unnests
+that column, so ONE evaluation feeds both sides. RULE for macro authors: **a macro
+may not assume that re-evaluating its argument yields the same value — bind it
+once (a derived-table column) and reference the column.** `CQLListEqualEq`,
+`CQLIndexOf` and `CQLListHasAllEq` still mention their operands repeatedly; they
+are not reachable with a correlated-aggregate operand today (those CQL shapes
+binder-fail on `array_length(VARCHAR)`/`list_concat`), so convert them the same
+way before making those shapes reachable.
+
+Referee: `duckdb/tests/integration/test_fhir4_123_list_distinct_single_eval.py`
+(120 executions × 2 engines at DEFAULT threads, the `Count` and indexer cases plus
+an `Except`/`Intersect` pin and the seven Distinct semantics), red at 58/240 and
+13/240 on the old body. The regenerated
+`web/cql-cleanroom/src/lib/cql-macros.ts` is part of the change (Step 0 T8 fails
+on a macro edit without it); no C++/wasm rebuild is needed because the macro is
+pure SQL.
 
 DQM REFEREE (both suites, `--all-columns`, DuckDB default 32 threads, per
 patient × per column): qi-core-2025 92,737 cells and us-core-2025 166,351 cells
