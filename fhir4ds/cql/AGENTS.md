@@ -409,6 +409,29 @@
   spelling, the row-shaped and scalar controls, the list lifted into `{ … }` so FALSE is told
   from NULL, and one translated SQL executed 60 times at the default thread count).
 
+- **`X is not T` is `not (X is T)` for every type specifier (WP-21, 2026-11-29)**: the CQL 1.5
+  grammar is `expression 'is' 'not'? typeSpecifier`, and a type specifier is a named type,
+  `List<T>`, `Interval<T>`, `Choice<...>`, a tuple type or `Any`. `parse_type_expression`
+  (`parser.py`) accepted only `null` / `true` / `false` / `empty` after `is not`, so `1 is not
+  String`, `Patient.active is not Boolean`, `O.value is not FHIR.Quantity` and
+  `Patient.name.given is not List<String>` were ParseErrors and only the hand-written
+  `not (X is T)` parsed. The parser now takes a type specifier there and builds
+  `UnaryExpression('not', BinaryExpression('is', X, T))` — the node the hand-written spelling
+  produces — so nothing changed in the translator: the `is` lowering answers and `not` negates
+  it (the static logical-operand check already types a binary `is` as Boolean). `is not null /
+  true / false / empty` are untouched, and anything else after `is not` is still a typed
+  ParseError. The `not` binds to the `is` check ALONE: `A and X is not T` lowers `A AND NOT (…)`
+  and `X is not T and A` lowers `NOT (…) AND A`. NOT this card: the `is` LOWERING itself raises
+  for `Patient.name.given is Interval<Integer>` and `Patient.gender is List<String>`
+  (`Invalid Input Error: Malformed JSON` — the first element is read as JSON; the FHIR4-90
+  note's "a single-valued navigation keeps the previous lowering", card WP-22). It raises
+  identically in the spelling that always parsed; pinned as a strict xfail in the test. Neither
+  gated corpus nor the official CQL corpus writes `is not <Type>` (0 occurrences), so every gate
+  is a no-regression proof. Tests: `duckdb/tests/integration/test_wp21_is_not_type_specifier.py`
+  (AST shape per specifier kind, the two spellings answer alike on both engines for 31 cases,
+  precedence, the spellings that already parsed, the typed ParseError for anything else after
+  `is not`).
+
 - **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
   ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the
   indexer, and interval-boundary extraction over a built list — must not depend

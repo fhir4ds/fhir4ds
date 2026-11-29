@@ -1725,10 +1725,22 @@ class CQLParser:
                         self.advance()
                         left = UnaryExpression(operator="is not empty", operand=left)
                     else:
-                        token = self.current()
-                        raise ParseError(
-                            f"Expected 'null', 'true', 'false', or 'empty' after 'is not', got {token.type.name} '{token.value}'",
-                            position=(token.line, token.column),
+                        # CQL 1.5 grammar: `expression 'is' 'not'? typeSpecifier`, so
+                        # `X is not T` is `not (X is T)`: the ordinary `is` lowering,
+                        # negated. The negation is built INSIDE this precedence level,
+                        # so `A and B is not T` is `A and (not (B is T))`.
+                        try:
+                            type_spec = self.parse_type_specifier()
+                        except ParseError:
+                            token = self.current()
+                            raise ParseError(
+                                f"Expected 'null', 'true', 'false', 'empty', or a type specifier "
+                                f"after 'is not', got {token.type.name} '{token.value}'",
+                                position=(token.line, token.column),
+                            ) from None
+                        left = UnaryExpression(
+                            operator="not",
+                            operand=BinaryExpression(operator="is", left=left, right=type_spec),
                         )
                 elif (
                     self.current().type == TokenType.IDENTIFIER
