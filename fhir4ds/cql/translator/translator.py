@@ -2320,8 +2320,17 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                             _definition_is_query_list = True
 
             # Populate DefinitionMeta for this definition
-            shape = self._infer_row_shape(definition.expression)
-            cql_type = self._infer_cql_type(definition.expression)
+            #
+            # WP-34: classify the body through `_classification_view`, which
+            # unwraps a CONFORMING list cast of a define reference
+            # (`("G" as List<String>)` over a `List<String>` define) to the
+            # reference itself. The view is for these two calls ONLY — the cast
+            # stays in `definition.expression`, so the emitted SQL and therefore
+            # the VALUE are unchanged; what changes is that the cast spelling is
+            # now typed like the identical bare spelling (`from "G" Y return Y`).
+            _classification_ast = self._classification_view(definition.expression)
+            shape = self._infer_row_shape(_classification_ast)
+            cql_type = self._infer_cql_type(_classification_ast)
 
             # FHIR4-91: a definition that selects ONE element — `X[i]`, `First(X)`,
             # `Last(X)`, `(singleton from X)`, or a navigation over one of them — holds

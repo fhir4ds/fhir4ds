@@ -11,6 +11,7 @@ The ``InferenceMixin`` class is intended to be used as a mixin with
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
@@ -75,6 +76,41 @@ _UNLISTABLE_ELEMENT_TYPES = frozenset({"Any", "Object", "BackboneElement"})
 #: by ``_navigation_list_element_type`` to decide whether argument typing may
 #: answer for a definition body.
 _SET_OPERATOR_SPELLINGS = frozenset({"union", "|", "intersect", "except"})
+
+
+def _bare_type_name(type_name: Any) -> str:
+    """The last segment of a possibly model-qualified type name (``FHIR.HumanName`` → ``HumanName``)."""
+    return str(type_name or "").strip().split(".")[-1]
+
+
+def _list_element_types_match(declared: str, target: str) -> bool:
+    """Whether ``declared`` (a list ELEMENT type) conforms to ``target`` for WP-34.
+
+    Only what a LIST CAST needs to decide "is this the identity?" — the element
+    types are the same after dropping a ``System.``/``FHIR.`` model qualifier
+    and mapping an FHIR primitive name to its CQL type (``FHIR.string`` and
+    ``String`` are the same element). A ``List<Any>`` TARGET accepts any element
+    (``X as List<Any>`` is the identity for every list, exactly as
+    ``_list_cast_source`` reads it), but an ``Any`` DECLARATION says nothing and
+    is refused by the caller before it gets here.
+
+    DELIBERATELY NARROWER than ``_structural_type_conforms`` (the lowering's
+    arbiter): it has no subtype lattice, no ``Choice``/``Tuple``/``Vocabulary``
+    special cases, and no nested List/Interval recursion. The asymmetry is safe
+    in one direction only — "not unwrapped" preserves today's answer (an
+    untyped classification), so a case this misses can never produce a WRONG
+    ``DefinitionMeta``. Do not loosen it to make a case type; loosen it only
+    with a measurement that shows the meta is truthful for it.
+    """
+    target_element = _bare_type_name(target)
+    if target_element in ("Any", "any"):
+        return True
+    declared_element = _bare_type_name(declared)
+    canonical = (
+        FHIR_TYPE_TO_CQL_TYPE.get(declared_element, declared_element),
+        FHIR_TYPE_TO_CQL_TYPE.get(target_element, target_element),
+    )
+    return canonical[0] == canonical[1]
 
 
 def fhir_type_names_for_cql_type(cql_type: str) -> List[str]:
@@ -451,6 +487,143 @@ class InferenceMixin:
         """
         from .expressions._utils import _is_list_returning_sql
         return _is_list_returning_sql(result)
+
+    # ------------------------------------------------------------------
+    # WP-34: the CLASSIFICATION view — a conforming list cast of a reference
+    # is the reference
+    # ------------------------------------------------------------------
+
+    def _list_cast_reference(self, node: Any) -> Any:
+        """The reference a CONFORMING, non-strict ``X as List<T>`` does not change, else None.
+
+        ``as`` is a type ASSERTION, not a conversion (CQL 1.5 §"as"): when the
+        reference's own declared type is a KNOWN list whose element conforms to
+        ``T``, the cast's value IS the reference — ``"G" as List<String>`` over a
+        ``List<String>`` define adds nothing, the list is the same list. Its
+        sibling in the lowering layer
+        (``expressions/_operators.py::_list_cast_source``, WP-20) takes the same
+        consumer's view of the same cast for the same reason: a consumer reads
+        the list either way, so it must be CLASSIFIED as the list either way.
+
+        ``None`` — keep the cast — for a strict ``cast`` (it must still raise on
+        a mismatch, so it is not the identity), for anything that is not a
+        DEFINE reference, for a declared type that is not a KNOWN list
+        (``List<Any>`` says nothing about the elements, so nothing can conform),
+        and for a target the declaration does not conform to (``"G" as
+        List<Integer>`` over a ``List<String>`` define is NULL at run time, never
+        the list).
+
+        DEFINES ONLY on purpose: a PARAMETER reference as a query source is the
+        same anti-pattern ("a parameter now stands where a define used to") but a
+        different mechanism, owned by its own card (WP-32/WP-33). Widening this
+        rule to parameters would claim behaviour those cards have to measure.
+
+        An inline NAVIGATION is not claimed either: it has no declared type, and
+        its own schema answer already exists (``_navigation_list_element_type``,
+        FHIR4-89).
+        """
+        from ..parser.ast_nodes import (
+            BinaryExpression as _Binary,
+            Identifier as _Identifier,
+            ListTypeSpecifier as _ListTypeSpecifier,
+            NamedTypeSpecifier as _NamedTypeSpecifier,
+        )
+
+        if not (
+            isinstance(node, _Binary)
+            and str(getattr(node, "operator", "") or "") == "as"
+            and not getattr(node, "strict", False)
+        ):
+            return None
+        if not isinstance(node.right, _ListTypeSpecifier):
+            return None
+        # Only a NAMED element type can be compared with a declared one. A
+        # nested List/Interval/Choice/Tuple target has no established
+        # definition-type spelling here, so it keeps today's answer.
+        element_spec = getattr(node.right, "element_type", None)
+        if not isinstance(element_spec, _NamedTypeSpecifier):
+            return None
+        target_element = getattr(element_spec, "name", None)
+        if not target_element:
+            return None
+        # A DEFINE reference (a parameter is a different mechanism, WP-32/WP-33;
+        # an inline navigation has no declared type).
+        reference = node.left
+        if not isinstance(reference, _Identifier):
+            return None
+        if not self._is_definition_reference(reference):
+            return None
+        declared = str(self._infer_cql_type(reference))
+        if not (declared.startswith("List<") and declared.endswith(">")):
+            return None
+        declared_element = declared[len("List<") : -1].strip()
+        if _bare_type_name(declared_element) in ("", "Any", "any"):
+            return None
+        if not _list_element_types_match(declared_element, target_element):
+            return None
+        return reference
+
+    def _is_definition_reference(self, reference: Any) -> bool:
+        """Whether an ``Identifier`` names a DEFINITION (not a parameter) in this library.
+
+        ``definition_meta`` is populated in declaration order, so a reference to
+        a LATER define is answered from the notation the translator already keeps
+        for forward references (``_definition_ast``). A parameter is a name in
+        ``context.parameters`` and is deliberately NOT a definition here.
+        """
+        name = str(getattr(reference, "name", "") or "")
+        if not name:
+            return False
+        if name in (getattr(self._context, "definition_meta", None) or {}):
+            return True
+        return self._definition_ast(name) is not None
+
+    def _classification_view(self, ast_node: Any) -> Any:
+        """The AST to CLASSIFY: ``ast_node``, or a copy with a conforming list cast unwrapped.
+
+        WP-34. A query whose single source is ``("G" as List<String>)`` — the
+        identity on a ``List<String>`` define — was classified by that SOURCE
+        node: ``_infer_row_shape`` could not type the cast (``UNKNOWN``),
+        ``type_map.infer_cql_type_compat`` could not either (``List<Any>``), and
+        every downstream consumer that consults ``DefinitionMeta`` then behaved
+        differently for the cast spelling than for the identical bare one
+        (``from "G" Y return Y`` is ``PATIENT_MULTI_VALUE`` / ``List<String>``).
+
+        This returns the AST a CLASSIFIER should read, with that one cast
+        replaced by the reference it does not change. It is a SHALLOW copy of
+        the query nodes on the path — the expression that is emitted (and hence
+        the value) is untouched: ``definition.expression`` is never mutated, so
+        the cast stays in the lowered SQL. Callers pass the result to
+        ``_infer_row_shape`` / ``_infer_cql_type`` ONLY.
+        """
+        from ..parser.ast_nodes import Query as _Query
+        from .expressions._query import QueryMixin
+
+        if not isinstance(ast_node, _Query):
+            return ast_node
+        # The parser wraps a `from`-led body in a TRANSPARENT outer query whose
+        # sole source expression is the query carrying the clauses (FHIR4-115),
+        # so the cast is the INNER query's source. Descend exactly that wrapper.
+        wrapper = QueryMixin._is_transparent_query_wrapper(ast_node)
+        node = ast_node.source.expression if wrapper else ast_node
+        if not isinstance(node, _Query):
+            return ast_node
+        source = node.source
+        if isinstance(source, (list, tuple)):
+            return ast_node
+        expression = getattr(source, "expression", None)
+        reference = self._list_cast_reference(expression)
+        if reference is None:
+            return ast_node
+        view = copy.copy(node)
+        view.source = copy.copy(source)
+        view.source.expression = reference
+        if not wrapper:
+            return view
+        outer = copy.copy(ast_node)
+        outer.source = copy.copy(ast_node.source)
+        outer.source.expression = view
+        return outer
 
     @staticmethod
     def _is_empty_test(ast_node: Any) -> bool:
