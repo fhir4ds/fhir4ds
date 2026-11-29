@@ -790,9 +790,11 @@ def _element_source_item(source_expr, alias: str, definition_meta: Any):
       then names a ROW, so a two-source query crossed two rows instead of the elements and
       answered the CONCATENATED list — a plausible number over the wrong multiplicity.
 
-    Returns ``SQLAlias(expr=<derived select>, alias=alias)`` exposing ``<alias>`` as the element
-    column (and the patient key, when the source is a define row, so the per-patient correlation
-    still binds), or None when the source is not one of these shapes.
+    Returns ``(SQLAlias(expr=<derived select>, alias=alias), has_patient_key)`` exposing
+    ``<alias>`` as the element column, or None when the source is not one of these shapes.
+    ``has_patient_key`` says whether the derived select ALSO carries the source's patient key
+    column, i.e. whether ``<alias>.patient_id`` binds — the per-patient correlation between two
+    such sources (WP-35) depends on it, and a list LITERAL has no patient to belong to.
     """
     if not alias:
         return None
@@ -803,7 +805,7 @@ def _element_source_item(source_expr, alias: str, definition_meta: Any):
             columns=[SQLAlias(expr=SQLIdentifier(name="unnest"), alias=alias)],
             from_clause=source,
         )
-        return SQLAlias(expr=SQLSubquery(query=inner), alias=alias)
+        return SQLAlias(expr=SQLSubquery(query=inner), alias=alias), False
 
     if isinstance(source, SQLSubquery):
         source = source.query
@@ -853,7 +855,7 @@ def _element_source_item(source_expr, alias: str, definition_meta: Any):
             alias=row,
         ),
     )
-    return SQLAlias(expr=SQLSubquery(query=inner), alias=alias)
+    return SQLAlias(expr=SQLSubquery(query=inner), alias=alias), key_col != value_col
 
 
 def _fold_source_definition_name(select: Any, _depth: int = 0):
@@ -5779,16 +5781,24 @@ class QueryMixin:
                 # decision — and only that decision — for the correlation/projection rules
                 # below; everything else keeps the row shape it had.
                 _list_sources: set[str] = set()
+                # Element sources whose derived item ALSO exposes the patient key column —
+                # a per-patient stored-list define (`SELECT unnest(...) AS A, __src.patient_id`).
+                # A list LITERAL is in `_list_sources` but NOT here: it has no patient to belong
+                # to, so correlating it would be meaningless.
+                _list_sources_with_patient_key: set[str] = set()
                 _from_items: dict[str, SQLAlias] = {}
 
                 def _register_element_source(src_expr, src_alias):
-                    item = _element_source_item(
+                    registered = _element_source_item(
                         src_expr, src_alias, self.context.definition_meta
                     )
-                    if item is None:
+                    if registered is None:
                         return
+                    item, has_patient_key = registered
                     _list_sources.add(src_alias)
                     _from_items[src_alias] = item
+                    if has_patient_key:
+                        _list_sources_with_patient_key.add(src_alias)
                     # The alias IS the element column: reference it bare, never
                     # `<alias>.resource` / `<alias>.value` (a row column the element
                     # does not have).
@@ -5933,15 +5943,34 @@ class QueryMixin:
                             on_condition=None,
                         ))
 
-                    # Patient-id correlations — never for a LIST source (FHIR4-98, FHIR4-96).
-                    # `<alias>.patient_id` is a ROW column reference: a list source's alias names
-                    # the unnested ELEMENT, so the predicate cannot bind. The gate used to be
-                    # `isinstance(ast, ListExpression)` (list LITERALS only), which let every
-                    # list-valued DEFINE through — and over an INCLUDED one that predicate was
-                    # also what killed the fold (`Referenced table "N" not found`), because the
-                    # WHERE-push then moved it inside the derived select so the fold could no
-                    # longer recognise the definition table. The list/rows decision comes from
-                    # DefinitionMeta (CQL-18 / FHIR4-86-87), never from the SQL text.
+                    # Patient-id correlations — never for a source WITHOUT a patient key
+                    # (FHIR4-98, FHIR4-96, WP-35). `<alias>.patient_id` is a ROW column reference:
+                    # a list source's alias names the unnested ELEMENT, so the predicate can only
+                    # bind when the element item ALSO carries the key column — i.e. when the source
+                    # is a per-patient stored-list DEFINE (`_element_source_item` keeps
+                    # `__src.patient_id` for exactly that reason). A list LITERAL has no patient to
+                    # belong to and gets no predicate.
+                    #
+                    # WP-35: EVERY key-carrying source is tied to the FIRST such source. A
+                    # multi-source query over two per-patient lists with no tie between them is a
+                    # CROSS-PATIENT LEAK — `from "G" Y, "Ids" Z return Y` (navigation define x
+                    # element-rows define) answered every name of every patient. The parent commit
+                    # had this tie (`Z.patient_id = Y.patient_id`); FHIR4-96 dropped it when the
+                    # primary list source started lowering through an element item (whose alias
+                    # then looked like a pure element), and FHIR4-92 turned the loud symptom into
+                    # a silent wrong answer. The rows x rows shape is unchanged: the first key
+                    # source is the primary there, so the emitted predicates are byte-identical.
+                    _source_asts = [(alias, _pi_expr)] + [
+                        (info[0], info[3]) for info in _sec_infos
+                    ]
+
+                    def _source_has_patient_key(source_alias, ast):
+                        if not source_alias:
+                            return False
+                        if source_alias in _list_sources:
+                            return source_alias in _list_sources_with_patient_key
+                        return not isinstance(ast, _ListExpr)
+
                     _all_list_sources = bool(alias) and all(
                         source_alias in _list_sources
                         for source_alias in [alias] + [info[0] for info in _sec_infos]
@@ -5957,6 +5986,15 @@ class QueryMixin:
                         ),
                         None,
                     )
+                    # WP-35: the correlation ANCHOR — the first source that actually exposes a
+                    # `patient_id` column, whether it is a rows source or a per-patient list
+                    # source. None when no source belongs to a patient at all.
+                    _key_aliases = [
+                        source_alias
+                        for source_alias, source_ast in _source_asts
+                        if _source_has_patient_key(source_alias, source_ast)
+                    ]
+                    _patient_key_party = _key_aliases[0] if _key_aliases else None
                     _aggregate_over_list_primary = (
                         _source_contributes_a_list(
                             source_expr, _pi_expr, self.context.definition_meta
@@ -5968,19 +6006,18 @@ class QueryMixin:
                         isinstance(_sec_where_sql, SQLLiteral) and _sec_where_sql.value is True
                     ):
                         _conds.append(_sec_where_sql)
-                    if not _all_list_sources:
-                        for _sa, _, _, _ast_expr in _sec_infos:
-                            if (
-                                _aggregate_over_list_primary
-                                or _sa in _list_sources
-                                or isinstance(_ast_expr, _ListExpr)
-                                or _sa == _row_party
-                            ):
+                    if not _aggregate_over_list_primary:
+                        for _sa, _sa_ast in _source_asts[1:]:
+                            if not _source_has_patient_key(_sa, _sa_ast):
+                                continue
+                            if _sa == _patient_key_party:
                                 continue
                             _conds.append(SQLBinaryOp(
                                 left=SQLQualifiedIdentifier(parts=[_sa, "patient_id"]),
                                 operator="=",
-                                right=SQLQualifiedIdentifier(parts=[_row_party, "patient_id"]),
+                                right=SQLQualifiedIdentifier(
+                                    parts=[_patient_key_party, "patient_id"]
+                                ),
                             ))
                     if _conds:
                         _full_cond = _conds[0]
@@ -6062,9 +6099,12 @@ class QueryMixin:
                         # such column, so a list primary takes it from the first rows-sourced
                         # peer; when EVERY source is a list the select is patient-independent
                         # and CTEManager cross-joins _patients for it.
+                        # WP-35: ... unless the list source is a PER-PATIENT one, whose element
+                        # item does carry the key; then it is a legitimate key party (and it is
+                        # the anchor the other sources are tied to).
                         _patient_id_alias = _outer_alias
                         if _patient_id_alias in _list_sources:
-                            _patient_id_alias = _row_party
+                            _patient_id_alias = _row_party or _patient_key_party
                         if _patient_id_alias is not None:
                             _columns.insert(0, SQLQualifiedIdentifier(parts=[_patient_id_alias, "patient_id"]))
 

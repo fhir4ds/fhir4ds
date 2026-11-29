@@ -26,9 +26,12 @@ answer is an empty list — not NULL and not an error. Every cast form has a bar
 same expectation. Where the bare spelling itself is still wrong, the test says so and asserts
 only cast == bare. Both engines.
 
-OUT OF SCOPE HERE: a multi-source query over two list-valued defines is not correlated to the
-patient in its BARE spelling (WP-35, the fhir4ds lane's card); that one case is a STRICT expected
-failure, so it turns red the moment WP-35 lands and the marker has to be removed.
+OUT OF SCOPE HERE: the LIST CONSUMERS of an inline multi-source query (`Count(<that query>)`,
+`First(<that query>)`) read the wrong column / drop a join — a pre-existing defect of the
+query-source projection, carded with WP-35 in the known-gap note there. The multi-source query
+used as a DEFINE body IS correlated to the patient as of WP-35, and that case is asserted here
+in its BARE spelling; the CAST spelling of that query is still RowShape.UNKNOWN and keeps its
+own strict expected failure (WP-34, not WP-35).
 """
 
 from __future__ import annotations
@@ -112,17 +115,33 @@ def test_the_bare_reference_and_its_cast_answer_the_same_for_every_patient(bare_
         assert set(cast) == set(_PATIENTS), f"[{engine}] {cast_case}: patients {sorted(cast)}"
 
 
+def test_a_multi_source_query_over_per_patient_list_defines_is_correlated() -> None:
+    """The BARE spelling answers each patient's OWN names (WP-35).
+
+    This was a STRICT expected failure until WP-35, which is why the marker is gone: `from "G" Y,
+    "Ids" Z return Y` over two per-patient list sources crossed every patient's names into every
+    patient's answer (`p1` and `p3` both answered `['Ann','Jane','Zoe']`).
+    """
+    expression = f'from {_NAMES_SOURCE} Y, {_IDS_SOURCE} Z return Y'
+    expected = _expected_as_sets(_NAMES)
+    for engine, con in _both_engines():
+        got = _run(con, {"BareMulti": expression})["BareMulti"]
+        assert got == expected, f"[{engine}] the bare multi-source query: {got}"
+        assert set(got) == set(_PATIENTS), f"[{engine}] patients {sorted(got)}"
+
+
 @pytest.mark.xfail(
     raises=duckdb.BinderException,
     strict=True,
-    reason="WP-35 (fhir4ds lane): a multi-source query over two list-valued defines is lowered "
-    "as an uncorrelated two-column subquery. Remove this marker when WP-35 lands: the test "
-    "then passes and a strict expected failure reports that.",
+    reason="WP-34 (the CAST-source half of this card), NOT WP-35: a multi-source query whose "
+    "sources are list CASTS is classified RowShape.UNKNOWN, so the CTE wraps the two-column "
+    "select in a scalar subquery ('Subquery returns 2 columns - expected 1'). Verified "
+    "pre-existing on a7c8fc41463: the strict xfail that used to sit here reported this "
+    "exception, not the missing patient correlation, which WP-35 fixed.",
 )
 def test_a_multi_source_query_over_casts_agrees_with_the_bare_spelling() -> None:
-    """Cast == bare, patient by patient. No absolute value: the BARE multi-source query over two
-    list-valued defines is not correlated to the patient yet (WP-35), so this only pins that the
-    cast spelling IS the bare spelling."""
+    """Cast == bare, patient by patient. The bare side is correct since WP-35; the cast side
+    still does not translate (see the reason above)."""
     bare_expression = f'from {_NAMES_SOURCE} Y, {_IDS_SOURCE} Z return Y'
     cast_expression = f'from {_CAST_NAMES_SOURCE} Y, {_CAST_IDS_SOURCE} Z return Y'
     for engine, con in _both_engines():

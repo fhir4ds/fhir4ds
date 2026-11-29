@@ -26,6 +26,13 @@ The referee asserts the CROSS PRODUCT as a multiset and asserts it differs from 
 and single-row answers, so the test cannot pass by luck. Lists are compared as multisets: a
 multi-row define's list is materialised per consumer and ``list()`` over an unordered source
 may return any permutation (FHIR4-109).
+
+REPAIRED BY WP-35: the list sources here are patient-INDEPENDENT literals, so the list-vs-list
+cases assert the ELEMENT SHAPE and are structurally blind to a patient-correlation defect —
+`from "G" Y, "Ids" Z return Y` (a per-patient navigation define x a per-patient element-rows
+define) was dropping the source-to-source tie while this file passed. The per-patient case below
+now uses those two defines and asserts the EXCLUDED rows as well; the correlation itself is
+refereed by ``test_wp35_multi_source_patient_correlation.py``.
 """
 
 from __future__ import annotations
@@ -39,8 +46,14 @@ import duckdb
 from fhir4ds.cql.duckdb.tests.integration.wasm_runtime_helpers import no_python_connection
 
 #: p1 has two conditions, p2 one, p3 none — so a patient-correlated answer is distinguishable
-#: from an uncorrelated one.
+#: from an uncorrelated one. Each patient also has its OWN name, and the values are mutually
+#: disjoint in BOTH dimensions: `{1,2,3}`/`{4,5,6}` below are patient-INDEPENDENT literals, so
+#: the list-vs-list tests in this file cannot see a missing patient correlation at all (both
+#: sources answer the same list for every patient). WP-35 is the referee for that property —
+#: `test_wp35_multi_source_patient_correlation.py` — and the per-patient case here uses the
+#: navigation define below, not a literal.
 _CONDITIONS = {"p1": ["c1", "c2"], "p2": ["c3"], "p3": []}
+_GIVEN = {"p1": ["Ann", "Jane"], "p2": ["Bob"], "p3": []}
 
 _HEAD = """library F96 version '1.0.0'
 using FHIR version '4.0.1'
@@ -48,8 +61,12 @@ context Patient
 define "Initial Population": exists (Patient)
 define "Denominator": "Initial Population"
 define "Numerator": "Initial Population"
+define "G": Patient.name.given
+define "Ids": [Condition] C return C.id
 """
 
+#: SHAPE controls only: patient-independent literals, so a cross-patient correlation defect is
+#: invisible here by construction (there is no patient for either source to belong to).
 _LISTS = 'define "A2": {1, 2, 3}\ndefine "B2": {4, 5, 6}\n'
 
 #: A*10+B over 1..3 x 4..6 — nine values, all distinct, and no value in the elementwise
@@ -83,7 +100,18 @@ def _load(con) -> None:
     for pid, conditions in _CONDITIONS.items():
         con.execute(
             "INSERT INTO resources VALUES (?,?,?::JSON,?)",
-            [pid, "Patient", json.dumps({"resourceType": "Patient", "id": pid}), pid],
+            [
+                pid,
+                "Patient",
+                json.dumps(
+                    {
+                        "resourceType": "Patient",
+                        "id": pid,
+                        "name": [{"given": _GIVEN[pid]}],
+                    }
+                ),
+                pid,
+            ],
         )
         for cid in conditions:
             con.execute(
@@ -179,19 +207,26 @@ def test_a_list_define_and_a_list_literal_agree():
 
 
 def test_a_list_source_pairs_with_a_rows_source_per_patient():
-    """p1 (2 conditions) x 2 elements = 4; p3 (no conditions) = none.
+    """p1 (2 names x 2 conditions) = 4 pairs; p2 (1 name x 1 condition) = 1; p3 (no name) = none.
 
     ``return all`` keeps the tuples so the MULTIPLICITY is asserted; a plain ``return`` would
-    de-duplicate the two elements and only emptiness would survive. The expression form is used
-    because a bare ALIAS return of an element source (``return all N``) is still lowered to a
-    scalar subquery — that is the FHIR4-92 shape ("a multi-row nested query as the single `from`
-    source is lowered to a scalar subquery"), whose root is elsewhere and is not fixed here.
+    de-duplicate the two elements and only emptiness would survive.
+
+    WP-35 REPAIR: this case used to pair the patient-INDEPENDENT literal ``{10, 20}`` with a
+    retrieve, so it could not see a missing patient correlation — the literal belongs to no
+    patient, and the only per-patient source was the retrieve. It now pairs the per-patient
+    NAVIGATION define ``G`` (``Patient.name.given``) with the per-patient element-rows define
+    ``Ids`` (``[Condition] C return C.id``): two sources that CAN disagree about which patient
+    they belong to. The values are asserted per patient and the leak is asserted ABSENT — before
+    WP-35 the untied cross product put every patient's names into p1's answer.
     """
     for con in _engines():
-        answered = _result(con, "", "from ({10, 20}) N, [Condition] C return all N * 10")
-        assert _elements(answered["p1"], "p1") == Counter({"100": 2, "200": 2})
-        assert _elements(answered["p2"], "p2") == Counter({"100": 1, "200": 1})
+        answered = _result(con, "", 'from "G" N, "Ids" Z return all N')
+        assert _elements(answered["p1"], "p1") == Counter({"Ann": 2, "Jane": 2})
+        assert _elements(answered["p2"], "p2") == Counter({"Bob": 1})
         assert _elements(answered["p3"], "p3") == Counter()
+        # The excluded rows, named: p1 holds no other patient's name.
+        assert "Bob" not in _elements(answered["p1"], "p1"), answered["p1"]
 
 
 def test_a_multi_source_query_without_a_return_clause_still_yields_tuples():
