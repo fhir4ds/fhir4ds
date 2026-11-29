@@ -309,19 +309,32 @@ def registerListMacros(con: "duckdb.DuckDBPyConnection") -> None:
         "WHERE CQLListTemporalElementEqual(_cql_contains_item, elem) IS NULL) THEN NULL "
         "ELSE FALSE END"
     )
+    # Distinct evaluates its argument ONCE (FHIR4-123). The de-duplication is POSITION based:
+    # an element at position p survives when nothing at a position < p equals it. The `prev`
+    # side therefore has to read the SAME list value the item side enumerated. It used to
+    # re-evaluate `lst` for it (`(SELECT lst AS _cql_prev_l) _cql_prev_s`), which is only
+    # harmless when re-evaluating an argument is observationally identical to evaluating it
+    # once. For a per-patient correlated `list()` aggregate — what every `Count(<query>)` /
+    # Tail / ... consumer hands this macro — DuckDB guarantees no order over a parallel scan,
+    # so the two aggregates return PERMUTATIONS of one another, every element is compared
+    # against a shuffled version of itself, and real elements are dropped (a 3-element
+    # Condition list intermittently counted 1 or 2; the indexer over the same wrap returned
+    # NULL). Carrying the list as a COLUMN of the item side's derived table (`_cql_distinct_all`)
+    # makes the `prev` scan unnest that one value, so a single evaluation feeds both sides.
     con.execute(
         "CREATE OR REPLACE MACRO CQLListDistinctEq(lst) AS "
         "CASE WHEN lst IS NULL THEN NULL "
         "ELSE COALESCE((SELECT list(_cql_distinct_item ORDER BY _cql_distinct_pos) "
-        "FROM (SELECT _cql_distinct_item, _cql_distinct_pos "
         "FROM (SELECT unnest(_cql_distinct_s._cql_distinct_l) AS _cql_distinct_item, "
-        "generate_subscripts(_cql_distinct_s._cql_distinct_l, 1) AS _cql_distinct_pos "
+        "generate_subscripts(_cql_distinct_s._cql_distinct_l, 1) AS _cql_distinct_pos, "
+        "_cql_distinct_s._cql_distinct_l AS _cql_distinct_all "
         "FROM (SELECT lst AS _cql_distinct_l) _cql_distinct_s) _cql_distinct_items "
-        "WHERE NOT EXISTS (SELECT 1 FROM (SELECT unnest(_cql_prev_s._cql_prev_l) AS _cql_prev_item, "
-        "generate_subscripts(_cql_prev_s._cql_prev_l, 1) AS _cql_prev_pos "
-        "FROM (SELECT lst AS _cql_prev_l) _cql_prev_s) _cql_prev "
+        "WHERE NOT EXISTS (SELECT 1 FROM "
+        "(SELECT unnest(_cql_distinct_items._cql_distinct_all) AS _cql_prev_item, "
+        "generate_subscripts(_cql_distinct_items._cql_distinct_all, 1) AS _cql_prev_pos) "
+        "_cql_prev "
         "WHERE _cql_prev_pos < _cql_distinct_pos "
-        "AND CQLListElementEqual(_cql_prev_item, _cql_distinct_item))) _cql_distinct), "
+        "AND CQLListElementEqual(_cql_prev_item, _cql_distinct_item))), "
         "lst[1:0]) END"
     )
     con.execute(
