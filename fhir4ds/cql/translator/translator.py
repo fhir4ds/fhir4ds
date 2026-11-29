@@ -28,6 +28,7 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TYPE_CHECKING
 
 _logger = logging.getLogger(__name__)
@@ -53,7 +54,9 @@ from ..parser.ast_nodes import (
     IncludeDefinition,
     IntervalTypeSpecifier,
     Library,
+    ListExpression,
     ListTypeSpecifier,
+    Literal,
     MethodInvocation,
     NamedTypeSpecifier,
     ParameterDefinition,
@@ -786,6 +789,99 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             )
         return substituted
 
+    # -------------------------------------------------------------------------
+    # Supplied parameter values (WP-33c): bind by DECLARED TYPE, not by shape
+    # -------------------------------------------------------------------------
+
+    def _declared_parameter_cql_type(self, name: str) -> str | None:
+        """The library's declared CQL type for parameter ``name``, or ``None``.
+
+        The declaration is the single source of truth for how a supplied value
+        must be shaped: ``_process_parameters`` records it on the context's
+        ``ParameterInfo`` (``_parameter_type_name``) and the expression
+        translator resolves ``symbol.cql_type`` from the same place.
+        """
+        parameter = self._context.parameters.get(name)
+        declared = getattr(parameter, "cql_type", None) if parameter is not None else None
+        if not declared:
+            return None
+        return str(declared).replace(" ", "")
+
+    def _parameter_binds_as_interval_pair(self, name: str) -> bool:
+        """Whether a two-element sequence supplied for ``name`` is ``(start, end)``.
+
+        Only an INTERVAL parameter (or one with no contradicting declaration —
+        undeclared/``Any``, which is QA-025's caller shape) takes the interval
+        tuple. Every other declared type keeps the sequence as a value: a
+        ``List<Integer>`` supplied ``[3, 4]`` is a list of two elements, and
+        rebinding it as interval bounds made ``Count`` count interval
+        components instead of elements.
+        """
+        declared = self._declared_parameter_cql_type(name)
+        if declared is None:
+            return True
+        if declared.rsplit(".", 1)[-1].lower() == "any":
+            return True
+        return self._cql_type_is_interval(declared)
+
+    def _supplied_parameter_value(self, name: str, value: Any) -> Any:
+        """Shape a supplied parameter value the way its declared type requires."""
+        if not isinstance(value, (list, tuple)):
+            return value
+        if len(value) == 2 and self._parameter_binds_as_interval_pair(name):
+            # QA-025 (iter 16): an Interval parameter supplied as a JSON array
+            # ``[start, end]`` — the natural spelling arriving from
+            # browser/env callers through the operations evaluate_library
+            # envelope (JSON arrays decode to Python lists). Coerce to the
+            # ``(start, end)`` tuple shape the interval parameter lowering
+            # expects; without this the raw list flows into scalar positions
+            # such as intervalStart([...]) and binder-errors at execution.
+            start, end = value
+            return (str(start), str(end))
+        values = list(value)
+        declared = self._declared_parameter_cql_type(name)
+        if declared is not None and self._cql_type_is_list(declared):
+            literal = self._parameter_list_literal(values)
+            if literal is not None:
+                # A list parameter is a VALUE. Authored defaults already reach
+                # the translator as a ListExpression; a supplied JSON array
+                # must lower the same way (``len([3, 4])``, not a row
+                # aggregate over a bare array literal).
+                return literal
+        # A tuple is a JSON array too: keep it a list so the SHAPE-based
+        # interval readers (_interval_parameter_binding_parts accepts any
+        # two-tuple) cannot claim a non-interval parameter's value as bounds.
+        return values
+
+    @staticmethod
+    def _parameter_list_literal(values: list[Any]) -> ListExpression | None:
+        """A ``ListExpression`` of literals for a supplied list, or ``None``.
+
+        Only JSON scalars are synthesised; any other element type keeps the raw
+        Python sequence (today's behaviour) rather than inventing a translation
+        for it here.
+        """
+        if not all(isinstance(v, (str, int, float, bool, Decimal, type(None))) for v in values):
+            return None
+        return ListExpression(elements=[Literal(value=v) for v in values])
+
+    @staticmethod
+    def _cql_type_is_list(declared: str) -> bool:
+        """True when a CQL type name is a ``List<...>`` type."""
+        text = str(declared).replace(" ", "")
+        return text.startswith("List<") and text.endswith(">")
+
+    def _cql_type_is_interval(self, declared: str | None) -> bool:
+        """Delegates to the canonical Interval-type predicate.
+
+        ``TemporalUtilsMixin._cql_type_is_interval`` is where "is this CQL type
+        an Interval" already lives; a second notion of interval-ness here would
+        drift from the lowering it gates.
+        """
+        from ..translator.expressions._temporal_utils import TemporalUtilsMixin
+
+        return TemporalUtilsMixin._cql_type_is_interval(declared)
+
     def translate_library_to_population_sql(
         self,
         library: Library,
@@ -857,24 +953,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     end = param_value.get("end")
                     self._context.set_parameter_binding(param_name, (start, end))
                     # set_parameter_binding handles all interval parameters uniformly
-                elif isinstance(param_value, tuple) and len(param_value) == 2:
-                    # Interval parameter supplied as (start, end)
-                    start, end = param_value
-                    self._context.set_parameter_binding(param_name, (str(start), str(end)))
-                    # set_parameter_binding handles all interval parameters uniformly
-                elif isinstance(param_value, list) and len(param_value) == 2:
-                    # QA-025 (iter 16): Interval parameter supplied as a JSON
-                    # array [start, end] — the natural spelling arriving from
-                    # browser/env callers through the operations
-                    # evaluate_library envelope (JSON arrays decode to Python
-                    # lists). Coerce to the (start, end) tuple shape the
-                    # interval parameter lowering expects; without this the
-                    # raw list flows into scalar positions such as
-                    # intervalStart([...]) and binder-errors at execution.
-                    start, end = param_value
-                    self._context.set_parameter_binding(param_name, (str(start), str(end)))
                 else:
-                    self._context.set_parameter_binding(param_name, param_value)
+                    self._context.set_parameter_binding(
+                        param_name,
+                        self._supplied_parameter_value(param_name, param_value),
+                    )
 
         self._process_includes(library, self._context)
 
