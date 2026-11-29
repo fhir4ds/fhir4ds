@@ -5737,6 +5737,8 @@ class QueryMixin:
 
                 # --- 1. Translate the primary source (source[0]) ---
                 alias, _pi_expr = _unwrap_source(node.source[0])
+                # WP-20/WP-34/WP-36: see the single-source branch.
+                _pi_expr = self._list_cast_source(_pi_expr, inline=True) or _pi_expr
 
                 # Translate definition reference as CTE FROM clause
                 if isinstance(_pi_expr, Identifier) and _pi_expr.name in self.context._definition_names:
@@ -5810,6 +5812,8 @@ class QueryMixin:
 
                 for _sec in node.source[1:]:
                     _sec_alias, _sec_expr_node = _unwrap_source(_sec)
+                    # WP-20/WP-34/WP-36: see the single-source branch.
+                    _sec_expr_node = self._list_cast_source(_sec_expr_node, inline=True) or _sec_expr_node
 
                     # Build FROM expression for this secondary source
                     if isinstance(_sec_expr_node, Identifier) and _sec_expr_node.name in self.context._definition_names:
@@ -6214,6 +6218,18 @@ class QueryMixin:
             else:
                 source_expr_node = source_node
                 source_alias = getattr(source_node, 'alias', None)
+
+            # WP-20/WP-34: a conforming `X as List<T>` IS `X` — on a list-typed
+            # define reference, and on an inline navigation the schema types as a
+            # list. As a QUERY SOURCE the cast must take the bare source's own
+            # element iteration. Lowered to its list VALUE (a one-row lookup) the
+            # query reads one row per patient instead of the elements, and
+            # `Count(from ("G" as List<String>) Y return Y)` answers 1 for everyone.
+            # Lowered to the inline cast's own SQL (`from_json(fhirpath(…))`, a shape
+            # the return path does not know as a list source) a `where` was dropped
+            # silently (WP-36). A non-conforming cast becomes a typed-null source; a
+            # strict `cast` is left alone because it has to raise.
+            source_expr_node = self._list_cast_source(source_expr_node, inline=True) or source_expr_node
 
             source_name = getattr(source_expr_node, 'name', None)
 

@@ -3015,7 +3015,7 @@ class OperatorsMixin:
         value.result_type = declared
         return True, value
 
-    def _list_cast_source(self, node: Any) -> Any:
+    def _list_cast_source(self, node: Any, *, inline: bool = False) -> Any:
         """WP-20: what a CONSUMER sees of ``X as List<T>`` on a define or parameter reference.
 
         ``X`` itself when the declared type conforms to ``T`` — the cast is the identity —
@@ -3025,8 +3025,15 @@ class OperatorsMixin:
         one-row list lookup into a list of one list: ``Count`` answered 1, ``First`` the whole
         list, ``IndexOf`` -1 and ``exists`` TRUE for an empty list.
 
+        ``inline`` — a QUERY SOURCE may also be a cast on an inline navigation
+        (``from (Patient.name.given as List<String>) Y where …``). The query layer recognises
+        a list source by the function it lowers to, and the cast lowers to one that list does
+        not name, so the query dropped its ``where`` (WP-36). Unwrapped, the source takes the
+        bare navigation's own per-element path. Off for operand positions: there the cast's
+        own lowering (FHIR4-90) is the right value.
+
         None — keep the cast — for a strict ``cast`` (it has to raise on a mismatch) and for
-        anything that is not a list cast on a statically list-typed reference.
+        anything that is not a list cast on a statically list-typed source.
         """
         if not (isinstance(node, BinaryExpression) and node.operator == "as" and not getattr(node, "strict", False)):
             return None
@@ -3034,9 +3041,17 @@ class OperatorsMixin:
             return None
         target_name = str(self._type_specifier_name(node.right) or "")
         declared, _meta, _parameter = self._declared_list_type(node.left)
-        if not declared or not target_name:
+        if not target_name:
             return None
-        if self._structural_type_conforms(declared, target_name):
+        if declared:
+            conforms = self._structural_type_conforms(declared, target_name)
+        elif inline:
+            conforms = self._inline_navigation_conforms_to_list(node)
+        else:
+            return None
+        if conforms is None:
+            return None
+        if conforms:
             return node.left
         return BinaryExpression(operator="as", strict=False, left=Literal(value=None), right=node.right)
 

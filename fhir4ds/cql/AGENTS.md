@@ -317,6 +317,33 @@
 
 ## Known Fragile Areas
 
+- **A list cast as a query source is the source it casts (WP-34 / WP-36,
+  2026-11-29)**: where a query takes its source, `X as List<T>` is unwrapped to
+  `X` itself, so the cast spelling iterates exactly what the bare reference
+  iterates. TWO halves, and neither works alone: (1) the LOWERING — the three
+  query-source hooks in `_translate_query` (`expressions/_query.py`; the lines
+  reading `self._list_cast_source(X, inline=True)`: single-source, multi-source
+  primary, secondary) return the reference for a conforming non-strict cast and a
+  typed-null `as` for a non-conforming one; (2) the CLASSIFICATION — a define
+  whose single source is a conforming list cast of a define reference gets the
+  same `RowShape`/`cql_type` as over the bare reference (`inference.py`, fhir4ds
+  lane). Lowering alone turned the plain rows form into "More than one row
+  returned by a subquery" and the where-form into a new wrong answer; without it,
+  `Count(from ("G" as List<String>) Y return Y)` answered 1 for every patient.
+  The same hook closes WP-36 for an INLINE cast source
+  (`from (Patient.name.given as List<String>) Y where Y = 'Jane' return Y`
+  silently dropped its `where`: the return path recognised list sources BY
+  FUNCTION NAME, and the FHIR4-90 lowering is `from_json(fhirpath(…))`, not in
+  the list). With `inline=True` the hook unwraps a cast whose left is a
+  navigation, decided by `_inline_navigation_conforms_to_list`, so it takes the
+  bare navigation's per-element path. `inline=True` is passed ONLY at the
+  query-source hooks; an inline cast in an OPERAND position keeps its FHIR4-90
+  lowering. OUT OF SCOPE: a multi-source query over two list-valued defines is
+  not correlated to the patient (WP-35, fhir4ds lane) — the referee's one strict
+  xfail. Tests: `duckdb/tests/integration/test_wp34_query_source_list_cast.py`
+  (every pair asserted per patient, empty case included, the rows EXCLUDED
+  asserted as well as the rows kept).
+
 - **A list-typed define reference is its list (WP-20, 2026-11-29)**: `X as List<T>`,
   `X is List<T>` and `cast X as List<T>`, where `X` names a define or a list
   parameter, are answered from the reference's DECLARED type. `_list_typed_reference`
@@ -345,9 +372,11 @@
   keeps the runtime check. NOTE: an untyped `{}` is `List<Any>`, so
   `{} is List<Integer>` is FALSE; the typed forms are what the CQL-05 pins say
   (`({} as List<Integer>) is List<Integer>` is TRUE, `(null as List<Integer>) is
-  List<Integer>` is FALSE). NOT covered: a list cast as a QUERY source or a fold
-  source (`from ("G" as List<String>) Y …`), a strict `cast` nested inside a
-  consumer, a library-qualified reference. Tests:
+  List<Integer>` is FALSE). A list cast as a QUERY source or a fold source
+  (`from ("G" as List<String>) Y …`) is handled where the query takes its source
+  — see "A list cast as a query source is the source it casts" above. NOT
+  covered: a strict `cast` nested inside a consumer, a library-qualified
+  reference. Tests:
   `duckdb/tests/integration/test_wp20_define_reference_list_cast.py`.
 
 - **`Combine` over a navigation reads the navigation's list (WP-26, 2026-11-28)**:
