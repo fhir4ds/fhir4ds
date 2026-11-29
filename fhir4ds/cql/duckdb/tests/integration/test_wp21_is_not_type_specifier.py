@@ -145,16 +145,11 @@ _EXPECTED: dict[str, tuple[bool, bool, bool]] = {
     "null vs String": (True, True, True),
     "null vs Integer": (True, True, True),
     "null list vs List<String>": (False, False, False),
+    # a list is never an Interval, and one element is never a List (WP-22 answers these two)
+    "given vs Interval<Integer>": (True, True, True),
+    "gender vs List<String>": (True, True, True),
 }
 
-#: The `is` LOWERING raises for these two navigations, in the spelling that always parsed
-#: (`not (X is T)`), on both engines, before this card: it reads the first element as JSON
-#: ("Malformed JSON ... Input: 'female'"). That is the `as`/`is <structural type>` lowering over a
-#: navigation (WP-22's family), not the parser. Here the two spellings are asserted to raise the
-#: SAME exception; the value they will answer once that lowering is fixed is pinned by the strict
-#: xfail at the end of this file.
-_RAISES_IN_BOTH_SPELLINGS = frozenset({"given vs Interval<Integer>", "gender vs List<String>"})
-_RAISED = "InvalidInputException"
 
 #: kind -> (type specifier text, the node the bare `is` builds for it)
 _SPECIFIER_KINDS: dict[str, tuple[str, type]] = {
@@ -245,7 +240,7 @@ def _run(con, expression: str) -> tuple[dict[str, object] | None, str | None, st
     """(the answer per patient, the define's SQL, the exception class) of `define "R": <expression>`.
 
     An error is a RESULT here, not a crash: the two spellings are compared when both raise. The
-    tests refuse every exception except the one named in ``_RAISES_IN_BOTH_SPELLINGS``.
+    tests refuse every exception.
     """
     from fhir4ds.cql.parser import parse_cql
     from fhir4ds.cql.translator.translator import CQLToSQLTranslator
@@ -290,7 +285,7 @@ def test_is_not_type_builds_the_negation_of_the_is_check(kind: str) -> None:
     assert inner.right == bare.right
 
 
-@pytest.mark.parametrize("case", sorted(set(_CASES) - _RAISES_IN_BOTH_SPELLINGS))
+@pytest.mark.parametrize("case", sorted(_CASES))
 def test_is_not_type_is_the_negation_of_is(case: str) -> None:
     """The keyword spelling and `not (X is T)` give the same SQL and the same answers, and the
     answers are the spec's."""
@@ -308,35 +303,6 @@ def test_is_not_type_is_the_negation_of_is(case: str) -> None:
             f"{context}: {keyword[0]} against {negated[0]} for not(X is T)"
         )
         _assert_patients(keyword[0], _EXPECTED[case], context)
-
-
-@pytest.mark.parametrize("case", sorted(_RAISES_IN_BOTH_SPELLINGS))
-def test_both_spellings_raise_the_same_error_where_the_is_lowering_raises(case: str) -> None:
-    """Not this card: the `is` lowering reads the first element as JSON for these two navigations,
-    in the spelling that ALWAYS parsed. The new spelling does exactly what that one does."""
-    operand, specifier = _CASES[case]
-    for engine, con in _engines():
-        context = f"[{engine}] {operand} is not {specifier}"
-        negated = _run(con, f"not ({operand} is {specifier})")
-        keyword = _run(con, f"{operand} is not {specifier}")
-        assert negated[2] == _RAISED, f"{context}: not(X is T) raised {negated[2]!r}"
-        assert keyword[2] == negated[2], f"{context}: X is not T raised {keyword[2]!r}"
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="the `is <structural type>` lowering over a navigation reads the first element as JSON "
-           "(WP-22 family); the parser side is this card and is done",
-)
-@pytest.mark.parametrize("case", sorted(_RAISES_IN_BOTH_SPELLINGS))
-def test_is_not_type_over_these_navigations_answers_once_the_is_lowering_does(case: str) -> None:
-    """A String is not a `List<String>`; a `List<String>` is not an `Interval<Integer>`."""
-    operand, specifier = _CASES[case]
-    for engine, con in _engines():
-        context = f"[{engine}] {operand} is not {specifier}"
-        answers, _, raised = _run(con, f"{operand} is not {specifier}")
-        assert raised is None, f"{context}: raised {raised!r}"
-        _assert_patients(answers, (True, True, True), context)
 
 
 @pytest.mark.parametrize("case", sorted(_PRECEDENCE))

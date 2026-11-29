@@ -421,16 +421,60 @@
   it (the static logical-operand check already types a binary `is` as Boolean). `is not null /
   true / false / empty` are untouched, and anything else after `is not` is still a typed
   ParseError. The `not` binds to the `is` check ALONE: `A and X is not T` lowers `A AND NOT (…)`
-  and `X is not T and A` lowers `NOT (…) AND A`. NOT this card: the `is` LOWERING itself raises
-  for `Patient.name.given is Interval<Integer>` and `Patient.gender is List<String>`
-  (`Invalid Input Error: Malformed JSON` — the first element is read as JSON; the FHIR4-90
-  note's "a single-valued navigation keeps the previous lowering", card WP-22). It raises
-  identically in the spelling that always parsed; pinned as a strict xfail in the test. Neither
-  gated corpus nor the official CQL corpus writes `is not <Type>` (0 occurrences), so every gate
-  is a no-regression proof. Tests: `duckdb/tests/integration/test_wp21_is_not_type_specifier.py`
-  (AST shape per specifier kind, the two spellings answer alike on both engines for 31 cases,
+  and `X is not T and A` lowers `NOT (…) AND A`. The `is` LOWERING used to raise for
+  `Patient.name.given is Interval<Integer>` and `Patient.gender is List<String>`
+  (`Invalid Input Error: Malformed JSON` — the first element was read as JSON): FIXED by WP-22,
+  the next bullet, and this card's test now asserts those two answers. Neither gated corpus nor
+  the official CQL corpus writes `is not <Type>` (0 occurrences), so every gate is a
+  no-regression proof. Tests: `duckdb/tests/integration/test_wp21_is_not_type_specifier.py`
+  (AST shape per specifier kind, the two spellings answer alike on both engines for 33 cases,
   precedence, the spellings that already parsed, the typed ParseError for anything else after
   `is not`).
+
+- **A list type over a navigation the schema cannot type is decided by the ELEMENTS
+  (WP-22, 2026-11-29)**: `X as List<T>` / `X is List<T>` where `X` is a navigation whose element
+  type the FHIR schema does not give — a choice reached through a repeated segment
+  (`Patient.extension.value`), or a chain it cannot type — used to fall to the generic type
+  check, which read the FIRST element as JSON: `Invalid Input Error: Malformed JSON … Input:
+  "hello"` for every target, and a silent NULL / FALSE through a define reference
+  (`define "ExtV": Patient.extension.value; "ExtV" as List<String>`). Two neighbours had the same
+  cause and are fixed here too: a list type over a source that is NOT a list (the single-valued
+  `Patient.gender is List<String>` raised) and a NON-list type over a list
+  (`Patient.name.given is String` answered TRUE; `is Interval<Integer>` raised). The reference
+  (`AsEvaluator` / `IsEvaluator`): `as` is the value when `is` holds and null otherwise;
+  `is List<T>` needs a List whose EVERY element `is T` (a false element makes it false, an
+  undecidable one null); `is <NamedType>` of a List value is false; a strict `cast` throws when
+  the check does not hold. THREE RULES, in `_operators.py::_runtime_list_type_answer`,
+  consulted by the `is` site and by the `as` site BEFORE the Period→Interval branch (which
+  reads the operand as JSON), after the static FHIR4-90 / WP-20 answers: (1) the source holds
+  ONE element → `is` FALSE, `as` NULL; (2) the source is a list and the target is not
+  `List<…>` → FALSE / NULL; (3) a runtime-typed list against `List<T>` → decided per element
+  (`List<Any>` is just `X IS NOT NULL`). The per-element typing is the FHIRPath engine's own: a
+  PARALLEL list of element type names, `from_json(fhirpath(R, '<path>.type().name'),
+  '["VARCHAR"]')` (`['string', 'Quantity']` for a string and a Quantity extension, `[]` when
+  empty — identical on the Python and the C++ engine); an element conforms when its name is in
+  the CQL type's FHIR family (`fhir_type_names_for_cql_type`: String is string, code, id, uri,
+  markdown, …; `FHIR.x` is `x` and its R4 subtypes). NEVER type an element from the shape of
+  its transported text: `valueString '5'` and `valueInteger 5` both travel as `'5'`. THE EMPTY
+  LIST: a list whose element type only the data could tell is, per the reference, `List<Any>`
+  and nothing else ("an empty list has type List<System.Any>"), so `is List<String>` is FALSE
+  and `as List<String>` is NULL for a patient with no extensions. That is a DOCUMENTED choice
+  with no official fixture behind it (the vendored corpus has no `is List<` / `as List<` test);
+  the STATIC rule is unchanged — a schema-typed navigation, or a reference whose declared type
+  is `List<T>`, answers `is List<T>` TRUE for an empty list (WP-20, CQL-05). A define reference
+  whose declared element type is unknown (`List<Any>`) is answered through its navigation
+  body, so the reference spelling lowers exactly like the inline one. NOT covered: a chain whose
+  root is not an Identifier (`First([Patient]).name.family`), `List<Choice<...>>` and tuple
+  element types, a schema-typed list DEFINE declared `List<Any>` (keeps the old lowering). The
+  check evaluates the `fhirpath()` call up to six times per row (pure and deterministic; pinned
+  by 25 repeated executions over 244 patients at the default thread count on both engines).
+  Neither gated corpus reaches the new branch: the 18 `as List<` sites are the typed-null fold
+  start `(null as List<Interval<Date>>)` (a literal source) and the 418 `as Interval<` /
+  `is Interval<` sites convert single-valued Period navigations; the one corpus path that is
+  multi-valued for some resource type (`D.diagnosis`, a bound element of `Claim.diagnosis`)
+  translates identically. Tests: `duckdb/tests/integration/test_wp22_runtime_typed_list_cast.py`
+  (values per patient and SQL shape on both engines, over four patients: a string extension, a
+  string plus a Quantity, none, a Quantity only).
 
 - **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
   ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the

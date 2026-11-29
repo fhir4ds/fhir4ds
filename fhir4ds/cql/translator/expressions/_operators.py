@@ -278,6 +278,47 @@ def _sql_list_type_for_cql_list_specifier(specifier: ListTypeSpecifier) -> str:
     return "VARCHAR[]"
 
 
+_FHIR_TYPE_PARENTS: Optional[Dict[str, str]] = None
+
+
+def _fhir_runtime_type_names(element_type: str) -> list[str]:
+    """The FHIR runtime type names (FHIRPath ``type().name``) whose values are ``element_type``.
+
+    A System type is answered by the model's family (``String`` is ``code``, ``id``, ``uri``, ...);
+    a ``FHIR.x`` type is ``x`` and every type below it in the R4 hierarchy, because the reference
+    ``is`` for a named type is subtype-based (a ``code`` element IS a ``FHIR.string``).
+    """
+    global _FHIR_TYPE_PARENTS
+    from ...translator.inference import fhir_type_names_for_cql_type
+
+    namespace, _, bare = element_type.rpartition(".")
+    if namespace != "FHIR":
+        return list(fhir_type_names_for_cql_type(bare)) or [bare]
+    if _FHIR_TYPE_PARENTS is None:
+        from pathlib import Path
+
+        hierarchy = (
+            Path(__file__).resolve().parents[3] / "fhirpath" / "models" / "r4" / "type2Parent.json"
+        )
+        try:
+            with open(hierarchy, encoding="utf-8") as handle:
+                parents = json.load(handle)
+        except (OSError, ValueError) as error:
+            raise TranslationError(
+                f"Cannot read the FHIR type hierarchy {hierarchy}: {error}"
+            ) from error
+        _FHIR_TYPE_PARENTS = {str(child): str(parent) for child, parent in parents.items()}
+    names = {bare}
+    grew = True
+    while grew:
+        grew = False
+        for child, parent in _FHIR_TYPE_PARENTS.items():
+            if parent in names and child not in names:
+                names.add(child)
+                grew = True
+    return sorted(names)
+
+
 def _literal_int_values(args: list) -> Optional[list[int]]:
     values: list[int] = []
     for arg in args:
@@ -2962,6 +3003,176 @@ class OperatorsMixin:
         return self._structural_type_conforms(f"List<{element}>", target_name)
 
     # ------------------------------------------------------------------
+    # A list type over a navigation the schema cannot type (WP-22)
+    # ------------------------------------------------------------------
+
+    def _navigation_collection_kind(self, navigation: Any) -> Optional[str]:
+        """``"list"``, ``"scalar"`` or ``"choice-list"``: what a navigation holds.
+
+        ``argument_type`` answers ``"list"`` for a multi-valued element the schema types
+        (``Patient.name.given``) and ``"scalar"`` for one that holds a single value, a choice
+        included (``Patient.gender``, ``Patient.deceased``). When it cannot type the chain at all
+        — a choice reached THROUGH a repeated element (``Patient.extension.value``) — the FHIR
+        schema still says whether the PATH repeats, and when it does the value is a list whose
+        element types only the data knows: ``"choice-list"``. None when even that is unknown.
+        """
+        from ...translator.argument_types import _base_type, _root_type, argument_type
+        from ...translator.overload import ChoiceType, ListType, NamedType
+        from ...translator.type_map import property_chain_parts
+
+        static = argument_type(self.context, navigation)
+        if isinstance(static, ListType):
+            return "list"
+        if isinstance(static, (NamedType, ChoiceType)):
+            return "scalar"
+        root, parts = property_chain_parts(navigation)
+        if not root or not parts:
+            return None
+        root_type = _root_type(self.context, root)
+        schema = getattr(self.context, "fhir_schema", None)
+        if root_type is None or schema is None:
+            return None
+        repeats = schema.is_multi_valued_element(
+            _base_type(self.context, root_type.name), ".".join(parts)
+        )
+        return "choice-list" if repeats else None
+
+    def _runtime_list_type_answer(
+        self, expr: BinaryExpression
+    ) -> Optional[Tuple[SQLExpression, SQLExpression]]:
+        """WP-22: ``(is-check, the value when it holds)`` for ``X is/as <type>`` over a
+        navigation the schema cannot type as a plain list.
+
+        The reference engine decides a ``List<T>`` target from the ELEMENTS, and a list is never
+        a non-list type. The lowering this replaces probed the FIRST element as JSON, which
+        crashed on a plain string and answered that one element as the whole list.
+
+        None when nothing here applies: a reference whose list type is known (FHIR4-90 and WP-20
+        answered before this), a source that is not a navigation, a chain the schema cannot place.
+        """
+        target_name = str(self._type_specifier_name(expr.right) or "")
+        navigation = expr.left
+        if isinstance(navigation, Identifier):
+            if self._declared_list_type(navigation)[0]:
+                return None
+            # `define "ExtV": Patient.extension.value` declares `List<Any>`: the navigation it
+            # names is what decides, for the check and for the value alike.
+            navigation = self._navigation_define_body(navigation)
+        if not isinstance(navigation, Property):
+            return None
+        kind = self._navigation_collection_kind(navigation)
+        if kind is None:
+            return None
+        if not target_name.startswith("List<"):
+            if kind == "scalar":
+                return None
+            # a list is never a Quantity, a String, an Interval, ...
+            return SQLLiteral(value=False), SQLNull()
+        if kind == "scalar":
+            # one element is never a list, whatever the target's element type
+            return SQLLiteral(value=False), SQLNull()
+        if kind != "choice-list":
+            return None
+        element_type = getattr(expr.right, "element_type", None)
+        element_name = str(self._type_specifier_name(element_type) or "") if element_type else ""
+        if not element_name or "<" in element_name or "{" in element_name:
+            # a choice, tuple or list ELEMENT has no single runtime name to match
+            return None
+        list_value = _promote_fhirpath_text_list(
+            self.translate(navigation, usage=ExprUsage.SCALAR)
+        )
+        if not (
+            isinstance(list_value, SQLFunctionCall)
+            and list_value.name == "from_json"
+            and len(list_value.args) == 2
+            and isinstance(list_value.args[0], SQLFunctionCall)
+            and list_value.args[0].name == "fhirpath"
+            and len(list_value.args[0].args) == 2
+            and isinstance(list_value.args[0].args[1], SQLLiteral)
+        ):
+            return None
+        if element_name.rsplit(".", 1)[-1] == "Any":
+            return SQLUnaryOp(operator="IS NOT NULL", operand=list_value, prefix=False), list_value
+        # The FHIRPath engine types the elements: a parallel list of runtime type names, taken
+        # from the same resource and path as the values. The transported text is no evidence —
+        # `valueString '5'` and `valueInteger 5` both travel as `'5'`.
+        source, path = list_value.args[0].args
+        element_types = SQLFunctionCall(
+            name="from_json",
+            args=[
+                SQLFunctionCall(
+                    name="fhirpath",
+                    args=[source, SQLLiteral(value=f"{path.value}.type().name")],
+                ),
+                list_value.args[1],
+            ],
+        )
+        accepted = SQLArray(
+            elements=[SQLLiteral(value=name) for name in _fhir_runtime_type_names(element_name)]
+        )
+        undecided = SQLFunctionCall(
+            name="len",
+            args=[
+                SQLFunctionCall(
+                    name="list_filter",
+                    args=[
+                        element_types,
+                        SQLLambda(
+                            param="element_type",
+                            body=SQLUnaryOp(
+                                operator="IS NULL",
+                                operand=SQLIdentifier(name="element_type"),
+                                prefix=False,
+                            ),
+                        ),
+                    ],
+                )
+            ],
+        )
+        outside = SQLFunctionCall(
+            name="len",
+            args=[
+                SQLFunctionCall(
+                    name="list_filter",
+                    args=[
+                        element_types,
+                        SQLLambda(
+                            param="element_type",
+                            body=SQLUnaryOp(
+                                operator="NOT",
+                                operand=SQLFunctionCall(
+                                    name="list_has",
+                                    args=[accepted, SQLIdentifier(name="element_type")],
+                                ),
+                                prefix=True,
+                            ),
+                        ),
+                    ],
+                )
+            ],
+        )
+        # The reference's order: a null list is not a list of T; an EMPTY list is List<Any>
+        # only (its element type is erased — no fixture pins this, the branch is the data's);
+        # an undecided element answers null; an element outside the family answers false.
+        check = SQLCase(
+            when_clauses=[
+                (SQLUnaryOp(operator="IS NULL", operand=list_value, prefix=False), SQLLiteral(value=False)),
+                (
+                    SQLBinaryOp(
+                        operator="=",
+                        left=SQLFunctionCall(name="len", args=[list_value]),
+                        right=SQLLiteral(value=0),
+                    ),
+                    SQLLiteral(value=False),
+                ),
+                (SQLBinaryOp(operator=">", left=undecided, right=SQLLiteral(value=0)), SQLNull()),
+                (SQLBinaryOp(operator="=", left=outside, right=SQLLiteral(value=0)), SQLLiteral(value=True)),
+            ],
+            else_clause=SQLLiteral(value=False),
+        )
+        return check, SQLCase(when_clauses=[(check, list_value)], else_clause=SQLNull())
+
+    # ------------------------------------------------------------------
     # A list-typed define reference is its list (WP-20)
     # ------------------------------------------------------------------
 
@@ -3302,6 +3513,12 @@ class OperatorsMixin:
                 if not conforms:
                     return SQLLiteral(value=False)
                 return SQLUnaryOp(operator="IS NOT NULL", operand=value, prefix=False)
+            # WP-22: a list type over a navigation the schema cannot type is decided by the
+            # elements; a list is never a non-list type. The check below probed the FIRST
+            # element as JSON and crashed on a plain string.
+            runtime = self._runtime_list_type_answer(expr)
+            if runtime is not None:
+                return runtime[0]
             return self._translate_is_type_check(expr)
 
         # CQL §12.1: Tuple equality/inequality requires element-wise comparison
@@ -3602,6 +3819,17 @@ class OperatorsMixin:
                         when_clauses=[(check, value)],
                         else_clause=failure,
                     )
+
+                # WP-22: a list type over a navigation the schema cannot type is decided by the
+                # elements, and a list is never a non-list type — so this comes before every
+                # branch that reads the operand as one value (the Period-to-Interval
+                # conversion below read a plain string as JSON and crashed the whole query).
+                # It answers only for a navigation; a reference whose list type is known,
+                # a typed empty list and a scalar keep their branches below.
+                runtime = self._runtime_list_type_answer(expr)
+                if runtime is not None:
+                    is_check, as_value = runtime
+                    return _strict_cast_result(as_value, is_check)
 
                 if (
                     isinstance(expr.right, ListTypeSpecifier)
