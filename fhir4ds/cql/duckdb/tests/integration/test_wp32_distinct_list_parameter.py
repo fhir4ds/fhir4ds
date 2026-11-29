@@ -213,14 +213,9 @@ define "DistinctNumber": distinct "N"
             raise AssertionError(f"[{label}] distinct over an Integer parameter was not rejected")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="exists over a function result lowers to `<result> IS NOT NULL`, which is true for an "
-    "empty list (WP-37: `exists(distinct ({} as List<Integer>))` is True without any parameter). "
-    "`distinct` itself answers [] for the empty supplied value — pinned above.",
-)
 def test_exists_over_an_empty_distinct_parameter_is_false() -> None:
-    """A known gap OUTSIDE this card, kept visible: remove the marker when WP-37 lands."""
+    """`exists` reads the list by its content (WP-37): an empty list is false, whatever
+    function carries it."""
     text = _SUPPLIED_LIBRARY + 'define "ExistsDistinct": exists(distinct "Q List")\n'
     columns = {"ExistsDistinct": "ExistsDistinct"}
     for label, con in _engines():

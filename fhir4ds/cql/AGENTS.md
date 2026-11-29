@@ -331,10 +331,10 @@
   True for a default), so that path wraps it in a `LIST()` aggregate — `BinderException:
   column "patient_id" must appear in the GROUP BY clause` for EVERY supplied value, empty
   or not. `distinct <non-list parameter>` is a typed `TranslationError`. Every other
-  consumer of a supplied list parameter is the next bullet (WP-33). NOT this card
-  (WP-37): `exists(<function result>)` lowers to `<result> IS NOT NULL`, which is TRUE for
-  an empty list — `exists(distinct ({} as List<Integer>))` is True with no parameter
-  involved; pinned as a strict xfail in `test_wp32_distinct_list_parameter.py`.
+  consumer of a supplied list parameter is the next bullet (WP-33); `exists(<function
+  result>)`, which lowered to `<result> IS NOT NULL` and was TRUE for an empty list
+  (`exists(distinct ({} as List<Integer>))`, no parameter involved), is WP-37, two bullets
+  down.
 
 - **A list PARAMETER reference is its list, in every binding (WP-33, 2026-11-29)**: a list
   parameter worked with its DEFAULT and broke when a value was SUPPLIED, and its aggregates
@@ -366,12 +366,48 @@
   (`[3, 4]` → `('3', '4')` → `intervalFromBounds`; `Count` is a binder error and `"P"[0]` is
   `'{'`; fhir4ds lane) — which is why the test supplies lists of three; a list parameter as a
   QUERY SOURCE (`from "Q List" X where X > 3 return X` → `Referenced table "X" not found`; an
-  empty one is a ParserException; fhir4ds lane); `exists(<empty list parameter>)` is True in
-  both spellings (WP-37; a strict xfail in the test); a DEFINE alias of a list parameter
+  empty one is a ParserException; fhir4ds lane); a DEFINE alias of a list parameter
   (`define "Alias": "Q List"`) is the WP-31 family — `distinct "Alias"` is nested and
   `"Alias" contains 3` is a binder error in every binding, and an EMPTY list through the alias
   answers Count 1 where an alias of an empty list LITERAL answers 0. Only a Python `list` is
   rebuilt: a `tuple` supplied for a list parameter keeps the raw-text lowering.
+
+- **`exists` reads a list VALUE by its content, whatever produces the list (WP-37,
+  2026-11-29)**: CQL 1.5 Appendix B Exists — true when the list has any non-null element, so an
+  empty list, a list of only nulls and a null list are FALSE; `empty` is the mirror (a null list
+  is null, FHIR4-75). `_translate_exists_expression` (`expressions/_lists.py`) knew a list by its
+  AST shape — a literal, an `as List<T>` cast, a stored-list define — and by four function
+  names; every other list fell to the scalar default `<source> IS NOT NULL`, TRUE for `[]`. So
+  every list that arrived through a function was wrong in ALL THREE spellings (`exists(X)`,
+  `exists X`, `X.exists()`), and so were `not exists(X)` and `X.empty()`: `exists(distinct ({}
+  as List<Integer>))`, `exists(Take({null}, 1))`, `exists(Tail({1}))`, `exists(({1, 2})
+  intersect {3})`, `exists(collapse ({} as List<Interval<Integer>>))` and `exists("E List")` (an
+  empty list parameter) answered True, a non-empty list was True only by accident, and
+  `exists(expand Interval[1, 2] per day)` was True for an expansion that is `[]`. ONE
+  classifier, `_list_value_of_existence_source(sql)` (`_lists.py`): the shape of the translated
+  source decides — a list-producing SQL node (`_is_list_returning_sql`: an array literal, a
+  typed array cast, a list call) is a list VALUE and is counted (`COALESCE(list_count(x), 0) >
+  0`; a JSON-array TEXT from the expand/collapse family is parsed with
+  `_coerce_json_list_source` first); a row-shaped source (a subquery, a select, a set operation,
+  a retrieve placeholder, a CTE name) keeps `EXISTS`; a scalar keeps `IS NOT NULL`; a source that
+  is already NULL when translated (`distinct (null as List<Integer>)`, `(null as Integer)`) is
+  the literal FALSE — the false the old `NULL IS NOT NULL` already answered. A
+  list PARAMETER is claimed at the AST level through the WP-33 resolver, and
+  `_translate_empty_source` (`_functions.py`) gives a list parameter and a list-valued FUNCTION
+  RESULT the `list_count(x) = 0` value path (`_functional_list_value`) instead of `NOT
+  exists(X)`, which answers TRUE for a null list. Do not add function names to the `exists`
+  lowering: a new list producer is recognised by its SQL shape, or it is not a list value. NOT
+  this card: `X.exists()` over a set operation or a row-shaped source is typed by its SOURCE's
+  row shape (`inference.py` — a `MethodInvocation` inherits it; `empty` has `_is_empty_test`),
+  so the Boolean arrives as the one-element list `[false]` at the population surface (fhir4ds
+  lane; a strict xfail in the test); `expand ({} as List<Interval<Integer>>)` is a
+  BinderException (`expand1(VARCHAR[][])`) and `expand (null as Interval<Integer>)` evaluates to
+  `[]`, not null (the expand lowering, not `exists`). Neither gated corpus writes `exists` over
+  a list function (2,171 `exists` sites: retrieves, define references, navigations, queries), so
+  the measure gates are a no-regression proof only. Tests:
+  `duckdb/tests/integration/test_wp37_exists_list_value.py` (values on both engines for every
+  spelling, the row-shaped and scalar controls, the list lifted into `{ … }` so FALSE is told
+  from NULL, and one translated SQL executed 60 times at the default thread count).
 
 - **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
   ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the

@@ -78,6 +78,7 @@ from ...translator.types import (
     SQLIntersect,
     SQLExcept,
     SQLLambda2,
+    _is_null_expression,
 )
 from ...translator.expressions._utils import (
     BINARY_OPERATOR_MAP,
@@ -4774,8 +4775,15 @@ class FunctionsMixin:
         )
         if not is_value:
             is_value = self._stored_list_define_name(source_ast) is not None
+        value: Optional[SQLExpression] = None
+        if not is_value:
+            # WP-37: a list VALUE that arrives through a function or a parameter is read by
+            # content too. `NOT exists(X)` below answers TRUE for a null list, where the
+            # spec (and every spelling above) says null.
+            value = self._functional_list_value(source_ast)
+            is_value = value is not None
         if is_value:
-            source = self.translate(source_ast, usage=ExprUsage.SCALAR)
+            source = value if value is not None else self.translate(source_ast, usage=ExprUsage.SCALAR)
             empty_test = SQLBinaryOp(
                 operator="=",
                 left=SQLFunctionCall(name="list_count", args=[source]),
@@ -4788,6 +4796,34 @@ class FunctionsMixin:
         if negated:
             return exists_sql
         return SQLUnaryOp(operator="NOT", operand=exists_sql, prefix=True)
+
+    def _functional_list_value(self, source_ast: Any) -> Optional[SQLExpression]:
+        """The list VALUE of a list parameter or a list-valued function result, else None.
+
+        Only pure expressions are probed — a list parameter (WP-33), a function call,
+        ``distinct``, a list set operation — because translating one has no row-source
+        side effect. Whatever is not a list value (a function over a query's rows)
+        answers None and keeps the ``NOT EXISTS`` reading of the caller.
+        """
+        from ...parser.ast_nodes import BinaryExpression, DistinctExpression, FunctionRef
+
+        if self._parameter_list_reference_ast(source_ast) is not None:
+            candidate = self.translate(source_ast, usage=ExprUsage.SCALAR)
+            return self._list_value_of_existence_source(candidate)
+        is_set_operation = (
+            isinstance(source_ast, BinaryExpression)
+            and getattr(source_ast, "operator", None) in ("union", "intersect", "except", "|")
+        )
+        if not isinstance(source_ast, (FunctionRef, DistinctExpression)) and not is_set_operation:
+            return None
+        candidate = self.translate(source_ast, usage=ExprUsage.SCALAR)
+        list_value = self._list_value_of_existence_source(candidate)
+        if list_value is None and isinstance(source_ast, DistinctExpression) and _is_null_expression(
+            candidate
+        ):
+            # `distinct` folds a null list to NULL when it is translated: it is still a null LIST.
+            return candidate
+        return list_value
 
     def _translate_empty_pre(self, func: FunctionRef, translator) -> Optional[SQLExpression]:
         """Pre-translate CQL ``empty(argument List<T>)`` (needs the AST argument)."""

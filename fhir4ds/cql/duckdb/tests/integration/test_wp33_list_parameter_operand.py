@@ -372,10 +372,9 @@ def test_a_supplied_element_without_an_authored_spelling_is_a_typed_error(
         assert f"Parameter {'P'!r} is {declaration}" in error, f"[{label}]: {error}"
 
 
-@pytest.mark.xfail(strict=True, reason="WP-37: exists(<empty list>) lowers to <list> IS NOT NULL")
 @pytest.mark.parametrize("name", ["E List", "ES List"])
 def test_exists_over_an_empty_list_parameter_is_false(name: str) -> None:
-    """CQL 1.5 Appendix B Exists: an empty list has no non-null element."""
+    """CQL 1.5 Appendix B Exists: an empty list has no non-null element (WP-37)."""
     declaration, _ = _PARAMETERS[name]
     for label, con in _engines():
         answers, _, error = _run(con, _library(declaration, "exists({s})"), None)

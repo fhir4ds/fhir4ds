@@ -78,12 +78,14 @@ from ...translator.types import (
     SQLUnion,
     SQLIntersect,
     SQLExcept,
+    _is_null_expression,
 )
 from ...translator.expressions._utils import (
     _promote_fhirpath_text_list,
     BINARY_OPERATOR_MAP,
     UNARY_OPERATOR_MAP,
     _coerce_query_rows_to_list,
+    _coerce_json_list_source,
     _is_list_returning_sql,
     _list_has_order_by,
     _contains_sql_subquery,
@@ -3440,6 +3442,37 @@ class ListsMixin:
             right=SQLLiteral(value=0),
         )
 
+    def _list_value_of_existence_source(self, source: SQLExpression) -> Optional[SQLExpression]:
+        """The DuckDB LIST behind a list-VALUED existence source, else None.
+
+        `exists` and `empty` ask whether a list has a non-null element (CQL 1.5
+        Appendix B), so a list VALUE is read by its content. The value is recognised
+        by the shape of its SQL — an array literal, a typed array cast, a
+        list-producing call — never by a hand-kept list of function names. A
+        JSON-array TEXT (the expand/collapse family) is parsed to a list first.
+
+        Row-shaped sources are NOT list values and answer None, because their
+        emptiness is row presence (`EXISTS`): a subquery, a select, a set
+        operation, a retrieve placeholder, a CTE name.
+        """
+        if isinstance(
+            source,
+            (
+                SQLSubquery,
+                SQLSelect,
+                SQLExists,
+                SQLUnion,
+                SQLIntersect,
+                SQLExcept,
+                RetrievePlaceholder,
+                SQLIdentifier,
+            ),
+        ):
+            return None
+        if not _is_list_returning_sql(source):
+            return None
+        return _coerce_json_list_source(source)
+
     def _translate_exists_expression(self, node: ExistsExpression, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:
         """Handle: exists [Condition: "Diabetes"]
 
@@ -3506,9 +3539,21 @@ class ListsMixin:
                 right=SQLLiteral(value=0),
             )
 
+        # WP-37: a list PARAMETER is a list value in every binding (WP-33), but no
+        # definition metadata types it, so the block above never claims it and it fell
+        # to the scalar `IS NOT NULL` default — TRUE for an empty list.
+        if self._parameter_list_reference_ast(node.source) is not None:
+            return self._list_is_non_empty(self.translate(node.source, usage=ExprUsage.SCALAR))
+
         # The source should be translated with EXISTS context
         # This allows nested Retrieves to register JOINs
         source = self.translate(node.source, usage=ExprUsage.EXISTS)
+
+        # WP-37: a source that is null when it is translated (`distinct (null as
+        # List<Integer>)` folds to NULL) is false — CQL 1.5 Appendix B Exists: a null
+        # argument is false. It was left to the scalar `NULL IS NOT NULL` default.
+        if _is_null_expression(source):
+            return SQLLiteral(value=False)
 
         # CQL-18 SKEPTIC relaunch QA-001: dynamic FHIR paths lower to scalar
         # fhirpath_bool, which is NULL for non-boolean collections, so
@@ -3687,6 +3732,13 @@ class ListsMixin:
                     left=SQLFunctionCall(name="list_count", args=[source]),
                     right=SQLLiteral(value=0),
                 )
+
+        # WP-37: every other list VALUE — `distinct (X)`, `Take`/`Tail`/`Skip`, the list
+        # set operations, `flatten`, the expand/collapse family — fell through to the
+        # `IS NOT NULL` default, which is TRUE for `[]` and for a list of nulls.
+        list_value = self._list_value_of_existence_source(source)
+        if list_value is not None:
+            return self._list_is_non_empty(list_value)
 
         # For scalar JSON values (CASE expressions returning single resource), check IS NOT NULL
         if isinstance(source, SQLCase):
