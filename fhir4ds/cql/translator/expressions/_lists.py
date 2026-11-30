@@ -1411,6 +1411,11 @@ class ListsMixin:
         _list_cast = self._list_cast_source(expr.source)
         if _list_cast is not None:
             expr = _dc.replace(expr, source=_list_cast)
+        # WP-23: `"Gen"[0]` is `Patient.gender[0]` — the indexer asks the reference for
+        # its VALUE (SCALAR usage), which would be the one-row list the define stores.
+        _scalar_navigation = self._as_scalar_navigation(expr.source)
+        if _scalar_navigation is not None:
+            expr = _dc.replace(expr, source=_scalar_navigation)
         # RESOURCE_ROWS definition aliases (``define L: [Observation]`` then
         # ``L[0].status``) must index the per-patient element LIST; generic
         # identifier translation scalarizes the reference (LIMIT-1 row or a
@@ -1596,6 +1601,12 @@ class ListsMixin:
         values into a list and applies list_distinct.
         """
         from ...parser.ast_nodes import Identifier as CQLIdentifier
+
+        # WP-23: `distinct "Gen"` is `distinct Patient.gender` — `distinct` asks the
+        # reference for its VALUE (SCALAR usage), which would be the stored list.
+        _scalar_navigation = self._as_scalar_navigation(node.source)
+        if _scalar_navigation is not None:
+            node = DistinctExpression(source=_scalar_navigation)
 
         # WP-32: the CTE path below reads `FROM "<name>"`, which only exists for
         # a DEFINE. A list PARAMETER is also an Identifier but has no
@@ -3565,6 +3576,13 @@ class ListsMixin:
         _list_cast = self._list_cast_source(node.source)
         if _list_cast is not None:
             node = ExistsExpression(source=_list_cast)
+
+        # WP-23: `exists "Gen"` is `exists Patient.gender` — `exists` asks the reference
+        # for its VALUE (SCALAR usage), which would be the stored list, and then
+        # tests it as a scalar. It is the navigation, exactly as the inline spelling.
+        _scalar_navigation = self._as_scalar_navigation(node.source)
+        if _scalar_navigation is not None:
+            node = ExistsExpression(source=_scalar_navigation)
 
         # For backward compatibility with old callers
         if isinstance(usage, bool):

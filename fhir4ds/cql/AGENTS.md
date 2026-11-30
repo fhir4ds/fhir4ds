@@ -584,6 +584,36 @@
   spellings' lowered SQL expressions identical, `array_distinct(` absent, and another
   patient's values ABSENT (patients p1/p2/p4 disjoint, p3 with no rows).
 
+- **A single-valued navigation define reference is its navigation in EVERY position (WP-23,
+  2026-11-30)**: `define Gen: Patient.gender` is a `String` in CQL (`gender` is 0..1), stored like
+  every navigation define as a one-row list. FHIR4-105 decoded a reference to it at three operand
+  positions (binary, unary, function arguments); every other position received the stored list —
+  `year from "B"` was null for `define "B": Patient.birthDate`, a tuple element answered
+  `{"g": ["female"]}`, a query's `let` / `return` carried the list, `First({"Gen"})` answered a
+  list, and `sort by "Gen"` was DROPPED without a word. The reference is now decoded ONCE, where
+  it is translated: `_translate_identifier` (`expressions/_core.py`) inlines the define's
+  navigation body for any non-alias reference whose navigation holds one element
+  (`_as_scalar_navigation`, the FHIR4-105 helper), so every position gets what the inline
+  `Patient.gender` gets, including positions nobody enumerated. Three COLLECTION consumers resolve
+  such a define by metadata before they reach that point (`exists`, `distinct`, the indexer — which
+  character-sliced the stored text), so each substitutes the navigation at its own entry
+  (`expressions/_lists.py`); and a `sort by` key that names such a define is the navigation
+  (`_resolve_sort_expr`, `expressions/_query.py`). Do NOT try to choose by the caller's `usage`:
+  value positions and the indexer ask for LIST usage while `exists` / `distinct` / `let` ask for
+  SCALAR, so usage cannot tell a value position from a collection consumer. The referee is PARITY,
+  not an expectation table: for 88 templates (the card's cases, other positions, list consumers,
+  list operators, the FHIR4-105 sites, multi-valued controls) the define spelling answers what the
+  inline navigation answers per patient AND lowers to the same SQL, on both engines. One difference
+  is pinned, not hidden: `if … then "Gen" else …` projects `AS resource` through the define because
+  the define is TYPED `List<Any>` — that is the definition-typing layer, not the reference. NOT
+  this card: `Message(Patient.gender, …)` passes a navigation through as a list in the inline
+  spelling too (WP-40); an aggregate body over a context navigation raises `Referenced table "P"
+  not found` in both spellings; a sort key that is some other unknown identifier is still dropped
+  silently. NOT A BUG (a probe of mine carded it as one): a list selector element in SINGLE quotes
+  is a String literal — `Combine({'Givens'}, ',')` is `'Givens'` because that selector is the
+  one-string list `['Givens']`; a define name in a selector is spelled with DOUBLE quotes
+  (`{"Givens"}`), which is the case this card covers. Tests:
+  `duckdb/tests/integration/test_wp23_scalar_navigation_define_reference.py`.
 - **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
   ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the
   indexer, and interval-boundary extraction over a built list — must not depend

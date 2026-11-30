@@ -802,6 +802,24 @@ class CoreMixin:
             if scalar_source is not None and self._is_static_scalar_literal_definition(scalar_source):
                 return self.translate(scalar_source, usage=usage)
 
+        # WP-23: a define whose body is a navigation that holds at most ONE element
+        # (`define Gen: Patient.gender` is a String in CQL) is stored like every
+        # navigation define, as a one-row list. FHIR4-105 decoded the reference at
+        # three operand positions (binary, unary, function arguments); every other
+        # position — a date component, a tuple element, a list selector, a
+        # conditional branch, an interval bound, a query's return / let / sort by —
+        # received the list. The reference IS its navigation wherever it is read:
+        # translate the define's body here, once. The body gets the usage the caller
+        # asked for — the usage cannot tell a value position from a collection
+        # consumer (both ask for LIST; `exists` asks for SCALAR) — so the three
+        # collection consumers that reach this method (`exists`, `distinct`, the
+        # indexer) substitute the navigation themselves (`expressions/_lists.py`);
+        # the other collection consumers resolve the define by its metadata.
+        if not self.context.is_alias(name):
+            scalar_navigation = self._as_scalar_navigation(ident)
+            if scalar_navigation is not None:
+                return self.translate(scalar_navigation, usage=usage)
+
         # Check if this definition is promoted to a global CTE for deduplication.
         # If so, we MUST return a subquery lookup instead of the full AST
         # to prevent combinatorial explosion.

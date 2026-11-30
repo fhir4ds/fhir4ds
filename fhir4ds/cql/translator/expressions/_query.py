@@ -8072,6 +8072,14 @@ class QueryMixin:
                         return _tuple_key
                 if not _sort_ident_name:
                     return self.translate(sort_item.expression, usage=ExprUsage.SCALAR)
+                # WP-23: a sort key that names a define whose navigation holds ONE element
+                # (`sort by "Gen"`, `define Gen: Patient.gender`) is that navigation, exactly as
+                # the inline spelling is. It used to reach the line below and the sort was dropped
+                # without a word: invisible while the key is one value per patient (every row of a
+                # patient ties), a wrong order as soon as such a key was the query's only order.
+                _scalar_navigation = self._as_scalar_navigation(sort_item.expression)
+                if _scalar_navigation is not None:
+                    return self.translate(_scalar_navigation, usage=ExprUsage.SCALAR)
                 return None  # simple identifier not in columns or let variables
 
             _order_items = []
