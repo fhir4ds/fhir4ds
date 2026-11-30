@@ -493,6 +493,24 @@
   (patients with disjoint values and one with NO rows; the whole answer per patient AND that
   another patient's values are absent; both engines).
 
+- **A `distinct` define is filed as the list it stores (WP-31, 2026-11-29)**: `define "D":
+  distinct "Ids"` over an element-rows define lowers to ONE row per patient whose value column
+  IS the element list, but the definition-shape inference (`translator.py`) had a branch per
+  list-valued operator — element-list union, `intersect` / `except` (FHIR4-67), expand / collapse
+  — and none for `distinct`, so the define was filed as element rows and the population projection
+  wrapped the stored list a second time: column `[['o1','o2','o3']]`, `"D" contains 'o2'` FALSE,
+  `Count(distinct "D")` 1, `First("D")` the whole list — all silent. The three sites now share
+  ONE predicate, `_result_is_a_list_value()` (the lowered body is list-returning and is not a row
+  query: `SQLSelect`, `SQLSubquery`, or a row-level `SQLUnion` / `SQLExcept` / `SQLIntersect`);
+  the element-list union site was widened from the first two types to all five, which its own
+  Retrieve guards already rejected. A `distinct` define (function or method form) keeps the
+  element type the inference gave (`List<String>`), or takes the element type of its own source
+  when the schema knows it (`define "D": distinct Patient.name.given` was filed `Any` / UNKNOWN /
+  `has_resource`), and is stored-list + `PATIENT_SCALAR`. STILL OPEN (its own card): the method
+  spelling `"Ids".distinct()` lowers `ARRAY_DISTINCT` over the receiver's SCALAR translation and
+  binder-fails (`array_distinct(VARCHAR)`). Tests:
+  `duckdb/tests/integration/test_wp31_distinct_define_stores_its_list.py`.
+
 - **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
   ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the
   indexer, and interval-boundary extraction over a built list — must not depend

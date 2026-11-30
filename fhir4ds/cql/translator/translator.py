@@ -2191,12 +2191,28 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # PATIENT_MULTI_VALUE LIST() aggregate, nesting list-in-list.
             from ..parser.ast_nodes import (
                 BinaryExpression as _DefBinExpr,
+                DistinctExpression as _DefDistinctExpr,
                 Identifier as _DefIdentifier3,
                 ListExpression as _DefListExpr,
                 Literal as _DefLiteral,
+                MethodInvocation as _DefMethodInvocation,
                 Property as _DefProperty,
                 Retrieve as _DefRetrieve,
             )
+
+            def _result_is_a_list_value() -> bool:
+                """The lowered body is ONE list value per patient — not a row query.
+
+                WP-31: the single test shared by every operator that lowers to
+                the element list (element-list union, `intersect` / `except`,
+                `distinct`). It used to be written out per site with two
+                different row-type lists; the row-level set operations
+                (``SQLUnion``, ``SQLExcept``, ``SQLIntersect``) are rows too,
+                so one wider list serves all three sites.
+                """
+                return self._definition_result_is_list_returning(result) and not isinstance(
+                    result, (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect)
+                )
 
             # CQL-19 HISTORIAN QA-003: `X union null` / `X union (null as
             # List<T>)` is still an element-list union — the null operand
@@ -2252,8 +2268,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 )
                 and not isinstance(_uexpr.left, _DefRetrieve)
                 and not isinstance(_uexpr.right, _DefRetrieve)
-                and self._definition_result_is_list_returning(result)
-                and not isinstance(result, (SQLSelect, SQLSubquery))
+                and _result_is_a_list_value()
             ):
                 # Reuse the navigation-list path below: sets cql_type
                 # List<Any>, stores_list_value, and shape PATIENT_SCALAR.
@@ -2276,12 +2291,26 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if (
                 isinstance(_uexpr, _DefBinExpr)
                 and getattr(_uexpr, "operator", None) in ("intersect", "except")
-                and not isinstance(
-                    result, (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect)
-                )
-                and self._definition_result_is_list_returning(result)
+                and _result_is_a_list_value()
             ):
                 _definition_is_navigation_list = True
+
+            # WP-31: `distinct` over a LIST operand lowers to the Distinct
+            # mechanism over the element list — ONE value per patient, the
+            # whole list, exactly like `intersect` / `except` above (the
+            # function form `distinct X` and the method form `X.distinct()`).
+            # Without this the define was filed as element rows and the
+            # population projection wrapped the stored list a second time
+            # (`[[...]]`), so `"D" contains 'o2'` was false and
+            # `Count(distinct "D")` was 1, with no error. The element type is
+            # applied below, after the type inference has run.
+            _definition_is_distinct_list = _result_is_a_list_value() and (
+                isinstance(_uexpr, _DefDistinctExpr)
+                or (
+                    isinstance(_uexpr, _DefMethodInvocation)
+                    and (getattr(_uexpr, "method", "") or "").lower() == "distinct"
+                )
+            )
             # Iteration 7 QA-011: expand/collapse defines
             # (`define X: expand Interval[...] per day`,
             # `define C: collapse {...} per 2`) hold ONE row per patient
@@ -2412,6 +2441,21 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             _navigation_element_type = self._navigation_list_element_type(
                 definition.expression
             )
+
+            # WP-31: a `distinct` define stores the element list in ONE row —
+            # the same physical shape as the navigation-list path — keeping the
+            # element type the inference gave (`distinct "Ids"` stays
+            # `List<String>`); a body the inference leaves untyped takes the
+            # element type of its own source when the schema knows it.
+            if _definition_is_distinct_list and not (
+                _definition_is_dynamic_list or _definition_is_query_list
+            ):
+                if not str(cql_type).startswith("List<"):
+                    _distinct_element = self._navigation_list_element_type(_uexpr.source)
+                    cql_type = f"List<{_distinct_element}>" if _distinct_element else "List<Any>"
+                _definition_stores_list_value = True
+                from ..translator.context import RowShape as _DistinctRowShape
+                shape = _DistinctRowShape.PATIENT_SCALAR
 
             if _definition_is_dynamic_list or _definition_is_query_list:
                 if _definition_is_query_list and not _definition_is_dynamic_list:
