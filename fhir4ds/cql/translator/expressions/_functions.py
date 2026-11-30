@@ -737,7 +737,7 @@ class FunctionsMixin:
         if not concrete:
             return
 
-        numeric = {"Integer", "Long", "Decimal"}
+        numeric = self._NUMERIC_ELEMENT_TYPES
         numeric_or_quantity = numeric | {"Quantity"}
 
         if lower in {"alltrue", "anytrue", "allfalse", "anyfalse"}:
@@ -1351,6 +1351,77 @@ class FunctionsMixin:
         return "list_distinct"
 
 
+    #: The CQL element types whose aggregate ANSWER (and result width) depends on the elements
+    #: being numbers: Appendix B types `Sum`/`Product` by element width and `Min`/`Max` by order.
+    _NUMERIC_ELEMENT_TYPES = frozenset({"Integer", "Long", "Decimal"})
+
+    def _numeric_element_cast_target(
+        self, element_types: set[str] | None
+    ) -> str | None:
+        """The SQL type an element list is cast to, or ``None`` when the elements are not numeric.
+
+        ``None``/``Null``/``Any`` are dropped first, exactly as ``_translate_list_aggregate_dispatch``
+        normalizes them: a typed-null element says nothing about the list's numbers.
+        """
+        normalized = {
+            t for t in (element_types or set()) if t not in (None, "Null", "Any")
+        }
+        if not normalized or not normalized <= self._NUMERIC_ELEMENT_TYPES:
+            return None
+        # Widest declaration wins: {Integer, Decimal} has to sum exactly, in Decimal.
+        for cql_name, sql_type in _NUMERIC_LIST_ELEMENT_SQL:
+            if cql_name in normalized:
+                return sql_type
+        return None
+
+    def _numeric_element_list(
+        self, list_sql: SQLExpression, element_types: set[str] | None
+    ) -> SQLExpression:
+        """``list_sql`` with every element cast to the CQL element type (FHIR4-126).
+
+        A define's element type is a CQL DECLARATION; the list's PHYSICAL type is whatever the
+        define's body produced, and the two disagree wherever a numeric FHIR property is
+        navigated as text: ``define "V": [Observation] O return O.valueQuantity.value`` is
+        ``List<Decimal>`` whose elements are the property's VARCHAR. On that list
+
+        * ``Sum``/``Avg``/``Product`` were a Binder Error — there is no ``sum(VARCHAR)``;
+        * ``Min``/``Max`` answered SILENTLY WRONG — ``list_min`` ordered the text
+          lexicographically, so ``Min`` was ``'120'`` and ``Max`` was ``'80'`` where CQL says
+          80 and 120 — on BOTH engines, so a parity probe could not see it.
+
+        Cast at the list boundary, where the declaration is still known and the physical type
+        stops mattering. ``TRY_CAST`` never raises, so an element that is not a number becomes
+        NULL and is dropped by the aggregate's existing ``IS NOT NULL`` filtering: for a list
+        the author already declared numeric, that is the honest answer.
+
+        A LITERAL list is cast too: the stored-list branch already widened one, so skipping the
+        literal would change SQL that measures are gated on for no gain — and a literal list of
+        duration TEXT (`{months between …, months between …}`) needs the widen just as much. A
+        list already cast here is not cast twice (the stored-list branch of the aggregate
+        preamble widens the define's value column before the dispatcher sees it).
+        """
+        target = self._numeric_element_cast_target(element_types)
+        if target is None:
+            return list_sql
+        if getattr(list_sql, "_numeric_element_cast", False):
+            return list_sql
+        cast_list = SQLFunctionCall(
+            name="list_transform",
+            args=[
+                list_sql,
+                SQLLambda(
+                    param="_v",
+                    body=SQLCast(
+                        expression=SQLIdentifier(name="_v"),
+                        target_type=target,
+                        try_cast=True,
+                    ),
+                ),
+            ],
+        )
+        cast_list._numeric_element_cast = True
+        return cast_list
+
     def _translate_list_aggregate_dispatch(
         self,
         name: str,
@@ -1395,6 +1466,18 @@ class FunctionsMixin:
         if element_types == {"Quantity"}:
             return self._translate_quantity_list_aggregate(name, list_sql, force=True)
 
+        numeric = self._NUMERIC_ELEMENT_TYPES
+        normalized = {t for t in element_types if t not in (None, "Null", "Any")}
+        numeric_elements = bool(normalized) and normalized <= numeric
+        # FHIR4-126: the DECLARED element type is not the list's physical type, so a numeric
+        # list is widened once here, BEFORE any aggregate reads it — Min/Max included, because
+        # `list_min` over text orders lexicographically and answers a plausible wrong value.
+        numeric_list = (
+            self._numeric_element_list(list_sql, element_types)
+            if numeric_elements
+            else list_sql
+        )
+
         if lower in ("min", "max"):
             # CQL-21 HISTORIAN QA-002: uncertainty-capable (§22.21 VARCHAR
             # age/duration) elements compare lexicographically under
@@ -1411,16 +1494,12 @@ class FunctionsMixin:
                 )
             return SQLFunctionCall(
                 name="list_min" if lower == "min" else "list_max",
-                args=[list_sql],
+                args=[numeric_list],
             )
-
-        numeric = {"Integer", "Long", "Decimal"}
-        normalized = {t for t in element_types if t not in (None, "Null", "Any")}
-        numeric_elements = bool(normalized) and normalized <= numeric
 
         if numeric_elements and lower == "sum":
             native_sum = SQLFunctionCall(
-                name="list_aggregate", args=[list_sql, SQLLiteral(value="sum")],
+                name="list_aggregate", args=[numeric_list, SQLLiteral(value="sum")],
             )
             if "Decimal" not in normalized:
                 target = "INTEGER" if normalized == {"Integer"} else "BIGINT"
@@ -1439,7 +1518,7 @@ class FunctionsMixin:
                 name="len",
                 args=[SQLFunctionCall(
                     name="list_filter",
-                    args=[list_sql, SQLLambda(param="_v", body=SQLUnaryOp(
+                    args=[numeric_list, SQLLambda(param="_v", body=SQLUnaryOp(
                         operator="IS NOT NULL",
                         operand=SQLIdentifier(name="_v"),
                         prefix=False,
@@ -1447,7 +1526,7 @@ class FunctionsMixin:
                 )],
             )
             exact_sum = SQLFunctionCall(
-                name="list_aggregate", args=[list_sql, SQLLiteral(value="sum")],
+                name="list_aggregate", args=[numeric_list, SQLLiteral(value="sum")],
             )
             return SQLFunctionCall(
                 name="cqlDivide",
@@ -1459,7 +1538,7 @@ class FunctionsMixin:
 
         if numeric_elements and lower == "product":
             native_product = SQLFunctionCall(
-                name="list_aggregate", args=[list_sql, SQLLiteral(value="product")],
+                name="list_aggregate", args=[numeric_list, SQLLiteral(value="product")],
             )
             if "Decimal" not in normalized:
                 # CQL Appendix B Product(List<Integer>) Integer /
@@ -3288,34 +3367,11 @@ class FunctionsMixin:
                     # physical type is whatever the define's body produced. A
                     # duration/age list is `List<Integer>` yet transports VARCHAR
                     # text (`months between …`), and DuckDB has no `sum(VARCHAR)`.
-                    # Cast at the list boundary so the exact aggregate binds and
-                    # compares numerically; TRY_CAST keeps an unrepresentable
-                    # element (an uncertainty interval) out of the aggregate
-                    # instead of failing the query.
-                    if _concrete_elems <= {"Integer", "Long", "Decimal"}:
-                        _numeric_cast = next(
-                            (
-                                sql_type
-                                for cql_type_name, sql_type in _NUMERIC_LIST_ELEMENT_SQL
-                                if cql_type_name in _concrete_elems
-                            ),
-                            None,
-                        )
-                        if _numeric_cast is not None:
-                            source_sql = SQLFunctionCall(
-                                name="list_transform",
-                                args=[
-                                    source_sql,
-                                    SQLLambda(
-                                        param="_v",
-                                        body=SQLCast(
-                                            expression=SQLIdentifier(name="_v"),
-                                            target_type=_numeric_cast,
-                                            try_cast=True,
-                                        ),
-                                    ),
-                                ],
-                            )
+                    # `_numeric_element_list` casts at the list boundary so the
+                    # exact aggregate binds and compares numerically; TRY_CAST
+                    # keeps an unrepresentable element (an uncertainty interval)
+                    # out of the aggregate instead of failing the query.
+                    source_sql = self._numeric_element_list(source_sql, _concrete_elems)
                     _typed = self._translate_list_aggregate_dispatch(
                         name, source_sql, _stored_elems,
                     )
