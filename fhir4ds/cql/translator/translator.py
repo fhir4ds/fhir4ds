@@ -859,9 +859,19 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     # set_parameter_binding handles all interval parameters uniformly
                 elif isinstance(param_value, tuple) and len(param_value) == 2:
                     # Interval parameter supplied as (start, end)
-                    start, end = param_value
-                    self._context.set_parameter_binding(param_name, (str(start), str(end)))
-                    # set_parameter_binding handles all interval parameters uniformly
+                    if self._supplied_pair_is_an_interval(param_name):
+                        start, end = param_value
+                        self._context.set_parameter_binding(param_name, (str(start), str(end)))
+                        # set_parameter_binding handles all interval parameters uniformly
+                    else:
+                        # FHIR4-127: a two-element tuple for a parameter declared
+                        # something other than an Interval is the SAME sequence a JSON
+                        # array supplies, so keep it a list — a tuple left as a tuple is
+                        # re-claimed as interval bounds downstream by
+                        # `_interval_parameter_binding_parts` (any 2-element tuple), and
+                        # the list resolver (`CoreMixin._parameter_list_reference_ast`)
+                        # only recognises a list.
+                        self._context.set_parameter_binding(param_name, list(param_value))
                 elif isinstance(param_value, list) and len(param_value) == 2:
                     # QA-025 (iter 16): Interval parameter supplied as a JSON
                     # array [start, end] — the natural spelling arriving from
@@ -871,8 +881,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     # interval parameter lowering expects; without this the
                     # raw list flows into scalar positions such as
                     # intervalStart([...]) and binder-errors at execution.
-                    start, end = param_value
-                    self._context.set_parameter_binding(param_name, (str(start), str(end)))
+                    # FHIR4-127: only for a parameter DECLARED an Interval (see
+                    # `_supplied_pair_is_an_interval`); every other two-element
+                    # list is the CQL list the caller supplied.
+                    if self._supplied_pair_is_an_interval(param_name):
+                        start, end = param_value
+                        self._context.set_parameter_binding(param_name, (str(start), str(end)))
+                    else:
+                        self._context.set_parameter_binding(param_name, param_value)
                 else:
                     self._context.set_parameter_binding(param_name, param_value)
 
@@ -4276,6 +4292,33 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     name,
                     value,
                 )
+
+    def _supplied_pair_is_an_interval(self, param_name: str) -> bool:
+        """True when a two-element SUPPLIED value is the interval for this parameter.
+
+        A ``[low, high]`` (or ``(low, high)``) value is an Interval only when the
+        DECLARATION says so. The declared type is the same source the interval lowering
+        itself reads (``_interval_parameter_binding_parts`` → ``intervalFromBounds``, which
+        keys DateTime precision off ``symbol.cql_type``), so the two cannot disagree.
+
+        Without the gate every two-element value was coerced, whatever the declaration:
+        ``List<Integer>`` supplied ``[3, 4]`` bound as the interval ``('3', '4')``, so
+        ``Count``/``Sum`` were a GROUP BY binder error and ``First``/indexing answered the
+        first CHARACTER of the interval JSON (``'{'``/``'"'``) — FHIR4-127.
+
+        A parameter that is undeclared (not in ``context.parameters``), or declared ``Any``,
+        has nothing to contradict the caller's two-element value: that is QA-025's caller,
+        which supplies an ``Interval<Date>`` as a JSON array through the browser envelope.
+        """
+        from .expressions._temporal_utils import TemporalUtilsMixin
+
+        param = self._context.parameters.get(param_name)
+        declared = getattr(param, "cql_type", None)
+        if declared is None:
+            return True
+        if str(declared).rsplit(".", 1)[-1].strip() == "Any":
+            return True
+        return TemporalUtilsMixin._cql_type_is_interval(declared)
 
     def _parameter_type_name(self, type_spec: Any) -> str:
         """Return canonical CQL text for a parameter type specifier."""
