@@ -476,6 +476,23 @@
   (values per patient and SQL shape on both engines, over four patients: a string extension, a
   string plus a Quantity, none, a Quantity only).
 
+- **`distinct` over an inline query reads the patient's own rows (WP-31, 2026-11-29)**:
+  `_translate_distinct_expression` (`expressions/_lists.py`) ended in a PRIVATE rows-to-list
+  wrap (`_coerce_query_rows_to_list`), which copies the inner select verbatim — FROM and WHERE,
+  no patient predicate — so `distinct ([Observation] O return O.id)` had no correlation at all
+  and EVERY patient was answered from every patient's rows, on both engines, with no error
+  (the fourth instance of the WP-30 rule: a rows-to-list wrap must never copy a query's rows
+  without the patient predicate — use the shared materializer). Only `distinct` was affected:
+  `First`/`Last`/`Count`/`exists`/the indexer/`Tail`/`Length` over the same query were already
+  per patient. A retrieve-shaped source now goes through `_list_operator_full_list_source_raw`,
+  the same per-patient materializer the other list operators use (`WHERE <src>.patient_id =
+  _pt.patient_id` inside the element subquery). The RAW form is enough: its wrapper only adds a
+  query's own de-duplication, and `distinct` de-duplicates anyway. Row-scoped sources (a
+  `return distinct <property>` inside a query) are not retrieve-shaped and keep their lowering.
+  Referee: `duckdb/tests/integration/test_wp31_distinct_over_an_inline_query_is_correlated_to_the_patient.py`
+  (patients with disjoint values and one with NO rows; the whole answer per patient AND that
+  another patient's values are absent; both engines).
+
 - **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
   ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the
   indexer, and interval-boundary extraction over a built list — must not depend

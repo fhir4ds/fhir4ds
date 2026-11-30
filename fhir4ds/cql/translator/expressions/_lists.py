@@ -1672,6 +1672,19 @@ class ListsMixin:
         source = _promote_fhirpath_text_list(source)
         if _is_list_returning_sql(source):
             return SQLFunctionCall(name='"Distinct"', args=[source])
+        # WP-31: a retrieve-shaped source is materialised PER PATIENT by the
+        # shared list materializer the other list operators use (the WP-30
+        # rule: a rows-to-list wrap must never copy a query's rows without the
+        # patient predicate). The private wrap below copies the inner select
+        # verbatim, so `distinct (<an inline query over a retrieve>)` had no
+        # correlation at all: every patient was answered from every patient's
+        # rows — `define "R": distinct ([Observation] O return O.id)` gave p2
+        # p1's ids, on both engines, with no error. The RAW materializer is
+        # enough: its wrapper only adds a query's own de-duplication, and
+        # `distinct` de-duplicates here anyway.
+        materialized = self._list_operator_full_list_source_raw(node.source)
+        if materialized is not None and _is_list_returning_sql(materialized):
+            return SQLFunctionCall(name='"Distinct"', args=[materialized])
         # Iteration 8 QA-012: a row-shaped source (query return over a
         # retrieve: `distinct ([Observation] O return O.status)`) must be
         # coerced to the scalar per-patient list subquery BEFORE wrapping —
