@@ -1119,6 +1119,15 @@ class CoreMixin:
             self.context._needs_demographics = True
             # Determine the outer patient_id reference for correlation.
             outer_alias = self.context.resource_alias
+            # WP-25: an alias bound to a nested query's VALUE names the ELEMENT, not
+            # the row; after the flatten the row — and its patient_id — belongs to
+            # the source's own FROM alias, and no table carries the alias's name
+            # (`Referenced table "N" not found`). The binding records that row alias.
+            if outer_alias:
+                _binding = self.context.lookup_symbol(outer_alias)
+                _row_alias = getattr(_binding, "patient_row_alias", None) if _binding is not None else None
+                if _row_alias:
+                    outer_alias = _row_alias
             if outer_alias:
                 outer_pid = SQLQualifiedIdentifier(parts=[outer_alias, "patient_id"])
             else:

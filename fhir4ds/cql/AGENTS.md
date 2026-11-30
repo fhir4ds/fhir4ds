@@ -614,6 +614,26 @@
   one-string list `['Givens']`; a define name in a selector is spelled with DOUBLE quotes
   (`{"Givens"}`), which is the case this card covers. Tests:
   `duckdb/tests/integration/test_wp23_scalar_navigation_define_reference.py`.
+- **A query alias that names an ELEMENT has no `patient_id` (WP-25, 2026-11-30)**: a
+  query whose single source is a nested query projecting a VALUE is flattened onto the
+  nested query's own rows (`(from [Observation] O … return O.valueInteger) N` becomes
+  `FROM "Observation" AS O` with `N` bound to the projected element), and the
+  context-resource navigation (`Patient.gender`, or a define reference to one) in the
+  OUTER `where` / `let` was correlated through `N.patient_id` — no table `N` exists
+  there, so DuckDB refused the whole query (`Referenced table "N" not found`) while the
+  inner-where and flat forms worked. `_bind_value_projection_alias` now records the
+  flattened source's row alias (`SymbolInfo.patient_row_alias`: the inner FROM alias, or
+  `"_pt"` when the source cannot supply a patient key) and the `Patient` branch of
+  `_core.py::_translate_identifier` correlates through it. The alias-RENAME path (a
+  nested source without a retrieve placeholder) makes the alias name the row itself and
+  records nothing, so its SQL is unchanged. STILL OPEN with the same root, other sites
+  (carded — do not re-file): a RETRIEVE inside the same outer clause still correlates
+  through the element alias (WP-43); a query over an ELEMENT source — a list literal, a
+  `{ <query> }` selector, a multi-valued navigation — fails the same way (WP-41); a query
+  over a set-operation source drops its `where` silently (WP-42). A nested source joined
+  with a second source, and a tuple `return` carrying a navigation over a nested source,
+  fail through their own lowerings (measured, uncarded at filing). Tests:
+  `duckdb/tests/integration/test_wp25_nested_source_context_navigation.py`.
 - **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
   ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the
   indexer, and interval-boundary extraction over a built list — must not depend

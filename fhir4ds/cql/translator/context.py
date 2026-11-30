@@ -102,6 +102,13 @@ class SymbolInfo:
     # ``fhirpath_text(<value>, 'performedPeriod')``) answers NULL for every
     # patient, which is a silent under-inclusion rather than an error.
     is_value_projection: bool = False
+    # WP-25: for an alias that names an ELEMENT, the alias whose rows carry the
+    # ``patient_id`` to correlate to. In ``( (from [Observation] O ...) N ...)``
+    # the alias ``N`` names the projected element while the row — and its
+    # ``patient_id`` — belongs to ``O``: no table called ``N`` is in scope, so a
+    # correlation written as ``N.patient_id`` cannot bind. ``"_pt"`` when no row
+    # belongs to a patient at all. None when the alias names a row itself.
+    patient_row_alias: Optional[str] = None
 
 
 @dataclass

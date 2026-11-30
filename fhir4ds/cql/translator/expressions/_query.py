@@ -5468,7 +5468,7 @@ class QueryMixin:
         )
         return (not is_row_shape), first_expr
 
-    def _bind_value_projection_alias(self, alias: str, value_expr, source_ast) -> None:
+    def _bind_value_projection_alias(self, alias: str, value_expr, source_ast, row_alias: Optional[str] = None) -> None:
         """Bind a query alias to the VALUE its source projects (CQL 1.5 §Query).
 
         FHIR4-66/68: the alias must resolve to the projection EXPRESSION, not to
@@ -5488,6 +5488,14 @@ class QueryMixin:
         scope of its own, so property access on it would be re-pointed at a
         non-existent ``<column>.resource``.  Such sources keep the registration
         their shape was built for.
+
+        ``row_alias`` (WP-25): the FROM alias whose rows carry ``patient_id``
+        once the source is flattened.  The alias names an ELEMENT, so
+        ``<alias>.patient_id`` is never a column; the context-resource navigation
+        (``Patient.gender``) in the outer WHERE or a LET is correlated through the
+        row alias recorded here.  Omitted when the flatten RENAMED the inner alias
+        to this one — then the alias names the row too and ``<alias>.patient_id``
+        binds.
         """
         if isinstance(value_expr, SQLIdentifier):
             self.context.add_alias(alias, table_alias=alias)
@@ -5501,8 +5509,24 @@ class QueryMixin:
             _value_symbol = self.context.lookup_symbol(alias)
             if _value_symbol is not None:
                 _value_symbol.is_value_projection = True
+                if row_alias is not None:
+                    _value_symbol.patient_row_alias = row_alias
         if source_ast is not None:
             self.context._alias_source_asts[alias] = source_ast
+
+    @staticmethod
+    def _flattened_source_row_alias(select) -> Optional[str]:
+        """The alias whose rows carry ``patient_id`` once a nested source is flattened (WP-25).
+
+        Only the placeholder path calls this, and there the nested query's own FROM is
+        the retrieve's: an aliased, patient-keyed table kept as it is, so that FROM's
+        alias is the row alias and ``<row alias>.patient_id`` is the row's patient.
+        None when the FROM carries no alias to name.
+        """
+        from_clause = getattr(select, "from_clause", None)
+        if isinstance(from_clause, SQLAlias) and from_clause.alias:
+            return from_clause.alias
+        return None
 
     def _sort_tie_break(self, node: Any, result: Any) -> list[tuple[Any, str]]:
         """Final ORDER BY keys of a row-producing ``sort by`` over resource rows.
@@ -6827,7 +6851,16 @@ class QueryMixin:
                             limit=_proj_sel.limit,
                             distinct=_proj_sel.distinct,
                         )
-                        self._bind_value_projection_alias(alias, _proj_first, source_expr_node)
+                        # WP-25: the inner FROM alias is KEPT here, so the outer alias
+                        # names the element while the row (and its patient_id) is the
+                        # inner alias's — record that for every correlation that must
+                        # reach the row's patient (the context-resource navigation).
+                        self._bind_value_projection_alias(
+                            alias,
+                            _proj_first,
+                            source_expr_node,
+                            row_alias=self._flattened_source_row_alias(_proj_sel),
+                        )
                     elif isinstance(inner_query, SQLSelect) and inner_query.where:
                         result = SQLSelect(
                             columns=[SQLIdentifier(name="*")],
