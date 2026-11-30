@@ -3789,7 +3789,34 @@ FPCollection Evaluator::evaluate(const ASTNode &ast, yyjson_doc *doc, yyjson_val
 	if (root) {
 		input.push_back(FPValue::FromJson(root));
 	}
-	return eval(ast, input, doc);
+	FPCollection results = eval(ast, input, doc);
+	// FHIR4-117: an element synthesized from `_field` metadata (a primitive
+	// carrying id/extension but no scalar value) participates in the expression
+	// — it counts, it exists, its extensions navigate — but it contributes no
+	// output VALUE. Drop it here, at the single place the expression's result
+	// leaves the engine, exactly like the Python fallback's top-level
+	// `_is_shadow_extension` filter. Dropping it any earlier would make
+	// `birthDate.count()` lose the element.
+	if (!results.empty()) {
+		bool any_shadow = false;
+		for (const auto &v : results) {
+			if (v.is_shadow_extension) {
+				any_shadow = true;
+				break;
+			}
+		}
+		if (any_shadow) {
+			FPCollection visible;
+			visible.reserve(results.size());
+			for (const auto &v : results) {
+				if (!v.is_shadow_extension) {
+					visible.push_back(v);
+				}
+			}
+			return visible;
+		}
+	}
+	return results;
 }
 
 Evaluator::~Evaluator() {
@@ -4005,6 +4032,74 @@ static std::string infer_fhir_type(const std::string &field_name) {
 	return "";
 }
 
+// ---------------------------------------------------------------------------
+// FHIR4-120: the model's DECLARED choice arms.
+//
+// A FHIR `element[x]` is serialised as `element` + TypeName (`valueQuantity`),
+// and member access on the base name has to find that key. The JSON cannot
+// answer whether a key IS such an arm: `birthDate` is an ordinary Patient
+// element, not the arm `Date` of a choice `birth`; `referenceRange` is an
+// ordinary BackboneElement, not the arm `Range` of `reference`. Matching
+// "base followed by an uppercase letter" is wrong for both — and a prefix
+// match can only ever be right by accident. The match is therefore exact
+// against the arms the model declares.
+//
+// The table is GENERATED from fhir4ds/fhirpath/models/r4/choiceTypePaths.json
+// (base name -> union of that name's declared arm types, because backbone
+// elements are navigated without a path). Regenerate with
+// `python3 scripts/build_fhirpath_choice_arms.py`; the tripwire test
+// fhir4ds/fhirpath/duckdb/tests/integration/test_fhir4_120_choice_arms.py
+// fails when this blob and the model disagree.
+static const char *kFhirChoiceArms =
+// BEGIN GENERATED FHIR4-120 CHOICE ARMS
+	"abatement:Age,DateTime,Period,Range,String;additive:CodeableConcept,Reference;age:Age,CodeableConcept,Range,String;allowed:Boolean,CodeableConcept,Money,String,UnsignedInt;amount:Quantity,Range,Ratio,String;answer:Boolean,Coding,Date,DateTime,Decimal,Integer,Quantity,Reference,String,Time;asNeeded:Boolean,CodeableConcept;author:Reference,String;born:Date,Period,String;bounds:Duration,Period,Range;characteristic:CodeableConcept,Quantity;chargeItem:CodeableConcept,Reference;code:CodeableConcept,Reference;collected:DateTime,Period;content:Attachment,Reference,String;created:DateTime,Period;date:DateTime,Period;deceased:Age,Boolean,Date,DateTime,Range,String;defaultValue:Address,Age,Annotation,Attachment,Base64Binary,Boolean,Canonical,Code,CodeableConcept,Coding,ContactDetail,ContactPoint,Contributor,Count,DataRequirement,Date,DateTime,Decimal,Distance,Dosage,Duration,Expression,HumanName,Id,Identifier,Instant,Integer,Markdown,Meta,Money,Oid,ParameterDefinition,Period,PositiveInt,Quantity,Range,Ratio,Reference,RelatedArtifact,SampledData,Signature,String,Time,Timing,TriggerDefinition,UnsignedInt,Uri,Url,UsageContext,Uuid;definingSubstance:CodeableConcept,Reference;definition:Canonical,CodeableConcept,DataRequirement,Expression,Reference,TriggerDefinition,Uri;detail:Boolean,CodeableConcept,Integer,Quantity,Range,Ratio,String;diagnosis:CodeableConcept,Reference;dose:Quantity,Range;doseNumber:PositiveInt,String;due:Date,Duration;effective:DateTime,Instant,Period,Timing;entity:CodeableConcept,Reference;event:Coding,Uri;example:Boolean,Canonical;fastingStatus:CodeableConcept,Duration;fixed:Address,Age,Annotation,Attachment,Base64Binary,Boolean,Canonical,Code,CodeableConcept,Coding,ContactDetail,ContactPoint,Contributor,Count,DataRequirement,Date,DateTime,Decimal,Distance,Dosage,Duration,Expression,HumanName,Id,Identifier,Instant,Integer,Markdown,Meta,Money,Oid,ParameterDefinition,Period,PositiveInt,Quantity,Range,Ratio,Reference,RelatedArtifact,SampledData,Signature,String,Time,Timing,TriggerDefinition,UnsignedInt,Uri,Url,UsageContext,Uuid;identified:DateTime,Period;indication:CodeableConcept,Reference;item:CodeableConcept,Reference;legallyBinding:Attachment,Reference;location:Address,CodeableConcept,Reference;manufacturer:Reference,String;maxValue:Date,DateTime,Decimal,Instant,Integer,PositiveInt,Quantity,Time,UnsignedInt;medication:CodeableConcept,Reference;minValue:Date,DateTime,Decimal,Instant,Integer,PositiveInt,Quantity,Time,UnsignedInt;minimumVolume:Quantity,String;module:Canonical,CodeableConcept,Uri;multipleBirth:Boolean,Integer;name:Reference,Url;occurred:DateTime,Period;occurrence:DateTime,Period,String,Timing;offset:Duration,Range;onset:Age,DateTime,Period,Range,String;participantEffective:DateTime,Duration,Period,Timing;pattern:Address,Age,Annotation,Attachment,Base64Binary,Boolean,Canonical,Code,CodeableConcept,Coding,ContactDetail,ContactPoint,Contributor,Count,DataRequirement,Date,DateTime,Decimal,Distance,Dosage,Duration,Expression,HumanName,Id,Identifier,Instant,Integer,Markdown,Meta,Money,Oid,ParameterDefinition,Period,PositiveInt,Quantity,Range,Ratio,Reference,RelatedArtifact,SampledData,Signature,String,Time,Timing,TriggerDefinition,UnsignedInt,Uri,Url,UsageContext,Uuid;performed:Age,DateTime,Period,Range,String;probability:Decimal,Range;procedure:CodeableConcept,Reference;product:CodeableConcept,Reference;quantity:Quantity,Range,Ratio;rate:Quantity,Range,Ratio;reported:Boolean,Reference;scheduled:Period,String,Timing;seriesDoses:PositiveInt,String;serviced:Date,Period;source:Attachment,Canonical,Reference,Uri;start:CodeableConcept,Date;statusReason:CodeableConcept,Reference;studyEffective:DateTime,Duration,Period,Timing;subject:CodeableConcept,Reference;substance:CodeableConcept,Reference;target:Canonical,Identifier,Reference,Uri;time:DateTime,Period;timing:Age,Date,DateTime,Duration,Period,Range,Reference,Timing;topic:CodeableConcept,Reference;used:Money,String,UnsignedInt;value:Address,Age,Annotation,Attachment,Base64Binary,Boolean,Canonical,Code,CodeableConcept,Coding,ContactDetail,ContactPoint,Contributor,Count,DataRequirement,Date,DateTime,Decimal,Distance,Dosage,Duration,Expression,HumanName,Id,Identifier,Instant,Integer,Markdown,Meta,Money,Oid,ParameterDefinition,Period,PositiveInt,Quantity,Range,Ratio,Reference,RelatedArtifact,SampledData,Signature,String,Time,Timing,TriggerDefinition,UnsignedInt,Uri,Url,UsageContext,Uuid;when:Period,Range";
+// END GENERATED FHIR4-120 CHOICE ARMS
+
+// Parsed once, on first choice-looking member access (C++11 thread-safe
+// function-local static initialisation).
+static const std::map<std::string, std::set<std::string>> &fhirChoiceArmMap() {
+	static const std::map<std::string, std::set<std::string>> table = [] {
+		std::map<std::string, std::set<std::string>> parsed;
+		std::string blob(kFhirChoiceArms);
+		size_t pos = 0;
+		while (pos < blob.size()) {
+			size_t end = blob.find(';', pos);
+			if (end == std::string::npos) {
+				end = blob.size();
+			}
+			std::string entry = blob.substr(pos, end - pos);
+			size_t colon = entry.find(':');
+			if (colon != std::string::npos) {
+				std::string base = entry.substr(0, colon);
+				std::string arms = entry.substr(colon + 1);
+				size_t arm_pos = 0;
+				while (arm_pos <= arms.size()) {
+					size_t arm_end = arms.find(',', arm_pos);
+					if (arm_end == std::string::npos) {
+						arm_end = arms.size();
+					}
+					parsed[base].insert(arms.substr(arm_pos, arm_end - arm_pos));
+					if (arm_end == arms.size()) {
+						break;
+					}
+					arm_pos = arm_end + 1;
+				}
+			}
+			pos = end + 1;
+		}
+		return parsed;
+	}();
+	return table;
+}
+
+// The declared arms of choice element `base`, or nullptr when `base` is not a
+// choice element at all (`birth`, `reference`, ... are not).
+const std::set<std::string> *FhirChoiceArmsFor(const std::string &base) {
+	const auto &table = fhirChoiceArmMap();
+	auto it = table.find(base);
+	return it == table.end() ? nullptr : &it->second;
+}
+
 FPCollection Evaluator::evalMemberAccess(const ASTNode &node, const FPCollection &input, yyjson_doc *doc) {
 	FPCollection result;
 	const auto &field_name = node.name;
@@ -4029,6 +4124,62 @@ FPCollection Evaluator::evalMemberAccess(const ASTNode &node, const FPCollection
 				if (!fname.empty()) fpv.field_name = fname;
 				if (!ftype.empty()) fpv.fhir_type = ftype;
 				result.push_back(fpv);
+			}
+		};
+
+	// FHIR4-117: an element slot with only its `_field` companion is still an
+	// element — it carries id/extension but no scalar value. Its content is the
+	// shadow metadata (so `.extension`, `.id` and `children()` navigate it
+	// through the existing primitive_shadow path) and the provenance flag keeps
+	// it value-less and out of the FINAL result (see Evaluator::evaluate).
+	// Decided by provenance, never by the JSON's shape: a genuine element whose
+	// only member happens to be `extension` is a VALUE, not a shadow.
+	auto add_shadow_only = [&](yyjson_val *shadow, const std::string &fname, const std::string &ftype) {
+		FPValue fpv = FPValue::FromJson(shadow);
+		fpv.primitive_shadow = shadow;
+		fpv.is_shadow_extension = true;
+		if (!fname.empty()) fpv.field_name = fname;
+		if (!ftype.empty()) fpv.fhir_type = ftype;
+		result.push_back(fpv);
+	};
+
+	// Emit every element slot of `fname` from its value and its `_field`
+	// companion, slot by slot. A primitive whose value is absent (`field`
+	// missing or JSON null) but whose `_field` exists is one element, not zero;
+	// and a `_field` array longer than the value array marks elements past the
+	// last value slot. Zipping both arrays is the only shape that keeps them.
+	std::function<void(yyjson_val*, yyjson_val*, const std::string&, const std::string&)> add_element_slots =
+		[&](yyjson_val *value, yyjson_val *shadow, const std::string &fname, const std::string &ftype) {
+			bool value_is_arr = value && yyjson_is_arr(value);
+			bool shadow_is_arr = shadow && yyjson_is_arr(shadow);
+			if (!value_is_arr && !shadow_is_arr) {
+				if (value && !yyjson_is_null(value)) {
+					add_flattened(value, fname, ftype, (shadow && yyjson_is_obj(shadow)) ? shadow : nullptr);
+				} else if (shadow && yyjson_is_obj(shadow)) {
+					add_shadow_only(shadow, fname, ftype);
+				}
+				return;
+			}
+			size_t value_len =
+				value_is_arr ? yyjson_arr_size(value) : ((value && !yyjson_is_null(value)) ? 1 : 0);
+			size_t shadow_len =
+				shadow_is_arr ? yyjson_arr_size(shadow) : ((shadow && yyjson_is_obj(shadow)) ? 1 : 0);
+			size_t slots = std::max(value_len, shadow_len);
+			for (size_t i = 0; i < slots; ++i) {
+				yyjson_val *slot_value = nullptr;
+				if (i < value_len) {
+					slot_value = value_is_arr ? yyjson_arr_get(value, i) : value;
+				}
+				yyjson_val *slot_shadow = nullptr;
+				if (i < shadow_len) {
+					slot_shadow = shadow_is_arr ? yyjson_arr_get(shadow, i) : shadow;
+				}
+				if (slot_value && !yyjson_is_null(slot_value)) {
+					add_flattened(slot_value, fname, ftype,
+					              (slot_shadow && yyjson_is_obj(slot_shadow)) ? slot_shadow : nullptr);
+				} else if (slot_shadow && yyjson_is_obj(slot_shadow)) {
+					add_shadow_only(slot_shadow, fname, ftype);
+				}
 			}
 		};
 
@@ -4099,33 +4250,33 @@ FPCollection Evaluator::evalMemberAccess(const ASTNode &node, const FPCollection
 			}
 
 			yyjson_val *child = yyjson_obj_get(val, field_name.c_str());
-			if (child) {
-				std::string shadow_name = "_" + field_name;
-				yyjson_val *shadow = yyjson_obj_get(val, shadow_name.c_str());
-				add_flattened(child, field_name, infer_fhir_type(field_name), shadow);
-			} else {
-				// Check for choice types (e.g., value[x] pattern)
-				if (field_name.size() > 0) {
-					std::string prefix = field_name;
-					yyjson_obj_iter iter;
-					yyjson_obj_iter_init(val, &iter);
-					yyjson_val *key;
-					while ((key = yyjson_obj_iter_next(&iter))) {
-						const char *key_str = yyjson_get_str(key);
-						if (key_str) {
-							std::string key_s(key_str);
-							if (key_s.size() > prefix.size() && key_s.substr(0, prefix.size()) == prefix &&
-							    std::isupper(static_cast<unsigned char>(key_s[prefix.size()]))) {
-								std::string choice_type = key_s.substr(prefix.size());
-								yyjson_val *choice_val = yyjson_obj_iter_get_val(key);
-								if (choice_val) {
-									std::string shadow_name = "_" + key_s;
-									yyjson_val *shadow = yyjson_obj_get(val, shadow_name.c_str());
-									add_flattened(choice_val, field_name, choice_type, shadow);
-								}
-								break;
-							}
+			std::string shadow_name = "_" + field_name;
+			yyjson_val *field_shadow = yyjson_obj_get(val, shadow_name.c_str());
+			if (child || field_shadow) {
+				// FHIR4-117: `_field` is the id/extension companion of the
+				// primitive element `field`. It carries element slots even when
+				// the scalar value is absent (`birthDate: null`, or no
+				// `birthDate` key at all), and a longer `_field` array marks
+				// elements beyond the value array's last slot. Zipping the two
+				// slot-by-slot is the only shape that keeps every element.
+				add_element_slots(child, field_shadow, field_name, infer_fhir_type(field_name));
+			} else if (!field_name.empty()) {
+				// Choice element (`value[x]`): resolve the base name against
+				// the model's DECLARED arms only (FHIR4-120). A name-prefix
+				// match would read `birthDate` as the arm `Date` of `birth`
+				// and `referenceRange` as the arm `Range` of `reference`.
+				const std::set<std::string> *arms = FhirChoiceArmsFor(field_name);
+				if (arms) {
+					for (const auto &arm : *arms) {
+						std::string key = field_name + arm;
+						yyjson_val *choice_val = yyjson_obj_get(val, key.c_str());
+						std::string choice_shadow_name = "_" + key;
+						yyjson_val *choice_shadow = yyjson_obj_get(val, choice_shadow_name.c_str());
+						if (!choice_val && !choice_shadow) {
+							continue;
 						}
+						add_element_slots(choice_val, choice_shadow, field_name, arm);
+						break;
 					}
 				}
 			}
@@ -4135,10 +4286,10 @@ FPCollection Evaluator::evalMemberAccess(const ASTNode &node, const FPCollection
 			yyjson_arr_foreach(val, idx2, max2, elem) {
 				if (yyjson_is_obj(elem)) {
 					yyjson_val *child = yyjson_obj_get(elem, field_name.c_str());
-					if (child) {
-						std::string shadow_name = "_" + field_name;
-						yyjson_val *shadow = yyjson_obj_get(elem, shadow_name.c_str());
-						add_flattened(child, field_name, infer_fhir_type(field_name), shadow);
+					std::string shadow_name = "_" + field_name;
+					yyjson_val *shadow = yyjson_obj_get(elem, shadow_name.c_str());
+					if (child || shadow) {
+						add_element_slots(child, shadow, field_name, infer_fhir_type(field_name));
 					}
 				}
 			}
@@ -10836,6 +10987,12 @@ static std::string formatDecimalNumber(double value, const std::string &source_t
 }
 
 std::string Evaluator::toString(const FPValue &val) const {
+	// FHIR4-117: an element synthesized from `_field` metadata has no value, so
+	// it stringifies to the empty string (like the Python fallback) even though
+	// its id/extension metadata is navigable.
+	if (val.is_shadow_extension) {
+		return "";
+	}
 	switch (val.type) {
 	case FPValue::Type::String:
 	case FPValue::Type::Date:

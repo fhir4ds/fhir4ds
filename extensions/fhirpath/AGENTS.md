@@ -150,6 +150,37 @@ See `docs/architecture/AUDIT_REPORT.md` §7 for full details.
 
 ### Known Fragile Areas (Found by QA - 2026-04-30)
 
+- **Primitive `_field` elements and choice arms are PROVENANCE / MODEL
+  questions, never shape questions (FHIR4-117 + FHIR4-120, 2026-11-30)**:
+  both defects were "decide from the JSON shape in hand instead of from what
+  the thing IS", and both engines were fixed together.
+  (1) A primitive element that carries id/extension but no scalar value
+  (`"_birthDate": {...}` with no `birthDate`, a JSON-null value slot, or a
+  `_given` array longer than `given`) is still an ELEMENT: it counts, it
+  exists, `children()` and `.extension`/`.id` see it, yet it has no value
+  (`hasValue()` false, `toString()` empty) and is dropped from the FINAL
+  result collection. Native synthesizes it in `Evaluator::evalMemberAccess`
+  (`add_element_slots`/`add_shadow_only`) and marks it
+  `FPValue::is_shadow_extension`; `Evaluator::evaluate()` drops marked items on
+  the way out (the single top-level filter, mirroring the Python fallback's
+  `_is_shadow_extension`), so `birthDate.count()` is 1 while `birthDate` is
+  empty. NEVER test the shadow by its shape — an ordinary element whose only
+  member is `extension` is a value. The host fast paths must decline
+  (`shadow_possible`) when a value slot is null or a declared arm is carried
+  only by its `_arm`; reporting "absent" there is wrong.
+  (2) Choice resolution is exact against the arms the MODEL declares:
+  `birthDate` is an ordinary Patient element (not the arm `Date` of a choice
+  `birth`) and `referenceRange` is an ordinary BackboneElement (not the arm
+  `Range` of `reference`), so "base + uppercase letter" reads both as arms.
+  The table is GENERATED from `fhir4ds/fhirpath/models/r4/choiceTypePaths.json`
+  (`kFhirChoiceArms` in evaluator.cpp, one `base:Arm,Arm;…` blob, parsed once
+  by `FhirChoiceArmsFor` and shared with the host's `FindChoiceChild`).
+  Regenerate with `python3 scripts/build_fhirpath_choice_arms.py`; the tripwire
+  `fhir4ds/fhirpath/duckdb/tests/integration/test_fhir4_120_choice_arms.py`
+  fails when the blob and the model disagree. Tests:
+  `test_fhir4_117_primitive_extension_shadow.py`,
+  `test_fhir4_120_choice_arms.py`.
+
 - **Authored JSON number spelling + JSON unescape (FHIR4-58, 2026-11-25)**:
   **FIXED.** Three coupled native rules, each pinned by official R4 FHIRPath
   cells that the Python core already passed:

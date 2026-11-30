@@ -21,6 +21,12 @@ using duckdb_yyjson::yyjson_val;
 
 namespace fhirpath {
 
+// FHIR4-120: the arm type names the model declares for choice element `base`,
+// or nullptr when `base` is not a choice element (`birth`, `reference`, ...).
+// Shared by the evaluator and the host's fast paths so nothing anywhere
+// re-derives choice membership from a name prefix.
+const std::set<std::string> *FhirChoiceArmsFor(const std::string &base);
+
 // FHIRPath result: a collection of values
 struct FPValue {
 	enum class Type {
@@ -39,6 +45,14 @@ struct FPValue {
 
 	yyjson_val *json_val = nullptr;
 	yyjson_val *primitive_shadow = nullptr;
+	// FHIR4-117: this item is an ELEMENT SYNTHESIZED FROM `_field` METADATA
+	// (a primitive element that carries id/extension but no scalar value).
+	// Provenance, not shape, decides what it is: such an item exists as an
+	// element (`count()`, `exists()`, `children()`, `.extension` all see it)
+	// but has no value (`hasValue()` false, `toString()` empty) and is dropped
+	// from the FINAL result collection, matching the Python fallback's
+	// `_is_shadow_extension` flag. Never test the JSON shape for this.
+	bool is_shadow_extension = false;
 	std::string string_val;
 	int64_t int_val = 0;
 	double decimal_val = 0.0;
