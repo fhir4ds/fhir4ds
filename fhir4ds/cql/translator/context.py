@@ -7,6 +7,7 @@ symbol tables, scope, parameters, and library resolution state.
 
 from __future__ import annotations
 
+import re
 from enum import Enum, auto
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
@@ -137,6 +138,22 @@ class ParameterInfo:
     default_value: Optional[Any] = None
     sql_param_index: Optional[int] = None
     placeholder: Optional[str] = None
+
+
+_LIST_TYPE_TEXT = re.compile(r"List<(.+)>\Z")
+
+
+def list_parameter_element_type(cql_type: Any) -> Optional[str]:
+    """The element type named by a `List<T>` type text (`Integer`, `FHIR.Quantity`), else None.
+
+    The ONE reading of a parameter's DECLARED list type, shared by the expression
+    layer (which lowers the reference to the list) and the inference layer (which
+    decides that a query over such a reference binds its alias per ELEMENT).
+    """
+    if not isinstance(cql_type, str):
+        return None
+    match = _LIST_TYPE_TEXT.fullmatch(cql_type.strip())
+    return match.group(1).strip() if match else None
 
 
 def _unwrap_type_specifier(spec: Any) -> Any:
@@ -937,6 +954,20 @@ class SQLTranslationContext:
         )
         self.parameters[name] = param
         return param
+
+    def is_list_typed_parameter(self, name: str) -> bool:
+        """True when *name* is a parameter declared `List<T>` — its value IS a list.
+
+        CQL 1.5 §Query binds a query-source alias to each ELEMENT of the source
+        collection, so a reference to such a parameter is a LIST VALUE wherever a
+        define whose value is a list would be one (WP-33 doctrine: a list-parameter
+        reference is its list). Decided from the DECLARED type, never from a value's
+        shape — an unbound parameter and an empty list are both `List<T>`.
+        """
+        param = self.parameters.get(name)
+        if param is None:
+            return False
+        return list_parameter_element_type(param.cql_type) is not None
 
     def add_include(self, alias: str, path: str, version: Optional[str] = None) -> LibraryInfo:
         """

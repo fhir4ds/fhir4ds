@@ -49,7 +49,12 @@ from ...parser.ast_nodes import (
     TupleExpression,
     UnaryExpression,
 )
-from ...translator.context import ExprUsage, RowShape, DefinitionMeta
+from ...translator.context import (
+    ExprUsage,
+    RowShape,
+    DefinitionMeta,
+    list_parameter_element_type as _list_parameter_element_type,
+)
 from ...translator.function_inliner import ParameterPlaceholder
 from ...translator.placeholder import RetrievePlaceholder
 from ...translator.expressions._refstrategy import _RefKind, _RefStrategy
@@ -121,16 +126,6 @@ _PARAMETER_AST_NODES = (
     TupleExpression,
     UnaryExpression,
 )
-
-_LIST_TYPE_TEXT = _re.compile(r"List<(.+)>\Z")
-
-
-def _list_parameter_element_type(cql_type: Any) -> Optional[str]:
-    """The element type named by a `List<T>` type text (`Integer`, `FHIR.Quantity`), else None."""
-    if not isinstance(cql_type, str):
-        return None
-    match = _LIST_TYPE_TEXT.fullmatch(cql_type.strip())
-    return match.group(1).strip() if match else None
 
 
 def _decimal_text(value: Any) -> str:
@@ -820,6 +815,15 @@ class CoreMixin:
             if table_alias and usage == ExprUsage.SCALAR:
                 source_ast = getattr(self.context, "_alias_source_asts", {}).get(name)
                 if isinstance(source_ast, ListExpression):
+                    return SQLIdentifier(name=table_alias)
+                # FHIR4-128: a reference to a list-typed PARAMETER as a query
+                # source binds the alias to each ELEMENT, exactly as a list
+                # literal does — `X.resource` names a column an element row
+                # does not have (`Referenced table "X" not found`).
+                if (
+                    isinstance(source_ast, Identifier)
+                    and self.context.is_list_typed_parameter(source_ast.name)
+                ):
                     return SQLIdentifier(name=table_alias)
                 # FHIR4-96: an alias registered with itself as its own AST is bound to a
                 # COLUMN (a query source that contributes ELEMENTS, e.g. `from {1,2,3} A`),

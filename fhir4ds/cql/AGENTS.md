@@ -361,16 +361,63 @@
   lower through the SAME node, which is also the referee: per consumer, on both engines, the
   supplied spelling gives the same SQL and the same answers as the default spelling, the empty
   list included (`duckdb/tests/integration/test_wp33_list_parameter_operand.py`; 98 of its 121
-  tests are red on dev). NOT this card, still open: a two-element supplied list is coerced to an
-  interval pair by `translate_library_to_population_sql` BEFORE the translator sees it
-  (`[3, 4]` → `('3', '4')` → `intervalFromBounds`; `Count` is a binder error and `"P"[0]` is
-  `'{'`; fhir4ds lane) — which is why the test supplies lists of three; a list parameter as a
-  QUERY SOURCE (`from "Q List" X where X > 3 return X` → `Referenced table "X" not found`; an
-  empty one is a ParserException; fhir4ds lane); a DEFINE alias of a list parameter
-  (`define "Alias": "Q List"`) is the WP-31 family — `distinct "Alias"` is nested and
-  `"Alias" contains 3` is a binder error in every binding, and an EMPTY list through the alias
-  answers Count 1 where an alias of an empty list LITERAL answers 0. Only a Python `list` is
-  rebuilt: a `tuple` supplied for a list parameter keeps the raw-text lowering.
+  tests are red on dev). RESOLVED since this note: a two-element supplied list was coerced to an
+  interval pair by `translate_library_to_population_sql` BEFORE the translator saw it
+  (`[3, 4]` → `('3', '4')` → `intervalFromBounds`) regardless of the declared type — FHIR4-127
+  (`fdfe71e11fa`) type-gates that coercion, so `List<Integer>` supplied `[3, 4]` now binds the
+  list. Still open: a DEFINE alias of a list parameter (`define "Alias": "Q List"`) is the WP-31
+  family — `distinct "Alias"` is nested and `"Alias" contains 3` is a binder error in every
+  binding, and an EMPTY list through the alias answers Count 1 where an alias of an empty list
+  LITERAL answers 0. Only a Python `list` is rebuilt: a `tuple` supplied for a list parameter
+  keeps the raw-text lowering.
+
+- **A list-typed PARAMETER as a query source binds its alias to each ELEMENT (FHIR4-128,
+  2026-11-29)**: `from "P" X where X > 3 return X` and `("P") X return X` — the gap the WP-33
+  bullet above left open — failed with `Referenced table "X" not found!` and `More than one
+  row returned by a subquery` respectively. ONE mechanism, three layers that each assumed "a
+  query source is a row table": (1) the alias CLASSIFIERS (`_core._translate_identifier`'s
+  bare-alias branch and `_query._alias_is_element_value`) recognised an element source only by
+  AST shape — a `ListExpression` or a nested `Query` — so the parameter reference was qualified
+  `X.resource`, a column an element row does not have (the loud Binder Error); (2) the SHAPE
+  INFERENCE (`inference._query_source_contributes_elements`) knew a list only as a literal or as
+  a define whose `DefinitionMeta.stores_list_value` is set, so the define stayed `UNKNOWN` and
+  `cte_manager` wrapped it as a per-patient SCALAR — one row, hence "More than one row returned
+  by a subquery" for any list of two or more elements; (3) the typed-EMPTY list
+  (`{} as List<T>`, the node an authored empty default lowers to) put a bare
+  `FROM (CAST([] AS INTEGER[]))` in the select (`Parser Error`). A parameter has NO
+  `DefinitionMeta`, so nothing can be asked of it: the answer is its DECLARED type, behind ONE
+  predicate — `context.is_list_typed_parameter(name)` over `list_parameter_element_type`
+  (`translator/context.py`, which `_core._list_parameter_element_type` now delegates to) —
+  consumed by all three, plus `_query._is_list_value_source_sql` for the typed-empty cast. What
+  this buys and what it does NOT: the source still lowers through `unnest(<the parameter's
+  list>)` — the same node a list LITERAL source gets, and the same node a SUPPLIED list gets
+  (WP-33's resolver) — NOT `_element_source_item`, whose contract is "a plain
+  `SELECT * FROM <CTE>` whose metadata says the value column is a list", which a parameter
+  cannot satisfy. REFEREE:
+  `duckdb/tests/integration/test_fhir4_128_list_parameter_query_source.py` (6 of its 7 tests red
+  on 977632c679e), per patient, both engines: the parameter spelling == the equivalent DEFINE
+  spelling for 5 cases; a PER-PATIENT source paired with a parameter source stays on its own
+  patient (p1's 2 Conditions x 3 elements, p2 answers NOTHING because it has no Conditions, p3's
+  1 x 3, every foreign id asserted ABSENT); the parameter answers for the patient with no chart
+  data and no per-patient value appears in a parameter-only answer; a supplied list (same SQL as
+  the default for the default's elements, the supplied elements otherwise — the referee supplies
+  THREE because WP-33 pinned that boundary; a two-element supplied list is legal since FHIR4-127
+  type-gated the interval coercion, pinned by `test_wp33c_parameter_binding_by_declared_type.py`);
+  an empty default AND a supplied `[]`
+  answer `[]` for every patient, not NULL; a one-element list answers a ONE-ELEMENT list; and the
+  emitted SQL contains `unnest(` and no `X.resource` / `X.patient_id`. Blast radius measured:
+  121-measure population-SQL digest (qi-core-2025 47 + us-core-2025 74, `PYTHONHASHSEED=0`,
+  CTE-order-normalised) **0 changed, 0 size changes**; DQM qi-core-2025 47/47 and us-core-2025
+  74/74. That corpus evidence is a NO-REGRESSION gate only — no measure in either corpus
+  declares a list parameter. STILL BROKEN around a parameter source, each reproducing
+  identically on 977632c679e and so NOT this card: `First(from "P" X return X)` →
+  `Referenced table "_list" not found!` (the FHIR4-125 window path adds `<source>.patient_id` /
+  `<source>.resource` correlations to a parameter source, which has neither);
+  `from "P" X return { n: X }` → `Referenced column "patient_id" not found in FROM clause!` (the
+  tuple branch needs a patient key; the equivalent define source answers `[None, None, None]` —
+  pre-existing either way); `sort by` over ANY list source does not actually order (the literal
+  and define spellings included); a query with NO `return` clause answers NULL where the define
+  spelling is a Binder Error. `_lists.py` / `_functions.py` own the first three.
 
 - **`exists` reads a list VALUE by its content, whatever produces the list (WP-37,
   2026-11-29)**: CQL 1.5 Appendix B Exists — true when the list has any non-null element, so an

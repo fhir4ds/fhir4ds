@@ -1220,6 +1220,19 @@ class InferenceMixin:
         if isinstance(source_expr, _ListExpression):
             return True
 
+        # FHIR4-128: a reference to a list-typed PARAMETER is a LIST VALUE, the same
+        # shape a list literal is. It is not a define, so it has no
+        # ``DefinitionMeta.stores_list_value`` to ask — the DECLARED type answers, and
+        # it is the same answer the expression layer uses to bind the alias to an
+        # ELEMENT. Without it the query's shape stayed UNKNOWN, so
+        # ``from "P" X where ... return X`` was wrapped as a per-patient SCALAR and a
+        # multi-element list raised "More than one row returned by a subquery".
+        if (
+            isinstance(source_expr, _Identifier)
+            and self._context.is_list_typed_parameter(source_expr.name)
+        ):
+            return True
+
         names: list[str] = []
         if isinstance(source_expr, _Identifier):
             names.append(source_expr.name)

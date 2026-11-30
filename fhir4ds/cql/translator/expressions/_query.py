@@ -736,6 +736,26 @@ def _fold_body_cql_type(translator: Any, agg: Any) -> str | None:
     return static
 
 
+def _is_list_value_source_sql(node: Any) -> bool:
+    """True when a query source's SQL is the collection ITSELF, so the alias names its ELEMENTS.
+
+    Two spellings reach the source hook with the list as a plain value: a list LITERAL
+    (``[1, 2, 3]``) and the typed-EMPTY list (``CAST([] AS INTEGER[])``, the node an authored
+    ``{} as List<Integer>`` lowers to). Both are sources whose elements the query iterates
+    (CQL 1.5 §Query); leaving the cast form unwrapped put a bare
+    ``FROM (CAST([] AS INTEGER[]))`` in the select, which DuckDB rejects
+    (``Parser Error: syntax error at or near \")\"``) — the empty list parameter's failure
+    (FHIR4-128).
+    """
+    if isinstance(node, SQLArray):
+        return True
+    return (
+        isinstance(node, SQLCast)
+        and str(node.target_type or "").endswith("[]")
+        and isinstance(node.expression, SQLArray)
+    )
+
+
 def _fold_quote_ident(name: Any) -> str:
     """A definition/column name as a quoted SQL identifier (the fold SQL is composed as text)."""
     return '"' + str(name).replace('"', '""') + '"'
@@ -4347,10 +4367,20 @@ class QueryMixin:
         bind the alias to each *element* value via UNNEST, not to a table
         row with a ``resource`` column.  Qualifying such aliases with
         ``.resource`` produces invalid SQL ("Referenced table N not found").
+
+        FHIR4-128: a reference to a list-typed PARAMETER is the same kind of
+        source — its value IS a list, so the alias names one ELEMENT (the
+        parameter is not a define, so it carries no ``stores_list_value``
+        metadata to ask).
         """
         from ...parser.ast_nodes import ListExpression as _ListExpr, FunctionRef as _FnRef, Query as _QueryExpr
         source_ast = self.context._alias_source_asts.get(alias_name)
         if isinstance(source_ast, _ListExpr):
+            return True
+        if (
+            isinstance(source_ast, Identifier)
+            and self.context.is_list_typed_parameter(source_ast.name)
+        ):
             return True
         if isinstance(source_ast, _QueryExpr):
             # Nested query source (``[X] x return e a where a is T``): the
@@ -6417,7 +6447,11 @@ class QueryMixin:
                     # proper alias binding when the query has WHERE/RETURN that
                     # reference the iteration variable.  Only wrap when the
                     # query actually uses the alias in a filter or projection.
-                    if isinstance(source_expr, SQLArray) and alias and (node.where or node.return_clause):
+                    if (
+                        _is_list_value_source_sql(source_expr)
+                        and alias
+                        and (node.where or node.return_clause)
+                    ):
                         _unnest_call = SQLFunctionCall(name="unnest", args=[source_expr])
                         _inner = SQLSelect(columns=[SQLAlias(expr=_unnest_call, alias=alias)])
                         source_expr = SQLSelect(
