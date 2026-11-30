@@ -553,10 +553,36 @@
   Retrieve guards already rejected. A `distinct` define (function or method form) keeps the
   element type the inference gave (`List<String>`), or takes the element type of its own source
   when the schema knows it (`define "D": distinct Patient.name.given` was filed `Any` / UNKNOWN /
-  `has_resource`), and is stored-list + `PATIENT_SCALAR`. STILL OPEN (its own card): the method
-  spelling `"Ids".distinct()` lowers `ARRAY_DISTINCT` over the receiver's SCALAR translation and
-  binder-fails (`array_distinct(VARCHAR)`). Tests:
+  `has_resource`), and is stored-list + `PATIENT_SCALAR`. Tests:
   `duckdb/tests/integration/test_wp31_distinct_define_stores_its_list.py`.
+
+- **`X.distinct()` is `distinct X` (FHIR4-129, 2026-11-30)**: the method spelling never
+  reached the `distinct` lowering at all — `_translate_method_invocation`
+  (`expressions/_lists.py`) answered it itself with DuckDB's `ARRAY_DISTINCT(<receiver>)`, so
+  an element-rows define (`"Ids".distinct()`, a `LIMIT 1` VARCHAR) and every inline query
+  (`([Observation] O return O.id).distinct()`) binder-failed with `array_distinct(VARCHAR)`,
+  while a receiver that IS a list was de-duplicated by RAW value comparison instead of CQL
+  equality (`{100 'cm', 1 'm'}` stayed two elements, FHIR4-118) with no patient correlation.
+  The method spelling now builds the prefix-operator node
+  (`DistinctExpression(source=expr.source)`) and hands it to `_translate_distinct_expression` —
+  the ONE lowering that owns the define / parameter / null cases, the mechanism choice by
+  element type, and the patient correlation — and rejects an argument (the method form takes
+  none). Doctrine, same family as `X.first()` / `X.last()` (FHIR4-70) and
+  `Patient.ageInYearsAt(asOf)` (WP-29): **a method invocation is an INVOCATION, and dispatch
+  must not depend on which spelling the author chose**; when a lowering exists for the
+  function form, delegate to it instead of writing a second one. The claim in the older
+  Domain-3 entry below ("Fluent-form `X.distinct()` previously lowered to `ARRAY_DISTINCT` …
+  fix location `_lists.py:544-545`") was NEVER true of this tree: `git log -S ARRAY_DISTINCT
+  -- fhir4ds/cql/translator/expressions/_lists.py` returns only the initial import, i.e. no
+  commit ever changed that site, and no commit adds a `"Distinct"` call there. This card is the
+  replacement for it. The method-spelled
+  define keeps WP-31's shape rule for free (`translator.py`'s distinct-list inference already
+  matched `MethodInvocation(method='distinct')`). Referee:
+  `duckdb/tests/integration/test_fhir4_129_distinct_method_spelling.py` — per source shape
+  (element-rows define, stored-list define, navigation define, literal list, list parameter,
+  inline query, inline navigation) the WHOLE answer per patient for both spellings, the two
+  spellings' lowered SQL expressions identical, `array_distinct(` absent, and another
+  patient's values ABSENT (patients p1/p2/p4 disjoint, p3 with no rows).
 
 - **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
   ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the

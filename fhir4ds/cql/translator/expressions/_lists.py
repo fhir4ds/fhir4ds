@@ -1031,7 +1031,32 @@ class ListsMixin:
             return SQLFunctionCall(name="ARRAY_LENGTH", args=[source])
 
         if method.lower() == "distinct":
-            return SQLFunctionCall(name="ARRAY_DISTINCT", args=[source])
+            # FHIR4-129: `X.distinct()` IS the CQL prefix operator `distinct X` (CQL 1.5
+            # §10.2 / Appendix B), exactly as `X.first()` is `First(X)` (FHIR4-70) and
+            # `Patient.ageInYearsAt(asOf)` is `AgeInYearsAt(asOf)` (WP-29). It used to be
+            # answered here, in isolation, by DuckDB's `ARRAY_DISTINCT(<receiver>)`:
+            #
+            #   * a receiver that lowers to a scalar - every element-rows define
+            #     (`([Observation] O return O.id)` becomes a `LIMIT 1` VARCHAR) and every
+            #     inline query - binder-failed: `array_distinct(VARCHAR)`;
+            #   * a receiver that IS a list was de-duplicated by RAW value comparison
+            #     instead of CQL equality, so `{100 'cm', 1 'm'}` stayed two elements
+            #     (FHIR4-118), and no patient correlation was applied to a rows-shaped
+            #     receiver.
+            #
+            # So: build the prefix-operator node and let the ONE `distinct` lowering answer
+            # it (`_translate_distinct_expression`), which owns the define/parameter/null
+            # cases, the CQL-equality mechanism choice by element type, and the patient
+            # correlation. Dispatch must not depend on the spelling the author chose.
+            if expr.arguments:
+                # §10.2 declares ONE signature, `Distinct(argument List<T>) List<T>`; the
+                # method spelling takes no argument. Ignoring an author's argument would
+                # answer a different question silently (WP-29 arity discipline).
+                raise TranslationError(
+                    "CQL 'distinct' takes no argument: it is the prefix operator "
+                    f"'distinct <list>', and {method}() is its method spelling."
+                )
+            return self._translate_distinct_expression(DistinctExpression(source=expr.source))
 
         if method.lower() == "where":
             # where is handled by the query translator
