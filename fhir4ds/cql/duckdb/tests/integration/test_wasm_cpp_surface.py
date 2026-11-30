@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import json
-import shutil
-import tempfile
 from pathlib import Path
 
 import duckdb
 import pytest
 
 from .wasm_runtime_helpers import FHIR4_41_NO_PYTHON_STALE
-
 
 FHIRPATH_REQUIRED = {
     "fhirpath",
@@ -95,29 +92,23 @@ def cpp_only_con():
     # uses): the build tree keeps whatever variant was configured there last, so
     # a build-tree path silently exercises a stale binary.
     from .wasm_runtime_helpers import extension_paths as _bundle_paths
+    from .wasm_runtime_helpers import staged_extension_path
 
     try:
         extension_paths = _bundle_paths()
     except FileNotFoundError:
         pytest.skip("C++ extension bundles are not built")
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
-        for src in extension_paths:
-            # DuckDB only LOADs `*.duckdb_extension`, so an ABI-suffixed bundle
-            # must be copied under the canonical basename.
-            name = src.name
-            for sfx in (".duckdb2_extension", ".duckdb156_extension"):
-                if name.endswith(sfx):
-                    name = name[: -len(sfx)] + ".duckdb_extension"
-                    break
-            load_path = Path(tmpdir) / name
-            shutil.copy2(src, load_path)
-            con.execute(f"LOAD '{load_path}'")
-        try:
-            yield con
-        finally:
-            con.close()
+    # FHIR4-121: LOAD one staged path per process. Copying the bundle to a fresh
+    # temp directory per test makes DuckDB dlopen a new shared object and retain
+    # its mappings, which grows the process by ~18 MB of address space per test.
+    con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
+    for src in extension_paths:
+        con.execute(f"LOAD '{staged_extension_path(src)}'")
+    try:
+        yield con
+    finally:
+        con.close()
 
 
 def _catalog_names(con: duckdb.DuckDBPyConnection) -> set[str]:

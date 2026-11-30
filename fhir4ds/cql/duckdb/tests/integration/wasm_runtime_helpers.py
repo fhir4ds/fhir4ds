@@ -8,8 +8,6 @@ extensions and pure SQL macros so tests exercise the same execution boundary.
 from __future__ import annotations
 
 import re
-import shutil
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -17,7 +15,18 @@ from typing import Iterator
 import duckdb
 
 from fhir4ds.cql.duckdb.macros import register_all_macros
+from fhir4ds.cql.duckdb.tests.extension_staging import staged_extension_path
 from fhir4ds.cql.translator import translate_cql
+
+__all__ = [
+    "bundled_extension_paths",
+    "extension_paths",
+    "load_cql_bundled_extension",
+    "load_extensions",
+    "no_python_connection",
+    "register_no_python_runtime",
+    "staged_extension_path",
+]
 
 
 def repo_root() -> Path:
@@ -59,19 +68,11 @@ def bundled_extension_paths() -> list[Path]:
 def load_cql_bundled_extension() -> str:
     """Return a LOADable path for the ABI-matched bundled cql extension.
 
-    DuckDB only LOADs files whose name ends in ``.duckdb_extension``, so
-    ABI-suffixed slots (``*.duckdb156_extension``, ``*.duckdb2_extension``)
-    are copied to a temp file with the canonical name first.
+    The ABI-suffixed slot is staged once per process (see
+    :func:`staged_extension_path`) — a per-call copy leaks a shared object and
+    its address space on every call (FHIR4-121).
     """
-    src = bundled_extension_paths()[1]
-    if src.name.endswith(".duckdb_extension"):
-        return str(src)
-    # DuckDB derives the entrypoint from the filename, so the copy must keep
-    # the canonical basename `cql.duckdb_extension`.
-    tmpdir = tempfile.mkdtemp(prefix="cql_bundled_")
-    dst = Path(tmpdir) / "cql.duckdb_extension"
-    shutil.copy2(src, dst)
-    return str(dst)
+    return str(staged_extension_path(bundled_extension_paths()[1]))
 
 
 def extension_paths() -> list[Path]:
@@ -113,13 +114,18 @@ def extension_paths() -> list[Path]:
         ]
 
 
-def load_extensions(con: duckdb.DuckDBPyConnection, tmpdir: Path) -> None:
-    """LOAD every ABI-matched C++ bundle, renaming ABI-suffixed files first.
+def load_extensions(con: duckdb.DuckDBPyConnection) -> None:
+    """LOAD every ABI-matched C++ bundle, staging ABI-suffixed files once.
 
     DuckDB only LOADs files named ``*.duckdb_extension``, so an ABI-suffixed
-    bundle (``.duckdb156_extension``, ``.duckdb2_extension``) must be copied
+    bundle (``.duckdb156_extension``, ``.duckdb2_extension``) must be presented
     under the canonical basename — and the basename drives the entrypoint, so
     keep ``<name>.duckdb_extension``.
+
+    The staging copy is made ONCE per process (:func:`staged_extension_path`),
+    never per call: DuckDB retains every LOADed extension and a new path per call
+    leaks a shared object plus its address space per test, which is what stalled
+    the broad sweep (FHIR4-121).
 
     Any test that loads the bundles itself must go through here: calling
     ``LOAD '<path>'`` on the ABI-suffixed name fails with "extensions are files
@@ -129,19 +135,12 @@ def load_extensions(con: duckdb.DuckDBPyConnection, tmpdir: Path) -> None:
     for src in extension_paths():
         if not src.exists():
             raise FileNotFoundError(f"C++ extension is not built: {src}")
-        name = src.name
-        for sfx in (".duckdb2_extension", ".duckdb156_extension"):
-            if name.endswith(sfx):
-                name = name[: -len(sfx)] + ".duckdb_extension"
-                break
-        load_path = tmpdir / name
-        shutil.copy2(src, load_path)
-        con.execute(f"LOAD '{load_path}'")
+        con.execute(f"LOAD '{staged_extension_path(src)}'")
 
 
-def register_no_python_runtime(con: duckdb.DuckDBPyConnection, tmpdir: Path) -> None:
+def register_no_python_runtime(con: duckdb.DuckDBPyConnection) -> None:
     """Load C++ extensions and pure SQL macros, but no Python UDF supplements."""
-    load_extensions(con, tmpdir)
+    load_extensions(con)
     # The current browser build relies mostly on C++ UDFs, but the final runtime
     # contract permits pure SQL macros. Keep this native gate aligned with that
     # contract while still excluding Python create_function() calls.
@@ -150,23 +149,22 @@ def register_no_python_runtime(con: duckdb.DuckDBPyConnection, tmpdir: Path) -> 
 
 @contextmanager
 def no_python_connection() -> Iterator[duckdb.DuckDBPyConnection]:
-    with tempfile.TemporaryDirectory() as tmp:
-        con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": True})
-        con.execute(
-            """
-            CREATE TABLE resources (
-              id VARCHAR,
-              resourceType VARCHAR,
-              resource JSON,
-              patient_ref VARCHAR
-            )
-            """
+    con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": True})
+    con.execute(
+        """
+        CREATE TABLE resources (
+          id VARCHAR,
+          resourceType VARCHAR,
+          resource JSON,
+          patient_ref VARCHAR
         )
-        register_no_python_runtime(con, Path(tmp))
-        try:
-            yield con
-        finally:
-            con.close()
+        """
+    )
+    register_no_python_runtime(con)
+    try:
+        yield con
+    finally:
+        con.close()
 
 
 def translated_expression_sql(cql: str) -> dict[str, str]:

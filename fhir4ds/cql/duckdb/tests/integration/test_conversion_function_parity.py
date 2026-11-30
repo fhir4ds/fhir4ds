@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import tempfile
 
 import duckdb
 
@@ -590,11 +589,10 @@ def test_cql_todate_native_only_matches_python_semantics_s32() -> None:
 
     con = duckdb.connect(config={"allow_unsigned_extensions": True})
     try:
-        # ABI-suffixed bundles must be renamed before LOAD (DuckDB only accepts
-        # `*.duckdb_extension`), so go through the shared helper rather than
+        # ABI-suffixed bundles must be staged under `*.duckdb_extension` (the
+        # only suffix DuckDB LOADs), so go through the shared helper rather than
         # LOADing the raw packaged path.
-        with tempfile.TemporaryDirectory() as tmp:
-            load_extensions(con, Path(tmp))
+        load_extensions(con)
         cases = [
             ("'2024-01-01'", "2024-01-01"),
             ("'2024-01'", "2024-01"),

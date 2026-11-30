@@ -117,9 +117,9 @@ def _cpp_only_connection():
     ``register()`` connections the Python authority shadows it via
     ``_PYTHON_PREFERRED_CPP_CONFLICTS``.
     """
-    import shutil
-    import tempfile
     from pathlib import Path
+
+    from fhir4ds.cql.duckdb.tests.extension_staging import staged_extension_path
 
     root = Path(__file__).resolve()
     for parent in root.parents:
@@ -137,14 +137,10 @@ def _cpp_only_connection():
     missing = [str(p) for p in extension_paths if not p.exists()]
     if missing:
         pytest.skip(f"C++ extensions are not built: {missing}")
-    tmpdir = tempfile.mkdtemp()
     con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
     for src in extension_paths:
-        import os
-
-        load_path = os.path.join(tmpdir, src.name)
-        shutil.copy2(src, load_path)
-        con.execute(f"LOAD '{load_path}'")
+        # FHIR4-121: one staged path per process, never a fresh copy per call.
+        con.execute(f"LOAD '{staged_extension_path(src)}'")
     return con
 
 
