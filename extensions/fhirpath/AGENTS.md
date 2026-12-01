@@ -150,6 +150,66 @@ See `docs/architecture/AUDIT_REPORT.md` §7 for full details.
 
 ### Known Fragile Areas (Found by QA - 2026-04-30)
 
+- **Primitive `_field` elements and choice arms are PROVENANCE / MODEL
+  questions, never shape questions (FHIR4-117 + FHIR4-120, 2026-11-30)**:
+  both defects were "decide from the JSON shape in hand instead of from what
+  the thing IS", and both engines were fixed together.
+  (1) A primitive element that carries id/extension but no scalar value
+  (`"_birthDate": {...}` with no `birthDate`, a JSON-null value slot, or a
+  `_given` array longer than `given`) is still an ELEMENT: it counts, it
+  exists, `children()` and `.extension`/`.id` see it, yet it has no value
+  (`hasValue()` false, `toString()` empty) and is dropped from the FINAL
+  result collection. Native synthesizes it in `Evaluator::evalMemberAccess`
+  (`add_element_slots`/`add_shadow_only`) and marks it
+  `FPValue::is_shadow_extension`; `Evaluator::evaluate()` drops marked items on
+  the way out (the single top-level filter, mirroring the Python fallback's
+  `_is_shadow_extension`), so `birthDate.count()` is 1 while `birthDate` is
+  empty. NEVER test the shadow by its shape — an ordinary element whose only
+  member is `extension` is a value. The host fast paths must decline
+  (`shadow_possible`) when a value slot is null or a declared arm is carried
+  only by its `_arm`; reporting "absent" there is wrong.
+  (2) Choice resolution is exact against the arms the MODEL declares:
+  `birthDate` is an ordinary Patient element (not the arm `Date` of a choice
+  `birth`) and `referenceRange` is an ordinary BackboneElement (not the arm
+  `Range` of `reference`), so "base + uppercase letter" reads both as arms.
+  The table is GENERATED from `fhir4ds/fhirpath/models/r4/choiceTypePaths.json`
+  (`kFhirChoiceArms` in evaluator.cpp, one `base:Arm,Arm;…` blob, parsed once
+  by `FhirChoiceArmsFor` and shared with the host's `FindChoiceChild`).
+  Regenerate with `python3 scripts/build_fhirpath_choice_arms.py`; the tripwire
+  `fhir4ds/fhirpath/duckdb/tests/integration/test_fhir4_120_choice_arms.py`
+  fails when the blob and the model disagree. Tests:
+  `test_fhir4_117_primitive_extension_shadow.py`,
+  `test_fhir4_120_choice_arms.py`.
+
+- **Authored JSON number spelling + JSON unescape (FHIR4-58, 2026-11-25)**:
+  **FIXED.** Three coupled native rules, each pinned by official R4 FHIRPath
+  cells that the Python core already passed:
+  (1) a Decimal's boundary precision comes from its AUTHORED spelling, and
+  yyjson keeps only the parsed double — `9.5e2` and `950.0` are
+  indistinguishable after `yyjson_read`. The host now hands the evaluator the
+  JSON text (`Evaluator::setAuthoredSource`, called from `EvaluateFhirpath`)
+  and `Evaluator::authoredNumberText` lazily re-parses it ONCE per document with
+  `YYJSON_READ_NUMBER_AS_RAW` and walks both trees in lockstep to record each
+  number node's raw spelling. Only a boundary call on a JSON number pays for
+  it. Fixtures: `HighBoundaryDecimalExponent1/2/4/5`,
+  `LowBoundaryDecimalExponent1/3/4` (9.5e2.highBoundary(0) = 955, half-unit 5).
+  (2) `@2014-01-01T08` is read as 08:00 (a FHIR dateTime with an hour has
+  minutes), so an EXPLICIT-precision boundary fills only the components below
+  the authored precision — `formatDateTimeBoundary`'s new
+  `explicit_precision` parameter keeps the traditional whole-template fill for
+  the default (no-argument) form and fills the minute with 00 when only an
+  hour is authored. Fixtures: `HighBoundaryDateTimeMillisecond1/3`.
+  (3) `unescape('json')` implements the JSON escape table (including `\uXXXX`
+  with surrogate pairs) and returns its input unchanged on a malformed escape,
+  mirroring the Python authority's `json.JSONDecodeError` fallback. Fixtures:
+  `testEscapeUnescape/testUnescapeJson2/3/4`.
+  Regression:
+  `fhir4ds/fhirpath/duckdb/tests/integration/test_fhir4_58_boundary_unescape_parity.py`
+  (native-loaded == forced Python fallback, by official test id). Prose data
+  whose spelling matters (`9.5e2`) must reach the UDF as TEXT — a Python
+  `json.dumps` round trip rewrites it into `950.0` and silently changes the
+  answer.
+
 - **FHIRPath FP-20 HISTORIAN iteration 1 §9 Environment Variables + §10
   Types/Reflection + §11 Type Safety + §12 Formal Specifications
   (2026-06-30):** **1 NATIVE DEFECT RESOLVED, 1 INTENDED.** Fresh

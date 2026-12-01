@@ -40,10 +40,18 @@ jobs:
           python-version: "3.10"
           cache: pip
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,measures]"
+          # jsonschema: the official ViewDefinition runner validates its report with it
+          # serve: fhir4ds/operations/tests exercises it (the public API surface contract
+          # freezes fhir4ds.serve). mcp: the MCP capability legs only run with it installed.
+          python -m pip install -e ".[dev,measures,serve,mcp]" jsonschema
 
       - name: Ruff cleaned packages
         run: >
@@ -55,7 +63,16 @@ jobs:
           conformance/scripts
           --output-format=github
 
+      # The WASM parity gates live in fhir4ds/operations/tests (Step 0 + Tier A here; Tier B
+      # and Tier C need the real engine and run in the cleanroom job), so the whole directory
+      # runs. The optional serve extra is installed above because the public API surface
+      # contract freezes fhir4ds.serve; without it that test skips with the reason.
+      # With FHIR4DS_REQUIRE_WASM_PARITY=1 a missing input (node, corpus, bundles) fails
+      # instead of skipping. Tier B/C are governed by FHIR4DS_REQUIRE_WASM_REAL alone, so they
+      # skip in this job (no node_modules, no chromium).
       - name: Pytest
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
         run: >
           python -m pytest
           fhir4ds/cli/tests
@@ -63,6 +80,29 @@ jobs:
           fhir4ds/sources
           fhir4ds/cql/tests/unit
           fhir4ds/viewdef
+          fhir4ds/operations/tests
+
+      # The curated list above does NOT include fhir4ds/cql/duckdb/tests, so a dev tip can be
+      # red for the whole translator regression family while CI stays green (observed
+      # 2026-11-26: reverting FHIR4-66/68 left 12 tests failing in the two files below and no
+      # job noticed). These are the dependency tripwires: they cross-check the cards that
+      # build on each other (66/68 -> 65/67/70/72), and a regression shows up in seconds.
+      # The whole tree is too slow for PR CI; this explicit set is the cheap floor.
+      - name: Translator dependency tripwires (fhir4ds/cql/duckdb/tests)
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
+        run: >
+          python -m pytest
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_60_list_valued_query_source.py
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_62_definition_root_list_query.py
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_63_count_query_alias.py
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_65_membership_over_list_define.py
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_66_68_value_projection_alias.py
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_67_setops_over_list_define.py
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_69_aggregate_over_scalar.py
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_70_list_consumer_scalarization.py
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_72_list_operand_determinism.py
+          fhir4ds/dqm/tests/integration/test_strict_scalar_subqueries_fhir4_48.py
 
   python-311:
     name: Python 3.11 compatibility
@@ -97,9 +137,9 @@ jobs:
           fhir4ds/viewdef
 
   cleanroom:
-    name: CQL Cleanroom (cell parity + units)
+    name: CQL Cleanroom (cell parity + units + WASM parity Tier B + C)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -121,3 +161,36 @@ jobs:
       - name: Unit tests (vitest)
         working-directory: web/cql-cleanroom
         run: ./node_modules/.bin/vitest run
+
+      # WASM parity Tier B: headless duckdb-wasm with the shipped wasm extension bundles.
+      # It must run uncapped and needs this job's node_modules, so it lives here.
+      - name: Setup Python (WASM parity Tier B)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install package (WASM parity Tier B + C)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,measures]"
+
+      - name: Install chromium (WASM parity Tier B)
+        working-directory: web/cql-cleanroom
+        run: npx playwright install --with-deps chromium
+
+      - name: WASM parity Tier B (real duckdb-wasm)
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
+          FHIR4DS_REQUIRE_WASM_REAL: "1"
+        run: python -m pytest fhir4ds/operations/tests/test_wasm_parity_tier_b.py -q -p no:cacheprovider
+
+      # WASM parity Tier C: real measure population SQL on real duckdb-wasm, curated measures
+      # (the whole suite runs in the scheduled job, conformance.yml).
+      - name: Checkout DQM conformance fixtures (WASM parity Tier C)
+        run: git submodule update --init tests/data/ecqm-content-qicore-2025
+
+      - name: WASM parity Tier C (real measures on real duckdb-wasm)
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
+          FHIR4DS_REQUIRE_WASM_REAL: "1"
+        run: python -m pytest fhir4ds/operations/tests/test_wasm_parity_tier_c.py -q -p no:cacheprovider

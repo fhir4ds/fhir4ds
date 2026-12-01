@@ -1,9 +1,11 @@
 """Core expression translation: literals, identifiers, and type conversions."""
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import re as _re
+from decimal import Decimal
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
@@ -30,6 +32,7 @@ from ...parser.ast_nodes import (
     Interval,
     LastExpression,
     ListExpression,
+    ListTypeSpecifier,
     Literal,
     MethodInvocation,
     NamedTypeSpecifier,
@@ -46,7 +49,12 @@ from ...parser.ast_nodes import (
     TupleExpression,
     UnaryExpression,
 )
-from ...translator.context import ExprUsage, RowShape, DefinitionMeta
+from ...translator.context import (
+    ExprUsage,
+    RowShape,
+    DefinitionMeta,
+    list_parameter_element_type as _list_parameter_element_type,
+)
 from ...translator.function_inliner import ParameterPlaceholder
 from ...translator.placeholder import RetrievePlaceholder
 from ...translator.expressions._refstrategy import _RefKind, _RefStrategy
@@ -88,6 +96,7 @@ from ...translator.expressions._utils import (
     _get_qicore_extension_fhirpath,
     _resolve_library_code_constant,
 )
+from ...errors import TranslationError
 
 if TYPE_CHECKING:
     from ...translator.context import SQLTranslationContext
@@ -102,6 +111,43 @@ def _camel_to_snake_cached(name: str) -> str:
             result.append("_")
         result.append(char.lower())
     return "".join(result)
+
+
+#: AST nodes a parameter DEFAULT is: the authored expression itself.
+_PARAMETER_AST_NODES = (
+    BinaryExpression,
+    DateTimeLiteral,
+    FunctionRef,
+    Identifier,
+    ListExpression,
+    Literal,
+    Quantity,
+    TimeLiteral,
+    TupleExpression,
+    UnaryExpression,
+)
+
+
+def _decimal_text(value: Any) -> str:
+    """A number as the text of a CQL Decimal literal: fixed point, with a fractional digit."""
+    text = f"{Decimal(str(value)):f}"
+    return text if "." in text else f"{text}.0"
+
+
+def _supplied_quantity_parts(value: Any) -> Optional[Tuple[Any, str]]:
+    """(value, UCUM unit) of a supplied Quantity — a mapping, or a (value, unit) pair — else
+    None."""
+    if isinstance(value, dict):
+        number, unit = value.get("value"), value.get("code") or value.get("unit")
+    elif isinstance(value, (tuple, list)) and len(value) == 2:
+        number, unit = value
+    else:
+        return None
+    if isinstance(number, bool) or not isinstance(number, (int, float, Decimal)):
+        return None
+    if not isinstance(unit, str) or not unit:
+        return None
+    return (float(number) if isinstance(number, Decimal) else number), unit
 
 
 class CoreMixin:
@@ -124,23 +170,18 @@ class CoreMixin:
         self,
         binding: Any,
         cql_type: Optional[str],
+        name: Optional[str] = None,
     ) -> SQLExpression:
         """Lower a scalar parameter binding/default with declared CQL type."""
-        if isinstance(
-            binding,
-            (
-                BinaryExpression,
-                DateTimeLiteral,
-                FunctionRef,
-                Identifier,
-                ListExpression,
-                Literal,
-                Quantity,
-                TimeLiteral,
-                TupleExpression,
-                UnaryExpression,
-            ),
-        ):
+        if isinstance(binding, list):
+            # WP-33: a SUPPLIED list is the CQL list an author would have written for it —
+            # the same node the authored default lowers through. As raw SQL text (`[3]`,
+            # `[]`, `[Decimal('1.5')]`) no list consumer recognised it.
+            return self.translate(
+                self._bound_list_parameter_ast(name, cql_type, binding),
+                usage=ExprUsage.SCALAR,
+            )
+        if isinstance(binding, _PARAMETER_AST_NODES):
             return self.translate(binding, usage=ExprUsage.SCALAR)
 
         if binding is None:
@@ -183,6 +224,98 @@ class CoreMixin:
             if len(binding) == 4:
                 return (binding[0], binding[1], bool(binding[2]), bool(binding[3]))
         return None
+
+    def _bound_list_parameter_ast(
+        self, name: Optional[str], cql_type: Optional[str], binding: Any
+    ) -> Any:
+        """The CQL list a bound list-typed parameter stands for.
+
+        A DEFAULT is the parameter's authored expression and is returned as is. A SUPPLIED
+        value is a Python list; it is rebuilt as the AST its authored spelling produces, so
+        that either binding lowers through the same node. A value with no CQL spelling is a
+        typed ``TranslationError``.
+        """
+        if isinstance(binding, list):
+            return self._authored_list_ast(name, _list_parameter_element_type(cql_type), binding)
+        return binding
+
+    def _parameter_list_reference_ast(self, node: Any) -> Optional[Any]:
+        """``_bound_list_parameter_ast`` for a reference to a bound list-typed parameter.
+
+        None when *node* is anything else, so a caller lowers the reference as before.
+        """
+        if not isinstance(node, Identifier):
+            return None
+        name = node.name
+        if name in getattr(self.context, "_parameter_bound_expressions", {}):
+            return None  # a CQL 2.0 `bind` replaces every reference with its own expression
+        symbol = self.context.lookup_symbol(name)
+        if symbol is None or symbol.symbol_type != "parameter":
+            return None
+        if _list_parameter_element_type(symbol.cql_type) is None:
+            return None
+        binding = getattr(self.context, "_parameter_bindings", {}).get(name)
+        if binding is None or self._interval_parameter_binding_parts(binding) is not None:
+            return None
+        if not isinstance(binding, (list, _PARAMETER_AST_NODES)):
+            return None
+        return self._bound_list_parameter_ast(name, symbol.cql_type, binding)
+
+    def _authored_list_ast(
+        self, name: Optional[str], element_type: Optional[str], values: list
+    ) -> Any:
+        """The AST of the list an author writes for a supplied Python list."""
+        elements = [self._authored_list_element(name, element_type, value) for value in values]
+        if elements or element_type in (None, "Any"):
+            return ListExpression(elements=elements)
+        # `{} as List<T>`: the authored spelling of an empty typed list (an untyped `{}` is
+        # List<Any>).
+        return BinaryExpression(
+            operator="as",
+            left=ListExpression(elements=[]),
+            right=ListTypeSpecifier(element_type=NamedTypeSpecifier(name=element_type)),
+            strict=False,
+        )
+
+    def _authored_list_element(
+        self, name: Optional[str], element_type: Optional[str], value: Any
+    ) -> Any:
+        """The literal an author writes for one supplied element of a `List<element_type>`."""
+        bare = (element_type or "").rsplit(".", 1)[-1]
+        if bare in ("", "Any"):
+            # No declared element type: an untyped `{...}` is typed by its own elements.
+            bare = {bool: "Boolean", int: "Integer", float: "Decimal", str: "String"}.get(
+                type(value), ""
+            )
+        if value is None:
+            return Literal(value=None, type=None, raw_str=None)
+        if bare == "Boolean" and isinstance(value, bool):
+            return Literal(value=value, type="Boolean", raw_str=None)
+        if bare in ("Integer", "Long") and type(value) is int:
+            return Literal(value=value, type=bare, raw_str=None)
+        if (
+            bare == "Decimal"
+            and isinstance(value, (int, float, Decimal))
+            and not isinstance(value, bool)
+        ):
+            text = _decimal_text(value)
+            return Literal(value=float(text), type="Decimal", raw_str=text)
+        if bare == "String" and isinstance(value, str):
+            return Literal(value=value, type="String", raw_str=None)
+        if bare == "Quantity":
+            parts = _supplied_quantity_parts(value)
+            if parts is not None:
+                return Quantity(value=parts[0], unit=parts[1], raw_text=str(parts[0]))
+        if bare in ("Date", "DateTime") and isinstance(value, (str, datetime.date)):
+            return DateTimeLiteral(value=value if isinstance(value, str) else value.isoformat())
+        if bare == "Time" and isinstance(value, (str, datetime.time)):
+            text = value if isinstance(value, str) else value.isoformat()
+            return TimeLiteral(value=text if text[:1] in ("T", "t") else f"T{text}")
+        declared = f"List<{element_type}>" if element_type else "an untyped list"
+        raise TranslationError(
+            f"Parameter {name!r} is {declared}: the supplied element {value!r} "
+            f"({type(value).__name__}) has no CQL {bare or 'literal'} spelling"
+        )
 
     @staticmethod
     def _interval_parameter_bound_sql(
@@ -669,6 +802,24 @@ class CoreMixin:
             if scalar_source is not None and self._is_static_scalar_literal_definition(scalar_source):
                 return self.translate(scalar_source, usage=usage)
 
+        # WP-23: a define whose body is a navigation that holds at most ONE element
+        # (`define Gen: Patient.gender` is a String in CQL) is stored like every
+        # navigation define, as a one-row list. FHIR4-105 decoded the reference at
+        # three operand positions (binary, unary, function arguments); every other
+        # position — a date component, a tuple element, a list selector, a
+        # conditional branch, an interval bound, a query's return / let / sort by —
+        # received the list. The reference IS its navigation wherever it is read:
+        # translate the define's body here, once. The body gets the usage the caller
+        # asked for — the usage cannot tell a value position from a collection
+        # consumer (both ask for LIST; `exists` asks for SCALAR) — so the three
+        # collection consumers that reach this method (`exists`, `distinct`, the
+        # indexer) substitute the navigation themselves (`expressions/_lists.py`);
+        # the other collection consumers resolve the define by its metadata.
+        if not self.context.is_alias(name):
+            scalar_navigation = self._as_scalar_navigation(ident)
+            if scalar_navigation is not None:
+                return self.translate(scalar_navigation, usage=usage)
+
         # Check if this definition is promoted to a global CTE for deduplication.
         # If so, we MUST return a subquery lookup instead of the full AST
         # to prevent combinatorial explosion.
@@ -683,6 +834,23 @@ class CoreMixin:
                 source_ast = getattr(self.context, "_alias_source_asts", {}).get(name)
                 if isinstance(source_ast, ListExpression):
                     return SQLIdentifier(name=table_alias)
+                # FHIR4-128: a reference to a list-typed PARAMETER as a query
+                # source binds the alias to each ELEMENT, exactly as a list
+                # literal does — `X.resource` names a column an element row
+                # does not have (`Referenced table "X" not found`).
+                if (
+                    isinstance(source_ast, Identifier)
+                    and self.context.is_list_typed_parameter(source_ast.name)
+                ):
+                    return SQLIdentifier(name=table_alias)
+                # FHIR4-96: an alias registered with itself as its own AST is bound to a
+                # COLUMN (a query source that contributes ELEMENTS, e.g. `from {1,2,3} A`),
+                # not to a (patient_id, resource) row — `<alias>.resource` would be a
+                # nonexistent field.
+                if isinstance(getattr(symbol, "ast_expr", None), SQLIdentifier):
+                    registered = symbol.ast_expr
+                    if registered.name == table_alias:
+                        return SQLIdentifier(name=table_alias)
                 if isinstance(source_ast, Query):
                     # Nested query source (``[X] x return e a``): the alias
                     # iterates element VALUES of the inner query's projection,
@@ -834,7 +1002,7 @@ class CoreMixin:
                         ],
                     )
                 if has_binding:
-                    return self._parameter_binding_expression(binding, symbol.cql_type)
+                    return self._parameter_binding_expression(binding, symbol.cql_type, name)
                 return self._parameter_reference_expression(name, symbol.cql_type)
             elif symbol.symbol_type == "definition":
                 # Reference to a named expression - generate subquery reference to CTE
@@ -951,6 +1119,15 @@ class CoreMixin:
             self.context._needs_demographics = True
             # Determine the outer patient_id reference for correlation.
             outer_alias = self.context.resource_alias
+            # WP-25: an alias bound to a nested query's VALUE names the ELEMENT, not
+            # the row; after the flatten the row — and its patient_id — belongs to
+            # the source's own FROM alias, and no table carries the alias's name
+            # (`Referenced table "N" not found`). The binding records that row alias.
+            if outer_alias:
+                _binding = self.context.lookup_symbol(outer_alias)
+                _row_alias = getattr(_binding, "patient_row_alias", None) if _binding is not None else None
+                if _row_alias:
+                    outer_alias = _row_alias
             if outer_alias:
                 outer_pid = SQLQualifiedIdentifier(parts=[outer_alias, "patient_id"])
             else:

@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "wasm-only-coalesce",
+      "kind": "WASM_ONLY_MACRO",
+      "target": "coalesce",
+      "reason": "The reference bundle registers a 2-argument Coalesce macro while desktop has no such macro: CQL Coalesce is a variadic Python UDF (CQL-08 removed the arity cap). This is the one place the browser has a macro desktop lacks. Removes when a native variadic Coalesce ships in the C++ extension and the TS macro is deleted.",
+      "owner": "fhir4ds lane",
+      "since": "2026-11-24",
+      "expires": "2026-12-24",
+      "approved_by": "Joel Montavon, 2026-11-24: build the test infrastructure first; not a fix-everything pass"
+    },
+    {
+      "id": "missing-in-browser-setvariable",
+      "kind": "MISSING_IN_BROWSER",
+      "target": "setvariable",
+      "reason": "SetVariable's desktop body calls the Python-only UDF _setvariable_impl, which the browser does not have, so the generator cannot emit it. Translator variable plumbing used only by desktop parameter paths; no translated test or measure SQL on the browser contract emits it today. Removed by porting the UDF to the C++ extension (then regenerate the reference bundle).",
+      "owner": "fhir4ds lane",
+      "since": "2026-11-24",
+      "expires": "2027-02-22"
+    },
+    {
+      "id": "bundle-drift-cql-clinic-wasm-demo",
+      "kind": "BUNDLE_DRIFT",
+      "target": [
+        "web/cql-clinic/src/lib/cql-macros.ts",
+        "web/wasm-demo/src/lib/cql-macros.ts"
+      ],
+      "reason": "Both app bundles predate the reference: they still register CAST-based ToDate/ToDateTime/ToTime macros (the ToDate DATE-vs-VARCHAR drift already fixed in the cleanroom) and lack statements added since. Fix: import the reference module from both apps and re-run their Playwright suites.",
+      "owner": "fhir4ds lane (web apps)",
+      "since": "2026-11-24",
+      "expires": "2027-02-22"
+    },
+    {
+      "id": "macro-vs-native-typed-results",
+      "kind": "MACRO_VS_NATIVE",
+      "target": [
+        "predecessorof",
+        "successorof",
+        "highboundary",
+        "lowboundary"
+      ],
+      "reason": "Desktop wraps a Python UDF in a same-name macro; the browser contract runs the native C++ namesake. Both match the official expectation, but the declared type differs: desktop DECIMAL(2,0) vs native INTEGER (predecessor/successor) and typed UNION vs VARCHAR (High/LowBoundary). Values agree.",
+      "owner": "fhir4ds lane",
+      "since": "2026-11-24",
+      "expires": "2027-02-22"
+    },
+    {
+      "id": "macro-vs-native-interval-json",
+      "kind": "MACRO_VS_NATIVE",
+      "target": [
+        "collapse_intervals",
+        "intervalexcept",
+        "intervalintersect",
+        "intervalunion",
+        "intervalfrombounds",
+        "intervalwidth"
+      ],
+      "reason": "Desktop interval UDFs are Python and serialise interval JSON with spaces, unquoted numbers and Time bounds without the 'T' prefix; the native C++ mirror emits compact JSON with quoted numbers and 'T' bounds. Both match the official expectation (the comparators parse the JSON).",
+      "owner": "fhir4ds lane",
+      "since": "2026-11-24",
+      "expires": "2027-02-22"
+    },
+    {
+      "id": "cql-desktop-defects-corpus-f724ee4",
+      "kind": "DESKTOP_DEFECT",
+      "suite": "cql",
+      "target": [
+        "CqlComparisonOperatorsTest.xml::EquivTupleJohnJohnFalse",
+        "CqlComparisonOperatorsTest.xml::EquivTupleJohnJohnFalse2",
+        "CqlComparisonOperatorsTest.xml::NotEquivalentNullNull",
+        "CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval",
+        "CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2"
+      ],
+      "reason": "Fail on BOTH surfaces against the official corpus (first seen at f724ee4, re-triaged at 0a8f7d3): desktop conformance defects, not parity gaps. In flight with the fhir4ds test fixes (Joel, 2026-11-24). CoalesceMoreThanFiveArgs left this list when FHIR4-44 made it a translation error.",
+      "owner": "fhir4ds lane",
+      "since": "2026-11-24",
+      "expires": "2026-12-24"
+    },
+    {
+      "id": "cql-desktop-defects-strict-boolean-fhir4-33",
+      "kind": "DESKTOP_DEFECT",
+      "suite": "cql",
+      "target": [
+        "CqlIntervalOperatorsTest.xml::TimeProperContainsNull",
+        "CqlIntervalOperatorsTest.xml::TimeProperInNull"
+      ],
+      "reason": "In flight in the fhir4ds lane. Dev landed the strict Boolean comparison in the official CQL gate (FHIR4-33) before the engine changes that satisfy it. Seven of the nine first registered no longer reproduce after FHIR4-34/38/39/40 and were removed from this entry. These two still fail on the desktop surface: properly includes / properly in over Time bounds with second-vs-millisecond precision (the AMUX-171 remaining gap). Removes when that fix merges (this registration then goes stale and must be deleted).",
+      "owner": "fhir4ds lane",
+      "since": "2026-11-24",
+      "expires": "2026-12-24"
+    }
+  ]
+}

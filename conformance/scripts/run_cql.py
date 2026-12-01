@@ -6,13 +6,17 @@ Level 4: Integrates production-grade comparison logic from benchmarking/runner/c
 to bridge the gap between DuckDB output and CQL spec expectations.
 """
 
+import argparse
 import json
 import os
 import re
 import sys
 import warnings
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +33,168 @@ from conformance_log import log_run  # noqa: E402
 from fhir4ds.cql import register_udfs, translate_cql  # noqa: E402
 
 # Path to CQL test files
-CQL_TESTS_DIR = Path("fhir4ds/cql/tests/official/cql-tests/tests/cql")
-OUTPUT_FILE = Path("conformance/reports/cql_report.json")
+#
+# FHIR4-45: the corpus is VENDORED (plain files in git) rather than a bare
+# gitlink. Until this card, `fhir4ds/cql/tests/official/cql-tests` was a
+# submodule-style gitlink with NO `.gitmodules` entry, so `git worktree add`
+# and a plain CI checkout materialised an EMPTY directory and the gate below
+# silently reported a stale pass. Every path is overridable through the
+# environment (and through flags) so the failure modes can be exercised
+# without touching the real corpus - see
+# fhir4ds/cql/tests/integration/test_cql_corpus_gate_integrity.py.
+DEFAULT_CQL_TESTS_DIR = Path("fhir4ds/cql/tests/official/cql-tests/tests/cql")
+DEFAULT_OUTPUT_FILE = Path("conformance/reports/cql_report.json")
+DEFAULT_MANIFEST_FILE = Path("fhir4ds/cql/tests/official/corpus_manifest.json")
+
+# Backwards-compatible module aliases were removed in FHIR4-45: every path is
+# resolved through the accessors below so an environment/flag override cannot
+# leave a second, stale copy of the default path lying around.
+
+# Exit codes. 0 = the gate ran; 2 = the gate could not test the corpus at all
+# (absent / empty / materially incomplete). We deliberately do NOT use 1: that
+# is reserved for "the suite ran and cells failed", which the project's policy
+# treats as INCOMPLETE-but-informational while upstream fixture PRs are open.
+EXIT_OK = 0
+EXIT_CORPUS_INTEGRITY = 2
+
+# Suite key used for corpus-integrity failures. It appears in the report so
+# every downstream reader (run_all.get_summary, conformance_log._collect_stats)
+# counts a real failure instead of reading a previous run's numbers.
+INTEGRITY_SUITE_KEY = "__corpus_integrity__"
+
+
+def _env_path(variable: str, default: Path) -> Path:
+    value = os.environ.get(variable)
+    return Path(value) if value else default
+
+
+def default_corpus_dir() -> Path:
+    """Directory holding the corpus XML files (FHIR4DS_CQL_TESTS_DIR)."""
+    return _env_path("FHIR4DS_CQL_TESTS_DIR", DEFAULT_CQL_TESTS_DIR)
+
+
+def output_file() -> Path:
+    """Conformance report path (FHIR4DS_CQL_REPORT)."""
+    return _env_path("FHIR4DS_CQL_REPORT", DEFAULT_OUTPUT_FILE)
+
+
+def manifest_path() -> Path:
+    """Corpus manifest path (FHIR4DS_CQL_MANIFEST)."""
+    return _env_path("FHIR4DS_CQL_MANIFEST", DEFAULT_MANIFEST_FILE)
+
+
+def load_manifest(path: Path | None = None) -> dict[str, Any] | None:
+    """Load the corpus manifest, or None when it is unavailable.
+
+    The manifest is the single source of truth for "how big is the corpus we
+    pinned". Without it the runner can still tell that the corpus is missing or
+    empty, but it cannot tell that a corpus is PARTIAL, so an unavailable
+    manifest is reported loudly (never silently ignored).
+    """
+    manifest_file = Path(path) if path is not None else manifest_path()
+    try:
+        data = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        print(
+            f"WARNING: corpus manifest not found at {manifest_file}. "
+            "Corpus completeness cannot be checked against the pinned counts."
+        )
+        return None
+    except (OSError, json.JSONDecodeError) as exc:
+        print(
+            f"WARNING: corpus manifest {manifest_file} is unreadable ({exc}). "
+            "Corpus completeness cannot be checked against the pinned counts."
+        )
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("xml_file_count"), int):
+        print(
+            f"WARNING: corpus manifest {manifest_file} declares no integer "
+            "'xml_file_count'; completeness cannot be checked."
+        )
+        return None
+    return data
+
+
+def verify_corpus(
+    corpus_dir: Path, manifest: dict[str, Any] | None
+) -> tuple[list[Path], list[str]]:
+    """Check the corpus is present, non-empty and as large as the pin.
+
+    Returns ``(test_files, problems)``. A non-empty ``problems`` list means the
+    gate must FAIL: it would otherwise report a pass for a suite it never ran
+    (absent/empty corpus) or for a smaller corpus than the one that was pinned
+    (partial corpus - the silently-shrinking-denominator failure).
+    """
+    problems: list[str] = []
+
+    if not corpus_dir.is_dir():
+        problems.append(
+            f"official CQL corpus is MISSING from this checkout: {corpus_dir} does not exist. "
+            "The corpus is vendored in git, so this means the checkout is incomplete "
+            "(sparse checkout / partial clone / stale worktree) or the path is wrong. "
+            "Fix: `git checkout HEAD -- fhir4ds/cql/tests/official/cql-tests` "
+            "or re-clone the repository."
+        )
+        return [], problems
+
+    test_files = sorted(corpus_dir.glob("*.xml"))
+    if not test_files:
+        problems.append(
+            f"official CQL corpus is EMPTY: no *.xml test files under {corpus_dir}. "
+            "Zero tests is a gate failure, never a pass. "
+            "Fix: `git checkout HEAD -- fhir4ds/cql/tests/official/cql-tests`."
+        )
+        return [], problems
+
+    if manifest is not None:
+        expected = manifest["xml_file_count"]
+        found = len(test_files)
+        if found < expected:
+            problems.append(
+                f"official CQL corpus is INCOMPLETE: {found} of {expected} XML test files "
+                f"present under {corpus_dir} (pinned commit {manifest.get('pin', 'unknown')}). "
+                "Running now would silently shrink the denominator instead of failing. "
+                "Fix: `git checkout HEAD -- fhir4ds/cql/tests/official/cql-tests`, "
+                "then re-run this gate."
+            )
+        elif found > expected:
+            # More files than the pin describes: the manifest (and the README)
+            # are stale relative to the corpus. The gate still runs every file
+            # present, so it is not weakened - but the pin note must be moved in
+            # the same commit as a corpus refresh.
+            print(
+                f"WARNING: corpus has {found} XML test files but the manifest pins "
+                f"{expected}. The pin note is stale; update corpus_manifest.json and "
+                "the README when refreshing the corpus."
+            )
+
+    return test_files, problems
+
+
+def invalidate_report(report_path: Path) -> None:
+    """Remove any previous report so old numbers cannot be read as a pass."""
+    try:
+        report_path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def write_integrity_failure_report(report_path: Path, problems: list[str]) -> None:
+    """Replace the report with an explicit corpus-integrity failure.
+
+    A stale report is deleted first: if the write below is interrupted there is
+    then no file at all, which downstream readers already treat as a failure
+    (``get_summary`` returns 0/0 and logs "could not read report").
+    """
+    invalidate_report(report_path)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    tests = [
+        {"name": f"corpus_integrity_{index}", "result": {"passed": False, "error": problem}}
+        for index, problem in enumerate(problems, start=1)
+    ]
+    with open(report_path, "w") as handle:
+        json.dump({INTEGRITY_SUITE_KEY: {"tests": tests}}, handle, indent=2)
+
 
 # XML namespace for CQL tests
 NS = {"ns": "http://hl7.org/fhirpath/tests"}
@@ -209,9 +373,15 @@ def normalize_output(output_elem) -> Any:
 
     return parse_cql_literal(text)
 
-def compare_results(actual: Any, expected: Any) -> bool:
+def compare_results(actual: Any, expected: Any, *, expected_asserted: bool = True) -> bool:
     """
     Production-grade comparison logic adapted from comparison.py.
+
+    ``expected_asserted`` distinguishes an explicit fixture assertion from a
+    silently-empty one: the caller passes ``False`` only when the fixture
+    carries no ``<output>`` element at all (see :func:`run_test`). It exists so
+    the one structural leniency below is scoped to that shape instead of being
+    a blanket "falsy is good enough" rule.
     """
     actual = unpack_duckdb_result(actual)
 
@@ -230,12 +400,43 @@ def compare_results(actual: Any, expected: Any) -> bool:
     if actual is None and expected is None:
         return True
 
-    # One None, other not
+    # One None, other not.
     if actual is None or expected is None:
-        # Special case: False vs None for boolean defines (both falsy)
-        if (actual is False and expected is None) or (actual is None and expected is False):
-            return True
-        # Empty list/string/dict vs None
+        # Boolean-typed results are compared STRICTLY (FHIR4-33): a CQL
+        # ``null`` and a CQL ``false`` are different results, so an expected
+        # ``false`` must never be satisfied by a null result, and an expected
+        # ``null`` must never be satisfied by a ``false`` result. This harness
+        # scores the bare expression (``SELECT <expr>``), where SQL NULL
+        # survives as NULL; there is no population-membership layer here that
+        # would legitimately encode null as false. The former blanket
+        # ``False == None`` rule was inherited verbatim from
+        # ``benchmarks/runner/comparison.py``, where it IS correct: that
+        # comparer scores per-patient *population* columns, and CQL Boolean
+        # define population boundaries presence-encode null as false by design.
+        # Copied into an expression-level fixture harness it silently hid every
+        # null-vs-false divergence - including the AMUX-171 Time-millisecond
+        # class, where the fixtures expect ``false`` while the engine answers
+        # null (an EXTERNAL runner was needed to see it).
+        if isinstance(expected, bool) or isinstance(actual, bool):
+            # Narrow allowance, deliberately the ONLY Boolean leniency: a
+            # fixture with NO <output> element makes no value assertion, and
+            # that shape cannot express "false". All 38 such fixtures in the
+            # vendored corpus are ``invalid=...`` fixtures (e.g.
+            # CqlArithmeticFunctionsTest.xml CeilingIntegerGreaterThanMaxInteger,
+            # ValueLiteralsAndSelectors.xml Integer2Pow31), so none currently
+            # reaches this branch; the allowance keeps a falsy result
+            # acceptable for a silently-empty expectation without weakening any
+            # asserted one. An explicit <output>false</output> or
+            # <output>null</output> IS an assertion and stays strict in both
+            # directions.
+            if expected is None and not expected_asserted and actual is False:
+                return True
+            return False
+
+        # Structural (non-Boolean) leniency: an empty list/string/tuple result
+        # against an expectation the fixture left empty. Kept because an
+        # absent <output> cannot express "" / [] / {} either; it is not a
+        # Boolean comparison and has no live user in the current corpus.
         if actual in ([], "", {}) and expected is None:
             return True
         return False
@@ -386,31 +587,241 @@ def compare_results(actual: Any, expected: Any) -> bool:
     # Fallback: string comparison
     return str(actual).lower() == str(expected).lower()
 
-def run_test(conn, test_elem) -> tuple[bool, str]:
-    """Run a single CQL test case."""
+@dataclass(frozen=True)
+class CorpusTest:
+    """One corpus test plus the version-gating decision of the gate.
+
+    ``fixture_version`` and ``invalid_kind`` are the corpus's own declarations,
+    copied here so a FAILING cell can be attributed to the fixture that made the
+    assertion rather than to a hand-maintained list of test names.
+    """
+
+    filename: str
+    name: str
+    test_elem: Any
+    superseded: bool  # recorded as pass ("superseded by 2.0 pin"), never executed
+    fixture_version: str | None = None  # the <test version="..."> declaration
+    invalid_kind: str | None = None  # the <expression invalid="..."> declaration
+
+
+#: Every failing cell is attributed to the fixture that asserted it. A cell in
+#: the LAST class is an unexplained oracle mismatch: the fixtures expect a value
+#: the engine does not produce, with no version or ``invalid=`` marker to explain
+#: it. That class must stay EMPTY (the summary says so out loud, and
+#: ``test_cql_corpus_gate_integrity`` pins it).
+FAILURE_ASSERTS_STATIC_ERROR = "fixture asserts a static error the engine evaluates"
+FAILURE_PRE_2_0_FIXTURE = "pre-2.0 fixture run against a CQL 2.0 engine"
+FAILURE_ORACLE_MISMATCH = "UNEXPLAINED oracle mismatch"
+
+
+def classify_failure(corpus_test: "CorpusTest") -> str:
+    """Attribute one failing cell to the reason its FIXTURE implies.
+
+    Derived from the corpus XML only - never from the test name:
+
+    * ``invalid="true"`` / ``invalid="semantic"`` on the expression -> the
+      fixture demands the translator REJECT the call (a static-typing
+      assertion), which this engine does not implement; it evaluates instead.
+    * a ``version`` below 2.0 -> the fixture encodes semantics that CQL 1.5.3+
+      changed. This engine runs ``DEFAULT_CQL_VERSION`` (2.0), and the gate only
+      skips a pre-2.0 pin when a byte-identical 2.0 sibling exists; these have
+      none in the vendored snapshot.
+    * anything else -> an unexplained oracle mismatch.
+    """
+    if corpus_test.invalid_kind:
+        return FAILURE_ASSERTS_STATIC_ERROR
+    version = (corpus_test.fixture_version or "").strip()
+    if version and version not in ("2.0", "2.0.0"):
+        return FAILURE_PRE_2_0_FIXTURE
+    return FAILURE_ORACLE_MISMATCH
+
+
+@dataclass(frozen=True)
+class TestExecution:
+    """One execution of a translated test expression on one connection."""
+
+    value: Any
+    value_type: str | None
+    error: str | None
+    text: str | None = None  # set by execute_test_text (the VARCHAR form of ``value``)
+
+
+def test_expression(test_elem) -> tuple[str, bool, Any] | None:
+    """(cql_expr, expect_invalid, expected) or None when the test has no expression."""
     expr_elem = test_elem.find("ns:expression", NS)
     if expr_elem is None:
-        return False, "No expression found"
-
-    cql_expr = expr_elem.text or ""
-    expect_invalid = expr_elem.get("invalid", "false") != "false"
-
+        return None
     output_elem = test_elem.find("ns:output", NS)
-    expected = normalize_output(output_elem)
+    return (
+        expr_elem.text or "",
+        expr_elem.get("invalid", "false") != "false",
+        normalize_output(output_elem),
+    )
+
+
+def translate_test_sql(cql_expr: str, connection) -> str:
+    """Translate one expression (wrapped in a dummy library) to SQL text."""
+    library_text = f"library Conformance version '1.0'\ndefine \"TestResult\": {cql_expr}"
+    results = translate_cql(library_text, connection=connection)
+    return results["TestResult"].to_sql()
+
+
+def execute_test_select(conn, sql_expr: str, *, with_type: bool = False) -> TestExecution:
+    """Execute one translated test expression.
+
+    ``with_type=False`` is the conformance-runner path and is byte-identical to
+    the historical ``SELECT <expr>``. ``with_type=True`` also returns
+    ``typeof(<expr>)``; the WASM parity gate uses it to compare declared types
+    across engines. Execution errors are returned, never raised.
+    """
+    query = (
+        f"SELECT ({sql_expr}), typeof(({sql_expr}))" if with_type else f"SELECT {sql_expr}"
+    )
+    try:
+        row = conn.execute(query).fetchone()
+    except Exception as exc:
+        return TestExecution(None, None, str(exc))
+    if not row:
+        return TestExecution(None, None, None)
+    return TestExecution(row[0], row[1] if with_type else None, None)
+
+
+def rebuild_test_value(text: Any, type_name: str | None) -> TestExecution:
+    """Rebuild a ``(VARCHAR, typeof())`` pair into a typed value.
+
+    VARCHAR is the one transport every engine carries losslessly (duckdb-wasm's Arrow
+    reader turns BIGINT/DECIMAL into doubles or limb objects), so the WASM parity gates
+    move values as text and type, then restore the Python type here.
+    """
+    if text is None:
+        return TestExecution(None, type_name, None, None)
+    declared = type_name or ""
+    try:
+        if declared in ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT",
+                        "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT"):
+            value: Any = int(text)
+        elif declared.startswith("DECIMAL"):
+            value = Decimal(text)
+        elif declared == "DOUBLE":
+            value = float(text)
+        elif declared == "BOOLEAN":
+            value = text.strip().lower() == "true"
+        elif declared.endswith("[]") or declared.startswith(("STRUCT", "MAP")):
+            value = _parse_composite(str(text))
+        else:
+            value = text
+    except (ArithmeticError, ValueError, IndexError):
+        value = text
+    return TestExecution(value, type_name, None, text)
+
+
+def _parse_composite(text: str) -> Any:
+    """Parse DuckDB's VARCHAR rendering of a LIST or STRUCT into Python objects.
+
+    ``[1, 2, NULL]``, ``[a, b]`` (bare strings), ``['it''s', x]`` (quoted when needed),
+    ``{'start': 16, 'end': 44, lowClosed: true}`` (struct keys quoted, values bare) and
+    arbitrary nesting. Raises ``ValueError`` for anything it does not recognise.
+    """
+    size = len(text)
+
+    def skip(index: int) -> int:
+        while index < size and text[index] == " ":
+            index += 1
+        if index >= size:
+            raise ValueError("truncated composite")
+        return index
+
+    def value(index: int) -> tuple[Any, int]:
+        index = skip(index)
+        char = text[index]
+        if char in "[{":
+            is_list = char == "["
+            closing = "]" if is_list else "}"
+            items: Any = [] if is_list else {}
+            index = skip(index + 1)
+            if text[index] == closing:
+                return items, index + 1
+            while True:
+                first, index = value(index)
+                if is_list:
+                    items.append(first)
+                else:
+                    index = skip(index)
+                    if text[index] != ":":
+                        raise ValueError("struct entry without a colon")
+                    items[str(first)], index = value(index + 1)
+                index = skip(index)
+                if text[index] == ",":
+                    index = skip(index + 1)
+                    continue
+                if text[index] == closing:
+                    return items, index + 1
+                raise ValueError(f"unexpected {text[index]!r} in composite")
+        if char == "'":
+            index += 1
+            buffer: list[str] = []
+            while index < size:
+                if text[index] == "'":
+                    if index + 1 < size and text[index + 1] == "'":
+                        buffer.append("'")
+                        index += 2
+                        continue
+                    return "".join(buffer), index + 1
+                buffer.append(text[index])
+                index += 1
+            raise ValueError("unterminated string")
+
+        end = index
+        while end < size and text[end] not in ",]}":
+            # a colon ends a STRUCT KEY (`'a': 1`), not a time-of-day value (`T10:00`)
+            if text[end] == ":" and (end + 1 == size or text[end + 1] in " ]}"):
+                break
+            end += 1
+        token = text[index:end].strip()
+        if not token:
+            raise ValueError("empty token")
+        if token == "NULL":
+            return None, end
+        if token in ("true", "false"):
+            return token == "true", end
+        if re.fullmatch(r"[+-]?[0-9]+", token):
+            return int(token), end
+        try:
+            return Decimal(token), end
+        except ArithmeticError:
+            return token, end
+
+    parsed, stop = value(0)
+    if stop != size:
+        raise ValueError("trailing text")
+    return parsed
+
+
+def execute_test_text(conn, sql_expr: str) -> TestExecution:
+    """``SELECT (expr)::VARCHAR, typeof((expr))`` — the lossless cross-engine transport."""
+    query = f"SELECT ({sql_expr})::VARCHAR AS value, typeof(({sql_expr})) AS type"
+    try:
+        row = conn.execute(query).fetchone()
+    except Exception as exc:
+        return TestExecution(None, None, str(exc))
+    if not row:
+        return TestExecution(None, None, None)
+    return rebuild_test_value(row[0], row[1])
+
+
+def assess_test(test_elem, execution: TestExecution) -> tuple[bool, str]:
+    """The official comparator: map one execution outcome to (passed, reason)."""
+    cql_expr, expect_invalid, expected = test_expression(test_elem)
+    if execution.error is not None:
+        return (True, "") if expect_invalid else (False, execution.error)
+    result = execution.value
+    # An absent <output> element makes no value assertion; an explicit
+    # <output>null</output> asserts null. The distinction is what scopes the
+    # single Boolean leniency in compare_results (FHIR4-33).
+    expected_asserted = test_elem.find("ns:output", NS) is not None
+
 
     try:
-        # Wrap expression in a dummy library
-        library_text = f"library Conformance version '1.0'\ndefine \"TestResult\": {cql_expr}"
-
-        # Translate to SQL expression
-        print(f"Translating: {cql_expr}")
-        results = translate_cql(library_text, connection=conn)
-        sql_expr = results["TestResult"].to_sql()
-
-        # Execute in DuckDB
-        res = conn.execute(f"SELECT {sql_expr}").fetchone()
-        result = res[0] if res else None
-
         if expect_invalid:
             # Per the CQL v1.5.3 normative spec (§16 Arithmetic Operators
             # section header): "operations that cause arithmetic overflow
@@ -450,20 +861,144 @@ def run_test(conn, test_elem) -> tuple[bool, str]:
             return False, f"Expected error or NULL per CQL §16, got {result!r}"
 
         # Comparison logic
-        if compare_results(result, expected):
+        if compare_results(result, expected, expected_asserted=expected_asserted):
             return True, ""
 
-        return False, f"Expected {expected} ({type(expected).__name__}), got {result} ({type(result).__name__})"
+        message = (
+            f"Expected {expected} ({type(expected).__name__}), "
+            f"got {result} ({type(result).__name__})"
+        )
+        # Name the Boolean/null class explicitly: it is the one mismatch kind
+        # this harness used to accept silently (FHIR4-33).
+        if result is None and isinstance(expected, bool):
+            message += " [Boolean expectation: a null result is not false]"
+        elif result is False and expected is None:
+            message += " [Boolean comparison: a false result is not null]"
+        return False, message
 
     except Exception as e:
         if expect_invalid:
             return True, ""
         return False, str(e)
 
-def main():
-    if not CQL_TESTS_DIR.exists():
-        print(f"Error: CQL tests directory not found at {CQL_TESTS_DIR}")
-        return
+
+def iter_file_tests(filepath: Path) -> Iterator[CorpusTest]:
+    """Yield every test of one corpus file, applying the gate's version gating.
+
+    A file that cannot be parsed raises: ``main()`` reports it as a failed
+    corpus file (FHIR4-45) instead of silently shrinking the denominator.
+    """
+    root = ET.parse(filepath).getroot()
+    tests = root.findall(".//ns:test", NS)
+    for test_elem in tests:
+        test_name = test_elem.get("name", "unnamed")
+        # CQL version gating (f724ee4 corpus): fixtures carry version
+        # ranges. We implement CQL 2.0 semantics (precision-stepped
+        # predecessor/successor, ~in/~contains, Slice, ...), so tests
+        # capped at versionTo < 2.0 whose 2.0 re-pin exists under a
+        # *Precision/suffixed name are superseded — but the corpus
+        # convention is versionTo="1.5.3" vs version="2.0" DUPLICATES
+        # of the same expression. Gate: run tests valid AT 2.0 only
+        # (version absent, or version <= 2.0), and skip tests whose
+        # versionTo < 2.0 when a same-expression 2.0 variant exists.
+        t_version_to = test_elem.get("versionTo")
+        superseded = False
+        if t_version_to is not None and t_version_to.strip() not in ("2.0", "2.0.0"):
+            # superseded pre-2.0 pin; check for a 2.0 sibling of the same expression
+            expr_el = test_elem.find("ns:expression", NS)
+            expr_text = (expr_el.text or "").strip() if expr_el is not None else ""
+            has_2_0_sibling = any(
+                (s.get("version") or "").startswith("2.0")
+                and ((s.find("ns:expression", NS).text or "").strip() == expr_text if s.find("ns:expression", NS) is not None else False)
+                for s in tests
+                if s is not test_elem
+            )
+            superseded = has_2_0_sibling
+        expr_elem = test_elem.find("ns:expression", NS)
+        invalid_attr = (expr_elem.get("invalid") or "").strip() if expr_elem is not None else ""
+        yield CorpusTest(
+            filepath.name,
+            test_name,
+            test_elem,
+            superseded,
+            fixture_version=test_elem.get("version"),
+            invalid_kind=invalid_attr if invalid_attr not in ("", "false") else None,
+        )
+
+
+def iter_corpus_tests(tests_dir: Path | None = None) -> Iterator[CorpusTest]:
+    """Yield every test the conformance gate runs, in gate order.
+
+    Shared by ``main()`` and the WASM parity gate, so both iterate the same
+    corpus with the same version gating.
+    """
+    directory = Path(tests_dir) if tests_dir is not None else default_corpus_dir()
+    for filepath in sorted(directory.glob("*.xml")):
+        yield from iter_file_tests(filepath)
+
+
+def run_test(conn, test_elem) -> tuple[bool, str]:
+    """Run a single CQL test case."""
+    expr = test_expression(test_elem)
+    if expr is None:
+        return False, "No expression found"
+    cql_expr, expect_invalid, _expected = expr
+
+    print(f"Translating: {cql_expr}")
+    try:
+        sql_expr = translate_test_sql(cql_expr, conn)
+    except Exception as e:
+        if expect_invalid:
+            return True, ""
+        return False, str(e)
+    return assess_test(test_elem, execute_test_select(conn, sql_expr))
+
+
+def _parse_args(argv: list[str] | None):
+    """Parse flags; every option also has an environment-variable default."""
+    parser = argparse.ArgumentParser(
+        description="Run the official CQL test suite against fhir4ds."
+    )
+    parser.add_argument(
+        "--corpus-dir",
+        default=None,
+        help=f"corpus XML directory (default: {DEFAULT_CQL_TESTS_DIR}, or FHIR4DS_CQL_TESTS_DIR)",
+    )
+    parser.add_argument(
+        "--report",
+        default=None,
+        help=f"report path (default: {DEFAULT_OUTPUT_FILE}, or FHIR4DS_CQL_REPORT)",
+    )
+    parser.add_argument(
+        "--manifest",
+        default=None,
+        help=f"corpus manifest (default: {DEFAULT_MANIFEST_FILE}, or FHIR4DS_CQL_MANIFEST)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    corpus_dir = Path(args.corpus_dir) if args.corpus_dir else default_corpus_dir()
+    report_path = Path(args.report) if args.report else output_file()
+    manifest = load_manifest(Path(args.manifest) if args.manifest else None)
+
+    # FHIR4-45: a corpus that is absent, empty or materially incomplete must
+    # fail LOUDLY. The previous code printed an error and returned, i.e. exited
+    # 0 and left the committed report untouched - so run_all/CI read the
+    # previous run's numbers and reported them as a pass.
+    test_files, problems = verify_corpus(corpus_dir, manifest)
+    if problems:
+        for problem in problems:
+            print(f"Error: {problem}")
+        write_integrity_failure_report(report_path, problems)
+        log_run("CQL", report_path)
+        print(
+            "\nCQL CONFORMANCE GATE FAILED: the corpus could not be tested, so this run "
+            "proves nothing about CQL conformance. The previous report was invalidated "
+            f"and replaced with an explicit failure at {report_path}."
+        )
+        return EXIT_CORPUS_INTEGRITY
 
     # Initialize DuckDB
     conn = duckdb.connect(":memory:", config={'allow_unsigned_extensions': 'true'})
@@ -478,72 +1013,120 @@ def main():
     conn.execute("CREATE TABLE IF NOT EXISTS resources (resource VARCHAR, patient_id VARCHAR)")
 
     report = {}
-    test_files = sorted(CQL_TESTS_DIR.glob("*.xml"))
 
     total_tests = 0
     passed_tests = 0
+    failures_by_class: dict[str, int] = {}
+    unreadable_files = []
 
     print(f"Running {len(test_files)} CQL test files...")
 
     for filepath in test_files:
         filename = filepath.name
         try:
-            tree = ET.parse(filepath)
-            root = tree.getroot()
+            ET.parse(filepath)  # integrity probe; iter_file_tests parses again
         except Exception as e:
+            # A corpus file that cannot be parsed used to be silently dropped,
+            # which shrank the denominator instead of failing the gate.
             print(f"  Error parsing {filename}: {e}")
+            unreadable_files.append(filename)
+            report[filename] = {
+                "tests": [
+                    {
+                        "name": filename,
+                        "result": {"passed": False, "error": f"corpus file could not be parsed: {e}"},
+                    }
+                ]
+            }
+            total_tests += 1
             continue
 
         file_results = []
-        for test_elem in root.findall(".//ns:test", NS):
-            test_name = test_elem.get("name", "unnamed")
-            # CQL version gating (f724ee4 corpus): fixtures carry version
-            # ranges. We implement CQL 2.0 semantics (precision-stepped
-            # predecessor/successor, ~in/~contains, Slice, ...), so tests
-            # capped at versionTo < 2.0 whose 2.0 re-pin exists under a
-            # *Precision/suffixed name are superseded — but the corpus
-            # convention is versionTo="1.5.3" vs version="2.0" DUPLICATES
-            # of the same expression. Gate: run tests valid AT 2.0 only
-            # (version absent, or version <= 2.0), and skip tests whose
-            # versionTo < 2.0 when a same-expression 2.0 variant exists.
-            t_version_to = test_elem.get("versionTo")
-            if t_version_to is not None and t_version_to.strip() not in ("2.0", "2.0.0"):
-                # superseded pre-2.0 pin; check for a 2.0 sibling of the same expression
-                expr_el = test_elem.find("ns:expression", NS)
-                expr_text = (expr_el.text or "").strip() if expr_el is not None else ""
-                has_2_0_sibling = any(
-                    (s.get("version") or "").startswith("2.0")
-                    and ((s.find("ns:expression", NS).text or "").strip() == expr_text if s.find("ns:expression", NS) is not None else False)
-                    for s in root.findall(".//ns:test", NS)
-                    if s is not test_elem
-                )
-                if has_2_0_sibling:
-                    file_results.append({"name": test_name, "result": {"passed": True, "skipped": "superseded by 2.0 pin"}})
-                    total_tests += 1
-                    passed_tests += 1
-                    continue
-            passed, reason = run_test(conn, test_elem)
-
-            test_obj = {"name": test_name, "result": {"passed": passed}}
-            if not passed:
-                test_obj["result"]["error"] = reason
+        for corpus_test in iter_file_tests(filepath):
+            test_obj = {"name": corpus_test.name, "result": {"passed": True}}
+            if corpus_test.superseded:
+                test_obj["result"]["skipped"] = "superseded by 2.0 pin"
+            else:
+                passed, reason = run_test(conn, corpus_test.test_elem)
+                test_obj["result"]["passed"] = passed
+                if not passed:
+                    test_obj["result"]["error"] = reason
+                    # Attribute the cell to the FIXTURE that asserted it (its
+                    # version gate or its invalid= marker), so the pass rate is
+                    # never read without its composition.
+                    failure_class = classify_failure(corpus_test)
+                    test_obj["result"]["failure_class"] = failure_class
+                    test_obj["result"]["fixture_version"] = corpus_test.fixture_version
+                    if corpus_test.invalid_kind:
+                        test_obj["result"]["invalid"] = corpus_test.invalid_kind
+                    failures_by_class[failure_class] = failures_by_class.get(failure_class, 0) + 1
 
             file_results.append(test_obj)
             total_tests += 1
-            if passed:
+            if test_obj["result"]["passed"]:
                 passed_tests += 1
 
         report[filename] = {"tests": file_results}
         print(f"  {filename}: {sum(1 for t in file_results if t['result']['passed'])}/{len(file_results)} passed")
 
-    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(OUTPUT_FILE, "w") as f:
+    # FHIR4-45: the corpus was present but the run collected fewer cells than
+    # the pin describes. That is either a corpus that silently lost files or a
+    # file the engine could not read - neither may be reported as a pass. The
+    # real per-file numbers are kept (they are honest) and a failing sentinel
+    # entry is added so no reader can see a clean report.
+    integrity_shortfall: list[str] = []
+    if manifest is not None and total_tests < manifest["test_count"]:
+        integrity_shortfall.append(
+            f"official CQL corpus produced {total_tests} test cases but the manifest pins "
+            f"{manifest['test_count']} (pinned commit {manifest.get('pin', 'unknown')}). "
+            "Files may be missing from the corpus or unreadable by the parser"
+            + (f"; unreadable: {', '.join(unreadable_files)}" if unreadable_files else "")
+            + "."
+        )
+        report[INTEGRITY_SUITE_KEY] = {
+            "tests": [
+                {
+                    "name": "corpus_test_count_shortfall",
+                    "result": {"passed": False, "error": integrity_shortfall[0]},
+                }
+            ]
+        }
+
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(report_path, "w") as f:
         json.dump(report, f, indent=2)
 
-    print(f"\nConformance report generated at {OUTPUT_FILE}")
+    print(f"\nConformance report generated at {report_path}")
     if total_tests > 0:
         print(f"Summary: {passed_tests}/{total_tests} tests passed ({passed_tests/total_tests:.1%})")
-    log_run("CQL", OUTPUT_FILE)
+        if failures_by_class:
+            attributed = sum(failures_by_class.values())
+            print(
+                f"  {attributed} failing cell(s), attributed to the fixture that asserts them "
+                "(the engine runs CQL 2.0 semantics):"
+            )
+            for label in (FAILURE_ASSERTS_STATIC_ERROR, FAILURE_PRE_2_0_FIXTURE, FAILURE_ORACLE_MISMATCH):
+                if label in failures_by_class:
+                    print(f"    {failures_by_class[label]:4d}  {label}")
+            unexplained = failures_by_class.get(FAILURE_ORACLE_MISMATCH, 0)
+            if unexplained:
+                print(
+                    f"  WARNING: {unexplained} failing cell(s) carry no fixture-level explanation "
+                    "(a 2.0 fixture with an asserted value the engine does not produce). "
+                    "Treat those as regressions, not as known cells."
+                )
+    log_run("CQL", report_path)
+
+    if integrity_shortfall:
+        for problem in integrity_shortfall:
+            print(f"Error: {problem}")
+        print(
+            "\nCQL CONFORMANCE GATE FAILED on corpus integrity: fewer test cases ran than "
+            "the pin requires, so the rate above is not a complete conformance result."
+        )
+        return EXIT_CORPUS_INTEGRITY
+
+    return EXIT_OK
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))

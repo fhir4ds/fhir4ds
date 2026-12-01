@@ -1,9 +1,11 @@
 """Binary and unary operator translation for CQL to SQL."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re as _re
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 _logger = logging.getLogger(__name__)
@@ -143,6 +145,7 @@ from ...parser.ast_nodes import (
     UnaryExpression,
 )
 from ...translator.context import ExprUsage, RowShape, DefinitionMeta
+from ...translator.cql_version import DEFAULT_CQL_VERSION, uses_minimum_precision_ordinals
 from ...translator.function_inliner import ParameterPlaceholder
 from ...translator.placeholder import RetrievePlaceholder
 from ...translator.type_map import infer_fhir_property_type_str, static_source_cql_type
@@ -192,6 +195,11 @@ _CQL_INTEGER_MIN = -2147483648
 _CQL_INTEGER_MAX = 2147483647
 _CQL_LONG_MIN = -9223372036854775808
 _CQL_LONG_MAX = 9223372036854775807
+
+#: FHIR4-72: node budget for the correlated-list-operand hoist walk. Operands
+#: above this are left on their historical lowering (they are already
+#: pathological — the hoist is a correctness fix, not a size optimisation).
+_LIST_OPERAND_HOIST_MAX_NODES = 20000
 
 
 def _infer_static_numeric_type(node: Any) -> Optional[str]:
@@ -268,6 +276,47 @@ def _sql_list_type_for_cql_list_specifier(specifier: ListTypeSpecifier) -> str:
         if bare == "decimal":
             return "DOUBLE[]"
     return "VARCHAR[]"
+
+
+_FHIR_TYPE_PARENTS: Optional[Dict[str, str]] = None
+
+
+def _fhir_runtime_type_names(element_type: str) -> list[str]:
+    """The FHIR runtime type names (FHIRPath ``type().name``) whose values are ``element_type``.
+
+    A System type is answered by the model's family (``String`` is ``code``, ``id``, ``uri``, ...);
+    a ``FHIR.x`` type is ``x`` and every type below it in the R4 hierarchy, because the reference
+    ``is`` for a named type is subtype-based (a ``code`` element IS a ``FHIR.string``).
+    """
+    global _FHIR_TYPE_PARENTS
+    from ...translator.inference import fhir_type_names_for_cql_type
+
+    namespace, _, bare = element_type.rpartition(".")
+    if namespace != "FHIR":
+        return list(fhir_type_names_for_cql_type(bare)) or [bare]
+    if _FHIR_TYPE_PARENTS is None:
+        from pathlib import Path
+
+        hierarchy = (
+            Path(__file__).resolve().parents[3] / "fhirpath" / "models" / "r4" / "type2Parent.json"
+        )
+        try:
+            with open(hierarchy, encoding="utf-8") as handle:
+                parents = json.load(handle)
+        except (OSError, ValueError) as error:
+            raise TranslationError(
+                f"Cannot read the FHIR type hierarchy {hierarchy}: {error}"
+            ) from error
+        _FHIR_TYPE_PARENTS = {str(child): str(parent) for child, parent in parents.items()}
+    names = {bare}
+    grew = True
+    while grew:
+        grew = False
+        for child, parent in _FHIR_TYPE_PARENTS.items():
+            if parent in names and child not in names:
+                names.add(child)
+                grew = True
+    return sorted(names)
 
 
 def _literal_int_values(args: list) -> Optional[list[int]]:
@@ -915,6 +964,7 @@ from ...translator.expressions._utils import (
     BINARY_OPERATOR_MAP,
     UNARY_OPERATOR_MAP,
     _coerce_query_rows_to_list,
+    _fold_start_is_typed_list,
     _is_fhir_r4_type_name,
     _is_list_returning_sql,
     _contains_sql_subquery,
@@ -1256,6 +1306,128 @@ class OperatorsMixin:
         right_kind = self._temporal_list_ast_kind(right_ast)
         return bool(left_kind and right_kind and left_kind == right_kind)
 
+    def _multi_row_define_list(self, node: object) -> Optional[SQLExpression]:
+        """FHIR4-65: materialize a MULTI-ROW list-valued define as a list.
+
+        A define whose body is a query with a ``return`` clause
+        (``define Ids: ([Condition] C return C.id) X``) materializes as
+        ``RowShape.PATIENT_MULTI_VALUE`` — ONE ROW PER ELEMENT, with the
+        element in ``meta.value_column``. Consuming such a define through the
+        generic SCALAR identifier lookup emits
+        ``(SELECT sub.value FROM "Ids" ... LIMIT 1)``, so a list operator
+        silently inspected ONE element: with Conditions c1/c2/c3,
+        ``'c1' in "Ids"`` answered FALSE whenever c1 was not the single row
+        the LIMIT happened to keep (FHIR4-65 — a SILENT WRONG ANSWER that
+        reads as correct whenever the probed element happens to be row #1).
+
+        Membership must apply to the WHOLE list, so aggregate the define's
+        rows into the per-patient element list — the same shape
+        ``Count(<define>)`` already produces through
+        ``_list_operator_full_list_source`` (CQL-19 EXPLORER QA-001/QA-002
+        doctrine: consumers materialize the full list, the define itself
+        keeps its row CTE).
+
+        Returns ``None`` — leaving the caller's existing lowering untouched —
+        for every operand that is not a multi-row element-valued define:
+
+        * ``stores_list_value`` defines (static list literals, dynamic
+          multi-valued property defines such as ``define G: Patient.name.given``):
+          the CTE value column already holds the WHOLE list in one row, so
+          the scalar lookup is correct;
+        * ``has_resource`` defines (``define Obs: [Observation]``): a resource
+          CTE scan is not a value list;
+        * non-define operands (retrieves, queries, unions, arbitrary
+          expressions, and dotted references that do not resolve to a
+          definition): they keep their own list-operator paths and are never
+          scalarized.
+
+        The gate is the one definition of "element-rows define" (CQL-19
+        EXPLORER QA-001) shared by the membership consumers and every set
+        operation (``_setop_operand_as_list``).
+
+        Library-qualified references (``Common."SharedIds"``) are registered in
+        ``definition_meta`` under their DOTTED name (the included-library CTE
+        is literally named ``"Common.SharedIds"``), so the same gate applies —
+        the qualified spelling had the identical one-row defect. The parser
+        produces that reference as a ``Property`` (``Identifier('Common')`` +
+        path ``'SharedIds'``) in an operator operand position, so a Property is
+        only claimed when its dotted name actually resolves to a definition.
+        """
+        from ...parser.ast_nodes import Identifier as CQLIdentifier
+
+        name = self._operand_definition_name(node)
+        if name is None:
+            return None
+        meta = self._operand_definition_meta(name)
+        if meta is None:
+            return None
+        if getattr(meta, "stores_list_value", False):
+            return None
+        if getattr(meta, "has_resource", False):
+            return None
+        if meta.shape != RowShape.PATIENT_MULTI_VALUE:
+            return None
+        full_list_source = getattr(self, "_list_operator_full_list_source", None)
+        if full_list_source is None:
+            return None
+        if not isinstance(node, CQLIdentifier):
+            node = CQLIdentifier(name=name, quoted=True)
+        return full_list_source(node)
+
+    def _operand_definition_name(self, node: object) -> Optional[str]:
+        """Resolve an operator operand to a definition name, if it names one.
+
+        Handles the three spellings the parser can produce in an operand
+        position: ``Identifier("Ids")``, ``QualifiedIdentifier(["Lib","D"])``
+        and the library-qualified define reference
+        ``Property(Identifier("Common"), "SharedIds")`` (registered in
+        ``definition_meta`` under its DOTTED name — the included-library CTE is
+        literally named ``"Common.SharedIds"``).
+
+        Returns ``None`` when the node does not name a definition (retrieves,
+        queries, literals, query aliases, dynamic property navigation).
+        """
+        from ...parser.ast_nodes import Identifier as CQLIdentifier
+        from ...parser.ast_nodes import Property as CQLProperty
+        from ...parser.ast_nodes import QualifiedIdentifier as CQLQualifiedIdentifier
+
+        if isinstance(node, CQLQualifiedIdentifier) and getattr(node, "parts", None):
+            name = ".".join(node.parts)
+        elif isinstance(node, CQLIdentifier):
+            name = node.name
+        elif (
+            isinstance(node, CQLProperty)
+            and isinstance(getattr(node, "source", None), CQLIdentifier)
+            and getattr(node, "path", None)
+        ):
+            name = f"{node.source.name}.{node.path}"
+        else:
+            return None
+        if self.context.is_alias(name):
+            return None
+        return name
+
+    def _operand_definition_meta(self, name: Optional[str]):
+        """``definition_meta`` entry for *name*, or ``None``."""
+        if name is None:
+            return None
+        return self.context.definition_meta.get(name)
+
+    def _operand_is_a_list(self, sql_expr: SQLExpression, cql_expr: object) -> bool:
+        """`_is_single_list_expr`, and a reference to a bound list PARAMETER is its list.
+
+        WP-33: an EMPTY list parameter lowers to a typed empty array (`CAST([] AS
+        INTEGER[])`), which no SQL shape tells apart from a scalar cast, so
+        `(<empty list parameter>) included in {1, 2, 3}` took the ELEMENT overload and
+        answered False. The parameter's declaration says `List<T>` whatever its value: the
+        resolver that lowers the reference (`_parameter_list_reference_ast`) answers the
+        overload too.
+        """
+        return (
+            self._is_single_list_expr(sql_expr, cql_expr)
+            or self._parameter_list_reference_ast(cql_expr) is not None
+        )
+
     def _list_contains_call(
         self,
         list_sql: SQLExpression,
@@ -1414,6 +1586,9 @@ class OperatorsMixin:
         # doctrine extended to the equality/set-op lowering sites).
         left_sql = _coerce_json_list_source(left_sql)
         right_sql = _coerce_json_list_source(right_sql)
+        # FHIR4-72: materialize a correlated list() operand before it becomes
+        # a list-macro argument.
+        left_sql, right_sql = self._hoist_correlated_list_operands(left_sql, right_sql)
         return SQLFunctionCall(name=name, args=[left_sql, right_sql])
 
     def _list_except_call(
@@ -1437,6 +1612,9 @@ class OperatorsMixin:
         # doctrine extended to the equality/set-op lowering sites).
         left_sql = _coerce_json_list_source(left_sql)
         right_sql = _coerce_json_list_source(right_sql)
+        # FHIR4-72: materialize a correlated list() operand before it becomes
+        # a list-macro argument.
+        left_sql, right_sql = self._hoist_correlated_list_operands(left_sql, right_sql)
         return SQLFunctionCall(name=name, args=[left_sql, right_sql])
 
     def _list_intersect_call(
@@ -1460,6 +1638,9 @@ class OperatorsMixin:
         # doctrine extended to the equality/set-op lowering sites).
         left_sql = _coerce_json_list_source(left_sql)
         right_sql = _coerce_json_list_source(right_sql)
+        # FHIR4-72: materialize a correlated list() operand before it becomes
+        # a list-macro argument.
+        left_sql, right_sql = self._hoist_correlated_list_operands(left_sql, right_sql)
         return SQLFunctionCall(name=name, args=[left_sql, right_sql])
 
     def _list_index_of_call(
@@ -1535,6 +1716,9 @@ class OperatorsMixin:
         # doctrine extended to the equality/set-op lowering sites).
         left_sql = _coerce_json_list_source(left_sql)
         right_sql = _coerce_json_list_source(right_sql)
+        # FHIR4-72: materialize a correlated list() operand before it becomes
+        # a list-macro argument.
+        left_sql, right_sql = self._hoist_correlated_list_operands(left_sql, right_sql)
         return SQLFunctionCall(name=name, args=[left_sql, right_sql])
 
     def _infer_static_cql_type_for_logical_operand(self, operand: object) -> str:
@@ -1581,14 +1765,30 @@ class OperatorsMixin:
         if isinstance(operand, Identifier):
             meta = self.context.definition_meta.get(operand.name)
             if meta:
-                # CQL-04 EXPLORER QA-003: a value-bearing primitive define
-                # (`define F: Patient.active`) may be stored as a per-patient
-                # element list (navigation lowering) yet still contribute its
-                # VALUE under CQL 3VL. Fall back to the definition AST's
-                # inferred element type so Boolean values validate; List<Any>
-                # alone must not veto a statically Boolean define.
+                # CQL-04 EXPLORER QA-003 / FHIR4-100: a value-bearing primitive
+                # define (`define F: Patient.active`) may be stored as a
+                # per-patient element list (navigation lowering) yet still
+                # contribute its VALUE under CQL 3VL, so `List<Any>` alone must
+                # not veto a statically Boolean define -- the ELEMENT type is
+                # what every static validator here asks for.
+                #
+                # METADATA FIRST (FHIR4-89/91 gave a navigation define its
+                # element type): a `List<T>` with a real T IS the answer, so the
+                # AST re-derivation is not consulted at all. Only `List<Any>` --
+                # the shapes the typing deliberately leaves untyped -- still
+                # re-derives, and those are exactly:
+                #   * a single-valued navigation (`Patient.active`,
+                #     `Patient.birthDate`, `Patient.gender`,
+                #     `Patient.multipleBirthInteger`): the stored value is a
+                #     one-element list, so the meta cannot say the type, and the
+                #     FHIR schema lookup below supplies the element type;
+                #   * an untypeable chain (`First([Patient]).name.family`),
+                #     which derives nothing and keeps `List<Any>`.
                 cql_type = str(meta.cql_type)
                 if cql_type.startswith("List<"):
+                    declared_element = cql_type[5:-1].strip() if cql_type.endswith(">") else "Any"
+                    if declared_element not in ("", "Any"):
+                        return cql_type
                     ast_defs = getattr(self.context, "_definition_cql_asts", {})
                     ast_def = ast_defs.get(operand.name)
                     if ast_def is not None and ast_def is not operand:
@@ -1637,6 +1837,7 @@ class OperatorsMixin:
                 "isfalse": "Boolean",
                 "alltrue": "Boolean",
                 "anytrue": "Boolean",
+                "empty": "Boolean",
                 "allfalse": "Boolean",
                 "anyfalse": "Boolean",
                 "tostring": "String",
@@ -1734,7 +1935,10 @@ class OperatorsMixin:
                 return "Any"
         if isinstance(operand, UnaryExpression):
             op = operand.operator.lower() if isinstance(operand.operator, str) else operand.operator
-            if op in {"not", "is null", "is not null", "is true", "is false", "exists"}:
+            if op in {
+                "not", "is null", "is not null", "is true", "is false", "exists",
+                "is empty", "is not empty",
+            }:
                 return "Boolean"
             # CQL-04 SKEPTIC QA-001: unary +/-/predecessor of/successor of
             # preserve the operand's static type. Mirror inference.py:1378-1379
@@ -2141,9 +2345,12 @@ class OperatorsMixin:
         if isinstance(node, (DurationBetween, DifferenceBetween)):
             return True
         # CQL §Age family: age operators are duration calculations with the
-        # same scalar-or-interval VARCHAR shape.
-        if isinstance(node, FunctionRef) and node.name.lower() in _CQL_AGE_FUNC_NAMES:
-            return True
+        # same scalar-or-interval VARCHAR shape. The METHOD spelling
+        # (`Patient.ageInYearsAt(asOf) + 1`) is the same operator (WP-29).
+        if isinstance(node, (FunctionRef, MethodInvocation)):
+            _age_name = node.name if isinstance(node, FunctionRef) else node.method
+            if _age_name.lower() in _CQL_AGE_FUNC_NAMES:
+                return True
         # Arithmetic on duration results propagates uncertainty
         if isinstance(node, BinaryExpression) and node.operator in ("+", "-", "*"):
             return (self._is_uncertain_between_expr(node.left, _depth + 1) or
@@ -2211,6 +2418,89 @@ class OperatorsMixin:
             colons = text.count(":")
             return {0: 4, 1: 5, 2: 6}.get(colons), False
         return None
+
+    def _static_time_operand_rank(self, node) -> Optional[int]:
+        """Precision rank of a statically TIME-valued operand (6=second, 7=ms).
+
+        Returns ``None`` for anything that is not provably a Time value at
+        second-or-finer (but no finer than millisecond) precision:
+
+        * Date / DateTime operands — a second-vs-millisecond precision
+          mismatch at a DATE/TIME BOUNDARY is *uncertain* per the official
+          fixture ``CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull``
+          (CQL-16/CQL-03 doctrine), which ``intervalContains`` does not model.
+        * hour/minute-precision Time operands — the CQL comparison of those is
+          *uncertain* (precision mismatch), not a lexicographic verdict; that
+          is an orthogonal, still-unpinned gap.
+        * dynamic expressions whose precision is only known at runtime.
+
+        Within the eligible set every comparison is CERTAIN (CQL 1.5 §Time:
+        "seconds and milliseconds are combined and represented as a Decimal
+        for the purposes of comparison ... When milliseconds are null, they
+        are combined as .0"), which is what makes it safe to hand the
+        comparison to the interval engine.
+        """
+        if isinstance(node, FunctionRef):
+            name = node.name.lower()
+            if name == "timeofday":
+                # CQL-14 SKEPTIC: TimeOfDay() is a second-precision Time.
+                return 6
+            if name != "time":
+                return None
+        elif isinstance(node, DateTimeLiteral):
+            # Only the ``T``-prefixed (time-only) literal form is a Time
+            # value; a plain date/dateTime literal is a Date/DateTime.
+            text = str(node.value or "")
+            if not text.startswith("T"):
+                return None
+            time_text = text[1:]
+            if "." in time_text and len(time_text.split(".", 1)[1].rstrip("Z")) > 3:
+                return None
+        elif isinstance(node, TimeLiteral):
+            text = node.value[1:] if node.value.startswith("T") else node.value
+            if "." in text and len(text.split(".", 1)[1]) > 3:
+                return None
+        else:
+            return None
+        info = self._static_temporal_precision_info(node)
+        if info is None:
+            return None
+        rank, date_only = info
+        if date_only or rank not in (6, 7):
+            return None
+        return rank
+
+    def _is_engine_routed_time_interval_membership(self, point_ast, interval_ast) -> bool:
+        """True when ``point in Interval[..]`` must be answered by the interval engine.
+
+        FHIR4-35: the literal-``Interval`` branch of ``_translate_in_op`` lowers
+        a closed/bounded membership to a raw SQL ``BETWEEN``, which compares the
+        Time spellings LEXICOGRAPHICALLY. ``'T12:00:00' < 'T12:00:00.000'``, so
+        ``@T12:00:00 in Interval[@T12:00:00.000, @T21:59:59.999]`` fell below
+        its own closed low bound and returned FALSE where the combined
+        seconds/milliseconds precision rule (§Time) requires TRUE. The mirror
+        operators (``contains``, ``during``) and every sibling interval
+        predicate already dispatch to ``intervalContains``; only the
+        point-in-interval form was lexicographic.
+
+        The reroute is deliberately narrow: it fires only when the point AND
+        both bounds are statically Time-valued at second-or-finer precision
+        and both bounds are closed (the only shape that reaches the ``BETWEEN``
+        fast path). Numeric/String/dynamic-FHIR operands, Age and Duration
+        uncertainty operands (handled above), Quantity bounds (already
+        engine-routed above), Date/DateTime operands, and hour/minute-precision
+        Time operands keep their existing lowering.
+        """
+        if not isinstance(interval_ast, Interval):
+            return False
+        if not (interval_ast.low_closed and interval_ast.high_closed):
+            return False
+        if interval_ast.low is None or interval_ast.high is None:
+            return False
+        for operand in (point_ast, interval_ast.low, interval_ast.high):
+            if self._static_time_operand_rank(operand) is None:
+                return False
+        return True
 
     def _is_definite_uncertainty_interval_expr(self, node, _depth: int = 0) -> bool:
         """Return true when static duration/difference math is known interval-valued."""
@@ -2382,6 +2672,16 @@ class OperatorsMixin:
             if meta and meta.sql_result_type == "Quantity":
                 return True
             if meta and self._bare_cql_type_name(meta.cql_type) == "Quantity":
+                return True
+            # A scope symbol carrying a statically known CQL type: an aggregate
+            # accumulator bound to its starting value's type (FHIR4-83). Without
+            # this, `aggregate R starting 0 'mg': R + 1 'mg'` could not see that
+            # `R` is a Quantity and the step fell into the DateTime + Quantity
+            # path (dateAddQuantity), answering NULL.
+            _symbol = self.context.lookup_symbol(node.name)
+            if _symbol is not None and self._bare_cql_type_name(
+                getattr(_symbol, "cql_type", None)
+            ) == "Quantity":
                 return True
             # Let-clause alias: look through to the let's CQL AST (CMS156
             # MedicationStrength -> medicationStrengthPerUnit() Quantity).
@@ -2615,8 +2915,20 @@ class OperatorsMixin:
             guard = SQLBinaryOp(operator="OR", left=guard, right=check)
         return guard
 
-    def _translate_between_expression(self, expr: BinaryExpression) -> Optional[SQLExpression]:
-        """Translate CQL between with explicit null-argument and interval rules."""
+    def _translate_between_expression(
+        self, expr: BinaryExpression, strict: bool = False
+    ) -> Optional[SQLExpression]:
+        """Translate CQL between with explicit null-argument and interval rules.
+
+        ``strict`` selects the ``properly between`` form (FHIR4-46): both
+        bounds become EXCLUSIVE. The reference implementation lowers the point
+        form to ``And(Greater, Less)`` where plain ``between`` is
+        ``And(GreaterOrEqual, LessOrEqual)`` (cql-to-elm
+        ``visitBetweenExpression``; pinned by ``ProperlyBetweenTest.kt``), and
+        the interval form to ``ProperIncludedIn`` in the INCLUSIVE bound
+        interval (Appendix B §Between keeps the "during (or included in) with
+        an inclusive interval" reading).
+        """
         if not (
             isinstance(expr.right, BinaryExpression)
             and str(expr.right.operator).lower() == "and"
@@ -2640,16 +2952,18 @@ class OperatorsMixin:
                 ],
             )
             result: SQLExpression = SQLFunctionCall(
-                name="intervalIncludedIn",
+                name="intervalProperlyIncludedIn" if strict else "intervalIncludedIn",
                 args=[value_sql, inclusive_interval],
             )
         else:
+            low_op = ">" if strict else ">="
+            high_op = "<" if strict else "<="
             low_check = self.translate(
-                BinaryExpression(operator=">=", left=expr.left, right=low_ast),
+                BinaryExpression(operator=low_op, left=expr.left, right=low_ast),
                 usage=ExprUsage.BOOLEAN,
             )
             high_check = self.translate(
-                BinaryExpression(operator="<=", left=expr.left, right=high_ast),
+                BinaryExpression(operator=high_op, left=expr.left, right=high_ast),
                 usage=ExprUsage.BOOLEAN,
             )
             result = SQLBinaryOp(operator="AND", left=low_check, right=high_check)
@@ -2660,6 +2974,486 @@ class OperatorsMixin:
             ],
             else_clause=result,
         )
+
+    def _inline_navigation_conforms_to_list(self, expr: BinaryExpression) -> bool | None:
+        """FHIR4-90: does an inline NAVIGATION conform to a ``List<T>`` target?
+
+        ``Patient.name.given as List<String>`` asks whether a navigation is the list the FHIR
+        schema already says it is, so the answer is static: True / False when the schema types
+        the navigation as a multi-valued element whose element type conforms / does not conform
+        to ``T``. None for anything else — a define reference (its own declared type decides),
+        a single-valued path, a chain the schema cannot type — so those keep the runtime check.
+        """
+        if isinstance(expr.left, Identifier):
+            return None
+        target_name = str(self._type_specifier_name(expr.right) or "")
+        if not target_name.startswith("List<"):
+            return None
+        # ``_navigation_list_element_type`` is defined on the LIBRARY translator's inference
+        # mixin and reads nothing but ``self._context``. The expression translator holds that
+        # very context as ``self.context``, so the one definition is called through a
+        # one-attribute view of it instead of being copied here.
+        from ...translator.inference import InferenceMixin
+
+        element = InferenceMixin._navigation_list_element_type(
+            SimpleNamespace(_context=self.context), expr.left
+        )
+        if element is None:
+            return None
+        return self._structural_type_conforms(f"List<{element}>", target_name)
+
+    # ------------------------------------------------------------------
+    # A list type over a navigation the schema cannot type (WP-22)
+    # ------------------------------------------------------------------
+
+    def _navigation_collection_kind(self, navigation: Any) -> Optional[str]:
+        """``"list"``, ``"scalar"`` or ``"choice-list"``: what a navigation holds.
+
+        ``argument_type`` answers ``"list"`` for a multi-valued element the schema types
+        (``Patient.name.given``) and ``"scalar"`` for one that holds a single value, a choice
+        included (``Patient.gender``, ``Patient.deceased``). When it cannot type the chain at all
+        — a choice reached THROUGH a repeated element (``Patient.extension.value``) — the FHIR
+        schema still says whether the PATH repeats, and when it does the value is a list whose
+        element types only the data knows: ``"choice-list"``. None when even that is unknown.
+        """
+        from ...translator.argument_types import _base_type, _root_type, argument_type
+        from ...translator.overload import ChoiceType, ListType, NamedType
+        from ...translator.type_map import property_chain_parts
+
+        static = argument_type(self.context, navigation)
+        if isinstance(static, ListType):
+            return "list"
+        if isinstance(static, (NamedType, ChoiceType)):
+            return "scalar"
+        root, parts = property_chain_parts(navigation)
+        if not root or not parts:
+            return None
+        root_type = _root_type(self.context, root)
+        schema = getattr(self.context, "fhir_schema", None)
+        if root_type is None or schema is None:
+            return None
+        repeats = schema.is_multi_valued_element(
+            _base_type(self.context, root_type.name), ".".join(parts)
+        )
+        return "choice-list" if repeats else None
+
+    def _runtime_list_type_answer(
+        self, expr: BinaryExpression
+    ) -> Optional[Tuple[SQLExpression, SQLExpression]]:
+        """WP-22: ``(is-check, the value when it holds)`` for ``X is/as <type>`` over a
+        navigation the schema cannot type as a plain list.
+
+        The reference engine decides a ``List<T>`` target from the ELEMENTS, and a list is never
+        a non-list type. The lowering this replaces probed the FIRST element as JSON, which
+        crashed on a plain string and answered that one element as the whole list.
+
+        None when nothing here applies: a reference whose list type is known (FHIR4-90 and WP-20
+        answered before this), a source that is not a navigation, a chain the schema cannot place.
+        """
+        target_name = str(self._type_specifier_name(expr.right) or "")
+        navigation = expr.left
+        if isinstance(navigation, Identifier):
+            if self._declared_list_type(navigation)[0]:
+                return None
+            # `define "ExtV": Patient.extension.value` declares `List<Any>`: the navigation it
+            # names is what decides, for the check and for the value alike.
+            navigation = self._navigation_define_body(navigation)
+        if not isinstance(navigation, Property):
+            return None
+        kind = self._navigation_collection_kind(navigation)
+        if kind is None:
+            return None
+        if not target_name.startswith("List<"):
+            if kind == "scalar":
+                return None
+            # a list is never a Quantity, a String, an Interval, ...
+            return SQLLiteral(value=False), SQLNull()
+        if kind == "scalar":
+            # one element is never a list, whatever the target's element type
+            return SQLLiteral(value=False), SQLNull()
+        if kind != "choice-list":
+            return None
+        element_type = getattr(expr.right, "element_type", None)
+        element_name = str(self._type_specifier_name(element_type) or "") if element_type else ""
+        if not element_name or "<" in element_name or "{" in element_name:
+            # a choice, tuple or list ELEMENT has no single runtime name to match
+            return None
+        list_value = _promote_fhirpath_text_list(
+            self.translate(navigation, usage=ExprUsage.SCALAR)
+        )
+        if not (
+            isinstance(list_value, SQLFunctionCall)
+            and list_value.name == "from_json"
+            and len(list_value.args) == 2
+            and isinstance(list_value.args[0], SQLFunctionCall)
+            and list_value.args[0].name == "fhirpath"
+            and len(list_value.args[0].args) == 2
+            and isinstance(list_value.args[0].args[1], SQLLiteral)
+        ):
+            return None
+        if element_name.rsplit(".", 1)[-1] == "Any":
+            return SQLUnaryOp(operator="IS NOT NULL", operand=list_value, prefix=False), list_value
+        # The FHIRPath engine types the elements: a parallel list of runtime type names, taken
+        # from the same resource and path as the values. The transported text is no evidence —
+        # `valueString '5'` and `valueInteger 5` both travel as `'5'`.
+        source, path = list_value.args[0].args
+        element_types = SQLFunctionCall(
+            name="from_json",
+            args=[
+                SQLFunctionCall(
+                    name="fhirpath",
+                    args=[source, SQLLiteral(value=f"{path.value}.type().name")],
+                ),
+                list_value.args[1],
+            ],
+        )
+        accepted = SQLArray(
+            elements=[SQLLiteral(value=name) for name in _fhir_runtime_type_names(element_name)]
+        )
+        undecided = SQLFunctionCall(
+            name="len",
+            args=[
+                SQLFunctionCall(
+                    name="list_filter",
+                    args=[
+                        element_types,
+                        SQLLambda(
+                            param="element_type",
+                            body=SQLUnaryOp(
+                                operator="IS NULL",
+                                operand=SQLIdentifier(name="element_type"),
+                                prefix=False,
+                            ),
+                        ),
+                    ],
+                )
+            ],
+        )
+        outside = SQLFunctionCall(
+            name="len",
+            args=[
+                SQLFunctionCall(
+                    name="list_filter",
+                    args=[
+                        element_types,
+                        SQLLambda(
+                            param="element_type",
+                            body=SQLUnaryOp(
+                                operator="NOT",
+                                operand=SQLFunctionCall(
+                                    name="list_has",
+                                    args=[accepted, SQLIdentifier(name="element_type")],
+                                ),
+                                prefix=True,
+                            ),
+                        ),
+                    ],
+                )
+            ],
+        )
+        # The reference's order: a null list is not a list of T; an EMPTY list is List<Any>
+        # only (its element type is erased — no fixture pins this, the branch is the data's);
+        # an undecided element answers null; an element outside the family answers false.
+        check = SQLCase(
+            when_clauses=[
+                (SQLUnaryOp(operator="IS NULL", operand=list_value, prefix=False), SQLLiteral(value=False)),
+                (
+                    SQLBinaryOp(
+                        operator="=",
+                        left=SQLFunctionCall(name="len", args=[list_value]),
+                        right=SQLLiteral(value=0),
+                    ),
+                    SQLLiteral(value=False),
+                ),
+                (SQLBinaryOp(operator=">", left=undecided, right=SQLLiteral(value=0)), SQLNull()),
+                (SQLBinaryOp(operator="=", left=outside, right=SQLLiteral(value=0)), SQLLiteral(value=True)),
+            ],
+            else_clause=SQLLiteral(value=False),
+        )
+        return check, SQLCase(when_clauses=[(check, list_value)], else_clause=SQLNull())
+
+    # ------------------------------------------------------------------
+    # A list-typed define reference is its list (WP-20)
+    # ------------------------------------------------------------------
+
+    def _declared_list_type(self, node: Any) -> tuple[str, Any, Any]:
+        """``(List<T>, definition meta, parameter)`` that a reference declares.
+
+        Empty type when the reference is not a define or parameter whose type is a known
+        list: ``List<Any>`` says nothing about the elements, so the runtime check decides.
+        """
+        if not isinstance(node, Identifier) or node.name in (getattr(self.context, "includes", None) or {}):
+            return "", None, None
+        meta = self.context.definition_meta.get(node.name)
+        parameter = None
+        if meta is not None:
+            declared = str(getattr(meta, "cql_type", "") or "")
+        else:
+            parameter = (getattr(self.context, "parameters", None) or {}).get(node.name)
+            if parameter is None:
+                return "", None, None
+            declared = str(getattr(parameter, "cql_type", "") or "")
+        known = (
+            declared.startswith("List<") and declared.endswith(">")
+            and declared[5:-1].strip() not in ("", "Any", "any")
+        )
+        return (declared, meta, parameter) if known else ("", None, None)
+
+    def _list_typed_reference(self, expr: BinaryExpression) -> tuple[bool, SQLExpression] | None:
+        """WP-20: does a DEFINE or PARAMETER reference conform to a ``List<T>`` target, and
+        what is its list?
+
+        A define reference has one declared CQL type, so ``"G" is List<String>`` is a static
+        question and ``"G" as List<String>`` is the define's LIST — the value its CTE already
+        holds. The runtime check this replaces re-translated the define's BODY as a SCALAR
+        (its first element): an empty navigation define answered ``is`` FALSE and ``as`` NULL
+        although an empty list IS a ``List<String>`` (only null is not), and an element-rows
+        define hit "More than one row returned by a subquery".
+
+        Returns ``(conforms, list_value)``, or None when the reference's type is not
+        statically a known list (``List<Any>``, a single value, a library-qualified name),
+        so those keep the runtime check.
+        """
+        target_name = str(self._type_specifier_name(expr.right) or "")
+        if not target_name.startswith("List<"):
+            return None
+        declared, meta, parameter = self._declared_list_type(expr.left)
+        if not declared:
+            return None
+        if not self._structural_type_conforms(declared, target_name):
+            return False, SQLNull()
+        node = expr.left
+        if parameter is not None:
+            value = self.translate(node, usage=ExprUsage.SCALAR)
+        elif getattr(meta, "has_resource", False):
+            value = self._list_operator_full_list_source(node)
+        elif getattr(meta, "stores_list_value", False):
+            # One row per patient whose value column IS the element list.
+            value = self.translate(node, usage=ExprUsage.SCALAR)
+        elif meta.shape == RowShape.PATIENT_MULTI_VALUE:
+            value = self._multi_row_define_list(node)
+        else:
+            return None
+        if value is None:
+            return None
+        # The value is a LIST. Say so on the node: a consumer that keys on the SQL shape
+        # ("a subquery is rows") would wrap this one-row list lookup into a list of one list.
+        value.result_type = declared
+        return True, value
+
+    def _list_cast_source(self, node: Any, *, inline: bool = False) -> Any:
+        """WP-20: what a CONSUMER sees of ``X as List<T>`` on a define or parameter reference.
+
+        ``X`` itself when the declared type conforms to ``T`` — the cast is the identity —
+        and a typed null when it does not. Every list consumer already has a define-reference
+        path (FHIR4-65/70/109) and reads the same list as the bare spelling. Handed the
+        cast's SQL instead, it keyed on the shape ("a subquery is rows") and wrapped the
+        one-row list lookup into a list of one list: ``Count`` answered 1, ``First`` the whole
+        list, ``IndexOf`` -1 and ``exists`` TRUE for an empty list.
+
+        ``inline`` — a QUERY SOURCE may also be a cast on an inline navigation
+        (``from (Patient.name.given as List<String>) Y where …``). The query layer recognises
+        a list source by the function it lowers to, and the cast lowers to one that list does
+        not name, so the query dropped its ``where`` (WP-36). Unwrapped, the source takes the
+        bare navigation's own per-element path. Off for operand positions: there the cast's
+        own lowering (FHIR4-90) is the right value.
+
+        None — keep the cast — for a strict ``cast`` (it has to raise on a mismatch) and for
+        anything that is not a list cast on a statically list-typed source.
+        """
+        if not (isinstance(node, BinaryExpression) and node.operator == "as" and not getattr(node, "strict", False)):
+            return None
+        if not isinstance(node.right, ListTypeSpecifier):
+            return None
+        target_name = str(self._type_specifier_name(node.right) or "")
+        declared, _meta, _parameter = self._declared_list_type(node.left)
+        if not target_name:
+            return None
+        if declared:
+            conforms = self._structural_type_conforms(declared, target_name)
+        elif inline:
+            conforms = self._inline_navigation_conforms_to_list(node)
+        else:
+            return None
+        if conforms is None:
+            return None
+        if conforms:
+            return node.left
+        return BinaryExpression(operator="as", strict=False, left=Literal(value=None), right=node.right)
+
+    def _with_list_cast_sources(self, expr: BinaryExpression) -> BinaryExpression:
+        left = self._list_cast_source(expr.left)
+        right = self._list_cast_source(expr.right)
+        if left is None and right is None:
+            return expr
+        return dataclasses.replace(
+            expr, left=expr.left if left is None else left, right=expr.right if right is None else right
+        )
+
+    # ------------------------------------------------------------------
+    # A navigation define reference is the navigation it names (FHIR4-105)
+    # ------------------------------------------------------------------
+
+    #: Comparisons that are defined for two lists (element by element), never for a list and a single value.
+    _LIST_COMPARISONS = frozenset({"=", "!=", "<>", "~", "!~"})
+
+    def _navigation_define_body(self, node: Any, depth: int = 0) -> Any:
+        """The navigation behind the define ``node`` names, following define aliases (``define G2: "G"``).
+
+        Only a navigation of a RESOURCE is meant. A define that merely names an INCLUDED library's
+        define (``define "Initial Population": AHA."Is Adults ..."``) is also a ``Property`` — its
+        source is the library alias — but it is not a navigation, so it is left alone: measures
+        alias included defines on every page, and inlining them rewrote the SQL of measures this
+        card has nothing to do with (FHIR4-105).
+        """
+        if not isinstance(node, Identifier) or depth > 3:
+            return None
+        body = self._definition_source_ast(node.name, node)
+        if isinstance(body, Identifier) and body.name != node.name:
+            return self._navigation_define_body(body, depth + 1)
+        if not isinstance(body, Property):
+            return None
+        root: Any = body
+        while isinstance(root, Property):
+            root = root.source
+        if isinstance(root, Identifier) and root.name in (getattr(self.context, "includes", None) or {}):
+            return None
+        return body
+
+    @staticmethod
+    def _cql_type_text(cql_type: Any) -> str:
+        """A CQL type in the spelling an author uses: ``String``, ``FHIR.HumanName``, ``List<String>``."""
+        from ...translator.inference import FHIR_TYPE_TO_CQL_TYPE
+        from ...translator.overload import ListType, NamedType
+
+        if isinstance(cql_type, ListType):
+            return f"List<{OperatorsMixin._cql_type_text(cql_type.element)}>"
+        if isinstance(cql_type, NamedType):
+            return FHIR_TYPE_TO_CQL_TYPE.get(cql_type.name, cql_type.name)
+        return str(getattr(cql_type, "name", None) or cql_type)
+
+    def _navigation_holds_one_element(self, body: Property) -> bool:
+        """Whether the FHIR schema gives this navigation at most ONE element (``Patient.gender``)."""
+        from ...translator.argument_types import argument_type
+        from ...translator.overload import NamedType
+
+        return isinstance(argument_type(self.context, body), NamedType)
+
+    def _as_scalar_navigation(self, node: Any) -> Any:
+        """A define reference whose navigation holds at most ONE element, as that navigation.
+
+        ``define Gen: Patient.gender`` is a ``String`` in CQL: ``gender`` is 0..1 in the FHIR schema. Like
+        every navigation define it is stored as a one-row list, so a reference that reaches a consumer
+        undecoded is a list there (``upper(VARCHAR[])``, a list equality against a string). The define's
+        BODY is returned instead, so the reference translates exactly as the inline ``Patient.gender``
+        does. None for anything else: a multi-valued navigation (that IS a list), a navigation the schema
+        cannot type (a choice), or an operand that is not a define reference.
+        """
+        body = self._navigation_define_body(node)
+        if body is None or not self._navigation_holds_one_element(body):
+            return None
+        return body
+
+    def _with_scalar_navigations(self, expr: BinaryExpression) -> BinaryExpression:
+        left = self._as_scalar_navigation(expr.left)
+        right = self._as_scalar_navigation(expr.right)
+        if left is None and right is None:
+            return expr
+        return dataclasses.replace(
+            expr, left=expr.left if left is None else left, right=expr.right if right is None else right
+        )
+
+    def _navigation_define_list_type(self, node: Any) -> str | None:
+        """``List<T>`` when ``node`` names a navigation define that is a list in CQL; else None."""
+        body = self._navigation_define_body(node)
+        if body is None:
+            return None
+        from ...translator.argument_types import argument_type
+        from ...translator.overload import ListType
+
+        cql_type = argument_type(self.context, body)
+        if isinstance(cql_type, ListType):
+            return self._cql_type_text(cql_type)
+        declared = str(getattr(self.context.definition_meta.get(node.name), "cql_type", "") or "")
+        # ``List<Any>`` is the placeholder every navigation define carries when nothing better is known.
+        return declared if declared.startswith("List<") and declared != "List<Any>" else None
+
+    def _static_single_value_type(self, node: Any) -> str | None:
+        """The CQL type of an operand that is statically ONE value; None when that is not known."""
+        if isinstance(node, Literal):
+            return str(node.type) if node.type in ("String", "Integer", "Long", "Decimal", "Boolean") else None
+        if isinstance(node, Quantity):
+            return "Quantity"
+        if isinstance(node, DateTimeLiteral):
+            value = str(node.value)
+            return "Time" if value.startswith("T") else "DateTime" if "T" in value else "Date"
+        if isinstance(node, TimeLiteral):
+            return "Time"
+        if isinstance(node, Property):
+            from ...translator.argument_types import argument_type
+            from ...translator.overload import NamedType
+
+            cql_type = argument_type(self.context, node)
+            return self._cql_type_text(cql_type) if isinstance(cql_type, NamedType) else None
+        if isinstance(node, Identifier):
+            declared = str(getattr(self.context.definition_meta.get(node.name), "cql_type", "") or "")
+            if declared and not declared.startswith(("List<", "Interval<", "Choice<", "Tuple")) and declared != "Any":
+                return declared
+        if isinstance(node, BinaryExpression) and str(node.operator) == "as":
+            if isinstance(node.left, Literal) and node.left.value is None:
+                target = str(self._type_specifier_name(node.right) or "").rsplit(".", 1)[-1]
+                return target or None
+        return None
+
+    @staticmethod
+    def _comparison_operand_text(node: Any) -> str:
+        """An operand as its author wrote it: ``"Given"``, ``Patient.gender``, ``'Jane'``, ``@1980``."""
+        if isinstance(node, Identifier):
+            return f'"{node.name}"' if node.quoted else node.name
+        if isinstance(node, Property):
+            root, parts = node, []
+            while isinstance(root, Property):
+                parts.append(root.path)
+                root = root.source
+            return ".".join([str(getattr(root, "name", "?"))] + parts[::-1])
+        if isinstance(node, Literal):
+            if isinstance(node.value, str):
+                return repr(node.value)
+            return str(node.value).lower() if isinstance(node.value, bool) else str(node.value)
+        if isinstance(node, (DateTimeLiteral, TimeLiteral)):
+            return f"@{node.value}"
+        if isinstance(node, Quantity):
+            return f"{node.value} '{node.unit}'"
+        if isinstance(node, BinaryExpression) and str(node.operator) == "as":
+            return "null" if isinstance(node.left, Literal) and node.left.value is None else "the cast"
+        return "the operand"
+
+    def _reject_list_against_single_value(self, expr: BinaryExpression) -> None:
+        """A list compared with a single value is a static type error, said at translate time.
+
+        CQL has no implicit conversion between a list and one element, so ``Given = 'Jane'`` with
+        ``define Given: Patient.name.given`` has no overload. It used to be emitted as
+        ``CQLListEqualEq(<list>, 'Jane')`` and to fail at run time with
+        ``No function matches ... array_length(STRING_LITERAL)``. The message names both operand types.
+        Nothing is rejected when either operand's static type is unknown.
+        """
+        left = self._navigation_define_list_type(expr.left)
+        right = self._navigation_define_list_type(expr.right)
+        if (left is None) == (right is None):
+            return
+        list_is_left = left is not None
+        list_node, list_type, peer = (expr.left, left, expr.right) if list_is_left else (expr.right, right, expr.left)
+        peer_type = self._static_single_value_type(peer)
+        if peer_type is None:
+            return
+        sides = ("left", "right") if list_is_left else ("right", "left")
+        raise TranslationError(
+            f"CQL '{expr.operator}' cannot compare a list with a single value: the {sides[0]} operand "
+            f"{self._comparison_operand_text(list_node)} is {list_type} and the {sides[1]} operand "
+            f"{self._comparison_operand_text(peer)} is {peer_type}. A list is compared with a list, "
+            "element by element; to compare one element, select it first (First, Last or an indexer)."
+        )
+
 
     def _translate_binary_expression(self, expr: BinaryExpression, boolean_context: bool = False) -> SQLExpression:
         """
@@ -2672,6 +3466,15 @@ class OperatorsMixin:
         - IN operator -> left is SCALAR, right is LIST
         """
         operator = expr.operator.lower() if isinstance(expr.operator, str) else expr.operator
+        # FHIR4-105: a reference to a define whose navigation holds at most one element
+        # is that navigation; a list compared with a single value is a typed error.
+        expr = self._with_scalar_navigations(expr)
+        # WP-20: for every operator but the type operators themselves, `X as List<T>` on a
+        # reference is X (so a list compared with a single value is still the typed error).
+        if not isinstance(expr.right, _STRUCTURAL_TYPE_SPECIFIER_TYPES):
+            expr = self._with_list_cast_sources(expr)
+        if operator in self._LIST_COMPARISONS:
+            self._reject_list_against_single_value(expr)
 
         # Handle "duration in <unit> of <interval>" pattern before translating operands.
         # Parser produces: BinaryExpression(left=Identifier('duration'), operator='in',
@@ -2698,6 +3501,24 @@ class OperatorsMixin:
         # Must be handled BEFORE generic operand translation because the right operand
         # is a NamedTypeSpecifier that translates to SQLNull() in the generic path.
         if operator == "is" and isinstance(expr.right, _STRUCTURAL_TYPE_SPECIFIER_TYPES):
+            # FHIR4-90: `Patient.name.given is List<String>` is answered by the schema.
+            conforms = self._inline_navigation_conforms_to_list(expr)
+            if conforms is not None:
+                return SQLLiteral(value=bool(conforms))
+            # WP-20: `"G" is List<String>` asks for the define's declared type. An empty
+            # list is still a list — only null is not.
+            reference = self._list_typed_reference(expr)
+            if reference is not None:
+                conforms, value = reference
+                if not conforms:
+                    return SQLLiteral(value=False)
+                return SQLUnaryOp(operator="IS NOT NULL", operand=value, prefix=False)
+            # WP-22: a list type over a navigation the schema cannot type is decided by the
+            # elements; a list is never a non-list type. The check below probed the FIRST
+            # element as JSON and crashed on a plain string.
+            runtime = self._runtime_list_type_answer(expr)
+            if runtime is not None:
+                return runtime[0]
             return self._translate_is_type_check(expr)
 
         # CQL §12.1: Tuple equality/inequality requires element-wise comparison
@@ -2721,8 +3542,11 @@ class OperatorsMixin:
 
         # CQL `between` uses `and` as a bound separator, not as a logical
         # operator. Lower it before translating the synthetic right-side node.
-        if operator == "between":
-            between_result = self._translate_between_expression(expr)
+        # `properly between` (FHIR4-46) is the exclusive-bounds form.
+        if operator in ("between", "properly between"):
+            between_result = self._translate_between_expression(
+                expr, strict=operator == "properly between"
+            )
             if between_result is not None:
                 return between_result
 
@@ -2795,6 +3619,33 @@ class OperatorsMixin:
                     f"conversion"
                 )
 
+        # FHIR4-70: CQL 1.5 Appendix B defines NO list arithmetic. `Add` (§9.1),
+        # `Subtract` (§9.2), `Multiply` (§9.3), `Divide` (§9.4), `Truncated
+        # Divide` (§9.5), `Modulo` (§9.6) and `Power` (§9.9) every one takes
+        # SCALAR operands (Integer/Long/Decimal/Quantity and, for Add/Subtract,
+        # a temporal left operand with a time-valued Quantity right). There is
+        # no `List<T>` signature and no element-wise promotion rule, so a
+        # list-valued operand is a SEMANTIC error — the reference engine raises
+        # InvalidOperatorArgument rather than producing anything.
+        #
+        # Before this guard a multi-row element-rows define
+        # (`define Nums: ([Condition] C return 1) X`) reached arithmetic as the
+        # SCALAR `LIMIT 1` lookup and silently computed over ONE element
+        # (`"Nums" + 1` -> 2.0 for a two-element list) — a SILENT WRONG ANSWER
+        # that reads as correct whenever the list happens to hold one element.
+        # Elementwise semantics are NOT invented here: CQL defines none.
+        if operator in ("+", "-", "*", "/", "^", "div", "mod", "%"):
+            for _operand in (expr.left, expr.right):
+                if self._multi_row_define_list(_operand) is not None:
+                    raise TranslationError(
+                        f"CQL arithmetic operator '{operator}' has no list "
+                        f"operand signature (CQL 1.5 Appendix B: Add/Subtract/"
+                        f"Multiply/Divide/TruncatedDivide/Modulo/Power take "
+                        f"scalar operands); a multi-row list-valued define must "
+                        f"be reduced to a scalar (e.g. with an aggregate or "
+                        f"Count/First) before arithmetic"
+                    )
+
         if operator == "implies":
             self._validate_boolean_operand(expr.left, operator)
             self._validate_boolean_operand(expr.right, operator)
@@ -2855,22 +3706,75 @@ class OperatorsMixin:
         }:
             def _is_query_list_source(node: object) -> bool:
                 source = self._definition_ast_for_identifier(node) or node
-                return isinstance(source, Query) and self._is_list_typed_ast(source)
+                if not isinstance(source, Query) or not self._is_list_typed_ast(source):
+                    return False
+                # A list-accumulator aggregate is already ONE list value per patient. Its
+                # single row must not be coerced rows-to-list again, or every membership test
+                # sees a one-element list of the whole list (FHIR4-73).
+                aggregate = getattr(source, "aggregate", None)
+                return aggregate is None or not _fold_start_is_typed_list(aggregate)
 
             if _is_query_list_source(expr.left):
                 left = _coerce_query_rows_to_list(left)
             if _is_query_list_source(expr.right):
                 right = _coerce_query_rows_to_list(right)
 
+            # FHIR4-70: a multi-row element-rows define (`define Ids:
+            # ([Condition] C return C.id) X`) reaches this point as the SCALAR
+            # `LIMIT 1` lookup, so every list consumer below saw a VARCHAR
+            # instead of a list — `array_length(VARCHAR)` binder errors for
+            # `=`/`!=`/`~`/`includes`, and silent one-row answers for
+            # First/Last/IndexOf/arithmetic (guarded separately). Materialize
+            # the whole per-patient element list HERE, once, so each operator
+            # keeps its own (already correct) list lowering — the FHIR4-65
+            # doctrine: consumers materialize, the define keeps its row CTE.
+            #
+            # `in`/`contains` are excluded: they already run the identical
+            # FHIR4-65 gate inside `_translate_in_op`/`_translate_contains_op`,
+            # and duplicating it here would re-shape their tested SQL.
+            # `union`/`intersect`/`except` are excluded too: set operations own
+            # their element-rows conversion via `_setop_operand_as_list`
+            # (CQL-19 EXPLORER QA-001, FHIR4-67).
+            if operator in {
+                "=", "!=", "<>", "~", "!~", "equivalent", "not equivalent",
+                "includes", "included in",
+                "properly includes", "properly included in",
+            }:
+                _multi_row_left = self._multi_row_define_list(expr.left)
+                if _multi_row_left is not None:
+                    left = _multi_row_left
+                _multi_row_right = self._multi_row_define_list(expr.right)
+                if _multi_row_right is not None:
+                    right = _multi_row_right
+
+                # FHIR4-72: hoist HERE, before the operator-specific
+                # lowering, so every consumer of these operands agrees — the
+                # audit wrapper re-uses them as evidence (`audit_comparison`),
+                # and `properly includes` repeats them in its length
+                # comparison. Hoisting later (inside the list macro helpers)
+                # would still leave the correlated list() aggregates in those
+                # re-uses, which is the defect this rule exists to remove.
+                left, right = self._hoist_correlated_list_operands(left, right)
+
         # CQL §12.3: between — `X between low and high` → `X >= low and X <= high`
-        if operator == "between":
+        # (`properly between` — FHIR4-46 — uses the exclusive comparisons).
+        if operator in ("between", "properly between"):
             if isinstance(right, SQLBinaryOp) and right.operator.upper() == "AND":
+                strict = operator == "properly between"
                 low_check = self.translate(
-                    BinaryExpression(operator=">=", left=expr.left, right=expr.right.left),
+                    BinaryExpression(
+                        operator=">" if strict else ">=",
+                        left=expr.left,
+                        right=expr.right.left,
+                    ),
                     usage=ExprUsage.BOOLEAN,
                 )
                 high_check = self.translate(
-                    BinaryExpression(operator="<=", left=expr.left, right=expr.right.right),
+                    BinaryExpression(
+                        operator="<" if strict else "<=",
+                        left=expr.left,
+                        right=expr.right.right,
+                    ),
                     usage=ExprUsage.BOOLEAN,
                 )
                 return SQLBinaryOp(
@@ -2915,6 +3819,17 @@ class OperatorsMixin:
                         when_clauses=[(check, value)],
                         else_clause=failure,
                     )
+
+                # WP-22: a list type over a navigation the schema cannot type is decided by the
+                # elements, and a list is never a non-list type — so this comes before every
+                # branch that reads the operand as one value (the Period-to-Interval
+                # conversion below read a plain string as JSON and crashed the whole query).
+                # It answers only for a navigation; a reference whose list type is known,
+                # a typed empty list and a scalar keep their branches below.
+                runtime = self._runtime_list_type_answer(expr)
+                if runtime is not None:
+                    is_check, as_value = runtime
+                    return _strict_cast_result(as_value, is_check)
 
                 if (
                     isinstance(expr.right, ListTypeSpecifier)
@@ -3173,6 +4088,26 @@ class OperatorsMixin:
                 if isinstance(left, SQLFunctionCall) and left.name == "CQLMessage":
                     return _strict_cast_result(left)
 
+                # FHIR4-90: an inline navigation cast to the list type it already has IS
+                # that list. The runtime check below tested the FIRST element's JSON for a
+                # `resourceType` (a crash on a plain string) and would have kept only that
+                # element even if it had not.
+                conforms = self._inline_navigation_conforms_to_list(expr)
+                if conforms is not None:
+                    if not conforms:
+                        return _strict_cast_result(SQLNull(), SQLLiteral(value=False))
+                    list_value = _promote_fhirpath_text_list(left)
+                    if list_value is not left or _is_list_returning_sql(left):
+                        return _strict_cast_result(list_value, SQLLiteral(value=True))
+                # WP-20: a list-typed define reference cast to a list type IS the define's
+                # list when the types conform and null when they do not — never a scalar
+                # re-translation of its first element.
+                reference = self._list_typed_reference(expr)
+                if reference is not None:
+                    conforms, list_value = reference
+                    if not conforms:
+                        return _strict_cast_result(SQLNull(), SQLLiteral(value=False))
+                    return _strict_cast_result(list_value, SQLLiteral(value=True))
                 type_check = self._translate_is_type_check(
                     BinaryExpression(operator="is", left=expr.left, right=expr.right)
                 )
@@ -3342,6 +4277,12 @@ class OperatorsMixin:
                 )
             from ._utils import _promote_fhirpath_text_list as _promote
             list_sql = _promote(list_sql)
+            # FHIR4-65: multi-row list-valued define containers are scalar
+            # `LIMIT 1` lookups — equivalence membership must see the whole
+            # list, exactly like the `in` / `contains` paths.
+            _equiv_container = self._multi_row_define_list(list_ast)
+            if _equiv_container is not None:
+                list_sql = _equiv_container
             return self._list_contains_call(
                 list_sql, elem_sql, list_ast, elem_ast, equivalent=True
             )
@@ -3480,6 +4421,12 @@ class OperatorsMixin:
         if operator == "intersect":
             return self._translate_intersect_op(operator, left, right, expr)
         if operator == "except":
+            # FHIR4-67: `except` is the LIST overload (CQL 1.5 Appendix B,
+            # List Operators: `except(left List<T>, right List<T>) List<T>`).
+            # A multi-row element-rows define operand is materialized into its
+            # per-patient element list first — the same gate the membership
+            # operators (FHIR4-65) and `union`/`intersect` use.
+            left, right = self._setop_operands_as_lists(left, right, expr)
             left, right = self._promote_list_setop_scalar_operands(left, right, expr)
             if self._is_list_operands(left, right, expr):
                 if isinstance(right, SQLNull):
@@ -3548,8 +4495,8 @@ class OperatorsMixin:
                 left = _promote_fhirpath_text_list(left)
                 right = _promote_fhirpath_text_list(right)
             if self._is_list_operands(left, right, expr):
-                left_is_list = self._is_single_list_expr(left, getattr(expr, 'left', None))
-                right_is_list = self._is_single_list_expr(right, getattr(expr, 'right', None))
+                left_is_list = self._operand_is_a_list(left, getattr(expr, 'left', None))
+                right_is_list = self._operand_is_a_list(right, getattr(expr, 'right', None))
                 if left_is_list and not right_is_list:
                     # List includes element. CQL 1.5 §10.10 prose calls this
                     # a synonym of contains, but the OFFICIAL fixtures pin
@@ -3679,8 +4626,8 @@ class OperatorsMixin:
                 left = _promote_fhirpath_text_list(left)
                 right = _promote_fhirpath_text_list(right)
             if self._is_list_operands(left, right, expr):
-                left_is_list = self._is_single_list_expr(left, getattr(expr, 'left', None))
-                right_is_list = self._is_single_list_expr(right, getattr(expr, 'right', None))
+                left_is_list = self._operand_is_a_list(left, getattr(expr, 'left', None))
+                right_is_list = self._operand_is_a_list(right, getattr(expr, 'right', None))
                 if right_is_list and not left_is_list:
                     # Element included in list. Like `includes`, the OFFICIAL
                     # fixtures pin uncertainty semantics over the §10.11
@@ -3754,7 +4701,7 @@ class OperatorsMixin:
             # compared array_length(list) > array_length('Kim' literal).
             # Widen the recognition with _is_list_returning_sql.
             def _properly_is_list(node_sql, node_ast):
-                return self._is_single_list_expr(node_sql, node_ast) or _is_list_returning_sql(node_sql)
+                return self._operand_is_a_list(node_sql, node_ast) or _is_list_returning_sql(node_sql)
 
             # CQL-19 SKEPTIC QA-004: a dynamic multi-valued FHIR property
             # operand lowers to scalar fhirpath_text (first-node truncation),
@@ -3782,18 +4729,25 @@ class OperatorsMixin:
                 right_is_list = _properly_is_list(right, getattr(expr, 'right', None))
                 left_is_null = isinstance(left, SQLNull) or (isinstance(left, SQLLiteral) and left.value is None) or self._is_static_null_case(left)
                 right_is_null = isinstance(right, SQLNull) or (isinstance(right, SQLLiteral) and right.value is None) or self._is_static_null_case(right)
-                # CQL §20 List Properly Includes: "For the list-list overload, if
-                # either argument is null, the result is null." Detect typed-null
-                # list operands (translated to `CASE WHEN FALSE THEN NULL ELSE
-                # NULL END`) so the array_length comparison does not silently
-                # short-circuit to FALSE.
-                if left_is_list and left_is_null:
+                # CQL §10.19 List Properly Includes: "For the list-list
+                # overload, if either argument is null, the result is null."
+                # Null propagation is scoped to THAT overload — the spec gives
+                # the list-singleton overload no null-propagation clause
+                # ("returns true if the list contains (i.e. includes) the
+                # element, and it is not the only element in the list"), and
+                # §10.1 Contains pins the consequence for a null list: "If the
+                # first argument is null, the result is false." So a NULL LIST
+                # against a SCALAR peer is FALSE (fixtures
+                # ProperContains1/ProperIn1), and only a null LIST-LIST pair
+                # is NULL. Detect typed-null lists (translated to `CASE WHEN
+                # FALSE THEN NULL ELSE NULL END`) so the array_length
+                # comparison does not silently short-circuit.
+                if left_is_list and right_is_list and (left_is_null or right_is_null):
                     return SQLNull()
-                if right_is_list and right_is_null:
-                    return SQLNull()
-                if left_is_null:
-                    return SQLNull()
-                if right_is_null and right_is_list:
+                if left_is_null and not left_is_list:
+                    # No list-list null rule applies and the left operand is
+                    # not a list at all, so no list signature is satisfiable
+                    # (e.g. `null as Integer properly includes { 1 }`).
                     return SQLNull()
                 if left_is_list and not right_is_list:
                     # List properly includes element = CQL equality contains AND len > 1.
@@ -3807,6 +4761,12 @@ class OperatorsMixin:
                             right=SQLLiteral(1),
                         ),
                     )
+                # FHIR4-72: the AND below repeats BOTH operands (the has-all
+                # macro and the two array_length calls), so hoist ONCE here
+                # and pass the hoisted pair to every use — otherwise the
+                # operator SELECT carries two correlated list() aggregates
+                # again and the DuckDB parallel-execution defect survives.
+                left, right = self._hoist_correlated_list_operands(left, right)
                 return SQLBinaryOp(
                     operator="AND",
                     left=self._list_has_all_call(left, right, expr.left, expr.right),
@@ -3855,7 +4815,7 @@ class OperatorsMixin:
             # CQL-19 SKEPTIC QA-004: same widened list-recognition as
             # properly includes (see helper there).
             def _properly_is_list(node_sql, node_ast):
-                return self._is_single_list_expr(node_sql, node_ast) or _is_list_returning_sql(node_sql)
+                return self._operand_is_a_list(node_sql, node_ast) or _is_list_returning_sql(node_sql)
             # CQL-19 SKEPTIC QA-004: mirror the properly-includes
             # pre-promotion — a dynamic multi-valued FHIR property operand
             # must reach the list gate as a full list projection, not the
@@ -3879,18 +4839,19 @@ class OperatorsMixin:
                 right_is_list = _properly_is_list(right, getattr(expr, 'right', None))
                 left_is_null = isinstance(left, SQLNull) or (isinstance(left, SQLLiteral) and left.value is None) or self._is_static_null_case(left)
                 right_is_null = isinstance(right, SQLNull) or (isinstance(right, SQLLiteral) and right.value is None) or self._is_static_null_case(right)
-                # CQL §20 List Properly Included In: "For the list-list overload,
-                # if either argument is null, the result is null." Detect typed-
-                # null list operands (translated to `CASE WHEN FALSE THEN NULL
-                # ELSE NULL END`) so the array_length comparison does not
-                # silently short-circuit to FALSE.
-                if left_is_list and left_is_null:
+                # CQL §10.20 List Properly Included In: "For the list-list
+                # overload, if either argument is null, the result is null."
+                # As with properly includes, null propagation is scoped to the
+                # list-list overload; the singleton overload evaluates "element
+                # in list AND list is longer than one element", so a NULL LIST
+                # as the right operand is FALSE (fixture ProperIn1), and the
+                # null SCALAR peer case (ProperInNullRightFalse) stays FALSE.
+                if left_is_list and right_is_list and (left_is_null or right_is_null):
                     return SQLNull()
-                if right_is_list and right_is_null:
-                    return SQLNull()
-                if right_is_null:
-                    return SQLNull()
-                if left_is_null and left_is_list:
+                if right_is_null and not right_is_list:
+                    # No list-list null rule applies and the right operand is
+                    # not a list at all, so no list signature is satisfiable
+                    # (e.g. `{ 1 } properly included in null as Integer`).
                     return SQLNull()
                 if right_is_list and not left_is_list:
                     # Element properly included in list = CQL equality contains AND len > 1.
@@ -3904,6 +4865,9 @@ class OperatorsMixin:
                             right=SQLLiteral(1),
                         ),
                     )
+                # FHIR4-72: see the `properly includes` site — hoist ONCE so
+                # every use of the pair shares one correlated aggregate.
+                right, left = self._hoist_correlated_list_operands(right, left)
                 return SQLBinaryOp(
                     operator="AND",
                     left=self._list_has_all_call(right, left, expr.right, expr.left),
@@ -4240,6 +5204,17 @@ class OperatorsMixin:
                     else self._ensure_interval_varchar(right),
                 ],
             )
+        # FHIR4-65 (mirror of the `in` fix): a multi-row list-valued define on
+        # the CONTAINER side must be tested as its WHOLE per-patient list.
+        # FHIR4-92: this gate runs BEFORE the SQL-shape test — a define's own
+        # translation can already LOOK list-like while being built over a
+        # `LIMIT 1` scalar lookup, i.e. a one-element list that answers FALSE
+        # for every other member.
+        container_list = self._multi_row_define_list(getattr(expr, "left", None))
+        if container_list is not None:
+            return self._list_contains_call(
+                container_list, right, expr.left, expr.right
+            )
         if self._is_list_operands(left, right, expr):
             # CQL-15 EXPLORER QA-001: element selection over an interval
             # list (First/Last/indexer → LIST_EXTRACT) is interval-typed
@@ -4274,7 +5249,7 @@ class OperatorsMixin:
             return SQLBinaryOp(
                 operator="IN",
                 left=right,
-                right=left,
+                right=self._whole_rows_container(left),
             )
         # Check if left is a list/array-returning expression
         if _is_list_returning_sql(left):
@@ -4848,6 +5823,17 @@ class OperatorsMixin:
                 return _is_definitely_null_operand(node.left, translated)
             return False
 
+        def _is_untyped_null_bound(node: Any) -> bool:
+            """True for an untyped ``null`` interval bound (``Interval(null, …)``).
+
+            ``null as Integer`` parses to ``BinaryExpression(as, …)`` and is a
+            TYPED null bound: ``_translate_interval`` passes it as the
+            ``__null__`` sentinel so ``intervalFromBounds`` renders a real
+            interval JSON with the authored closedness, and the UDF decides.
+            Only the untyped form collapses to a SQL NULL bound.
+            """
+            return isinstance(node, Literal) and node.value is None
+
         # CQL interval/list `in`: a null container/list argument returns false.
         if self._definitely_null_operand(expr.right, right):
             return SQLLiteral(value=False)
@@ -4903,6 +5889,37 @@ class OperatorsMixin:
                     extra_condition_ast = BinaryExpression(operator="and", left=extra_condition_ast, right=cond)
 
             interval_expr = self.translate(actual_interval_ast, usage=ExprUsage.SCALAR)
+            # FHIR4-42 (CQL 1.5.3 §In (Interval), applied to the precision form
+            # by the same rule FHIR4-40 used for the unqualified form): "For
+            # open interval boundaries, exclusive comparison operators are
+            # used. For closed interval boundaries, if the interval boundary is
+            # null, the result of the boundary comparison is considered true."
+            # §9.14/§9.15 Start/End return NULL (not the point-type extremum)
+            # for a null OPEN bound, so that comparison is UNKNOWN at EVERY
+            # precision — the qualifier cannot make it determinate. An authored
+            # interval whose BOTH bounds are untyped null with at least one
+            # open bracket therefore evaluates to NULL for any point:
+            # `intervalFromBounds` cannot represent it (two SQL-NULL bounds
+            # collapse to a NULL interval, and §19.3's first-arg-null rule then
+            # answers FALSE). One-sided open null bounds DO reach the UDF as
+            # JSON (a null bound with its open flag), where the UDF's
+            # three-valued bound comparison turns them into an UNKNOWN operand.
+            if (
+                isinstance(actual_interval_ast, Interval)
+                and _is_untyped_null_bound(actual_interval_ast.low)
+                and _is_untyped_null_bound(actual_interval_ast.high)
+                and not (
+                    actual_interval_ast.low_closed
+                    and actual_interval_ast.high_closed
+                )
+            ):
+                unknown_membership = SQLNull()
+                if extra_condition_ast:
+                    extra_sql = self.translate(extra_condition_ast, boolean_context=True)
+                    unknown_membership = SQLBinaryOp(
+                        operator="AND", left=unknown_membership, right=extra_sql
+                    )
+                return unknown_membership
             # CQL §19.11 In precision: dispatch to intervalContainsPrecise
             # when the interval is a recognized interval expression so that
             # partial-precision Date/DateTime/Time bounds propagate
@@ -5151,6 +6168,18 @@ class OperatorsMixin:
                         name="fhirpath_bool",
                         args=[resource_arg, SQLLiteral(fhirpath_expr)],
                     )
+        # FHIR4-65: a multi-row list-valued define (`define Ids: ([Condition]
+        # C return C.id) X`) must be tested as its WHOLE per-patient element
+        # list. FHIR4-92: this gate runs BEFORE the SQL-shape test — a define's
+        # own translation can already LOOK list-like (the element list wrapped
+        # around a `LIMIT 1` scalar lookup), which is a ONE-element list that
+        # answers FALSE for every other member; the shape test accepted it and
+        # short-circuited the gate, turning `2 in <{1,2,3}>` into false.
+        container_list = self._multi_row_define_list(getattr(expr, "right", None))
+        if container_list is not None:
+            return self._list_contains_call(
+                container_list, left, expr.right, expr.left
+            )
         if self._is_list_operands(right, left, expr):
             return self._list_contains_call(right, left, expr.right, expr.left)
         if isinstance(expr.right, ListExpression):
@@ -5233,6 +6262,29 @@ class OperatorsMixin:
                             ),
                         ]
                         return SQLBinaryOp(operator="AND", left=conditions[0], right=conditions[1])
+                    # FHIR4-35 (CQL 1.5 §Time combined seconds/milliseconds
+                    # precision): a raw SQL BETWEEN compares Time spellings
+                    # lexicographically, so `@T12:00:00` fell below its own
+                    # closed `@T12:00:00.000` low bound. Hand statically-typed
+                    # Time membership to the same engine path the mirror
+                    # operators (contains/during) already use. Every other
+                    # operand shape keeps the fast path below.
+                    if self._is_engine_routed_time_interval_membership(
+                        expr.left, expr.right
+                    ):
+                        time_interval = SQLFunctionCall(
+                            name="intervalFromBounds",
+                            args=[
+                                low_sql,
+                                high_sql,
+                                SQLLiteral(value=True),
+                                SQLLiteral(value=True),
+                            ],
+                        )
+                        return SQLFunctionCall(
+                            name="intervalContains",
+                            args=[time_interval, self._ensure_interval_varchar(left)],
+                        )
                     # [a, b] -> x BETWEEN a AND b
                     return SQLBinaryOp(
                         operator="BETWEEN",
@@ -5253,6 +6305,19 @@ class OperatorsMixin:
                         self._is_uncertain_between_expr(expr.left)
                         or _is_uncertain_between_sql(left)
                     )
+                    # FHIR4-40 (CQL 1.5.3 §In (Interval)): "For open interval
+                    # boundaries, exclusive comparison operators are used. For
+                    # closed interval boundaries, if the interval boundary is
+                    # null, the result of the boundary comparison is considered
+                    # true." A CLOSED null bound therefore drops out of the
+                    # conjunction (it behaves as the point-type extremum,
+                    # §9.14/§9.15), while an OPEN null bound is an exclusive
+                    # comparison against an UNKNOWN value — the comparison is
+                    # unknown, not false. Emit that comparison as a NULL
+                    # BOOLEAN operand and let three-valued AND decide:
+                    # NULL AND TRUE -> null, NULL AND FALSE -> false
+                    # (official corpus: ``5 in Interval(null, null)`` -> null,
+                    # ``5 in Interval[null, null]`` -> true).
                     if not low_is_null and interval.low is not None:
                         op_low = ">=" if interval.low_closed else ">"
                         if uncertain_operand:
@@ -5266,6 +6331,10 @@ class OperatorsMixin:
                             ))
                         else:
                             conditions.append(SQLBinaryOp(operator=op_low, left=left, right=low_sql))
+                    elif low_is_null and not interval.low_closed:
+                        conditions.append(
+                            SQLCast(expression=SQLNull(), target_type="BOOLEAN")
+                        )
                     if not high_is_null and interval.high is not None:
                         op_high = "<=" if interval.high_closed else "<"
                         if uncertain_operand:
@@ -5279,21 +6348,22 @@ class OperatorsMixin:
                             ))
                         else:
                             conditions.append(SQLBinaryOp(operator=op_high, left=left, right=high_sql))
+                    elif high_is_null and not interval.high_closed:
+                        conditions.append(
+                            SQLCast(expression=SQLNull(), target_type="BOOLEAN")
+                        )
                     if len(conditions) == 2:
                         return SQLBinaryOp(operator="AND", left=conditions[0], right=conditions[1])
                     elif len(conditions) == 1:
                         return conditions[0]
-                    # Both bounds null. CLOSED null bounds are the maximum
-                    # interval (official corpus: ``5 in Interval[null, null]``
-                    # → true; §9.14/§9.15 Start/End resolve closed nulls to
-                    # the point-type extrema), so route through
-                    # intervalContains which applies unbounded semantics and
-                    # CQL §19.3 null-point handling. Any OPEN bracket keeps
-                    # the unknown-interval behaviour: the comparison is
-                    # uncertain, and the boundary predicates above dropped
-                    # out (open null bound), so the result is false for a
-                    # non-null point (``5 in Interval(null, null)`` → null /
-                    # not contained).
+                    # Both bounds null, both CLOSED: the maximum interval
+                    # (official corpus: ``5 in Interval[null, null]`` -> true;
+                    # §9.14/§9.15 Start/End resolve closed nulls to the
+                    # point-type extrema), so route through intervalContains
+                    # which applies unbounded semantics and CQL §19.3
+                    # null-point handling. Both-null with an OPEN bracket never
+                    # reaches here — each open null bound contributes the
+                    # unknown comparison above.
                     if interval.low_closed and interval.high_closed:
                         interval_expr = SQLFunctionCall(
                             name="intervalFromBounds",
@@ -5308,7 +6378,10 @@ class OperatorsMixin:
                             name="intervalContains",
                             args=[interval_expr, SQLCast(expression=left, target_type="VARCHAR")],
                         )
-                    return SQLLiteral(value=False)
+                    # Unreachable for every null-bound shape handled above; an
+                    # interval whose bounds cannot be characterized is UNKNOWN
+                    # (never a definite false).
+                    return SQLNull()
         if self._is_fhir_interval_expression(right):
             return SQLFunctionCall(
                 name="intervalContains",
@@ -5340,7 +6413,28 @@ class OperatorsMixin:
                 name="list_contains", args=[all_values, left],
             )
         sql_op = BINARY_OPERATOR_MAP.get(operator, operator)
+        if sql_op in ("IN", "NOT IN"):
+            right = self._whole_rows_container(right)
         return SQLBinaryOp(operator=sql_op, left=left, right=right)
+
+    @staticmethod
+    def _whole_rows_container(subquery):
+        """The list a membership test reads, with the scalar LIMIT-1 demotion removed.
+
+        A RESOURCE_ROWS definition referenced in scalar position arrives as
+        ``(SELECT sub.resource FROM "<define>" AS sub WHERE sub.patient_id =
+        <X>.patient_id LIMIT 1)``. ``contains`` and ``in`` are membership in
+        the patient's WHOLE list: with the LIMIT kept, only the row the query
+        plan returns first can match (CMS986 "Encounter with Malnutrition Risk
+        Screening" contains E lost every other encounter, a different one on
+        duckdb-wasm than on desktop). Anything that is not that shape is
+        returned unchanged.
+        """
+        from ._query import _demoted_rows_source_cte
+
+        if not isinstance(subquery, SQLSubquery) or _demoted_rows_source_cte(subquery) is None:
+            return subquery
+        return SQLSubquery(query=dataclasses.replace(subquery.query, limit=None))
 
 
     def _translate_tuple_comparison(self, expr: "BinaryExpression", operator: str) -> "SQLExpression":
@@ -5410,92 +6504,175 @@ class OperatorsMixin:
         return result
 
 
-    def _translate_union_op(self, operator, left, right, expr) -> SQLExpression:
-        """Extracted from _translate_binary_expression."""
-        left_is_rows = isinstance(left, (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect))
-        right_is_rows = isinstance(right, (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect))
+    def _setop_operand_rows_shaped(self, sql_node, ast_node, define_aware: bool = True) -> bool:
+        """True when a set-operation operand denotes a ROW collection.
 
-        # CQL-19 SKEPTIC QA-003: CQL 1.5 §10.25 list union needs the full
-        # element list on BOTH operands. Three operand shapes arrived rows-
-        # shaped or scalar-truncated and broke the list branches below:
-        #   (a) dynamic multi-valued FHIR properties (scalar fhirpath_text,
-        #       first-node truncation) -> list_concat(VARCHAR, VARCHAR[])
-        #       BinderException;
-        #   (b) stored-list define identifiers (dynamic-list defines like
-        #       `define G: Patient.name.given`) -> rows-shaped
-        #       (SELECT * FROM "G") that the Distinct wrap rejects as a
-        #       multi-column subquery;
-        #   (c) property paths over retrieve aliases
-        #       (`Obs.component.code.coding.code`) -> rows-shaped CTE scans.
-        # Retrieve/Query operands keep their row shape (resource unions).
+        With ``define_aware`` (the ``intersect``/``except`` path) a define
+        decides this, not its SQL shape: an element-valued define
+        (`define Ids: ([Condition] C return C.id) X`) is a LIST of values even
+        though its SCALAR translation happens to be a subquery (the two-column
+        ``LIMIT 1`` lookup). Consulting the SQL shape first made every
+        element-rows define look like a row collection, which suppressed the
+        list conversion in ``_setop_operand_as_list``.
+
+        ``define_aware=False`` reproduces the historical SQL-shape-first
+        answer, which ``union`` deliberately keeps: a union of element-rows
+        defines lowers to a ROW-level SQL UNION over the operand CTEs (one CTE
+        row per element, which is the shape the population projection already
+        aggregates) and the definition-shape inference in ``translator.py``
+        marks stored-list unions from the AST operands. Converting those
+        operands to lists instead would change that shape (and the CMS130/133
+        resource-union guard lives on the same path), so union is left alone.
+
+        Resource defines (``has_resource``, RESOURCE_ROWS), retrieves and query
+        sources are row collections; anything the AST cannot classify falls
+        back to the SQL shape.
+        """
+        if define_aware:
+            meta = self._operand_definition_meta(self._operand_definition_name(ast_node))
+            if meta is not None:
+                return bool(getattr(meta, "has_resource", False))
+        from ...parser.ast_nodes import Identifier as CQLIdentifier
+        from ...parser.ast_nodes import Retrieve as CQLRetrieve
+
+        # A LIST VALUE is never a row collection: query sources whose `return`
+        # projects an element value (and list-producing expressions) lower to a
+        # one-column list projection, not to rows of resources.
+        if _is_list_returning_sql(sql_node):
+            return False
+        if isinstance(sql_node, (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect, RetrievePlaceholder)):
+            return True
+        if isinstance(ast_node, CQLRetrieve):
+            return True
+        if isinstance(ast_node, CQLIdentifier):
+            _m = self.context.definition_meta.get(ast_node.name)
+            return _m is not None and getattr(_m, "has_resource", False)
+        return False
+
+    def _setop_operands_as_lists(self, left, right, expr):
+        """Reshape a set-operation's operands into per-patient element lists.
+
+        FHIR4-67: ``intersect``/``except``/``union`` are LIST operators. CQL
+        1.5 Appendix B (§List Operators): ``intersect(left List<T>, right
+        List<T>) List<T>``, ``except(left List<T>, right List<T>) List<T>``.
+        A define whose body is a query with a ``return`` clause is a LIST —
+        the Developer's Guide, "Queries": *"If the query is plural, the
+        result type is a list whose element types are the type of the return
+        expression."* — so ``define Ids: ([Condition] C return C.id) X`` is
+        ``List<String>`` and every set operation over it is the list
+        overload, never a row-level SQL set operation.
+
+        Such a define materializes as ``RowShape.PATIENT_MULTI_VALUE`` (ONE
+        CTE row per element). Consumed through the generic SCALAR identifier
+        lookup it becomes ``(SELECT sub.value ... LIMIT 1)``, so before this
+        gate a set operation saw ONE element (``"Ids" intersect "Other"``
+        answered from a single arbitrary row — silently, and row order
+        decided whether the answer looked right) or raised a BinderException
+        when the peer was a real list (``CQLListIntersectEq``'s UNNEST cannot
+        run over a correlated subquery).
+
+        Consumers materialize the full list; the define keeps its row CTE
+        (FHIR4-65 doctrine, one gate: ``_multi_row_define_list``).
+
+        The ``peer_rows`` guard is unchanged from CQL-19 EXPLORER QA-001: with
+        a ROWS-shaped peer (a retrieve, a resource define) the operation keeps
+        rows semantics — DQM resource unions depend on it (CMS117/CMS130/
+        CMS133/CMS645 regression guard). A value define intersected with a
+        resource retrieve is a static type error in CQL anyway (``T`` cannot
+        be both ``String`` and ``Condition``).
+        """
+        # CQL-19 SKEPTIC QA-003: the set-operation path needs the full element
+        # list on BOTH operands — dynamic multi-valued FHIR properties (scalar
+        # fhirpath_text, first-node truncation), stored-list defines and
+        # property paths over retrieve aliases all arrive rows-shaped or
+        # scalar-truncated here.
+        left_is_rows = self._setop_operand_rows_shaped(left, getattr(expr, "left", None))
+        right_is_rows = self._setop_operand_rows_shaped(right, getattr(expr, "right", None))
+        left, _ = self._setop_operand_as_list(
+            left, getattr(expr, "left", None), left_is_rows, peer_rows=right_is_rows
+        )
+        right, _ = self._setop_operand_as_list(
+            right, getattr(expr, "right", None), right_is_rows, peer_rows=left_is_rows
+        )
+        return left, right
+
+    def _setop_operand_as_list(self, sql_node, ast_node, is_rows, peer_rows=False):
+        """Return (list_sql, converted) for ONE set-operation operand.
+
+        ``converted=True`` means the operand was re-shaped into a single list
+        value per patient and must not be treated as a rows operand.
+        """
         from ...parser.ast_nodes import Identifier as CQLIdentifier, Property as CQLProperty
 
-        def _operand_rows_shaped(sql_node, ast_node) -> bool:
-            if isinstance(sql_node, (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect, RetrievePlaceholder)):
-                return True
-            if isinstance(ast_node, CQLIdentifier):
-                _m = self.context.definition_meta.get(ast_node.name)
-                return _m is not None and getattr(_m, "has_resource", False)
-            return False
+        if isinstance(ast_node, CQLIdentifier):
+            meta = self.context.definition_meta.get(ast_node.name)
+            if meta is not None and getattr(meta, "stores_list_value", False):
+                # Stored-list define: scalar translation yields the
+                # whole element list held in the CTE value column.
+                return self.translate(ast_node, usage=ExprUsage.SCALAR), True
+        # CQL-19 EXPLORER QA-001 + FHIR4-65/FHIR4-67: element-rows value
+        # defines (`define CondIds: [Condition] C return C.id`) hold one row
+        # per element; a set-operation operand must be the per-patient
+        # element LIST, not the 2-column rows scan. Only convert when the PEER
+        # operand is also element-list-shaped — with a rows-shaped peer
+        # (retrieves, resource defines) the operation must keep rows semantics
+        # (DQM resource unions, CMS117/CMS645 regression guard).
+        #
+        # Delegates to the FHIR4-65 gate so membership and the set operations
+        # share ONE definition of "element-rows define"; it also resolves
+        # library-qualified references (`Common."SharedIds"`), which the
+        # Identifier-only test used to miss.
+        if not peer_rows:
+            _multi_row_list = self._multi_row_define_list(ast_node)
+            if _multi_row_list is not None:
+                return _multi_row_list, True
+        if is_rows and isinstance(ast_node, CQLProperty):
+            static_type = self._static_structural_type_name(ast_node) or ""
+            if not static_type.startswith("Interval<"):
+                list_sql = self.translate(ast_node, usage=ExprUsage.LIST)
+                # LIST usage over a multi-valued navigation yields a
+                # one-row list-valued subquery
+                # (COALESCE(flatten(LIST(...)), [])) — accepted; a bare
+                # rows scan (SELECT * FROM cte) is not list-valued and
+                # keeps its rows shape.
+                if _is_list_returning_sql(list_sql):
+                    return list_sql, True
+        promoted = _promote_fhirpath_text_list(sql_node)
+        return promoted, promoted is not sql_node
 
-        def _union_operand_as_list(sql_node, ast_node, is_rows, peer_rows=False):
-            """Return (list_sql, converted); converted=True when the operand
-            was re-shaped into a single list value per patient and must not
-            be treated as a rows operand below."""
-            if isinstance(ast_node, CQLIdentifier):
-                meta = self.context.definition_meta.get(ast_node.name)
-                if meta is not None and getattr(meta, "stores_list_value", False):
-                    # Stored-list define: scalar translation yields the
-                    # whole element list held in the CTE value column.
-                    return self.translate(ast_node, usage=ExprUsage.SCALAR), True
-                # CQL-19 EXPLORER QA-001: element-rows value defines
-                # (`define CondIds: [Condition] C return C.id`) hold one row
-                # per element; a union operand must be the per-patient
-                # element LIST, not the 2-column rows scan. Only convert
-                # when the PEER operand is also element-list-shaped — with a
-                # rows-shaped peer (retrieves, resource defines) the union
-                # must keep rows semantics (DQM resource unions, CMS117/
-                # CMS645 regression guard).
-                if (
-                    meta is not None
-                    and not getattr(meta, "has_resource", False)
-                    and meta.shape == RowShape.PATIENT_MULTI_VALUE
-                    and not peer_rows
-                ):
-                    _list_sql = self._list_operator_full_list_source(ast_node)
-                    if _list_sql is not None:
-                        return _list_sql, True
-            if is_rows and isinstance(ast_node, CQLProperty):
-                static_type = self._static_structural_type_name(ast_node) or ""
-                if not static_type.startswith("Interval<"):
-                    list_sql = self.translate(ast_node, usage=ExprUsage.LIST)
-                    # LIST usage over a multi-valued navigation yields a
-                    # one-row list-valued subquery
-                    # (COALESCE(flatten(LIST(...)), [])) — accepted; a bare
-                    # rows scan (SELECT * FROM cte) is not list-valued and
-                    # keeps its rows shape.
-                    if _is_list_returning_sql(list_sql):
-                        return list_sql, True
-            promoted = _promote_fhirpath_text_list(sql_node)
-            return promoted, promoted is not sql_node
-
-        _right_peer_rows = _operand_rows_shaped(right, getattr(expr, "right", None))
-        _left_peer_rows = _operand_rows_shaped(left, getattr(expr, "left", None))
+    def _translate_union_op(self, operator, left, right, expr) -> SQLExpression:
+        """Extracted from _translate_binary_expression."""
         # Capture the PRE-promotion operands for interval detection: a
         # dynamic FHIR Period operand (`E1.period`) translates to
         # fhirpath_text(resource, 'period'), which _is_fhir_interval_expression
-        # recognizes — but _union_operand_as_list's last-resort promotion
+        # recognizes — but _setop_operand_as_list's last-resort promotion
         # rewrites it to from_json(fhirpath(...), '["VARCHAR"]') which the
         # recognizer misses, dropping the union into list semantics
         # (BinderException on the mixed CASE, or list_concat of Period JSON
         # strings instead of §19.31 interval union).
         _left_pre_promotion = left
         _right_pre_promotion = right
-        left, _left_converted = _union_operand_as_list(
-            left, getattr(expr, "left", None), left_is_rows, peer_rows=_right_peer_rows
+        # Peer predicates must be computed from the PRE-conversion operands,
+        # exactly as before: an operand that has been re-shaped into a list
+        # value is no longer rows-shaped, and letting that feed back into the
+        # OTHER operand's decision would change union's row-union path.
+        _right_peer_rows = self._setop_operand_rows_shaped(
+            _right_pre_promotion, getattr(expr, "right", None), define_aware=False
         )
-        right, _right_converted = _union_operand_as_list(
-            right, getattr(expr, "right", None), right_is_rows, peer_rows=_left_peer_rows
+        _left_peer_rows = self._setop_operand_rows_shaped(
+            _left_pre_promotion, getattr(expr, "left", None), define_aware=False
+        )
+        left, _left_converted = self._setop_operand_as_list(
+            left,
+            getattr(expr, "left", None),
+            isinstance(left, (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect)),
+            peer_rows=_right_peer_rows,
+        )
+        right, _right_converted = self._setop_operand_as_list(
+            right,
+            getattr(expr, "right", None),
+            isinstance(right, (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect)),
+            peer_rows=_left_peer_rows,
         )
         # RetrievePlaceholder is not a rows SQL type but is rows-shaped
         # (converted to a subquery by _as_subquery below) — keep it rows
@@ -5905,6 +7082,194 @@ class OperatorsMixin:
             )
         return inner
 
+    def _register_value_cte(self, operand: SQLExpression) -> str:
+        """Register ``operand`` as a per-patient value CTE; return its name.
+
+        The body is ``SELECT _pt.patient_id, <operand> AS value FROM
+        "_patients" AS _pt``: one row per patient, registered under
+        ``context._let_variable_ctes[current definition]`` so the existing
+        emission pass places it immediately before the consuming definition
+        CTE (after ``_patients``) and Phase 3 resolves retrieve placeholders
+        inside it like any other let body. ``_cse_`` names are emitted with
+        ``AS MATERIALIZED`` (see ``translator._build_sql``'s injection loop),
+        which is load-bearing here: an inlined CTE would move the value
+        expression back into the consumer.
+
+        The body MUST project patient_id alongside value: the correlated
+        lookup does ``_lv.patient_id = <X>.patient_id``, and a missing column
+        makes DuckDB fail the whole alias binding with a misleading
+        "Referenced table _lv not found" Binder Error (CMS136 — misdiagnosed
+        for several rounds as a scope/recursive interaction; minimal repro:
+        any CTE without patient_id referenced via ``_lv.patient_id``).
+        """
+        scope_name = self.context._current_definition or "__unknown__"
+        if scope_name not in self.context._let_variable_ctes:
+            self.context._let_variable_ctes[scope_name] = {}
+        existing = self.context._let_variable_ctes[scope_name]
+        # Reuse an identical body (a definition can be translated more than
+        # once — inference passes re-translate operands). Without this the
+        # emission carries one dead MATERIALIZED CTE per repeated translation.
+        operand_keys = getattr(self.context, "_value_cte_operand_keys", None)
+        if operand_keys is None:
+            operand_keys = {}
+            self.context._value_cte_operand_keys = operand_keys
+        rendered_operand = operand.to_sql()
+        reused = operand_keys.get((scope_name, rendered_operand))
+        if reused is not None and reused in existing:
+            return reused
+        _cse_counters = getattr(self.context, "_cse_cte_counters", None)
+        if _cse_counters is None:
+            _cse_counters = {}
+            self.context._cse_cte_counters = _cse_counters
+        _cse_counters[scope_name] = _cse_counters.get(scope_name, 0) + 1
+        import re as _re
+        safe_scope = _re.sub(r"[^A-Za-z0-9_]+", "_", scope_name).strip("_") or "scope"
+        cte_name = f"_cse_{safe_scope[:32]}_{_cse_counters[scope_name]}"
+        while cte_name in existing:
+            _cse_counters[scope_name] += 1
+            cte_name = f"_cse_{safe_scope[:32]}_{_cse_counters[scope_name]}"
+        existing[cte_name] = self._value_cte_body(operand)
+        operand_keys[(scope_name, rendered_operand)] = cte_name
+        return cte_name
+
+    @staticmethod
+    def _value_cte_body(operand: SQLExpression) -> SQLSelect:
+        """Body of a per-patient value CTE: ``SELECT _pt.patient_id, <expr> AS value``.
+
+        One row per patient, so a correlated lookup
+        ``(SELECT value FROM <cte> AS _lv WHERE _lv.patient_id = _pt.patient_id)``
+        reads the operand WITHOUT re-evaluating it. Shared by every hoisting
+        path (``_register_value_cte`` and ``_share_define_list``).
+        """
+        return SQLSelect(
+            columns=[
+                SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
+                SQLAlias(expr=operand, alias="value"),
+            ],
+            from_clause=SQLAlias(
+                expr=SQLIdentifier(name="_patients", quoted=True),
+                alias="_pt",
+            ),
+        )
+
+    def _share_define_list(
+        self, shared_key: Tuple[str, str], operand: SQLExpression
+    ) -> Optional[SQLExpression]:
+        """FHIR4-109: evaluate a define's materialized element list ONCE, for everyone.
+
+        A define denotes ONE value (CQL), but the translator MATERIALIZES a
+        multi-row define's list at every consumer of it: five consumers of
+        ``define Ids: ([Condition] C return C.id) X`` emitted the same
+        ``COALESCE((SELECT list(_lst_src.value) FROM "Ids" …), [])`` aggregate
+        five times. The aggregate runs over a CTE whose row order is UNDEFINED
+        (the retrieve CTE is ``SELECT DISTINCT …``), so each evaluation is free
+        to return its own — equally correct — PERMUTATION. Every list is then a
+        complete permutation of the same data, ``Count`` is always right, and
+        any POSITIONAL consumer silently disagrees with its sibling:
+        ``define A: "Ids"[0]`` and ``define B: "Ids"[0]`` answered different
+        elements in 44 of 120 executions (DuckDB's order for a hash-deduped
+        source is thread-schedule dependent; 0/N at ``threads=1``).
+
+        The fix is to share ONE evaluation, not to impose an order: an
+        ``ORDER BY`` inside the aggregate would leave the redundant
+        re-evaluation (and the whole class open — ``string_agg`` reproduces the
+        same defect). The list is evaluated once per patient into a
+        MATERIALIZED value CTE and every consumer reads a correlated lookup.
+
+        Placement is the reason this is not just ``_register_value_cte``:
+        that helper's reuse key is ``(scope_name, rendered_operand)``, and
+        ``"Ids"[0]`` in ``A``, in ``B`` and in ``I0`` are three different
+        scopes, so a per-scope CTE is never shared. Here the key is the DEFINE,
+        and the CTE is registered under EVERY consuming definition's scope with
+        the SAME name — the emission loop's ``seen_lower`` guard emits it once,
+        attached to the earliest consumer, so the reference is never a forward
+        one regardless of the order definitions happen to be translated in.
+
+        Returns ``None`` when the operand cannot be shared: no definition
+        scope to attach the CTE to, a body being built inside a function
+        promotion CTE (row-scoped, and its let-CTE dict is discarded), or an
+        operand that is ROW-scoped rather than per-patient (it would not bind
+        under the ``_patients`` FROM that the value CTE introduces). The caller
+        then keeps its inline operand — this is a correctness fix for sharing,
+        never a requirement for the consumer to work at all.
+
+        The key is the DEFINE (plus the column it is materialized from), so the
+        three separate builders of this shape — the list-operator path, the
+        aggregate path (``_element_rows_define_list``) and the resource-rows
+        path (``_definition_resource_rows_list``) — all resolve to ONE CTE.
+        Their inline operands differ only in the inner alias spelling, which is
+        why the first registration is authoritative: whatever body was built
+        first evaluates this define's list, and every later caller reads it.
+        The key is scoped to the LIBRARY being translated because one
+        translator instance can be reused (`translate_library` resets the
+        context per library), and a same-named define in the next library is a
+        different value.
+        """
+        scope_name = getattr(self.context, "_current_definition", None)
+        if not scope_name:
+            return None
+        if getattr(self.context, "_building_function_promotion_cte", False):
+            return None
+        # A ROW-scoped operand is correlated to a query alias, not to the
+        # patient — hoisting it into a `FROM "_patients"` CTE would not bind.
+        # `_list_operand_is_hoistable` is the existing definition of
+        # "self-contained enough to evaluate once per patient" (every free
+        # alias root must be `_pt`), so reuse it rather than restating it.
+        nodes = self._sql_unique_nodes(operand)
+        if not nodes or not self._list_operand_is_hoistable(nodes):
+            return None
+
+        registry = getattr(self.context, "_shared_list_cte_bodies", None)
+        if registry is None:
+            registry = {}
+            self.context._shared_list_cte_bodies = registry
+        counters = getattr(self.context, "_shared_list_cte_counters", None)
+        if counters is None:
+            counters = {}
+            self.context._shared_list_cte_counters = counters
+
+        library = "{}@{}".format(
+            getattr(self.context, "library_name", None) or "",
+            getattr(self.context, "library_version", None) or "",
+        )
+        registry_key = (library, shared_key[0], shared_key[1])
+        entry = registry.get(registry_key)
+        if entry is not None:
+            cte_name, body = entry
+        else:
+            base = _re.sub(r"[^A-Za-z0-9_]+", "_", "_".join(shared_key)).strip("_") or "def"
+            counters[base] = counters.get(base, 0) + 1
+            cte_name = f"_cse_deflist_{base[:32]}_{counters[base]}"
+            body = self._value_cte_body(operand)
+            registry[registry_key] = (cte_name, body)
+
+        # Register under EVERY consuming definition's scope: the emission pass
+        # emits a let-CTE immediately before its owner and skips names it has
+        # already emitted, so whichever consumer is emitted FIRST carries the
+        # CTE and no reference can be a forward one.
+        scope_ctes = self.context._let_variable_ctes.setdefault(scope_name, {})
+        scope_ctes.setdefault(cte_name, body)
+
+        lookup = SQLSubquery(query=SQLSelect(
+            columns=[SQLIdentifier(name="value")],
+            from_clause=SQLAlias(
+                expr=SQLIdentifier(name=cte_name, quoted=True),
+                alias="_lv",
+            ),
+            where=SQLBinaryOp(
+                operator="=",
+                left=SQLQualifiedIdentifier(parts=["_lv", "patient_id"]),
+                right=SQLQualifiedIdentifier(parts=[
+                    self.context.resource_alias or "_pt", "patient_id",
+                ]),
+            ),
+        ))
+        # The lookup's SELECT-list shape (`value`, unqualified) is not
+        # recognisably list-producing, so carry the type explicitly — every
+        # consumer and every population wrap reads `result_type`.
+        lookup.result_type = "List<Any>"
+        return lookup
+
     def _hoist_list_union_operand(self, operand: SQLExpression) -> SQLExpression:
         """Hoist a LARGE list-union operand into a per-patient value CTE.
 
@@ -6006,41 +7371,7 @@ class OperatorsMixin:
         if foreign_root is not None:
             return operand  # row-scoped operand: hoisting would break correlation
 
-        # Register the value CTE under the current definition
-        scope_name = self.context._current_definition or "__unknown__"
-        if scope_name not in self.context._let_variable_ctes:
-            self.context._let_variable_ctes[scope_name] = {}
-        existing = self.context._let_variable_ctes[scope_name]
-        _cse_counters = getattr(self.context, "_cse_cte_counters", None)
-        if _cse_counters is None:
-            _cse_counters = {}
-            self.context._cse_cte_counters = _cse_counters
-        _cse_counters[scope_name] = _cse_counters.get(scope_name, 0) + 1
-        import re as _re
-        safe_scope = _re.sub(r"[^A-Za-z0-9_]+", "_", scope_name).strip("_") or "scope"
-        cte_name = f"_cse_{safe_scope[:32]}_{_cse_counters[scope_name]}"
-        while cte_name in existing:
-            _cse_counters[scope_name] += 1
-            cte_name = f"_cse_{safe_scope[:32]}_{_cse_counters[scope_name]}"
-
-        # The body MUST project patient_id alongside value: the correlated
-        # lookup does `_lv.patient_id = <X>.patient_id`, and a missing
-        # column makes DuckDB fail the whole alias binding with a
-        # misleading "Referenced table _lv not found" Binder Error
-        # (CMS136 — misdiagnosed for several rounds as a scope/recursive
-        # interaction; minimal repro: any CTE without patient_id
-        # referenced via `_lv.patient_id`).
-        body = SQLSelect(
-            columns=[
-                SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
-                SQLAlias(expr=operand, alias="value"),
-            ],
-            from_clause=SQLAlias(
-                expr=SQLIdentifier(name="_patients", quoted=True),
-                alias="_pt",
-            ),
-        )
-        existing[cte_name] = body
+        cte_name = self._register_value_cte(operand)
 
         lookup = SQLSubquery(query=SQLSelect(
             columns=[SQLIdentifier(name="value")],
@@ -6057,6 +7388,200 @@ class OperatorsMixin:
             ),
         ))
         # Preserve list typing so population wrapping does not nest lists
+        lookup.result_type = getattr(operand, "result_type", None) or "List<Any>"
+        return lookup
+
+    # ------------------------------------------------------------------
+    # FHIR4-72: a correlated list() aggregate must be MATERIALIZED before it
+    # becomes a list-macro argument
+    # ------------------------------------------------------------------
+    # A list-binary operator lowers to a macro (`CQLListEqualEq`,
+    # `CQLListIntersectEq`, …) that re-expands its arguments TEXTUALLY: one
+    # `CQLListEqualEq` mentions `left_lst` in `array_length` twice and again
+    # inside two nested `EXISTS (… unnest(left_lst) …)` subqueries. An operand
+    # that is a correlated `list()` aggregate
+    #
+    #     COALESCE((SELECT list(_lst_src.value) FROM "<Def>" AS _lst_src
+    #                WHERE _lst_src.patient_id = _pt.patient_id), [])
+    #
+    # is therefore RE-EVALUATED inside those nested subqueries, and at
+    # `threads > 1` DuckDB intermittently answers one of those evaluations with
+    # a PARTIAL list (or nothing). It is silent — the answer is a list VALUE, so
+    # a truncated operand reads as a smaller result instead of an error, and any
+    # boolean derived from it simply flips.
+    #
+    # Measured on this tree (patients p1={c1,c2,c3}, p2=empty, p3={c9}; 3000
+    # executions of ONE translated population SQL, `p1`'s answer recorded):
+    #
+    #   two inline aggregates, `intersect`        threads=8 ->  71/3000 wrong
+    #                                             threads=4 -> 371/3000 wrong
+    #   ONE inline aggregate + literal list in
+    #   `CQLListIntersectEq` (`Ids intersect { 'c2','zz' }`)
+    #                                             threads=8 ->  88/3000 wrong
+    #                                             threads=4 -> 560/3000 wrong
+    #   the same aggregate projected as a plain
+    #   VALUE (no macro)                          threads=8/4 -> 0/3000
+    #   the same aggregate HOISTED to a value CTE
+    #   and passed as a lookup                    threads=8/4 -> 0/3000
+    #
+    # So the discriminator is NOT the operand count (one is as bad as two),
+    # and NOT `DISTINCT`, distinct inner aliases or `AS MATERIALIZED` — it is
+    # whether the correlated aggregate appears as a MACRO ARGUMENT at all.
+    # `threads` defaults to the core count (32 on the DQM host), so the desktop
+    # gate runs inside this window, and fewer threads is WORSE: a small CI
+    # runner is the worst case.
+    #
+    # `in`/`contains`/`indexOf` take a single list and were measured CLEAN in
+    # both forms (`CQLListContainsEq(<inline aggregate>, 'c1')` 0/3000 at
+    # threads=4 and 8), so their lowering is deliberately left alone.
+    @staticmethod
+    def _sql_unique_nodes(node) -> Optional[list]:
+        """Collect every node of the AST once (placeholder-safe, iterative)."""
+        nodes: list = []
+        seen: set = set()
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            if current is None or id(current) in seen:
+                continue
+            seen.add(id(current))
+            nodes.append(current)
+            if len(nodes) > _LIST_OPERAND_HOIST_MAX_NODES:
+                return None
+            if isinstance(current, (list, tuple)):
+                stack.extend(current)
+                continue
+            fields = getattr(current, "__dataclass_fields__", None)
+            if fields:
+                for field_name in fields:
+                    stack.append(getattr(current, field_name, None))
+        return nodes
+
+    def _correlated_list_aggregate_count(self, nodes: list) -> int:
+        """Count correlated ``list()`` aggregate subqueries in one operand."""
+        count = 0
+        for node in nodes:
+            if not isinstance(node, SQLSubquery):
+                continue
+            sub_nodes = self._sql_unique_nodes(node)
+            if not sub_nodes:
+                continue
+            if not any(
+                isinstance(inner, SQLFunctionCall) and inner.name.lower() == "list"
+                for inner in sub_nodes
+            ):
+                continue
+            # A correlated aggregate references the OUTER patient alias
+            # (`_pt.patient_id`) — an uncorrelated `list()` over its own scan
+            # is evaluated once and is not part of this defect.
+            if any(
+                isinstance(inner, SQLQualifiedIdentifier)
+                and inner.parts
+                and inner.parts[0] == "_pt"
+                for inner in sub_nodes
+            ):
+                count += 1
+        return count
+
+    def _list_operand_is_hoistable(self, nodes: list) -> bool:
+        """True when the operand can be evaluated by ``_register_value_cte``.
+
+        The hoisted body is ``SELECT _pt.patient_id, <operand> AS value FROM
+        "_patients" AS _pt``, so the operand's only FREE alias root may be
+        ``_pt`` (the correlation this defect is about); every other root must
+        be bound INSIDE the operand (FROM/JOIN aliases). Opaque SQL and
+        unqualified column references are refused — their meaning would change
+        under the new FROM scope.
+        """
+        bound = {
+            node.alias.lower()
+            for node in nodes
+            if isinstance(node, SQLAlias) and node.alias
+        }
+        for node in nodes:
+            if isinstance(node, SQLRaw):
+                return False
+            if isinstance(node, SQLQualifiedIdentifier):
+                if node.parts[0].lower() not in bound and node.parts[0].lower() != "_pt":
+                    return False
+            elif isinstance(node, SQLIdentifier):
+                # Unqualified column: only a QUOTED identifier (a CTE/table
+                # reference) keeps its meaning inside the hoisted body.
+                if not node.quoted:
+                    return False
+        return True
+
+    def _hoist_correlated_list_operands(
+        self, left: SQLExpression, right: SQLExpression
+    ) -> Tuple[SQLExpression, SQLExpression]:
+        """FHIR4-72: materialize EVERY correlated ``list()`` operand of a list
+        macro into its own per-patient value CTE.
+
+        A list macro re-expands its arguments TEXTUALLY — ``CQLListEqualEq``
+        alone references ``left_lst`` in ``array_length`` twice and again inside
+        two nested ``EXISTS (… unnest(left_lst) …)`` subqueries. A correlated
+        ``list()`` aggregate passed as such an argument is therefore
+        re-evaluated inside nested subqueries, and at ``threads > 1`` DuckDB
+        intermittently returns a PARTIAL list (or nothing) for one of those
+        evaluations. Evaluating the operand ONCE in a value CTE and passing a
+        correlated value lookup leaves the macro arguments free of aggregates,
+        which is the shape verified deterministic (see the card comment above).
+
+        Semantics are unchanged: the CTE holds the SAME expression, evaluated
+        once per patient against ``_patients``, and the lookup is keyed on the
+        patient id the subquery used to correlate on. Operands that do not
+        qualify (row-scoped, opaque, aggregate-free) are returned untouched.
+        """
+        if not getattr(self.context, "_current_definition", None):
+            # No definition scope to attach the value CTE to; the emission
+            # pass would never pick it up (dangling reference).
+            return left, right
+        if getattr(self.context, "_building_function_promotion_cte", False):
+            return left, right
+
+        operands = []
+        for operand in (left, right):
+            nodes = self._sql_unique_nodes(operand)
+            if not nodes:
+                return left, right
+            # FHIR4-91: a scalar navigation over a single element (`X[i].id`,
+            # `First(X).id`) embeds the per-patient element list in its
+            # `LIST_EXTRACT(<list>, i)` source but the RESULT is one scalar, so it is
+            # not a list operand at all — hoisting it would hand the operator a value
+            # CTE typed `List<Any>` and route `"Rows"[1].id = 'c2'` to the LIST
+            # equality macro over a VARCHAR.
+            if getattr(operand, "scalar_navigation", False):
+                operands.append((operand, nodes, 0))
+                continue
+            operands.append((operand, nodes, self._correlated_list_aggregate_count(nodes)))
+
+        if not operands[0][2] and not operands[1][2]:
+            return left, right
+
+        translated = []
+        for operand, nodes, count in operands:
+            if count and self._list_operand_is_hoistable(nodes):
+                translated.append(self._list_value_cte_lookup(operand))
+            else:
+                translated.append(operand)
+        return translated[0], translated[1]
+
+    def _list_value_cte_lookup(self, operand: SQLExpression) -> SQLSubquery:
+        """Reference a previously registered value CTE for ``operand``."""
+        cte_name = self._register_value_cte(operand)
+        lookup = SQLSubquery(query=SQLSelect(
+            columns=[SQLIdentifier(name="value")],
+            from_clause=SQLAlias(
+                expr=SQLIdentifier(name=cte_name, quoted=True),
+                alias="_lv",
+            ),
+            where=SQLBinaryOp(
+                operator="=",
+                left=SQLQualifiedIdentifier(parts=["_lv", "patient_id"]),
+                right=SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
+            ),
+        ))
+        # Preserve list typing so later lowering/wrapping does not nest lists.
         lookup.result_type = getattr(operand, "result_type", None) or "List<Any>"
         return lookup
 
@@ -6108,6 +7633,15 @@ class OperatorsMixin:
 
     def _translate_intersect_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""
+        # FHIR4-67: `intersect` is the LIST overload (CQL 1.5 Appendix B,
+        # List Operators: `intersect(left List<T>, right List<T>) List<T>`), so
+        # a multi-row element-rows define operand must be materialized into
+        # its per-patient element list before any list/row dispatch. Without
+        # this the define arrived as the scalar `LIMIT 1` lookup and the
+        # operation inspected ONE row (silently wrong, row-order dependent) or
+        # raised `UNNEST() for correlated expressions is not supported yet`
+        # (or `array_length(VARCHAR)`) inside the list macro.
+        left, right = self._setop_operands_as_lists(left, right, expr)
         left, right = self._promote_list_setop_scalar_operands(left, right, expr)
         if self._is_list_operands(left, right, expr):
             return self._list_intersect_call(left, right, expr.left, expr.right)
@@ -6813,6 +8347,64 @@ class OperatorsMixin:
             return expr.expression
         return expr
 
+    #: CQL point types for which a `<precision> of` qualifier changes the
+    #: comparison precision — CQL 1.5 §19.13 Ends / §19.30 Starts: "If precision
+    #: is specified and the point type is a Date, DateTime, or Time type,
+    #: comparisons used in the operation are performed at the specified
+    #: precision."
+    _PRECISION_QUALIFIED_TEMPORAL_POINT_TYPES = frozenset({"date", "datetime", "time"})
+
+    def _static_interval_point_type(self, node: Any) -> Optional[str]:
+        """Point type ``T`` of ``Interval<T>`` when it is statically known."""
+        name = self._static_structural_type_name(node)
+        if not name or not name.startswith("Interval<") or not name.endswith(">"):
+            return None
+        point_type = name[len("Interval<"):-1].strip()
+        if not point_type or point_type == "Any":
+            return None
+        return point_type
+
+    def _precision_qualifier_is_noop(self, *nodes: Any) -> bool:
+        """True when every statically known operand point type is non-temporal.
+
+        FHIR4-41: the precision qualifier is CONDITIONAL on the point type
+        (§19.13/§19.30, quoted above). For every other point type the
+        reference implementation ignores the qualifier and compares exactly —
+        `StartsEvaluator`/`EndsEvaluator`
+        (cqframework/clinical_quality_language
+        engine/src/commonMain/kotlin/org/opencds/cqf/cql/engine/elm/executing/):
+        only the ``leftStart is BaseTemporal && rightStart is BaseTemporal``
+        branch selects the precision-aware comparison; the else branch is
+        Equal + LessOrEqual (starts) / GreaterOrEqual + Equal (ends). Those
+        cells therefore have a DETERMINED answer, not null.
+        """
+        known_types = [
+            point_type
+            for point_type in (self._static_interval_point_type(node) for node in nodes)
+            if point_type
+        ]
+        if not known_types:
+            return False
+        return all(
+            point_type.split(".")[-1].lower()
+            not in self._PRECISION_QUALIFIED_TEMPORAL_POINT_TYPES
+            for point_type in known_types
+        )
+
+    @staticmethod
+    def _boundary_at_precision_with_peer(
+        function_name: str,
+        interval: SQLExpression,
+        peer_interval: SQLExpression,
+    ) -> SQLCast:
+        """Peer-aware Start/End of `interval` (`function_name` selects which)."""
+        return SQLCast(
+            expression=SQLFunctionCall(
+                name=function_name, args=[interval, peer_interval]
+            ),
+            target_type="VARCHAR",
+        )
+
     @staticmethod
     def _point_as_interval(point: SQLExpression) -> SQLExpression:
         """Wrap a point value as a degenerate interval [point, point].
@@ -7179,16 +8771,21 @@ class OperatorsMixin:
                     if self._is_fhir_interval_expression(right_translated) or isinstance(right_translated, SQLInterval)
                     else self._point_as_interval(right_translated)
                 )
+                if self._precision_qualifier_is_noop(expr.left, inner_expr):
+                    # FHIR4-41 (b): the point type is non-temporal, so the
+                    # precision qualifier is a no-op and §19.30 reduces to the
+                    # exact comparison (Equal + LessOrEqual).
+                    return SQLFunctionCall(
+                        name="intervalStartsSame", args=[left_interval, right_interval]
+                    )
                 starts_same = SQLFunctionCall(
                     name="cqlSameAsP",
                     args=[
-                        SQLCast(
-                            expression=SQLFunctionCall(name="intervalStart", args=[left_interval]),
-                            target_type="VARCHAR",
+                        self._boundary_at_precision_with_peer(
+                            "intervalStartWithPeer", left_interval, right_interval
                         ),
-                        SQLCast(
-                            expression=SQLFunctionCall(name="intervalStart", args=[right_interval]),
-                            target_type="VARCHAR",
+                        self._boundary_at_precision_with_peer(
+                            "intervalStartWithPeer", right_interval, left_interval
                         ),
                         SQLLiteral(value=precision_str),
                     ],
@@ -7196,13 +8793,11 @@ class OperatorsMixin:
                 ends_within = SQLFunctionCall(
                     name="cqlSameOrBeforeP",
                     args=[
-                        SQLCast(
-                            expression=SQLFunctionCall(name="intervalEnd", args=[left_interval]),
-                            target_type="VARCHAR",
+                        self._boundary_at_precision_with_peer(
+                            "intervalEndWithPeer", left_interval, right_interval
                         ),
-                        SQLCast(
-                            expression=SQLFunctionCall(name="intervalEnd", args=[right_interval]),
-                            target_type="VARCHAR",
+                        self._boundary_at_precision_with_peer(
+                            "intervalEndWithPeer", right_interval, left_interval
                         ),
                         SQLLiteral(value=precision_str),
                     ],
@@ -7501,16 +9096,46 @@ class OperatorsMixin:
                 if isinstance(precision_str, str):
                     precision_str = precision_str.lower()
                 inner_expr = expr.right.right
-                interval_end = SQLFunctionCall(name="intervalEnd", args=[left])
-                interval_start = SQLFunctionCall(name="intervalStart", args=[left])
                 right_translated = self.translate(inner_expr, usage=ExprUsage.SCALAR)
-                if self._is_fhir_interval_expression(right_translated) or isinstance(right_translated, SQLInterval):
+                right_is_interval = (
+                    self._is_fhir_interval_expression(right_translated)
+                    or isinstance(right_translated, SQLInterval)
+                )
+                # FHIR4-41: operand forms promoted to intervals for the peer
+                # (Interval<T> is shared by both operands, so it also supplies
+                # the point type for an all-null CLOSED interval).
+                left_interval = (
+                    left
+                    if self._is_fhir_interval_expression(left) or isinstance(left, SQLInterval)
+                    else self._point_as_interval(left)
+                )
+                right_interval = (
+                    right_translated if right_is_interval else self._point_as_interval(right_translated)
+                )
+                if self._precision_qualifier_is_noop(expr.left, inner_expr):
+                    # FHIR4-41 (b): non-temporal point type — the qualifier is a
+                    # no-op, so §19.13 reduces to the exact comparison
+                    # (GreaterOrEqual + Equal).
+                    return SQLFunctionCall(
+                        name="intervalEndsSame", args=[left_interval, right_interval]
+                    )
+                interval_end = SQLFunctionCall(
+                    name="intervalEndWithPeer", args=[left, right_interval]
+                )
+                interval_start = SQLFunctionCall(
+                    name="intervalStartWithPeer", args=[left, right_interval]
+                )
+                if right_is_interval:
                     # CQL 1.5 §9 Ends: start(left) >= start(right) AND
                     # end(left) == end(right), both at the given precision.
                     # Point operands promote to degenerate intervals [p, p],
                     # so the start conjunct compares against the point itself.
-                    right_start = SQLFunctionCall(name="intervalStart", args=[right_translated])
-                    right_end = SQLFunctionCall(name="intervalEnd", args=[right_translated])
+                    right_start = SQLFunctionCall(
+                        name="intervalStartWithPeer", args=[right_translated, left_interval]
+                    )
+                    right_end = SQLFunctionCall(
+                        name="intervalEndWithPeer", args=[right_translated, left_interval]
+                    )
                 else:
                     right_start = right_translated
                     right_end = right_translated
@@ -8074,6 +9699,9 @@ class OperatorsMixin:
             # operands (first-node truncation) to full list projections.
             left = _promote_fhirpath_text_list(left)
             right = _promote_fhirpath_text_list(right)
+            # FHIR4-72: materialize a correlated list() operand before it becomes
+        # a list-macro argument.
+            left, right = self._hoist_correlated_list_operands(left, right)
             result: SQLExpression = SQLFunctionCall(
                 name="CQLListEquivalentEq",
                 args=[left, right],
@@ -9037,14 +10665,33 @@ class OperatorsMixin:
             return _simple_starts_ends
 
         # "starts within N unit of" / "ends within N unit of" operators
-        # Extract the interval boundary, then delegate to within operator
-        for _prefix, _boundary_fn in (("starts within ", "intervalStart"), ("ends within ", "intervalEnd")):
+        # Extract the interval boundary, then delegate to within operator.
+        # The `properly` variants (FHIR4-46) keep the modifier so the offset
+        # bounds stay exclusive.
+        for _prefix, _boundary_fn, _proper in (
+            ("starts within ", "intervalStart", False),
+            ("ends within ", "intervalEnd", False),
+            ("starts properly within ", "intervalStart", True),
+            ("ends properly within ", "intervalEnd", True),
+        ):
             if operator.startswith(_prefix):
                 _rest = operator[len(_prefix):]
-                within_components = self._parse_within_operator(f"within {_rest}")
+                within_components = self._parse_within_operator(
+                    ("properly " if _proper else "") + f"within {_rest}"
+                )
                 if within_components is not None:
                     boundary_expr = SQLFunctionCall(name=_boundary_fn, args=[left])
-                    return self._translate_within_operator(within_components, boundary_expr, right)
+                    return self._translate_within_operator(
+                        within_components,
+                        boundary_expr,
+                        right,
+                        left_ast=getattr(expr, "left", None),
+                        right_ast=getattr(expr, "right", None),
+                        # `starts/ends within` reduces an Interval<Time> to its
+                        # Time boundary first, so an interval operand is
+                        # Time-valued for this form only.
+                        left_is_interval_boundary=True,
+                    )
 
         # Complex temporal operators with quantity: "starts 1 day or less on or after day of", etc.
         # Pattern: <starts|ends> <quantity> <or less|or more> <on or before|on or after> [<precision> of]
@@ -9133,7 +10780,13 @@ class OperatorsMixin:
         # e.g. "within 60 days of", "within 3 months of"
         within_temporal = self._parse_within_operator(operator)
         if within_temporal is not None:
-            return self._translate_within_operator(within_temporal, left, right)
+            return self._translate_within_operator(
+                within_temporal,
+                left,
+                right,
+                left_ast=getattr(expr, "left", None),
+                right_ast=getattr(expr, "right", None),
+            )
 
         # CQL §22.21: Arithmetic on DurationBetween results (which may be
         # uncertainty intervals as VARCHAR). Use uncertainty-aware UDFs.
@@ -10156,9 +11809,41 @@ class OperatorsMixin:
             return self._valueset_url_from_literal(sql_expr.value)
         return None
 
+    def _ordinal_helper_name(self, kind: str) -> str:
+        """Return the successor/predecessor UDF name for the CQL version.
+
+        CQL 2.0 (§Successor/§Predecessor) steps a Decimal or decimal-authored
+        Quantity by 1 * its authored precision; CQL <= 1.5.3 steps by the
+        minimum Decimal precision (10^-8) instead. The two rules are separate
+        UDFs so the emitted SQL states which one it means — there is no hidden
+        session state and both desktop engines (Python, and C++ which prefers
+        the Python UDFs for these names) agree.
+
+        Args:
+            kind: ``"successor"`` or ``"predecessor"``.
+
+        Returns:
+            ``successorOf``/``predecessorOf`` for CQL 2.0+, otherwise the
+            ``...MinimumPrecision`` helper.
+        """
+        base = "successorOf" if kind == "successor" else "predecessorOf"
+        version = getattr(self.context, "cql_version", DEFAULT_CQL_VERSION)
+        if uses_minimum_precision_ordinals(version):
+            return base + "MinimumPrecision"
+        return base
+
     def _translate_unary_expression(self, expr: UnaryExpression, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL unary expression to SQL."""
         operator = expr.operator.lower() if isinstance(expr.operator, str) else expr.operator
+        # FHIR4-105: a reference to a define whose navigation holds at most one element
+        # is that navigation.
+        _operand = self._as_scalar_navigation(expr.operand)
+        if _operand is not None:
+            expr = dataclasses.replace(expr, operand=_operand)
+        # WP-20: `("G" as List<String>) is null` is `"G" is null`.
+        _list_cast = self._list_cast_source(expr.operand)
+        if _list_cast is not None:
+            expr = dataclasses.replace(expr, operand=_list_cast)
 
         # Check for singleton from with component filter BEFORE translating operand
         if operator == "singleton from" and self._is_component_filter_query(expr.operand):
@@ -10278,6 +11963,14 @@ class OperatorsMixin:
         # `_translate_function_call`); apply the same inlining here so that
         # `MyVal is true` (where `define MyVal: true`) emits `IsTrue(TRUE)`
         # rather than treating the alias as a resource retrieve.
+        if operator in ("is empty", "is not empty"):
+            # CQL 1.5 §Empty, infix spelling.
+            operand_node = self._static_conversion_source_node(expr.operand)
+            return self._translate_empty_source(
+                operand_node if operand_node is not None else expr.operand,
+                negated=(operator == "is not empty"),
+            )
+
         if operator in {
             "is null", "is not null",
             "is true", "is false",
@@ -10426,11 +12119,18 @@ class OperatorsMixin:
             return SQLFunctionCall(name="pointFrom", args=[operand])
 
         # Ordinal operators: predecessor of, successor of
-        # CQL §22.25/§22.26: step size depends on type
-        # Integer: ±1, Decimal: ±10^-8, Long: ±1
+        # CQL §22.25/§22.26 (2.0 numbering) / §6.14/§6.18 (1.5.3 numbering):
+        # the step depends on the type and, for Decimal/Quantity, on the CQL
+        # version — see _ordinal_helper_name.
         if operator == "predecessor of":
+            # CQL version gate: the Decimal/Quantity step is the fixed minimum
+            # Decimal precision (10^-8) for CQL <= 1.5.3 and the authored
+            # precision for CQL 2.0. The helper name selects the rule; the
+            # Integer/Long/Date/DateTime/Time steps are identical in both
+            # versions, so they keep the same helper either way.
+            ordinal_name = self._ordinal_helper_name("predecessor")
             if isinstance(expr.operand, Quantity):
-                return SQLFunctionCall(name="predecessorOf", args=[_quantity_literal_json(expr.operand)])
+                return SQLFunctionCall(name=ordinal_name, args=[_quantity_literal_json(expr.operand)])
             if (
                 isinstance(expr.operand, UnaryExpression)
                 and expr.operand.operator.lower() == "singleton from"
@@ -10439,7 +12139,7 @@ class OperatorsMixin:
                 and isinstance(expr.operand.operand.elements[0], Quantity)
             ):
                 return SQLFunctionCall(
-                    name="predecessorOf",
+                    name=ordinal_name,
                     args=[_quantity_literal_json(expr.operand.operand.elements[0])],
                 )
             # CQL-11 EXPLORER QA-001: CQL §22.25 Predecessor: "If the result
@@ -10472,13 +12172,14 @@ class OperatorsMixin:
                             SQLNull(),
                         )
                     ],
-                    else_clause=SQLFunctionCall(name="predecessorOf", args=[operand]),
+                    else_clause=SQLFunctionCall(name=ordinal_name, args=[operand]),
                 )
-            return SQLFunctionCall(name="predecessorOf", args=[operand])
+            return SQLFunctionCall(name=ordinal_name, args=[operand])
 
         if operator == "successor of":
+            ordinal_name = self._ordinal_helper_name("successor")
             if isinstance(expr.operand, Quantity):
-                return SQLFunctionCall(name="successorOf", args=[_quantity_literal_json(expr.operand)])
+                return SQLFunctionCall(name=ordinal_name, args=[_quantity_literal_json(expr.operand)])
             if (
                 isinstance(expr.operand, UnaryExpression)
                 and expr.operand.operator.lower() == "singleton from"
@@ -10487,7 +12188,7 @@ class OperatorsMixin:
                 and isinstance(expr.operand.operand.elements[0], Quantity)
             ):
                 return SQLFunctionCall(
-                    name="successorOf",
+                    name=ordinal_name,
                     args=[_quantity_literal_json(expr.operand.operand.elements[0])],
                 )
             # CQL-11 EXPLORER QA-001: CQL §22.26 Successor: "If the result
@@ -10514,9 +12215,9 @@ class OperatorsMixin:
                             SQLNull(),
                         )
                     ],
-                    else_clause=SQLFunctionCall(name="successorOf", args=[operand]),
+                    else_clause=SQLFunctionCall(name=ordinal_name, args=[operand]),
                 )
-            return SQLFunctionCall(name="successorOf", args=[operand])
+            return SQLFunctionCall(name=ordinal_name, args=[operand])
 
         # Singleton from operator - extract single element from list
         if operator == "singleton from":

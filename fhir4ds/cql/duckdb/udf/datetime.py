@@ -23,7 +23,6 @@ if TYPE_CHECKING:
 import calendar
 import logging
 import math
-import re
 from datetime import timedelta, datetime as _dt_class
 
 _logger = logging.getLogger(__name__)
@@ -100,6 +99,32 @@ _ABOVE_SECONDS_UNITS = frozenset((
     "hour", "hours", "h",
     "minute", "minutes", "min",
 ))
+
+# Sub-day Time-arithmetic units mapped onto the CQL precision ladder, plus the
+# conversion factors between adjacent ladder levels. Used to truncate a
+# quantity to the INPUT precision before shifting a Time value (CQL §8.1/§8.15:
+# "Arithmetic is performed at the precision of the input").
+_TIME_UNIT_PRECISION_INDEX = {
+    "hour": 3, "hours": 3, "h": 3,
+    "minute": 4, "minutes": 4, "min": 4,
+    "second": 5, "seconds": 5, "s": 5,
+    "millisecond": 6, "milliseconds": 6, "ms": 6,
+}
+#: Canonical plural unit name per Time precision ladder level.
+_TIME_PRECISION_UNIT = {
+    3: "hours",
+    4: "minutes",
+    5: "seconds",
+    6: "milliseconds",
+}
+_PRECISION_CONVERSION = {
+    2: 24,    # 1 day = 24 hours
+    3: 60,    # 1 hour = 60 minutes
+    4: 60,    # 1 minute = 60 seconds
+    5: 1000,  # 1 second = 1000 ms
+}
+
+
 def _parse_date(value: str) -> date | None:
     """Parse date from ISO 8601 string.
 
@@ -481,10 +506,64 @@ def _normalize_between_unit(unit: str) -> str | None:
     return None
 
 
-def _duration_between_with_uncertainty(start_str: str, end_str: str, unit: str) -> str | None:
+#: FHIR4-71 / AMUX-171: CQL §Types/Time makes seconds and milliseconds ONE
+#: combined decimal precision — "when milliseconds are null, they are combined
+#: as .0" — so both collapse onto a single ladder level for the AGE family.
+#: Spell it as a literal: ``_PRECISION_INDEX`` (which maps 'second' to this
+#: level) is defined further down this module.
+_COMBINED_SECOND_MS_LEVEL = 5
+
+
+def _combined_second_ms_level(precision: str) -> int:
+    """Precision ladder level with seconds and milliseconds collapsed into one.
+
+    CQL §Types/Time (AMUX-171): "seconds and milliseconds are combined and
+    represented as a Decimal for the purposes of comparison ... When
+    milliseconds are null, they are combined as .0".  A second-precision value
+    is therefore EXACT at ``.000``, not a one-second window, so it belongs on
+    the same rung as millisecond precision.
+    """
+    if precision in ('second', 'millisecond'):
+        return _COMBINED_SECOND_MS_LEVEL
+    return _PRECISION_INDEX.get(precision, 0)
+
+
+def _age_exact_precision_requirement(unit_key: str) -> int:
+    """Ladder level an age operand must reach for a certain (crisp) result.
+
+    Sub-day targets normally need one component FINER than the requested unit
+    (an hour-precision @T06 is any instant in [06:00, 06:59:59.999]).  With the
+    AMUX-171 seconds+milliseconds collapse the ladder stops at the combined
+    level, so a second/millisecond target saturates there: a second-precision
+    operand is exact at ``.000``.
+    """
+    unit_level = _combined_second_ms_level(unit_key)
+    if unit_level >= _COMBINED_SECOND_MS_LEVEL:
+        return _COMBINED_SECOND_MS_LEVEL
+    return unit_level + 1
+
+
+def _duration_between_with_uncertainty(
+    start_str: str,
+    end_str: str,
+    unit: str,
+    *,
+    treat_second_as_exact: bool = False,
+) -> str | None:
     """CQL §22.21 DurationBetween with uncertainty interval support.
 
     Always returns VARCHAR: either an integer string or a JSON interval string.
+
+    ``treat_second_as_exact`` is the AGE-family carve-out (FHIR4-71). The age
+    operators are duration calculations, but their operands are clinically
+    exact at the finest precision the author wrote: since seconds and
+    milliseconds are ONE combined decimal precision (AMUX-171), a
+    second-precision operand pins ``.000`` and the age is CRISP, not a
+    one-second uncertainty window. Generic ``duration between`` /
+    ``difference between`` keep the strict finer-than-target rule because the
+    official fixtures pin their uncertainty intervals (e.g.
+    ``months between @2012-01-02 and @2012`` -> ``Interval[0, 10]``); only the
+    age call sites opt in, so the carve-out is visible where it matters.
     """
     s_prec = _infer_precision(start_str)
     e_prec = _infer_precision(end_str)
@@ -516,7 +595,26 @@ def _duration_between_with_uncertainty(start_str: str, end_str: str, unit: str) 
     elif date_unit and not date_fully_specified:
         both_sufficient_precision = s_idx > unit_idx and e_idx > unit_idx
     else:
-        both_sufficient_precision = s_idx >= unit_idx and e_idx >= unit_idx
+        # Sub-day targets need one component FINER than the requested unit on
+        # both sides: an operand whose precision is exactly the requested unit
+        # still has unknown finer components (an hour-precision @T06 is any
+        # instant in [06:00:00.000, 06:59:59.999]), so the duration ranges over
+        # whole units (cql-tests #183: `hours between @T06 and @T07:00:00` is
+        # [0, 1]; CQL 1.5 Language Semantics "Determining Difference and
+        # Duration").
+        if treat_second_as_exact:
+            # FHIR4-71 age carve-out: seconds and milliseconds are one combined
+            # decimal precision (AMUX-171), so a second-precision operand is
+            # EXACT at .000 and the age is crisp. Coarser operands (an
+            # hour-precision @T06, a day-precision birthDate asked for seconds)
+            # keep their uncertainty intervals.
+            required = _age_exact_precision_requirement(unit_key)
+            both_sufficient_precision = (
+                _combined_second_ms_level(s_prec) >= required
+                and _combined_second_ms_level(e_prec) >= required
+            )
+        else:
+            both_sufficient_precision = s_idx > unit_idx and e_idx > unit_idx
     if both_sufficient_precision or date_fully_specified:
         # Both have sufficient precision — certain result
         s = _parse_to_datetime(start_str)
@@ -529,23 +627,28 @@ def _duration_between_with_uncertainty(start_str: str, end_str: str, unit: str) 
     # Uncertainty: compute min/max by using low/high boundaries
     s_low = _low_boundary(start_str)
     s_high = _high_boundary(start_str)
-    # A trailing bare 'T' (DateTime-with-no-time marker convention) carries
-    # no time components, so the operand is still date-only for the midnight
-    # convention.
-    if date_unit and not re.search(r'T\d', start_str):
-        # Date-only operands follow the midnight convention for calendar
-        # (year/month) durations — the crisp day-precision path parses
-        # them at midnight — so the uncertain start's latest possible
-        # instant must not inject a phantom 23:59:59.999 that would flip
-        # an exact anniversary boundary (e.g. years between @1975-03 and
-        # @2020-03-31 must stay 45, not Interval[44,45]).
-        # Day/week targets need the same convention: a date-only operand
-        # is fully specified at day precision, so its intra-day range must
-        # not shave a partial day off the minimum — official fixture
+    if date_unit and 'T' not in start_str:
+        # Only a genuine DATE value keeps the midnight convention. CQL 1.5
+        # §Types/Date: a Date at day precision is a COMPLETE value, so for
+        # calendar (year/month) durations the uncertain start must not inject
+        # a phantom 23:59:59.999 that would flip an exact anniversary boundary
+        # (years between @1975-03 and @2020-03-31 stays 45, not [44,45]), and
+        # for day/week targets its intra-day range must not shave a partial
+        # day off the minimum (the spec's own example
+        # `days between Date(2014, 1, 15) and Date(2014, 2, 1) // 17 days`).
+        #
+        # A DateTime operand (`DateTime(2014, 1, 15)` lowers to the trailing-'T'
+        # day-precision marker) is NOT complete: §Types/DateTime values with
+        # partial precision are "an undefined DateTime occurring sometime
+        # during" that day — [@2014-01-15T00:00:00.000,
+        # @2014-01-15T23:59:59.999] — so the AMUX-169 / cql-tests #183 minimum
+        # uses the LATEST possible value of the first comparand:
         # `days between DateTime(2014, 1, 15) and DateTime(2014, 2)` is
-        # Interval[17, 44], not [16, 44]. Sub-day targets KEEP the full
-        # 23:59:59.999 high boundary (official pin: hours between
-        # date-only day-precise operands is Interval[0, 47]).
+        # Interval[16, 44] (official fixtures
+        # DateTimeDurationBetweenUncertainAdd [32, 88], ...Subtract [0, 40] and
+        # CqlTypesTest.xml::DateTimeUncertain [18, 49] are only self-consistent
+        # with that minimum). Sub-day targets keep the full 23:59:59.999 high
+        # boundary for Date values too.
         s_high = s_high.replace(hour=0, minute=0, second=0, microsecond=0)
     e_low = _low_boundary(end_str)
     e_high = _duration_high_boundary(end_str, unit_key)
@@ -1532,6 +1635,25 @@ def dateAddQuantity(date_val: str | None, quantity_json: str | None) -> str | No
                 return None
             ref_dt = _dt_class(2000, 1, 1, t.hour, t.minute, t.second, t.microsecond)
             if unit_lower in _TIMEDELTA_UNITS:
+                # CQL 1.5 §8.1/§8.15: "Arithmetic is performed at the precision
+                # of the input" — a quantity FINER than the input precision is
+                # truncated to the input unit BEFORE the shift (30 seconds on a
+                # minute-precision Time is 0 minutes). Truncating the RESULT
+                # instead floors across the boundary: 12:00 - 30s produced
+                # 'T11:59' while the C++ extension and the reference engine
+                # (AddEvaluator's truncateValueToTargetPrecision) both answer
+                # 'T12:00'. FHIR4-50 found this via the `within ... of` Time
+                # path, which compares Time bounds produced here.
+                time_prec_idx = _PRECISION_INDEX.get(_infer_precision(str(date_val)), 6)
+                unit_prec_idx = _TIME_UNIT_PRECISION_INDEX[unit_lower]
+                if unit_prec_idx > time_prec_idx:
+                    divisor = 1
+                    for level in range(time_prec_idx, unit_prec_idx):
+                        divisor *= _PRECISION_CONVERSION[level]
+                    value = int(value / divisor)
+                    # Restate the truncated amount in the input-precision unit:
+                    # 1500 ms at second precision is 1 second (not 1 ms).
+                    unit_lower = _TIME_PRECISION_UNIT[time_prec_idx]
                 result_dt = ref_dt + timedelta(**{_TIMEDELTA_UNITS[unit_lower]: value})
                 return _format_time_result_at_input_precision(result_dt, str(date_val))
             return None
@@ -1676,6 +1798,23 @@ def _is_time_only_text(value: str) -> bool:
     except ValueError:
         body = stripped
     return body.startswith('T') or (len(body) < 10 and ':' in body and '-' not in body)
+
+
+def _evaluation_request_offset_minutes() -> int:
+    """CQL #datetime-2: the timezone offset of the evaluation request timestamp.
+
+    The engine's evaluation-request timestamp is Now() — DuckDB
+    CURRENT_TIMESTAMP, whose session TimeZone defaults to the system local
+    timezone. Derive the assumed offset from the same source (system-local
+    UTC offset at evaluation time) so an offset-less DateTime assumes the
+    same offset Now() carries.
+    """
+    from datetime import datetime
+
+    utcoffset = datetime.now().astimezone().utcoffset()
+    if utcoffset is None:  # pragma: no cover - astimezone() is always aware
+        return 0
+    return int(utcoffset.total_seconds() // 60)
 
 
 def _should_normalize_timezone_for_compare(a_str: str, b_str: str, precision_idx: int) -> bool:
@@ -1853,13 +1992,24 @@ def _format_at_precision(comps: dict, precision: str) -> str:
     return result
 
 
-def _normalize_to_utc(comps: dict) -> dict:
+def _normalize_to_utc(comps: dict, assumed_offset_minutes: int | None = None) -> dict:
     """Normalize datetime components to UTC using timezone offset.
 
     CQL §22.1: Timezone-aware datetimes are compared by normalizing to UTC.
-    If no timezone is present, the components are returned unchanged.
+    If no timezone is present, the components are returned unchanged —
+    UNLESS ``assumed_offset_minutes`` is supplied: CQL #datetime-2 says an
+    offset-less DateTime assumes the timezone offset of the evaluation
+    request timestamp, so comparison callers that already decided to
+    normalize (hour-or-finer precision, at least one peer with an explicit
+    offset) pass that offset here.
     """
     tz = comps.get('tz', '')
+    if not tz and assumed_offset_minutes is not None:
+        sign = '-' if assumed_offset_minutes < 0 else '+'
+        magnitude = abs(assumed_offset_minutes)
+        tz = f"{sign}{magnitude // 60:02d}:{magnitude % 60:02d}"
+        comps = dict(comps)
+        comps['tz'] = tz
     if not tz or tz == 'Z':
         result = dict(comps)
         result['tz'] = ''
@@ -1946,8 +2096,9 @@ def _compare_at_min_precision(
     # CQL DateTime comparison normalizes timezone offsets only for hour-or-finer
     # precision. Time values compare their specified components directly.
     if _should_normalize_timezone_for_compare(a_str, b_str, min_idx):
-        a_comps = _normalize_to_utc(a_comps)
-        b_comps = _normalize_to_utc(b_comps)
+        _assumed = _evaluation_request_offset_minutes()
+        a_comps = _normalize_to_utc(a_comps, _assumed)
+        b_comps = _normalize_to_utc(b_comps, _assumed)
 
     for i, field in enumerate(_PRECISION_ORDER[:min_idx + 1]):
         a_val = a_comps[field]
@@ -1980,8 +2131,9 @@ def _compare_at_min_precision(
             new_max = _PRECISION_INDEX[_infer_precision(promoted)]
             compare_to = min(new_max, b_idx)
             if _should_normalize_timezone_for_compare(promoted, b_str, compare_to):
-                a_comps2 = _normalize_to_utc(a_comps2)
-                b_comps2 = _normalize_to_utc(b_comps2)
+                _assumed = _evaluation_request_offset_minutes()
+                a_comps2 = _normalize_to_utc(a_comps2, _assumed)
+                b_comps2 = _normalize_to_utc(b_comps2, _assumed)
             for field in _PRECISION_ORDER[:compare_to + 1]:
                 av = a_comps2[field]
                 bv = b_comps2[field]
@@ -1998,8 +2150,9 @@ def _compare_at_min_precision(
             new_max = _PRECISION_INDEX[_infer_precision(promoted)]
             compare_to = min(a_idx, new_max)
             if _should_normalize_timezone_for_compare(a_str, promoted, compare_to):
-                a_comps2 = _normalize_to_utc(a_comps2)
-                b_comps2 = _normalize_to_utc(b_comps2)
+                _assumed = _evaluation_request_offset_minutes()
+                a_comps2 = _normalize_to_utc(a_comps2, _assumed)
+                b_comps2 = _normalize_to_utc(b_comps2, _assumed)
             for field in _PRECISION_ORDER[:compare_to + 1]:
                 av = a_comps2[field]
                 bv = b_comps2[field]
@@ -2091,11 +2244,24 @@ def cqlAfter(a: str | None, b: str | None) -> bool | None:
 
 
 def cqlDateTimeEqual(a: str | None, b: str | None) -> bool | None:
-    """CQL DateTime equality (§12.1). Returns null if uncertain."""
+    """CQL DateTime equality (§12.1). Returns null if uncertain.
+
+    A non-temporal operand (a FHIR Period/Range/interval JSON document, or any
+    value the temporal parser rejects) is **not** an error here: CQL §12.1
+    signatures are same-type, so a Period is not a DateTime point and the
+    comparison is UNKNOWN. Every sibling predicate (cqlBefore, cqlAfter,
+    cqlSameOrBefore, cqlSameOrAfter, the list-element helpers) already answers
+    None for these operands; this function was the lone asymmetry (FHIR4-59),
+    which made a Period reaching it surface as a ValueError from the UDF layer
+    instead of SQL NULL.
+    """
     if a is None or b is None:
         return None
     a_s, b_s = str(a), str(b)
-    cmp, certain = _compare_at_min_precision(a_s, b_s)
+    try:
+        cmp, certain = _compare_at_min_precision(a_s, b_s)
+    except (ValueError, KeyError, OverflowError):
+        return None
     if cmp != 0:
         return False
     if not certain:
@@ -2106,19 +2272,34 @@ def cqlDateTimeEqual(a: str | None, b: str | None) -> bool | None:
 def cqlDateTimeEqualListElement(a: str | None, b: str | None) -> bool | None:
     """List-element temporal equality (§10.3/§10.4 Equal (List) elements).
 
-    Unlike direct ``=`` (where seconds+milliseconds are one combined decimal
-    precision per §12.1, making ``T10:00:00.0 = T10:00:00`` certain), list
-    element comparisons follow the §Equal precision-uncertainty rule: a
-    second-vs-millisecond precision mismatch on the element type is
-    UNCERTAIN (null), pinned by the official fixtures ProperContainsTimeNull
-    / ProperInTimeNull (``{...@T15:59:59.999...} properly includes @T15:59:59``
-    -> null) with no counter-pinning fixture for direct element equality.
+    Element comparisons follow the §Equal precision-uncertainty rule: a
+    second-vs-millisecond precision mismatch on a DateTime/DATE element is
+    UNCERTAIN (null).  TIME elements are the §Time exception — "seconds and
+    milliseconds are combined and represented as a Decimal for the purposes of
+    comparison ... When milliseconds are null, they are combined as .0 ... This
+    is true of all comparison operations for time values ... or when
+    comparison is performed as part of other operations" — so they compare at
+    millisecond precision with a null millisecond read as 0 (AMUX-171's rule,
+    applied here to list elements by FHIR4-34).  Consequence:
+
+      { @T15:59:59.999, ... } properly includes @T15:59:59   false
+          (official fixture CqlListOperatorsTest.xml::ProperContainsTimeNull;
+           the point reads 15:59:59.000, so no element equals it)
+      { @T15:59:59 } contains @T15:59:59.000                 true
+      { @2017-09-01T00:00:00.000 } contains @2017-09-01T00:00:00   null
+          (DateTime elements keep the fixture-pinned uncertainty;
+           CqlIntervalOperatorsTest.xml::TimeProperContainsNull /
+           DateTimeIncludedInNull are the interval-surface equivalents.)
     """
     if a is None or b is None:
         return None
     a_s, b_s = str(a), str(b)
     try:
-        cmp, certain = _compare_at_min_precision(a_s, b_s, combined_seconds_ms=False)
+        cmp, certain = _compare_at_min_precision(
+            a_s,
+            b_s,
+            combined_seconds_ms=_is_time_only_text(a_s) and _is_time_only_text(b_s),
+        )
     except (ValueError, KeyError, OverflowError):
         # Malformed temporal text: match the native C++
         # CqlDateTimeEqualListElementFunc, which returns NULL (validity
@@ -2134,10 +2315,13 @@ def cqlDateTimeEqualListElement(a: str | None, b: str | None) -> bool | None:
 def cqlDateTimeEquivalentListElement(a: str | None, b: str | None) -> bool:
     """List-element temporal EQUIVALENCE (CQL 2.0 ``~in``/``~contains``).
 
-    Unlike equality (where precision mismatch is uncertain/null), §6.1.2
-    Equivalent on temporals is FALSE at differing precision, TRUE at equal
-    precision + same instant; offsets compare as instants and seconds/ms
-    are one combined decimal precision.
+    Unlike equality (where a DateTime precision mismatch is uncertain/null),
+    §6.1.2 Equivalent on temporals is FALSE at differing precision, TRUE at
+    equal precision + same instant; offsets compare as instants.
+
+    TIME elements combine seconds+milliseconds (§Time, AMUX-171 rule) like
+    equality does, so ``{@T15:59:59} ~contains @T15:59:59.000`` is TRUE while
+    ``{@2017-09-01T00:00:00.000} ~contains @2017-09-01T00:00:00`` stays FALSE.
     """
     if a is None and b is None:
         return True
@@ -2145,7 +2329,11 @@ def cqlDateTimeEquivalentListElement(a: str | None, b: str | None) -> bool:
         return False
     a_s, b_s = str(a), str(b)
     try:
-        cmp, certain = _compare_at_min_precision(a_s, b_s, combined_seconds_ms=False)
+        cmp, certain = _compare_at_min_precision(
+            a_s,
+            b_s,
+            combined_seconds_ms=_is_time_only_text(a_s) and _is_time_only_text(b_s),
+        )
     except (ValueError, KeyError, OverflowError):
         return False
     if not certain:
@@ -2212,8 +2400,9 @@ def _compare_at_specified_precision(a_str: str, b_str: str, precision: str) -> t
     # CQL Reference v1.5.3: timezone offsets are normalized for DateTime
     # comparisons only at hour/minute/second/millisecond precision.
     if _should_normalize_timezone_for_compare(a_str, b_str, target_idx):
-        a_comps = _normalize_to_utc(a_comps)
-        b_comps = _normalize_to_utc(b_comps)
+        _assumed = _evaluation_request_offset_minutes()
+        a_comps = _normalize_to_utc(a_comps, _assumed)
+        b_comps = _normalize_to_utc(b_comps, _assumed)
 
     # If either operand is coarser than the target precision, uncertain
     if a_idx < target_idx or b_idx < target_idx:

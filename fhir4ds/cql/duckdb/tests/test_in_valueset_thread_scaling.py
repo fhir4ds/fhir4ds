@@ -9,13 +9,13 @@ cql.duckdb_extension is loaded explicitly and its g_valueset_cache is
 populated via cql_valueset_cache_add (review finding 2.1 — the previous
 version registered a pure-Python closure UDF and guarded nothing).
 """
-import shutil
-import tempfile
 import time
 from pathlib import Path
 
 import duckdb
 import pytest
+
+from fhir4ds.cql.duckdb.tests.extension_staging import staged_extension_path
 
 
 def _repo_root() -> Path:
@@ -41,15 +41,15 @@ def cpp_con():
     if not ext.exists():
         pytest.skip(f"CQL extension is not built: {ext}")
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        load_path = Path(tmpdir) / "cql.duckdb_extension"
-        shutil.copy2(ext, load_path)
-        con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
-        con.execute(f"LOAD '{load_path}'")
-        try:
-            yield con
-        finally:
-            con.close()
+    # FHIR4-121: LOAD the SAME staged path every time. A per-fixture copy makes
+    # DuckDB dlopen a new shared object per test and keep its mappings.
+    load_path = staged_extension_path(ext)
+    con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": "true"})
+    con.execute(f"LOAD '{load_path}'")
+    try:
+        yield con
+    finally:
+        con.close()
 
 
 def test_in_valueset_thread_scaling_cpp(cpp_con):

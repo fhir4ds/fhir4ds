@@ -19,7 +19,7 @@ from .types import (
     SQLBinaryOp, SQLUnaryOp, SQLCase, SQLList, SQLArray, SQLLambda,
     SQLLambda2, SQLStructFieldAccess, SQLInterval, SQLCast, SQLExtract,
     SQLUnion, SQLIntersect, SQLExcept, SQLSubquery, SQLRaw, SQLExists,
-    SQLRecursiveCTEFold, SQLWindowFunction, SQLEvidenceItem, SQLAuditStruct,
+    SQLWindowFunction, SQLEvidenceItem, SQLAuditStruct,
     CTEDefinition,
 )
 from .column_registry import ColumnRegistry, ColumnInfo
@@ -856,11 +856,6 @@ def _walk_for_from_clauses(node, visitor):
     elif isinstance(node, SQLExists):
         visitor(node.subquery)
 
-    elif isinstance(node, SQLRecursiveCTEFold):
-        visitor(node.source_expr)
-        visitor(node.anchor)
-        visitor(node.body)
-
     elif isinstance(node, SQLWindowFunction):
         for arg in node.function_args:
             visitor(arg)
@@ -984,7 +979,7 @@ def _optimize_raw_fhirpath_resource_calls(
             return match.group(0)
         column_info = None
         for info in registry.get_columns(cte_name).values():
-            if info.fhirpath == path:
+            if info.answers(path):
                 column_info = info
                 break
         if not column_info:
@@ -1182,7 +1177,7 @@ def _try_optimize_fhirpath_call(
     # Look up the column in the registry
     column_info = None
     for info in registry.get_columns(cte_name).values():
-        if info.fhirpath == path:
+        if info.answers(path):
             column_info = info
             break
     column_name = column_info.column_name if column_info else None
@@ -1260,7 +1255,7 @@ def _try_optimize_scalar_subquery_fhirpath_call(
 
     column_info = None
     for info in registry.get_columns(source_cte).values():
-        if info.fhirpath == path:
+        if info.answers(path):
             column_info = info
             break
     if not column_info:
@@ -1556,16 +1551,6 @@ def _recurse_ast(
             subquery=_optimize_fhirpath_calls(ast.subquery, registry, alias_to_cte)
         )
 
-    elif isinstance(ast, SQLRecursiveCTEFold):
-        return SQLRecursiveCTEFold(
-            source_expr=_optimize_fhirpath_calls(ast.source_expr, registry, alias_to_cte),
-            source_alias=ast.source_alias,
-            anchor=_optimize_fhirpath_calls(ast.anchor, registry, alias_to_cte),
-            body=_optimize_fhirpath_calls(ast.body, registry, alias_to_cte),
-            distinct=ast.distinct,
-            accum_alias=ast.accum_alias,
-        )
-
     elif isinstance(ast, SQLWindowFunction):
         return SQLWindowFunction(
             function=ast.function,
@@ -1740,6 +1725,16 @@ def run_optimization_phases(
             fn_placeholders = find_all_placeholders(fn_cte_body)
             phase1_result.placeholders.extend(fn_placeholders)
             stats.num_retrieves += len(fn_placeholders)
+
+    # The aggregate fold lowering serializes its source to raw SQL text and swaps
+    # unresolved RetrievePlaceholder nodes for text markers (see _fold_marker_swap
+    # in expressions/_query.py). Those nodes are then part of no definition AST,
+    # so a retrieve that appears ONLY inside a fold never got its CTE and the
+    # final SQL kept the marker. Collect them here; the final SQL assembly swaps
+    # each marker for the quoted CTE name.
+    for placeholder in getattr(context, "_fold_marker_placeholders", None) or ():
+        phase1_result.placeholders.append(placeholder)
+        stats.num_retrieves += 1
 
     # ========================================================================
     # PHASE 2: Build CTEs

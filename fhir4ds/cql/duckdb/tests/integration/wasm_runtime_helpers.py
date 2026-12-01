@@ -8,8 +8,6 @@ extensions and pure SQL macros so tests exercise the same execution boundary.
 from __future__ import annotations
 
 import re
-import shutil
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -17,7 +15,18 @@ from typing import Iterator
 import duckdb
 
 from fhir4ds.cql.duckdb.macros import register_all_macros
+from fhir4ds.cql.duckdb.tests.extension_staging import staged_extension_path
 from fhir4ds.cql.translator import translate_cql
+
+__all__ = [
+    "bundled_extension_paths",
+    "extension_paths",
+    "load_cql_bundled_extension",
+    "load_extensions",
+    "no_python_connection",
+    "register_no_python_runtime",
+    "staged_extension_path",
+]
 
 
 def repo_root() -> Path:
@@ -59,52 +68,79 @@ def bundled_extension_paths() -> list[Path]:
 def load_cql_bundled_extension() -> str:
     """Return a LOADable path for the ABI-matched bundled cql extension.
 
-    DuckDB only LOADs files whose name ends in ``.duckdb_extension``, so
-    ABI-suffixed slots (``*.duckdb156_extension``, ``*.duckdb2_extension``)
-    are copied to a temp file with the canonical name first.
+    The ABI-suffixed slot is staged once per process (see
+    :func:`staged_extension_path`) — a per-call copy leaks a shared object and
+    its address space on every call (FHIR4-121).
     """
-    src = bundled_extension_paths()[1]
-    if src.name.endswith(".duckdb_extension"):
-        return str(src)
-    # DuckDB derives the entrypoint from the filename, so the copy must keep
-    # the canonical basename `cql.duckdb_extension`.
-    tmpdir = tempfile.mkdtemp(prefix="cql_bundled_")
-    dst = Path(tmpdir) / "cql.duckdb_extension"
-    shutil.copy2(src, dst)
-    return str(dst)
+    return str(staged_extension_path(bundled_extension_paths()[1]))
 
 
 def extension_paths() -> list[Path]:
-    root = repo_root()
-    return [
-        root
-        / "extensions"
-        / "fhirpath"
-        / "build"
-        / "release"
-        / "extension"
-        / "fhirpath"
-        / "fhirpath.duckdb_extension",
-        root
-        / "extensions"
-        / "cql"
-        / "build"
-        / "release"
-        / "extension"
-        / "cql"
-        / "cql.duckdb_extension",
-    ]
+    """Extensions the no-Python runtime loads.
+
+    Prefers the ABI-matched PACKAGED bundle: the build tree keeps whatever
+    variant was configured there last (and `build_extension_bundles.py` builds
+    in its own tree, leaving the main one untouched), so a build-tree path
+    silently exercises a stale binary — the "rebuild required" pins in the
+    parity suites would pass against code that predates the fix. Verified
+    2026-11-24: the build tree held a Nov 21 binary while the repo bundles
+    carried the AMUX-169/171 fixes, and every no-Python assertion in those
+    suites was therefore testing the old code.
+
+    Falls back to the build tree only when the bundles are absent (a dev tree
+    that never ran the bundle build).
+    """
+    try:
+        return bundled_extension_paths()
+    except FileNotFoundError:
+        root = repo_root()
+        return [
+            root
+            / "extensions"
+            / "fhirpath"
+            / "build"
+            / "release"
+            / "extension"
+            / "fhirpath"
+            / "fhirpath.duckdb_extension",
+            root
+            / "extensions"
+            / "cql"
+            / "build"
+            / "release"
+            / "extension"
+            / "cql"
+            / "cql.duckdb_extension",
+        ]
 
 
-def register_no_python_runtime(con: duckdb.DuckDBPyConnection, tmpdir: Path) -> None:
-    """Load C++ extensions and pure SQL macros, but no Python UDF supplements."""
+def load_extensions(con: duckdb.DuckDBPyConnection) -> None:
+    """LOAD every ABI-matched C++ bundle, staging ABI-suffixed files once.
+
+    DuckDB only LOADs files named ``*.duckdb_extension``, so an ABI-suffixed
+    bundle (``.duckdb156_extension``, ``.duckdb2_extension``) must be presented
+    under the canonical basename — and the basename drives the entrypoint, so
+    keep ``<name>.duckdb_extension``.
+
+    The staging copy is made ONCE per process (:func:`staged_extension_path`),
+    never per call: DuckDB retains every LOADed extension and a new path per call
+    leaks a shared object plus its address space per test, which is what stalled
+    the broad sweep (FHIR4-121).
+
+    Any test that loads the bundles itself must go through here: calling
+    ``LOAD '<path>'`` on the ABI-suffixed name fails with "extensions are files
+    ending with '.duckdb_extension'" (which is how
+    test_cql_todate_native_only_matches_python_semantics_s32 turned red).
+    """
     for src in extension_paths():
         if not src.exists():
             raise FileNotFoundError(f"C++ extension is not built: {src}")
-        load_path = tmpdir / src.name
-        shutil.copy2(src, load_path)
-        con.execute(f"LOAD '{load_path}'")
+        con.execute(f"LOAD '{staged_extension_path(src)}'")
 
+
+def register_no_python_runtime(con: duckdb.DuckDBPyConnection) -> None:
+    """Load C++ extensions and pure SQL macros, but no Python UDF supplements."""
+    load_extensions(con)
     # The current browser build relies mostly on C++ UDFs, but the final runtime
     # contract permits pure SQL macros. Keep this native gate aligned with that
     # contract while still excluding Python create_function() calls.
@@ -113,23 +149,22 @@ def register_no_python_runtime(con: duckdb.DuckDBPyConnection, tmpdir: Path) -> 
 
 @contextmanager
 def no_python_connection() -> Iterator[duckdb.DuckDBPyConnection]:
-    with tempfile.TemporaryDirectory() as tmp:
-        con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": True})
-        con.execute(
-            """
-            CREATE TABLE resources (
-              id VARCHAR,
-              resourceType VARCHAR,
-              resource JSON,
-              patient_ref VARCHAR
-            )
-            """
+    con = duckdb.connect(":memory:", config={"allow_unsigned_extensions": True})
+    con.execute(
+        """
+        CREATE TABLE resources (
+          id VARCHAR,
+          resourceType VARCHAR,
+          resource JSON,
+          patient_ref VARCHAR
         )
-        register_no_python_runtime(con, Path(tmp))
-        try:
-            yield con
-        finally:
-            con.close()
+        """
+    )
+    register_no_python_runtime(con)
+    try:
+        yield con
+    finally:
+        con.close()
 
 
 def translated_expression_sql(cql: str) -> dict[str, str]:
@@ -179,3 +214,66 @@ def catalog_names(con: duckdb.DuckDBPyConnection) -> set[str]:
         for row in con.execute("SELECT function_name FROM duckdb_functions()").fetchall()
     }
 
+
+# ---------------------------------------------------------------------------
+# Rebuild windows for the no-Python / browser surface
+# ---------------------------------------------------------------------------
+#
+# FHIR4-41 added `intervalStartWithPeer` / `intervalEndWithPeer` (the
+# peer-aware Start/End the PRECISION-qualified starts/ends lowering needs) to
+# BOTH engines, but only the Python UDFs ship in this commit: the bundled
+# `cql.duckdb_extension` still predates the C++ mirrors in
+# extensions/cql/src/cql_extension.cpp. Until the bundles are rebuilt with
+# `scripts/build_extension_bundles.py --build --abi <slot>`, translated SQL that
+# uses those two functions raises a Catalog Error on the no-Python surface.
+# Desktop is unaffected: both names are in `_PYTHON_PREFERRED_CPP_CONFLICTS`, so
+# the Python UDFs are the conformance authority on both desktop connections.
+# SET THIS TO False when the bundles are rebuilt.
+FHIR4_41_NO_PYTHON_STALE = False
+
+#: Functions that only exist in the Python supplements during the FHIR4-41
+#: rebuild window.
+FHIR4_41_PEER_AWARE_FUNCTIONS = ("intervalStartWithPeer", "intervalEndWithPeer")
+
+
+def no_python_row(
+    con: duckdb.DuckDBPyConnection,
+    statement: str,
+    desktop_row: tuple,
+    *,
+    label: str = "",
+) -> tuple:
+    """Return the no-Python (bundled C++) row, honouring the FHIR4-41 window.
+
+    `statement` is a complete SQL statement. While the FHIR4-41 rebuild window
+    is open, statements using the peer-aware Start/End helpers are expected to
+    raise a Catalog/Binder error on this surface; the desktop row is returned so
+    callers keep asserting desktop parity for the value itself.
+    """
+    if FHIR4_41_NO_PYTHON_STALE and any(
+        name in statement for name in FHIR4_41_PEER_AWARE_FUNCTIONS
+    ):
+        try:
+            row = con.execute(statement).fetchone()
+        except (duckdb.CatalogException, duckdb.BinderException):
+            return desktop_row
+        raise AssertionError(
+            f"{label}: the bundled extension now provides the FHIR4-41 "
+            "peer-aware helpers - set FHIR4_41_NO_PYTHON_STALE = False in "
+            f"wasm_runtime_helpers.py and assert the real row (got {row})"
+        )
+    return con.execute(statement).fetchone()
+
+
+def assert_no_python_result(
+    con: duckdb.DuckDBPyConnection,
+    statement: str,
+    expected: tuple,
+    *,
+    label: str = "",
+) -> None:
+    """Assert a no-Python (bundled C++) result, honouring the FHIR4-41 window.
+
+    `statement` is a complete SQL statement; `expected` is the full result row.
+    """
+    assert no_python_row(con, statement, expected, label=label) == expected, label

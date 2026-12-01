@@ -5,7 +5,7 @@ imported by mixin modules to avoid circular imports with the package __init__.
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from ...translator.types import (
     SQLAlias,
@@ -136,6 +136,289 @@ def _promote_source_trail(node):
     return node
 
 
+def _json_array_text_from_list_values(node):
+    """Re-serialise a LIST VALUE (``VARCHAR[]``) as JSON array TEXT, element by element.
+
+    Differs from :func:`_json_array_text_from_fhirpath` in what an ELEMENT is. The
+    ``fhirpath()`` UDF yields one JSON TEXT per node, so raw concatenation is already
+    valid JSON. A list built by ``list_transform(…, e -> fhirpath_text(e, 'value'))``
+    holds RAW primitive text instead (``hello``, ``true``), and raw concatenation
+    produced ``[hello,true]`` — not JSON, so the navigation silently answered nothing
+    (``fhirpath_scalar: invalid JSON resource``). Each element is therefore embedded
+    verbatim when it already parses as JSON and encoded as a JSON string otherwise, which
+    is correct for both representations.
+    """
+    from ...translator.types import SQLLambda as _SQLLambda
+    from ...translator.types import SQLLiteral
+
+    param = "_jv"
+    element = SQLIdentifier(name=param)
+    as_text = SQLCast(expression=element, target_type="VARCHAR")
+    body = SQLCase(
+        when_clauses=[
+            (
+                SQLFunctionCall(name="json_valid", args=[as_text]),
+                as_text,
+            )
+        ],
+        else_clause=SQLFunctionCall(name="to_json", args=[element]),
+    )
+    joined = SQLFunctionCall(
+        name="array_to_string",
+        args=[
+            SQLFunctionCall(name="list_transform", args=[node, _SQLLambda(param=param, body=body)]),
+            SQLLiteral(value=","),
+        ],
+    )
+    array_text = SQLBinaryOp(
+        operator="||",
+        left=SQLBinaryOp(operator="||", left=SQLLiteral(value="["), right=joined),
+        right=SQLLiteral(value="]"),
+    )
+    return SQLFunctionCall(name="COALESCE", args=[array_text, SQLLiteral(value="[]")])
+
+
+def _is_duckdb_list_sql(node) -> bool:
+    """True when *node* is a BARE SQL expression whose VALUE is a DuckDB LIST.
+
+    Two narrowings matter:
+
+    * ``_is_list_returning_sql`` describes CQL SHAPE, not SQL type: ``expand`` /
+      ``collapse_intervals`` / ``cqlChildren`` are CQL lists that travel as a JSON array
+      TEXT (VARCHAR), and navigating that text is already a valid ``fhirpath`` document.
+    * a SUBQUERY is excluded on purpose. A list-valued subquery is a value source the
+      operator lowerings already handle element by element (CMS190's
+      ``encounterDiagnosis().code in <valueset>`` unnests the returned Conditions and
+      tests each code); re-serialising it here replaced that lowering and changed the
+      measure's answer. A bare list EXPRESSION (``list_transform(...)``, ``from_json(...)``,
+      a list literal) has no such lowering — DuckDB cannot pass it to ``fhirpath`` at all.
+    """
+    if node is None:
+        return False
+    if isinstance(node, SQLArray):
+        return True
+    if isinstance(node, SQLCast) and str(node.target_type).endswith("[]"):
+        return True
+    if isinstance(node, SQLFunctionCall):
+        if node.name.upper() == "COALESCE":
+            return any(_is_duckdb_list_sql(arg) for arg in node.args)
+        if node.name == "from_json" and len(node.args) >= 2:
+            spec = getattr(node.args[1], "value", None)
+            return isinstance(spec, str) and spec.lstrip().startswith("[")
+        return node.name in (
+            "list_transform", "list_filter", "list_sort", "list_distinct",
+            "list_concat", "list_intersect", "list_reverse", "list_slice",
+            "list_value", "list", "flatten", "str_split", "STR_SPLIT",
+            "string_split", "Distinct", '"Distinct"', "Skip", "Take", "Tail",
+            "Head", "TailN", "Slice", "CQLListDistinctEq", "CQLListExceptEq",
+            "CQLListIntersectEq",
+        )
+    return False
+
+
+def _navigation_source_is_single_element(source) -> bool:
+    """True when a navigation source statically yields AT MOST ONE element.
+
+    ``X[i]`` (Indexer), ``First(X)``, ``Last(X)`` and ``singleton from X`` select one element
+    (or null) out of a collection, so a property access over one of them is a SCALAR
+    navigation: ``"Rows"[1].id`` is the id of ONE resource, exactly as ``Patient.gender`` is
+    one value. CQL 1.5 §17.6 Indexer returns ``T``, not ``List<T>``.
+
+    Two independent classifiers assumed "navigation body ⇒ multi-valued FHIR element" and
+    mistyped every such define (FHIR4-91):
+
+    * the define-materialisation heuristic in ``translator.py`` treats a bare 2-arg
+      ``fhirpath_text`` body as a dynamic multi-valued property and rewraps it as the list
+      projection ``from_json(fhirpath(...), '["VARCHAR"]')`` (``List<Any>`` plus
+      ``stores_list_value``), so ``"Rows"[1].id`` projected ``['c2']`` instead of ``'c2'``;
+    * ``_is_list_typed_ast`` (``_temporal_intervals.py``) claimed the same navigation as a
+      list OPERAND, so ``"Rows"[1].id = 'c2'`` lowered to a LIST comparison over a VARCHAR
+      and raised ``BinderException: array_length(VARCHAR)``.
+
+    Both callers consult THIS predicate, so one definition of "single element" serves them.
+    """
+    from ...parser.ast_nodes import (
+        FirstExpression,
+        FunctionRef,
+        IndexerExpression,
+        LastExpression,
+        MethodInvocation,
+        SingletonExpression,
+        UnaryExpression,
+    )
+
+    if isinstance(
+        source, (IndexerExpression, FirstExpression, LastExpression, SingletonExpression)
+    ):
+        return True
+    if isinstance(source, UnaryExpression):
+        operator = (getattr(source, "operator", "") or "").strip().lower()
+        if operator in {"singleton from", "singletonfrom"}:
+            return True
+    # FHIR4-111 item 2: the METHOD spelling `X.first()` / `X.last()` / `X.singletonFrom()`
+    # selects one element exactly as the function spelling does, so a navigation over it is
+    # a SCALAR. Without this the define-materialisation heuristic in ``translator.py``
+    # rewrapped the fused navigation as a stored list, and
+    # `Patient.extension.where(url = '…').first().url` answered `['http://x']` / `[]`
+    # instead of `'http://x'` / `null`.
+    if isinstance(source, MethodInvocation) and not getattr(source, "arguments", None):
+        method = (getattr(source, "method", "") or "").strip().lower()
+        if method in {"singletonfrom", "first", "last"}:
+            return True
+    if isinstance(source, FunctionRef):
+        # ``singleton from X`` parses as a UnaryExpression; the FUNCTION spellings
+        # (``SingletonFrom(X)``, ``First(X)``, ``Last(X)``) arrive as FunctionRef.
+        name = (getattr(source, "name", "") or "").strip().lower()
+        if name in {"singletonfrom", "first", "last"}:
+            return True
+    return False
+
+
+def _navigation_selector_collection(source):
+    """The collection a single-element SELECTOR selects FROM, else ``None``.
+
+    ``First(X)`` / ``X.first()`` / ``X[i]`` / ``singleton from X`` all collapse X to
+    one element, and what that element IS determines the shape of what follows.
+    """
+    from ...parser.ast_nodes import (
+        FunctionRef,
+        IndexerExpression,
+        MethodInvocation,
+        UnaryExpression,
+    )
+
+    if isinstance(source, IndexerExpression):
+        return getattr(source, "source", None)
+    if isinstance(source, UnaryExpression):
+        operator = (getattr(source, "operator", "") or "").strip().lower()
+        if operator in {"singleton from", "singletonfrom"}:
+            return getattr(source, "operand", None)
+        return None
+    if isinstance(source, MethodInvocation):
+        method = (getattr(source, "method", "") or "").strip().lower()
+        if method in {"first", "last", "singletonfrom"} and not getattr(
+            source, "arguments", None
+        ):
+            return getattr(source, "source", None)
+        return None
+    if isinstance(source, FunctionRef):
+        name = (getattr(source, "name", "") or "").strip().lower()
+        arguments = getattr(source, "arguments", []) or []
+        if name in {"first", "last", "singletonfrom"} and len(arguments) == 1:
+            return arguments[0]
+    return None
+
+
+def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
+    """Is the navigation TAIL after a single-element SELECTOR multi-valued (FHIR4-111)?
+
+    ``First(Patient.name).given`` is ``List<String>`` (``given`` is ``0..*`` on
+    HumanName) while ``First(Patient.name).family`` is a ``String`` (``0..1``), and
+    ``Patient.name[0].given`` is the same as the ``First`` spelling: the SELECTOR
+    decides how many ELEMENTS, the TAIL decides whether each of them is a list.
+    Returns ``True``/``False`` when the cardinality is knowable and ``None`` when it is
+    not — callers must then PRESERVE THE LIST (dropping elements is a wrong answer; an
+    unexpected list is a loud misuse).
+
+    The owner of the tail is the ELEMENT the selector yields — the type of
+    ``Patient.name`` (HumanName), NOT of Patient: the selector already collapsed the
+    repetition. Two metadata sources answer it:
+
+    * ``FHIRSchemaRegistry`` — complete for RESOURCES and prefix-walked, so it owns
+      multi-segment tails such as ``First([Patient]).name.family`` (multi through the
+      repeated ``name``) and ``"Rows"[1].id`` (single);
+    * ``translator.datatype_cardinality`` — the datatype StructureDefinition metadata
+      the registry does not load, which is what answers ``given`` / ``family`` /
+      ``Extension.url``.
+    """
+    from ...parser.ast_nodes import Identifier as _TailIdentifier
+    from ...parser.ast_nodes import Property as _TailProperty
+    from ...parser.ast_nodes import Query as _TailQuery
+    from ...parser.ast_nodes import QuerySource as _TailQuerySource
+    from ...parser.ast_nodes import Retrieve as _TailRetrieve
+    from ...translator.datatype_cardinality import datatype_element_cardinality
+    from ...translator.type_map import property_chain_parts as _chain_parts
+
+    source = prop.source
+    tail_segments = [prop.path] if prop.path else []
+    while isinstance(source, _TailProperty):
+        tail_segments.insert(0, getattr(source, "path", "") or "")
+        source = getattr(source, "source", None)
+    collection = _navigation_selector_collection(source)
+    if collection is None:
+        return None
+    tail_segments = [segment for segment in tail_segments if segment]
+    if not tail_segments:
+        return None
+    tail = ".".join(tail_segments)
+
+    schema = getattr(context, "fhir_schema", None)
+    owner_types: list[str] = []
+    # Walk to the expression that actually NAMES the element type:
+    #   * a define reference -> its BODY (`First("Names").given` must ask HumanName, not
+    #     the define's honest `List<Any>` metadata);
+    #   * a FILTERED NAVIGATION (`Patient.extension.where(url = '…')`) -> the source chain
+    #     of the query (`…where(…).first().url` is `Extension.url`, a 0..1 element).
+    chain_source = collection
+    definitions = getattr(context, "expression_definitions", None) or {}
+    for _ in range(5):
+        if isinstance(chain_source, _TailIdentifier):
+            body = definitions.get(chain_source.name)
+            if body is None or body is chain_source:
+                break
+            chain_source = body
+            continue
+        if isinstance(chain_source, _TailRetrieve):
+            # A resource DEFINE (`define Rows: [Condition]`): the elements are resources.
+            retrieve_type = getattr(chain_source, "type", None)
+            if retrieve_type:
+                owner_types.append(str(retrieve_type))
+            break
+        if isinstance(chain_source, _TailQuery):
+            sources = getattr(chain_source, "source", None)
+            if isinstance(sources, list):
+                sources = sources[0] if len(sources) == 1 else None
+            chain_source = (
+                getattr(sources, "expression", None)
+                if isinstance(sources, _TailQuerySource)
+                else None
+            )
+            continue
+        break
+    root_name, segments = _chain_parts(chain_source)
+    root = None if root_name is None else _TailIdentifier(name=root_name)
+    if isinstance(root, _TailIdentifier) and segments and schema is not None:
+        element = schema.get_element_type(root.name, ".".join(segments))
+        if element:
+            owner_types.append(str(element))
+    if infer_cql_type is not None:
+        try:
+            listed = str(infer_cql_type(collection))
+        except Exception:  # noqa: BLE001 - typing is best effort here
+            listed = ""
+        if listed.startswith("List<") and listed.endswith(">"):
+            owner = listed[len("List<"):-1].split("<")[0].split(".")[-1].strip()
+        else:
+            # A RESOURCE define is typed by the resource itself (`define Rows: [Condition]`).
+            owner = listed.split("<")[0].split(".")[-1].strip()
+        if owner and owner not in ("Any", "Null"):
+            owner_types.append(owner)
+    loaded = getattr(schema, "resources", {}) or {}
+    unknown = False
+    for owner in dict.fromkeys(owner_types):
+        if owner in loaded:
+            # A resource's element table is complete: the prefix walk answers
+            # multi-segment tails authoritatively.
+            return schema.is_multi_valued_element(owner, tail)
+        cardinality = datatype_element_cardinality(owner, tail_segments[0])
+        if cardinality is True:
+            return True
+        if cardinality is None or len(tail_segments) > 1:
+            # Unknown datatype, or a deeper tail this table cannot step into.
+            unknown = True
+    return None if unknown or not owner_types else False
+
+
 def _promote_fhirpath_text_list(node):
     """Rewrite a scalar 2-arg ``fhirpath_text(...)`` call to its list-valued
     projection ``from_json(fhirpath(...), '["VARCHAR"]')``.
@@ -148,6 +431,13 @@ def _promote_fhirpath_text_list(node):
     ("the right side may be multi-valued (e.g., claimItem.diagnosisSequence)").
     """
     from ...translator.types import SQLLiteral
+
+    # FHIR4-91: a navigation over a SINGLE element (`X[i].id`, `First(X).id`,
+    # `(singleton from X).id`) is a scalar, not a dynamic multi-valued property. The
+    # property translator marks it; promoting it would wrap a scalar into a one-element
+    # list (`Length("Rows"[1].id)` answered 1 — the list length — instead of 2).
+    if getattr(node, "scalar_navigation", False):
+        return node
 
     if (
         isinstance(node, SQLFunctionCall)
@@ -237,6 +527,38 @@ def _canonical_fhir_r4_type_name(type_name: str | None) -> str | None:
     return _FHIR_R4_TYPE_NAMES_BY_LOWER.get(bare.lower())
 
 
+def _rows_come_from_a_cte(expr) -> bool:
+    """True when a translated expression's rows are read from a CTE / retrieve.
+
+    A body that reads no CTE is PATIENT-INDEPENDENT: its rows are the same for
+    every patient, so a list built from it is deterministic and needs neither
+    the per-patient correlation a CTE scan adds nor the FHIR4-109 shared
+    single-evaluation CTE. That distinction decides whether an element-rows
+    define's list is built from the define's own BODY or from a scan of its rows
+    CTE (`_lists._list_operator_full_list_source`, FHIR4-92).
+    """
+    from ...translator.types import SQLUnion
+
+    if isinstance(expr, SQLAlias):
+        return _rows_come_from_a_cte(expr.expr)
+    if isinstance(expr, SQLIdentifier) and expr.quoted:
+        return True
+    if isinstance(expr, SQLUnion):
+        return True
+    if isinstance(expr, SQLSelect):
+        return expr.from_clause is not None and _rows_come_from_a_cte(expr.from_clause)
+    if isinstance(expr, SQLSubquery):
+        inner = expr.query
+        if isinstance(inner, SQLSelect) and inner.from_clause is not None:
+            return _rows_come_from_a_cte(inner.from_clause)
+        return isinstance(inner, SQLUnion)
+    try:
+        from ..placeholder import RetrievePlaceholder
+    except ImportError:  # pragma: no cover - import cycle guard
+        return False
+    return isinstance(expr, RetrievePlaceholder)
+
+
 def _is_list_valued_projection(expr) -> bool:
     """True when a projected expression already evaluates to a LIST value.
 
@@ -253,6 +575,206 @@ def _is_list_valued_projection(expr) -> bool:
     return False
 
 
+def _typed_list_cast_type(ast_node: Any) -> Optional[str]:
+    """The element type of ``<expression> as List<T>``, else None.
+
+    A cast to a list type only names the element type: the value is the (possibly empty or null)
+    list the operand evaluates to. Used for define metadata (FHIR4-75: `({} as List<String>)`
+    inferred as Any and the define was filed as a resource).
+    """
+    from ...parser.ast_nodes import BinaryExpression, ListTypeSpecifier
+
+    if (
+        isinstance(ast_node, BinaryExpression)
+        and ast_node.operator == "as"
+        and isinstance(ast_node.right, ListTypeSpecifier)
+    ):
+        return getattr(ast_node.right.element_type, "name", None) or "Any"
+    return None
+
+
+def _typed_list_cast_is_null(ast_node: Any) -> bool:
+    """True for ``(null as List<T>)``."""
+    from ...parser.ast_nodes import Literal
+
+    return (
+        _typed_list_cast_type(ast_node) is not None
+        and isinstance(ast_node.left, Literal)
+        and ast_node.left.value is None
+    )
+
+
+def _fold_start_is_typed_list(agg: Any) -> bool:
+    """True when an aggregate starts from a typed null or empty list.
+
+    ``aggregate R starting (null as List<T>)`` / ``starting ({} as List<T>)`` makes the accumulator
+    a list, so the fold needs a list-typed anchor instead of the integer one a scalar accumulator
+    gets (FHIR4-73: the multi-source fold cast every anchor to BIGINT and did not bind).
+    """
+    from ...parser.ast_nodes import (
+        BinaryExpression,
+        ListExpression,
+        ListTypeSpecifier,
+        Literal,
+    )
+
+    starting = agg.starting
+    return (
+        starting is not None
+        and isinstance(starting, BinaryExpression)
+        and starting.operator == "as"
+        and isinstance(starting.right, ListTypeSpecifier)
+        and (
+            (isinstance(starting.left, Literal) and starting.left.value is None)
+            or (isinstance(starting.left, ListExpression) and not starting.left.elements)
+        )
+    )
+
+
+def _fold_list_start_sql(agg: Any) -> str:
+    """The anchor of a list-accumulator fold: SQL NULL for ``null as List<T>`` and an empty list
+    for ``{} as List<T>``."""
+    from ...parser.ast_nodes import Literal
+
+    if isinstance(agg.starting.left, Literal):
+        return "CAST(NULL AS VARCHAR[])"
+    return "CAST([] AS VARCHAR[])"
+
+
+#: SQL type of a scalar fold's accumulator, by the CQL type of its starting value. A type that
+#: is not listed keeps the starting value's own SQL type.
+_FOLD_ACCUMULATOR_SQL_TYPES = {
+    "Integer": "INTEGER",
+    "Long": "BIGINT",
+    "Decimal": "DECIMAL(38,8)",
+    "String": "VARCHAR",
+    "Boolean": "BOOLEAN",
+    "Date": "VARCHAR",
+    "DateTime": "VARCHAR",
+    "Time": "VARCHAR",
+}
+
+#: An integral start whose body is statically a wider numeric type (FHIR4-76).
+_FOLD_NUMERIC_WIDENING = {
+    ("Integer", "Long"): "Long",
+    ("Integer", "Decimal"): "Decimal",
+    ("Long", "Decimal"): "Decimal",
+}
+
+
+def _list_element_sql_type(element_cql_type: str | None) -> str:
+    """The DuckDB ARRAY type of a statically declared list element type (FHIR4-99).
+
+    A ``(null as List<T>)`` definition stores the whole element list in its value column, and
+    that column used to be cast to ``VARCHAR[]`` no matter what ``T`` said.  The definition's
+    META was right (``List<Integer>``, fixed by FHIR4-75) while the column was text, so any
+    consumer that took one element and did arithmetic with it was adding VARCHAR to a number:
+
+        "L"[0] + 1                      -> Binder Error: '+(VARCHAR, INTEGER_LITERAL)'
+        ("L") N return N + 1            -> the same
+
+    There is no data to transport here — the list is statically null — so the only thing the
+    column type can carry is the element type the cast just declared, and it should carry it.
+    Element types that this translator transports as JSON TEXT (``Quantity``, ``Interval<T>``,
+    ``Concept``, ``Any``, a tuple, ...) keep ``VARCHAR[]``: that is the representation their
+    consumers already decode, and inventing a native type for them would change the transport
+    rather than the type.  Reuses the fold-accumulator table so the two answers cannot drift.
+    """
+    base = str(element_cql_type or "").strip()
+    if "<" in base:  # Interval<Date>, List<Integer>, Choice<...> — the JSON-text family
+        return "VARCHAR[]"
+    sql_type = _FOLD_ACCUMULATOR_SQL_TYPES.get(base)
+    if sql_type is None:
+        return "VARCHAR[]"
+    return f"{sql_type}[]"
+
+
+def _fold_accumulator_sql_type(
+    start_cql_type: str | None, body_cql_type: str | None
+) -> str | None:
+    """The SQL type of a scalar fold's accumulator column (FHIR4-76).
+
+    Every step's result is cast back to the accumulator's type, so the type must cover the
+    whole CQL type of the starting value: an Integer start is INT32 (overflow then reaches the
+    body's ``TRY`` guard and is null per spec), a Decimal start is DECIMAL(38,8). The first
+    shape cast every multi-source start to BIGINT (``starting 0.5`` over six rows with
+    ``R + 1`` answered 7, not 6.5) and carried a single-source accumulator inside the element
+    list, so each step was rounded to the element type. An integral start whose body is
+    statically Long or Decimal is widened: the body's type is what the steps compute, and
+    truncating each step was silently wrong.
+    """
+    if start_cql_type is None:
+        return None
+    kind = _FOLD_NUMERIC_WIDENING.get((start_cql_type, body_cql_type), start_cql_type)
+    return _FOLD_ACCUMULATOR_SQL_TYPES.get(kind)
+
+
+def _fold_anchor_sql(starting_sql: str, sql_type: str | None) -> str:
+    """The anchor (first accumulator value) of a scalar fold, cast to its accumulator type."""
+    return starting_sql if sql_type is None else f"CAST({starting_sql} AS {sql_type})"
+
+
+#: SQL transport of a list-typed fold accumulator that has NO starting value. A list
+#: accumulator is a DuckDB list of the element TEXT form, exactly as the element lists are.
+_FOLD_LIST_ACCUMULATOR_SQL_TYPE = "VARCHAR[]"
+
+#: SQL types of a fold accumulator whose type comes from its BODY, for the CQL types whose
+#: transport differs from the starting-value table (FHIR4-84). A Quantity accumulator travels
+#: as its JSON text; the starting-value table has no Quantity entry because a Quantity ANCHOR
+#: is written as the literal itself, which is already that text.
+_FOLD_BODY_ACCUMULATOR_SQL_TYPES = {"Quantity": "VARCHAR"}
+
+
+def _fold_body_accumulator_sql_type(body_cql_type: str | None) -> str | None:
+    """The SQL type of a fold accumulator that has NO starting value, from the BODY (FHIR4-84).
+
+    ``aggregate R: Coalesce(R, 0.0) + N`` has no anchor to take a type from, so the type comes
+    from the fold body — which is the accumulator's own type, because the body's result is what
+    the next step reads. Leaving the anchor untyped is not an option: DuckDB binds an untyped
+    ``CAST(NULL AS ...)``/``NULL`` anchor as INTEGER and coerces every recursive step to it, so
+    a Decimal body was truncated (`Coalesce(R, 0.0) + 0.5` over ``{1, 2, 3}`` answered 0, where
+    the same fold with ``starting 0.0`` answers 1.5).
+
+    None — an unknown or untyped body — leaves the fold on the older ``list_reduce`` lowering.
+    """
+    if not body_cql_type or body_cql_type == "Any":
+        return None
+    if body_cql_type.startswith("List<"):
+        return _FOLD_LIST_ACCUMULATOR_SQL_TYPE
+    if body_cql_type in _FOLD_BODY_ACCUMULATOR_SQL_TYPES:
+        return _FOLD_BODY_ACCUMULATOR_SQL_TYPES[body_cql_type]
+    return _FOLD_ACCUMULATOR_SQL_TYPES.get(body_cql_type)
+
+
+def _is_patient_key_column(column) -> bool:
+    """True when *column* is a row's patient-key column rather than its ELEMENT.
+
+    A row-shaped select that already carries the patient key puts it FIRST — that is what
+    ``cte_manager._add_patient_id`` prepends — so a consumer that reads ``columns[0]`` to find
+    the element is reading the key on every one of those shapes (FHIR4-125).
+    """
+    if isinstance(column, SQLAlias):
+        return column.alias == "patient_id"
+    if isinstance(column, SQLQualifiedIdentifier):
+        return bool(column.parts) and column.parts[-1] == "patient_id"
+    if isinstance(column, SQLIdentifier):
+        return column.name == "patient_id"
+    return False
+
+
+def _row_element_column(columns):
+    """The ELEMENT column of a row-shaped select, or None when it is not unambiguous.
+
+    ``columns[0]`` is the element only while the select is single-column. A multi-source
+    query's ``return`` materializes ``(patient_id, <value>)`` (``_query.py``'s
+    ``_multi_return_sql`` branch), so the element is the one column that is not the key.
+    """
+    if len(columns) < 2:
+        return None
+    non_keys = [c for c in columns if not _is_patient_key_column(c)]
+    return non_keys[0] if len(non_keys) == 1 else None
+
+
 def _coerce_query_rows_to_list(node):
     """Convert a row-producing single-column query into a scalar DuckDB list."""
     inner_select = None
@@ -264,7 +786,13 @@ def _coerce_query_rows_to_list(node):
     if inner_select is None or not inner_select.columns:
         return node
 
-    first_col = inner_select.columns[0]
+    # FHIR4-125: a select that already carries the patient key (`(patient_id, value)`) is
+    # NOT single-column, and its `columns[0]` is the KEY. Projecting that made the element
+    # list hold patient ids: `Count(from "G" Y, "Ids" Z return Y)` answered 1 for a patient
+    # with two names because every element was their own (deduped) patient id. The element
+    # column is the one that is not the key.
+    _element_col = _row_element_column(inner_select.columns)
+    first_col = _element_col if _element_col is not None else inner_select.columns[0]
     if isinstance(first_col, tuple):
         first_expr = first_col[0]
     elif isinstance(first_col, SQLAlias):
@@ -537,7 +1065,11 @@ BINARY_OPERATOR_MAP = {
     "meets": None,  # Handled specially
     "properly included in": None,
     "included in": None,
-    "properly contains": None,
+    # NOTE (FHIR4-43): there is deliberately no "properly contains" entry.
+    # CQL has no such operator (the point reads are `properly includes` /
+    # `properly included in`), and listing it here as "handled specially"
+    # was false — no dispatch site handled it, so the raw text reached
+    # DuckDB. The parser now rejects the spelling outright.
     "meets before": None,
     "meets after": None,
     "overlaps before": None,

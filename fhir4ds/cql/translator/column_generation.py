@@ -95,6 +95,85 @@ def is_component_where_pattern(property_path: str) -> bool:
 def resolve_component_column_name(property_path: str) -> Optional[str]:
     return _COMPONENT_FHIRPATH_TO_COLUMN.get(property_path)
 
+
+def _is_plain_element_path(path: str) -> bool:
+    """True for a plain dotted FHIR element path (no synthetic selector)."""
+    return bool(path) and all(part.isidentifier() for part in path.split("."))
+
+
+def _sanctioned_paths_for_column(
+    fhir_schema: Optional[FHIRSchemaRegistry],
+    column_name: str,
+    paths: List[str],
+) -> List[str]:
+    """Keep only the paths this column is authorised to answer.
+
+    ``property_to_column_name`` reduces a property to its LAST segment, so
+    unrelated nested elements collide onto one column name: ``gender`` and
+    ``contact.gender`` both map to column ``gender``; ``code.coding.code`` and
+    ``component.code.coding.code`` both map to ``code``.
+    ``is_valid_precomputed_column`` cannot catch this — it validates the column
+    NAME for the resource type, not whether the PATH belongs to that name.
+
+    Left alone, such a group becomes ``COALESCE(fhirpath_text(r,
+    'contact.gender'), fhirpath_text(r, 'gender'))``: a column whose value is
+    whichever path happens to be non-null first, i.e. the CONTACT's gender
+    under the name ``gender``. It answers no member path correctly.
+
+    ``fhir_schema._type_config["column_to_fhir_paths"]`` is the authoritative
+    column -> element map (it already records the choice wildcard form
+    ``value[x]``), so it decides membership. A path survives only if the map
+    lists it, or lists its ``[x]`` choice wildcard.
+
+    COMPONENT-WHERE COLUMNS ARE EXEMPT. Their paths are
+    ``component.where(...).valueQuantity`` selectors whose column name comes
+    from the SAME map for a DIFFERENT purpose (``value_quantity`` there means
+    the ``value[x]`` choice, not "the component selected by this where"). The
+    map cannot judge them, and dropping an arm silently changes the column's
+    meaning: measured on CMS22, filtering
+    ``COALESCE(where(8462-4), where(8480-6))`` down to one arm made the column
+    single-path, hence newly reachable, hence read as DOUBLE where the caller
+    needed text (``intervalContains(VARCHAR, DOUBLE)`` Binder Error). So the
+    filter applies only to plain dotted element paths, which is the collision
+    class it exists for.
+
+    A group whose paths are ALL foreign keeps its first path: those columns are
+    single-path already (the reason they are reachable today), and dropping the
+    group would only move the column to the caller's fallback branch without
+    changing what it computes.
+    """
+    if not paths:
+        return paths
+    if any(not _is_plain_element_path(path) for path in paths):
+        # A synthetic selector (component.where(...), etc.) — not ours to judge.
+        return paths
+    sanctioned = (
+        fhir_schema._type_config.get("column_to_fhir_paths", {}).get(column_name)
+        if fhir_schema is not None
+        else None
+    )
+    if not sanctioned:
+        # No authority for this name (e.g. component.where columns): unchanged.
+        return paths
+
+    kept: List[str] = []
+    for path in paths:
+        for entry in sanctioned:
+            if entry.endswith("[x]"):
+                # 'value[x]' authorises every concrete arm: valueQuantity, ...
+                base = entry[:-3]
+                if path == base or (
+                    path.startswith(base)
+                    and len(path) > len(base)
+                    and path[len(base)].isupper()
+                ):
+                    kept.append(path)
+                    break
+            elif path == entry:
+                kept.append(path)
+                break
+    return kept or paths[:1]
+
 # -------------------------------------------------------------------
 # Column definition helpers
 # -------------------------------------------------------------------
@@ -179,6 +258,7 @@ def build_column_definitions(
 
     result: Dict[str, ColumnDefinition] = {}
     for col_name, paths in grouped.items():
+        paths = _sanctioned_paths_for_column(fhir_schema, col_name, paths)
         fhirpath_function = infer_fhirpath_function(paths[0], resource_type=resource_type, fhir_schema=fhir_schema)
         if any(is_component_where_pattern(p) for p in paths):
             fhirpath_function = "fhirpath_number"

@@ -16,6 +16,8 @@ including:
 
 import pytest
 
+from fhir4ds.cql.errors import TranslationError
+
 from ...parser.ast_nodes import (
     AllExpression,
     AnyExpression,
@@ -759,53 +761,134 @@ class TestAgeAtFunctions:
         context = SQLTranslationContext()
         return ExpressionTranslator(context)
 
-    def test_age_in_years_at(self, translator: ExpressionTranslator):
-        """Test AgeInYearsAt function: AgeInYearsAt(patient, as_of)."""
+    @pytest.mark.parametrize(
+        ("arguments", "expected_name"),
+        [
+            ([Literal(value="2024-06-15")], "CalculateAgeInYearsAt"),
+        ],
+    )
+    def test_age_in_years_at(
+        self, translator: ExpressionTranslator, arguments: list, expected_name: str
+    ):
+        """``AgeInYearsAt(asOf)`` - ONE argument (CQL 1.5 section 22.21) - is the age of
+        the patient in context at that date, lowered with the patient's birth date."""
         from ...parser.ast_nodes import FunctionRef
-        result = translator.translate(
-            FunctionRef(
-                name="AgeInYearsAt",
-                arguments=[
-                    Identifier(name="Patient"),
-                    Literal(value="2024-06-15"),
-                ]
-            )
-        )
+        result = translator.translate(FunctionRef(name="AgeInYearsAt", arguments=arguments))
         assert isinstance(result, SQLFunctionCall)
-        assert result.name == "AgeInYearsAt"
+        assert result.name == expected_name
         assert len(result.args) == 2
+        assert translator.context._needs_demographics is True
 
-    def test_age_in_months_at(self, translator: ExpressionTranslator):
-        """Test AgeInMonthsAt function: AgeInMonthsAt(patient, as_of)."""
-        from ...parser.ast_nodes import FunctionRef
-        result = translator.translate(
-            FunctionRef(
-                name="AgeInMonthsAt",
-                arguments=[
-                    Identifier(name="Patient"),
-                    Literal(value="2024-06-15"),
-                ]
-            )
-        )
-        assert isinstance(result, SQLFunctionCall)
-        assert result.name == "AgeInMonthsAt"
-        assert len(result.args) == 2
+    def test_age_in_years_at_with_two_arguments_is_a_typed_error(
+        self, translator: ExpressionTranslator
+    ):
+        """``AgeInYearsAt(birthDate, asOf)`` is not a CQL operator (WP-27).
 
-    def test_age_in_days_at(self, translator: ExpressionTranslator):
-        """Test AgeInDaysAt function: AgeInDaysAt(patient, as_of)."""
+        The two arguments are the DuckDB UDF's calling convention
+        ``(patient_resource, as_of_date)``. Taken for a CQL signature, an author's
+        ``AgeInYearsAt(Patient.birthDate, @2020)`` handed a date where the patient
+        resource was expected and answered null for every patient.
+        """
         from ...parser.ast_nodes import FunctionRef
-        result = translator.translate(
-            FunctionRef(
-                name="AgeInDaysAt",
-                arguments=[
-                    Identifier(name="Patient"),
-                    Literal(value="2024-06-15"),
-                ]
+        with pytest.raises(TranslationError) as caught:
+            translator.translate(
+                FunctionRef(
+                    name="AgeInYearsAt",
+                    arguments=[
+                        Identifier(name="Patient"),
+                        Literal(value="2024-06-15"),
+                    ],
+                )
             )
-        )
+        message = str(caught.value)
+        assert "takes one argument" in message
+        assert "use CalculateAgeInYearsAt(birthDate, asOf)" in message
+
+    @pytest.mark.parametrize(
+        ("arguments", "expected_name"),
+        [
+            ([Literal(value="2024-06-15")], "CalculateAgeInMonthsAt"),
+        ],
+    )
+    def test_age_in_months_at(
+        self, translator: ExpressionTranslator, arguments: list, expected_name: str
+    ):
+        """``AgeInMonthsAt(asOf)`` - ONE argument (CQL 1.5 section 22.21) - is the age of
+        the patient in context at that date, lowered with the patient's birth date."""
+        from ...parser.ast_nodes import FunctionRef
+        result = translator.translate(FunctionRef(name="AgeInMonthsAt", arguments=arguments))
         assert isinstance(result, SQLFunctionCall)
-        assert result.name == "AgeInDaysAt"
+        assert result.name == expected_name
         assert len(result.args) == 2
+        assert translator.context._needs_demographics is True
+
+    def test_age_in_months_at_with_two_arguments_is_a_typed_error(
+        self, translator: ExpressionTranslator
+    ):
+        """``AgeInMonthsAt(birthDate, asOf)`` is not a CQL operator (WP-27).
+
+        The two arguments are the DuckDB UDF's calling convention
+        ``(patient_resource, as_of_date)``. Taken for a CQL signature, an author's
+        ``AgeInMonthsAt(Patient.birthDate, @2020)`` handed a date where the patient
+        resource was expected and answered null for every patient.
+        """
+        from ...parser.ast_nodes import FunctionRef
+        with pytest.raises(TranslationError) as caught:
+            translator.translate(
+                FunctionRef(
+                    name="AgeInMonthsAt",
+                    arguments=[
+                        Identifier(name="Patient"),
+                        Literal(value="2024-06-15"),
+                    ],
+                )
+            )
+        message = str(caught.value)
+        assert "takes one argument" in message
+        assert "use CalculateAgeInMonthsAt(birthDate, asOf)" in message
+
+    @pytest.mark.parametrize(
+        ("arguments", "expected_name"),
+        [
+            ([Literal(value="2024-06-15")], "CalculateAgeInDaysAt"),
+        ],
+    )
+    def test_age_in_days_at(
+        self, translator: ExpressionTranslator, arguments: list, expected_name: str
+    ):
+        """``AgeInDaysAt(asOf)`` - ONE argument (CQL 1.5 section 22.21) - is the age of
+        the patient in context at that date, lowered with the patient's birth date."""
+        from ...parser.ast_nodes import FunctionRef
+        result = translator.translate(FunctionRef(name="AgeInDaysAt", arguments=arguments))
+        assert isinstance(result, SQLFunctionCall)
+        assert result.name == expected_name
+        assert len(result.args) == 2
+        assert translator.context._needs_demographics is True
+
+    def test_age_in_days_at_with_two_arguments_is_a_typed_error(
+        self, translator: ExpressionTranslator
+    ):
+        """``AgeInDaysAt(birthDate, asOf)`` is not a CQL operator (WP-27).
+
+        The two arguments are the DuckDB UDF's calling convention
+        ``(patient_resource, as_of_date)``. Taken for a CQL signature, an author's
+        ``AgeInDaysAt(Patient.birthDate, @2020)`` handed a date where the patient
+        resource was expected and answered null for every patient.
+        """
+        from ...parser.ast_nodes import FunctionRef
+        with pytest.raises(TranslationError) as caught:
+            translator.translate(
+                FunctionRef(
+                    name="AgeInDaysAt",
+                    arguments=[
+                        Identifier(name="Patient"),
+                        Literal(value="2024-06-15"),
+                    ],
+                )
+            )
+        message = str(caught.value)
+        assert "takes one argument" in message
+        assert "use CalculateAgeInDaysAt(birthDate, asOf)" in message
 
     def test_age_in_years_at_single_arg(self, translator: ExpressionTranslator):
         """Test AgeInYearsAt with single arg routes through demographics helper."""

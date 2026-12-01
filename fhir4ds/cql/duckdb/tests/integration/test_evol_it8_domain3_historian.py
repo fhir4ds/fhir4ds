@@ -72,11 +72,14 @@ class TestDistinctOverQueryReturnEvolIt8Historian:
         vals = _define_values(_AGG_TEMPLATE.format(
             expr="distinct ([Observation] O return O.status)"
         ))
-        # List-typed defines transport through a per-patient LIST()
-        # projection (singleton outer list); p1 sees all three statuses.
-        assert sorted(vals["p1"][0]) == ["final", "preliminary"], (
-            f"expected the deduplicated statuses; got {vals}"
+        # A `distinct` define IS the element list (WP-31): its column holds the
+        # patient's own deduplicated statuses, flat. This pin used to assert the
+        # nested transport (`vals["p1"][0]` unwrapped a one-element list holding
+        # the list) — the shape WP-31 removes.
+        assert sorted(vals["p1"]) == ["final", "preliminary"], (
+            f"expected p1's deduplicated statuses; got {vals}"
         )
+        assert vals["p2"] == ["final"], f"expected p2's own status; got {vals}"
 
     def test_distinct_query_return_sql_has_no_bare_list_wrap(self):
         library = parse_cql(_AGG_TEMPLATE.format(

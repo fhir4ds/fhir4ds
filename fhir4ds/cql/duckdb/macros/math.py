@@ -84,21 +84,34 @@ def registerMathMacros(con: "duckdb.DuckDBPyConnection") -> None:
     # Integer range (e.g. Round(3147483647.05) -> NULL instead of
     # 3147483647). Round returns a Decimal, so only Decimal-unrepresentable
     # results (|x| >= 10^30) are null: TRY_CAST to DECIMAL(38, 8).
+    # FHIR4-119: the arithmetic is DECIMAL, never DOUBLE. `CAST(x AS DOUBLE)`
+    # turned an authored 1.005 into 1.00499999999999989, so Round(1.005, 2)
+    # answered 1.00 instead of 1.01 (and -1.005 answered -1.00); 2.675 happened
+    # to survive, which is why the defect looked input-dependent rather than
+    # systematic. CQL Decimal is exact base-10 (§4.1.4), so rounding must be too.
+    # TWO DuckDB traps this avoids: (1) `DECIMAL / DECIMAL` promotes to DOUBLE,
+    # so the scaling is undone by MULTIPLYING by 10^-p instead of dividing by
+    # 10^p (0.01 is exact in DECIMAL(38,8)); (2) `Floor(x)`/`Ceiling(x)` are the
+    # CQL macros above and TRY_CAST to INTEGER, hence system.floor/system.ceil.
+    # The precision is clamped to [0, 8] because that is the implementation
+    # Decimal scale: beyond it 10^-p would round to 0 and the result with it,
+    # while the value already carries no digits past scale 8.
+    _scale = "LEAST(GREATEST(COALESCE(prec, 0), 0), 8)"
     con.execute(
         "CREATE OR REPLACE MACRO Round(x) AS "
         "CASE WHEN x IS NULL THEN NULL ELSE TRY_CAST("
-        "CASE WHEN CAST(x AS DOUBLE) >= 0 "
-        "THEN system.floor(CAST(x AS DOUBLE) + 0.5) "
-        "ELSE system.ceil(CAST(x AS DOUBLE) - 0.5) END "
+        "CASE WHEN CAST(x AS DECIMAL(38, 8)) >= 0 "
+        "THEN system.floor(CAST(x AS DECIMAL(38, 8)) + 0.5) "
+        "ELSE system.ceil(CAST(x AS DECIMAL(38, 8)) - 0.5) END "
         "AS DECIMAL(38, 8)) END"
     )
     con.execute(
         "CREATE OR REPLACE MACRO RoundTo(x, prec) AS "
         "CASE WHEN x IS NULL THEN NULL ELSE TRY_CAST(("
-        "CASE WHEN CAST(x AS DOUBLE) * POWER(10, COALESCE(prec, 0)) >= 0 "
-        "THEN system.floor(CAST(x AS DOUBLE) * POWER(10, COALESCE(prec, 0)) + 0.5) "
-        "ELSE system.ceil(CAST(x AS DOUBLE) * POWER(10, COALESCE(prec, 0)) - 0.5) END"
-        ") / POWER(10, COALESCE(prec, 0)) AS DECIMAL(38, 8)) END"
+        "CASE WHEN CAST(x AS DECIMAL(38, 8)) * CAST(POWER(10, " + _scale + ") AS DECIMAL(38, 8)) >= 0 "
+        "THEN system.floor(CAST(x AS DECIMAL(38, 8)) * CAST(POWER(10, " + _scale + ") AS DECIMAL(38, 8)) + 0.5) "
+        "ELSE system.ceil(CAST(x AS DECIMAL(38, 8)) * CAST(POWER(10, " + _scale + ") AS DECIMAL(38, 8)) - 0.5) END"
+        ") * CAST(POWER(10, -" + _scale + ") AS DECIMAL(38, 8)) AS DECIMAL(38, 8)) END"
     )
 
     # Other math functions

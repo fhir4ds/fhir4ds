@@ -844,11 +844,74 @@ static std::string MaximumForIntervalPointType(const cql::Interval &iv) {
 	return "";
 }
 
-static void IntervalStartFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+// FHIR4-41: peer-aware interval bound (Start/End).
+//
+// CQL 1.5 §19.30 Starts / §19.13 Ends route boundary determination through
+// §9.14 Start / §9.15 End, and `Interval<T>` is satisfied by BOTH operands — so
+// an operand whose own bounds are ALL null (a closed `Interval[null, null]`)
+// still resolves to the point-type extremum, with `T` supplied by the PEER
+// interval. Registered twice per direction:
+//   intervalStart(interval)                  — own bounds only (unchanged)
+//   intervalStartWithPeer(interval, peer)    — peer infers the point type
+// Mirrors fhir4ds/cql/duckdb/udf/interval.py::intervalStartWithPeer /
+// intervalEndWithPeer, which remain the desktop conformance authority (both
+// names are in `_PYTHON_PREFERRED_CPP_CONFLICTS`).
+// Point-type inference from the PEER interval (FHIR4-41).
+//
+// An `Interval<T>` type argument is satisfied by BOTH operands of
+// `starts`/`ends`, so an operand whose OWN bounds are all null
+// (`Interval[null, null]`) still has a point type — the peer's. Returns
+// empty when there is nothing to infer from (no peer, or an all-null peer,
+// i.e. Interval<Any>).
+static std::string SentinelFromPeer(const cql::Interval *peer, bool want_start) {
+	if (peer == nullptr || (!peer->low && !peer->high)) {
+		return std::string();
+	}
+	// Match the Python authority's sample preference (LOW before HIGH in
+	// `_peer_point_type_sample`) so both engines derive the point type from the
+	// same bound. `Minimum/MaximumForIntervalPointType` read the OPPOSITE bound
+	// of the interval they are given (PeerBoundForSentinel prefers `high`), so
+	// the sample is planted in `high` for both directions.
+	cql::Interval sample;
+	sample.bound_type = peer->bound_type;
+	if (peer->low) {
+		sample.high = peer->low;
+	} else {
+		sample.low = peer->high;
+	}
+	return want_start ? MinimumForIntervalPointType(sample) : MaximumForIntervalPointType(sample);
+}
+
+static std::string SentinelForNullBound(const cql::Interval &iv, const cql::Interval *peer,
+                                        bool want_start) {
+	// Both bounds null: this operand carries no point type of its own, so the
+	// type comes from the peer (FHIR4-41). Before that card this returned
+	// empty unconditionally, which made the no-Python surface answer NULL where
+	// the Python authority answers the point-type extremum.
+	if (want_start ? !iv.high : !iv.low) {
+		return SentinelFromPeer(peer, want_start);
+	}
+	std::string sentinel = want_start ? MinimumForIntervalPointType(iv) : MaximumForIntervalPointType(iv);
+	if (!sentinel.empty() || peer == nullptr) {
+		return sentinel;
+	}
+	// The peer must carry a real bound: an all-null peer has no point type
+	// either (Interval<Any>), so the result stays unknown.
+	return SentinelFromPeer(peer, want_start);
+}
+
+static void IntervalBoundFunc(DataChunk &args, ExpressionState &state, Vector &result, bool want_start) {
 	idx_t count = args.size();
+	const bool has_peer = args.ColumnCount() > 1;
 	UnifiedVectorFormat iv_data;
 	args.data[0].ToUnifiedFormat(count, iv_data);
 	auto intervals = UnifiedVectorFormat::GetData<string_t>(iv_data);
+	UnifiedVectorFormat peer_data;
+	const string_t *peers = nullptr;
+	if (has_peer) {
+		args.data[1].ToUnifiedFormat(count, peer_data);
+		peers = UnifiedVectorFormat::GetData<string_t>(peer_data);
+	}
 
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = fhir4ds_compat::data<string_t>(result);
@@ -863,57 +926,54 @@ static void IntervalStartFunc(DataChunk &args, ExpressionState &state, Vector &r
 		auto iv = cql::Interval::parse(intervals[idx].GetString());
 		if (!iv) {
 			result_mask.SetInvalid(i);
-		} else if (!iv->low) {
-			if (iv->low_closed && iv->high) {
-				auto minimum = MinimumForIntervalPointType(*iv);
-				if (minimum.empty()) {
-					result_mask.SetInvalid(i);
-				} else {
-					result_data[i] = StringVector::AddString(result, minimum);
-				}
-			} else {
-				result_mask.SetInvalid(i);
+			continue;
+		}
+		const bool bound_missing = want_start ? !iv->low : !iv->high;
+		if (!bound_missing) {
+			result_data[i] =
+			    StringVector::AddString(result, want_start ? iv->start_string() : iv->end_string());
+			continue;
+		}
+		const bool closed = want_start ? iv->low_closed : iv->high_closed;
+		if (!closed) {
+			// An OPEN null bound is an unknown boundary (§2), never an extremum.
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		cql::Optional<cql::Interval> peer_iv;
+		if (has_peer) {
+			auto peer_idx = peer_data.sel->get_index(i);
+			if (peer_data.validity.RowIsValid(peer_idx)) {
+				peer_iv = cql::Interval::parse(peers[peer_idx].GetString());
 			}
+		}
+		const cql::Interval *peer_ptr = nullptr;
+		if (peer_iv) {
+			peer_ptr = &*peer_iv;
+		}
+		auto sentinel = SentinelForNullBound(*iv, peer_ptr, want_start);
+		if (sentinel.empty()) {
+			result_mask.SetInvalid(i);
 		} else {
-			result_data[i] = StringVector::AddString(result, iv->start_string());
+			result_data[i] = StringVector::AddString(result, sentinel);
 		}
 	}
 }
 
+static void IntervalStartFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+	IntervalBoundFunc(args, state, result, true);
+}
+
+static void IntervalStartWithPeerFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+	IntervalBoundFunc(args, state, result, true);
+}
+
 static void IntervalEndFunc(DataChunk &args, ExpressionState &state, Vector &result) {
-	idx_t count = args.size();
-	UnifiedVectorFormat iv_data;
-	args.data[0].ToUnifiedFormat(count, iv_data);
-	auto intervals = UnifiedVectorFormat::GetData<string_t>(iv_data);
+	IntervalBoundFunc(args, state, result, false);
+}
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	auto result_data = fhir4ds_compat::data<string_t>(result);
-	auto &result_mask = fhir4ds_compat::validity(result);
-
-	for (idx_t i = 0; i < count; i++) {
-		auto idx = iv_data.sel->get_index(i);
-		if (!iv_data.validity.RowIsValid(idx)) {
-			result_mask.SetInvalid(i);
-			continue;
-		}
-		auto iv = cql::Interval::parse(intervals[idx].GetString());
-		if (!iv) {
-			result_mask.SetInvalid(i);
-		} else if (!iv->high) {
-			if (iv->high_closed && iv->low) {
-				auto maximum = MaximumForIntervalPointType(*iv);
-				if (maximum.empty()) {
-					result_mask.SetInvalid(i);
-				} else {
-					result_data[i] = StringVector::AddString(result, maximum);
-				}
-			} else {
-				result_mask.SetInvalid(i);
-			}
-		} else {
-			result_data[i] = StringVector::AddString(result, iv->end_string());
-		}
-	}
+static void IntervalEndWithPeerFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+	IntervalBoundFunc(args, state, result, false);
 }
 
 static void IntervalWidthFunc(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -983,103 +1043,82 @@ static cql::Optional<cql::BoundValue> ParseIntervalBoundWithPeer(const std::stri
 	return cql::BoundValue::from_string(value);
 }
 
-static cql::DateTimeValue DateTimeHighBoundary(cql::DateTimeValue value) {
-	switch (value.precision) {
-	case cql::DateTimeValue::Precision::Year:
-		value.month = 12;
-		value.day = 31;
-		value.hour = 23;
-		value.minute = 59;
-		value.second = 59;
-		value.millisecond = 999;
-		value.has_time = true;
-		break;
-	case cql::DateTimeValue::Precision::Month:
-		value.day = CqlDaysInMonth(value.year, value.month);
-		value.hour = 23;
-		value.minute = 59;
-		value.second = 59;
-		value.millisecond = 999;
-		value.has_time = true;
-		break;
-	case cql::DateTimeValue::Precision::Day:
-		value.hour = 23;
-		value.minute = 59;
-		value.second = 59;
-		value.millisecond = 999;
-		value.has_time = true;
-		break;
-	case cql::DateTimeValue::Precision::Hour:
-		value.minute = 59;
-		value.second = 59;
-		value.millisecond = 999;
-		value.has_time = true;
-		break;
-	case cql::DateTimeValue::Precision::Minute:
-		value.second = 59;
-		value.millisecond = 999;
-		value.has_time = true;
-		break;
-	case cql::DateTimeValue::Precision::Second:
-		value.millisecond = 999;
-		value.has_time = true;
-		break;
-	case cql::DateTimeValue::Precision::Millisecond:
-		break;
+// DuckDB renders CAST(<TIMESTAMP> AS VARCHAR) space-separated with trailing
+// fractional zeros dropped ('2026-01-01 00:00:00'), so an interval bound built
+// from a TIMESTAMP parameter silently reads as SECOND precision even though the
+// value carries milliseconds. The space separator is a reliable marker of that
+// rendering (CQL never writes it), and the Python authority restores the
+// authored form at interval construction
+// (fhir4ds/cql/duckdb/udf/interval.py::_normalize_timestamp_bound), so the
+// two engines build the same interval from the same bound. Without this every
+// TIMESTAMP-derived bound compares as a second against a millisecond peer and
+// the overlap lands in the uncertainty branch (FHIR4-47).
+static std::string NormalizeTimestampBoundText(const std::string &value) {
+	if (value.find(' ') == std::string::npos || value.find('T') != std::string::npos) {
+		return value;
 	}
-	return value;
-}
-
-struct DateTimeBoundRange {
-	int64_t low_ms;
-	int64_t high_ms;
-};
-
-static cql::Optional<DateTimeBoundRange> DateTimeRangeForBound(const cql::BoundValue &bound) {
-	if (bound.type != cql::BoundType::DateTime || !bound.dt_val) {
-		return cql::NullOpt<DateTimeBoundRange>();
+	std::string out = value;
+	std::replace(out.begin(), out.end(), ' ', 'T');
+	if (out.find('.') == std::string::npos) {
+		out += ".000";
 	}
-	DateTimeBoundRange range;
-	range.low_ms = bound.dt_val->to_epoch_millis();
-	range.high_ms = DateTimeHighBoundary(*bound.dt_val).to_epoch_millis();
-	return cql::Optional<DateTimeBoundRange>(range);
+	return out;
 }
 
 enum class CqlTriBool { KnownFalse, KnownTrue, Unknown, NotApplicable };
 
-static CqlTriBool RangeLessOrEqual(const DateTimeBoundRange &left, const DateTimeBoundRange &right) {
-	if (left.high_ms <= right.low_ms) {
-		return CqlTriBool::KnownTrue;
-	}
-	if (left.low_ms > right.high_ms) {
-		return CqlTriBool::KnownFalse;
-	}
-	return CqlTriBool::Unknown;
-}
-
+// CQL §19.22 Overlaps: neither interval ends before the other starts. Evaluated
+// with the SAME precision- and offset-aware bound ordering the rest of the
+// interval family uses (cql::compare_bounds_nullable), which is also what the
+// Python authority does (udf/interval.py::intervalOverlaps ->
+// _precision_aware_compare):
+//
+//   overlap = (high(left) cmp low(right) per closedness) AND
+//             (high(right) cmp low(left) per closedness)
+//
+// This replaces a per-bound uncertainty-RANGE model that expanded each bound to
+// [value, high-boundary-of-its-precision] and asked whether the ranges provably
+// touched. That model reported NULL whenever two SAME-precision bounds landed on
+// the same day/month/year — `Interval[@2026-01-01, @2026-01-01] overlaps
+// Interval[@2026-01-01, @2026-12-31]` is plainly TRUE, but every point of the
+// left interval could be anywhere in Jan 1, so the range test could never prove
+// it (FHIR4-47). The pairwise test collapses to the authored values at their
+// shared precision, and mixed precision keeps the fixture-pinned uncertainty
+// (CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull) because
+// compare_bounds_nullable returns NULL for it. TIME bounds never reach here
+// (they are not DateTime bounds) and keep the §Time AMUX-171 semantics in
+// Interval::overlaps.
 static CqlTriBool DateTimeOverlapsTriState(const cql::Interval &left, const cql::Interval &right) {
 	if (!left.low || !left.high || !right.low || !right.high) {
 		return CqlTriBool::NotApplicable;
 	}
-	auto left_low = DateTimeRangeForBound(*left.low);
-	auto left_high = DateTimeRangeForBound(*left.high);
-	auto right_low = DateTimeRangeForBound(*right.low);
-	auto right_high = DateTimeRangeForBound(*right.high);
-	if (!left_low || !left_high || !right_low || !right_high) {
+	if (left.low->type != cql::BoundType::DateTime || left.high->type != cql::BoundType::DateTime ||
+	    right.low->type != cql::BoundType::DateTime || right.high->type != cql::BoundType::DateTime) {
 		return CqlTriBool::NotApplicable;
 	}
 
-	auto left_starts_before_right_ends = RangeLessOrEqual(*left_low, *right_high);
-	auto right_starts_before_left_ends = RangeLessOrEqual(*right_low, *left_high);
-	if (left_starts_before_right_ends == CqlTriBool::KnownFalse ||
-	    right_starts_before_left_ends == CqlTriBool::KnownFalse) {
+	auto left_ends_at_or_after_right_start = cql::compare_bounds_nullable(*left.high, *right.low);
+	auto right_ends_at_or_after_left_start = cql::compare_bounds_nullable(*right.high, *left.low);
+	// Like the Python authority, ANY uncertain bound pair makes the whole
+	// relationship uncertain — a known-false side does NOT short-circuit a
+	// still-undecided one (udf/interval.py::intervalOverlaps computes both
+	// comparisons before combining them).
+	if (!left_ends_at_or_after_right_start || !right_ends_at_or_after_left_start) {
+		return CqlTriBool::Unknown;
+	}
+	const int left_end_cmp = *left_ends_at_or_after_right_start;
+	const bool left_overlaps_forward =
+	    left.high_closed && right.low_closed ? left_end_cmp >= 0 : left_end_cmp > 0;
+	if (!left_overlaps_forward) {
 		return CqlTriBool::KnownFalse;
 	}
-	if (left_starts_before_right_ends == CqlTriBool::KnownTrue &&
-	    right_starts_before_left_ends == CqlTriBool::KnownTrue) {
-		return CqlTriBool::KnownTrue;
+	const int right_end_cmp = *right_ends_at_or_after_left_start;
+	const bool right_overlaps_backward =
+	    right.high_closed && left.low_closed ? right_end_cmp >= 0 : right_end_cmp > 0;
+	if (!right_overlaps_backward) {
+		return CqlTriBool::KnownFalse;
 	}
-	return CqlTriBool::Unknown;
+	return CqlTriBool::KnownTrue;
 }
 
 static bool IncomparableQuantityEndpoint(const cql::Optional<cql::BoundValue> &left,
@@ -1108,6 +1147,8 @@ static bool IntervalIncludesQuantityUnknown(const cql::Interval &container, cons
 	return IncomparableQuantityEndpoint(container.low, contained.low) ||
 	       IncomparableQuantityEndpoint(container.high, contained.high);
 }
+
+static bool interval_open_null_uncertain(const cql::Interval &iv);
 
 static void IntervalContainsFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
@@ -1143,6 +1184,14 @@ static void IntervalContainsFunc(DataChunk &args, ExpressionState &state, Vector
 		}
 		if (cql::is_json_interval(b_str)) {
 			auto other = cql::Interval::parse(b_str);
+			// FHIR4-42: an OPEN null bound is an UNKNOWN boundary (§9.14/§9.15
+			// Start/End return null for it), so containment is uncertain — the
+			// guard every sibling relationship predicate carries. A CLOSED null
+			// bound is the point-type extremum and stays determined.
+			if (other && (interval_open_null_uncertain(*iv) || interval_open_null_uncertain(*other))) {
+				result_mask.SetInvalid(i);
+				continue;
+			}
 			if (other && IntervalIncludesQuantityUnknown(*iv, *other)) {
 				result_mask.SetInvalid(i);
 				continue;
@@ -1152,6 +1201,17 @@ static void IntervalContainsFunc(DataChunk &args, ExpressionState &state, Vector
 			auto point = cql::parse_point_value(b_str);
 			if (point && IntervalContainsPointQuantityUnknown(*iv, *point)) {
 				result_mask.SetInvalid(i);
+				continue;
+			}
+			if (point && interval_open_null_uncertain(*iv)) {
+				// Three-valued AND: the OPEN null bound contributes UNKNOWN, so a
+				// determinate FALSE on the remaining side still decides (mirrors
+				// the Python `_and3` composition).
+				if (!iv->contains_point(*point)) {
+					result_data[i] = false;
+				} else {
+					result_mask.SetInvalid(i);
+				}
 				continue;
 			}
 			result_data[i] = point ? iv->contains_point(*point) : false;
@@ -1469,23 +1529,37 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalMeetsAfterFunc, {
 DEFINE_TWO_STR_BOOL_UDF(IntervalStartsSameFunc, {
 	auto iv1 = cql::Interval::parse(a_str);
 	auto iv2 = cql::Interval::parse(b_str);
-	if (!iv1 || !iv2 || !iv1->low || !iv2->low || !iv1->high || !iv2->high) {
+	if (!iv1 || !iv2) {
 		result_mask.SetInvalid(i);
 		continue;
 	}
 		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
-	result_data[i] = iv1->starts_same(*iv2);
+	// FHIR4-38: a CLOSED null bound is the §9.14 point-type extremum (peer
+	// inferred), so it must not be rejected here — the nullable variant owns
+	// the unknown/definite decision.
+	auto starts_res = iv1->starts_same_nullable(*iv2);
+	if (!starts_res) {
+		result_mask.SetInvalid(i);
+		continue;
+	}
+	result_data[i] = *starts_res;
 })
 
 DEFINE_TWO_STR_BOOL_UDF(IntervalEndsSameFunc, {
 	auto iv1 = cql::Interval::parse(a_str);
 	auto iv2 = cql::Interval::parse(b_str);
-	if (!iv1 || !iv2 || !iv1->low || !iv2->low || !iv1->high || !iv2->high) {
+	if (!iv1 || !iv2) {
 		result_mask.SetInvalid(i);
 		continue;
 	}
 		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
-	result_data[i] = iv1->ends_same(*iv2);
+	// FHIR4-38: see IntervalStartsSameFunc — closed null bounds are definite.
+	auto ends_res = iv1->ends_same_nullable(*iv2);
+	if (!ends_res) {
+		result_mask.SetInvalid(i);
+		continue;
+	}
+	result_data[i] = *ends_res;
 })
 
 DEFINE_TWO_STR_BOOL_UDF(IntervalEqualsFunc, {
@@ -1665,7 +1739,12 @@ static bool PrecisionIntervalUncertainFor(const char *func_name, const cql::Inte
 	return false;
 }
 
-#define DEFINE_PREC_INTERVAL_UDF(FuncName, method_call)                                                                  \
+// FHIR4-42: `guard_open_null` instances answer the three-valued containment
+// semantics of CQL §In (Interval): an OPEN null bound in the CONTAINER is an
+// UNKNOWN boundary, so a determinate FALSE still decides while a would-be TRUE
+// becomes SQL NULL. Only the includes pair needs it (their Python counterparts
+// delegate their bound checks to `intervalContainsPrecise`).
+#define DEFINE_PREC_INTERVAL_UDF(FuncName, method_call, guard_open_null)                                                 \
 	static void FuncName(DataChunk &args, ExpressionState &state, Vector &result) {                                      \
 		idx_t count = args.size();                                                                                       \
 		UnifiedVectorFormat a_data, b_data, p_data;                                                                      \
@@ -1695,16 +1774,20 @@ static bool PrecisionIntervalUncertainFor(const char *func_name, const cql::Inte
 				result_mask.SetInvalid(i);                                                                               \
 				continue;                                                                                                \
 			}                                                                                                            \
+			if (guard_open_null && iv1 && iv2 && interval_open_null_uncertain(*iv1) && method_call) {                    \
+				result_mask.SetInvalid(i);                                                                               \
+				continue;                                                                                                \
+			}                                                                                                            \
 			result_data[i] = (iv1 && iv2) ? method_call : false;                                                         \
 		}                                                                                                                \
 	}
 
-DEFINE_PREC_INTERVAL_UDF(IntervalOverlapsPreciseFunc, iv1->overlaps(*iv2, *prec))
-DEFINE_PREC_INTERVAL_UDF(IntervalBeforePreciseFunc, iv1->before(*iv2, *prec))
-DEFINE_PREC_INTERVAL_UDF(IntervalAfterPreciseFunc, iv1->after(*iv2, *prec))
-DEFINE_PREC_INTERVAL_UDF(IntervalIncludesPreciseFunc, iv1->includes(*iv2, *prec))
-DEFINE_PREC_INTERVAL_UDF(IntervalOverlapsBeforePreciseFunc, iv1->overlaps_before(*iv2, *prec))
-DEFINE_PREC_INTERVAL_UDF(IntervalOverlapsAfterPreciseFunc, iv1->overlaps_after(*iv2, *prec))
+DEFINE_PREC_INTERVAL_UDF(IntervalOverlapsPreciseFunc, iv1->overlaps(*iv2, *prec), false)
+DEFINE_PREC_INTERVAL_UDF(IntervalBeforePreciseFunc, iv1->before(*iv2, *prec), false)
+DEFINE_PREC_INTERVAL_UDF(IntervalAfterPreciseFunc, iv1->after(*iv2, *prec), false)
+DEFINE_PREC_INTERVAL_UDF(IntervalIncludesPreciseFunc, iv1->includes(*iv2, *prec), true)
+DEFINE_PREC_INTERVAL_UDF(IntervalOverlapsBeforePreciseFunc, iv1->overlaps_before(*iv2, *prec), false)
+DEFINE_PREC_INTERVAL_UDF(IntervalOverlapsAfterPreciseFunc, iv1->overlaps_after(*iv2, *prec), false)
 
 static void IntervalIncludedInPreciseFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
@@ -1735,6 +1818,13 @@ static void IntervalIncludedInPreciseFunc(DataChunk &args, ExpressionState &stat
 			continue;
 		}
 		if (IntervalIncludesUncertain(*iv2, *iv1, *prec)) {
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		// FHIR4-42: `iv2` is the CONTAINER for `included in`; its OPEN null bound
+		// is UNKNOWN, so a determinate FALSE still decides (see the Python
+		// intervalIncludesPrecise delegation to intervalContainsPrecise).
+		if (interval_open_null_uncertain(*iv2) && iv2->includes(*iv1, *prec)) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
@@ -1786,20 +1876,44 @@ static void IntervalContainsPreciseFunc(DataChunk &args, ExpressionState &state,
 		auto iv = cql::Interval::parse(iv_vals[iv_idx].GetString());
 		if (!iv) { result_mask.SetInvalid(i); continue; }
 		std::string pt_str = pt_vals[pt_idx].GetString();
+		// FHIR4-42: an OPEN null bound is an UNKNOWN boundary at EVERY precision
+		// (§9.14/§9.15 Start/End return null for it) while a CLOSED null bound is
+		// the point-type extremum. Three-valued AND: the UNKNOWN operand lets a
+		// determinate FALSE on the remaining side still decide (mirrors the
+		// Python `_and3` composition).
+		auto open_null_container = interval_open_null_uncertain(*iv);
 		if (cql::is_json_interval(pt_str)) {
 			auto pt_iv = cql::Interval::parse(pt_str);
 			if (pt_iv && IntervalIncludesUncertain(*iv, *pt_iv, *prec)) {
 				result_mask.SetInvalid(i);
 				continue;
 			}
-			result_data[i] = pt_iv ? iv->contains_interval(*pt_iv, *prec) : false;
+			if (!pt_iv) {
+				result_data[i] = false;
+				continue;
+			}
+			bool contained = iv->contains_interval(*pt_iv, *prec);
+			if (open_null_container && contained) {
+				result_mask.SetInvalid(i);
+				continue;
+			}
+			result_data[i] = contained;
 		} else {
 			auto pt = ParsePointValueForPrecision(pt_str);
 			if (pt && IntervalContainsUncertain(*iv, *pt, *prec)) {
 				result_mask.SetInvalid(i);
 				continue;
 			}
-			result_data[i] = pt ? iv->contains_point(*pt, *prec) : false;
+			if (!pt) {
+				result_data[i] = false;
+				continue;
+			}
+			bool contained = iv->contains_point(*pt, *prec);
+			if (open_null_container && contained) {
+				result_mask.SetInvalid(i);
+				continue;
+			}
+			result_data[i] = contained;
 		}
 	}
 }
@@ -1865,8 +1979,8 @@ static void IntervalFromBoundsFunc(DataChunk &args, ExpressionState &state, Vect
 			continue;
 		}
 
-		std::string low_raw = low_supplied ? lows[l_idx].GetString() : "";
-		std::string high_raw = high_supplied ? highs[h_idx].GetString() : "";
+		std::string low_raw = low_supplied ? NormalizeTimestampBoundText(lows[l_idx].GetString()) : "";
+		std::string high_raw = high_supplied ? NormalizeTimestampBoundText(highs[h_idx].GetString()) : "";
 		bool low_datetime_like = low_supplied && LooksDateTimeLikeBound(low_raw);
 		bool high_datetime_like = high_supplied && LooksDateTimeLikeBound(high_raw);
 		if (low_supplied) {
@@ -3019,46 +3133,22 @@ static cql::DateTimeValue::Precision PrecisionByRank(int rank) {
 	}
 }
 
-static cql::DateTimeValue DateTimeFromEpochMillis(int64_t millis, const cql::DateTimeValue &source) {
-	int64_t days = FloorDiv(millis, MS_PER_DAY);
-	int64_t ms_of_day = millis - days * MS_PER_DAY;
-	if (ms_of_day < 0) {
-		ms_of_day += MS_PER_DAY;
-		days--;
-	}
+// Precision ranks for the CQL §Time combined seconds+milliseconds rule: the two
+// components are ONE decimal precision, with a null millisecond read as ".0"
+// (see CompareTemporal and the list-element helpers below).
+static constexpr int SECOND_RANK = 5;
+static constexpr int MILLISECOND_RANK = 6;
 
-	// Howard Hinnant civil_from_days algorithm, with days relative to 1970-01-01.
-	int64_t z = days + 719468;
-	int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-	uint64_t doe = static_cast<uint64_t>(z - era * 146097);
-	uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-	int64_t y = static_cast<int64_t>(yoe) + era * 400;
-	uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-	uint64_t mp = (5 * doy + 2) / 153;
-	uint64_t d = doy - (153 * mp + 2) / 5 + 1;
-	int64_t m = static_cast<int64_t>(mp) + (mp < 10 ? 3 : -9);
-	y += (m <= 2);
-
-	cql::DateTimeValue out = source;
-	out.year = static_cast<int32_t>(y);
-	out.month = static_cast<int32_t>(m);
-	out.day = static_cast<int32_t>(d);
-	out.hour = static_cast<int32_t>(ms_of_day / MS_PER_HOUR);
-	ms_of_day %= MS_PER_HOUR;
-	out.minute = static_cast<int32_t>(ms_of_day / MS_PER_MINUTE);
-	ms_of_day %= MS_PER_MINUTE;
-	out.second = static_cast<int32_t>(ms_of_day / MS_PER_SECOND);
-	out.millisecond = static_cast<int32_t>(ms_of_day % MS_PER_SECOND);
-	out.has_tz = false;
-	out.tz_offset_minutes = 0;
-	return out;
-}
-
+// CQL #datetime-2 (cql-tests #88): an offset-less DateTime assumes the timezone
+// offset of the evaluation request timestamp (Now() — system-local UTC offset),
+// so it normalizes with that offset rather than keeping its local components.
+// Callers only reach here for hour-or-finer comparisons with at least one
+// explicit offset operand; day-and-coarser comparisons stay on local
+// components (CQL-14 doctrine). The normalizer lives in the cql library
+// (cql/datetime.cpp) so the interval boundary comparison shares ONE
+// implementation instead of growing a second copy.
 static cql::DateTimeValue NormalizeForTemporalCompare(const cql::DateTimeValue &value) {
-	if (!value.has_tz) {
-		return value;
-	}
-	return DateTimeFromEpochMillis(ToEpochMillisForElapsed(value), value);
+	return cql::normalize_for_temporal_compare(value, cql::evaluation_request_offset_minutes());
 }
 
 static int CompareTemporalComponents(const cql::DateTimeValue &left, const cql::DateTimeValue &right,
@@ -3117,9 +3207,14 @@ static std::string ExtractTemporalOperand(const std::string &value) {
 
 static cql::Optional<TemporalCompareResult>
 CompareTemporal(const std::string &left, const std::string &right,
-                const cql::Optional<cql::DateTimeValue::Precision> &specified_precision) {
-	auto a_dt = cql::DateTimeValue::parse(ExtractTemporalOperand(left));
-	auto b_dt = cql::DateTimeValue::parse(ExtractTemporalOperand(right));
+                const cql::Optional<cql::DateTimeValue::Precision> &specified_precision,
+                bool points_only = false) {
+	// `points_only`: the CQL point predicates take POINTS. An interval-shaped operand
+	// is not a point and must stay uncertain (SQL NULL), as the desktop authority does;
+	// substituting its low bound answers a different question with a definite Boolean.
+	// The precision-qualified helpers keep the substitution (native on desktop too).
+	auto a_dt = cql::DateTimeValue::parse(points_only ? left : ExtractTemporalOperand(left));
+	auto b_dt = cql::DateTimeValue::parse(points_only ? right : ExtractTemporalOperand(right));
 	if (!a_dt || !b_dt) {
 		return cql::NullOpt<TemporalCompareResult>();
 	}
@@ -3251,7 +3346,7 @@ static cql::Optional<bool> EvalTemporalPredicate(const TemporalCompareResult &cm
 				continue;                                                                                              \
 			}                                                                                                          \
 			auto cmp = CompareTemporal(a_vals[a_idx].GetString(), b_vals[b_idx].GetString(),                           \
-			                           cql::NullOpt<cql::DateTimeValue::Precision>());                                \
+			                           cql::NullOpt<cql::DateTimeValue::Precision>(), true);                                \
 			if (!cmp) {                                                                                                \
 				result_mask.SetInvalid(i);                                                                             \
 				continue;                                                                                              \
@@ -3313,12 +3408,24 @@ DEFINE_CQL_TEMPORAL_TWO_UDF(CqlAfterFunc, TemporalPredicate::After)
 DEFINE_CQL_TEMPORAL_TWO_UDF(CqlDateTimeEqualFunc, TemporalPredicate::SameAs)
 
 // List-element temporal equality (§10.3/§10.4 Equal (List) elements):
-// unlike direct `=` (§12.1 combined seconds/milliseconds decimal
-// precision), element comparisons treat a second-vs-millisecond precision
-// mismatch as UNCERTAIN (null) per the official fixtures
-// ProperContainsTimeNull / ProperInTimeNull. This variant wraps
-// CompareTemporal and clears certainty when precisions differ at the
-// second/millisecond boundary.
+// element comparisons follow the §Equal precision-uncertainty rule, so a
+// second-vs-millisecond precision mismatch on a DateTime/DATE element is
+// UNCERTAIN (null).
+//
+// TIME elements are the §Time exception (FHIR4-34): "Although the
+// milliseconds are specified with a separate component, seconds and
+// milliseconds are combined and represented as a Decimal for the purposes of
+// comparison ... When milliseconds are null, they are combined as .0 ... This
+// is true of all comparison operations for time values, whether explicit ...
+// or implicit ... or when comparison is performed as part of other operations
+// such as interval meets and overlaps."  So Time elements compare at
+// millisecond precision with a null millisecond read as 0, which makes
+//   { @T15:59:59.999, ... } properly includes @T15:59:59   -> false
+// (official fixture CqlListOperatorsTest.xml::ProperContainsTimeNull; the
+// point reads 15:59:59.000, so no element equals it) instead of null.
+// This mirrors AMUX-171's interval-bound rule
+// (extensions/cql/src/cql/interval.cpp) and the Python authority
+// fhir4ds/cql/duckdb/udf/datetime.py::cqlDateTimeEqualListElement.
 static void CqlDateTimeEqualListElementFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
 	UnifiedVectorFormat a_data, b_data;
@@ -3336,15 +3443,23 @@ static void CqlDateTimeEqualListElementFunc(DataChunk &args, ExpressionState &st
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		auto a_dt = cql::DateTimeValue::parse(ExtractTemporalOperand(a_vals[a_idx].GetString()));
-		auto b_dt = cql::DateTimeValue::parse(ExtractTemporalOperand(b_vals[b_idx].GetString()));
+		auto a_dt = cql::DateTimeValue::parse(a_vals[a_idx].GetString());
+		auto b_dt = cql::DateTimeValue::parse(b_vals[b_idx].GetString());
 		if (!a_dt || !b_dt || (*a_dt).is_time != (*b_dt).is_time) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
 		auto a_rank = PrecisionRank((*a_dt).precision);
 		auto b_rank = PrecisionRank((*b_dt).precision);
+		// §Time: TIME seconds+milliseconds are ONE combined decimal precision.
+		const bool time_combined_sec_ms =
+		    (*a_dt).is_time && (*b_dt).is_time &&
+		    ((a_rank == SECOND_RANK && b_rank == MILLISECOND_RANK) ||
+		     (a_rank == MILLISECOND_RANK && b_rank == SECOND_RANK));
 		auto target = PrecisionByRank(std::min(a_rank, b_rank));
+		if (time_combined_sec_ms) {
+			target = cql::DateTimeValue::Precision::Millisecond;
+		}
 		auto a_use = (*a_dt), b_use = (*b_dt);
 		if (((*a_dt).has_tz || (*b_dt).has_tz) && !(*a_dt).is_time && !(*b_dt).is_time &&
 		    PrecisionRank(target) >= PrecisionRank(cql::DateTimeValue::Precision::Hour)) {
@@ -3356,14 +3471,78 @@ static void CqlDateTimeEqualListElementFunc(DataChunk &args, ExpressionState &st
 			result_data[i] = false;
 			continue;
 		}
-		// Equal at min precision: uncertain whenever precisions differ
-		// (including the second-vs-millisecond boundary — NO combined
-		// decimal precision shortcut for list elements).
-		if (a_rank != b_rank) {
+		// Equal at the compared precision: uncertain whenever precisions
+		// differ, EXCEPT the TIME second/millisecond pair, which is one
+		// combined decimal precision (§Time).
+		if (a_rank != b_rank && !time_combined_sec_ms) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
 		result_data[i] = true;
+	}
+}
+
+// List-element temporal EQUIVALENCE (§6.1.2 Equivalent, CQL 2.0 `~in`/
+// `~contains`): unlike equality, a precision mismatch is FALSE (never null),
+// and equivalent-by-instant values are TRUE. TIME elements combine
+// seconds+milliseconds exactly as equality does (see the §Time note above),
+// while DateTime/DATE elements keep their authored precision, so
+//   { @T15:59:59 }             ~contains @T15:59:59.000             -> true
+//   { @2017-09-01T00:00:00.000 } ~contains @2017-09-01T00:00:00     -> false
+// Mirrors fhir4ds/cql/duckdb/udf/datetime.py::cqlDateTimeEquivalentListElement
+// (the desktop conformance authority); the public SQL-time-only/browser
+// surface previously had no such function at all, so the macro
+// CQLListContainsTemporalEquivalent raised a Catalog error there.
+static void CqlDateTimeEquivalentListElementFunc(DataChunk &args, ExpressionState &state, Vector &result) {
+	idx_t count = args.size();
+	UnifiedVectorFormat a_data, b_data;
+	args.data[0].ToUnifiedFormat(count, a_data);
+	args.data[1].ToUnifiedFormat(count, b_data);
+	auto a_vals = UnifiedVectorFormat::GetData<string_t>(a_data);
+	auto b_vals = UnifiedVectorFormat::GetData<string_t>(b_data);
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto result_data = fhir4ds_compat::data<bool>(result);
+	// Equivalent is always true-or-false (§6.1.2), so this function never
+	// invalidates a row and leaves the result validity mask all-valid.
+	for (idx_t i = 0; i < count; i++) {
+		auto a_idx = a_data.sel->get_index(i);
+		auto b_idx = b_data.sel->get_index(i);
+		const bool a_valid = a_data.validity.RowIsValid(a_idx);
+		const bool b_valid = b_data.validity.RowIsValid(b_idx);
+		// §6.1.2: null ~ null is true; a one-sided null is FALSE (never null).
+		if (!a_valid && !b_valid) {
+			result_data[i] = true;
+			continue;
+		}
+		if (!a_valid || !b_valid) {
+			result_data[i] = false;
+			continue;
+		}
+		auto a_dt = cql::DateTimeValue::parse(a_vals[a_idx].GetString());
+		auto b_dt = cql::DateTimeValue::parse(b_vals[b_idx].GetString());
+		if (!a_dt || !b_dt || (*a_dt).is_time != (*b_dt).is_time) {
+			// Unparseable or mixed Time/DateTime pair: no CQL equivalence.
+			result_data[i] = false;
+			continue;
+		}
+		auto a_rank = PrecisionRank((*a_dt).precision);
+		auto b_rank = PrecisionRank((*b_dt).precision);
+		const bool time_combined_sec_ms =
+		    (*a_dt).is_time && (*b_dt).is_time &&
+		    ((a_rank == SECOND_RANK && b_rank == MILLISECOND_RANK) ||
+		     (a_rank == MILLISECOND_RANK && b_rank == SECOND_RANK));
+		auto target = PrecisionByRank(std::min(a_rank, b_rank));
+		if (time_combined_sec_ms) {
+			target = cql::DateTimeValue::Precision::Millisecond;
+		}
+		auto a_use = (*a_dt), b_use = (*b_dt);
+		if (((*a_dt).has_tz || (*b_dt).has_tz) && !(*a_dt).is_time && !(*b_dt).is_time &&
+		    PrecisionRank(target) >= PrecisionRank(cql::DateTimeValue::Precision::Hour)) {
+			a_use = NormalizeForTemporalCompare(*a_dt);
+			b_use = NormalizeForTemporalCompare(*b_dt);
+		}
+		int cmp = CompareTemporalComponents(a_use, b_use, target);
+		result_data[i] = cmp == 0 && (a_rank == b_rank || time_combined_sec_ms);
 	}
 }
 DEFINE_CQL_TEMPORAL_THREE_UDF(CqlSameOrBeforePFunc, TemporalPredicate::SameOrBefore)
@@ -3639,9 +3818,39 @@ static cql::DateTimeValue AsUtcIfNaive(cql::DateTimeValue v) {
 	return v;
 }
 
+// FHIR4-71 / AMUX-171: CQL §Types/Time makes seconds and milliseconds ONE
+// combined decimal precision — "when milliseconds are null, they are combined
+// as .0" — so both collapse onto a single ladder rung for the AGE family.
+// Keep in lockstep with
+// fhir4ds/cql/duckdb/udf/datetime.py::_combined_second_ms_level.
+static int CombinedSecondMsLevel(int rank) {
+	const int second_rank = PrecisionRank(cql::DateTimeValue::Precision::Second);
+	return rank >= second_rank ? second_rank : rank;
+}
+
+// Ladder rung an AGE operand must reach for a certain (crisp) result. Sub-day
+// targets normally need one component FINER than the requested unit, but the
+// seconds+milliseconds collapse saturates the ladder: a second-precision
+// operand is exact at .000. Keep in lockstep with
+// fhir4ds/cql/duckdb/udf/datetime.py::_age_exact_precision_requirement.
+static int AgeExactPrecisionRequirement(int unit_rank) {
+	const int second_rank = PrecisionRank(cql::DateTimeValue::Precision::Second);
+	return unit_rank >= second_rank ? second_rank : unit_rank + 1;
+}
+
+// `treat_second_as_exact` is the FHIR4-71 AGE-family carve-out. The age
+// operators are duration calculations, but their operands are clinically exact
+// at the finest precision the author wrote: since seconds and milliseconds are
+// ONE combined decimal precision (AMUX-171), a second-precision operand pins
+// .000 and the age is CRISP, not a one-second uncertainty window. Generic
+// `duration between` / `difference between` keep the strict finer-than-target
+// rule (their official fixtures pin uncertainty intervals, e.g.
+// `months between @2012-01-02 and @2012` -> Interval[0, 10]); only the age
+// call sites pass true, so the carve-out is visible where it matters.
 static cql::Optional<std::string> CqlDurationBetweenString(const std::string &start_text,
                                                            const std::string &end_text,
-                                                           const std::string &unit_text) {
+                                                           const std::string &unit_text,
+                                                           bool treat_second_as_exact = false) {
 	auto start = cql::DateTimeValue::parse(start_text);
 	auto end = cql::DateTimeValue::parse(end_text);
 	if (!start || !end) {
@@ -3674,7 +3883,26 @@ static cql::Optional<std::string> CqlDurationBetweenString(const std::string &st
 	} else if (date_unit && !date_fully_specified) {
 		both_sufficient_precision = start_rank > unit_rank && end_rank > unit_rank;
 	} else {
-		both_sufficient_precision = start_rank >= unit_rank && end_rank >= unit_rank;
+		// Sub-day targets need one component FINER than the requested unit on
+		// both sides: an operand whose precision is exactly the requested unit
+		// still has unknown finer components (an hour-precision 'T06' is any
+		// instant in [06:00:00.000, 06:59:59.999]), so the duration ranges over
+		// whole units (cql-tests #183: `hours between @T06 and @T07:00:00` is
+		// [0, 1]; CQL 1.5 Language Semantics "Determining Difference and
+		// Duration"). Keep in lockstep with
+		// fhir4ds/cql/duckdb/udf/datetime.py::_duration_between_with_uncertainty.
+		if (treat_second_as_exact) {
+			// FHIR4-71 age carve-out: seconds and milliseconds are one combined
+			// decimal precision (AMUX-171), so a second-precision operand is
+			// EXACT at .000 and the age is crisp. Coarser operands (an
+			// hour-precision @T06, a day-precision birthDate asked for seconds)
+			// keep their uncertainty intervals.
+			int required = AgeExactPrecisionRequirement(unit_rank);
+			both_sufficient_precision = CombinedSecondMsLevel(start_rank) >= required &&
+			                            CombinedSecondMsLevel(end_rank) >= required;
+		} else {
+			both_sufficient_precision = start_rank > unit_rank && end_rank > unit_rank;
+		}
 	}
 	if (both_sufficient_precision || date_fully_specified) {
 		auto duration = ComputeDurationBetweenValue(*start, *end, unit_text, is_week);
@@ -3683,21 +3911,26 @@ static cql::Optional<std::string> CqlDurationBetweenString(const std::string &st
 	}
 
 	auto start_high = HighBoundaryValue(start_text);
-	// A trailing bare 'T' (DateTime-with-no-time marker convention) carries
-	// no time components, so the operand is still date-only.
-	bool start_no_time = (start_text.find('T') == std::string::npos && !start->is_time) ||
-	                     (!start->is_time && !start_text.empty() && start_text.back() == 'T');
-	if (start_no_time && date_unit) {
-		// Date-only operands follow the midnight convention for calendar
-		// (year/month) durations — the crisp day-precision path parses
-		// them at midnight — so the uncertain start's latest possible
-		// instant must not inject a phantom 23:59:59.999 that would flip
-		// an exact anniversary boundary. Day/week targets need the same
-		// convention: a date-only operand is fully specified at day
-		// precision, so its intra-day range must not shave a partial day
-		// off the minimum — official fixture `days between
-		// DateTime(2014, 1, 15) and DateTime(2014, 2)` is Interval[17,44].
-		// Sub-day targets KEEP the full 23:59:59.999 high boundary.
+	// Only a genuine DATE value (no 'T' marker, not a Time value) keeps the
+	// midnight convention: CQL 1.5 §Types/Date makes a day-precision Date a
+	// COMPLETE value, so for calendar (year/month) durations the uncertain
+	// start must not inject a phantom 23:59:59.999 that would flip an exact
+	// anniversary boundary, and for day/week targets its intra-day range must
+	// not shave a partial day off the minimum (spec example
+	// `days between Date(2014, 1, 15) and Date(2014, 2, 1) // 17 days`).
+	//
+	// A DateTime operand (`DateTime(2014, 1, 15)` lowers to the trailing-'T'
+	// day-precision marker, '2014-01-15T') is NOT complete: §Types/DateTime
+	// values with partial precision are "an undefined DateTime occurring
+	// sometime during" that day — [@2014-01-15T00:00:00.000,
+	// @2014-01-15T23:59:59.999] — so the AMUX-169 / cql-tests #183 minimum uses
+	// the LATEST possible value of the first comparand:
+	// `days between DateTime(2014, 1, 15) and DateTime(2014, 2)` is
+	// Interval[16, 44]. Sub-day targets KEEP the full 23:59:59.999 boundary.
+	// Keep in lockstep with
+	// fhir4ds/cql/duckdb/udf/datetime.py::_duration_between_with_uncertainty.
+	bool start_is_date_value = start_text.find('T') == std::string::npos && !start->is_time;
+	if (start_is_date_value && date_unit) {
 		start_high.hour = 0;
 		start_high.minute = 0;
 		start_high.second = 0;
@@ -3778,9 +4011,12 @@ static std::string AgeReferenceText(const std::string &unit) {
 	return (unit == "hour" || unit == "minute" || unit == "second") ? AgeNowText() : AgeTodayText();
 }
 
+// FHIR4-71: the age family opts into the seconds+milliseconds combined-precision
+// carve-out (AMUX-171) — a second-precision operand is exact, so the age is
+// crisp. Generic duration/difference keeps the strict finer-than-target rule.
 static cql::Optional<std::string> AgeFromStringTexts(const std::string &birth_text, const std::string &as_of_text,
                                                      const std::string &unit) {
-	return AgeTextGuarded(CqlDurationBetweenString(birth_text, as_of_text, unit));
+	return AgeTextGuarded(CqlDurationBetweenString(birth_text, as_of_text, unit, /*treat_second_as_exact=*/true));
 }
 
 #define DEFINE_AGE_TEXT_UDF(FuncName, unit)                                                                            \
@@ -6438,7 +6674,7 @@ static void CollapseIntervalsFunc(DataChunk &args, ExpressionState &state, Vecto
 		}
 
 		// Sort by low bound
-		std::sort(parsed.begin(), parsed.end(), [](const cql::Interval &a, const cql::Interval &b) {
+		std::stable_sort(parsed.begin(), parsed.end(), [](const cql::Interval &a, const cql::Interval &b) {
 			if (!a.low && !b.low) {
 				return false;
 			}
@@ -6459,13 +6695,26 @@ static void CollapseIntervalsFunc(DataChunk &args, ExpressionState &state, Vecto
 			auto &current = merged.back();
 			auto &next = parsed[j];
 
-			bool can_merge = current.overlaps(next) || current.meets(next) || next.meets(current);
+			bool can_merge;
+			if (!current.high) {
+				// An absent high bound is unbounded (an ongoing period): it absorbs every
+				// later interval, exactly as the desktop authority does.
+				can_merge = true;
+			} else if (!next.low) {
+				// An unknown start reaches back: merge when `next` reaches at least as far.
+				can_merge = !next.high || next.high->compare(*current.high) >= 0;
+			} else {
+				can_merge = current.overlaps(next) || current.meets(next) || next.meets(current);
+			}
 
 			if (can_merge) {
 				// Extend current interval
-				if (!next.high) {
+				if (!current.high) {
+					// Already unbounded: nothing to extend.
+				} else if (!next.high) {
 					current.high = cql::NullOpt<cql::BoundValue>();
-				} else if (!current.high || next.high->compare(*current.high) > 0) {
+					current.high_closed = next.high_closed;
+				} else if (next.high->compare(*current.high) > 0) {
 					current.high = next.high;
 					current.high_closed = next.high_closed;
 				} else if (current.high && next.high->compare(*current.high) == 0) {
@@ -6614,7 +6863,7 @@ static void CollapseIntervalsPerFunc(DataChunk &args, ExpressionState &state, Ve
 			continue;
 		}
 
-		std::sort(parsed.begin(), parsed.end(), [](const cql::Interval &a, const cql::Interval &b) {
+		std::stable_sort(parsed.begin(), parsed.end(), [](const cql::Interval &a, const cql::Interval &b) {
 			if (!a.low && !b.low) {
 				return false;
 			}
@@ -6686,7 +6935,13 @@ static void CollapseIntervalsPerFunc(DataChunk &args, ExpressionState &state, Ve
 			}
 
 			bool can_merge;
-			if (per_precision && current.high && current.high->dt_val && next.low && next.low->dt_val) {
+			if (!current.high) {
+				// An absent high bound is unbounded: it absorbs every later interval.
+				can_merge = true;
+			} else if (!next.low) {
+				// An unknown start reaches back: merge when `next` reaches at least as far.
+				can_merge = !next.high || next.high->compare(*current.high) >= 0;
+			} else if (per_precision && current.high && current.high->dt_val && next.low && next.low->dt_val) {
 				can_merge = TemporalPrecisionMeetsOrOverlaps(*current.high->dt_val, *next.low->dt_val,
 				                                             *per_precision);
 			} else {
@@ -6695,9 +6950,12 @@ static void CollapseIntervalsPerFunc(DataChunk &args, ExpressionState &state, Ve
 
 			if (can_merge) {
 				// Merged bounds come from the ORIGINAL intervals.
-				if (!next.high) {
+				if (!current.high) {
+					// Already unbounded: nothing to extend.
+				} else if (!next.high) {
 					current.high = cql::NullOpt<cql::BoundValue>();
-				} else if (!current.high || next.high->compare(*current.high) > 0) {
+					current.high_closed = next.high_closed;
+				} else if (next.high->compare(*current.high) > 0) {
 					current.high = next.high;
 					current.high_closed = next.high_closed;
 				} else if (current.high && next.high->compare(*current.high) == 0) {
@@ -7568,6 +7826,49 @@ static void RegisterSpecialScalar(ExtensionLoader &loader, const std::string &na
 // cqlTimezoneOffset, predecessorOf, successorOf
 // =====================================================================
 
+// FHIR4-57: shortest round-trip decimal text for a binary64 argument.
+//
+// The boundary helpers derive the "authored" digits of their argument from its
+// text, so rendering a DOUBLE at a fixed 17 significant digits injects binary64
+// noise into the boundary: 1.58888 renders as "1.5888800000000001", whose high
+// boundary at precision 8 is 1.58888000 instead of the authored 1.58888999
+// (official fixture HighBoundaryNullPrecision). DuckDB's DOUBLE->VARCHAR cast —
+// and Python's str(), which is what the desktop Python UDFs see for a Decimal
+// argument — use the shortest representation that round-trips.
+static std::string shortest_double_text(double value) {
+	if (!std::isfinite(value)) {
+		std::ostringstream oss;
+		oss << value;
+		return oss.str();
+	}
+	for (int precision = 1; precision <= 17; precision++) {
+		std::ostringstream oss;
+		oss << std::setprecision(precision) << value;
+		std::string text = oss.str();
+		char *end = NULL;
+		double parsed = std::strtod(text.c_str(), &end);
+		if (end != text.c_str() && *end == '\0' && parsed == value) {
+			return text;
+		}
+	}
+	std::ostringstream oss;
+	oss << std::setprecision(17) << value;
+	return oss.str();
+}
+
+// FHIR4-57: a NULL precision argument is the spec/signature DEFAULT precision
+// (the same one the one-argument overload applies — CQL §22.10/§22.14 and the
+// reference HighBoundaryEvaluator/LowBoundaryEvaluator signatures), never an
+// unknown result. The Python authority implements this as
+// ``precision is None -> _default_boundary_precision(value)``.
+static cql::Optional<int64_t> boundary_precision_or_default(
+    const UnifiedVectorFormat &p_data, idx_t p_idx, const std::string &value) {
+	if (p_data.validity.RowIsValid(p_idx)) {
+		return cql::Optional<int64_t>(UnifiedVectorFormat::GetData<int64_t>(p_data)[p_idx]);
+	}
+	return cql::default_boundary_precision(value);
+}
+
 DEFINE_ONE_STR_STR_UDF(HighBoundaryFunc1, {
 	auto prec = cql::default_boundary_precision(a_str);
 	if (!prec) { result_mask.SetInvalid(i); continue; }
@@ -7583,7 +7884,6 @@ static void HighBoundaryFunc2(DataChunk &args, ExpressionState &state, Vector &r
 	args.data[1].ToUnifiedFormat(count, p_data);
 
 	auto a_vals = UnifiedVectorFormat::GetData<string_t>(a_data);
-	auto p_vals = UnifiedVectorFormat::GetData<int64_t>(p_data);
 
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = fhir4ds_compat::data<string_t>(result);
@@ -7593,14 +7893,15 @@ static void HighBoundaryFunc2(DataChunk &args, ExpressionState &state, Vector &r
 		auto a_idx = a_data.sel->get_index(i);
 		auto p_idx = p_data.sel->get_index(i);
 
-		if (!a_data.validity.RowIsValid(a_idx) || !p_data.validity.RowIsValid(p_idx)) {
+		if (!a_data.validity.RowIsValid(a_idx)) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
 
 		std::string val = a_vals[a_idx].GetString();
-		int prec = static_cast<int>(p_vals[p_idx]);
-		auto res = cql::high_boundary(val, prec);
+		auto prec = boundary_precision_or_default(p_data, p_idx, val);
+		if (!prec) { result_mask.SetInvalid(i); continue; }
+		auto res = cql::high_boundary(val, static_cast<int>(*prec));
 		if (!res) { result_mask.SetInvalid(i); continue; }
 		result_data[i] = StringVector::AddString(result, *res);
 	}
@@ -7621,7 +7922,6 @@ static void LowBoundaryFunc2(DataChunk &args, ExpressionState &state, Vector &re
 	args.data[1].ToUnifiedFormat(count, p_data);
 
 	auto a_vals = UnifiedVectorFormat::GetData<string_t>(a_data);
-	auto p_vals = UnifiedVectorFormat::GetData<int64_t>(p_data);
 
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = fhir4ds_compat::data<string_t>(result);
@@ -7631,14 +7931,15 @@ static void LowBoundaryFunc2(DataChunk &args, ExpressionState &state, Vector &re
 		auto a_idx = a_data.sel->get_index(i);
 		auto p_idx = p_data.sel->get_index(i);
 
-		if (!a_data.validity.RowIsValid(a_idx) || !p_data.validity.RowIsValid(p_idx)) {
+		if (!a_data.validity.RowIsValid(a_idx)) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
 
 		std::string val = a_vals[a_idx].GetString();
-		int prec = static_cast<int>(p_vals[p_idx]);
-		auto res = cql::low_boundary(val, prec);
+		auto prec = boundary_precision_or_default(p_data, p_idx, val);
+		if (!prec) { result_mask.SetInvalid(i); continue; }
+		auto res = cql::low_boundary(val, static_cast<int>(*prec));
 		if (!res) { result_mask.SetInvalid(i); continue; }
 		result_data[i] = StringVector::AddString(result, *res);
 	}
@@ -7650,20 +7951,20 @@ static void HighBoundaryDoubleFunc(DataChunk &args, ExpressionState &state, Vect
 	args.data[0].ToUnifiedFormat(count, a_data);
 	args.data[1].ToUnifiedFormat(count, p_data);
 	auto a_vals = UnifiedVectorFormat::GetData<double>(a_data);
-	auto p_vals = UnifiedVectorFormat::GetData<int64_t>(p_data);
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = fhir4ds_compat::data<double>(result);
 	auto &result_mask = fhir4ds_compat::validity(result);
 	for (idx_t i = 0; i < count; i++) {
 		auto ai = a_data.sel->get_index(i);
 		auto pi = p_data.sel->get_index(i);
-		if (!a_data.validity.RowIsValid(ai) || !p_data.validity.RowIsValid(pi)) {
+		if (!a_data.validity.RowIsValid(ai)) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		std::ostringstream oss;
-		oss << std::setprecision(17) << a_vals[ai];
-		auto out = cql::high_boundary(oss.str(), static_cast<int>(p_vals[pi]));
+		std::string text = shortest_double_text(a_vals[ai]);
+		auto prec = boundary_precision_or_default(p_data, pi, text);
+		if (!prec) { result_mask.SetInvalid(i); continue; }
+		auto out = cql::high_boundary(text, static_cast<int>(*prec));
 		if (!out) { result_mask.SetInvalid(i); continue; }
 		result_data[i] = std::stod(*out);
 	}
@@ -7683,9 +7984,8 @@ static void HighBoundaryDoubleFunc1(DataChunk &args, ExpressionState &state, Vec
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		std::ostringstream oss;
-		oss << std::setprecision(17) << a_vals[ai];
-		auto out = cql::high_boundary(oss.str(), 8);
+		std::string text = shortest_double_text(a_vals[ai]);
+		auto out = cql::high_boundary(text, 8);
 		if (!out) { result_mask.SetInvalid(i); continue; }
 		result_data[i] = std::stod(*out);
 	}
@@ -7697,20 +7997,20 @@ static void LowBoundaryDoubleFunc(DataChunk &args, ExpressionState &state, Vecto
 	args.data[0].ToUnifiedFormat(count, a_data);
 	args.data[1].ToUnifiedFormat(count, p_data);
 	auto a_vals = UnifiedVectorFormat::GetData<double>(a_data);
-	auto p_vals = UnifiedVectorFormat::GetData<int64_t>(p_data);
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = fhir4ds_compat::data<double>(result);
 	auto &result_mask = fhir4ds_compat::validity(result);
 	for (idx_t i = 0; i < count; i++) {
 		auto ai = a_data.sel->get_index(i);
 		auto pi = p_data.sel->get_index(i);
-		if (!a_data.validity.RowIsValid(ai) || !p_data.validity.RowIsValid(pi)) {
+		if (!a_data.validity.RowIsValid(ai)) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		std::ostringstream oss;
-		oss << std::setprecision(17) << a_vals[ai];
-		auto out = cql::low_boundary(oss.str(), static_cast<int>(p_vals[pi]));
+		std::string text = shortest_double_text(a_vals[ai]);
+		auto prec = boundary_precision_or_default(p_data, pi, text);
+		if (!prec) { result_mask.SetInvalid(i); continue; }
+		auto out = cql::low_boundary(text, static_cast<int>(*prec));
 		if (!out) { result_mask.SetInvalid(i); continue; }
 		result_data[i] = std::stod(*out);
 	}
@@ -7730,9 +8030,8 @@ static void LowBoundaryDoubleFunc1(DataChunk &args, ExpressionState &state, Vect
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		std::ostringstream oss;
-		oss << std::setprecision(17) << a_vals[ai];
-		auto out = cql::low_boundary(oss.str(), 8);
+		std::string text = shortest_double_text(a_vals[ai]);
+		auto out = cql::low_boundary(text, 8);
 		if (!out) { result_mask.SetInvalid(i); continue; }
 		result_data[i] = std::stod(*out);
 	}
@@ -9639,6 +9938,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// the native C++ test path instead of being hidden by Python fallback UDFs.
 	RegisterSpecialScalar(loader, "intervalStart", {LogicalType::VARCHAR}, LogicalType::VARCHAR, IntervalStartFunc);
 	RegisterSpecialScalar(loader, "intervalEnd", {LogicalType::VARCHAR}, LogicalType::VARCHAR, IntervalEndFunc);
+	// FHIR4-41: peer-aware Start/End for the precision-qualified starts/ends
+	// lowering (the peer operand supplies the shared Interval<T> point type).
+	RegisterSpecialScalar(loader, "intervalStartWithPeer", {LogicalType::VARCHAR, LogicalType::VARCHAR},
+	                      LogicalType::VARCHAR, IntervalStartWithPeerFunc);
+	RegisterSpecialScalar(loader, "intervalEndWithPeer", {LogicalType::VARCHAR, LogicalType::VARCHAR},
+	                      LogicalType::VARCHAR, IntervalEndWithPeerFunc);
 	RegisterSpecialScalar(loader, "intervalWidth", {LogicalType::VARCHAR}, LogicalType::VARCHAR, IntervalWidthFunc);
 	RegisterSpecialScalar(loader, "intervalContains", {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                      LogicalType::BOOLEAN, IntervalContainsFunc);
@@ -9796,6 +10101,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                      LogicalType::BOOLEAN, CqlDateTimeEqualFunc);
 	RegisterSpecialScalar(loader, "cqlDateTimeEqualListElement", {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                      LogicalType::BOOLEAN, CqlDateTimeEqualListElementFunc);
+	RegisterSpecialScalar(loader, "cqlDateTimeEquivalentListElement", {LogicalType::VARCHAR, LogicalType::VARCHAR},
+	                      LogicalType::BOOLEAN, CqlDateTimeEquivalentListElementFunc);
 	RegisterSpecialScalar(loader, "cqlSameOrBeforeP",
 	                      {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR}, LogicalType::BOOLEAN,
 	                      CqlSameOrBeforePFunc);

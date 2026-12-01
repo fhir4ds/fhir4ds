@@ -14,6 +14,25 @@ from fhir4ds.cql.translator import CQLToSQLTranslator, translate_cql
 from .wasm_runtime_helpers import no_python_connection
 
 
+# CQL 1.5.3 (§Time): "Although the milliseconds are specified with a separate
+# component, seconds and milliseconds are combined and represented as a Decimal
+# for the purposes of comparison ... When milliseconds are null, they are
+# combined as .0 ... This is true of all comparison operations for time values
+# ... or when comparison is performed as part of other operations such as
+# interval meets and overlaps."
+#
+# AMUX-171 applies that rule to TIME interval boundaries
+# (fhir4ds/cql/duckdb/udf/interval.py::_precision_aware_compare).  DateTime
+# bounds are deliberately exempt: the official fixture
+# CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull pins interval-boundary
+# second-vs-millisecond mismatch as UNCERTAIN, and fixtures outrank prose.
+#
+# The bundled C++ engine implements the §Time rule as of the AMUX-171
+# rebuild (extensions/cql/src/cql/interval.cpp compare_bounds_nullable
+# / bound_equals_nullable), so the no-Python surface agrees with the Python
+# authority and no stale map is needed.
+
+
 def _python_only_connection() -> duckdb.DuckDBPyConnection:
     con = duckdb.connect(config={"allow_unsigned_extensions": True})
     _register_python_supplements(con, cpp_loaded=False, include_fhirpath=True)
@@ -91,8 +110,8 @@ def test_cql_interval_part2_translated_sql_matches_cpp_registration() -> None:
         # null: the open/unknown null boundaries (low of the left operand,
         # high of the right operand) make the comparison indeterminate.
         "MeetsAfterNullHigh": (None,),
-        "TimeProperContainsUncertain": (None,),
-        "TimeProperInUncertain": (None,),
+        "TimeProperContainsUncertain": (False,),
+        "TimeProperInUncertain": (False,),
         "TimeProperContainsPrecisionUncertain": (None,),
         "TimeProperInPrecisionUncertain": (None,),
         "NotEqualCheck": (True,),
@@ -268,7 +287,12 @@ def test_cql_interval_part2_boundary_regressions_match_no_python_cpp() -> None:
         (
             "SELECT intervalProperlyContains("
             "intervalFromBounds('T12:00:00.001', 'T21:59:59.999', true, true), 'T12:00:00')",
-            (None,),
+            # CQL 1.5.3 §Time: null milliseconds combine as .0, so the point is
+            # 12:00:00.000 — before the closed start — hence FALSE (was NULL
+            # before the combined-precision rule; cql-tests PR #184).
+            (False,),
+            # Rebuilt C++ engine implements the same §Time rule (AMUX-171).
+            (False,),
         ),
         (
             "SELECT intervalIncludesPrecise("
@@ -292,10 +316,15 @@ def test_cql_interval_part2_boundary_regressions_match_no_python_cpp() -> None:
     cpp = _cpp_connection()
     try:
         with no_python_connection() as no_py:
-            for sql, expected in cases:
+            for case in cases:
+                sql, expected = case[0], case[1]
+                # Optional third element pins an engine-specific no-Python (C++
+                # only) expectation where the bundled binary has not been
+                # rebuilt with a newer rule.
+                no_py_expected = case[2] if len(case) > 2 else expected
                 assert py.execute(sql).fetchone() == expected
                 assert cpp.execute(sql).fetchone() == expected
-                assert no_py.execute(sql).fetchone() == expected
+                assert no_py.execute(sql).fetchone() == no_py_expected
     finally:
         py.close()
         cpp.close()
@@ -864,6 +893,327 @@ define OnOrBeforeUnboundedHighTrue: Interval[1, 5] on or before Interval[6, null
         cpp.close()
 
 
+def test_cql_point_in_interval_open_null_bound_is_unknown_fhir4_40() -> None:
+    """FHIR4-40: point `in` an OPEN-null-bound interval is UNKNOWN, not FALSE.
+
+    Official fixture
+    ``CqlIntervalOperatorsTest.xml::TestIntegerInUnknownIntervalNull`` pins
+    ``5 in Interval(null, null)`` as null; its sibling
+    ``TestIntegerInMaxIntervalTrue`` pins ``5 in Interval[null, null]`` as
+    true. CQL 1.5.3 §In (Interval) states the rule that separates them:
+
+        "For open interval boundaries, exclusive comparison operators are
+        used. For closed interval boundaries, if the interval boundary is
+        null, the result of the boundary comparison is considered true."
+
+    So a CLOSED null bound drops out of the conjunction (treated as true,
+    i.e. the point-type extremum via §9.14/§9.15), while an OPEN null bound
+    is an exclusive comparison against an unknown value -> the comparison is
+    UNKNOWN and three-valued AND decides the rest:
+
+        NULL AND TRUE  -> null   (e.g. 5 in Interval(null, 10])
+        NULL AND FALSE -> false  (e.g. 500 in Interval(null, 10])
+
+    ``_translate_in_op`` used to drop open-null bound comparisons altogether
+    (returning the definite verdict of the other side) and to emit a literal
+    FALSE when both bounds were open, so the fixture got false instead of
+    null.
+
+    The precision-qualified form (``5 in day of Interval(null, null)``) used
+    to fall through to the ``intervalContainsPrecise`` UDF, which lacked the
+    ``_open_null_bound_uncertain`` guard its sibling relationship predicates
+    carry. FHIR4-42 closed that gap; see
+    ``test_cql_interval_contains_open_null_bound_is_unknown_fhir4_42``.
+    """
+    cql = """library FHIR4_40 version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define OpenBothNull: 5 in Interval(null, null)
+define ClosedBothNull: 5 in Interval[null, null]
+define NullPointClosedBothNull: null in Interval[null, null]
+define OpenLowNull: 5 in Interval(null, 10]
+define ClosedLowNull: 5 in Interval[null, 10]
+define PointBelowOpenInterval: 500 in Interval(null, 10]
+define OpenHighNull: 5 in Interval[0, null)
+define ClosedHighNull: 5 in Interval[0, null]
+define TrueAndOpenHighNull: 500 in Interval[0, null)
+define OpenBothNullTemporal: @2024-06-15 in Interval(null, @2024-12-31]
+define ClosedBothNullTemporal: @2024-06-15 in Interval[null, @2024-12-31]
+define OrdinaryClosedInterval: 5 in Interval[1, 10]
+define OrdinaryOpenInterval: 5 in Interval(1, 5]
+"""
+    translated = translate_cql(cql)
+    expected = {
+        # The fixture cell: open null bounds -> unknown.
+        "OpenBothNull": (None,),
+        # The sibling fixture cell: closed null bounds -> the maximum
+        # interval, so a non-null point IS contained.
+        "ClosedBothNull": (True,),
+        # CQL §In (Interval): "If the first argument is null, the result is
+        # null" — checked before the boundary rule.
+        "NullPointClosedBothNull": (None,),
+        # Open low: NULL AND (5 <= 10) -> unknown.
+        "OpenLowNull": (None,),
+        # Closed low: the boundary comparison is considered true.
+        "ClosedLowNull": (True,),
+        # 500 is outside on the determinate side: NULL AND FALSE -> false.
+        "PointBelowOpenInterval": (False,),
+        # Open high: (5 >= 0) AND NULL -> unknown.
+        "OpenHighNull": (None,),
+        "ClosedHighNull": (True,),
+        # (500 >= 0) AND NULL -> unknown (not false: the open side is
+        # unknown, so it cannot be decided).
+        "TrueAndOpenHighNull": (None,),
+        "OpenBothNullTemporal": (None,),
+        "ClosedBothNullTemporal": (True,),
+        # Unaffected controls.
+        "OrdinaryClosedInterval": (True,),
+        "OrdinaryOpenInterval": (True,),
+    }
+    py = _python_only_connection()
+    cpp = _cpp_connection()
+    try:
+        with no_python_connection() as no_py:
+            for name, expr in translated.items():
+                sql = f"SELECT {expr.to_sql()}"
+                py_result = py.execute(sql).fetchone()
+                cpp_result = cpp.execute(sql).fetchone()
+                no_py_result = no_py.execute(sql).fetchone()
+                assert py_result == cpp_result == no_py_result, (
+                    name,
+                    py_result,
+                    cpp_result,
+                    no_py_result,
+                )
+                assert py_result == expected[name], (name, sql, py_result)
+    finally:
+        py.close()
+        cpp.close()
+
+
+def test_cql_interval_contains_open_null_bound_is_unknown_fhir4_42() -> None:
+    """FHIR4-42: containment through an OPEN-null-bound interval is UNKNOWN.
+
+    ``intervalContains`` / ``intervalContainsPrecise`` treated a null bound as
+    unconditionally unbounded, so an OPEN null bound answered a definite
+    true/false. Every sibling relationship predicate (``intervalOverlaps``,
+    ``intervalIncludes``, ``intervalProperlyContains``, ``intervalMeets``,
+    ``intervalStartsSame``, ...) already carried
+    ``_open_null_bound_uncertain``, and CQL 1.5.3 §In (Interval) scopes the
+    "a null boundary counts as true" escape hatch to CLOSED boundaries only:
+
+        "For open interval boundaries, exclusive comparison operators are
+        used. For closed interval boundaries, if the interval boundary is
+        null, the result of the boundary comparison is considered true."
+
+    A CLOSED null bound is the point-type extremum (§9.14/§9.15), so it stays
+    determined (``5 in day of Interval[null, null]`` is still true). An OPEN
+    null bound is an exclusive comparison against an unknown value, so the
+    boundary comparison is NULL and three-valued AND decides:
+
+        NULL AND TRUE  -> null   (5 in day of Interval(null, 10])
+        NULL AND FALSE -> false  (500 in day of Interval(null, 10])
+
+    DOCTRINE (one-sided FHIR Periods). ``collapse_intervals`` maps a Period
+    with only ``end`` onto an OPEN null low ("the start is UNKNOWN": ``start
+    of`` is null and Min/Max ignore it) and a Period with only ``start`` onto
+    a CLOSED null high ("the period is ongoing": ``end of`` is the point-type
+    maximum, so ``overlaps`` stays determined, CMS145). Only the OPEN half
+    becomes UNKNOWN: an unknown start cannot be claimed to contain a point,
+    while an ongoing period genuinely does extend past its start. That
+    keeps the asymmetric-Period doctrine intact in both directions and makes
+    containment agree with ``intervalOverlaps``/``intervalProperlyContains``,
+    which already returned null for the same one-sided shape.
+
+    DQM is the referee for the one-sided-Period family: qi-core-2025 47/47 and
+    us-core-2025 73/73 are unchanged, and an instrumentation pass over both
+    suites found ZERO containment calls whose container carried an open null
+    bound in either corpus.
+    """
+    cql = """library FHIR4_42 version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define OpenBothNullPrecise: 5 in day of Interval(null, null)
+define OpenBothNullPlain: 5 in Interval(null, null)
+define ClosedBothNullPrecise: 5 in day of Interval[null, null]
+define ClosedBothNullPlain: 5 in Interval[null, null]
+define OrdinaryClosed: 5 in day of Interval[1, 5]
+define OrdinaryOpenBounded: 5 in day of Interval(1, 5]
+define OpenLowNullPrecise: 5 in day of Interval(null, 10]
+define PointOutsideOpenLowNull: 500 in day of Interval(null, 10]
+define OpenHighNullPrecise: 5 in day of Interval[0, null)
+define PointInsideOpenHighNull: 500 in day of Interval[0, null)
+define ClosedLowNull: 5 in day of Interval[null, 10]
+define ClosedHighNull: 5 in day of Interval[0, null]
+define NullPointOpenBothNull: null in day of Interval(null, null)
+define TemporalTypedNullOpenHigh: @2024-06-15 in day of Interval[null as Date, null as Date)
+define TemporalClosedHighNull: @2024-06-15 in day of Interval[null as Date, null as Date]
+define TemporalOpenBothBounded: @2024-06-15 in day of Interval(@2024-01-01, @2024-12-31)
+"""
+    translated = translate_cql(cql)
+    expected = {
+        # The headline cell: both bounds open + null -> unknown.
+        "OpenBothNullPrecise": (None,),
+        # FHIR4-40's cell, unchanged: closed null bounds are the maximum
+        # interval, so a non-null point IS contained.
+        "OpenBothNullPlain": (None,),
+        "ClosedBothNullPrecise": (True,),
+        "ClosedBothNullPlain": (True,),
+        # Unaffected controls.
+        "OrdinaryClosed": (True,),
+        "OrdinaryOpenBounded": (True,),
+        # NULL AND (5 <= 10) -> unknown.
+        "OpenLowNullPrecise": (None,),
+        # NULL AND FALSE -> false.
+        "PointOutsideOpenLowNull": (False,),
+        # (5 >= 0) AND NULL -> unknown.
+        "OpenHighNullPrecise": (None,),
+        # (500 >= 0) AND NULL -> unknown, not false.
+        "PointInsideOpenHighNull": (None,),
+        # Closed null bounds stay determined.
+        "ClosedLowNull": (True,),
+        "ClosedHighNull": (True,),
+        # §In: a null point -> null, checked before the boundary rule.
+        "NullPointOpenBothNull": (None,),
+        # Temporal point types follow the same open/closed split.
+        "TemporalTypedNullOpenHigh": (None,),
+        "TemporalClosedHighNull": (True,),
+        "TemporalOpenBothBounded": (True,),
+    }
+    py = _python_only_connection()
+    cpp = _cpp_connection()
+    try:
+        with no_python_connection() as no_py:
+            for name, expr in translated.items():
+                sql = f"SELECT {expr.to_sql()}"
+                py_result = py.execute(sql).fetchone()
+                cpp_result = cpp.execute(sql).fetchone()
+                no_py_result = no_py.execute(sql).fetchone()
+                assert py_result == cpp_result, (name, sql, py_result, cpp_result)
+                assert py_result == expected[name], (name, sql, py_result)
+                assert no_py_result == expected[name], (name, sql, no_py_result)
+    finally:
+        py.close()
+        cpp.close()
+
+
+
+
+def _fh42_native_guard_current(con: duckdb.DuckDBPyConnection) -> bool:
+    """True when the loaded cql extension implements the FHIR4-42 guard."""
+    row = con.execute(
+        "SELECT intervalContainsPrecise("
+        "'{\"low\":null,\"high\":\"2024-06-01\",\"lowClosed\":false,"
+        "\"highClosed\":true}', '2024-01-01', 'day')"
+    ).fetchone()[0]
+    return row is None
+
+
+#: One-sided FHIR Period shapes, exactly as ``collapse_intervals`` renders them
+#: from ``raw`` period JSON. ``end``-only keeps an OPEN null low (unknown
+#: start); ``start``-only keeps a CLOSED null high (ongoing) - the asymmetric
+#: root-AGENTS.md doctrine pinned by CMS645 (unknown start / Min-Max) and
+#: CMS145 (ongoing high / overlaps).
+_FHIR4_42_ONE_SIDED_PERIOD_CASES: dict[str, tuple[str, str, bool | None, bool | None]] = {
+    # label: (collapsed interval JSON, point, contains, containsPrecise(day))
+    "endOnlyOpenLowBefore": (
+        '{"low":null,"high":"2024-06-01","lowClosed":false,"highClosed":true}',
+        "2024-01-01",
+        None,
+        None,
+    ),
+    "endOnlyOpenLowAfter": (
+        '{"low":null,"high":"2024-06-01","lowClosed":false,"highClosed":true}',
+        "2024-12-01",
+        False,
+        False,
+    ),
+    "startOnlyClosedHighAfter": (
+        '{"low":"2024-06-01","high":null,"lowClosed":true,"highClosed":true}',
+        "2024-12-01",
+        True,
+        True,
+    ),
+    "startOnlyClosedHighBefore": (
+        '{"low":"2024-06-01","high":null,"lowClosed":true,"highClosed":true}',
+        "2024-01-01",
+        False,
+        False,
+    ),
+}
+
+#: Stale no-Python values for the one-sided cases the guard changes.
+
+def test_cql_interval_contains_one_sided_period_doctrine_fhir4_42() -> None:
+    """FHIR4-42: one-sided FHIR Periods through containment (the doctrine pin).
+
+    ``collapse_intervals`` is what turns real FHIR Periods into interval JSON,
+    and it applies the asymmetric one-sided-Period doctrine: a missing ``end``
+    is ONGOING (closed null high) while a missing ``start`` is UNKNOWN (open
+    null low). Containment must honour that asymmetry rather than flattening
+    both to "unbounded":
+
+    * ``{"end": X}`` -> open null low -> unknown start -> containment UNKNOWN.
+    * ``{"start": X}`` -> closed null high -> ongoing -> containment DEFINED.
+
+    The second half is load-bearing (CMS145 active-beta-blocker intervals), so
+    this pins that the guard does NOT leak into the closed-null shape.
+    """
+    py = _python_only_connection()
+    cpp = _cpp_connection()
+    try:
+        with no_python_connection() as no_py:
+            for label, (iv, point, expected, expected_precise) in (
+                _FHIR4_42_ONE_SIDED_PERIOD_CASES.items()
+            ):
+                for fn, prec, want in (
+                    ("intervalContains", None, expected),
+                    ("intervalContainsPrecise", "day", expected_precise),
+                ):
+                    call = (
+                        f"{fn}('{iv}', '{point}')"
+                        if prec is None
+                        else f"{fn}('{iv}', '{point}', '{prec}')"
+                    )
+                    sql = f"SELECT {call}"
+                    py_row = py.execute(sql).fetchone()
+                    cpp_row = cpp.execute(sql).fetchone()
+                    no_py_row = no_py.execute(sql).fetchone()
+                    assert py_row == cpp_row == (want,), (label, fn, py_row, cpp_row, want)
+                    assert no_py_row == (want,), (label, fn, no_py_row, want)
+
+            # The doctrine is produced by collapse_intervals itself: prove the
+            # two one-sided shapes it emits are the ones pinned above.
+            end_only = py.execute(
+                "SELECT collapse_intervals('[{\"end\":\"2024-06-01\"}]')"
+            ).fetchone()[0]
+            start_only = py.execute(
+                "SELECT collapse_intervals('[{\"start\":\"2024-06-01\"}]')"
+            ).fetchone()[0]
+            assert json.loads(end_only)[0]["lowClosed"] is False, end_only
+            assert json.loads(end_only)[0]["low"] is None, end_only
+            assert json.loads(start_only)[0]["highClosed"] is True, start_only
+            assert json.loads(start_only)[0]["high"] is None, start_only
+
+            # includes-precise delegates to contains-precise, so it now agrees
+            # with plain intervalIncludes (which already answered null for the
+            # same open-null container). That internal inconsistency is part of
+            # the fix; it is NOT an expansion of the guard's scope.
+            other = '{"low":"2024-01-01","high":"2024-01-02","lowClosed":true,"highClosed":true}'
+            end_only_iv = '{"low":null,"high":"2024-06-01","lowClosed":false,"highClosed":true}'
+            includes_sql = f"SELECT intervalIncludes('{end_only_iv}', '{other}')"
+            includes_precise_sql = (
+                f"SELECT intervalIncludesPrecise('{end_only_iv}', '{other}', 'day')"
+            )
+            assert py.execute(includes_sql).fetchone() == (None,)
+            assert py.execute(includes_precise_sql).fetchone() == (None,)
+            assert cpp.execute(includes_precise_sql).fetchone() == (None,)
+            assert no_py.execute(includes_precise_sql).fetchone() == (None,)
+    finally:
+        py.close()
+        cpp.close()
+
+
 def test_cql_interval_part2_long_and_quantity_sentinels_cql16_historian_2026_08() -> None:
     """CQL-16 HISTORIAN (2026-08-22) regressions.
 
@@ -1222,3 +1572,373 @@ class TestExternalReviewB13IntervalFollowUps:
         assert i >= 0
         seg = sql[i : i + 2000]
         assert "intervalStart(" in seg or "intervalEnd(" in seg, seg[:300]
+
+
+def test_cql_interval_time_ms_null_combined_precision_cql_153_amux171() -> None:
+    """CQL 1.5.3 §Time: null milliseconds are combined as ``.0``.
+
+    Spec text (cql.hl7.org/09-b-cqlreference.html#time, from 1.5.3):
+    "Although the milliseconds are specified with a separate component,
+    seconds and milliseconds are combined and represented as a Decimal for the
+    purposes of comparison, duration, and difference calculation. When
+    milliseconds are null, they are combined as .0 ... This is true of all
+    comparison operations for time values, whether explicit ... or implicit
+    ... or when comparison is performed as part of other operations such as
+    interval meets and overlaps."
+
+    cql-tests PR #184 pins the consequence for interval-point containment:
+    ``Interval[@T12:00:00.001, @T21:59:59.999] properly includes @T12:00:00``
+    is FALSE (the point reads 12:00:00.000, before the closed start), where the
+    pre-1.5.3 pin (``versionTo="1.5.2"``) said null.
+
+    The referees that MUST NOT change are pinned here too: DateTime interval
+    bounds keep the second-vs-millisecond uncertainty
+    (CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull), and a point whose
+    milliseconds component is *extracted* from a null-ms Time is data-absent
+    (null), so the precision-qualified fixtures stay null.
+    """
+    authority = {
+        # cql-tests #184: the 1.5.3 pair.
+        "properly includes (point before closed start)": (
+            "SELECT intervalProperlyContains("
+            "intervalFromBounds('T12:00:00.001', 'T21:59:59.999', true, true), "
+            "'T12:00:00')",
+            (False,),
+        ),
+        "properly includes (point == closed high)": (
+            "SELECT intervalProperlyContains("
+            "intervalFromBounds('T10:00:00.000', 'T12:00:00.000', true, true), "
+            "'T12:00:00')",
+            (False,),
+        ),
+        # Point equal to the CLOSED authored start is not *properly* contained
+        # (official fixtures TimeProperContainsFalse / TimeProperInFalse).
+        "properly includes (point == closed start)": (
+            "SELECT intervalProperlyContains("
+            "intervalFromBounds('T12:00:00.000', 'T21:59:59.999', true, true), "
+            "'T12:00:00')",
+            (False,),
+        ),
+        "properly includes (point strictly inside)": (
+            "SELECT intervalProperlyContains("
+            "intervalFromBounds('T12:00:00.000', 'T21:59:59.999', true, true), "
+            "'T12:00:01')",
+            (True,),
+        ),
+        # Interval equality/equivalence: combined decimal precision makes the
+        # second-precision interval equal to the millisecond-precision one
+        # (previously null / false).
+        "time interval equals across ms precision": (
+            "SELECT intervalEquals("
+            "intervalFromBounds('T10:00:00', 'T11:00:00', true, true), "
+            "intervalFromBounds('T10:00:00.000', 'T11:00:00.000', true, true))",
+            (True,),
+        ),
+        "time interval equivalent across ms precision": (
+            "SELECT intervalEquivalent("
+            "intervalFromBounds('T10:00:00', 'T11:00:00', true, true), "
+            "intervalFromBounds('T10:00:00.000', 'T11:00:00.000', true, true))",
+            (True,),
+        ),
+        # REFEREES - unchanged by the Time rule.
+        "DateTimeIncludedInNull referee": (
+            "SELECT intervalIncludedIn("
+            "intervalFromBounds('2017-09-01T00:00:00', '2017-09-01T00:00:00', true, true), "
+            "intervalFromBounds('2017-09-01T00:00:00.000', '2017-12-30T23:59:59.999', true, true))",
+            (None,),
+        ),
+        "millisecond-extracted Time point stays data-absent": (
+            "SELECT intervalProperlyContains("
+            "intervalFromBounds('T12:00:00.001', 'T21:59:59.999', true, true), "
+            "CAST(NULL AS VARCHAR))",
+            (None,),
+        ),
+        "DateTime contains precision keeps uncertainty": (
+            "SELECT intervalContainsPrecise("
+            "intervalFromBounds('2017-09-01T00:00:00.000', '2017-12-30T23:59:59.999', true, true), "
+            "intervalFromBounds('2017-09-01T00:00:00', '2017-09-01T00:00:00', true, true), "
+            "'millisecond')",
+            (None,),
+        ),
+    }
+
+    py = _python_only_connection()
+    cpp = _cpp_connection()
+    try:
+        for label, (sql, expected) in authority.items():
+            assert py.execute(sql).fetchone() == expected, label
+            # intervalProperlyContains / intervalEquals / intervalEquivalent /
+            # intervalContainsPrecise are all in _PYTHON_PREFERRED_CPP_CONFLICTS,
+            # so a normal native-loaded connection runs the Python authority.
+            assert cpp.execute(sql).fetchone() == expected, label
+    finally:
+        py.close()
+        cpp.close()
+
+    # End-to-end through the translator: the cql-tests #184 expressions.
+    translated = translate_cql(
+        """library TimeMs version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define ProperIncludesNoMs: Interval[@T12:00:00.001, @T21:59:59.999] properly includes @T12:00:00
+define ProperIncludedInNoMs: @T12:00:00 properly included in Interval[@T12:00:00.001, @T21:59:59.999]
+define ProperIncludesPrecisionNull: Interval[@T12:00:00.001, @T21:59:59.999] properly includes millisecond of @T12:00:00
+define ProperIncludedInPrecisionNull: @T12:00:00 properly included in millisecond of Interval[@T12:00:00.001, @T21:59:59.999]
+"""
+    )
+    end_to_end = {
+        "ProperIncludesNoMs": (False,),
+        "ProperIncludedInNoMs": (False,),
+        # REFEREE: `millisecond of @T12:00:00` is data-absent -> the null-ms
+        # precision-qualified fixtures TimeProperContainsPrecisionNull /
+        # TimeProperInPrecisionNull stay null.
+        "ProperIncludesPrecisionNull": (None,),
+        "ProperIncludedInPrecisionNull": (None,),
+    }
+    py = _python_only_connection()
+    cpp = _cpp_connection()
+    try:
+        for name, expected in end_to_end.items():
+            sql = f"SELECT {translated[name].to_sql()}"
+            assert py.execute(sql).fetchone() == expected, name
+            assert cpp.execute(sql).fetchone() == expected, name
+    finally:
+        py.close()
+        cpp.close()
+
+
+# =====================================================================
+# FHIR4-47: the native interval boundary comparison must answer like the
+# Python authority for temporal bounds that differ in precision, differ in
+# offset spelling, or arrive as DuckDB TIMESTAMP text.
+#
+# The card: CMS75 gives the WRONG numerator in every browser. Patient
+# f076026e-a9df-4c3c-acc9-8c3af6845543 has a zero-width prevalence interval
+# ending on the measurement-period start; desktop (Python `intervalOverlaps`)
+# says TRUE, the native engine says NULL, and browsers have no Python.
+#
+# Two native defects, both at interval BOUND level:
+#
+# 1. `intervalFromBounds` parsed DuckDB's space-separated TIMESTAMP rendering
+#    ('2026-01-01 00:00:00') as SECOND precision, losing the milliseconds the
+#    value carries. The Python authority restores the authored form at
+#    interval construction (udf/interval.py::_normalize_timestamp_bound), so
+#    the same bound was millisecond precision on desktop and second precision
+#    natively — a precision MISMATCH, i.e. the "uncertain" branch.
+# 2. `IntervalOverlapsFunc` decided overlaps with a per-bound uncertainty-RANGE
+#    model (expand each bound to [value, high-boundary-of-precision] and ask
+#    whether the ranges provably touch), which reports NULL for any two
+#    SAME-precision bounds that land on the same day/month/year — including
+#    `Interval[@2026-01-01, @2026-01-01] overlaps Interval[@2026-01-01,
+#    @2026-12-31]`, which is plainly TRUE — and reported a determined TRUE
+#    where the fixtures pin uncertainty (second-vs-millisecond bounds).
+#
+# The fix routes the overlap decision through the same precision- and
+# offset-aware bound ordering the rest of the interval family uses
+# (cql::compare_bounds_nullable) and normalizes TIMESTAMP bound text at
+# construction. The pinned uncertainty (CqlIntervalOperatorsTest.xml
+# DateTimeIncludedInNull, second-vs-millisecond) and the §Time combined-ms
+# rule (AMUX-171) are unchanged.
+# =====================================================================
+
+#: The shipped bundles predate this C++ change, so the no-Python surface still
+#: answers with the pre-fix values below. Delete the map (and the stale branch)
+#: once `scripts/build_extension_bundles.py --build --abi <slot>` (x86 slots
+#: 1.5.5 / 1.5.6 / 2.0.0) and `scripts/build_wasm_extensions.py --build
+#: --extension cql` have been run and the bundles deployed: the probe below
+#: detects the rebuilt binary and asserts the real values automatically.
+
+
+def _fh4_47_cases() -> dict[str, tuple[str, tuple]]:
+    """FHIR4-47 cases: label -> (SQL, value the Python authority returns)."""
+    ts = "CAST(CAST('{0}' AS TIMESTAMP) AS VARCHAR)".format
+    measurement_period = (
+        "intervalFromBounds(" + ts("2026-01-01T00:00:00.000") + ", " + ts("2026-12-31T23:59:59.999")
+        + ", true, true)"
+    )
+    return {
+        # --- the card's repro: TIMESTAMP bounds vs a Z-suffixed zero-width
+        #     interval that sits exactly ON the peer's low bound.
+        "z_zero_width_on_peer_low": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', true, true), "
+            + measurement_period + ")",
+            (True,),
+        ),
+        # The same pair shifted outside the period stays FALSE (a fix that
+        # simply stopped returning NULL would break this).
+        "z_zero_width_shifted_outside": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2030-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z', true, true), "
+            + measurement_period + ")",
+            (False,),
+        ),
+        # Offset-only and offset-less-only pairs do not move.
+        "z_vs_z": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z', true, true), "
+            "intervalFromBounds('2026-01-01T00:00:00.000Z', '2026-12-31T23:59:59.999Z', true, true))",
+            (True,),
+        ),
+        "offset_less_vs_offset_less": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-06-01T00:00:00.000', '2026-06-01T00:00:00.000', true, true), "
+            "intervalFromBounds('2026-01-01T00:00:00.000', '2026-12-31T23:59:59.999', true, true))",
+            (True,),
+        ),
+        "plus_05_vs_offset_less": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-06-01T00:00:00.000+05:00', '2026-06-01T00:00:00.000+05:00', "
+            "true, true), "
+            "intervalFromBounds('2026-01-01T00:00:00.000', '2026-12-31T23:59:59.999', true, true))",
+            (True,),
+        ),
+        # --- pinned uncertainty must NOT be lost. DateTime second-vs-ms is
+        #     CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull's rule
+        #     (fixtures outrank prose) and applies to overlaps too.
+        "datetime_second_vs_millisecond_stays_null": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2017-09-01T00:00:00', '2017-09-01T00:00:00', true, true), "
+            "intervalFromBounds('2017-09-01T00:00:00.000', '2017-12-30T23:59:59.999', true, true))",
+            (None,),
+        ),
+        "timestamp_second_vs_millisecond_stays_null": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds(" + ts("2017-09-01T00:00:00.000") + ", '2017-09-01T00:00:00', "
+            "true, true), "
+            "intervalFromBounds('2017-09-01T00:00:00.000', '2017-12-30T23:59:59.999', true, true))",
+            (None,),
+        ),
+        # --- the §Time combined-ms rule (AMUX-171) is untouched by both
+        #     directions of this fix.
+        "time_second_vs_millisecond_is_determined_false": (
+            "SELECT intervalProperlyContains("
+            "intervalFromBounds('T12:00:00.001', 'T21:59:59.999', true, true), 'T12:00:00')",
+            (False,),
+        ),
+        "time_second_vs_millisecond_is_determined_true": (
+            "SELECT intervalContains("
+            "intervalFromBounds('T12:00:00.000', 'T21:59:59.999', true, true), 'T12:00:00')",
+            (True,),
+        ),
+        # --- same-precision contact is determinate, at every precision.
+        "day_precision_touch": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-01-01', '2026-01-01', true, true), "
+            "intervalFromBounds('2026-01-01', '2026-12-31', true, true))",
+            (True,),
+        ),
+        "day_precision_reverse_touch": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-01-01', '2026-12-31', true, true), "
+            "intervalFromBounds('2026-01-01', '2026-01-01', true, true))",
+            (True,),
+        ),
+        "month_precision_touch": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-01', '2026-01', true, true), "
+            "intervalFromBounds('2026-01', '2026-06', true, true))",
+            (True,),
+        ),
+        "year_precision_touch": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026', '2026', true, true), "
+            "intervalFromBounds('2026', '2027', true, true))",
+            (True,),
+        ),
+        "day_precision_disjoint": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-01-01', '2026-01-01', true, true), "
+            "intervalFromBounds('2026-02-01', '2026-02-05', true, true))",
+            (False,),
+        ),
+        # A FHIR `date` bound against TIMESTAMP bounds promotes to midnight
+        # (the Python authority's promote_date_to_datetime contract).
+        "date_vs_timestamp_bound": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-01-01', '2026-01-01', true, true), "
+            + measurement_period + ")",
+            (True,),
+        ),
+        # overlaps before/after are gated by the same decision.
+        "overlaps_before_same_day": (
+            "SELECT intervalOverlapsBefore("
+            "intervalFromBounds('2026-01-01', '2026-12-31', true, true), "
+            "intervalFromBounds('2026-01-01', '2026-01-01', true, true))",
+            (False,),
+        ),
+        "overlaps_after_same_day": (
+            "SELECT intervalOverlapsAfter("
+            "intervalFromBounds('2026-01-01', '2026-12-31', true, true), "
+            "intervalFromBounds('2026-01-01', '2026-01-01', true, true))",
+            (True,),
+        ),
+        # Realistic measure shape: a millisecond-literal period against
+        # TIMESTAMP parameter bounds must stay TRUE (guard against a fix that
+        # over-normalizes).
+        "office_hours_vs_timestamp_bounds": (
+            "SELECT intervalOverlaps("
+            "intervalFromBounds('2026-01-01T09:00:00.000', '2026-01-01T17:00:00.000', true, true), "
+            "intervalFromBounds(" + ts("2026-01-01T08:00:00.000") + ", "
+            + ts("2026-01-01T09:30:00.000") + ", true, true))",
+            (True,),
+        ),
+        # Non-temporal controls must not move at all.
+        "integer_control": (
+            "SELECT intervalOverlaps(intervalFromBounds('1', '1', true, true), "
+            "intervalFromBounds('1', '9', true, true))",
+            (True,),
+        ),
+        "quantity_control": (
+            "SELECT intervalOverlaps(intervalFromBounds('1 ''mg''', '1 ''mg''', true, true), "
+            "intervalFromBounds('1 ''mg''', '9 ''mg''', true, true))",
+            (True,),
+        ),
+        # The TIMESTAMP text normalization also makes Start agree on both
+        # engines (the interval JSON keeps millisecond precision).
+        "interval_from_bounds_timestamp_text": (
+            "SELECT intervalStart(" + measurement_period + ")",
+            ("2026-01-01T00:00:00.000",),
+        ),
+    }
+
+
+def test_cql_interval_overlaps_temporal_bound_parity_fhir4_47() -> None:
+    """FHIR4-47: overlaps/before/after answer like the Python authority.
+
+    The Python UDFs are the desktop conformance authority (both
+    ``intervalOverlaps`` and its siblings are in
+    ``_PYTHON_PREFERRED_CPP_CONFLICTS``), so this pins the values that the
+    C++ engine must reproduce on the browser/no-Python surface.
+    """
+    cases = _fh4_47_cases()
+    py = _python_only_connection()
+    cpp = _cpp_connection()
+    try:
+        for label, (sql, expected) in cases.items():
+            assert py.execute(sql).fetchone() == expected, label
+            # Native-loaded desktop runs the Python UDF for these names, so the
+            # row must match the authority (surface parity, not engine parity).
+            assert cpp.execute(sql).fetchone() == expected, label
+    finally:
+        py.close()
+        cpp.close()
+
+
+def test_cql_interval_overlaps_temporal_bound_no_python_fhir4_47() -> None:
+    """FHIR4-47 on the C++-only surface (what a browser actually runs).
+
+    The shipped bundles still carry the pre-fix bound comparison, so the stale
+    map below holds until they are rebuilt:
+    ``python3 scripts/build_extension_bundles.py --build --abi 1.5.5``, then
+    ``--abi 1.5.6`` and ``--abi 2.0.0``, then
+    ``python3 scripts/build_wasm_extensions.py --build --extension cql``.
+    The bundles carry the fix (x86 slots and the wasm bundle), so the
+    no-Python surface asserts the same values as the Python authority.
+    """
+    cases = _fh4_47_cases()
+    with no_python_connection() as no_py:
+        # Bundles rebuilt with FHIR4-47 (x86 slots + the wasm bundle), so the
+        # no-Python surface asserts the real values.
+        for label, (sql, expected) in cases.items():
+            assert no_py.execute(sql).fetchone() == expected, label

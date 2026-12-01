@@ -198,30 +198,75 @@ def _effective_start(iv: dict) -> Any:
     return _successor_for_bound(iv["low"], iv.get("low_raw"))
 
 
-def _sentinel_effective_start(iv: dict) -> Any:
+def _peer_point_type_sample(peer_iv: dict | None) -> tuple[Any, Any] | None:
+    """Return (value, raw) of a peer interval bound usable for type inference.
+
+    FHIR4-38: Start/End signatures are Interval<T> — BOTH operands of a
+    relationship predicate share one point type — so an operand whose own
+    opposite bound is also null can still infer T from the peer interval.
+    """
+    if not peer_iv:
+        return None
+    for key, raw_key in (("low", "low_raw"), ("high", "high_raw")):
+        value = peer_iv.get(key)
+        if value is not None:
+            return value, peer_iv.get(raw_key)
+    return None
+
+
+def _sentinel_effective_start(iv: dict, peer_iv: dict | None = None) -> Any:
     """Effective Start with CQL §9.14 null-bound sentinel semantics.
 
     A closed null low boundary resolves to the minimum value of the point
     type (inferred from the high peer bound) instead of unknown, so
     Meets / On Or After / On Or Before / Overlaps produce determined
     results per the reference engine (Interval.start getter).
+
+    FHIR4-38: when the operand's own high bound is ALSO null, the point type
+    comes from `peer_iv` (the other operand of the same Interval<T> signature)
+    — the closed null bound is still the point-type minimum, never unknown.
     """
     v = _effective_start(iv)
-    if v is None and iv.get("low_closed", True) and iv.get("high") is not None:
+    if v is not None:
+        return v
+    if not iv.get("low_closed", True):
+        return None
+    sent = None
+    if iv.get("high") is not None:
         sent = _cql_minimum_for_peer_bound(iv["high"], iv.get("high_raw"))
-        if sent is not None:
-            return _parse_interval_bound(sent)
-    return v
+    if sent is None:
+        sample = _peer_point_type_sample(peer_iv)
+        if sample is not None:
+            sent = _cql_minimum_for_peer_bound(*sample)
+    if sent is None:
+        return None
+    return _parse_interval_bound(sent)
 
 
-def _sentinel_effective_end(iv: dict) -> Any:
-    """Effective End with CQL §9.15 null-bound sentinel semantics."""
+def _sentinel_effective_end(iv: dict, peer_iv: dict | None = None) -> Any:
+    """Effective End with CQL §9.15 null-bound sentinel semantics.
+
+    FHIR4-38: symmetric to `_sentinel_effective_start` — a closed null high
+    boundary is the point-type maximum, inferred from the operand's own low
+    bound and then from `peer_iv`.
+    """
     v = _effective_end(iv)
-    if v is None and iv.get("high_closed", True) and iv.get("low") is not None:
+    if v is not None:
+        return v
+    if not iv.get("high_closed", True):
+        return None
+    sent = None
+    if iv.get("low") is not None:
         sent = _cql_maximum_for_peer_bound(iv["low"], iv.get("low_raw"))
-        if sent is not None:
-            return _parse_interval_bound(sent)
-    return v
+    if sent is None:
+        sample = _peer_point_type_sample(peer_iv)
+        if sample is not None:
+            sent = _cql_maximum_for_peer_bound(*sample)
+    if sent is None:
+        return None
+    return _parse_interval_bound(sent)
+
+
 # Pattern matching valid point values: dates, datetimes, numbers
 _POINT_VALUE_RE = re.compile(
     r'^\d{4}(-\d{2}(-\d{2}(T\d{2}:\d{2}(:\d{2})?)?)?)?([+-]\d{2}:\d{2}|Z)?$'
@@ -324,6 +369,11 @@ def _format_day_precision_datetime(value: date | datetime) -> str:
 def _format_adjusted_bound_for_raw(value: Any, raw_value: Any = None) -> Any:
     if _is_quantity_bound(value):
         return value["__cql_quantity_json__"]
+    # AMUX-168: a Time bound is stored as integer milliseconds; when the
+    # authored bound was a Time spelling, render it back as a Time value at
+    # the authored precision instead of leaking the millisecond count.
+    if isinstance(value, int) and not isinstance(value, bool) and _is_time_like_string(raw_value):
+        return _format_time_bound_for_raw(value, raw_value)
     if isinstance(value, datetime):
         if _is_day_precision_datetime_string(raw_value):
             return _format_day_precision_datetime(value)
@@ -331,6 +381,28 @@ def _format_adjusted_bound_for_raw(value: Any, raw_value: Any = None) -> Any:
     if isinstance(value, date):
         return value.isoformat()
     return value
+
+
+def _format_time_bound_for_raw(millis: int, raw_value: Any = None) -> str:
+    """Render a Time bound (ms since midnight) at the AUTHORED precision.
+
+    CQL §9 Time values carry their authored precision (``@T13``,
+    ``@T12:31``, ``@T12:00:01``, ``@T12:00:00.001``).  ``_parse_interval``
+    stores Time bounds as integer milliseconds, so stepping an open bound
+    must re-render it with the same spelling the native engine produces.
+    """
+    precision = _temporal_precision_from_raw(raw_value) or "millisecond"
+    total = millis % 86400000
+    hours, rem = divmod(total, 3600000)
+    minutes, rem = divmod(rem, 60000)
+    seconds, millis_part = divmod(rem, 1000)
+    if precision == "hour":
+        return f"T{hours:02d}"
+    if precision == "minute":
+        return f"T{hours:02d}:{minutes:02d}"
+    if precision == "second":
+        return f"T{hours:02d}:{minutes:02d}:{seconds:02d}"
+    return f"T{hours:02d}:{minutes:02d}:{seconds:02d}.{millis_part:03d}"
 
 
 def _successor_for_bound(value: Any, raw_value: Any = None) -> Any:
@@ -527,7 +599,18 @@ def _parse_interval(value: str) -> dict | None:
     low_was_open = low is not None and not low_closed
     high_was_open = high is not None and not high_closed
     if low is not None and not low_closed:
-        if isinstance(low, int):
+        # AMUX-168: a Time bound parses to integer milliseconds, so the plain
+        # INTEGER branch below would step it by 1 ms and emit the raw
+        # millisecond count as the effective bound (e.g. start of
+        # Interval(@T12:00:00.000, ...) returned '43200001').  Step by the
+        # AUTHORED precision and keep a Time spelling.
+        if _is_time_like_string(low_val):
+            stepped = _successor_for_bound(low, low_val)
+            if stepped is not None:
+                low = stepped
+                low_closed = True
+                low_raw = _format_time_bound_for_raw(stepped, low_val)
+        elif isinstance(low, int):
             low = low + 1
             low_closed = True
             low_raw = str(low)
@@ -550,7 +633,13 @@ def _parse_interval(value: str) -> dict | None:
             low_closed = True
             low_raw = _format_adjusted_bound_for_raw(low, low_val)
     if high is not None and not high_closed:
-        if isinstance(high, int):
+        if _is_time_like_string(high_val):
+            stepped = _predecessor_for_bound(high, high_val)
+            if stepped is not None:
+                high = stepped
+                high_closed = True
+                high_raw = _format_time_bound_for_raw(stepped, high_val)
+        elif isinstance(high, int):
             high = high - 1
             high_closed = True
             high_raw = str(high)
@@ -805,6 +894,24 @@ def intervalStart(interval: str | None) -> str | None:
     returns the minimum value of the point type.
     For non-interval point values, returns the value itself.
     """
+    return _interval_start(interval)
+
+
+def intervalStartWithPeer(interval: str | None, peer: str | None) -> str | None:
+    """Start of `interval`, inferring the point type from `peer` when needed.
+
+    FHIR4-41: CQL 1.5 §19.30 Starts / §19.13 Ends route boundary determination
+    through §9.14 Start / §9.15 End, and Interval<T> is satisfied by BOTH
+    operands — so an operand whose own bounds are ALL null (a closed
+    `Interval[null, null]`) still resolves to the point-type extremum, with the
+    type supplied by the peer interval. The precision-qualified lowering needs
+    this seam because it cannot express the shared `T` any other way.
+    """
+    return _interval_start(interval, _parse_interval(peer) if peer else None)
+
+
+def _interval_start(interval: str | None, peer_iv: dict | None = None) -> str | None:
+    """Shared Start implementation (FHIR4-41 adds the optional peer)."""
     if not interval:
         return None
     # Non-JSON values that look like dates/numbers are point values
@@ -825,8 +932,17 @@ def intervalStart(interval: str | None) -> str | None:
                 return str(raw_low)
         except JSONDecodeError:
             pass
-        if iv.get("low_closed", True) and iv["high"] is not None:
-            return _cql_minimum_for_peer_bound(iv["high"], iv.get("high_raw"))
+        if iv.get("low_closed", True):
+            sentinel = None
+            if iv["high"] is not None:
+                sentinel = _cql_minimum_for_peer_bound(iv["high"], iv.get("high_raw"))
+            if sentinel is None:
+                # FHIR4-41: point type from the PEER interval (shared Interval<T>).
+                sample = _peer_point_type_sample(peer_iv)
+                if sample is not None:
+                    sentinel = _cql_minimum_for_peer_bound(*sample)
+            if sentinel is not None:
+                return sentinel
         return None
     # Return raw bound values only when the authored boundary was closed.
     # _parse_interval normalizes open discrete bounds to closed effective
@@ -855,6 +971,21 @@ def intervalEnd(interval: str | None) -> str | None:
     returns the maximum value of the point type.
     For non-interval point values, returns the value itself.
     """
+    return _interval_end(interval)
+
+
+def intervalEndWithPeer(interval: str | None, peer: str | None) -> str | None:
+    """End of `interval`, inferring the point type from `peer` when needed.
+
+    FHIR4-41: symmetric to `intervalStartWithPeer` — §9.15 End of a closed null
+    high boundary is the point-type maximum, and the type may come from the
+    other operand of the operator's shared Interval<T>.
+    """
+    return _interval_end(interval, _parse_interval(peer) if peer else None)
+
+
+def _interval_end(interval: str | None, peer_iv: dict | None = None) -> str | None:
+    """Shared End implementation (FHIR4-41 adds the optional peer)."""
     if not interval:
         return None
     # Non-JSON values that look like dates/numbers are point values
@@ -875,8 +1006,17 @@ def intervalEnd(interval: str | None) -> str | None:
                 return str(raw_high)
         except JSONDecodeError:
             pass
-        if iv.get("high_closed", True) and iv["low"] is not None:
-            return _cql_maximum_for_peer_bound(iv["low"], iv.get("low_raw"))
+        if iv.get("high_closed", True):
+            sentinel = None
+            if iv["low"] is not None:
+                sentinel = _cql_maximum_for_peer_bound(iv["low"], iv.get("low_raw"))
+            if sentinel is None:
+                # FHIR4-41: point type from the PEER interval (shared Interval<T>).
+                sample = _peer_point_type_sample(peer_iv)
+                if sample is not None:
+                    sentinel = _cql_maximum_for_peer_bound(*sample)
+            if sentinel is not None:
+                return sentinel
         return None
     try:
         raw = orjson.loads(interval)
@@ -1155,23 +1295,37 @@ def intervalContains(interval: str | None, point: str | None) -> bool | None:
     if not iv or pt is None:
         return None
 
+    # FHIR4-42: an OPEN null bound is an UNKNOWN boundary (§9.14/§9.15 Start
+    # return null — they do not return the point-type extremum), so it
+    # contributes an UNKNOWN operand to the conjunction instead of being
+    # dropped as "unbounded". A CLOSED null bound IS the point-type extremum
+    # and keeps satisfying its side. This is what makes the asymmetric
+    # one-sided-FHIR-Period doctrine consistent: an unknown START
+    # (``collapse_intervals`` renders it as an open null low) cannot be claimed
+    # to contain a point, while an ONGOING end (closed null high) genuinely
+    # extends past its start.
     low, high = iv["low"], iv["high"]
 
-    # Check bounds — None means unbounded (always satisfies that side)
-    low_ok = True
+    # None means unbounded (always satisfies that side), except for an OPEN
+    # null bound, which is unknown (see FHIR4-42 above).
+    low_ok: bool | None = True
     if low is not None:
         cmp = _compare_interval_values(low, pt)
         if cmp is None:
             return None
         low_ok = cmp <= 0 if iv["low_closed"] else cmp < 0
-    high_ok = True
+    elif not iv["low_closed"]:
+        low_ok = None
+    high_ok: bool | None = True
     if high is not None:
         cmp = _compare_interval_values(pt, high)
         if cmp is None:
             return None
         high_ok = cmp <= 0 if iv["high_closed"] else cmp < 0
+    elif not iv["high_closed"]:
+        high_ok = None
 
-    return low_ok and high_ok
+    return _and3(low_ok, high_ok)
 
 
 def intervalProperlyContains(interval: str | None, point: str | None) -> bool | None:
@@ -1203,11 +1357,30 @@ def intervalProperlyContains(interval: str | None, point: str | None) -> bool | 
     if not iv or pt is None:
         return None
 
+    # AMUX-168: an OPEN null bound is an UNKNOWN boundary (Start/End are
+    # null), so containment is uncertain.  intervalProperlyIncludes and the
+    # other relationship predicates already apply this guard; the point
+    # overload was missing it (native returns NULL, the fallback said true).
+    if _open_null_bound_uncertain(iv):
+        return None
+
     low, high = iv["low"], iv["high"]
     point_for_compare = point if _is_temporal_string(point) else pt
 
     # Official CQL conformance treats interval-point "properly includes" as
     # strict containment: boundary points are not properly contained.
+    #
+    # AMUX-168: strictness applies to the AUTHORED bound, not the
+    # successor-normalized effective bound.  _parse_interval rewrites an open
+    # bound into the closed effective bound (low +1 step / high -1 step), so
+    # for a bound that WAS open the effective bound itself is INSIDE the
+    # interval: Interval(1, 5] properly includes 2.  The reference engine
+    # (cqframework ProperContainsEvaluator) evaluates After(point, start) &&
+    # Before(point, end) against the authored bounds, which is exactly
+    # "inclusive on an authored-open effective bound, strict on an
+    # authored-closed one".
+    low_was_open_normalized = bool(iv.get("low_closed")) and bool(iv.get("low_was_open"))
+    high_was_open_normalized = bool(iv.get("high_closed")) and bool(iv.get("high_was_open"))
     low_ok = True
     if low is not None:
         low_for_compare = _interval_bound(iv, "low", "low_raw")
@@ -1218,7 +1391,7 @@ def intervalProperlyContains(interval: str | None, point: str | None) -> bool | 
         )
         if cmp is None:
             return None
-        low_ok = cmp < 0
+        low_ok = cmp <= 0 if low_was_open_normalized else cmp < 0
     high_ok = True
     if high is not None:
         high_for_compare = _interval_bound(iv, "high", "high_raw")
@@ -1229,7 +1402,7 @@ def intervalProperlyContains(interval: str | None, point: str | None) -> bool | 
         )
         if cmp is None:
             return None
-        high_ok = cmp < 0
+        high_ok = cmp <= 0 if high_was_open_normalized else cmp < 0
     return low_ok and high_ok
 
 
@@ -1276,8 +1449,20 @@ def _precision_aware_compare(a, b) -> int | None:
     ``'2017-09-01T00:00:00'`` second), the comparison is uncertain —
     the coarser-precision operand does not specify the finer components,
     so the spec returns null rather than assuming they are zero.
+
+    TIME bounds are the documented EXCEPTION.  CQL §Time (present from
+    1.5.3) says "seconds and milliseconds are combined and represented as
+    a Decimal for the purposes of comparison ... When milliseconds are
+    null, they are combined as .0 ... This is true of all comparison
+    operations for time values ... or when comparison is performed as part
+    of other operations such as interval meets and overlaps".  A Time bound
+    therefore compares at millisecond precision with a null millisecond
+    read as 0, so ``Interval[@T12:00:00.001, ...] properly includes
+    @T12:00:00`` is determined FALSE (the point is 12:00:00.000, before the
+    closed start) rather than null — cql-tests PR #184.  DateTime bounds
+    keep the uncertainty above (fixtures outrank prose).
     """
-    from .datetime import _compare_at_min_precision, _infer_precision
+    from .datetime import _compare_at_min_precision, _infer_precision, _is_time_only_text
     # If both are strings and they're date/datetime values, use precision-aware comparison
     if isinstance(a, str) and isinstance(b, str):
         a_s = _normalize_datetime_str(a.strip())
@@ -1298,8 +1483,10 @@ def _precision_aware_compare(a, b) -> int | None:
                         # DateTimeIncludedInNull pins interval-boundary
                         # second-vs-millisecond precision mismatch as
                         # UNCERTAIN; fixtures outrank the combined-decimal
-                        # rule for public comparisons.
-                        combined_seconds_ms=False,
+                        # rule for public comparisons.  TIME bounds are the
+                        # §Time exception (combined .0 for null ms) — see the
+                        # docstring.
+                        combined_seconds_ms=_is_time_only_text(a_s) and _is_time_only_text(b_s),
                     )
                     if not certain:
                         return None  # Uncertain due to precision mismatch
@@ -1618,6 +1805,21 @@ def _open_null_bound_uncertain(iv: dict) -> bool:
     return False
 
 
+def _and3(left: bool | None, right: bool | None) -> bool | None:
+    """Three-valued AND for containment bound comparisons.
+
+    FHIR4-42: an OPEN null bound contributes UNKNOWN rather than TRUE, so
+    ``FALSE AND UNKNOWN`` must stay FALSE while ``TRUE AND UNKNOWN`` becomes
+    NULL — exactly the conjunction ``_translate_in_op`` emits for the
+    unqualified ``in`` form (FHIR4-40).
+    """
+    if left is False or right is False:
+        return False
+    if left is None or right is None:
+        return None
+    return True
+
+
 def intervalOverlaps(interval1: str | None, interval2: str | None) -> bool | None:
     """Check if two intervals overlap.
 
@@ -1911,15 +2113,28 @@ def intervalContainsPrecise(interval: str | None, point: str | None, precision: 
     pt = point if _is_temporal_string(point) else _parse_point(point)
     if pt is None:
         return False
+    # FHIR4-42: an OPEN null bound is an UNKNOWN boundary at EVERY precision
+    # (§9.14/§9.15 Start/End return null for it), so it contributes an UNKNOWN
+    # operand; a CLOSED null bound is the point-type extremum and keeps
+    # satisfying its side. ``intervalIncludesPrecise`` /
+    # ``intervalIncludedInPrecise`` delegate their bound checks here, so they
+    # inherit this and finally agree with plain ``intervalIncludes`` (which
+    # already answered null for the same open-null container).
+    low_ok: bool | None = True
     if iv["low"] is not None:
         cmp = _compare_bound_at_precision(_interval_bound(iv, "low", "low_raw"), pt, str(precision))
         if cmp is None or cmp > 0 or (cmp == 0 and not iv["low_closed"]):
             return None if cmp is None else False
+    elif not iv["low_closed"]:
+        low_ok = None
+    high_ok: bool | None = True
     if iv["high"] is not None:
         cmp = _compare_bound_at_precision(_interval_bound(iv, "high", "high_raw"), pt, str(precision))
         if cmp is None or cmp < 0 or (cmp == 0 and not iv["high_closed"]):
             return None if cmp is None else False
-    return True
+    elif not iv["high_closed"]:
+        high_ok = None
+    return _and3(low_ok, high_ok)
 
 
 def intervalOverlapsPrecise(interval1: str | None, interval2: str | None, precision: str | None) -> bool | None:
@@ -2410,6 +2625,13 @@ def intervalStartsSame(interval1: str | None, interval2: str | None) -> bool | N
     """CQL §19.30 Starts: iv1 starts iv2 iff iv1.start == iv2.start AND iv1.end <= iv2.end.
 
     Returns None (NULL) for null/unparseable inputs per CQL three-valued logic.
+
+    FHIR4-38: Start/End follow the §9.14/§9.15 null-bound sentinel rule, so a
+    CLOSED null bound is the point-type extremum (a definite value) and only an
+    OPEN null bound is unknown. The point type is inferred from the operand's
+    own opposite bound and then from the PEER interval (both operands are
+    Interval<T>) — official fixtures TestMaxIntervalStartsFalse (false) vs
+    TestUnknownIntervalStartsNull (null).
     """
     iv1 = _parse_interval(interval1)
     iv2 = _parse_interval(interval2)
@@ -2417,14 +2639,16 @@ def intervalStartsSame(interval1: str | None, interval2: str | None) -> bool | N
         return None
     if not iv1 or not iv2:
         return None
-    if iv1["low"] is None or iv2["low"] is None:
+    start1 = _sentinel_effective_start(iv1, iv2)
+    start2 = _sentinel_effective_start(iv2, iv1)
+    if start1 is None or start2 is None:
         return None
-    l1, l2 = _normalize_for_compare(iv1["low"], iv2["low"])
+    l1, l2 = _normalize_for_compare(start1, start2)
     if l1 != l2:
         return False
     # CQL Starts also requires iv1.end <= iv2.end (containment at end)
-    end1 = _effective_end(iv1)
-    end2 = _effective_end(iv2)
+    end1 = _sentinel_effective_end(iv1, iv2)
+    end2 = _sentinel_effective_end(iv2, iv1)
     if end1 is None or end2 is None:
         return None
     e1, e2 = _normalize_for_compare(end1, end2)
@@ -2435,6 +2659,11 @@ def intervalEndsSame(interval1: str | None, interval2: str | None) -> bool | Non
     """CQL §19.13 Ends: iv1 ends iv2 iff iv1.start >= iv2.start AND iv1.end == iv2.end.
 
     Returns None (NULL) for null/unparseable inputs per CQL three-valued logic.
+
+    FHIR4-38: symmetric to `intervalStartsSame` — a CLOSED null bound is the
+    §9.14/§9.15 point-type extremum (definite), only an OPEN null bound is
+    unknown. Official fixtures TestMaxIntervalEndsFalse (false) vs
+    TestUnknownIntervalEndsNull (null).
     """
     iv1 = _parse_interval(interval1)
     iv2 = _parse_interval(interval2)
@@ -2442,14 +2671,16 @@ def intervalEndsSame(interval1: str | None, interval2: str | None) -> bool | Non
         return None
     if not iv1 or not iv2:
         return None
-    if iv1["high"] is None or iv2["high"] is None:
+    high1 = _sentinel_effective_end(iv1, iv2)
+    high2 = _sentinel_effective_end(iv2, iv1)
+    if high1 is None or high2 is None:
         return None
-    h1, h2 = _normalize_for_compare(iv1["high"], iv2["high"])
+    h1, h2 = _normalize_for_compare(high1, high2)
     if h1 != h2:
         return False
     # CQL Ends also requires iv1.start >= iv2.start (containment at start)
-    start1 = _effective_start(iv1)
-    start2 = _effective_start(iv2)
+    start1 = _sentinel_effective_start(iv1, iv2)
+    start2 = _sentinel_effective_start(iv2, iv1)
     if start1 is None or start2 is None:
         return None
     s1, s2 = _normalize_for_compare(start1, start2)
@@ -4197,6 +4428,11 @@ def registerIntervalUdfs(con: "duckdb.DuckDBPyConnection") -> None:
     # malformed input), so use null_handling="special" for all of them.
     con.create_function("intervalStart", intervalStart, null_handling="special")
     con.create_function("intervalEnd", intervalEnd, null_handling="special")
+    # FHIR4-41: peer-aware Start/End — the precision-qualified starts/ends
+    # lowering passes the other operand so an all-null operand can still infer
+    # the shared Interval<T> point type (§9.14/§9.15).
+    con.create_function("intervalStartWithPeer", intervalStartWithPeer, null_handling="special")
+    con.create_function("intervalEndWithPeer", intervalEndWithPeer, null_handling="special")
     con.create_function("intervalWidth", intervalWidth, null_handling="special")
     con.create_function("interval_size", interval_size, null_handling="special")
     con.create_function("intervalContains", intervalContains, null_handling="special")
@@ -4259,6 +4495,8 @@ __all__ = [
     "registerIntervalUdfs",
     "intervalStart",
     "intervalEnd",
+    "intervalStartWithPeer",
+    "intervalEndWithPeer",
     "intervalWidth",
     "interval_size",
     "intervalContains",

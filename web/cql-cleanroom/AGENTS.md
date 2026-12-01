@@ -34,16 +34,26 @@ npx playwright test        # e2e (needs vite preview on :5176, see below)
   drives `tests/e2e/matrix-leg.spec.ts` via the `CLEANROOM_MATRIX_FIXTURE`
   env (one fixture mechanism; per-leg sections) and SKIPS cleanly when the
   preview server is down.
-- Macro-sync contract: `test_macro_sync.py` diffs the Python translator
-  macro surface against `src/lib/cql-macros.ts`. New Python macros must be
-  ported or added to `BROWSER_MACRO_GAP_ALLOWLIST` (justified entries only;
-  the test prunes stale and flags silently-ported entries).
+- Generated macro bundle: `src/lib/cql-macros.ts` is GENERATED from the desktop
+  catalog by `fhir4ds/operations/tests/wasm_parity/macro_bundle.py` — never edit
+  it here. After a Python macro changes, run
+  `python -m fhir4ds.operations.tests.wasm_parity.macro_bundle --write` from the
+  repo root and commit the result; Step 0 (T8) fails CI when the file is not
+  byte-identical to the generator output. The only hand-written statement is the
+  approved 2-argument `Coalesce` in `src/lib/cql-macros.overlay.ts`;
+  `test_macro_sync.py` only checks that the exported name set matches the file.
 
 ## Architecture seams
 
 - `src/workers/cleanroom.worker.ts` — single worker owning Pyodide +
   DuckDB-WASM; protocol 1:1 with operations signatures; envelopes cross
   as JSON strings (S12).
+- `src/lib/valuesetBridge.ts` is a RE-EXPORT of `web/shared/valuesetBridge.ts`
+  (FHIR4-49): one ValueSet→`g_valueset_cache` bridge shared by the cleanroom,
+  wasm-demo and cql-clinic. Keep it a re-export; the flatten semantics, the
+  seed/clear SQL and the `collectValuesetUrls`/`missingValuesetUrls` guard all
+  live in the shared module, and `tests/unit/valuesetCacheGuard.test.ts` pins
+  the guard's extraction contract.
 - `src/lib/executor.ts` — exact-SQL executor (translated SQL runs
   VERBATIM; no client-side SQL rewriting, ever); Arrow rows materialize
   with DECIMAL rescale (typeId 7 + field scale); positional audit structs

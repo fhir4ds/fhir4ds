@@ -47,6 +47,7 @@ from ...parser.ast_nodes import (
 )
 from ...translator.context import ExprUsage, RowShape, DefinitionMeta
 from ...translator.function_inliner import ParameterPlaceholder
+from ...translator.overload_call import choose_call_overload
 from ...translator.placeholder import RetrievePlaceholder
 from ...translator.types import (
     PRECEDENCE,
@@ -77,6 +78,7 @@ from ...translator.types import (
     SQLIntersect,
     SQLExcept,
     SQLLambda2,
+    _is_null_expression,
 )
 from ...translator.expressions._utils import (
     BINARY_OPERATOR_MAP,
@@ -113,6 +115,61 @@ _UNCERTAIN_NUMERIC_HELPERS = {
     "cqlUncertainSubtract",
     "cqlUncertainMultiply",
 }
+
+# CQL §Coalesce (FHIR4-44): the signature list is CLOSED and asymmetric —
+# identical in CQL 1.5 (cql.hl7.org/2019May/09-b-cqlreference.html §4.1) and
+# the current 2.0 Appendix B:
+#
+#     Coalesce<T>(argument1 T, argument2 T) T
+#     Coalesce<T>(argument1 T, argument2 T, argument3 T) T
+#     Coalesce<T>(argument1 T, argument2 T, argument3 T, argument4 T) T
+#     Coalesce<T>(argument1 T, ..., argument5 T) T
+#     Coalesce<T>(arguments List<T>) T            // unbounded, list only
+#
+# The spec's own example spells out the consequence —
+# ``define CoalesceError: Coalesce(null, 15, null, null, null, null)
+#   // more than 5 inputs must be represented as list`` — and the official
+# fixture CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs marks
+# that call invalid="semantic". A sixth SCALAR argument therefore matches no
+# overload. This supersedes the CQL-08 (2026-08-20) "variadic with no upper
+# bound" reading; the List<T> overload remains unbounded. Lockstep: the public
+# UDF carries the same cap (`udf/logical.py::_COALESCE_MAX_SCALAR_ARITY`).
+_COALESCE_MAX_SCALAR_ARITY = 5
+
+
+def _validate_coalesce_scalar_arity(count: int) -> None:
+    """Reject a Coalesce invocation with more than five SCALAR arguments.
+
+    Call this with the AUTHORED CQL argument count, never with the SQL
+    COALESCE argument count: one list argument that expands to six SQL
+    arguments is the List<T> overload and stays legal.
+    """
+    if count > _COALESCE_MAX_SCALAR_ARITY:
+        raise TranslationError(
+            f"Coalesce has no scalar overload with more than 5 inputs "
+            f"(got {count}): CQL §Coalesce defines 2..5 scalar arguments plus "
+            "a single List<T> argument — represent more than 5 inputs as a "
+            "list, e.g. Coalesce({ ... })"
+        )
+
+
+# FHIR4-69: CQL 1.5 §5.5.1 implicit ``T -> List<T>`` promotion source types.
+# An aggregate function's signatures are all ``List<T>`` (Appendix B
+# §Count/§Sum/§Avg/§Min/§Max), so when the operand is statically ONE value of
+# one of these SCALAR types the promotion makes it the one-element list
+# ``{ x }`` and the aggregate is the SINGLETON case:
+#
+#     Count(x)            -> 0 when x is null, else 1
+#     Sum/Min/Max/Avg(x)  -> x itself (null when x is null)
+#
+# Deliberately excludes every non-scalar / multi-valued / unknown shape:
+# List<…>, Interval<…>, Tuple { … }, Any (forward references and
+# uninferrable types), and resource types. See
+# ``_static_scalar_aggregate_define_type`` for the whole gate.
+_STATIC_SCALAR_AGGREGATE_CQL_TYPES = frozenset({
+    "Boolean", "Integer", "Decimal", "String",
+    "Date", "DateTime", "Time", "Quantity",
+})
 
 # CQL-10 HISTORIAN QA-002: statically-known operand types that are NEVER
 # valid for the CQL 1.5 §16 arithmetic operator family (no String/Boolean
@@ -290,6 +347,52 @@ _FHIR_TO_CQL_TYPE_NAMES = {
     "time": "Time",
 }
 
+
+def _list_element_is_quantity(cql_type: str) -> bool:
+    """True for a list of Quantity in either type spelling (FHIR4-108).
+
+    The definition metadata keeps the authored spelling, so the same element type
+    arrives as ``List<Quantity>`` or as ``List<FHIR.Quantity>``; a model prefix is
+    not part of the element type.
+    """
+    if not (cql_type.startswith("List<") and cql_type.endswith(">")):
+        return False
+    element = cql_type[5:-1].strip()
+    return element.rsplit(".", 1)[-1].lower() == "quantity"
+
+
+#: DuckDB element cast for a CQL numeric list element type, widest first
+#: (FHIR4-114). Mirrors ``_utils._list_element_sql_type``'s numeric rows.
+_NUMERIC_LIST_ELEMENT_SQL = (
+    ("Decimal", "DECIMAL(38, 8)"),
+    ("Long", "BIGINT"),
+    ("Integer", "INTEGER"),
+)
+
+#: The CQL 1.5 §22.21 age operators, by unit.
+_AGE_UNITS = ("years", "months", "weeks", "days", "hours", "minutes", "seconds")
+
+#: ``CalculateAgeIn*`` operators: lower-case name -> (CQL spelling, number of
+#: arguments, the ``AgeIn*`` operator that ages the patient in context).
+#: Neither is registered — a call with the right number of arguments passes
+#: through to the UDF — so the arity is checked where the call is translated
+#: (WP-29).
+_CALCULATE_AGE_OPERATORS: dict[str, tuple[str, int, str]] = {
+    **{
+        f"calculateagein{unit}": (f"CalculateAgeIn{unit.title()}", 1, f"AgeIn{unit.title()}")
+        for unit in _AGE_UNITS
+    },
+    **{
+        f"calculateagein{unit}at": (
+            f"CalculateAgeIn{unit.title()}At",
+            2,
+            f"AgeIn{unit.title()}At",
+        )
+        for unit in _AGE_UNITS
+    },
+}
+
+
 class FunctionsMixin:
     """Mixin providing function reference, exists, and age translations."""
 
@@ -427,6 +530,9 @@ class FunctionsMixin:
                 "datetime": "DateTime",
                 "time": "Time",
                 "quantity": "Quantity",
+                # FHIR4-94: a converter with no declared return type is how
+                # mistyping creeps in downstream; ConvertQuantity is a Quantity.
+                "convertquantity": "Quantity",
             }
             if name in conversion_returns:
                 return conversion_returns[name]
@@ -609,10 +715,21 @@ class FunctionsMixin:
             return None
         return types
 
-    def _validate_static_aggregate_argument(self, name: str, arg) -> None:
-        """Fail fast for statically invalid CQL aggregate list element types."""
+    def _validate_static_aggregate_argument(
+        self, name: str, arg, element_types: Optional[set[str]] = None,
+    ) -> None:
+        """Fail fast for statically invalid CQL aggregate list element types.
+
+        *element_types* lets a caller supply the element type directly instead
+        of inferring it from a list source — FHIR4-69 uses it for the implicit
+        ``T -> List<T>`` promotion of a statically scalar operand, so the
+        Appendix B element-type rules are applied to the promoted ``List<T>``
+        (``Sum('abc')`` stays a translation error instead of becoming an
+        identity).
+        """
         lower = name.lower()
-        element_types = self._static_list_element_types(arg)
+        if element_types is None:
+            element_types = self._static_list_element_types(arg)
         if not element_types:
             return
 
@@ -620,7 +737,7 @@ class FunctionsMixin:
         if not concrete:
             return
 
-        numeric = {"Integer", "Long", "Decimal"}
+        numeric = self._NUMERIC_ELEMENT_TYPES
         numeric_or_quantity = numeric | {"Quantity"}
 
         if lower in {"alltrue", "anytrue", "allfalse", "anyfalse"}:
@@ -647,6 +764,78 @@ class FunctionsMixin:
             supported = numeric_or_quantity | {"Date", "DateTime", "Time", "String"}
             if not concrete <= supported:
                 raise TranslationError(f"{name} does not support List<{', '.join(sorted(concrete))}> source")
+
+    def _static_scalar_aggregate_define_type(self, name: str) -> Optional[str]:
+        """Return the scalar CQL type when a DEFINE holds ONE value per patient.
+
+        FHIR4-69: the aggregate signatures are all ``List<T>``, so a
+        statically NON-list operand reaches them through the CQL 1.5 §5.5.1
+        implicit ``T -> List<T>`` promotion, which yields the one-element list
+        ``{ x }``. Every aggregate over it is therefore the SINGLETON case (see
+        ``_translate_aggregate_pre``) — and must NEVER be lowered as a SQL row
+        aggregate over the patient rows.
+
+        The gate is deliberately narrow and positive — it claims an operand
+        ONLY when the one-element promotion is provable:
+
+        * the definition's metadata ``cql_type`` is a primitive SCALAR type
+          (``_STATIC_SCALAR_AGGREGATE_CQL_TYPES``) — never ``List<…>``,
+          ``Interval<…>``, ``Tuple { … }``, ``Any`` (forward references and
+          uninferrable types) or a resource type;
+        * the CTE stores that value in its ``value`` column, i.e. it is neither
+          resource-backed (``has_resource``) nor a stored whole-list value
+          (``stores_list_value``) — both shapes have their own lowering earlier
+          in ``_translate_aggregate_pre`` and their row-aggregate handling is
+          load-bearing for both corpora;
+        * the row shape is one-row-per-patient (``PATIENT_SCALAR``), or the
+          inference ABSTAINED (``UNKNOWN`` — e.g. ``define "Nul": (null as
+          Integer)`` still emits a ``_patients``-joined one-row CTE).
+
+        Everything else — property paths, retrieves, query sources, element-rows
+        and multi-row defines, ``distinct`` arguments, JSON-array text functions,
+        unknown types — returns ``None``. A binder error is loud; a silently
+        wrong value is not.
+        """
+        meta = self.context.definition_meta.get(name)
+        if meta is None:
+            return None
+        if getattr(meta, "has_resource", False):
+            return None
+        if getattr(meta, "stores_list_value", False):
+            return None
+        if getattr(meta, "shape", None) not in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN):
+            return None
+        cql_type = str(getattr(meta, "cql_type", "") or "")
+        if cql_type not in _STATIC_SCALAR_AGGREGATE_CQL_TYPES:
+            return None
+        return cql_type
+
+    def _static_scalar_aggregate_literal_type(self, node) -> Optional[str]:
+        """Return the scalar CQL type of a LITERAL operand, else ``None``.
+
+        FHIR4-69 companion to ``_static_scalar_aggregate_define_type``: a
+        literal is unambiguously ONE value, so the §5.5.1 ``T -> List<T>``
+        promotion always yields exactly ``{ x }``. Only the SCALAR literal
+        forms are claimed — ``7``, ``'a'``, ``true``, ``@2024-01-01``,
+        ``@T12:00``, ``5 'mg'`` and the typeless ``null`` literal (declared as
+        ``"Null"`` so ``Count(null)`` can answer 0).
+
+        Collections (``ListExpression``), intervals, tuples and instances are
+        never literals of this kind and are not claimed; a ``Literal`` carrying
+        a list/tuple/dict value is rejected defensively.
+        """
+        if isinstance(node, Literal):
+            value = getattr(node, "value", None)
+            if isinstance(value, (list, tuple, dict)):
+                return None
+            if value is None:
+                return "Null"
+        elif not isinstance(node, (DateTimeLiteral, TimeLiteral, Quantity)):
+            return None
+        literal_type = self._static_structural_type_name(node)
+        if literal_type not in _STATIC_SCALAR_AGGREGATE_CQL_TYPES:
+            return None
+        return literal_type
 
     def _unwrap_list_source(self, arg):
         """Unwrap a potential list argument for aggregate handling.
@@ -915,6 +1104,21 @@ class FunctionsMixin:
                 agg_col = SQLCast(expression=col_ref, target_type="DOUBLE", try_cast=True)
 
             aggregate_expr: SQLExpression = SQLFunctionCall(name=agg_func, args=[agg_col])
+            if agg_key == "list" and inner_query.distinct and not inner_query.order_by:
+                # A DISTINCT source select has no defined row order (de-duplication
+                # is hash-ordered), so the ORDER-SENSITIVE consumers built on this
+                # aggregate — First/Last/Tail/Take/Skip/the indexer — would answer
+                # differently on the same data, across engines and across runs.
+                # Order the projection by the element, the same rule
+                # `_coerce_query_rows_to_list` already applies to a de-duplicated
+                # projection (FHIR4-112; before de-duplication this aggregate
+                # inherited the unnest order, which was equally unspecified but
+                # happened to be deterministic).
+                aggregate_expr = SQLFunctionCall(
+                    name=agg_func,
+                    args=[agg_col],
+                    order_by=[(col_ref, "ASC")],
+                )
             if agg_key == "bool_and":
                 aggregate_expr = SQLFunctionCall(
                     name="COALESCE",
@@ -1123,6 +1327,101 @@ class FunctionsMixin:
             target_type="VARCHAR",
         )
 
+    # Element types whose duplicates RAW VALUE comparison decides differently from CQL equality.
+    # The CQL-aware `"Distinct"` macro is a correlated-subquery distinct (O(n^2)) while DuckDB's
+    # `list_distinct` is a hash, measured at 0.10 s vs 8.62 s on a 2,000-element list - so the hash
+    # is used only where raw comparison IS CQL equality.
+    _DISTINCT_NEEDS_CQL_EQUALITY = frozenset({
+        "Quantity", "Code", "Concept", "Ratio", "Interval", "Tuple", "Any",
+    })
+
+    def _distinct_fn_for(self, element_types):
+        """`"Distinct"` where CQL equality differs from value comparison, `list_distinct` otherwise.
+
+        FHIR4-118: {100 'cm', 1 'm'} is ONE element under CQL equality (1.5.3 10.2 -> 12.1) and the
+        TRANSPORTED values differ, so a hash keeps both. For Integer/Long/Decimal/String/Boolean/
+        Date/Time the raw comparison agrees with CQL equality, and the hash is orders of magnitude
+        faster - measured 0.10 s vs 8.62 s on 2,000 elements - so the choice is made by TYPE rather
+        than by always paying for the correct-but-slow path. Unknown/empty element types take the
+        CQL-aware path: a wrong answer is worse than a slow one.
+        """
+        types = {t for t in (element_types or set()) if t != "Null"}
+        if not types or types & self._DISTINCT_NEEDS_CQL_EQUALITY:
+            return '"Distinct"'
+        return "list_distinct"
+
+
+    #: The CQL element types whose aggregate ANSWER (and result width) depends on the elements
+    #: being numbers: Appendix B types `Sum`/`Product` by element width and `Min`/`Max` by order.
+    _NUMERIC_ELEMENT_TYPES = frozenset({"Integer", "Long", "Decimal"})
+
+    def _numeric_element_cast_target(
+        self, element_types: set[str] | None
+    ) -> str | None:
+        """The SQL type an element list is cast to, or ``None`` when the elements are not numeric.
+
+        ``None``/``Null``/``Any`` are dropped first, exactly as ``_translate_list_aggregate_dispatch``
+        normalizes them: a typed-null element says nothing about the list's numbers.
+        """
+        normalized = {
+            t for t in (element_types or set()) if t not in (None, "Null", "Any")
+        }
+        if not normalized or not normalized <= self._NUMERIC_ELEMENT_TYPES:
+            return None
+        # Widest declaration wins: {Integer, Decimal} has to sum exactly, in Decimal.
+        for cql_name, sql_type in _NUMERIC_LIST_ELEMENT_SQL:
+            if cql_name in normalized:
+                return sql_type
+        return None
+
+    def _numeric_element_list(
+        self, list_sql: SQLExpression, element_types: set[str] | None
+    ) -> SQLExpression:
+        """``list_sql`` with every element cast to the CQL element type (FHIR4-126).
+
+        A define's element type is a CQL DECLARATION; the list's PHYSICAL type is whatever the
+        define's body produced, and the two disagree wherever a numeric FHIR property is
+        navigated as text: ``define "V": [Observation] O return O.valueQuantity.value`` is
+        ``List<Decimal>`` whose elements are the property's VARCHAR. On that list
+
+        * ``Sum``/``Avg``/``Product`` were a Binder Error — there is no ``sum(VARCHAR)``;
+        * ``Min``/``Max`` answered SILENTLY WRONG — ``list_min`` ordered the text
+          lexicographically, so ``Min`` was ``'120'`` and ``Max`` was ``'80'`` where CQL says
+          80 and 120 — on BOTH engines, so a parity probe could not see it.
+
+        Cast at the list boundary, where the declaration is still known and the physical type
+        stops mattering. ``TRY_CAST`` never raises, so an element that is not a number becomes
+        NULL and is dropped by the aggregate's existing ``IS NOT NULL`` filtering: for a list
+        the author already declared numeric, that is the honest answer.
+
+        A LITERAL list is cast too: the stored-list branch already widened one, so skipping the
+        literal would change SQL that measures are gated on for no gain — and a literal list of
+        duration TEXT (`{months between …, months between …}`) needs the widen just as much. A
+        list already cast here is not cast twice (the stored-list branch of the aggregate
+        preamble widens the define's value column before the dispatcher sees it).
+        """
+        target = self._numeric_element_cast_target(element_types)
+        if target is None:
+            return list_sql
+        if getattr(list_sql, "_numeric_element_cast", False):
+            return list_sql
+        cast_list = SQLFunctionCall(
+            name="list_transform",
+            args=[
+                list_sql,
+                SQLLambda(
+                    param="_v",
+                    body=SQLCast(
+                        expression=SQLIdentifier(name="_v"),
+                        target_type=target,
+                        try_cast=True,
+                    ),
+                ),
+            ],
+        )
+        cast_list._numeric_element_cast = True
+        return cast_list
+
     def _translate_list_aggregate_dispatch(
         self,
         name: str,
@@ -1146,19 +1445,17 @@ class FunctionsMixin:
         if element_types is None:
             element_types = set()
 
-        # Count: number of non-null elements (CQL Appendix B Count).
+        # Count: number of non-null elements (CQL Appendix B Count); a null
+        # list counts 0 (official CountNullSource).
         if lower == "count":
-            return SQLFunctionCall(
-                name="len",
-                args=[SQLFunctionCall(
-                    name="list_filter",
-                    args=[list_sql, SQLLambda(param="_v", body=SQLUnaryOp(
-                        operator="IS NOT NULL",
-                        operand=SQLIdentifier(name="_v"),
-                        prefix=False,
-                    ))],
-                )],
-            )
+            return self._count_non_null(SQLFunctionCall(
+                name="list_filter",
+                args=[list_sql, SQLLambda(param="_v", body=SQLUnaryOp(
+                    operator="IS NOT NULL",
+                    operand=SQLIdentifier(name="_v"),
+                    prefix=False,
+                ))],
+            ))
 
         # Mode: statistical mode over the element list, ties -> null.
         if lower == "mode":
@@ -1168,6 +1465,18 @@ class FunctionsMixin:
         # the statistical family), empty -> null.
         if element_types == {"Quantity"}:
             return self._translate_quantity_list_aggregate(name, list_sql, force=True)
+
+        numeric = self._NUMERIC_ELEMENT_TYPES
+        normalized = {t for t in element_types if t not in (None, "Null", "Any")}
+        numeric_elements = bool(normalized) and normalized <= numeric
+        # FHIR4-126: the DECLARED element type is not the list's physical type, so a numeric
+        # list is widened once here, BEFORE any aggregate reads it — Min/Max included, because
+        # `list_min` over text orders lexicographically and answers a plausible wrong value.
+        numeric_list = (
+            self._numeric_element_list(list_sql, element_types)
+            if numeric_elements
+            else list_sql
+        )
 
         if lower in ("min", "max"):
             # CQL-21 HISTORIAN QA-002: uncertainty-capable (§22.21 VARCHAR
@@ -1185,16 +1494,12 @@ class FunctionsMixin:
                 )
             return SQLFunctionCall(
                 name="list_min" if lower == "min" else "list_max",
-                args=[list_sql],
+                args=[numeric_list],
             )
-
-        numeric = {"Integer", "Long", "Decimal"}
-        normalized = {t for t in element_types if t not in (None, "Null", "Any")}
-        numeric_elements = bool(normalized) and normalized <= numeric
 
         if numeric_elements and lower == "sum":
             native_sum = SQLFunctionCall(
-                name="list_aggregate", args=[list_sql, SQLLiteral(value="sum")],
+                name="list_aggregate", args=[numeric_list, SQLLiteral(value="sum")],
             )
             if "Decimal" not in normalized:
                 target = "INTEGER" if normalized == {"Integer"} else "BIGINT"
@@ -1213,7 +1518,7 @@ class FunctionsMixin:
                 name="len",
                 args=[SQLFunctionCall(
                     name="list_filter",
-                    args=[list_sql, SQLLambda(param="_v", body=SQLUnaryOp(
+                    args=[numeric_list, SQLLambda(param="_v", body=SQLUnaryOp(
                         operator="IS NOT NULL",
                         operand=SQLIdentifier(name="_v"),
                         prefix=False,
@@ -1221,7 +1526,7 @@ class FunctionsMixin:
                 )],
             )
             exact_sum = SQLFunctionCall(
-                name="list_aggregate", args=[list_sql, SQLLiteral(value="sum")],
+                name="list_aggregate", args=[numeric_list, SQLLiteral(value="sum")],
             )
             return SQLFunctionCall(
                 name="cqlDivide",
@@ -1233,7 +1538,7 @@ class FunctionsMixin:
 
         if numeric_elements and lower == "product":
             native_product = SQLFunctionCall(
-                name="list_aggregate", args=[list_sql, SQLLiteral(value="product")],
+                name="list_aggregate", args=[numeric_list, SQLLiteral(value="product")],
             )
             if "Decimal" not in normalized:
                 # CQL Appendix B Product(List<Integer>) Integer /
@@ -1338,10 +1643,20 @@ class FunctionsMixin:
     def _element_rows_define_list(self, name: str, meta) -> Optional[SQLExpression]:
         """Per-patient element LIST for an element-rows (PATIENT_MULTI_VALUE)
         define CTE — CQL-19 `_list_operator_full_list_source` shape, but keyed
-        on the define's value column so aggregate consumers see every row."""
+        on the define's value column so aggregate consumers see every row.
+
+        FHIR4-109: shared with every other consumer of the same define
+        (`_share_define_list`) so the aggregate path and the list-operator path
+        are ONE evaluation. That helper refuses ROW-scoped operands (its
+        existing hoistability rule: a free alias root other than `_pt` would
+        not bind under the value CTE's `FROM "_patients"`), so an aggregate
+        written INSIDE a query keeps its own inline evaluation correlated to
+        the query alias — CMS117's two defines are aggregated that way and are
+        therefore deliberately NOT shared.
+        """
         _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
         value_col = getattr(meta, "value_column", None) or "value"
-        return SQLFunctionCall(
+        inline = SQLFunctionCall(
             name="COALESCE",
             args=[
                 SQLSubquery(query=SQLSelect(
@@ -1361,6 +1676,12 @@ class FunctionsMixin:
                 SQLArray(elements=[]),
             ],
         )
+        share = getattr(self, "_share_define_list", None)
+        if share is not None:
+            shared = share((name, value_col), inline)
+            if shared is not None:
+                return shared
+        return inline
 
     def _translate_quantity_list_aggregate(
         self,
@@ -1756,6 +2077,24 @@ class FunctionsMixin:
         )
         name = func.name
         arity = len(func.arguments) if func.arguments else 0
+        # FHIR4-105: a reference to a define whose navigation holds at most one element
+        # is that navigation (``Upper("Gen")`` is ``Upper(Patient.gender)``).
+        _operands = [self._as_scalar_navigation(argument) for argument in (func.arguments or [])]
+        if any(_operand is not None for _operand in _operands):
+            arguments = list(func.arguments)
+            for index, _operand in enumerate(_operands):
+                if _operand is not None:
+                    arguments[index] = _operand
+            func = FunctionRef(name=func.name, arguments=arguments)
+        # WP-20: a list consumer sees `X as List<T>` on a reference as X itself
+        # (`Count("G" as List<String>)` is `Count("G")`).
+        _list_casts = [self._list_cast_source(argument) for argument in (func.arguments or [])]
+        if any(_cast is not None for _cast in _list_casts):
+            arguments = list(func.arguments)
+            for index, _cast in enumerate(_list_casts):
+                if _cast is not None:
+                    arguments[index] = _cast
+            func = FunctionRef(name=func.name, arguments=arguments)
         bare_lower = name.rsplit(".", 1)[-1].lower() if "." in name else name.lower()
 
         # CQL 1.5 Appendix B-A: MinValue(T)/MaxValue(T) are compile-time
@@ -1790,6 +2129,13 @@ class FunctionsMixin:
                     arg, first=name.lower() == "first"
                 )
             if isinstance(arg, Query):
+                # FHIR4-107: `First/Last(<filtered navigation>)` is ONE navigation.
+                _fused = self._filtered_navigation_list(arg)
+                if _fused is not None:
+                    return SQLFunctionCall(
+                        name="LIST_EXTRACT",
+                        args=[_fused, SQLLiteral(value=1 if name.lower() == "first" else -1)],
+                    )
                 if self._is_list_typed_ast(arg):
                     source = _coerce_query_rows_to_list(self.translate(arg, usage=ExprUsage.LIST))
                     return SQLFunctionCall(
@@ -1808,7 +2154,7 @@ class FunctionsMixin:
                 cte_name = self._definition_resource_cte_name(arg.name)
                 if cte_name is not None:
                     return self._translate_first_last_over_cte(
-                        cte_name, first=name.lower() == "first"
+                        cte_name, first=name.lower() == "first", define_name=arg.name
                     )
 
         # CQL Message (§22.15): intercept before generic arg translation so
@@ -1968,14 +2314,16 @@ class FunctionsMixin:
             if isinstance(source_node, Query):
                 arg_nodes[0] = source_node
         if name.lower() == "coalesce" and len(arg_nodes) >= 2:
-            # CQL 1.5 §Coalesce: scalar invocation takes two or more
-            # variadic arguments (no upper bound) and all arguments must be
-            # implicitly castable to a common type. Integer/Long/Decimal and
-            # String have no common implicit conversion, so a static mix of
-            # string-family and numeric-family operands is a translation
-            # error — regardless of argument order (DuckDB's COALESCE binder
-            # accepts or rejects mixed types order-dependently, which is not
-            # a spec-grounded behavior).
+            # CQL §Coalesce: the scalar overload set is closed at five
+            # arguments (2..5 scalar signatures plus one List<T> signature;
+            # "more than 5 inputs must be represented as list"), and all
+            # arguments must be implicitly castable to a common type.
+            # Integer/Long/Decimal and String have no common implicit
+            # conversion, so a static mix of string-family and numeric-family
+            # operands is a translation error — regardless of argument order
+            # (DuckDB's COALESCE binder accepts or rejects mixed types
+            # order-dependently, which is not a spec-grounded behavior).
+            _validate_coalesce_scalar_arity(len(arg_nodes))
             _STRING_FAMILY = {"String"}
             _NUMERIC_FAMILY = {"Integer", "Long", "Decimal"}
             seen_families = set()
@@ -2341,6 +2689,26 @@ class FunctionsMixin:
             from ...translator.expressions._utils import _promote_fhirpath_text_list
             index_args[0] = _promote_fhirpath_text_list(index_args[0])
             source_arg = index_args[0]
+            # FHIR4-70: a multi-row element-rows define (`define Ids:
+            # ([Condition] C return C.id) X`) reaches here as the SCALAR
+            # `LIMIT 1` lookup, so the rows-to-list coercion below built a
+            # ONE-ELEMENT list and CQLIndexOf answered 0 for whichever row the
+            # LIMIT kept and -1 for every other member — a SILENT WRONG
+            # ANSWER. Materialize the whole per-patient element list instead
+            # (FHIR4-65 doctrine: consumers materialize, the define keeps its
+            # row CTE) and skip the rows-to-list wrap that keys off the
+            # scalar-subquery shape. SKIP IT EXPLICITLY (FHIR4-109): the wrap
+            # is shape-based (`isinstance(source_arg, SQLSubquery)`), and the
+            # materialized list is now a CORRELATED VALUE LOOKUP — also a
+            # subquery — so a shape test alone re-wraps the list into
+            # `list([the whole list])` and every IndexOf answers -1.
+            _multi_row_list = None
+            _gate = getattr(self, "_multi_row_define_list", None)
+            if _gate is not None and func.arguments:
+                _multi_row_list = _gate(func.arguments[0])
+            if _multi_row_list is not None:
+                index_args[0] = _multi_row_list
+                source_arg = _multi_row_list
             # CQL-18 HISTORIAN QA-001: a reference to a PATIENT_SCALAR
             # List-typed define already lowers to a scalar subquery whose
             # value column IS the element list. Wrapping it in the
@@ -2361,7 +2729,7 @@ class FunctionsMixin:
                         func.arguments[0], usage=ExprUsage.SCALAR
                     )
                     _list_typed_define_ref = True
-            if not _list_typed_define_ref:
+            if not _list_typed_define_ref and _multi_row_list is None:
                 if isinstance(source_arg, SQLSubquery) and isinstance(source_arg.query, SQLSelect):
                     index_args[0] = _query_rows_as_index_list(source_arg.query)
                 elif isinstance(source_arg, SQLSelect):
@@ -2450,9 +2818,51 @@ class FunctionsMixin:
         # Step 5: Try function inliner for library-defined functions
         inliner = self.context.function_inliner
         if inliner:
-            expanded_cql = inliner.expand_function(name, None, func.arguments)
+            # AMUX-167 Stage 1: when the call's argument types are all known
+            # and exactly one declared overload is the least-converting one,
+            # expand that overload; the by-name lookup otherwise. An exact type
+            # match therefore wins over an implicit conversion (CQL 1.5
+            # Developer's Guide "Conversion Precedence") — including the
+            # Decimal argument that must not reach an Integer overload, Table
+            # 9-E defining no Decimal -> Integer conversion at all.
+            resolved = choose_call_overload(self.context, name, func.arguments or [])
+            expanded_cql = inliner.expand_function(
+                name,
+                None,
+                func.arguments,
+                overload=(
+                    inliner.function_def_for(resolved.function, resolved.library_name)
+                    if resolved is not None
+                    else None
+                ),
+            )
             if expanded_cql is not None:
                 return self.translate(expanded_cql)
+
+        # WP-29: the CalculateAgeIn* family has fixed arities (CQL 1.5
+        # §22.21): `CalculateAgeInYears(birthDate)` takes ONE argument and
+        # `CalculateAgeInYearsAt(birthDate, asOf)` TWO. Neither is registered
+        # — a correct call passes through to the UDF below — so a call with
+        # another arity used to reach DuckDB as a raw binder error. Placed
+        # after the inliner so a library-defined function of the same name
+        # keeps winning.
+        _calculate_age = _CALCULATE_AGE_OPERATORS.get(name.lower())
+        if _calculate_age is not None and len(func.arguments) != _calculate_age[1]:
+            from ...errors import TranslationError as _TE
+
+            _display, _arity, _age_in_name = _calculate_age
+            if _arity == 2:
+                raise _TE(
+                    f"CQL '{_display}' takes two arguments, the birth date and the "
+                    f"as-of date: {_display}(birthDate, asOf) is the age of that birth "
+                    f"date at that date. The age of the patient in context at one "
+                    f"date is {_age_in_name}(asOf)."
+                )
+            raise _TE(
+                f"CQL '{_display}' takes one argument, the birth date: "
+                f"{_display}(birthDate) is the age of that birth date today. The age "
+                f"of the patient in context today is {_age_in_name}()."
+            )
 
         # Step 6: Collapse/Expand (need access to both raw CQL and translated args)
         if name.lower() == "collapse" and args:
@@ -2511,20 +2921,80 @@ class FunctionsMixin:
 
             combine_args = list(args)
             source_arg = combine_args[0]
-            if isinstance(source_arg, SQLSubquery) and isinstance(source_arg.query, SQLSelect):
+            # FHIR4-106: a multi-row define (`define Ids: ([Observation] O return O.id)`)
+            # lowers through the generic definition lookup to
+            # `(SELECT sub.value FROM "Ids" … LIMIT 1)` — ONE row wearing a list's
+            # clothes. `_query_rows_as_list` below would then wrap `list(...)` around a
+            # single-row query, so `Combine(Ids, '|')` answered the FIRST id instead of
+            # joining them all (three ids -> 'o1'). Route it through the same FHIR4-65
+            # gate `in`/`contains` use, which materialises the WHOLE per-patient list.
+            _combine_multi_row = self._multi_row_define_list(func.arguments[0])
+            # WP-30: an INLINE query source (`Combine([Patient] P return P.id,
+            # '|')`) lowered through `_query_rows_as_list` below with NO patient
+            # correlation — the private wrap copies the uncorrelated select
+            # verbatim, so every patient was answered from EVERY patient's rows
+            # (measured: 'p2|p1|p3' for all three patients; a male patient
+            # answered with the female patient's id). The list operators'
+            # source materializer builds the same per-patient list AND
+            # correlates CTE-backed sources, like Count/First/Length do.
+            _combine_query_list = (
+                self._list_operator_full_list_source(func.arguments[0])
+                if isinstance(func.arguments[0], Query)
+                else None
+            )
+            # WP-26: a navigation on the context resource is the list it names.
+            # Inline, a multi-valued navigation lowers to the scalar `fhirpath_text`
+            # call, which holds only the FIRST element; the list-returning
+            # `fhirpath` UDF holds the list. By reference, a stored-list define's
+            # one-row lookup ALREADY is the element list — the wrap below turned
+            # it into a list of one list, and the macro rejected it at run time.
+            from ...parser.ast_nodes import Identifier as _CombineIdentifier
+            from ...parser.ast_nodes import Property as _CombineProperty
+            from ...translator.expressions._utils import _promote_fhirpath_text_list
+
+            # A navigation that holds at most ONE element (`Patient.gender`) is a
+            # String, not a List<String>: keep its scalar lowering so the typed
+            # error below fires, exactly as before (the FHIR4-89 typing answers;
+            # the scalar marker of FHIR4-91 is not set for this shape).
+            _combine_is_scalar_navigation = (
+                isinstance(func.arguments[0], _CombineProperty)
+                and self._navigation_holds_one_element(func.arguments[0])
+            )
+            _combine_navigation_list = (
+                source_arg
+                if _combine_is_scalar_navigation
+                else _promote_fhirpath_text_list(source_arg)
+            )
+            _combine_is_stored_list = (
+                isinstance(func.arguments[0], _CombineIdentifier)
+                and self._stored_list_define_name(func.arguments[0]) is not None
+            )
+            if _combine_multi_row is not None:
+                combine_args[0] = _combine_multi_row
+                source_arg = _combine_multi_row
+            elif _combine_query_list is not None:
+                combine_args[0] = _combine_query_list
+                source_arg = _combine_query_list
+            elif _combine_is_stored_list and isinstance(source_arg, SQLSubquery):
+                # The define's one-row lookup is the list; nothing to wrap.
+                pass
+            elif _combine_navigation_list is not source_arg:
+                combine_args[0] = _combine_navigation_list
+                source_arg = _combine_navigation_list
+            elif isinstance(source_arg, SQLSubquery) and isinstance(source_arg.query, SQLSelect):
                 combine_args[0] = _query_rows_as_list(source_arg.query)
             elif isinstance(source_arg, SQLSelect):
                 combine_args[0] = _query_rows_as_list(source_arg)
-            # CQL-12 HISTORIAN QA-001: fail fast when the Combine source
-            # lowered to a scalar fhirpath extraction. Chained property-list
-            # navigation (e.g. First([Patient]).name.given) currently lowers
-            # to fhirpath_text, which returns only the FIRST element as a
-            # scalar. Emitting that as the Combine source binds the macro's
-            # list_filter lambda against a scalar and fails much later with
-            # an opaque DuckDB BinderException at execution time. Per the
-            # no-silent-fallback rule and the QA-004 `[Resource].field`
-            # guard doctrine, raise a typed, actionable TranslationError at
-            # translate time instead.
+            # CQL-12 HISTORIAN QA-001: fail fast when the Combine source is a
+            # scalar fhirpath extraction. A multi-valued navigation was promoted
+            # to its list above (WP-26); what is left here is a navigation that
+            # holds ONE element (FHIR4-91 marks it, so it is not promoted) or
+            # another scalar `fhirpath_*` call. Emitting a scalar as the Combine
+            # source binds the macro's list_filter lambda against a scalar and
+            # fails much later with an opaque DuckDB BinderException at execution
+            # time. Per the no-silent-fallback rule and the QA-004
+            # `[Resource].field` guard doctrine, raise a typed, actionable
+            # TranslationError at translate time instead.
             if isinstance(source_arg, SQLFunctionCall) and str(
                 getattr(source_arg, "name", "")
             ).startswith("fhirpath_"):
@@ -2532,12 +3002,11 @@ class FunctionsMixin:
 
                 raise _TE(
                     "CQL string operator 'Combine' requires a List<String> source, "
-                    "but this argument lowered to scalar element extraction "
-                    "(fhirpath scalar navigation returns only the first value of a "
-                    "multi-valued element). Chained property-list navigation is not "
-                    "supported as a Combine source. Rewrite using an explicit query "
-                    "source with an alias (e.g. Combine(([Patient] P return P.name. "
-                    "given), '+')) or a literal list."
+                    "but this argument is a single value, not a list: a navigation "
+                    "that holds one element lowers to a scalar. Combine joins the "
+                    "elements of a list; to combine several values, collect them "
+                    "in a list or a query first (e.g. Combine(([Patient] P return "
+                    "P.name.given), '+'))."
                 )
             if len(combine_args) == 2:
                 return SQLFunctionCall(name="CombineSep", args=combine_args)
@@ -2625,6 +3094,24 @@ class FunctionsMixin:
         Returns a SQL expression if the aggregate applies to a Query/FunctionRef/
         Property-on-Query, or None to fall through to standard arg translation.
         """
+        # FHIR4-107: `Count(<filtered navigation>)` counts ONE navigation. The
+        # row-aggregate path below lowers the query's scalar value column and
+        # does not bind for a navigation on the context resource.
+        if (
+            len(func.arguments) == 1
+            and func.name.rsplit(".", 1)[-1].lower() == "count"
+            and isinstance(func.arguments[0], Query)
+        ):
+            _fused = self._filtered_navigation_list(func.arguments[0])
+            if _fused is not None:
+                # FHIRPath `count()` of an empty navigation is 0, not null.
+                return SQLFunctionCall(
+                    name="COALESCE",
+                    args=[
+                        SQLFunctionCall(name="ARRAY_LENGTH", args=[_fused, SQLLiteral(value=1)]),
+                        SQLLiteral(value=0),
+                    ],
+                )
         _CQL_AGG_TO_SQL = {
             "anytrue": "bool_or",
             "alltrue": "bool_and",
@@ -2655,6 +3142,15 @@ class FunctionsMixin:
             name = "Avg"
         from ...parser.ast_nodes import Query as CQLQuery, ListExpression, Retrieve, DistinctExpression
         arg = func.arguments[0]
+        # WP-33: an aggregate over a list PARAMETER aggregates the parameter's VALUE. The
+        # static dispatch below knows list literals and defines, not parameter references:
+        # `Sum("Q List")` reached the row-aggregate fallback (`SUM(TRY_CAST([3, 4, 5] AS
+        # DOUBLE))` beside the patient column) and `Min` answered the list itself, in every
+        # binding. The reference is replaced by the list it stands for — the default's own
+        # AST, or the authored spelling of a supplied value — before that dispatch.
+        parameter_list = self._parameter_list_reference_ast(arg)
+        if parameter_list is not None:
+            arg = parameter_list
         self._validate_static_aggregate_argument(name, arg)
 
         if name.lower() == "geometricmean":
@@ -2676,6 +3172,34 @@ class FunctionsMixin:
             if _negate_result:
                 return SQLUnaryOp(operator="NOT", operand=expr)
             return expr
+
+        def _singleton_aggregate(element: SQLExpression) -> Optional[SQLExpression]:
+            """Lower an aggregate over ONE value (implicit ``List<T>`` promotion).
+
+            FHIR4-69 / CQL 1.5 §5.5.1: a statically non-list operand ``x`` is
+            promoted to ``{ x }``, so the aggregate family over it is the
+            singleton case — ``Count`` is a null test, the rest are identities.
+            Returns ``None`` so the caller can fall through for every aggregate
+            whose singleton semantics are NOT an identity (AllTrue/AnyTrue/…,
+            Median/StdDev/Variance/Product/GeometricMean), which keep their
+            existing lowering.
+            """
+            lower_name = name.lower()
+            if lower_name == "count":
+                return SQLCase(
+                    when_clauses=[(
+                        SQLUnaryOp(
+                            operator="IS NULL",
+                            operand=element,
+                            prefix=False,
+                        ),
+                        SQLLiteral(value=0),
+                    )],
+                    else_clause=SQLLiteral(value=1),
+                )
+            if lower_name in ("sum", "min", "max", "avg"):
+                return element
+            return None
 
         # Named scalar list definitions keep their CQL list type in metadata,
         # but translating the identifier directly in aggregate context produces
@@ -2705,7 +3229,7 @@ class FunctionsMixin:
                             prefix=False,
                         ))],
                     )
-                    return SQLFunctionCall(name="len", args=[filtered])
+                    return self._count_non_null(filtered)
                 list_func = {
                     "min": "list_min",
                     "max": "list_max",
@@ -2714,6 +3238,52 @@ class FunctionsMixin:
                 }.get(name.lower())
                 if list_func is not None:
                     return SQLFunctionCall(name=list_func, args=[source_sql])
+
+            # FHIR4-63: a QUERY ALIAS always binds ONE element per iteration
+            # (CQL 1.5 §Query), so every aggregate over it is the SINGLETON
+            # case, and a singleton list makes the family an identity:
+            #
+            #   Count(x)            -> 0 when the element is null, else 1
+            #   Sum/Min/Max/Avg(x)  -> the element value itself
+            #
+            # It is never a count of the SOURCE ROWS. Without this branch the
+            # aggregate fell through to `_translate_count` / the generic
+            # function path and emitted a raw SQL row aggregate in WHERE or
+            # lambda scope: `COUNT(C.resource)` inside a query WHERE gives
+            # "WHERE clause cannot contain aggregates!", and `COUNT(G)` inside
+            # the `_lt_<alias>` unnest scope gives "Aggregate with only
+            # constant parameters has to be bound in the root subquery".
+            #
+            # Query sources register an alias either as a table alias
+            # (`add_alias(alias, table_alias=...)` — resource rows or projected
+            # values) or as an element placeholder (`add_alias(alias,
+            # ast_expr=SQLIdentifier(name="_lt_<alias>"))`). Both resolve to a
+            # single element through `_translate_identifier(SCALAR)`.
+            if (
+                self.context.is_alias(arg.name)
+                and arg.name not in self.context.promoted_definitions
+                and (
+                    getattr(symbol, "table_alias", None)
+                    or getattr(symbol, "cte_name", None)
+                    or symbol_expr is not None
+                )
+            ):
+                element = self.translate(arg, usage=ExprUsage.SCALAR)
+                if not _is_list_returning_sql(element):
+                    if name.lower() == "count":
+                        return SQLCase(
+                            when_clauses=[(
+                                SQLUnaryOp(
+                                    operator="IS NULL",
+                                    operand=element,
+                                    prefix=False,
+                                ),
+                                SQLLiteral(value=0),
+                            )],
+                            else_clause=SQLLiteral(value=1),
+                        )
+                    if name.lower() in ("sum", "min", "max", "avg"):
+                        return element
 
             meta = self.context.definition_meta.get(arg.name)
             cql_type = str(getattr(meta, "cql_type", "") or "")
@@ -2727,7 +3297,6 @@ class FunctionsMixin:
                 meta is not None
                 and getattr(meta, "stores_list_value", False)
                 and not meta.has_resource
-                and cql_type != "List<Quantity>"
             ):
                 source_sql = self.translate(arg, usage=ExprUsage.SCALAR)
                 # Iteration 7 QA-011: expand/collapse stored-list defines
@@ -2749,6 +3318,18 @@ class FunctionsMixin:
                         name="from_json",
                         args=[source_sql, SQLLiteral(value='["VARCHAR"]')],
                     )
+                # FHIR4-108: a Quantity list is summed and compared UNIT-aware.
+                # The stored value column is a VARCHAR[] of Quantity JSON text,
+                # so the plain list_* aggregates below would order that text as
+                # text — and a stored Quantity list used to leave this branch by
+                # its element type, which dropped the aggregate onto a SQL row
+                # aggregate over the scalar subquery (BinderException GROUP BY).
+                if _list_element_is_quantity(cql_type):
+                    _quantity = self._translate_list_aggregate_dispatch(
+                        name, source_sql, {"Quantity"},
+                    )
+                    if _quantity is not None:
+                        return _quantity
                 if name.lower() == "count":
                     filtered = SQLFunctionCall(
                         name="list_filter",
@@ -2758,7 +3339,44 @@ class FunctionsMixin:
                             prefix=False,
                         ))],
                     )
-                    return SQLFunctionCall(name="len", args=[filtered])
+                    return self._count_non_null(filtered)
+                # FHIR4-114: the typed dispatcher runs BEFORE the generic
+                # ``list_*`` fallbacks below. Those fallbacks hand the list to
+                # DuckDB's ``list_sum``/``list_avg``, whose normalization casts
+                # every element to DOUBLE — so an aggregate over a stored list
+                # DEFINE answered a DOUBLE while the same aggregate over the
+                # literal spelling answered the CQL result type
+                # (`Sum(List<Integer>) Integer`, Appendix B), and CQL's Integer
+                # overflow-to-null rule stopped applying entirely
+                # (`Sum({2147483647, 1})` was null, `Sum("L")` over the same
+                # elements was 2147483648.0). The define's metadata already
+                # carries the element type; the dispatcher is what restores the
+                # result width, exactly as it does for the literal spelling.
+                # Unknown/dynamic element types keep the previous lowering.
+                _stored_elems = None
+                try:
+                    _stored_elems = self._static_list_element_types(arg)
+                except Exception:  # noqa: BLE001 - conservative inference
+                    _stored_elems = None
+                _concrete_elems = {
+                    t for t in (_stored_elems or set())
+                    if t not in (None, "Null", "Any")
+                }
+                if _concrete_elems:
+                    # The element type is a CQL DECLARATION; the value column's
+                    # physical type is whatever the define's body produced. A
+                    # duration/age list is `List<Integer>` yet transports VARCHAR
+                    # text (`months between …`), and DuckDB has no `sum(VARCHAR)`.
+                    # `_numeric_element_list` casts at the list boundary so the
+                    # exact aggregate binds and compares numerically; TRY_CAST
+                    # keeps an unrepresentable element (an uncertainty interval)
+                    # out of the aggregate instead of failing the query.
+                    source_sql = self._numeric_element_list(source_sql, _concrete_elems)
+                    _typed = self._translate_list_aggregate_dispatch(
+                        name, source_sql, _stored_elems,
+                    )
+                    if _typed is not None:
+                        return _typed
                 _def_list_func = {
                     "min": "list_min",
                     "max": "list_max",
@@ -2771,11 +3389,6 @@ class FunctionsMixin:
                 # statistical family (Median/Mode/StdDev/Variance/
                 # Population*/Product/GeometricMean-style semantics) through
                 # the list dispatcher; None falls through to legacy paths.
-                _stored_elems = None
-                try:
-                    _stored_elems = self._static_list_element_types(arg)
-                except Exception:  # noqa: BLE001 - conservative inference
-                    _stored_elems = None
                 _dispatched = self._translate_list_aggregate_dispatch(
                     name, source_sql, _stored_elems,
                 )
@@ -2804,6 +3417,13 @@ class FunctionsMixin:
                 ) else ""
                 _inner = _FHIR_TO_CQL_TYPE_NAMES.get(_inner.lower(), _inner)
                 _row_elems = {_inner} if _inner else None
+                if _row_elems is not None and _list_element_is_quantity(cql_type):
+                    # FHIR4-108: `List<FHIR.Quantity>` is the same element type as
+                    # `List<Quantity>`. Left in its authored spelling it was not
+                    # recognised as a Quantity, so Sum fell to a SQL row aggregate
+                    # (BinderException GROUP BY) and Min/Max ordered the Quantity
+                    # JSON as text.
+                    _row_elems = {"Quantity"}
                 if _row_elems is None:
                     _def_ast = getattr(self.context, "_definition_cql_asts", {}).get(arg.name)
                     if _def_ast is not None:
@@ -2865,13 +3485,64 @@ class FunctionsMixin:
                     )
                     if _dispatched is not None:
                         return _dispatched
-            if cql_type == "List<Quantity>":
+            if _list_element_is_quantity(cql_type):
                 definition_ast = getattr(self.context, "_definition_cql_asts", {}).get(arg.name)
                 if definition_ast is not None:
                     source_sql = self.translate(definition_ast, usage=ExprUsage.SCALAR)
                     quantity_result = self._translate_quantity_list_aggregate(name, source_sql)
                     if quantity_result is not None:
                         return quantity_result
+
+            # FHIR4-69: a STATICALLY SCALAR define holds ONE value per patient,
+            # so every aggregate over it is the SINGLETON case of the CQL 1.5
+            # §5.5.1 implicit `T -> List<T>` promotion (`x` -> `{ x }`).
+            # Without this branch the aggregate fell through to
+            # `_translate_count` / the generic function path and emitted a raw
+            # SQL ROW aggregate over the patient rows:
+            #
+            #   define "N": 5
+            #     Sum("N") -> SUM((SELECT sub.value ...))  -- Binder Error:
+            #                 column "patient_id" must appear in the GROUP BY
+            #                 clause or must be part of an aggregate function
+            #     Count("N") -> (SELECT COUNT(*) FROM "N" AS sub ...)  -- binds,
+            #                 but counts ROWS: `define "Nul": (null as
+            #                 Integer)` then answers 1 where CQL says 0.
+            #
+            # Count over a null-valued scalar is the silent-wrong-value half of
+            # this defect, which is why the gate below is positive rather than
+            # exclusionary (see `_static_scalar_aggregate_define_type`).
+            _scalar_type = self._static_scalar_aggregate_define_type(arg.name)
+            if _scalar_type is not None:
+                # The promoted source is `List<T>`, so Appendix B's element-type
+                # rules apply unchanged: `Sum(<String define>)` is still a
+                # translation error, not an identity.
+                self._validate_static_aggregate_argument(
+                    name, arg, element_types={_scalar_type},
+                )
+                element = self.translate(arg, usage=ExprUsage.SCALAR)
+                if not _is_list_returning_sql(element):
+                    _singleton = _singleton_aggregate(element)
+                    if _singleton is not None:
+                        return _singleton
+
+        # FHIR4-69: the same singleton promotion applies to a SCALAR LITERAL
+        # operand. `Count(7)` promotes 7 to `{7}` (§5.5.1), so the answer is 1
+        # — never `COUNT(7)`, which is a row aggregate over `_patients` and
+        # trips DuckDB's GROUP BY binder check on the bare `patient_id`.
+        _literal_scalar_type = self._static_scalar_aggregate_literal_type(arg)
+        if _literal_scalar_type is not None:
+            self._validate_static_aggregate_argument(
+                name,
+                arg,
+                element_types=(
+                    None if _literal_scalar_type == "Null" else {_literal_scalar_type}
+                ),
+            )
+            element = self.translate(arg, usage=ExprUsage.SCALAR)
+            if not _is_list_returning_sql(element):
+                _singleton = _singleton_aggregate(element)
+                if _singleton is not None:
+                    return _singleton
 
         # Retrieve sources (e.g. Count([Encounter])) need a correlated subquery
         # because the Retrieve translates to a RetrievePlaceholder that Phase 3
@@ -3227,6 +3898,13 @@ class FunctionsMixin:
                 _coerced = _cql_rows(_leaf_sql)
                 if _coerced is not _leaf_sql:
                     _leaf_sql = _coerced
+                # FHIR4-115: a leaf that is a QUERY de-duplicates its own result (CQL 1.5.3
+                # "a query returns a list of distinct results"). This IS the list boundary for
+                # `Count(<query>)`: `_collect_union_leaves` accepts a bare Query, so a
+                # single-source count lands here and the SQL UNION never runs (there is one
+                # branch), leaving every duplicate. For a real union the DISTINCT is still
+                # per-leaf, which is where the spec puts it.
+                _leaf_sql = self._dedup_query_result_list(_leaf, _leaf_sql)
                 if not _is_list_returning_sql(_leaf_sql):
                     _ok = False
                     break
@@ -3263,6 +3941,39 @@ class FunctionsMixin:
         # an aggregate inside WHERE clauses and breaks DuckDB.
         if isinstance(arg, DistinctExpression) and isinstance(arg.source, CQLQuery):
             source_sql = self.translate(arg.source, usage=ExprUsage.LIST)
+            _distinct_elems = self._static_list_element_types(arg.source)
+            # FHIR4-115: `distinct` is CQL equality (§10.2 -> §12.1), and COUNT(DISTINCT col)
+            # is a VALUE hash — `Count(distinct (from ({100 'cm', 1 'm'}) Q return Q))`
+            # answered 2 where the list has ONE element. FHIR4-118 decides the mechanism by
+            # element TYPE (`_distinct_fn_for`): the hash where raw comparison already agrees
+            # with CQL equality (Integer/Long/Decimal/String/Boolean/Date/Time — CMS117's
+            # `date from …` lists keep the fast path), the CQL-aware `"Distinct"` macro where
+            # it does not, and for a subquery's UNKNOWN element types correctness wins.
+            if self._distinct_fn_for(_distinct_elems) != "list_distinct":
+                # Patient-correlated element list, built by the SAME helper the aggregate
+                # branches use (`_wrap_list_aggregate("list", …)` is what injects the
+                # `patient_id` predicate) — a list built another way would de-duplicate
+                # every patient's rows together.
+                _wrapped = self._wrap_list_aggregate("list", source_sql)
+                if _wrapped is not None:
+                    distinct_list = SQLFunctionCall(name='"Distinct"', args=[SQLFunctionCall(
+                        name="COALESCE", args=[_wrapped, SQLArray(elements=[])],
+                    )])
+                    if name.lower() == "count":
+                        filtered = SQLFunctionCall(
+                            name="list_filter",
+                            args=[distinct_list, SQLLambda(param="_v", body=SQLUnaryOp(
+                                operator="IS NOT NULL",
+                                operand=SQLIdentifier(name="_v"),
+                                prefix=False,
+                            ))],
+                        )
+                        return self._count_non_null(filtered)
+                    dispatched = self._translate_list_aggregate_dispatch(
+                        name, distinct_list, _distinct_elems,
+                    )
+                    if dispatched is not None:
+                        return _maybe_negate(dispatched)
             result = self._wrap_list_aggregate(agg_func, source_sql)
             if result is not None:
                 # Inject DISTINCT into the aggregate function
@@ -3275,12 +3986,23 @@ class FunctionsMixin:
                 return _maybe_negate(result)
 
         # Aggregate on distinct(list literal) — e.g., Count(distinct {1,1,2,3}).
-        # Use scalar list_distinct + len instead of SQL COUNT aggregate to avoid
+        # Use scalar distinct + len instead of SQL COUNT aggregate to avoid
         # missing GROUP BY errors.
+        #
+        # FHIR4-118: this MUST be the CQL-aware "Distinct" macro, not DuckDB's list_distinct.
+        # list_distinct compares the TRANSPORTED values, so {100 'cm', 1 'm'} stayed two
+        # elements even though CQL equality makes it one (1.5.3 §10.2 defers to §12.1, where
+        # quantities are comparable across units). The operator spelling always used the macro;
+        # only these aggregate shortcuts bypassed it, so Count(distinct …) answered differently
+        # from Count(distinct <define>) for the same list. Do not swap back for speed: the macro
+        # is the semantics, and the lists that reach here are per-patient and small.
         if isinstance(arg, DistinctExpression) and isinstance(arg.source, ListExpression):
             source_sql = self.translate(arg.source, usage=ExprUsage.SCALAR)
             if isinstance(source_sql, SQLArray):
-                distinct_list = SQLFunctionCall(name="list_distinct", args=[source_sql])
+                distinct_list = SQLFunctionCall(
+                    name=self._distinct_fn_for(self._static_list_element_types(arg.source)),
+                    args=[source_sql],
+                )
                 if name.lower() == "count":
                     filtered = SQLFunctionCall(
                         name="list_filter",
@@ -3290,14 +4012,16 @@ class FunctionsMixin:
                             prefix=False,
                         ))],
                     )
-                    return SQLFunctionCall(name="len", args=[filtered])
-                # For other aggregates (Sum, Min, Max, etc.) on distinct list literals
-                _list_agg_fn = {
-                    "sum": "list_sum", "min": "list_min", "max": "list_max",
-                    "avg": "list_avg",
-                }.get(name.lower())
-                if _list_agg_fn:
-                    return SQLFunctionCall(name=_list_agg_fn, args=[distinct_list])
+                    return self._count_non_null(filtered)
+                # FHIR4-118: other aggregates go through the TYPED dispatcher rather than a plain
+                # list_sum/list_min/… map. A Quantity list needs the unit-aware helpers — list_sum
+                # over quantity JSON is NULL — and an integral Sum must keep its CQL type
+                # (FHIR4-114). `distinct_list` is the already-deduped list.
+                dispatched = self._translate_list_aggregate_dispatch(
+                    name, distinct_list, self._static_list_element_types(arg.source)
+                )
+                if dispatched is not None:
+                    return dispatched
 
         # Aggregate on distinct(union/except/intersect) — Count(distinct (X union Y)).
         from ...parser.ast_nodes import BinaryExpression as _ASTBinExpr
@@ -3305,7 +4029,10 @@ class FunctionsMixin:
             if getattr(arg.source, 'operator', '') in ('union', 'except', 'intersect'):
                 source_sql = self.translate(arg.source, usage=ExprUsage.SCALAR)
                 if _is_list_returning_sql(source_sql):
-                    distinct_list = SQLFunctionCall(name="list_distinct", args=[source_sql])
+                    distinct_list = SQLFunctionCall(
+                        name=self._distinct_fn_for(self._static_list_element_types(arg.source)),
+                        args=[source_sql],
+                    )
                     if name.lower() == "count":
                         filtered = SQLFunctionCall(
                             name="list_filter",
@@ -3315,28 +4042,54 @@ class FunctionsMixin:
                                 prefix=False,
                             ))],
                         )
-                        return SQLFunctionCall(name="len", args=[filtered])
-                    _list_agg_fn = {
-                        "sum": "list_sum", "min": "list_min", "max": "list_max",
-                        "avg": "list_avg",
-                    }.get(name.lower())
-                    if _list_agg_fn:
-                        return SQLFunctionCall(name=_list_agg_fn, args=[distinct_list])
+                        return self._count_non_null(filtered)
+                    # FHIR4-118: same reason as the literal branch above — the typed
+                    # dispatcher, not a plain list_sum/list_min/… map.
+                    dispatched = self._translate_list_aggregate_dispatch(
+                        name, distinct_list, self._static_list_element_types(arg.source)
+                    )
+                    if dispatched is not None:
+                        return dispatched
 
         if isinstance(arg, CQLQuery):
             source_sql = self.translate(arg, usage=ExprUsage.LIST)
+
+            def _query_element_list():
+                """The query's result as a per-patient element LIST — de-duplicated per the spec.
+
+                FHIR4-115: CQL 1.5.3 (Author's Guide, Queries -> Shaping) — "By default, a query
+                returns a list of distinct results, suppressing duplicates."  A query's RESULT is
+                a list, so an aggregate that consumes the query directly IS a list boundary:
+                `Count(from ({1,1,2,3,3}) D return D)` is 3 and `Sum` is 6, not 10.
+
+                TWO constraints decide the shape, and both are load-bearing:
+
+                * the list must come from `_wrap_list_aggregate("list", …)` — that is what injects
+                  the per-patient correlation, and a list built any other way aggregates every
+                  patient's rows (`Min(<query>)` then answers patient 2 with patient 1's value);
+                * the de-duplication goes on the LIST, never on the query's inner select — the
+                  CMS56 shape (`intervalStart((SELECT DISTINCT …))` over a multi-row set answers
+                  something else) and never around the ROW select, which is a scalar subquery
+                  over many rows.
+
+                Every branch below builds its list here, so the three aggregate families
+                (Quantity-aware, exact-typed numeric, generic) cannot drift apart.
+                """
+                wrapped = self._wrap_list_aggregate("list", source_sql)
+                if wrapped is None:
+                    return None
+                return self._dedup_query_result_list(arg, SQLFunctionCall(
+                    name="COALESCE", args=[wrapped, SQLArray(elements=[])],
+                ))
+
             # CQL-20 SKEPTIC QA-001/QA-002: Quantity-returning queries
             # (`from [Observation] O return O.value as Quantity`) must use the
             # unit-aware Quantity aggregate helpers — row aggregates over the
             # raw quantity JSON compare/sort lexicographically (Min({120,80})
             # returned 120) and TRY_CAST(JSON AS DOUBLE) silently nulls.
             if self._static_list_element_types(arg) == {"Quantity"}:
-                wrapped = self._wrap_list_aggregate("list", source_sql)
-                if wrapped is not None:
-                    quantity_list = SQLFunctionCall(
-                        name="COALESCE",
-                        args=[wrapped, SQLArray(elements=[])],
-                    )
+                quantity_list = _query_element_list()
+                if quantity_list is not None:
                     dispatched = self._translate_list_aggregate_dispatch(
                         name, quantity_list, {"Quantity"},
                     )
@@ -3374,14 +4127,22 @@ class FunctionsMixin:
             # returned 0.30000000000000004 instead of the exact 0.3.
             _query_elems = self._static_list_element_types(arg)
             if _query_elems and _query_elems <= {"Integer", "Long", "Decimal"}:
-                wrapped = self._wrap_list_aggregate("list", source_sql)
-                if wrapped is not None:
-                    numeric_list = SQLFunctionCall(
-                        name="COALESCE",
-                        args=[wrapped, SQLArray(elements=[])],
-                    )
+                numeric_list = _query_element_list()
+                if numeric_list is not None:
                     dispatched = self._translate_list_aggregate_dispatch(
                         name, numeric_list, _query_elems,
+                    )
+                    if dispatched is not None:
+                        return _maybe_negate(dispatched)
+            # FHIR4-115: aggregates whose answer changes under de-duplication and that the LIST
+            # dispatcher can serve were handled above (through `_query_element_list`); the rest
+            # (AllTrue/AnyTrue/AllFalse/AnyFalse) keep the row aggregate, where de-duplication
+            # cannot change the answer.
+            if self._return_clause_deduplicates(arg):
+                _deduped = _query_element_list()
+                if _deduped is not None:
+                    dispatched = self._translate_list_aggregate_dispatch(
+                        name, _deduped, self._static_list_element_types(arg),
                     )
                     if dispatched is not None:
                         return _maybe_negate(dispatched)
@@ -3503,7 +4264,7 @@ class FunctionsMixin:
                             prefix=False,
                         ))],
                     )
-                    return SQLFunctionCall(name="len", args=[filtered])
+                    return self._count_non_null(filtered)
                 _list_agg = {
                     "sum": "sum", "avg": "avg", "median": "median",
                     "mode": "mode", "stddev": "stddev_samp",
@@ -3735,12 +4496,18 @@ class FunctionsMixin:
         is not a resource-backed definition. Used by list-position consumers
         (Indexer, method-form first()/last()) so the alias surfaces the whole
         list instead of a scalarized row (CQL 1.5 Appendix B Property/Query).
+
+        FHIR4-109: shared with every other consumer of the same define
+        (`_share_define_list`) — this aggregate was built once per consumer,
+        and it runs over a CTE whose row order is undefined, so two indexers of
+        the same resource define each got their own permutation of the list
+        (measured 87/200 executions disagreeing at ``threads=8``).
         """
         cte_name = self._definition_resource_cte_name(name)
         if cte_name is None:
             return None
         _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
-        return SQLSubquery(query=SQLSelect(
+        inline = SQLSubquery(query=SQLSelect(
             columns=[SQLFunctionCall(
                 name="list",
                 args=[SQLQualifiedIdentifier(parts=["sub", "resource"])],
@@ -3754,15 +4521,39 @@ class FunctionsMixin:
                 right=SQLQualifiedIdentifier(parts=[_outer_pid, "patient_id"]),
             ),
         ))
+        share = getattr(self, "_share_define_list", None)
+        if share is not None:
+            shared = share((name, "resource"), inline)
+            if shared is not None:
+                return shared
+        return inline
 
-    def _translate_first_last_over_cte(self, cte_name: str, first: bool) -> SQLExpression:
+    def _translate_first_last_over_cte(
+        self, cte_name: str, first: bool, define_name: str | None = None
+    ) -> SQLExpression:
         """First/Last over a resource-backed definition CTE (CQL Appendix B).
 
         Mirrors :meth:`_translate_first_last_over_retrieve` but sources the
         definition's CTE directly, so ``First(ObsList)`` extracts the first
         element of the per-patient resource list instead of a scalarized
         LIMIT-1 row.
+
+        FHIR4-109: the ``list(<rows>.resource)`` aggregate is materialized ONCE
+        per define (`_share_define_list`), like every other positional consumer
+        of it, so two First/Last consumers cannot see two different
+        permutations of the same define. Sharing is achieved by REUSING
+        ``_definition_resource_rows_list`` — the same per-patient list the
+        Indexer path uses — rather than building a fourth copy of the aggregate.
+        ``define_name`` is required to key it; without it the historical inline
+        shape is kept.
         """
+        if define_name is not None:
+            rows_list = self._definition_resource_rows_list(define_name)
+            if rows_list is not None:
+                return SQLFunctionCall(
+                    name="list_extract",
+                    args=[rows_list, SQLLiteral(value=1 if first else -1)],
+                )
         _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
         extracted = SQLFunctionCall(
             name="list_extract",
@@ -3789,9 +4580,25 @@ class FunctionsMixin:
     def _translate_coalesce(self, args: list) -> SQLExpression:
         """Translate CQL Coalesce with type compatibility handling.
 
-        CQL §22.6: Coalesce returns the first non-null argument.
-        When called with a single list argument, returns the first non-null element.
+        CQL §Coalesce returns the first non-null argument. When called with a
+        single list argument, returns the first non-null element.
+
+        The signature list is CLOSED and asymmetric (CQL 1.5 §4.1 / 2.0
+        Appendix B, identical in both): four scalar overloads of 2, 3, 4 and 5
+        arguments, plus one unbounded ``Coalesce<T>(arguments List<T>) T``.
+        The spec's own example spells out the consequence — "more than 5
+        inputs must be represented as list" — and the official fixture
+        ``CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs`` marks
+        that call ``invalid="semantic"``. A sixth SCALAR argument therefore
+        matches no overload (FHIR4-44; this supersedes the CQL-08
+        "variadic, no upper bound" reading).
         """
+        # Arity is a property of the CQL invocation, so it is checked on the
+        # authored argument count BEFORE the single-list expansion below: one
+        # list argument that expands to six SQL COALESCE arguments is the
+        # List<T> overload, not a six-scalar call.
+        _validate_coalesce_scalar_arity(len(args))
+
         def _coalesce_query_list(source: SQLSelect) -> SQLSubquery:
             if not source.columns:
                 return SQLSubquery(query=SQLSelect(columns=[SQLNull()], limit=1))
@@ -3920,8 +4727,30 @@ class FunctionsMixin:
 
         return SQLFunctionCall(name="COALESCE", args=args)
 
+    @staticmethod
+    def _count_non_null(filtered: SQLExpression) -> SQLExpression:
+        """``COALESCE(len(filtered), 0)`` — finish a Count over a list VALUE.
+
+        A null list counts 0 (official ``CountNullSource``): a stored null list define must not
+        surface NULL (FHIR4-75).
+        """
+        return SQLFunctionCall(
+            name="COALESCE", args=[SQLFunctionCall(name="len", args=[filtered]), SQLLiteral(value=0)]
+        )
+
+    def _is_static_null_operand(self, sql_expr: SQLExpression) -> bool:
+        """True when ``sql_expr`` is statically NULL (a null literal or the typed-null CASE of
+        ``(null as T)``)."""
+        return isinstance(sql_expr, SQLNull) or bool(self._is_static_null_case(sql_expr))
+
     def _translate_count(self, args: list) -> SQLExpression:
         """Translate CQL Count to SQL."""
+        # FHIR4-75: a statically null list has no elements — Count is 0
+        # (official CountNullSource). The typed-null CASE otherwise fell
+        # through to the row aggregate `COUNT(CASE ...)`, which breaks
+        # population SQL (patient_id outside GROUP BY).
+        if args and self._is_static_null_operand(args[0]):
+            return SQLLiteral(value=0)
         if args and isinstance(args[0], SQLFunctionCall) and args[0].name in ('fhirpath_text', 'fhirpath_scalar'):
             # fhirpath_text returns only the FIRST element of a multi-valued
             # path, and json_array_length over that scalar text is always
@@ -3981,6 +4810,82 @@ class FunctionsMixin:
             return SQLFunctionCall(name=func_name, args=args, distinct=use_distinct)
 
         return SQLFunctionCall(name="COUNT", args=args, distinct=False)
+
+    def _translate_empty_source(self, source_ast: Any, negated: bool = False) -> SQLExpression:
+        """CQL 1.5 §Empty: true when the list has no (non-null) element.
+
+        Shared by ``empty(X)``, ``X.empty()``, ``X is empty`` and ``X is not empty`` — the
+        operator did not exist and every spelling failed (a Catalog Error for the call forms,
+        an unknown-type error for ``is empty``, a ParseError for ``is not empty``).
+
+        A list VALUE answers ``list_count(x) = 0``: a null list stays null, as the spec says. A
+        row-shaped source (a query, a retrieve, an element-rows define) answers ``NOT EXISTS``.
+        """
+        from ...parser.ast_nodes import BinaryExpression, ExistsExpression, ListExpression
+        from ...parser.ast_nodes import ListTypeSpecifier
+
+        is_value = isinstance(source_ast, ListExpression) or (
+            isinstance(source_ast, BinaryExpression)
+            and source_ast.operator == "as"
+            and isinstance(source_ast.right, ListTypeSpecifier)
+        )
+        if not is_value:
+            is_value = self._stored_list_define_name(source_ast) is not None
+        value: Optional[SQLExpression] = None
+        if not is_value:
+            # WP-37: a list VALUE that arrives through a function or a parameter is read by
+            # content too. `NOT exists(X)` below answers TRUE for a null list, where the
+            # spec (and every spelling above) says null.
+            value = self._functional_list_value(source_ast)
+            is_value = value is not None
+        if is_value:
+            source = value if value is not None else self.translate(source_ast, usage=ExprUsage.SCALAR)
+            empty_test = SQLBinaryOp(
+                operator="=",
+                left=SQLFunctionCall(name="list_count", args=[source]),
+                right=SQLLiteral(value=0),
+            )
+            if negated:
+                return SQLUnaryOp(operator="NOT", operand=empty_test, prefix=True)
+            return empty_test
+        exists_sql = self._translate_exists_expression(ExistsExpression(source=source_ast))
+        if negated:
+            return exists_sql
+        return SQLUnaryOp(operator="NOT", operand=exists_sql, prefix=True)
+
+    def _functional_list_value(self, source_ast: Any) -> Optional[SQLExpression]:
+        """The list VALUE of a list parameter or a list-valued function result, else None.
+
+        Only pure expressions are probed — a list parameter (WP-33), a function call,
+        ``distinct``, a list set operation — because translating one has no row-source
+        side effect. Whatever is not a list value (a function over a query's rows)
+        answers None and keeps the ``NOT EXISTS`` reading of the caller.
+        """
+        from ...parser.ast_nodes import BinaryExpression, DistinctExpression, FunctionRef
+
+        if self._parameter_list_reference_ast(source_ast) is not None:
+            candidate = self.translate(source_ast, usage=ExprUsage.SCALAR)
+            return self._list_value_of_existence_source(candidate)
+        is_set_operation = (
+            isinstance(source_ast, BinaryExpression)
+            and getattr(source_ast, "operator", None) in ("union", "intersect", "except", "|")
+        )
+        if not isinstance(source_ast, (FunctionRef, DistinctExpression)) and not is_set_operation:
+            return None
+        candidate = self.translate(source_ast, usage=ExprUsage.SCALAR)
+        list_value = self._list_value_of_existence_source(candidate)
+        if list_value is None and isinstance(source_ast, DistinctExpression) and _is_null_expression(
+            candidate
+        ):
+            # `distinct` folds a null list to NULL when it is translated: it is still a null LIST.
+            return candidate
+        return list_value
+
+    def _translate_empty_pre(self, func: FunctionRef, translator) -> Optional[SQLExpression]:
+        """Pre-translate CQL ``empty(argument List<T>)`` (needs the AST argument)."""
+        if len(func.arguments) == 1:
+            return self._translate_empty_source(func.arguments[0])
+        return None
 
     def _translate_exists_func(self, args: list) -> SQLExpression:
         """Translate CQL exists() function."""
@@ -4338,6 +5243,10 @@ class FunctionsMixin:
 
     def _translate_simple_aggregate(self, sql_name: str, args: list) -> SQLExpression:
         """Translate a simple CQL aggregate (Sum, Avg) to SQL."""
+        # FHIR4-75: a statically null list has no elements — the result is null, never the row
+        # aggregate `SUM(NULL)` over the patient table.
+        if args and self._is_static_null_operand(args[0]):
+            return SQLNull()
         return SQLFunctionCall(name=sql_name, args=args)
 
     @staticmethod
@@ -4458,6 +5367,22 @@ class FunctionsMixin:
         arg = func.arguments[0]
         if not isinstance(arg, Identifier):
             return None
+        # FHIR4-70: a multi-row ELEMENT-ROWS define (`define Ids: ([Condition]
+        # C return C.id) X`, RowShape.PATIENT_MULTI_VALUE) is the mirror case
+        # of the stored-list define below: one CTE ROW PER ELEMENT rather than
+        # one row holding the whole list. The generic argument path lowered it
+        # to the scalar lookup `(SELECT sub.value ... LIMIT 1)` and
+        # LIST_EXTRACT CHARACTER-SLICED that VARCHAR ('c1' -> 'c'/'1') — a
+        # SILENT WRONG ANSWER. Materialize the whole per-patient element list
+        # (FHIR4-65 doctrine: the CONSUMER materializes, the define keeps its
+        # row CTE) and index into it. A list-valued define must never reach
+        # the string Indexer (CQL-12 EXPLORER `_is_string_index_source`).
+        _multi_row = self._multi_row_define_list(arg)
+        if _multi_row is not None:
+            idx = 1 if func.name.lower() == "first" else -1
+            return SQLFunctionCall(
+                name="LIST_EXTRACT", args=[_multi_row, SQLLiteral(value=idx)]
+            )
         meta = self.context.definition_meta.get(arg.name)
         if not (
             meta is not None
@@ -4823,8 +5748,8 @@ class FunctionsMixin:
 
     @staticmethod
     def _promote_fhirpath_text_deep(node):
-        """QA-020 helper: recursively rewrite 2-arg ``fhirpath_text`` calls
-        inside a materialized SQL tree to their list-valued
+        """QA-020 helper: rewrite 2-arg ``fhirpath_text`` calls in the VALUE
+        positions of a materialized SQL tree to their list-valued
         ``from_json(fhirpath(...), '["VARCHAR"]')`` projections.
 
         The CQL-19 `_list_operator_full_list_source` machinery aggregates
@@ -4832,17 +5757,25 @@ class FunctionsMixin:
         lowers to scalar ``fhirpath_text`` the aggregate yields a flat T[]
         instead of T[][]. Promoting each per-row projection to the
         list-valued form restores the nesting DuckDB's ``flatten()`` needs.
+
+        FHIR4-56: the walk is a VALUE-position walk, never a blind recursion.
+        A predicate is not a value — promoting ``fhirpath_text`` inside a
+        WHERE/ON/HAVING/ORDER BY/grouping slot hands a LIST to a consumer that
+        needs one scalar, which is how
+        ``STR_SPLIT(from_json(fhirpath(...)), '/')`` (NHSNAcuteCare /
+        NHSNGlycemicControl) and ``fhirpath_text(JSON[], 'reference')``
+        (CMS986) became Binder Errors. Only projection slots are promoted:
+        SELECT columns, their transparent wrappers (alias, COALESCE, cast,
+        CASE results, list/struct-preserving calls) and FROM-subqueries.
         """
         from ...translator.expressions._utils import _promote_fhirpath_text_list
         from ...translator.types import (
             SQLAlias,
-            SQLBinaryOp,
             SQLCase,
             SQLCast,
             SQLFunctionCall,
             SQLSelect,
             SQLSubquery,
-            SQLUnaryOp,
             SQLUnion,
         )
 
@@ -4854,6 +5787,11 @@ class FunctionsMixin:
         elif isinstance(node, SQLSubquery):
             node.query = FunctionsMixin._promote_fhirpath_text_deep(node.query)
         elif isinstance(node, SQLSelect):
+            # PROJECTION slots only. `where` / `having` / `order_by` /
+            # `group_by` / join ON-conditions are predicates: the value they
+            # carry never becomes a flattened element, and every scalar
+            # consumer that lives there (STR_SPLIT, LIST_EXTRACT, comparisons)
+            # breaks when handed a list.
             node.columns = [
                 (
                     SQLAlias(
@@ -4865,28 +5803,29 @@ class FunctionsMixin:
                 )
                 for c in node.columns
             ]
-            if node.where is not None:
-                node.where = FunctionsMixin._promote_fhirpath_text_deep(node.where)
             if node.from_clause is not None:
                 fc = node.from_clause
                 if isinstance(fc, SQLAlias):
                     fc.expr = FunctionsMixin._promote_fhirpath_text_deep(fc.expr)
                 else:
                     node.from_clause = FunctionsMixin._promote_fhirpath_text_deep(fc)
-        elif isinstance(node, SQLBinaryOp):
-            node.left = FunctionsMixin._promote_fhirpath_text_deep(node.left)
-            node.right = FunctionsMixin._promote_fhirpath_text_deep(node.right)
-        elif isinstance(node, SQLUnaryOp):
-            node.operand = FunctionsMixin._promote_fhirpath_text_deep(node.operand)
+            for join in node.joins or []:
+                if isinstance(join.table, SQLAlias):
+                    join.table.expr = FunctionsMixin._promote_fhirpath_text_deep(
+                        join.table.expr
+                    )
+                else:
+                    join.table = FunctionsMixin._promote_fhirpath_text_deep(join.table)
         elif isinstance(node, SQLCast):
             # EXP1-002: SQLCast's field is `expression` (not `operand`).
             node.expression = FunctionsMixin._promote_fhirpath_text_deep(node.expression)
         elif isinstance(node, SQLCase):
+            # Simple-CASE operand and THEN results are value positions; the
+            # WHEN conditions are predicates.
+            if node.operand is not None:
+                node.operand = FunctionsMixin._promote_fhirpath_text_deep(node.operand)
             node.when_clauses = [
-                (
-                    FunctionsMixin._promote_fhirpath_text_deep(cond),
-                    FunctionsMixin._promote_fhirpath_text_deep(res),
-                )
+                (cond, FunctionsMixin._promote_fhirpath_text_deep(res))
                 for cond, res in node.when_clauses
             ]
             if node.else_clause is not None:
@@ -5505,7 +6444,13 @@ class FunctionsMixin:
                 ))
         return op
 
-    def _translate_age_function(self, name: str, args: List[SQLExpression]) -> SQLExpression:
+    def _translate_age_function(
+        self,
+        name: str,
+        args: list[SQLExpression],
+        *,
+        birth_date: SQLExpression | None = None,
+    ) -> SQLExpression:
         """Translate AgeInYears/AgeInMonths/etc. per CQL §Age.
 
         Age operators are defined in terms of a duration calculation, so
@@ -5513,8 +6458,27 @@ class FunctionsMixin:
         birthDate below the operator precision yields an uncertainty
         interval rather than a crisp day-1-based value. AgeInYears and
         AgeInMonths use Today(); finer precisions use Now().
+
+        CQL 1.5 §22.21 defines ``AgeInYears()`` with NO argument: it is the
+        age of the patient in context. ``birth_date`` is for the METHOD
+        spelling over another Patient (``P.ageInYears()``, WP-29) and is
+        never filled from ``args``.
         """
         name_lower = name.lower()
+
+        # WP-29: the one-argument FUNCTION spelling `AgeInYears(birthDate)` is
+        # not a CQL operator either. It used to be accepted silently and
+        # answered the plausible thing (the age of that date today).
+        if args:
+            from ...errors import TranslationError as _TE
+
+            _display = "AgeIn" + name_lower[5:].title()
+            raise _TE(
+                f"CQL '{_display}' takes no argument: {_display}() is the age of "
+                f"the patient today. {_display}(birthDate) is not a CQL operator; "
+                f"the age of a given birth date today is "
+                f"Calculate{_display}(birthDate)."
+            )
 
         # Map to cqlDurationBetween precision units
         unit_map = {
@@ -5529,9 +6493,7 @@ class FunctionsMixin:
         }
         unit = unit_map.get(name_lower, "year")
 
-        if args:
-            birth_date = args[0]
-        else:
+        if birth_date is None:
             # Use the current Patient columns folded into _patients.
             self.context._needs_demographics = True
             _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
@@ -5595,14 +6557,25 @@ class FunctionsMixin:
             props.setdefault(current_def, ("birthDate", birth_date, "AgeIn" + unit.capitalize() + ("s" if not unit.endswith("s") else "")))
         return age_call
 
-    def _translate_age_at_function(self, name: str, args: List[SQLExpression]) -> SQLExpression:
+    def _translate_age_at_function(
+        self,
+        name: str,
+        args: list[SQLExpression],
+        *,
+        birth_date: SQLExpression | None = None,
+    ) -> SQLExpression:
         """
         Translate age calculation functions with explicit as_of date.
 
-        These functions call DuckDB UDFs directly:
-        - AgeInYearsAt(patient_resource, as_of_date)
-        - AgeInMonthsAt(patient_resource, as_of_date)
-        - AgeInDaysAt(patient_resource, as_of_date)
+        CQL 1.5 section 22.21: ``AgeInYearsAt(asOf DateTime)`` takes ONE argument
+        and is the age of the patient in context at that date. It lowers to the
+        ``CalculateAgeInYearsAt(birthDate, asOf)`` UDF with the context
+        patient's birth date. Any other arity is a typed ``TranslationError``
+        (WP-27): ``AgeInYearsAt(birthDate, asOf)`` is not a CQL operator.
+
+        ``birth_date`` overrides the context patient's birth date; the METHOD
+        spelling over another Patient passes that patient's birth date
+        (``P.ageInYearsAt(asOf)``, WP-29).
 
         In population mode this function uses birthday-aware age calculation
         from current Patient columns folded into the _patients CTE.
@@ -5620,15 +6593,16 @@ class FunctionsMixin:
 
         udf_name = udf_name_map.get(name.lower(), "AgeInYearsAt")
 
-        # Args should be (patient_resource, as_of_date)
-        # If only one arg provided, assume it's the as_of_date and use current resource
+        # CQL passes ONE argument, the as-of date; the patient is the one in
+        # context, whose birth date comes from the _patients CTE.
         if len(args) == 1:
             # Use current Patient columns folded into _patients for birthday-aware
             # age calculation. CQL §AgeAt: shorthand for CalculateAgeIn...At,
             # a duration calculation — the CalculateAgeIn*At UDFs implement
             # §22.21 uncertainty semantics (interval JSON for partial
             # birthDates) with the negative-age null convention.
-            self.context._needs_demographics = True
+            if birth_date is None:
+                self.context._needs_demographics = True
             calc_udf_map = {
                 "ageinyearsat": "CalculateAgeInYearsAt",
                 "ageinmonthsat": "CalculateAgeInMonthsAt",
@@ -5640,23 +6614,24 @@ class FunctionsMixin:
             }
             calc_udf_name = calc_udf_map.get(name.lower(), "CalculateAgeInYearsAt")
 
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
-            if _outer_pid == "_pt":
-                birth_date = SQLQualifiedIdentifier(parts=["_pt", "birth_date"])
-            else:
-                birth_date = SQLSubquery(query=SQLSelect(
-                    columns=[SQLQualifiedIdentifier(parts=["_pd", "birth_date"])],
-                    from_clause=SQLAlias(
-                        expr=SQLIdentifier(name="_patients"),
-                        alias="_pd",
-                    ),
-                    where=SQLBinaryOp(
-                        operator="=",
-                        left=SQLQualifiedIdentifier(parts=["_pd", "patient_id"]),
-                        right=SQLQualifiedIdentifier(parts=[_outer_pid, "patient_id"]),
-                    ),
-                    limit=1,
-                ))
+            if birth_date is None:
+                _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+                if _outer_pid == "_pt":
+                    birth_date = SQLQualifiedIdentifier(parts=["_pt", "birth_date"])
+                else:
+                    birth_date = SQLSubquery(query=SQLSelect(
+                        columns=[SQLQualifiedIdentifier(parts=["_pd", "birth_date"])],
+                        from_clause=SQLAlias(
+                            expr=SQLIdentifier(name="_patients"),
+                            alias="_pd",
+                        ),
+                        where=SQLBinaryOp(
+                            operator="=",
+                            left=SQLQualifiedIdentifier(parts=["_pd", "patient_id"]),
+                            right=SQLQualifiedIdentifier(parts=[_outer_pid, "patient_id"]),
+                        ),
+                        limit=1,
+                    ))
             age_at_call = SQLFunctionCall(
                 name=calc_udf_name,
                 args=[
@@ -5675,10 +6650,26 @@ class FunctionsMixin:
                 # S26 (item 7): 3-tuple (attr, value SQL, deriving operator).
                 props.setdefault(current_def, ("birthDate", birth_date, calc_udf_name))
             return age_at_call
-        elif len(args) >= 2:
-            patient_resource = args[0]
-            as_of_date = args[1]
-        else:
-            return SQLNull()
+        # WP-27: CQL 1.5 section 22.21 defines `AgeInYearsAt(asOf DateTime)` - ONE
+        # argument, the as-of date; the patient is the one in context. The
+        # branches that used to be here took the DuckDB UDF's calling convention
+        # `(patient_resource, as_of_date)` for a CQL signature. An author's
+        # `AgeInYearsAt(Patient.birthDate, @2020)` therefore handed a DATE where
+        # the patient resource was expected and answered null for every patient
+        # (the Python UDF crashed instead), and `AgeInYearsAt()` answered null.
+        # Neither is a CQL operator, so both are typed errors.
+        from ...errors import TranslationError as _TE
 
-        return SQLFunctionCall(name=udf_name, args=[patient_resource, as_of_date])
+        if args:
+            raise _TE(
+                f"CQL '{udf_name}' takes one argument, the as-of date: "
+                f"{udf_name}(asOf) is the age of the patient in context at that "
+                f"date. {udf_name}(birthDate, asOf) is not a CQL operator. To age "
+                f"any birth date use Calculate{udf_name}(birthDate, asOf)."
+            )
+        raise _TE(
+            f"CQL '{udf_name}' takes one argument, the as-of date: "
+            f"{udf_name}(asOf) is the age of the patient in context at that "
+            f"date. It has no zero-argument form; the patient's age today is "
+            f"{udf_name[:-2]}()."
+        )

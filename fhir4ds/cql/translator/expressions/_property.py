@@ -162,6 +162,12 @@ def _strip_primitive_value_segments(
     return ".".join(output)
 
 
+#: One path segment of a fused navigation (an identifier, never SQL or FHIRPath syntax).
+_NAVIGATION_SEGMENT = _re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: A decimal literal rendered as FHIRPath text.
+_NAVIGATION_NUMBER = _re.compile(r"-?[0-9]+(\.[0-9]+)?")
+
+
 class PropertyMixin:
     """Mixin providing FHIR property access and choice-type translations."""
 
@@ -441,6 +447,71 @@ class PropertyMixin:
         scalar references from query-source positions). Internal helpers
         below this point still take ``boolean_context`` as a bool; we derive
         it once here so they don't all need to change.
+
+        FHIR4-91: the RESULT is then MARKED when the source is a single element (see
+        ``_scalar_navigation_projection``).
+        """
+        return self._scalar_navigation_projection(
+            prop, self._translate_property_core(prop, usage)
+        )
+
+    def _scalar_navigation_projection(self, prop: Property, result: SQLExpression) -> SQLExpression:
+        """FHIR4-91: a navigation over ONE element is a SCALAR, and says so.
+
+        ``"Rows"[1].id``, ``First("Rows").id`` and ``(singleton from "Rows").id`` navigate a
+        single selected element, so the accessor is a scalar and the definition holds a
+        scalar (CQL 1.5 §17.6 Indexer returns ``T``, not ``List<T>``).
+
+        Three layers keyed on the node NAME/type alone and mistook it for a multi-valued FHIR
+        property — and the value looked right (``'c2'``) inside a one-element list, which is
+        exactly how it hid:
+
+        * the define-materialisation heuristic in ``translator.py`` rewrapped the bare
+          ``fhirpath_text`` body as ``from_json(fhirpath(...), '["VARCHAR"]')``, filing the
+          define ``List<Any>`` + ``stores_list_value``;
+        * the CQL-18 list-operator promotions (``_promote_fhirpath_text_list``) did the same
+          to operands, so ``Length("Rows"[1].id)`` was the LIST length (1) instead of 2;
+        * the FHIR4-72 hoist moved the operand into a value CTE typed ``List<Any>``, routing
+          ``"Rows"[1].id = 'c2'`` to the LIST equality macro over a VARCHAR
+          (``BinderException: array_length(VARCHAR)``).
+
+        The fix is ONE marker on the scalar accessor (``scalar_navigation``) that every one of
+        those sites honours, plus the META typed from the same cardinality rule in
+        ``inference.py::_single_element_cql_type`` (a define that selects one element is typed
+        as that element, ``String`` here, not ``List<Any>``/``Any``). The value expression is
+        NOT reshaped: an earlier revision wrapped it in ``CAST(... AS VARCHAR)`` to hide the
+        bare ``fhirpath_text`` from the heuristic, which became dead weight once the metadata
+        was typed and has been deleted.
+        """
+        from ._utils import _navigation_source_is_single_element
+
+        if not (
+            isinstance(result, SQLFunctionCall)
+            and result.name == "fhirpath_text"
+            and len(result.args) == 2
+        ):
+            return result
+        if not _navigation_source_is_single_element(prop.source):
+            return result
+        # FHIR4-111: the SELECTOR decides how many elements; the TAIL decides whether
+        # each of them is a list. `First(X).family` is a String, `First(X).given` is a
+        # List<String>, and an UNKNOWN tail keeps the list (dropping elements is a wrong
+        # answer; an unexpected list is a loud misuse).
+        from ._utils import _navigation_tail_is_multi_valued
+
+        if _navigation_tail_is_multi_valued(
+            self.context, prop, getattr(self, "_infer_cql_type", None)
+        ) is not False:
+            return result
+        result.scalar_navigation = True
+        return result
+
+    def _translate_property_core(
+        self, prop: Property, usage: ExprUsage = ExprUsage.LIST
+    ) -> SQLExpression:
+        """Translate a CQL property access to SQL (the accessor itself).
+
+        See ``_translate_property`` for the ``usage`` contract and the FHIR4-91 post-step.
         """
         boolean_context = usage in (ExprUsage.BOOLEAN, ExprUsage.EXISTS)
         path = prop.path
@@ -491,6 +562,15 @@ class PropertyMixin:
                 f"translate `([{_union_type}] union ...).{path}`. Rewrite using "
                 f"an explicit query alias over each retrieve."
             )
+
+        # FHIR4-107: `<navigation>.where(<field> = <literal>)` and whatever
+        # follows it is ONE FHIRPath navigation on the resource. Lowered step
+        # by step, the criterion became a bare SQL column (alias-less
+        # spelling: `Referenced column "url" not found`) or filtered nothing
+        # (alias spelling: it kept the FIRST element whenever ANY matched).
+        fused = self._translate_filtered_navigation_property(prop, boolean_context)
+        if fused is not None:
+            return fused
 
         # CQL-02 QA-003: fold member access on statically-known clinical
         # values (Code/Concept literals, named codes/concepts, ToConcept).
@@ -1616,6 +1696,21 @@ class PropertyMixin:
                     name=func_name,
                     args=[source_sql.args[0], SQLLiteral(value=combined)],
                 )
+        # FHIR4-111 item 4: a navigation over a LIST VALUE is one navigation of the whole
+        # list, not a navigation of a DuckDB list as if it were a JSON document.
+        # `(… return E.value).value` lowered to `fhirpath(VARCHAR[], 'value')`, which
+        # DuckDB rejects outright (`No function matches … fhirpath(VARCHAR[], VARCHAR)`).
+        # The list is re-serialised as JSON array TEXT — the form `fhirpath` takes — and
+        # the navigation runs over every element, which is exactly CQL's per-element
+        # property access. `.value` on an array of primitives is the identity the CQL
+        # FHIR-primitive accessor is.
+        from ._utils import _is_duckdb_list_sql, _json_array_text_from_list_values
+
+        if _is_duckdb_list_sql(source_sql):
+            return SQLFunctionCall(
+                name="fhirpath_bool" if func_name == "fhirpath_bool" else "fhirpath",
+                args=[_json_array_text_from_list_values(source_sql), SQLLiteral(value=path)],
+            )
         return SQLFunctionCall(
             name=func_name,
             args=[source_sql, SQLLiteral(value=path)],
@@ -1625,3 +1720,319 @@ class PropertyMixin:
         """Create a fhirpath UDF call, flattening nested fhirpath chains."""
         func_name = "fhirpath_bool" if boolean_context else "fhirpath_text"
         return self._flatten_fhirpath_source(resource_col, path, func_name)
+
+    # ------------------------------------------------------------------
+    # A filtered navigation is ONE navigation (FHIR4-107)
+    # ------------------------------------------------------------------
+
+    def _property_chain(self, expr: Any) -> Tuple[Any, list[str]]:
+        """``A.b.c`` -> ``(A, ['b', 'c'])``; anything else -> ``(expr, [])``."""
+        segments: list[str] = []
+        while isinstance(expr, Property):
+            segments.append(expr.path)
+            expr = expr.source
+        segments.reverse()
+        return expr, segments
+
+    def _filtered_navigation(self, node: Any) -> tuple[SQLExpression, str] | None:
+        """``<path>.where(<predicate>)`` evaluated ONCE on the resource it starts from.
+
+        ``node`` is a query whose only clause is a ``where`` over a plain property chain
+        rooted at a resource (``Patient.extension A where A.url = '...'``, with or without
+        an alias), optionally wrapped in ``First``/``Last``/``singleton from``. Returns the
+        resource's SQL and the FHIRPath navigation, or None for any other shape, in which
+        case the caller keeps the general lowering.
+
+        FHIR4-107: without this the query lowered each step separately. The criterion
+        ``url = '...'`` became a bare SQL column (``Binder Error: Referenced column "url"
+        not found``), and the alias spelling answered with the FIRST extension whenever ANY
+        matched, because the filter ran on the un-filtered collection.
+        """
+        position = ""
+        # FHIR4-111 item 3: `select(<field>)` is a FHIRPath function over the same
+        # navigation, so folding it here gives EVERY consumer (property tail, `exists`,
+        # `count`, the list form) one call. Lowered separately the projection became
+        # `LIST_SELECT(<list>, value)` and resolved `value` as a bare SQL column.
+        projections: list[str] = []
+        while isinstance(node, (FunctionRef, MethodInvocation)):
+            # ``First(X)`` and ``X.first()`` are the same expression; so are Last/last.
+            if isinstance(node, FunctionRef):
+                name = node.name.lower()
+                inner = node.arguments[0] if len(node.arguments) == 1 else None
+                arguments = node.arguments
+            else:
+                name = node.method.lower()
+                inner = node.source if not node.arguments else None
+                arguments = node.arguments
+            if name == "select":
+                projection = (
+                    self._navigation_projection_text(arguments[0])
+                    if len(arguments) == 1
+                    else None
+                )
+                if projection is None or not isinstance(node, MethodInvocation):
+                    return None
+                projections.append(f".select({projection})")
+                node = node.source
+                continue
+            if name == "first" or name == "singleton from" or name == "singletonfrom":
+                position = ".first()"
+            elif name == "last":
+                position = ".last()"
+            else:
+                return None
+            if inner is None:
+                return None
+            node = inner
+        if not isinstance(node, Query) or node.where is None:
+            return None
+        # Any other clause makes the query more than a filter.
+        if any(
+            getattr(node, _clause, None)
+            for _clause in (
+                "return_clause", "sort", "with_clauses", "let_clauses", "relationships", "aggregate",
+            )
+        ):
+            return None
+        source = node.source
+        if isinstance(source, list):
+            if len(source) != 1:
+                return None
+            source = source[0]
+        if not isinstance(source, QuerySource):
+            return None
+        root, segments = self._property_chain(source.expression)
+        if not segments:
+            return None
+        root_sql = self._navigation_root_sql(root)
+        if root_sql is None:
+            return None
+        predicate = self._filtered_navigation_predicate(
+            node.where.expression, source.alias or "$this"
+        )
+        if predicate is None:
+            return None
+        # Outermost wrapper first when unwound, so read them back in reverse.
+        suffix = "".join(reversed(projections))
+        return root_sql, ".".join(segments) + f".where({predicate})" + suffix + position
+
+    def _navigation_root_sql(self, root: Any) -> SQLExpression | None:
+        """The resource a filtered navigation starts from.
+
+        The context resource (``Patient``) or an alias of a retrieve (``C`` in
+        ``[Coverage] C where ...``). An alias bound to an expression is not a resource
+        column, so it is left to the general lowering.
+        """
+        if not isinstance(root, Identifier) or root.quoted:
+            return None
+        if root.name in (getattr(self.context, "includes", None) or {}):
+            return None
+        symbol = self.context.resolve_symbol(root.name)
+        if symbol is not None and symbol.symbol_type == "alias":
+            if symbol.table_alias:
+                return SQLQualifiedIdentifier(parts=[symbol.table_alias, "resource"])
+            return None
+        return self.translate(root, usage=ExprUsage.SCALAR)
+
+    def _filtered_navigation_predicate(self, criterion: Any, alias: str) -> str | None:
+        """A ``where`` criterion as FHIRPath text; None when it needs more than FHIRPath.
+
+        Only a field of the filtered element compared with a literal is rendered
+        (``url = '…'``, ``system != '…'``), combined with ``and`` / ``or`` / ``not``.
+        The field is spelled against the element itself, so the same text serves the
+        alias and the alias-less spelling.
+        """
+        comparison = self._navigation_comparison(criterion, alias)
+        if comparison is not None:
+            return "{} {} {}".format(*comparison)
+        equivalence = self._navigation_equivalence(criterion, alias)
+        if equivalence is not None:
+            return equivalence
+        if not isinstance(criterion, BinaryExpression):
+            operator = (getattr(criterion, "operator", "") or "").strip().lower()
+            if isinstance(criterion, UnaryExpression) and operator == "not":
+                return self._negated_navigation_predicate(criterion.operand, alias)
+            return None
+        operator = (criterion.operator or "").strip().lower()
+        if operator in ("and", "or"):
+            left = self._filtered_navigation_predicate(criterion.left, alias)
+            right = self._filtered_navigation_predicate(criterion.right, alias)
+            return f"({left}) {operator} ({right})" if left and right else None
+        return None
+
+    def _navigation_equivalence(self, node: Any, alias: str) -> str | None:
+        """``<field> ~ '<string>'`` / ``!~`` as a FHIRPath equivalence predicate.
+
+        FHIR4-111 item 6. FHIR4-107 deliberately left ``~``/``!~`` unrendered, which kept
+        the step-by-step lowering: a Binder Error in the alias-less spelling and the FIRST
+        element's answer in the alias spelling. CQL 1.5 §Equivalent for Strings is
+        case-insensitive WITH whitespace normalized (the SQL lowering is
+        ``trim(regexp_replace(lower(x), '\\s+', ' '))``); FHIRPath ``~`` is case-insensitive
+        but does NOT normalize whitespace. Rendering the field through the same two
+        normalizations FHIRPath can express (collapse runs to one space, then trim) makes
+        the two definitions agree, and the equivalence operator supplies the case folding.
+
+        Only STRING literals are rendered: CQL's other ``~`` signatures (Quantity tolerance,
+        Code/Concept) have no FHIRPath equivalent here, so those keep the previous lowering.
+        """
+        if not isinstance(node, BinaryExpression):
+            return None
+        operator = (node.operator or "").strip().lower()
+        if operator not in ("~", "!~"):
+            return None
+        field = self._navigation_field(node.left, alias)
+        literal = self._navigation_string_literal(node.right)
+        if field is None or literal is None:
+            field = self._navigation_field(node.right, alias)
+            literal = self._navigation_string_literal(node.left)
+        if field is None or literal is None:
+            return None
+        normalized = " ".join(literal.split())
+        from ...translator.fhirpath_builder import escape_fhirpath_string_literal
+
+        rendered_literal = f"'{escape_fhirpath_string_literal(normalized)}'"
+        normalized_field = f"{field}.replaceMatches('\\\\s+', ' ').trim()"
+        return f"{normalized_field} {operator} {rendered_literal}"
+
+    def _navigation_string_literal(self, node: Any) -> str | None:
+        """A string ``Literal``'s VALUE (unquoted); None for any other literal."""
+        if not isinstance(node, Literal):
+            return None
+        kind = (getattr(node, "type", None) or "").lower()
+        if isinstance(node.value, str) and kind in ("string", ""):
+            return node.value
+        return None
+
+    def _negated_navigation_predicate(self, node: Any, alias: str) -> str | None:
+        """``not (<criterion>)`` by negating the criterion itself.
+
+        The negation is rewritten rather than spelled ``not(...)``: FHIRPath ``not`` is a
+        function of a singleton, and inside ``where`` the engine answers nothing for it.
+        """
+        if isinstance(node, UnaryExpression) and (node.operator or "").strip().lower() == "not":
+            return self._filtered_navigation_predicate(node.operand, alias)
+        comparison = self._navigation_comparison(node, alias)
+        if comparison is not None:
+            field, operator, literal = comparison
+            return f"{field} {'=' if operator == '!=' else '!='} {literal}"
+        if isinstance(node, BinaryExpression):
+            operator = (node.operator or "").strip().lower()
+            if operator in ("and", "or"):
+                left = self._negated_navigation_predicate(node.left, alias)
+                right = self._negated_navigation_predicate(node.right, alias)
+                flipped = "or" if operator == "and" else "and"
+                return f"({left}) {flipped} ({right})" if left and right else None
+        return None
+
+    def _navigation_comparison(self, node: Any, alias: str) -> tuple[str, str, str] | None:
+        """``<field> = <literal>`` with the literal on either side as ``(field, op, literal)``."""
+        if not isinstance(node, BinaryExpression):
+            return None
+        operator = (node.operator or "").strip().lower()
+        if operator not in ("=", "!=", "<>"):
+            return None
+        field = self._navigation_field(node.left, alias)
+        literal = self._navigation_literal(node.right)
+        if field is None or literal is None:
+            field = self._navigation_field(node.right, alias)
+            literal = self._navigation_literal(node.left)
+        if field is None or literal is None:
+            return None
+        return field, "!=" if operator == "<>" else operator, literal
+
+    def _navigation_field(self, node: Any, alias: str) -> str | None:
+        """A property of the filtered element: ``url``, ``coding.code``, ``$this.url``."""
+        if isinstance(node, Identifier) and not node.quoted:
+            # Unqualified fields are relative to the element in FHIRPath `where`, which is
+            # exactly what the alias-less CQL spelling means.
+            return node.name if alias == "$this" else None
+        root, segments = self._property_chain(node)
+        if not isinstance(root, Identifier) or root.name != alias or not segments:
+            return None
+        if any(not _NAVIGATION_SEGMENT.fullmatch(segment) for segment in segments):
+            return None
+        return ".".join(segments)
+
+    def _navigation_literal(self, node: Any) -> str | None:
+        """A CQL literal as FHIRPath text; None for anything that is not a literal."""
+        if not isinstance(node, Literal):
+            return None
+        value = node.value
+        kind = (getattr(node, "type", None) or "").lower()
+        if isinstance(value, bool) or kind == "boolean":
+            return "true" if value is True or value == "true" else "false"
+        if kind == "string" and isinstance(value, str):
+            from ...translator.fhirpath_builder import escape_fhirpath_string_literal
+
+            return f"'{escape_fhirpath_string_literal(value)}'"
+        if isinstance(value, (int, float)) and kind in ("integer", "long", "decimal"):
+            return repr(value)
+        if kind == "decimal" and _NAVIGATION_NUMBER.fullmatch(str(value)):
+            return str(value)
+        return None
+
+    def _filtered_navigation_list(self, node: Any) -> SQLFunctionCall | None:
+        """The filtered navigation as the list-returning ``fhirpath`` UDF."""
+        split = self._filtered_navigation(node)
+        if split is None:
+            return None
+        root_sql, navigation = split
+        call = SQLFunctionCall(name="fhirpath", args=[root_sql, SQLLiteral(value=navigation)])
+        # FHIR4-111 item 1: the caller (a define body, `_translate_query`) must know the
+        # result is the LIST of matching elements, not a row query.
+        call.filtered_navigation_list = True
+        return call
+
+    def _navigation_projection_text(self, node: Any) -> str | None:
+        """A ``select(…)`` projection as FHIRPath text: ``value``, ``coding.code``, ``$this``."""
+        if isinstance(node, Identifier) and not node.quoted:
+            if node.name == "$this":
+                return "$this"
+            return node.name if _NAVIGATION_SEGMENT.fullmatch(node.name) else None
+        root, segments = self._property_chain(node)
+        if not isinstance(root, Identifier) or not segments:
+            return None
+        if any(not _NAVIGATION_SEGMENT.fullmatch(segment) for segment in segments):
+            return None
+        return ".".join(segments)
+
+    def _translate_filtered_navigation_property(
+        self, prop: Property, boolean_context: bool
+    ) -> SQLExpression | None:
+        """``<filtered navigation>.a.b`` (also around ``First``/``Last``) as ONE navigation."""
+        segments: list[str] = []
+        node: Any = prop
+        while isinstance(node, Property):
+            segments.append(node.path)
+            node = node.source
+        segments.reverse()
+        split = self._filtered_navigation(node)
+        if split is None:
+            return None
+        root_sql, navigation = split
+        call: SQLExpression = SQLFunctionCall(
+            name="fhirpath_text", args=[root_sql, SQLLiteral(value=navigation)]
+        )
+        for index, segment in enumerate(segments):
+            call = self._make_fhirpath_call(
+                call, segment, boolean_context and index == len(segments) - 1
+            )
+        return call
+
+    def _translate_filtered_navigation_exists(self, source: Any) -> SQLExpression | None:
+        """``exists (<filtered navigation>.a.b)`` as one ``fhirpath_bool``."""
+        segments: list[str] = []
+        node: Any = source
+        while isinstance(node, Property):
+            segments.append(node.path)
+            node = node.source
+        segments.reverse()
+        split = self._filtered_navigation(node)
+        if split is None:
+            return None
+        root_sql, navigation = split
+        if segments:
+            navigation += "." + ".".join(segments)
+        return SQLFunctionCall(
+            name="fhirpath_bool", args=[root_sql, SQLLiteral(value=f"{navigation}.exists()")]
+        )

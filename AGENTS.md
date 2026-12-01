@@ -107,6 +107,37 @@ CMS integration tests that need include resolution should use
 libraries such as `FHIRHelpers`, `QICoreCommon`, `Status`, `Hospice`, `SDE`,
 `AHA`, and `AdultOutpatientEncounters` are exercised instead of skipped.
 
+### ML Tests Run in a Child Process (FHIR4-103, 2026-11-28)
+
+A test module that imports the native ML stack (torch, faiss, spaCy, …) must carry
+`pytest.mark.ml` at module level (`pytestmark = [pytest.mark.integration, pytest.mark.ml]`).
+The plugin `fhir4ds/cql/tests/integration/ml_isolation.py` then runs that module in a CHILD
+pytest process — one child to list its tests, one per run — so the parent process never imports
+it. An ABI-broken stack in this workspace surfaces as a segfault or a `MemoryError` at some later
+allocation, i.e. inside whichever unrelated test allocates next, which reads as a defect in code
+that is merely nearby.
+
+- A crash is reported, never swallowed. Tests the child did not report FAIL with the reason the
+  child stopped (`Segmentation fault`, `Aborted`, `Fatal Python error`, exit status 139/134,
+  "produced no results", timeout). An ML test can no longer end the session or raise
+  `INTERNALERROR`.
+- `--ml-in-process` turns the isolation off; `--ml-child-timeout` bounds one child (default
+  1800 s). There are no retries. Under `--ml-in-process` exactly one test is skipped by design
+  (the self-test that the parent never imports an ML module), so a whole-directory run reports
+  271 passed / 6 skipped instead of 272 / 5.
+- The abort in a shared process is intermittent: across two sessions the whole directory with the
+  isolation off aborted once (exit 134) and passed once. The isolation is justified by the
+  hazard, not by a rate; do not quote either run as one.
+- `conftest.py` in that directory re-exports the plugin's hooks by name. pytest rejects
+  `pytest_plugins` in a non-top-level conftest when the run starts from the repo root (what CI
+  does) although it accepts it when the run starts inside the directory.
+- `pytester` points `HOME` at its own temporary directory, so an inner Python loses a pytest that
+  is installed in the user site; a test that uses `runpytest_subprocess` must put pytest's own
+  directory on `PYTHONPATH`.
+- Two test files with the same basename in directories that are not packages break bare
+  `python -m pytest` collection (FHIR4-110): run `python3 -m pytest --collect-only -q` from the
+  repo root before every push.
+
 ### Source Adapter SQL Safety
 
 Source adapters must quote identifiers and string literals separately. Use
@@ -516,16 +547,59 @@ runtime-identical to its DateTime promotion — representation only, NOT A BUG.
 Division-by-zero nulls feed Coalesce correctly on both engines
 (Coalesce(P.multipleBirthInteger / 0, 42) -> 42 through real retrieves).
 
-CQL-08 nullological doctrine (SKEPTIC, 2026-08-20): CQL 1.5 §Coalesce is
-variadic with NO upper bound — the former 2..5 scalar-arity cap (translator
-`_translate_coalesce` and public UDF `Coalesce` in `udf/logical.py`) was a
-spec violation and is removed; `<2` scalar args still rejects (single-arg is
-the Appendix B `List<T>` overload). Coalesce static operands mixing
-String-family with Integer/Long/Decimal now raise a uniform TranslationError
-in either order (spec: arguments implicitly castable to a common type;
-DuckDB's COALESCE binder was order-dependent). NOT A BUG registry:
-IsTrue/IsFalse on non-Boolean operands return false (never null, no SQL
-truthiness — pinned by test_cql_infix_is_true_false_rejects_sql_truthiness);
+CQL-08 nullological doctrine (SKEPTIC, 2026-08-20; Coalesce arity SUPERSEDED
+by FHIR4-44, 2026-11-24): Coalesce static operands mixing String-family with
+Integer/Long/Decimal raise a uniform TranslationError in either order (spec:
+arguments implicitly castable to a common type; DuckDB's COALESCE binder was
+order-dependent). `<2` scalar args rejects (single-arg is the Appendix B
+`List<T>` overload).
+
+**COALESCE SCALAR ARITY IS CAPPED AT FIVE (FHIR4-44, 2026-11-24) — this
+supersedes the CQL-08 SKEPTIC conclusion "variadic with NO upper bound".**
+The CQL-08 session read §Coalesce prose ("first non-null result in a list of
+arguments") and concluded the former 2..5 scalar-arity cap was a spec
+violation; it was not. Appendix B §Coalesce declares a CLOSED signature list,
+verbatim and identically in CQL 1.5
+(https://cql.hl7.org/2019May/09-b-cqlreference.html §4.1) and the current 2.0
+R2 STU 1 (https://cql.hl7.org/09-b-cqlreference.html#coalesce):
+
+    Coalesce<T>(argument1 T, argument2 T) T
+    Coalesce<T>(argument1 T, argument2 T, argument3 T) T
+    Coalesce<T>(argument1 T, argument2 T, argument3 T, argument4 T) T
+    Coalesce<T>(argument1 T, argument2 T, argument3 T, argument4 T, argument5 T) T
+    Coalesce<T>(arguments List<T>) T
+
+— four scalar overloads (2..5) and ONE unbounded list overload. The spec's own
+example supplies the consequence: `define CoalesceError: Coalesce(null, 15,
+null, null, null, null) // more than 5 inputs must be represented as list`,
+and the official fixture
+`CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` marks that call
+`invalid="semantic"`. So a sixth SCALAR argument matches no signature and is a
+SEMANTIC error, not a runtime null and not a valid call.
+
+Implemented in both surfaces at the AUTHORED-CQL-argument boundary (so one
+list argument that expands into six SQL `COALESCE` arguments is still the list
+overload):
+`_functions.py::_validate_coalesce_scalar_arity` (module constant
+`_COALESCE_MAX_SCALAR_ARITY = 5`, called from `_translate_function_ref`'s
+coalesce branch and again at the `_translate_coalesce` choke point) and
+`udf/logical.py::Coalesce` (`_COALESCE_MAX_SCALAR_ARITY` for the public UDF —
+the C++ extension registers only the legacy `logicalCoalesce`, so the Python
+UDF is the authority on both connections). Message text: "Coalesce has no
+scalar overload with more than 5 inputs (got N): ... represent more than 5
+inputs as a list". Invariants preserved: `Coalesce(List<T>)` unbounded (6, 9,
+N elements), `<2` scalar args rejects, and one-list→six-SQL-args stays legal.
+Official gate 2035/2043 → **2036/2043** with exactly
+`CoalesceMoreThanFiveArgs` flipping; DQM qi-core 47/47 and us-core 73/73
+unchanged (no 6+ scalar `Coalesce` exists in either corpus — re-verified with a
+paren-balanced scan, not a line grep). Pinned by
+`test_nullological_parity.py::test_cql_coalesce_scalar_arity_capped_at_five_fhir4_44`
+plus the amended arity/value tests in that file. Do not re-assert "variadic
+with no upper bound" without re-reading the signature list AND the example.
+
+CQL-08 NOT A BUG registry: IsTrue/IsFalse on non-Boolean operands return false
+(never null, no SQL truthiness — pinned by
+test_cql_infix_is_true_false_rejects_sql_truthiness);
 the `IsNotNull` function macro is a harmless superset of the spec's
 `is not null` operator form. Expression-level Coalesce(all-null) defines stay
 NULL — only population membership SQL applies the CQL-04 null→FALSE encoding.
@@ -856,6 +930,46 @@ interval-boundary helper `_precision_aware_compare` MUST pass
 `combined_seconds_ms=False` because official fixture DateTimeIncludedInNull
 pins interval-boundary second-vs-ms mismatch as uncertain (fixtures outrank
 prose); extension rebuilt/deployed md5 10eaecdb10d3e8fca597078fc94c999e;
+AMUX-171 REFINEMENT (2026-11-24): that `False` applies to DATE/DATETIME
+bounds ONLY. §Time says the combined-.0 rule "is true of all comparison
+operations for time values ... or when comparison is performed as part of
+other operations such as interval meets and overlaps", so
+`_precision_aware_compare` now passes `combined_seconds_ms` = both operands
+are TIME-only (`_is_time_only_text`). Consequence: cql-tests PR #184's
+`Interval[@T12:00:00.001, @T21:59:59.999] properly includes @T12:00:00` is
+FALSE (was null; the point reads 12:00:00.000, before the closed start) and
+Time interval `=`/`~` across second-vs-millisecond bounds are TRUE (were
+null/false). DateTimeIncludedInNull and the `millisecond of @T12:00:00 →
+null` precision fixtures are unchanged referees. The sibling LIST-ELEMENT gap
+was FIXED by FHIR4-34 (2026-11-24): `cqlDateTimeEqualListElement` /
+`cqlDateTimeEquivalentListElement` (`udf/datetime.py`) and
+`CqlDateTimeEqualListElementFunc` / the new
+`CqlDateTimeEquivalentListElementFunc` (`cql_extension.cpp`) now pass
+`combined_seconds_ms` = both operands TIME-only, exactly like
+`_precision_aware_compare` above, so `{@T15:59:59.999} properly includes
+@T15:59:59` is FALSE (fixtures ProperContainsTimeNull / ProperInTimeNull,
+version 1.0) and `{@T15:59:59} contains @T15:59:59.000` is TRUE, while
+DateTime/DATE list elements keep the second-vs-ms uncertainty. Both names are
+in `_PYTHON_PREFERRED_CPP_CONFLICTS` so the desktop conformance gate carries
+the rule without waiting for a rebuild, and `run_cql.py` went 2026 -> 2028
+(the two fixtures). The bundled C++ engine still needs a rebuild
+(REBUILD REQUIRED, then delete
+`test_list_part2_parity.py::_NO_PYTHON_LIST_TIME_MS_STALE` /
+`_NO_PYTHON_FUNCTION_ABSENT`; before this fix the no-Python surface also
+lacked `cqlDateTimeEquivalentListElement` entirely, so temporal `~contains`
+/ `~in` was a Catalog error there). REMAINING GAP (own card):
+`<point> in <Interval>` over literal Time bounds
+lowers to raw SQL BETWEEN (`_translate_in_op`), which compares
+lexicographically, so `@T12:00:00 in Interval[@T12:00:00.000,
+@T21:59:59.999]` is FALSE where it should be TRUE; routing that block
+through `intervalContains` is a translator change with DQM blast radius.
+The interval-surface C++ rebuild has since LANDED
+(`extensions/cql/src/cql/interval.cpp`,
+`Interval::properly_contains_point_nullable`; commit 87bece82a55 dropped
+`test_interval_part2_parity.py::_NO_PYTHON_TIME_MS_STALE` once the bundled
+bundles were rebuilt), so the no-Python/WASM surface now agrees with the
+Time rule for interval bounds — the list-element rebuild above is the
+remaining one;
 (4) Ratio `.numerator`/`.denominator` carry Quantity typing into arithmetic
 dispatch (`_is_cql_quantity_expr` via `_static_source_cql_type`, ToRatio-aware)
 so `.numerator + 5 'mg'` routes to quantity_add, not dateAddQuantity;
@@ -1245,6 +1359,32 @@ birthDates (documented day-1 convention) rather than intervals.
 
 ### CQL Interval Operator Boundaries
 
+**FHIR4-47 (2026-11-25): native interval-bound comparison must answer like the
+Python authority.** `IntervalOverlapsFunc` decided overlaps with a per-bound
+uncertainty-RANGE model (expand each bound to `[value, high-boundary-of-its-
+precision]`, ask whether the ranges provably touch). That model reports NULL
+for any two SAME-precision bounds landing on the same day/month/year —
+`Interval[@2026-01-01, @2026-01-01] overlaps Interval[@2026-01-01,
+@2026-12-31]` is TRUE — and a determined TRUE where the fixtures pin
+uncertainty. Two fixes: (1) `intervalFromBounds` (cql_extension.cpp) now
+normalizes DuckDB's space-separated TIMESTAMP rendering
+(`'2026-01-01 00:00:00'` → `'2026-01-01T00:00:00.000'`), mirroring
+`udf/interval.py::_normalize_timestamp_bound`, so a TIMESTAMP-derived bound
+keeps millisecond precision instead of reading as SECOND precision against a
+millisecond peer; (2) the overlap/before/after decision routes through ONE
+precision- and offset-aware bound ordering (`cql::compare_bounds_nullable`,
+formerly file-static `compare_interval_order_nullable`) that adds the
+AMUX-165/#datetime-2 assumed evaluation-request offset for mixed-precision
+pairs carrying an explicit `±hh:mm`, the Date→midnight promotion, and treats a
+trailing `Z` as offset-less exactly as `_normalize_datetime_str` does. Pinned
+uncertainty is preserved: DATE/DATETIME second-vs-millisecond stays NULL
+(DateTimeIncludedInNull), the §Time combined-ms rule (AMUX-171) is untouched,
+and both comparisons are evaluated before combining so a known-false side never
+short-circuits an undecided one (the Python authority's order). Residual known
+gap: the native tri-state still compares AUTHORED bounds with a closure rule
+while Python compares open bounds through their effective successors, so
+open-bound intervals combined with mixed precision can still diverge.
+
 **Hardened in CQL-16 EXPLORER campaign launch (2026-08-22).** Two
 native-only dual-engine bugs: (1) `BoundValue::compare` in
 extensions/cql/src/cql/interval.cpp returned incomparable (-2) for
@@ -1446,7 +1586,15 @@ scalar before the macro's type-guard `error()` can fire). Guard lives in the
 Combine lowering step of `expressions/_functions.py`; supported sources (literal
 lists, typed-null lists, folded query subqueries, `list_apply` row shapes) are
 unaffected. Root dependency remains the deferred modelinfo chained-typing debt
-(ARCH-001). Also verified conformant this launch: Unicode (codepoint-counted
+(ARCH-001).
+NARROWED by WP-26 (2026-11-28): the guard applies to a navigation that holds at
+most ONE element (`Patient.gender`), decided by the FHIR4-89 typing — not to
+`First([Patient]).name.given`, which IS the patient's list of given names; the
+truncation that made it a scalar was the defect, and `Combine` joins it now. The
+value is pinned by `test_string_operator_parity.py::
+test_cql_string_combine_over_the_first_patients_names_joins_them_all` and the
+typed error by `::test_cql_string_combine_single_valued_navigation_fails_typed`
+(the former `test_cql_string_combine_scalar_fhirpath_source_fails_typed`). Also verified conformant this launch: Unicode (codepoint-counted
 `Length`/`Indexer`/`Substring`/`PositionOf`/`LastPositionOf`, ICU-less
 `Upper('naïve')='NAÏVE'`), regex anchors/alternation/quantifiers/empty-match
 replace/split, and `Split` with a null separator (spec-silent; returns the
@@ -2958,8 +3106,8 @@ The v0.0.14 campaign closed the **Catalog-Error class** (10 translator-reachable
 Python-only UDFs; FDD explicitly said "No TS-macro fallbacks ... none exist
 today; do not add"). Functions that already had a `cql-macros.ts` fallback were
 never audited, so a name-only macro-sync contract
-(`fhir4ds/operations/tests/test_macro_sync.py`, `BROWSER_MACRO_GAP_ALLOWLIST`)
-could not see semantic drift.
+(`fhir4ds/operations/tests/test_macro_sync.py`, `BROWSER_MACRO_GAP_ALLOWLIST` — removed
+by WP-1, which generates the bundle) could not see semantic drift.
 
 - **Fixed:** `ToDate`. Desktop `register()` shadows the name with a Python UDF
   returning validated `VARCHAR`; the browser macro was `CAST(x AS DATE)`
@@ -3044,6 +3192,39 @@ AFTER entering a lesson (~40-60s CDN pyodide init). Residuals owned elsewhere:
 fhirpath test_math_parity one.ln()/zero.sqrt() cpp-bool-False vs py-bool-None
 is source-level (the 0.0.13 deployed binary predated the Aug-26 evaluator.cpp
 edit; the v0.0.14 wasm/native rebuild exposed it — FP-11 chunk owner).
+
+## Browser ValueSet cache — seed it or the answer is silently WRONG (FHIR4-49)
+
+`in_valueset` / `fhirpath_in_valueset` never read a SQL table: they read the C++
+process-global `g_valueset_cache`, which only `cql_valueset_cache_add(...)`
+fills. An unseeded url makes every valueset retrieve return SQL NULL, so
+populations read as EMPTY rather than erroring — the worst possible failure for
+a measure demo. There is no warn-once log on that path (the only C++
+diagnostics are the `FHIR4DS_PROFILE_CPP_VALUESET`-gated counters behind
+`cql_valueset_profile_json()`, which never reaches a browser console), so the
+signal has to come from the app.
+
+One implementation, `web/shared/valuesetBridge.ts`, used by all four apps
+(`web/cql-cleanroom/src/lib/valuesetBridge.ts` is a re-export; do not fork):
+
+- `valuesetToRows` / `seedValuesetCache` — flatten FHIR `ValueSet` resources and
+  stage them through `cql_valueset_cache_clear/add`. Empty ValueSets seed a
+  sentinel code so membership is deterministically FALSE, never NULL.
+- `collectValuesetUrls` / `missingValuesetUrls` — read the url literals out of
+  the generated SQL's membership calls, which is exactly the set the query needs
+  loaded.
+- `valuesetWarningMessage` — the shared phrasing for the loud fallback.
+
+Wiring: cleanroom seeds from `DatasetSpec.valueset_resources`; wasm-demo seeds
+at engine init from the dataset's `ValueSet` resources (demo sets live in
+`src/lib/sample-valuesets.ts`) and banners when the generated SQL references an
+unseeded url; cql-clinic re-seeds per lesson bundle and banners the same way.
+Both banners are `[data-testid="valueset-cache-warning"]` and are pinned by
+Playwright (`web/wasm-demo/tests/e2e/valueset-cache.spec.ts`,
+`web/cql-clinic/tests/e2e/valueset-cache.spec.ts`).
+
+`web/viewing-room` is NOT affected: it translates ViewDefinition/SQLQuery only
+and never emits a valueset membership call.
 
 ## WASM / Pyodide Release Checklist
 
@@ -6005,9 +6186,14 @@ go through `_render_set_operands`.
 Note: `collapse_intervals` / `collapse_intervals_per` are in
 `_PYTHON_PREFERRED_CPP_CONFLICTS`, so the Python UDFs above are the desktop
 authority and carry the asymmetric one-sided Period semantics. The bundled C++
-`CollapseIntervals*` (used by the no-Python/WASM path) still treats a missing
-Period side as a closed null bound; port
-`_period_dict_to_interval` there before relying on one-sided Periods in WASM.
+`CollapseIntervals*` (used by the no-Python/WASM path) now carries the same
+rule (WP-5, `b734e58ae7d`, 2026-11-25): in `parse_interval_array` a Period with
+no `start` and no explicit `lowClosed` gets an OPEN null low bound, and the merge
+loops no longer narrow an unbounded end when a bounded neighbour merges into it
+(that second defect was browser-only and invisible on desktop). Before that the
+wasm path treated a missing Period side as a closed null bound and merged
+`[start-only, feb]` into a bounded interval. Pinned by
+`fhir4ds/cql/duckdb/tests/integration/test_wasm_period_point_parity.py`.
 
 ### Inlined-function parameter names shadowed by CTE columns (CMS108/CMS190, 2026-11-10)
 
@@ -6023,6 +6209,32 @@ silently yields NULL while `X.issued` (no conversion call) is fine.
 Worked around in CMS108/CMS190 CQL by dropping the conversion; the durable fix
 belongs in the inliner — parameter substitution must take precedence over
 ambient column/alias resolution.
+
+**ROOT CAUSE CORRECTED (FHIR4-56, 2026-11-25).** The binding did not "lose to
+the ambient column" — the receiver was never bound AT ALL. `expand_function`
+built the parameter map from `args` only, and the method form passes the
+receiver separately, so for a NON-fluent callee (`FHIRHelpers` declares every
+converter non-fluent) the map was empty; `fluent` only adds element-wise
+propagation over a LIST receiver, it does not decide whether the receiver is an
+argument. `expand_function` now binds the receiver as the first POSITIONAL
+argument for non-fluent functions (CQL 1.5 §"Function Invocation": `X.f(a)` is
+`f(X, a)`). 'Always NULL' was the benign half: with no same-named column in
+scope it is a hard Binder Error — `Column "value" referenced that exists in the
+SELECT clause but cannot be referenced before it is defined` (CMS986). The
+CMS108/CMS190 CQL workarounds can be reverted on a subsequent pass. Pinned by
+`fhir4ds/cql/duckdb/tests/integration/test_fhir4_56_method_form_receiver.py`.
+
+CMS986's SECOND defect — `verified(conditions List<FHIR.Condition>)`'s
+`conditions C where ...` body binding `C` to the WHOLE list, so
+`C.verificationStatus` emitted `fhirpath_text(JSON[], ...)` — is FIXED by
+FHIR4-60. Doctrine and the shape rules live in `fhir4ds/cql/AGENTS.md` ("A
+list-valued query source binds its alias per ELEMENT"); the tests are
+`fhir4ds/cql/duckdb/tests/integration/test_fhir4_60_list_valued_query_source.py`
+plus CMS986 in `fhir4ds/dqm/tests/integration/test_strict_scalar_subqueries_fhir4_48.py`.
+When probing this class, remember DuckDB does not bind an UNREFERENCED CTE: the
+DQM harness projects population columns only (CMS986 = the six `Initial
+Population N`), so a default `run_dqm.py` run cannot see the breakage — always
+re-check with `all_columns=True`.
 
 ### CMS72 residual cells — claim/encounter correlation (RESOLVED 2026-11-10)
 
@@ -6169,9 +6381,15 @@ two causes, and BOTH had to be fixed:
    NULL (CQL 1.5 comparison signatures are same-type; a Period is not a point).
    Fix: `cqlBefore/cqlAfter/cqlSameOrBefore/cqlSameOrAfter/cqlDateTimeEqual` are
    now in `_PYTHON_PREFERRED_CPP_CONFLICTS`, so the Python UDFs are the desktop
-   conformance authority (the bundled C++ keeps the WASM path). The C++ helper is
-   a trap for any future direct-SQL caller — port the Python strictness if it is
-   ever made authoritative again.
+   conformance authority (the bundled C++ keeps the WASM path). The C++ helper WAS
+   a trap for direct-SQL callers and for the browser path: it substituted the
+   Period's low bound. Ported in WP-5 (`b734e58ae7d`): `cqlBefore/After/
+   SameOrBefore/SameOrAfter/DateTimeEqual` (`DEFINE_CQL_TEMPORAL_TWO_UDF`) now
+   compare raw operands and answer NULL for an interval-shaped operand, like
+   Python. The three-argument P-variants (`cqlSameAsP` family) KEEP the
+   low-bound substitution — desktop is native there too, so it is not a
+   browser gap. Python `cqlDateTimeEqual` used to RAISE on such an operand (a desktop
+   defect); FHIR4-59 (`ee58d84008a`) made it answer NULL like its siblings.
 
 CMS996 is now **114/114 (100%)**.
 
@@ -6394,6 +6612,84 @@ holds, but the case is not exercising what its name claims.
 Verification on the strict-mode tree: `--suite us-core --skip-errors` 73/73,
 `--suite qi-core --skip-errors` 47/47, CQL conformance 1706/1706.
 
+## A file lifted from a stale worktree silently reverts whatever landed since (2026-11-28)
+
+Two agents worked the same repo from different bases in one session: one on `2e2888d3ee0`, the
+other on `1b97b1afe04`. When the first one's finished files were copied into a worktree at the
+second's tip, its `_lists.py` was **older than a fix that had already landed**, so the copy
+REVERTED that fix — and the suite reported **25 failures in the OTHER card's tests**
+(`test_fhir4_107_filtered_navigation.py`), not in the card under test.
+
+Rules that follow, and they are cheap:
+
+* **Merge, never copy.** `git diff` the agent's files against ITS base, then
+  `git apply --3way` that patch onto the target. A three-way apply keeps both sides' hunks;
+  a copy keeps only the newer mtime.
+* **Read the failing test NAMES before believing the exit code.** A failure cluster in a
+  different card's file is the tell that the integration clobbered it, not that the fix under
+  test is bad. Every failing test here was a filtered-navigation test; zero were FHIR4-92 tests.
+* Ask an agent for its **base commit** in its report. "Measured on the working tree" is not a
+  base, and a report that omits it cannot be integrated safely.
+* After any such merge, run the pins of BOTH cards plus the neighbours that touch the same file
+  (here: FHIR4-70/72/109) — that is what proved the merge kept both fixes.
+
+This is the same family as the staging hazard above, one level up: staging a shared FILE swept
+another agent's uncommitted hunks in; copying a whole file swept a committed fix out.
+
+## A claim about a COMMIT must come from a clean worktree at that commit (2026-11-26)
+
+Learned the hard way. A peer reported that dev tip `8bc1fb35672` failed 12 translator
+tests. I ran the same two test files from `~/src/fhir4ds` — which was at that HEAD — got
+12 passed, and told them the finding did not reproduce and that their own WP-6 branch was
+the likely cause. Both statements were wrong: the tree carried an UNCOMMITTED in-flight fix,
+so I had measured the fix, not the tip. Their clean-worktree method reproduced 12 failures
+in 4 seconds.
+
+    git worktree add --detach /tmp/tipclean <sha>     # scratch checkout
+    cd /tmp/tipclean && git status --porcelain | wc -l   # must be 0
+    PYTHONPATH=/tmp/tipclean python3 -m pytest <files>
+
+`git status` being "only untracked stuff" is not enough — the uncommitted files were tracked
+modules. This is the same doctrine as "verify every reported number yourself", applied to
+your OWN command line: verifying a peer's number from a dirty tree is not verification, it is
+a second unverified claim.
+
+Two corollaries worth remembering:
+- A revert is not automatically safe: `8bc1fb35672` reverted FHIR4-66/68, and the two cards
+  layered on top of it (FHIR4-67/72) then failed with `Referenced table _lst_src not found!`.
+  Cards that BUILD on a commit must be in that commit's revert blast radius.
+- The repo's PR CI does not run `fhir4ds/cql/duckdb/tests`, so a red tip is INVISIBLE to CI.
+  Run that tree locally before claiming a tip is clean.
+
+## `diff.ignoreSubmodules=all` hides submodule pin bumps from `git commit` (2026-11-26)
+
+This clone's `.git/config` sets `diff.ignoreSubmodules = all`. Consequence: `git add
+tests/data/dqm-content-cms-2025` DOES stage the gitlink (visible in `git ls-files -s`, and
+`git status --porcelain` shows `M `), but `git diff --cached` renders nothing and
+`git commit` takes its "nothing to commit" path — it prints the full `git status` and exits 1
+with no error message. That reads like a hook failure and is not one; the tell is that
+`GIT_TRACE=1 git commit` emits a single `built-in: git commit` line before the status dump.
+
+Result: the parent kept pinning `c2af06b5ee` while the working tree ran 18 fixture/CQL commits
+newer, so `git submodule update --init <path>` (what `conformance.yml` and the wasm-parity
+Tier C job do) checked out FIXTURES OLDER THAN THE ONES EVERY LOCAL DQM RUN SCORED. Local
+us-core 73/73 and CI agreement was coincidence, not evidence.
+
+To commit a pin bump:
+
+    git add tests/data/dqm-content-cms-2025
+    git -c diff.ignoreSubmodules=none commit -m "chore(dqm): pin ... 90743945"
+
+Verify afterwards with `git ls-tree HEAD <path>` against `git ls-files -s <path>`, and keep
+the submodule commit pushed to the fixture fork — a parent pin whose SHA is not on the
+submodule remote breaks every CI checkout.
+
+Related smell in the same config: `core.hooksPath = /mnt/d/fhir4ds/.git/hooks` points at a
+stale Windows checkout whose hooks directory contains only `.sample` files, so NO hook runs in
+this clone (and `git rev-parse --git-path hooks` reports that path, not `.git/hooks`). The repo
+ships no `.githooks/` of its own, so nothing is being skipped today — but a hook added under
+`.git/hooks` here would silently never fire.
+
 ## Bundled extension ABI slots — one source tree, three ABIs (2026-11-12)
 
 The three bundled filenames are ABI-specific and DuckDB selects one purely by
@@ -6538,6 +6834,57 @@ promote the QICoreCommon conversion functions instead of inlining them 1,270
 times. The `test_cms2_disambiguation_macros` size bound is 1.7 MB with this
 history recorded in its docstring, so it still catches the 12.95 MB class.
 
+## An abort inside LOAD of the bundled extension has TWO causes — check the cap first (2026-11-28)
+
+`Fatal Python error: Aborted` raised inside `LOAD` of a bundled extension
+(`fhir4ds/fhirpath/duckdb/extension.py:256`) is the BUGFIX-019 signature, and it has a second,
+far more common cause: **`scripts/capped.sh`'s address-space limit**, not a native crash.
+
+Measured (wasm-parity lane): a 69-file focused list crossed **40 GB of ADDRESS SPACE at 1797 s**
+and peaked at 41.7 GB while its **RSS never passed 2.9 GB**; two runs under the old 40 GB floor
+died at 1894 s and 1933 s with exactly that abort, and the identical list on the identical tree
+under a 100 GB cap passed (1262 passed, 2 xfailed). `capped.sh` now floors the cap at 64 GB and
+takes a larger first argument; pass `100` for a list of more than a few dozen files.
+
+The rule: an abort at that site **late in a long run** means the CAP; an abort **early**, or with
+low address space, means the BUGFIX-019 native crash. Address space, not resident memory, is the
+thing to look at — a Python process holding extension bundles plus caches can reserve tens of GB
+while touching a few.
+
+### `ulimit -c 0` does not stop WSL's core dumps, and they are not free (WP-28, 2026-11-28)
+
+Corrected: an earlier line here claimed `ulimit -c 0` meant "no usable core file is produced". That
+is FALSE on this host. `core_pattern` pipes to `/wsl-capture-crash`, and `core(5)` says
+`RLIMIT_CORE` is not enforced for piped dumps — so a native abort in a test process writes a
+**multi-GB** core to `/mnt/c/Users/joelm/AppData/Local/Temp/wsl-crashes/` regardless of the limit.
+Observed: 16.6 GB from one address-space abort, and 34 GB of dumps deleted from FHIR4-103 runs
+(C: free 565 -> 598 GB after). The directory keeps only the ten newest, so it is bounded, but
+individually large.
+
+The only guard that works is `prctl(PR_SET_DUMPABLE, 0)` **in the process that will die**, and it
+must be set AFTER exec (the flag is reset to 1 by every exec, so a wrapper parent or a `preexec_fn`
+does nothing).
+
+**DECIDED 2026-11-28: backtrace by default, cores opt-in.** `scripts/nocore/sitecustomize.py` is a
+`sitecustomize` prelude — `scripts/capped.sh` puts its directory on `PYTHONPATH`, and
+`ml_isolation.py` adds it to every ML child's environment — that sets `PR_SET_DUMPABLE = 0` **and**
+enables `faulthandler`, so a crash still prints the Python stack that made FHIR4-103 diagnosable
+and writes nothing. `FHIR4DS_KEEP_CORES=1` restores the BUGFIX-019 workflow when the contents of
+memory matter. A compiler-free design on purpose: the LD_PRELOAD SIGABRT tracer would need a build
+step and a graceful absence path on hosts without gcc. Every step of the prelude is guarded, and a
+test simulates a host with no `libc.so.6` to prove the prelude cannot break the interpreter.
+`fhir4ds/tests/test_wp28_nocore.py` asserts the kernel's own `PR_GET_DUMPABLE` in a CHILD process —
+including a child run THROUGH `capped.sh` — and the control that the same child without the prelude
+is still dumpable.
+
+### Never `git stash` in this repo (2026-11-28)
+
+**The stash stack is shared by every worktree of the clone.** A helper in one session popped
+another session's stash into its own scratch tree (nothing was lost, and it was cleaned up), and
+nothing in `git stash list` tells you whose entry is whose. Multiple agents work this clone from
+separate worktrees; a stash is the one piece of state that ignores that isolation. Restore files
+in place instead, and prove it with `git diff`.
+
 ## Capturing a native crash without root (2026-11-12, BUGFIX-019)
 
 An intermittent SIGSEGV appeared in full QI-Core runs (kernel log:
@@ -6578,8 +6925,7 @@ LD_PRELOAD=$PWD/crashtrace.so python3 -m fhir4ds.dqm.tests.conformance.cli --sui
 ```
 
 Both harnesses are in `/tmp/jm/` for this session only; re-create from these
-commands. Keep `ulimit -c 0` (WSL pipes cores to `wsl-capture-crash`, so no
-usable core file is produced) and `ulimit -s 65536`.
+commands. `ulimit -c 0` does NOT suppress the dump on this host (see the note below) and `ulimit -s 65536`.
 
 ## Conformance suite names: `qi-core` / `us-core` (2026-11-12)
 
@@ -6588,7 +6934,7 @@ The DQM suites are named for WHAT they are, not for the content-package year:
 | canonical | content package | gate result |
 |---|---|---|
 | `qi-core-2025` | ecqm-content-qicore-2025 | 47/47 |
-| `us-core-2025` | dqm-content-cms-2025 (CMS US Core) | 73/73 |
+| `us-core-2025` | dqm-content-cms-2025 (CMS US Core) | 74/74 |
 | `qi-core-2026` | dqm-content-qicore-2026 | not gated |
 
 Names carry the RELEASE YEAR because more content releases are expected — a bare
@@ -6606,9 +6952,34 @@ us-core-2025), so the
 master run is now:
 
     ViewDefinition 144 + FHIRPath 935 + CQL 1706 + DQM qi-core-2025 47
-    + DQM us-core-2025 73 + OMOP 38 = 2943/2943
+    + DQM us-core-2025 74 + OMOP 38 = 2944/2944
 
 `run_dqm.py` also takes `--output` if a different report path is needed.
+
+## A DQM gate must not skip a measure that exists (WP-12, 2026-11-26)
+
+`SKIP_ON_FAILURE` in `fhir4ds/dqm/tests/conformance/config.py` is for measures known to hang or
+to be absent; the CLI never runs them, even without `--skip-errors`. CMS139 sat in it as "Not in
+submodule" after the us-core fixture pin had moved past that: the measure WAS in the submodule
+and passed 29/29, so the US-Core gate scored 73 of its 74 measures and every "73/73" further up
+this file was one measure short. The entry is gone (the gate is 74/74), and
+`test_skip_on_failure_never_names_a_measure_the_suite_contains`
+(`fhir4ds/dqm/tests/unit/test_conformance_discovery.py`) fails when an entry names a measure its
+suite contains. A measure that fails belongs in `KNOWN_FAILURES` with a reason.
+
+## A DQM run records what it answered (FHIR4-110, 2026-11-28)
+
+Pass/fail against the fixtures cannot show whether two runs of the same tree answer the same
+thing. Every conformance run therefore records a content digest per measure and per suite
+(`content_digests.json`, `stats/<ID>.json` under `"content"`, `dqm_report.json` under
+`_summary.content_digest`), in two forms: **normalised** (patients, columns and list elements
+sorted — compare this one across runs) and **exact** (output order kept). The cell comparison is
+the Tier C comparator (`wasm_parity/tier_c.py`), not a second one.
+`python -m fhir4ds.dqm.tests.conformance.repeat_compare --suite S --measures A B --runs 2
+--attempts N` runs the CLI in fresh processes on one tree and compares the runs; it never retries.
+Its referees (`test_content_digest_fhir4_110.py`): ONE changed constant must move exactly one
+named cell in one run, and five clean run pairs of one real measure must agree. A difference that
+is the same multiset is reported as `order` (FHIR4-109); anything else is `content`.
 
 ## The DQM gate must actually load the shipped extension (2026-11-12)
 
@@ -6663,3 +7034,294 @@ loaded)" means the run did NOT exercise the shipped binaries.
   differs because its only signal is temporal). EMER hard-negative veto
   boundary: gap > 2h (exactly 2h is neither candidate nor veto); overlap
   containment >= 0.80 and adjacency gap <= 15m are inclusive.
+
+## PIQI auto-coding benchmark is single-pass + in-process (FHIR4-25, 2026-11-24)
+
+`fhir4ds/realism/piqi_autocoding.py` runs every leg — baseline, BEFORE,
+CEILING, auto-coding, AFTER, recovery — in ONE call/process. The
+`--phase piqi|autocode|after` split, its JSONL/partial-report artifacts
+(`stripped.jsonl`, `gold.jsonl`, `augmented.jsonl`, `nostrip_slice.jsonl`,
+`report.partial.json`), the `--phase` flag and the artifact loaders
+(`_load_jsonl`, `_load_partial`, `_require_partial_leg`,
+`_check_artifact_corpus`) are DELETED, not merely unused. The split existed
+because torch/SapBERT and the DuckDB native extension were believed not to
+coexist in one process; medterm4ds PR #24 / FHIR4-23 showed the historical
+same-process segfaults were concurrent native inference (serialized in
+medterm4ds 0.0.14 by `_infer_lock`), and phase isolation only ever worked
+because it incidentally serialized inference. In-process is the SUPPORTED
+embedding pattern; `pyproject.toml` pins `medterm4ds>=0.0.14,<0.0.15`.
+
+**THREADING CONTRACT (medterm4ds `docs/threading-and-embedding.md`) — one
+thread per DuckDB connection.** The DuckDB Python connection is not
+thread-safe; sharing one across threads yields ROW-SHAPE errors
+(`ValueError: not enough values to unpack`), not corruption. Consequences
+encoded in the code:
+
+- `InProcessTerminologyEndpoint` owns ONE medterm4ds engine = ONE DuckDB
+  connection, so `expand`, `expand_intensional` and `search_text` all run
+  under one re-entrant `_engine_lock` (the guide's "external lock around
+  engine calls that share a connection", applied inside the adapter so no
+  host has to remember it). The circuit-breaker counters ride the same
+  lock. Do NOT "optimize" that lock away for throughput.
+- Every `run_benchmark` leg runs on the CALLING thread and opens its own
+  connection: `evaluate_slice` → `_fresh_connection` (one per PIQI leg) and
+  `run_autocoder`'s AutoCoder cache connection. Parallelising augmentation
+  requires per-worker cache connections AND per-worker endpoint instances —
+  never share either.
+
+**Host gotcha — reproduced, environment not code (2026-11-24).** On this
+WSL2 box the in-process auto-coding leg segfaults with
+`segfault at 0 ip 0000000000000000` (a call through a null pointer) when the
+ML runtime and DuckDB run with their default thread pools. Facts measured:
+
+- It hit the PRE-SWITCH `--phase autocode` invocation identically, in a
+  fresh process with no native fhirpath extension registered — so phase
+  isolation never protected against it, and it is NOT a single-pass
+  regression.
+- `MEDTERM4DS_DEVICE=cpu` alone was NOT enough (it crashed again).
+- Stable with every native pool pinned to one thread:
+  `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1` plus
+  `duckdb.connect(config={'threads': 1})` for the AutoCoder cache
+  connection. 600 resources / ~350 codes, no crash; the same loop with
+  default pools died before the first 100-resource batch finished.
+
+**CORRECTED AND EXTENDED 2026-11-27 (FHIR4-51, with medterm4ds; all verified in
+their source and measured here, not taken on trust):**
+
+- **`MEDTERM4DS_NATIVE_THREADS=1` IS the full pin — do not export the three
+  variables by hand.** In `src/medterm4ds/core/runtime.py` the explicit form
+  exports `OMP_NUM_THREADS`/`MKL_NUM_THREADS`/`OPENBLAS_NUM_THREADS`
+  (`_FORWARDED_VARS`, :42) and then calls `torch.set_num_threads` /
+  `set_num_interop_threads` (:158-160), i.e. BOTH routes. `=0` disables it and
+  exports nothing. Earlier notes in this file implied torch-only pinning; that
+  was wrong.
+- **A "pinned" process on this box still carries numpy's OpenBLAS pool.** That
+  pool is built at `import numpy` — measured `openblas blas num_threads=32`
+  with the three vars stripped from the environment — so the exported
+  `OPENBLAS_NUM_THREADS` arrives too late to size it. Nothing inside a process
+  that has already imported numpy can fix that; only an env var set BEFORE
+  Python starts can. Whether it matters is unproven; do not read "pinned" as
+  "no OpenMP pool above one thread".
+- **The device and the pin are separate axes, and pinning is not sufficient on
+  cuda.** Every FHIR4-51 rate leg that faulted (`f51_rate4/5/5b.sh`,
+  `f51_idle15.sh` — 1/10, 4/34, 0/15) ran with `MEDTERM4DS_NATIVE_THREADS=1`
+  explicitly AND the device unset, which resolves to **cuda** on this host
+  (`env.py`: "auto" picks cuda when available). So those cells were
+  **cuda + pinned**: the pin was already on and they still faulted. The cpu
+  evidence is one 11-24 **cpu + unpinned** smoke test that crashed (no
+  denominator recorded) against cpu + pinned running 600 resources clean once.
+  The 2x2 that actually settles it is medterm4ds's F1/F3 (pinned, cuda/cpu) and
+  F4/F5 (unpinned, cuda/cpu).
+- Shared-scratch hazard, learned twice in one thread: `/tmp/opencode` holds both
+  lanes' artifacts (`f51_farm/` is medterm4ds's; `f51_rate*.sh`/`f51_idle15.sh`
+  are ours). Check owner and mtime before quoting anything from a shared path.
+
+
+So the medterm4ds guidance ("one thread per DuckDB connection") is
+NECESSARY BUT NOT SUFFICIENT here: also pin the torch/faiss OpenMP pools and
+DuckDB's executor. Consequence for pipeline design: the single-pass run
+evaluates the AFTER PIQI leg with torch already loaded, so long-term the
+safer default is to pin those pools for the whole run on such hosts.
+
+SECOND, still-open observation (medterm4ds-side, degrades gracefully): long
+hybrid-search loops intermittently raise pure-Python errors from the search
+path — `unicodedata.combining() argument must be a unicode character, not
+str_iterator`, `string index out of range`, `'int' object is not callable`.
+`InProcessTerminologyEndpoint` catches them and returns `[]`, so those texts
+simply stay uncoded (visible as coverage loss). The archived 2026-11-20
+sidecar run recorded the same class, so it is not new; it needs an upstream
+medterm4ds card.
+
+The HTTP adapter stays available behind `--http-base-url` as an explicit
+escape hatch for a remote/isolated terminology server; NOTHING in the
+default or tested path requires it.
+
+### A benchmark leg that codes NOTHING must fail, not report (FHIR4-54, 2026-11-26)
+
+The swallowed-error behaviour above is what makes a *false clean* possible: a
+run finished exit 0 with a complete report whose `gold_accuracy` was 0.0% on
+every axis, whose last pass `uncoded_after_pass` equalled the stripped count,
+and whose `match_grades_written` was `{}` — because every search raised and the
+adapter degraded each to `[]`. That report is indistinguishable from "the
+corpus scored badly", so a broken harness can silently invalidate a whole
+benchmark (same class as FHIR4-45: a gate that cannot see its own failure).
+
+The guard is two-sided, and both halves are load-bearing:
+
+- `piqi_autocoding.assert_autocoding_coded_something()` runs immediately after
+  the auto-coding leg in `run_benchmark` (both the strip and no-strip paths)
+  and raises `AutocodingCoverageError` when the stripped corpus is non-empty
+  and ZERO codings landed. No report is written; the CLI exits 2 with the
+  endpoint coordinates. A zero-resource corpus is not a failure.
+- `InProcessTerminologyEndpoint` keeps CUMULATIVE swallowed-failure counters
+  (`swallowed_failure_count` / `first_swallowed_error` /
+  `degradation_report()`). The breaker's `_consecutive_failures` resets on
+  success and therefore cannot answer "did this run degrade?" — every
+  `self._on_call_failure(...)` call site now passes its reason, and the first
+  one is retained because one representative cause is what explains a leg.
+  A leg that coded SOME resources while swallowing errors still succeeds but
+  is flagged (`autocoding.degraded`, `endpoint_errors`,
+  `first_endpoint_error`) so "clean" and "half-broken" stay distinguishable.
+
+Consequence for future harness work: any row-resilient adapter that converts
+errors into empty results needs a cumulative counter alongside its circuit
+breaker, and any benchmark that writes a report needs a non-zero-work
+tripwire. `run_autocoder` deliberately stays tripwire-free (it is a library
+function; only the report-writing path fails). Tests:
+`fhir4ds/realism/tests/test_piqi_autocoding_fhir4_54.py` — including one that
+bypasses the tripwire to pin the pre-fix false-clean shape as a regression.
+
+## WASM parity gates — the browser surface is gated like the desktop (2026-11-24, AMUX-175)
+
+The web apps do not run desktop DuckDB: translated SQL runs on duckdb-wasm (core `v1.5.5`)
+with C++ **wasm** extension bundles plus `web/*/src/lib/cql-macros.ts`. Earlier parity work
+lived in `fhir4ds/operations/tests`, which no CI job ran, and it checked names, not behaviour.
+The gates below are now the contract; details, commands and the fragile areas are in
+`fhir4ds/operations/AGENTS.md` ("WASM parity gates").
+
+**Standing principles (Joel, 2026-11-24):** no macro may exist in the browser that does not
+exist on desktop; drift is not fixed by another one-off campaign but by a gate that makes the
+gaps visible and expires every excuse; the infrastructure comes before fixing the gaps.
+
+- **Step 0** names the reference bundle (`web/cql-cleanroom/src/lib/cql-macros.ts`, GENERATED
+  from the desktop catalog since WP-1) and fails on a wasm-only macro, a same-name macro with
+  a different body, a desktop macro the browser lacks, a hand-edited or stale generated
+  bundle, a drifted `cql-macros.ts` copy, a shipped `.wasm` that is not one known set, or
+  one built from C++ older than `HEAD` (`fhir4ds/wasm_extension_bundles.json` records the
+  source-tree hashes; `STALE_WASM_SOURCE` cannot be registered — rebuild).
+- **Tier A** runs the official corpora through the official comparators on a *simulated*
+  browser surface (x86 bundles + the reference macros) — CQL 2,037, ViewDefinition 144, OMOP
+  38, and FHIRPath R4 (1,001 of 1,191 tests evaluable against typed JSON examples; see
+  `fhir4ds/operations/AGENTS.md`).
+- **Tier B** boots real duckdb-wasm with the shipped wasm bundles in headless chromium. It is
+  the only gate that sees the engine: binder, Arrow transport, bundle staleness. Both tiers
+  run per PR; Step 0 and Tier A must stay green even if Tier B is demoted to the scheduled job.
+- **Tier C** runs real DQM measure population SQL on real duckdb-wasm — a curated set per
+  PR, the whole QI-Core suite on the schedule. It is the referee for C++ *behaviour* fixes,
+  which add no function name and so are invisible to the staleness check.
+- **Every gap is registered or fixed, never ignored** (`wasm_parity/known_gaps.json`): a
+  registration carries a reason, an owner and an expiry (90 days; 30 for principle kinds and
+  in-flight desktop defects); a registration whose gap no longer reproduces fails the gate;
+  `WASM_ONLY_MACRO` needs `approved_by`; a case-level registration names the surface it was
+  seen on. A new gap fails with a ready-to-paste entry — triage is a decision, not a diff.
+
+What the first run found (so nobody re-chases it): 33 desktop macros have no browser
+counterpart, 53 same-name macros have a different body, `AllTrue`/`AnyTrue`/`AllFalse`/
+`AnyFalse` are Binder Errors in every browser, the shipped `cql.duckdb_extension.wasm` lacked
+six functions the desktop bundles provide (`RoundQuantity`, `RoundQuantityTo`, `Comparable`,
+`cqlEquivalentInValueset`, `fhirpathEquivalentInValueset`, `cqlDateTimeEquivalentListElement`)
+and predated the AMUX-171 Time rules, and `web/wasm-demo` and `web/cql-clinic` still ship
+their own diverged `cql-macros.ts`.
+
+**The wasm bundles were first rebuilt on 2026-11-24** with `scripts/build_wasm_extensions.py`
+and again after every C++ change (last from dev `62f53a961ca`, 2026-11-26);
+`fhir4ds/wasm_extension_bundles.json` records their provenance. On the official CQL corpus
+vendored at `0a8f7d3` (2,043 tests, 2,015 of which execute on both surfaces) real duckdb-wasm
+now gives exactly the simulator's numbers (1,966 green, 0 parity gaps, 42 representation
+differences, 7 that fail on both), and 1,001 of 1,001 evaluable FHIRPath R4 tests: no
+real-only gap is left. So every C++ change needs that rebuild, or the browser silently runs an
+older engine than desktop. The script's first real run failed four times before it built; the
+causes are recorded in `fhir4ds/operations/AGENTS.md`.
+
+**Tier C (real measure SQL on real duckdb-wasm) is a gate since 2026-11-24.** The CMS159 bind
+failure that motivated FHIR4-15/16 does not reproduce — the full population SQL binds and runs
+on real duckdb-wasm. The first suite-wide run (QI-Core 2025, 45 measures) found what no
+expression-level gate can: CMS75 gives a wrong answer in every browser (a native
+`intervalOverlaps` NULL where the Python UDF says TRUE; FHIR4-47), CMS56 and CMS832 crash on
+multi-row scalar subqueries that only the desktop DQM harness tolerates (FHIR4-48), and
+`in_valueset` reads an in-process ValueSet cache that three of the four web apps never fill, so
+those apps report EMPTY populations with no error (FHIR4-49). Note that DuckDB never executes a
+scalar call whose result nothing reads — a cache load in an unread projection is a silent
+no-op. A curated set of measures runs per PR in the cleanroom CI job; the whole suite runs on
+the schedule. Details: `fhir4ds/operations/AGENTS.md`.
+
+**The macro contract gap is closed (WP-1, 2026-11-25).** The reference bundle is no longer
+hand-written: `macro_bundle.py` emits every desktop macro the browser cannot answer natively,
+in desktop registration order, checked against a catalog captured from the real browser. That
+took desktop macros missing from the browser from 33 to 1 (`setvariable`) and same-name
+macros with a different body from 53 to 0, and the official CQL corpus went from 128 parity
+gaps to 2 on both the simulator and real duckdb-wasm. Browsers therefore now behave like
+desktop for the strict-Boolean aggregates, typed numerics and regex functions. The spike's
+"five Python-only helpers" that were thought to block the list-equality family were table
+aliases (`unnest(x) AS _cql_contains_u(item)`), not functions.
+
+**Rules for anyone touching this surface**
+
+- A translator macro that reaches population SQL is browser-supported by regeneration or it
+  is registered, in the same change: `python -m fhir4ds.operations.tests.wasm_parity.macro_bundle
+  --write` after changing a macro body, a ledger entry for one the browser cannot get (Step 0).
+- Order is part of the answer (WP-6). A `sort by` must survive every rewrite up to the SQL that
+  consumes the list (an element of a returned tuple is a valid sort key; ties are broken by the
+  resource id), and a membership test over a define tests every row of it. The last two Tier C
+  gaps (CMS136, CMS986) were translator defects of this kind and were wrong on desktop as well;
+  rules in `fhir4ds/cql/AGENTS.md`, "Order is part of the answer".
+- C++ changes need a wasm rebuild as well as the x86 ones
+  (`scripts/build_wasm_extensions.py --build --extension <name>`), or the browser silently
+  runs last month's engine. Tier B turns that into an exact list instead of a suspicion, and
+  the ledger forces the now-stale registrations to be deleted. Since WP-10 (2026-11-25) the
+  cheap Python CI job catches it first: Step 0 compares the manifest's source-tree hashes
+  with `HEAD`, so a C++ merge without a wasm rebuild fails there with `STALE_WASM_SOURCE`.
+- Tier B and Tier C cannot run under `scripts/capped.sh` (chromium cannot start with a capped
+  address space); they are light and run uncapped, and Tier C caps each desktop translation
+  itself. Everything else stays capped.
+- Values cross to the browser as VARCHAR: under the apps' `castBigIntToDouble` flag Arrow
+  rounds BIGINT beyond 2^53 and delivers DECIMAL/HUGEINT unscaled.
+
+## A LOADed extension is permanent: stage the bundle ONCE per process (FHIR4-121, 2026-11-30)
+
+The broad parity sweep (`fhir4ds/cql/duckdb/tests/integration/test_[a-l]*.py`, 89 files /
+1274 tests) did not time out, it STALLED: ~85 % in, on a test that is 4 s standalone, with no
+output, one core busy and SIGINT not serviced. Two sessions reproduced it at the same test and
+worked around it with fresh-process chunks. The cause is the test harness, not the test:
+
+**`LOAD '<path>'` is permanent and is keyed on the resolved file path.** DuckDB keeps every
+loaded extension for the life of the process, so loading the *same* path again is a no-op while
+loading a **fresh copy** makes it `dlopen` another shared object and retain that object's
+mappings forever. `no_python_connection()` copied both bundles into a per-call
+`TemporaryDirectory` (and `load_cql_bundled_extension()`, `test_cpp_valueset_cache`,
+`test_in_valueset_thread_scaling`, `test_cql20_functions`, `test_wasm_cpp_surface` did the same),
+so every call leaked:
+
+| measurement (duckdb 1.5.6) | before | after |
+|---|---|---|
+| mappings per `no_python_connection()` | +11 | 0 |
+| `VmSize` per `no_python_connection()` | +40 MB | 0 |
+| `VmSize` per test over a 647-test sweep | +18 MB | flat |
+| a loop of that call, 500 iterations | never finishes (26 GB, 5511 mappings, >35 s/iteration by then) | 1200 iterations in 79 s, `VmSize` flat at 6.0 GB |
+
+At ~1000 predecessors the sweep had ~20 GB of address space and ~2400 extension mappings, and it
+degraded until a test never returned. THE RULE: **stage each bundle once per process**
+(`fhir4ds/cql/duckdb/tests/extension_staging.py::staged_extension_path`, keyed on
+(path, mtime, size); a canonically named bundle is loaded in place with no copy at all). The
+`fhir4ds/operations/tests/wasm_parity/surfaces.py::staged_extension_paths` already did this —
+copy that pattern, never a per-call `mkdtemp`/`TemporaryDirectory` handed down from the caller.
+Pinned by `test_extension_staging_fhir4_121.py` (mapping count must not grow on reload), whose
+red is the pre-fix loader at +33 mappings over 3 loads.
+
+DIAGNOSIS METHOD worth reusing: the distinguishing measurement is NOT the per-test timing
+histogram (a stalling test looks like a slow one) but the **`/proc/self/maps` count of
+extension mappings and `VmSize`**, sampled per test — both grow monotonically here, and
+`RSS` barely moves, so a resident-memory check sees nothing. A loop of the single suspicious
+call reproduces the whole thing in 90 s.
+
+### A stalled run must name its test (same card)
+
+`fhir4ds/tests/stall_watchdog.py`, re-exported by the repository-root `conftest.py`, makes a
+stall legible on every `python -m pytest` run started at the root, at no cost when nothing
+stalls:
+
+- the CURRENT node id is written+flushed (truncate in place) to
+  `$TMPDIR/fhir4ds-pytest-current-test.<pid>` as each test starts, so a killed process still
+  names the test it died in (`FHIR4DS_TEST_RECORD` overrides the path; the file is removed on a
+  clean exit);
+- after `--stall-warn` (default 120 s) a ONE-line-headed banner on the REAL stderr (a `dup(2)`
+  taken before pytest installs fd capture — writing to fd 2 from inside a test lands in that
+  test's capture buffer and is discarded) prints the test, its elapsed time, the last finished
+  tests, and every thread's stack via `faulthandler`;
+- after `--stall-timeout` (default 3600 s, `0` disables) it prints the same and exits **66**
+  from the watchdog thread, so an unbounded hang becomes a bounded, attributed failure. It is a
+  thread, not a signal, because the observed stall did not service SIGINT; pytest-timeout is
+  NOT a declared dependency here.
+
+Both defaults are ON everywhere (that is the point). If a single legitimate test ever exceeds
+120 s it gets one informational banner; nothing else changes.

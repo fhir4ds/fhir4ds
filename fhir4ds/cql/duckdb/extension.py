@@ -35,6 +35,11 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     # CQL interval/time/boundary edge-case surface.
     "intervalStart",
     "intervalEnd",
+    # FHIR4-41: peer-aware Start/End (the precision-qualified starts/ends
+    # lowering). C++ mirrors live in extensions/cql/src/cql_extension.cpp for
+    # the WASM/no-Python surface; the Python UDFs stay the desktop authority.
+    "intervalStartWithPeer",
+    "intervalEndWithPeer",
     "intervalWidth",
     "intervalContains",
     "intervalProperlyContains",
@@ -60,20 +65,32 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     "intervalIncludedInPrecise",
     "intervalBeforePrecise",
     "intervalAfterPrecise",
-    # Point temporal predicates. The C++ `CompareTemporal` runs its operands
-    # through `ExtractTemporalOperand`, which parses a leading `{` as an
-    # Interval/Period JSON and compares its LOW bound — so a FHIR Period reaching
-    # `before` (e.g. `AllergyIntolerance.onset` on a period-valued onset) compared
-    # as a point and produced a definitive TRUE. The Python implementations parse
-    # the operand as a temporal literal and return NULL for a JSON document,
-    # which is the CQL 1.5 same-type signature behaviour (a Period is not a
-    # point). Verified divergence: native cqlBefore('{"start":"2021-01-10",...}',
-    # '2026-10-10') = TRUE, Python = NULL (CMS996 f6c7dbc1 allergy arm).
+    # Point temporal predicates. Both engines now treat an interval-shaped operand as
+    # "not a point" (NULL): the Python implementations parse the operand as a temporal
+    # literal and return NULL for a JSON document, which is the CQL 1.5 same-type
+    # signature behaviour (a Period is not a point), and since WP-5 (2026-11-25) the C++
+    # `CompareTemporal` passes the operand raw for these no-precision predicates
+    # instead of substituting a Period's LOW bound (`ExtractTemporalOperand`, which the
+    # precision-qualified helpers still use). Before that, a FHIR Period reaching
+    # `before` (e.g. `AllergyIntolerance.onset` on a period-valued onset) compared as a
+    # point and produced a definitive TRUE in every browser while desktop answered NULL
+    # (CMS996 f6c7dbc1 allergy arm). The Python UDFs stay the desktop authority; a
+    # bundle older than WP-5 still has the divergence
+    # (regression: test_wasm_period_point_parity.py).
     "cqlBefore",
     "cqlAfter",
     "cqlSameOrBefore",
     "cqlSameOrAfter",
     "cqlDateTimeEqual",
+    # FHIR4-34: list-element temporal comparisons combine Time
+    # seconds+milliseconds (null ms read as ".0") per CQL §Time, the rule
+    # AMUX-171 applied to interval bounds. The C++ mirrors
+    # (CqlDateTimeEqualListElementFunc / CqlDateTimeEquivalentListElementFunc)
+    # serve the WASM/no-Python surface; the Python UDFs stay the desktop
+    # conformance authority so the §Time list-element rule reaches the
+    # conformance gate without waiting for an extension rebuild.
+    "cqlDateTimeEqualListElement",
+    "cqlDateTimeEquivalentListElement",
     "intervalOverlapsBeforePrecise",
     "intervalOverlapsAfterPrecise",
     "intervalFromBounds",
@@ -113,6 +130,14 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     # metric prefixes inside compound units (CQL-03 HISTORIAN QA-004
     # deferred family), so Python stays the desktop authority.
     "ratioCompare",
+    # FHIR4-79: the same C++ limitation makes quantityConvert answer NULL for
+    # every compound/reciprocal unit code ('1/uL', '1 / microliter',
+    # 'mg/dL' -> 'g/L'), while the pint-backed Python implementation converts
+    # them correctly — a null VALUE in a measure, which is worse than an
+    # error. The C++ implementation remains the WASM/no-Python surface until
+    # a native compound-unit converter lands (CQL-03 HISTORIAN QA-004).
+    "quantityConvert",
+    "quantity_convert",
     "HighBoundary",
     "LowBoundary",
     "predecessorOf",

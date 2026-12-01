@@ -26,11 +26,15 @@ import json
 import os
 import sys
 import tempfile
+from pathlib import Path
 
 import duckdb
 import pytest
 
-sys.path.insert(0, os.path.expanduser("~/src/fhir4ds"))
+# The repo under test, never a developer's main checkout: this line used to put
+# ~/src/fhir4ds first on sys.path, so every later import in the same pytest
+# process came from that other tree.
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))  # repo root
 
 from fhir4ds import register
 from fhir4ds.dqm.evaluator import MeasureEvaluator
@@ -148,7 +152,7 @@ def _evidence_targets(result, patient="p1", column="numerator"):
 def con():
     connection = duckdb.connect(config={"allow_unsigned_extensions": "true"})
     register(connection)
-    connection.execute("SET scalar_subquery_error_on_multiple_rows=false")
+    # FHIR4-53: DuckDB default (strict) — generated SQL must be single-row.
     connection.execute(
         "CREATE OR REPLACE TABLE resources ("
         "id VARCHAR, resourceType VARCHAR, resource JSON, patient_ref VARCHAR)")

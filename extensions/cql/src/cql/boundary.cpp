@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cctype>
 #include <iomanip>
+#include <ctime>
 
 namespace cql {
 
@@ -909,6 +910,18 @@ Optional<int64_t> cql_precision(const std::string &value) {
 // =====================================================================
 // cql_timezone_offset
 // =====================================================================
+int evaluation_request_offset_minutes() {
+	// CQL #datetime-2: the timezone offset of the evaluation request
+	// timestamp is assumed for offset-less DateTimes. The engine's
+	// evaluation-request timestamp is Now() (DuckDB CURRENT_TIMESTAMP,
+	// session TimeZone defaults to the system-local timezone), so derive
+	// the assumed offset from the system-local UTC offset.
+	const time_t now = time(nullptr);
+	struct tm local {};
+	localtime_r(&now, &local);
+	return static_cast<int>(local.tm_gmtoff / 60);
+}
+
 Optional<double> cql_timezone_offset(const std::string &value) {
 	if (value.empty()) return NullOpt<double>();
 
@@ -918,17 +931,41 @@ Optional<double> cql_timezone_offset(const std::string &value) {
 		return Optional<double>(0.0);
 	}
 
-	// Search for +HH:MM or -HH:MM at end
-	for (int i = static_cast<int>(value.size()) - 1; i >= 0; i--) {
-		if (value[i] == '+' || value[i] == '-') {
-			std::string suffix = value.substr(i);
-			if (valid_timezone_suffix(suffix)) {
+	// A '+'/'-' inside the TIME portion is an OFFSET ATTEMPT: it must be a
+	// valid offset (`Z`, `+HH:MM`, `-HH:MM` within +/-14:00) or the value is
+	// invalid (null). It must never fall through to the assumed
+	// evaluation-request offset below — that is reserved for values that carry
+	// no offset text at all (verified divergences: `+99:99`, `+14:01` and
+	// `+aa:bb` each answered the assumed offset where the Python authority
+	// answers null).
+	const size_t time_t = value.find('T');
+	if (time_t != std::string::npos) {
+		const std::string time_part = value.substr(time_t + 1);
+		if (time_part.find('+') != std::string::npos ||
+		    time_part.find('-') != std::string::npos) {
+			for (int i = static_cast<int>(value.size()) - 1; i >= static_cast<int>(time_t); i--) {
+				if (value[i] != '+' && value[i] != '-') continue;
+				const std::string suffix = value.substr(i);
+				if (!valid_timezone_suffix(suffix)) {
+					return NullOpt<double>();
+				}
 				int sign = (value[i] == '+') ? 1 : -1;
 				int hours = std::atoi(value.substr(i + 1, 2).c_str());
 				int mins = std::atoi(value.substr(i + 4, 2).c_str());
 				return Optional<double>(sign * (hours + mins / 60.0));
 			}
-			break;
+			return NullOpt<double>();
+		}
+	}
+	// CQL #datetime-2 (cql-tests #88/#185): an offset-less DateTime assumes
+	// the timezone offset of the evaluation request timestamp. Only
+	// DateTime-with-time values qualify (a 'T' preceded by a date digit — a
+	// Time value's leading 'T' does not); Time values have no offset in the
+	// CQL model and Date values have no time part — both stay null.
+	for (size_t i = 1; i + 1 < value.size(); i++) {
+		if (value[i] == 'T' && isdigit(static_cast<unsigned char>(value[i - 1])) &&
+		    value[i + 1] >= '0' && value[i + 1] <= '9') {
+			return Optional<double>(evaluation_request_offset_minutes() / 60.0);
 		}
 	}
 	return NullOpt<double>();

@@ -582,18 +582,20 @@ static yyjson_val *FindChoiceChild(yyjson_val *obj, const std::string &field_nam
 	if (!obj || !yyjson_is_obj(obj) || field_name.empty()) {
 		return nullptr;
 	}
-	yyjson_obj_iter iter;
-	yyjson_obj_iter_init(obj, &iter);
-	yyjson_val *key;
-	while ((key = yyjson_obj_iter_next(&iter))) {
-		const char *key_str = yyjson_get_str(key);
-		if (!key_str) {
-			continue;
-		}
-		std::string key_s(key_str);
-		if (key_s.size() > field_name.size() && key_s.substr(0, field_name.size()) == field_name &&
-		    std::isupper(static_cast<unsigned char>(key_s[field_name.size()]))) {
-			return yyjson_obj_iter_get_val(key);
+	// FHIR4-120: only the arms the MODEL declares may resolve through a base
+	// name. `birthDate` is an ordinary Patient element (not the arm `Date` of a
+	// choice `birth`) and `referenceRange` is an ordinary BackboneElement (not
+	// the arm `Range` of `reference`); "base followed by an uppercase letter"
+	// reads both of them as choice arms and can only ever be right by accident.
+	const std::set<std::string> *arms = fhirpath::FhirChoiceArmsFor(field_name);
+	if (!arms) {
+		return nullptr;
+	}
+	for (const auto &arm : *arms) {
+		std::string key = field_name + arm;
+		yyjson_val *value = yyjson_obj_get(obj, key.c_str());
+		if (value) {
+			return value;
 		}
 	}
 	return nullptr;
@@ -641,12 +643,32 @@ static void ResolveSegment(const std::vector<yyjson_val *> &input, const std::st
 		if (!child) {
 			child = FindChoiceChild(node, segment);
 		}
-		if (!child && shadow_possible != nullptr) {
-			// The member is absent from the raw value but a split
-			// representation shadow exists: the full evaluator may resolve
-			// members through the shadow.
+		if (shadow_possible != nullptr && (!child || yyjson_is_null(child))) {
+			// FHIR4-117: the member's own value slot is absent (or JSON null)
+			// but its split-representation `_field` companion carries the
+			// element's id/extension. FHIR4-120: the element may be a declared
+			// choice arm whose value slot is empty and whose `_arm` shadow is
+			// the only thing present. Both are resolved by the full evaluator,
+			// so they must not be reported here as "this member does not exist"
+			// — that is how the fast path used to answer for them.
+			bool carried_by_shadow = false;
 			std::string shadow_name = "_" + segment;
 			if (yyjson_obj_get(node, shadow_name.c_str())) {
+				carried_by_shadow = true;
+			} else {
+				const std::set<std::string> *arms = fhirpath::FhirChoiceArmsFor(segment);
+				if (arms) {
+					for (const auto &arm : *arms) {
+						std::string choice_key = segment + arm;
+						if (yyjson_obj_get(node, choice_key.c_str()) ||
+						    yyjson_obj_get(node, ("_" + choice_key).c_str())) {
+							carried_by_shadow = true;
+							break;
+						}
+					}
+				}
+			}
+			if (carried_by_shadow) {
 				*shadow_possible = true;
 			}
 		}
@@ -960,6 +982,10 @@ static fhirpath::FPCollection EvaluateFhirpath(FhirpathState &state, const char 
 	if (arena) {
 		evaluator.setArena(arena);
 	}
+	// FHIR4-58: hand the evaluator the JSON text it is about to evaluate so the
+	// boundary helpers can recover a number's AUTHORED spelling (yyjson keeps
+	// only the parsed double, and `9.5e2` / `950.0` differ in precision).
+	evaluator.setAuthoredSource(json_data, json_len);
 	fhirpath::FPCollection results;
 	try {
 		results = evaluator.evaluate(*ast, doc, yyjson_doc_get_root(doc));

@@ -73,9 +73,19 @@ EXPECTED = {
     "DstDifferenceHoursCtor": "1",
     "DstDifferenceMinutesCtor": "45",
     "PartialPrecisionUncertain": None,
-    # Official fixture CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
-    # pins Interval[17, 44] (NOT [16, 44] — repaired v0.0.26 d3-HISTORIAN).
-    "DurationUncertainDays": '{"start":17,"end":44,"lowClosed":true,"highClosed":true}',
+    # AMUX-169 / cql-tests #183: a day-precision DateTime is uncertain WITHIN
+    # its day, so the duration minimum comes from the first comparand's latest
+    # possible value — the authoritative (Python) result is Interval[16, 44]
+    # (CQL 1.5 Language Semantics "Determining Difference and Duration"; the
+    # official fixtures ...UncertainAdd [32, 88], ...Subtract [0, 40] and
+    # CqlTypesTest.xml::DateTimeUncertain [18, 49] are only self-consistent
+    # with that minimum, and cql-tests PR #183 corrects the standalone oracle).
+    #
+    # REBUILD REQUIRED: this is the no-Python (browser/WASM) C++ surface, and
+    # AMUX-169: the duration-uncertainty minimum comes from the first
+    # comparand's latest possible value, so a day-precision DateTime start
+    # contributes 16 (not 17) days. The bundled cql extensions carry the fix.
+    "DurationUncertainDays": '{"start":16,"end":44,"lowClosed":true,"highClosed":true}',
     "HighBoundaryDecimal": Decimal("1.58799999"),
     "LowBoundaryDecimal": Decimal("1.58700000"),
     # CQL 2.0 PredecessorOf1DPrecision (supersedes the 1.5 flat-1e-8 pin,

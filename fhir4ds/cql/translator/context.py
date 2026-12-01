@@ -7,6 +7,7 @@ symbol tables, scope, parameters, and library resolution state.
 
 from __future__ import annotations
 
+import re
 from enum import Enum, auto
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
@@ -16,7 +17,19 @@ if TYPE_CHECKING:
     from ..translator.profile_registry import ProfileRegistry
 
 from ..translator.column_registry import ColumnRegistry
+from ..translator.cql_version import DEFAULT_CQL_VERSION
 from ..translator.warnings import TranslationWarnings
+from .overload import (
+    NO_MATCH,
+    UNIQUE,
+    TypeModel,
+    conversion_rank,
+    format_cql_type,
+    format_type_specifier,
+    parse_cql_type,
+    resolve_least_converting,
+    warn_once,
+)
 
 # Well-known CQL identifiers from the specification
 CQL_PATIENT_CONTEXT = "Patient"
@@ -82,6 +95,20 @@ class SymbolInfo:
     ast_expr: Any = None  # AST expression object (set during Phase 1, converted to sql_expr in Phase 3)
     table_alias: Optional[str] = None  # Table alias for CTE references (e.g., "ESRDEncounter" -> table alias)
     cte_name: Optional[str] = None  # CTE name this alias points to (e.g., "Encounter: ValueSet")
+    # True when the alias is bound to the VALUE a query source projects
+    # (``( (...) C return C.id ) X`` -> ``X`` IS the projected value) rather
+    # than to a resource ROW.  Value bindings must never be treated as FHIR
+    # resources: extracting a property from a value (``X.performed`` ->
+    # ``fhirpath_text(<value>, 'performedPeriod')``) answers NULL for every
+    # patient, which is a silent under-inclusion rather than an error.
+    is_value_projection: bool = False
+    # WP-25: for an alias that names an ELEMENT, the alias whose rows carry the
+    # ``patient_id`` to correlate to. In ``( (from [Observation] O ...) N ...)``
+    # the alias ``N`` names the projected element while the row — and its
+    # ``patient_id`` — belongs to ``O``: no table called ``N`` is in scope, so a
+    # correlation written as ``N.patient_id`` cannot bind. ``"_pt"`` when no row
+    # belongs to a patient at all. None when the alias names a row itself.
+    patient_row_alias: Optional[str] = None
 
 
 @dataclass
@@ -118,6 +145,22 @@ class ParameterInfo:
     default_value: Optional[Any] = None
     sql_param_index: Optional[int] = None
     placeholder: Optional[str] = None
+
+
+_LIST_TYPE_TEXT = re.compile(r"List<(.+)>\Z")
+
+
+def list_parameter_element_type(cql_type: Any) -> Optional[str]:
+    """The element type named by a `List<T>` type text (`Integer`, `FHIR.Quantity`), else None.
+
+    The ONE reading of a parameter's DECLARED list type, shared by the expression
+    layer (which lowers the reference to the list) and the inference layer (which
+    decides that a query over such a reference binds its alias per ELEMENT).
+    """
+    if not isinstance(cql_type, str):
+        return None
+    match = _LIST_TYPE_TEXT.fullmatch(cql_type.strip())
+    return match.group(1).strip() if match else None
 
 
 def _unwrap_type_specifier(spec: Any) -> Any:
@@ -235,6 +278,52 @@ def _match_overload(
             return func
 
     return None
+
+
+def _receiver_types(overloads: List[Any]) -> List[str]:
+    """Each overload's declared receiver (first-parameter) type, as text."""
+    rendered = []
+    for func in overloads:
+        params = getattr(func, "parameters", None)
+        declared = parse_cql_type(
+            format_type_specifier(getattr(params[0], "type", None) if params else None)
+        )
+        rendered.append(format_cql_type(declared))
+    return rendered
+
+
+def _match_overload_by_conversion(
+    model: TypeModel, overloads: List[Any], resource_type: str
+) -> Optional[Any]:
+    """Rescue pass for a receiver type the name heuristic could not place.
+
+    Ranks each overload's first parameter against the receiver with the CQL
+    conversion precedence, so a profile of a declared type reaches its base
+    type's overload as a subtype instead of falling through to whichever
+    overload was declared last. Only the receiver's type is known here, not
+    whether it is a list, so each overload is ranked for both shapes.
+
+    Returns the unique least-converting overload, or None.
+    """
+    as_list = parse_cql_type(f'List<"{resource_type}">')
+    as_single = parse_cql_type(f'"{resource_type}"')
+    rows = []
+    for func in overloads:
+        params = getattr(func, "parameters", None)
+        declared = parse_cql_type(format_type_specifier(getattr(params[0], "type", None) if params else None))
+        if declared is None:
+            # An overload whose receiver type cannot be read cannot be ranked
+            # against the others.
+            return None
+        ranks = [
+            rank for rank in (
+                conversion_rank(model, as_list, declared),
+                conversion_rank(model, as_single, declared),
+            ) if rank is not NO_MATCH
+        ]
+        rows.append([min(ranks)] if ranks else [NO_MATCH])
+    selection = resolve_least_converting(rows)
+    return overloads[selection.index] if selection.outcome == UNIQUE else None
 
 
 @dataclass
@@ -495,6 +584,12 @@ class SQLTranslationContext:
     resource_type: Optional[str] = None
     # Maps query alias names to their FHIR resource types for overload resolution
     _alias_resource_types: Dict[str, str] = field(default_factory=dict)
+    # While a function-promotion CTE is being built, the synthetic alias that
+    # stands for the promoted function's parameter, mapped to that parameter's
+    # declared type. It is also registered in ``_alias_resource_types`` with
+    # the source's resource type, which is the type of the ROW, not of the
+    # parameter; overload resolution must see the declared type.
+    _promotion_parameter_types: Dict[str, str] = field(default_factory=dict)
     # Maps query aliases over static tuple/list sources to their CQL AST source.
     # This is type-inference metadata only; unlike SymbolInfo.ast_expr, it must
     # never be used as a SQL expression.
@@ -528,6 +623,13 @@ class SQLTranslationContext:
     # precision precision-less Date/DateTime/Time comparisons in THIS
     # library are lowered at, or None for the spec default (millisecond).
     default_comparison_precision: Optional[str] = None
+
+    # CQL specification version this library is translated for. Selects
+    # version-dependent operator semantics (currently the successor/
+    # predecessor Decimal step: CQL <= 1.5.3 = fixed 10^-8, CQL 2.0 =
+    # authored precision). Set from the translator's `cql_version` option;
+    # included libraries inherit the including library's value.
+    cql_version: str = DEFAULT_CQL_VERSION
 
     # Execution context type
     _context_type: str = "Unfiltered"
@@ -779,7 +881,7 @@ class SQLTranslationContext:
 
         return None
 
-    def add_alias(self, alias: str, sql_expr: Optional[str] = None, union_expr: Any = None, ast_expr: Any = None, table_alias: Optional[str] = None, cte_name: Optional[str] = None) -> None:
+    def add_alias(self, alias: str, sql_expr: Optional[str] = None, union_expr: Any = None, ast_expr: Any = None, table_alias: Optional[str] = None, cte_name: Optional[str] = None, cql_type: Optional[str] = None) -> None:
         """
         Add a query alias to the current scope.
 
@@ -790,9 +892,11 @@ class SQLTranslationContext:
             ast_expr: AST expression object (set during Phase 1, should not call to_sql() until Phase 3).
             table_alias: Table alias for CTE references (e.g., "ESRDEncounter" -> table alias in JOIN).
             cte_name: CTE name this alias points to (e.g., "Encounter: ValueSet").
+            cql_type: The CQL type of the alias' value when it is statically known
+                (an aggregate accumulator takes its starting value's type, FHIR4-83).
         """
         self.scopes[-1].aliases.add(alias)
-        self.add_symbol(alias, "alias", sql_expr=sql_expr, union_expr=union_expr, ast_expr=ast_expr, table_alias=table_alias, cte_name=cte_name)
+        self.add_symbol(alias, "alias", sql_expr=sql_expr, cql_type=cql_type, union_expr=union_expr, ast_expr=ast_expr, table_alias=table_alias, cte_name=cte_name)
 
     def is_alias(self, name: str) -> bool:
         """
@@ -857,6 +961,20 @@ class SQLTranslationContext:
         )
         self.parameters[name] = param
         return param
+
+    def is_list_typed_parameter(self, name: str) -> bool:
+        """True when *name* is a parameter declared `List<T>` — its value IS a list.
+
+        CQL 1.5 §Query binds a query-source alias to each ELEMENT of the source
+        collection, so a reference to such a parameter is a LIST VALUE wherever a
+        define whose value is a list would be one (WP-33 doctrine: a list-parameter
+        reference is its list). Decided from the DECLARED type, never from a value's
+        shape — an unbound parameter and an empty list are both `List<T>`.
+        """
+        param = self.parameters.get(name)
+        if param is None:
+            return False
+        return list_parameter_element_type(param.cql_type) is not None
 
     def add_include(self, alias: str, path: str, version: Optional[str] = None) -> LibraryInfo:
         """
@@ -1137,6 +1255,10 @@ class SQLTranslationContext:
         # context into the next translation.
         self.active_context_info = None
         self.default_comparison_precision = None
+        # CQL specification version is translation-wide policy; the owning
+        # translator re-applies its configured value in _setup_context, so a
+        # reset must not leave a previous library's version in place.
+        self.cql_version = DEFAULT_CQL_VERSION
         self._context_type = "Unfiltered"
         self._definition_names.clear()
         self._included_definition_names.clear()
@@ -1378,18 +1500,99 @@ class SQLTranslationContext:
             self._function_overloads[func.name] = []
         self._function_overloads[func.name].append(func)
 
-    def get_function(self, name: str, resource_type: Optional[str] = None) -> Optional[FunctionInfo]:
+    def get_function(
+        self,
+        name: str,
+        resource_type: Optional[str] = None,
+        argument_nodes: Optional[List[Any]] = None,
+    ) -> Optional[FunctionInfo]:
         """Get a function from the current library.
-        
+
         If resource_type is provided, attempts to find the correct overload
         by matching the first parameter's name or type against the resource type.
+
+        ``argument_nodes`` are the call's argument ASTs, EXCLUDING a fluent
+        receiver. They are consulted only when the receiver heuristics above
+        cannot choose (see :meth:`_match_overload_by_arguments`); passing them
+        keeps the blind last-declared answer from winning a family whose
+        shapes are discriminated by their arguments.
         """
+        overloads = self._function_overloads.get(name, [])
         if resource_type:
-            overloads = self._function_overloads.get(name, [])
             match = _match_overload(overloads, resource_type)
             if match:
                 return match
+            match = self._rescue_overload(overloads, resource_type, name)
+            if match:
+                return match
+            match = self._match_overload_by_arguments(name, argument_nodes)
+            if match:
+                return match
+            if len(overloads) > 1:
+                # Nothing could place this call: not one declared receiver type
+                # name, not the subtype rescue, not the arguments. The by-name
+                # answer below is the last-declared overload, so say so.
+                warn_once(
+                    (name, resource_type),
+                    f"No overload of function '{name}' takes a receiver of type "
+                    f"'{resource_type}' (declared receiver types: "
+                    f"{', '.join(_receiver_types(overloads))}) and the arguments do "
+                    "not pick one either; using the last-declared overload.",
+                )
+        elif len(overloads) > 1 and argument_nodes is not None:
+            match = self._match_overload_by_arguments(name, argument_nodes)
+            if match:
+                return match
         return self._functions.get(name)
+
+    def _match_overload_by_arguments(
+        self, name: str, argument_nodes: Optional[List[Any]]
+    ) -> Optional[FunctionInfo]:
+        """Ask the call's arguments which overload the receiver could not name.
+
+        A fluent call resolves by its RECEIVER. When that type names no
+        declared receiver the by-name answer is the LAST-DECLARED overload — a
+        blind guess that CMS145 turned into a lowering defect:
+        ``HypotensionDiagnosis`` is a union of two US-QUALITY-CORE Condition
+        profiles, whose shared base type is plain ``Condition``, while both
+        ``overlapsDayOfEncounter`` overloads declare
+        ``ConditionProblemsHealthConcerns``. The guess took the
+        single-Encounter shape, so a ``List<Encounter>`` argument was inlined
+        into ``TheEncounter Visit where … return …`` — the whole list became the
+        iteration source, one row per element, rejected as a multi-row scalar
+        subquery by every strict connection.
+
+        The arguments discriminate here (``List<Encounter>`` vs ``Encounter``),
+        so this delegates to the same policy non-fluent calls already use
+        (``overload_call.choose_call_overload``, AMUX-167): only a UNIQUE
+        least-converting candidate wins; a tie, an unknown argument type or an
+        unreadable parameter returns ``None`` and today's answer stands.
+        """
+        if not argument_nodes:
+            return None
+        from .overload_call import choose_call_overload
+
+        chosen = choose_call_overload(self, name, list(argument_nodes), fluent=True)
+        return chosen.function if chosen is not None else None
+
+    def _rescue_overload(
+        self, overloads: List[Any], resource_type: str, label: str
+    ) -> Optional[FunctionInfo]:
+        """Second chance for a receiver type the name heuristic could not place.
+
+        Only a family of several overloads needs it: with one candidate the
+        last-declared fallback already is that candidate. A receiver that is a
+        subtype of exactly one declared receiver type selects that overload;
+        otherwise the caller falls through to the argument-based tie-break and
+        only then to the last-declared overload, which it logs because nothing
+        shows that it is the right one.
+        """
+        if len(overloads) < 2:
+            return None
+        match = _match_overload_by_conversion(TypeModel(self), overloads, resource_type)
+        if match is not None:
+            return match
+        return None
 
     def get_all_functions(self) -> Dict[str, FunctionInfo]:
         """Get all functions in the current library."""
@@ -1411,6 +1614,11 @@ class SQLTranslationContext:
         if resource_type:
             overloads = library.function_overloads.get(function_name, [])
             match = _match_overload(overloads, resource_type)
+            if match:
+                return match
+            match = self._rescue_overload(
+                overloads, resource_type, f"{library_alias}.{function_name}"
+            )
             if match:
                 return match
         return library.functions.get(function_name)

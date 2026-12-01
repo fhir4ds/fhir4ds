@@ -398,15 +398,27 @@ define RegexChain:
 
 
 def test_cql_string_indexer_over_scalar_string_define() -> None:
-    """CQL §17.6: bracket indexing a scalar String-valued define.
+    """CQL §17.6: WHICH indexer signature a define reference takes.
 
-    Regression for the CQL-12 SKEPTIC finding where the RESOURCE_ROWS
-    list-index branch fired on ``has_resource`` alone: scalar defines whose
-    expression contains a Retrieve (``First([Patient]).name.family``) were
-    list-indexed over a one-element resource list, so any index > 0
-    returned NULL instead of the character. Scalar sources must route
-    through the public string ``Indexer`` macro; genuine row-list defines
-    (``define Obs: [Observation]``) must keep the list-index lowering.
+    Two regressions are pinned here together, because telling them apart is the
+    whole point:
+
+    * CQL-12 SKEPTIC — the RESOURCE_ROWS list-index branch fired on
+      ``has_resource`` alone, so a define whose expression merely CONTAINS a
+      retrieve was indexed over a one-element resource list. A genuine row-list
+      define (``define Obs: [Observation]``) must keep the list-index lowering.
+    * FHIR4-101 — the opposite error for the same shape. ``define Fam:
+      First([Patient]).name.family`` is a STORED-LIST define (its value column
+      holds the element list) with a ``List<Any>`` meta, and the FHIR4-81
+      "navigation is the exception" carve-out sent it to the String ``Indexer``:
+      ``Fam[0]`` answered 'M' (a character of 'Montavon') and ``Fam[3]`` 't'.
+      It is a LIST — the FHIR4-89 sibling ``Patient.name.family`` is typed
+      ``List<String>`` (0..1 in R4, flattened through the repeated ``name``) and
+      ``First([Patient]).name.family`` is that same element — so index 0 is the
+      element and any index >= 1 is NULL. EXPECTATION MOVED WITH THE FIX.
+
+    A genuinely scalar String define is the case that really needs the character
+    indexer, and it keeps it (``S[1]`` is 'o').
     """
     cql = """library StringIndexerScalar version '1.0.0'
 using FHIR version '4.0.1'
@@ -417,23 +429,27 @@ define FamFirst: Fam[0]
 define FamNullIndex: Fam[null]
 define FamOutOfRange: Fam[99]
 define FamNegative: Fam[-1]
+define S: 'Montavon'
+define SFirst: S[0]
+define SSecond: S[1]
 define Obs: [Observation]
 define ObsFirstStatus: Obs[0].status
 """
     translated = translate_cql(cql)
 
-    # Scalar string source -> public Indexer macro (null on out-of-range).
+    # Stored-list navigation define -> element indexing (FHIR4-101).
     scalar_sql = translated["FamThird"].to_sql()
-    assert "Indexer(" in scalar_sql
-    assert "list_extract" not in scalar_sql
+    assert "Indexer(" not in scalar_sql
+    assert "list_extract" in scalar_sql.lower()
+    # A genuinely scalar String define -> the public Indexer macro.
+    string_sql = translated["SSecond"].to_sql()
+    assert "Indexer(" in string_sql
+    assert "list_extract" not in string_sql.lower()
     # Genuine RESOURCE_ROWS define keeps the per-patient list indexing.
     rows_sql = translated["ObsFirstStatus"].to_sql()
     assert "list_extract" in rows_sql
 
-    # End-to-end over retrieved data: the scalar string define must yield
-    # the indexed character on both the native and Python-only engines.
-    import duckdb as _duckdb
-
+    # End-to-end over retrieved data, on both the native and Python-only engines.
     from fhir4ds.cql import FHIRDataLoader, evaluate_measure
 
     cql_path = _tmp_cql_path("string_indexer_scalar.cql")
@@ -444,6 +460,8 @@ define ObsFirstStatus: Obs[0].status
         "fam_null_index": "FamNullIndex",
         "fam_out_of_range": "FamOutOfRange",
         "fam_negative": "FamNegative",
+        "s_first": "SFirst",
+        "s_second": "SSecond",
     }
     for cpp in (False, True):
         con = (
@@ -462,13 +480,18 @@ define ObsFirstStatus: Obs[0].status
             )
             df = evaluate_measure(str(cql_path), con, output_columns=output_columns)
             row = df.iloc[0]
-            assert row["fam_third"] == "t", row.to_dict()
-            assert row["fam_first"] == "M", row.to_dict()
+            # FHIR4-101: element 0 is the element; 3 is out of range.
+            assert row["fam_first"] == "Montavon", row.to_dict()
+            assert row["fam_third"] is None or df["fam_third"].isna().iloc[0]
             assert row["fam_null_index"] is None or df["fam_null_index"].isna().iloc[0]
             assert row["fam_out_of_range"] is None or df["fam_out_of_range"].isna().iloc[0]
             assert row["fam_negative"] is None or df["fam_negative"].isna().iloc[0]
+            # a scalar String define keeps character indexing
+            assert row["s_first"] == "M", row.to_dict()
+            assert row["s_second"] == "o", row.to_dict()
         finally:
             con.close()
+
 
 def _tmp_cql_path(name: str):
     import tempfile
@@ -478,24 +501,88 @@ def _tmp_cql_path(name: str):
     return d / name
 
 
-def test_cql_string_combine_scalar_fhirpath_source_fails_typed() -> None:
-    """CQL-12 HISTORIAN QA-001 regression.
+def test_cql_string_combine_over_the_first_patients_names_joins_them_all() -> None:
+    """CQL-12 HISTORIAN QA-001's pin, moved and strengthened (WP-26).
 
-    Combine over a chained property navigation that lowers to scalar
-    fhirpath extraction (first element only) must fail at translate time
-    with a typed, actionable TranslationError — not surface later as an
-    opaque DuckDB BinderException (lambda bound against a scalar).
+    That iteration made ``Combine(First([Patient]).name.given, '+')`` a typed
+    TranslationError because the navigation lowered to a SCALAR extraction —
+    only the FIRST given name — and a scalar cannot feed the list macro. The
+    truncation was the defect, not the expression: ``First([Patient]).name.given``
+    is every given name of the patient's own Patient resource, a List<String>,
+    so ``Combine`` joins them. The navigation is now read as a list, so this
+    asserts the VALUE per patient on both engines — which the typed error never
+    could. ``First([Patient]).name.family`` is a list of one element (0..1 in R4,
+    flattened through the repeated ``name``, the FHIR4-89 typing).
     """
-    cql = "\n".join(
-        [
-            "library T version '1.0.0'",
-            "using FHIR version '4.0.1'",
-            "context Patient",
-            "define D: Combine(First([Patient]).name.given, '+')",
-        ]
-    ) + "\n"
-    with pytest.raises(TranslationError, match="List<String>"):
-        translate_cql(cql)
+    cql = """library CombineFirstPatient version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define Given: Combine(First([Patient]).name.given, '+')
+define Family: Combine(First([Patient]).name.family, '+')
+"""
+    from fhir4ds.cql import FHIRDataLoader, evaluate_measure
+
+    cql_path = _tmp_cql_path("combine_first_patient.cql")
+    cql_path.write_text(cql)
+    output_columns = {"given": "Given", "family": "Family"}
+    patients = (
+        ("p1", "Doe", ["Jane", "Ann"]),
+        ("p2", None, []),
+        ("p3", "Roe", ["Zoe"]),
+    )
+    for cpp in (False, True):
+        con = _cpp_connection() if cpp else _python_only_connection()
+        try:
+            loader = FHIRDataLoader(con)
+            loader.load_resources(
+                [
+                    {"resourceType": "Patient", "id": patient_id}
+                    | ({"name": [{"family": family, "given": given}]} if given else {})
+                    for patient_id, family, given in patients
+                ]
+            )
+            df = evaluate_measure(str(cql_path), con, output_columns=output_columns)
+            patient_column = next(c for c in df.columns if c not in output_columns.values())
+            rows = df.set_index(patient_column)
+            expected = {"p1": ("Jane+Ann", "Doe"), "p2": (None, None), "p3": ("Zoe", "Roe")}
+            def text(value: object) -> object:
+                """A missing answer (None or NaN) as None; anything else unchanged."""
+                return None if value is None or value != value else value
+
+            for patient_id, (given, family) in expected.items():
+                row = rows.loc[patient_id]
+                got = (text(row["given"]), text(row["family"]))
+                assert got == (given, family), (cpp, patient_id, row.to_dict())
+        finally:
+            con.close()
+
+
+def test_cql_string_combine_single_valued_navigation_fails_typed() -> None:
+    """CQL-12 HISTORIAN QA-001 regression, narrowed by WP-26.
+
+    ``Combine`` over a navigation that holds ONE element is still a typed,
+    actionable TranslationError at translate time — never SQL that later
+    crashes with an opaque DuckDB BinderException (the CombineSep macro's
+    list_filter lambda binds against the scalar before the macro's type guard
+    can fire). Before WP-26 the same error also covered
+    ``First([Patient]).name.given``; that navigation lowered to a scalar only
+    because the translator truncated it, and it is a value now (see the test
+    above).
+    """
+    for expression in (
+        "Combine(Patient.gender, '+')",
+        "Combine(First([Patient]).gender, '+')",
+    ):
+        cql = "\n".join(
+            [
+                "library T version '1.0.0'",
+                "using FHIR version '4.0.1'",
+                "context Patient",
+                f"define D: {expression}",
+            ]
+        ) + "\n"
+        with pytest.raises(TranslationError, match="List<String>"):
+            translate_cql(cql)
 
     # Supported Combine sources must keep translating.
     for expr in (
@@ -512,6 +599,7 @@ def test_cql_string_combine_scalar_fhirpath_source_fails_typed() -> None:
             ]
         ) + "\n"
         translate_cql(ok)
+
 
 def test_cql_string_splitonmatches_excludes_capture_groups() -> None:
     """CQL-12 EXPLORER QA-001 regression.

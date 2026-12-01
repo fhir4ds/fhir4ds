@@ -1,4 +1,5 @@
 #include "cql/interval.hpp"
+#include "cql/boundary.hpp"
 #include "cql/quantity.hpp"
 #include "yyjson.hpp"
 
@@ -474,20 +475,114 @@ static DateTimeValue::Precision interval_precision_from_rank(int rank) {
 	}
 }
 
-static Optional<int> compare_interval_order_nullable(const BoundValue &left, const BoundValue &right) {
+// A Date value carries no time component, so its precision is Day and
+// has_time is false. DateTime values keep has_time true even at day precision
+// (`DateTime(2012, 1, 5)` renders as "2012-01-05T"), which is what makes the
+// Date-vs-DateTime promotion below distinguishable from a precision mismatch.
+static bool bound_is_date_value(const BoundValue &bound) {
+	return bound.dt_val && !bound.dt_val->has_time &&
+	       bound.dt_val->precision == DateTimeValue::Precision::Day;
+}
+
+// The Python authority's interval comparison pulls a trailing 'Z' designator
+// off a bound before comparing (udf/interval.py::_normalize_datetime_str), so a
+// Z-suffixed bound behaves exactly like an OFFSET-LESS one — including taking
+// the assumed evaluation-request offset when its peer carries a real offset.
+// Only an explicit ±hh:mm suffix counts as "carries an offset" here.
+static DateTimeValue strip_utc_designator(const BoundValue &bound, const DateTimeValue &value) {
+	if (bound.raw_str.empty() || bound.raw_str[bound.raw_str.size() - 1] != 'Z') {
+		return value;
+	}
+	DateTimeValue stripped = value;
+	stripped.has_tz = false;
+	stripped.tz_offset_minutes = 0;
+	return stripped;
+}
+
+Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right) {
 	if ((left.type == BoundType::DateTime || left.type == BoundType::Time) &&
 	    left.type == right.type && left.dt_val && right.dt_val) {
-		int left_rank = interval_precision_rank(left.dt_val->precision);
-		int right_rank = interval_precision_rank(right.dt_val->precision);
-		DateTimeValue::Precision coarsest = interval_precision_from_rank(std::min(left_rank, right_rank));
-		int cmp = left.dt_val->compare_at_precision(*right.dt_val, coarsest);
+		DateTimeValue left_value = strip_utc_designator(left, *left.dt_val);
+		DateTimeValue right_value = strip_utc_designator(right, *right.dt_val);
+		const int left_rank = interval_precision_rank(left_value.precision);
+		const int right_rank = interval_precision_rank(right_value.precision);
+
+		if (left_rank == right_rank) {
+			// Same precision: compare the authored components. Timezone offsets
+			// are NOT normalized here — the Python authority only normalizes on
+			// the mixed-precision path (see below), and matching it exactly is
+			// what keeps both engines in step.
+			return Optional<int>(
+			    left_value.compare_at_precision(right_value, left_value.precision));
+		}
+
+		// Mixed precision. CQL #datetime-2 (cql-tests #88) makes an offset-less
+		// DateTime assume the timezone offset of the evaluation request for
+		// hour-or-finer comparisons, so a pair where at least one bound carries
+		// an explicit offset compares as INSTANTS rather than wall clocks
+		// ('2025-12-31T19Z' and '2026-01-01T00:00+05:00' are the same instant).
+		// The Python authority applies exactly that gate in
+		// udf/datetime.py::_compare_at_min_precision, reached from
+		// udf/interval.py::_precision_aware_compare. FHIR4-47.
+		const int hour_rank = interval_precision_rank(DateTimeValue::Precision::Hour);
+		const int millisecond_rank = interval_precision_rank(DateTimeValue::Precision::Millisecond);
+		auto normalize_pair = [&](int precision_rank) {
+			if (left.type != BoundType::DateTime || precision_rank < hour_rank) {
+				return;
+			}
+			if (!left_value.has_tz && !right_value.has_tz) {
+				return;
+			}
+			const int32_t assumed_offset = evaluation_request_offset_minutes();
+			left_value = normalize_for_temporal_compare(left_value, assumed_offset);
+			right_value = normalize_for_temporal_compare(right_value, assumed_offset);
+		};
+
+		const int coarse_rank = std::min(left_rank, right_rank);
+		normalize_pair(coarse_rank);
+		int cmp = left_value.compare_at_precision(right_value, interval_precision_from_rank(coarse_rank));
 		if (cmp != 0) {
 			return Optional<int>(cmp);
 		}
-		if (left_rank != right_rank) {
-			return NullOpt<int>();
+
+		// CQL §Time (AMUX-171): "seconds and milliseconds are combined ...
+		// When milliseconds are null, they are combined as .0 ... This is true
+		// of all comparison operations for time values ... or when comparison is
+		// performed as part of other operations such as interval meets and
+		// overlaps."  A TIME bound therefore compares at millisecond precision
+		// with a null millisecond read as 0, so the result is DETERMINED rather
+		// than uncertain.  DATE/DATETIME keep the uncertainty pinned by
+		// CqlIntervalOperatorsTest.xml DateTimeIncludedInNull (fixtures outrank
+		// prose).
+		if (left.type == BoundType::Time) {
+			return Optional<int>(
+			    left_value.compare_at_precision(right_value, DateTimeValue::Precision::Millisecond));
 		}
-		return Optional<int>(0);
+
+		// A full Date against a DateTime that has time components promotes the
+		// Date to midnight at millisecond precision (CQL 1.5 §Equal: a Date is
+		// comparable to a DateTime as the start of that day; the Python
+		// authority does this under promote_date_to_datetime). Without it an
+		// interval whose bound is a FHIR `date` can never be compared to one
+		// built from a TIMESTAMP parameter, and `overlaps` answers NULL where
+		// the value is determinate. Every OTHER mixed-precision DATE/DATETIME
+		// pair stays uncertain.
+		const bool left_is_date = bound_is_date_value(left);
+		const bool right_is_date = bound_is_date_value(right);
+		if (left_is_date != right_is_date && (left_is_date ? right_value.has_time : left_value.has_time)) {
+			DateTimeValue &promoted = left_is_date ? left_value : right_value;
+			promoted.has_time = true;
+			promoted.precision = DateTimeValue::Precision::Millisecond;
+			promoted.hour = 0;
+			promoted.minute = 0;
+			promoted.second = 0;
+			promoted.millisecond = 0;
+			const int fine_rank = std::min(millisecond_rank, left_is_date ? right_rank : left_rank);
+			normalize_pair(fine_rank);
+			return Optional<int>(
+			    left_value.compare_at_precision(right_value, interval_precision_from_rank(fine_rank)));
+		}
+		return NullOpt<int>();
 	}
 
 	int cmp = left.compare(right);
@@ -515,6 +610,15 @@ static Optional<bool> bound_equals_nullable(const BoundValue &left, const BoundV
 			return Optional<bool>(false);
 		}
 		if (left_rank != right_rank) {
+			// AMUX-171: TIME bounds combine seconds+milliseconds with a null
+			// millisecond read as .0 (§Time), so mixed second/ms precision is
+			// a DETERMINED equality rather than uncertainty.  DATE/DATETIME
+			// keep the DateTimeIncludedInNull uncertainty.
+			if (left.type == BoundType::Time) {
+				int fine = left.dt_val->compare_at_precision(
+				    *right.dt_val, DateTimeValue::Precision::Millisecond);
+				return Optional<bool>(fine == 0);
+			}
 			return NullOpt<bool>();
 		}
 		return Optional<bool>(true);
@@ -733,6 +837,56 @@ static Optional<BoundValue> effective_end_bound(const Interval &iv) {
 	return iv.high_closed ? iv.high : predecessor_bound(*iv.high);
 }
 
+// Point-type extremum text tables shared by the own-bound and peer-aware
+// sentinel resolvers (CQL 1.5 §9.14 Start / §9.15 End; reference engine
+// Interval.start / Interval.end getters).
+static Optional<std::string> minimum_sentinel_text(const BoundValue &peer) {
+	if (peer.type == BoundType::Time) {
+		return std::string("T00:00:00.000");
+	}
+	if (peer.type == BoundType::Integer) {
+		// §9.14 Start: Long point type (peer beyond int32 — authored L-ness is
+		// erased at translation) sentinels at int64 min (reference MIN_LONG).
+		return std::string((peer.int_val && (*peer.int_val > std::numeric_limits<int32_t>::max() ||
+		                                     *peer.int_val < std::numeric_limits<int32_t>::min()))
+		                       ? "-9223372036854775808"
+		                       : "-2147483648");
+	}
+	if (peer.type == BoundType::Decimal) {
+		return std::string("-99999999999999999999.99999999");
+	}
+	if (peer.type == BoundType::Quantity) {
+		// Reference Interval.start getter: Quantity(MIN_DECIMAL, unit).
+		return std::string("{\"value\":-99999999999999999999.99999999,\"unit\":\"") +
+		       escapeJsonString(peer.qty_unit) + "\"}";
+	}
+	return std::string(peer.raw_str.find('T') != std::string::npos ? "0001-01-01T00:00:00.000"
+	                                                              : "0001-01-01");
+}
+
+static Optional<std::string> maximum_sentinel_text(const BoundValue &peer) {
+	if (peer.type == BoundType::Time) {
+		return std::string("T23:59:59.999");
+	}
+	if (peer.type == BoundType::Integer) {
+		// §9.15 End: Long point type sentinels at int64 max (reference MAX_LONG).
+		return std::string((peer.int_val && (*peer.int_val > std::numeric_limits<int32_t>::max() ||
+		                                     *peer.int_val < std::numeric_limits<int32_t>::min()))
+		                       ? "9223372036854775807"
+		                       : "2147483647");
+	}
+	if (peer.type == BoundType::Decimal) {
+		return std::string("99999999999999999999.99999999");
+	}
+	if (peer.type == BoundType::Quantity) {
+		// Reference Interval.end getter: Quantity(MAX_DECIMAL, unit).
+		return std::string("{\"value\":99999999999999999999.99999999,\"unit\":\"") +
+		       escapeJsonString(peer.qty_unit) + "\"}";
+	}
+	return std::string(peer.raw_str.find('T') != std::string::npos ? "9999-12-31T23:59:59.999"
+	                                                              : "9999-12-31");
+}
+
 static Optional<BoundValue> sentinel_start_bound(const Interval &iv) {
 	// CQL 1.5 §9.14 Start: a closed null low boundary resolves to the
 	// minimum value of the point type (inferred from the high peer bound),
@@ -744,29 +898,46 @@ static Optional<BoundValue> sentinel_start_bound(const Interval &iv) {
 	if (!iv.low_closed || !iv.high) {
 		return NullOpt<BoundValue>();
 	}
-	const BoundValue &peer = *iv.high;
-	std::string sent;
-	if (peer.type == BoundType::Time) {
-		sent = "T00:00:00.000";
-	} else if (peer.type == BoundType::Integer) {
-		// §9.14 Start: Long point type (peer beyond int32 — authored L-ness is
-		// erased at translation) sentinels at int64 min (reference MIN_LONG).
-		sent = (peer.int_val && (*peer.int_val > std::numeric_limits<int32_t>::max() ||
-		                         *peer.int_val < std::numeric_limits<int32_t>::min()))
-		           ? "-9223372036854775808"
-		           : "-2147483648";
-	} else if (peer.type == BoundType::Decimal) {
-		sent = "-99999999999999999999.99999999";
-	} else if (peer.type == BoundType::Quantity) {
-		// Reference Interval.start getter: Quantity(MIN_DECIMAL, unit).
-		std::ostringstream oss;
-		oss << "{\"value\":-99999999999999999999.99999999,\"unit\":\""
-		    << escapeJsonString(peer.qty_unit) << "\"}";
-		return BoundValue::from_interval_bound_string(oss.str());
-	} else {
-		sent = (peer.raw_str.find('T') != std::string::npos) ? "0001-01-01T00:00:00.000" : "0001-01-01";
+	auto text = minimum_sentinel_text(*iv.high);
+	if (!text) {
+		return NullOpt<BoundValue>();
 	}
-	return BoundValue::from_interval_bound_string(sent);
+	return BoundValue::from_interval_bound_string(*text);
+}
+
+// FHIR4-38: Start/End signatures are Interval<T> — BOTH operands of a
+// relationship predicate share one point type — so an operand whose own
+// opposite bound is ALSO null can still infer T from the peer interval
+// (official fixtures TestMaxIntervalStartsFalse / TestMaxIntervalEndsFalse
+// pin those cells at a DEFINITE false, while the OPEN form
+// Interval(null, null) stays unknown).
+static const BoundValue *point_type_sample(const Interval &iv) {
+	if (iv.low) {
+		return &*iv.low;
+	}
+	if (iv.high) {
+		return &*iv.high;
+	}
+	return nullptr;
+}
+
+static Optional<BoundValue> sentinel_start_bound(const Interval &iv, const Interval &peer_iv) {
+	auto own = sentinel_start_bound(iv);
+	if (own) {
+		return own;
+	}
+	if (iv.low || !iv.low_closed) {
+		return NullOpt<BoundValue>();
+	}
+	const BoundValue *sample = point_type_sample(peer_iv);
+	if (!sample) {
+		return NullOpt<BoundValue>();
+	}
+	auto text = minimum_sentinel_text(*sample);
+	if (!text) {
+		return NullOpt<BoundValue>();
+	}
+	return BoundValue::from_interval_bound_string(*text);
 }
 
 static Optional<BoundValue> sentinel_end_bound(const Interval &iv) {
@@ -778,28 +949,31 @@ static Optional<BoundValue> sentinel_end_bound(const Interval &iv) {
 	if (!iv.high_closed || !iv.low) {
 		return NullOpt<BoundValue>();
 	}
-	const BoundValue &peer = *iv.low;
-	std::string sent;
-	if (peer.type == BoundType::Time) {
-		sent = "T23:59:59.999";
-	} else if (peer.type == BoundType::Integer) {
-		// §9.15 End: Long point type sentinels at int64 max (reference MAX_LONG).
-		sent = (peer.int_val && (*peer.int_val > std::numeric_limits<int32_t>::max() ||
-		                         *peer.int_val < std::numeric_limits<int32_t>::min()))
-		           ? "9223372036854775807"
-		           : "2147483647";
-	} else if (peer.type == BoundType::Decimal) {
-		sent = "99999999999999999999.99999999";
-	} else if (peer.type == BoundType::Quantity) {
-		// Reference Interval.end getter: Quantity(MAX_DECIMAL, unit).
-		std::ostringstream oss;
-		oss << "{\"value\":99999999999999999999.99999999,\"unit\":\""
-		    << escapeJsonString(peer.qty_unit) << "\"}";
-		return BoundValue::from_interval_bound_string(oss.str());
-	} else {
-		sent = (peer.raw_str.find('T') != std::string::npos) ? "9999-12-31T23:59:59.999" : "9999-12-31";
+	auto text = maximum_sentinel_text(*iv.low);
+	if (!text) {
+		return NullOpt<BoundValue>();
 	}
-	return BoundValue::from_interval_bound_string(sent);
+	return BoundValue::from_interval_bound_string(*text);
+}
+
+// FHIR4-38: peer-aware End sentinel — see sentinel_start_bound(iv, peer_iv).
+static Optional<BoundValue> sentinel_end_bound(const Interval &iv, const Interval &peer_iv) {
+	auto own = sentinel_end_bound(iv);
+	if (own) {
+		return own;
+	}
+	if (iv.high || !iv.high_closed) {
+		return NullOpt<BoundValue>();
+	}
+	const BoundValue *sample = point_type_sample(peer_iv);
+	if (!sample) {
+		return NullOpt<BoundValue>();
+	}
+	auto text = maximum_sentinel_text(*sample);
+	if (!text) {
+		return NullOpt<BoundValue>();
+	}
+	return BoundValue::from_interval_bound_string(*text);
 }
 
 static bool effective_interval_empty(const Interval &iv) {
@@ -818,7 +992,7 @@ static bool interval_definitely_after(const Interval &left, const Interval &righ
 	if (!left_start || !right_end) {
 		return false;
 	}
-	auto cmp = compare_interval_order_nullable(*left_start, *right_end);
+	auto cmp = compare_bounds_nullable(*left_start, *right_end);
 	return cmp && *cmp > 0;
 }
 
@@ -1119,7 +1293,7 @@ return other.meets_before(*this);
 
 Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &point) const {
 	if (low) {
-		auto cmp = compare_interval_order_nullable(*low, point);
+		auto cmp = compare_bounds_nullable(*low, point);
 		if (!cmp) {
 			return NullOpt<bool>();
 		}
@@ -1128,7 +1302,7 @@ Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &poin
 		}
 	}
 	if (high) {
-		auto cmp = compare_interval_order_nullable(point, *high);
+		auto cmp = compare_bounds_nullable(point, *high);
 		if (!cmp) {
 			return NullOpt<bool>();
 		}
@@ -1155,7 +1329,7 @@ Optional<bool> Interval::meets_before_nullable(const Interval &other) const {
 		// intervals cannot meet (reference isMax guard returns false).
 		return Optional<bool>(false);
 	}
-	auto cmp = compare_interval_order_nullable(*successor, *other_start);
+	auto cmp = compare_bounds_nullable(*successor, *other_start);
 	if (!cmp) {
 		return NullOpt<bool>();
 	}
@@ -1215,40 +1389,55 @@ int cmp = this_end->compare(*other_end);
 return cmp != -2 && cmp > 0;
 }
 
+Optional<bool> Interval::starts_same_nullable(const Interval &other) const {
+	// CQL 1.5 §19.30 Starts via §9.14/§9.15 Start/End: a CLOSED null bound is
+	// the point-type extremum (a definite value), only an OPEN null bound is
+	// unknown. FHIR4-38: the point type is inferred from the peer interval when
+	// this operand's own opposite bound is null too.
+	auto this_start = sentinel_start_bound(*this, other);
+	auto other_start = sentinel_start_bound(other, *this);
+	if (!this_start || !other_start) {
+		return NullOpt<bool>();
+	}
+	if (this_start->compare(*other_start) != 0) {
+		return false;
+	}
+	auto this_end = sentinel_end_bound(*this, other);
+	auto other_end = sentinel_end_bound(other, *this);
+	if (!this_end || !other_end) {
+		return NullOpt<bool>();
+	}
+	int cmp = this_end->compare(*other_end);
+	return cmp != -2 && cmp <= 0;
+}
+
 bool Interval::starts_same(const Interval &other) const {
-auto this_start = effective_start_bound(*this);
-auto other_start = effective_start_bound(other);
-if (!this_start || !other_start) {
-return false;
+	auto res = starts_same_nullable(other);
+	return res ? *res : false;
 }
-if (this_start->compare(*other_start) != 0) {
-return false;
-}
-auto this_end = effective_end_bound(*this);
-auto other_end = effective_end_bound(other);
-if (!this_end || !other_end) {
-return false;
-}
-int cmp = this_end->compare(*other_end);
-return cmp != -2 && cmp <= 0;
+
+Optional<bool> Interval::ends_same_nullable(const Interval &other) const {
+	// CQL 1.5 §19.13 Ends via §9.14/§9.15 — see starts_same_nullable.
+	auto this_end = sentinel_end_bound(*this, other);
+	auto other_end = sentinel_end_bound(other, *this);
+	if (!this_end || !other_end) {
+		return NullOpt<bool>();
+	}
+	if (this_end->compare(*other_end) != 0) {
+		return false;
+	}
+	auto this_start = sentinel_start_bound(*this, other);
+	auto other_start = sentinel_start_bound(other, *this);
+	if (!this_start || !other_start) {
+		return NullOpt<bool>();
+	}
+	int cmp = this_start->compare(*other_start);
+	return cmp != -2 && cmp >= 0;
 }
 
 bool Interval::ends_same(const Interval &other) const {
-auto this_end = effective_end_bound(*this);
-auto other_end = effective_end_bound(other);
-if (!this_end || !other_end) {
-return false;
-}
-if (this_end->compare(*other_end) != 0) {
-return false;
-}
-auto this_start = effective_start_bound(*this);
-auto other_start = effective_start_bound(other);
-if (!this_start || !other_start) {
-return false;
-}
-int cmp = this_start->compare(*other_start);
-return cmp != -2 && cmp >= 0;
+	auto res = ends_same_nullable(other);
+	return res ? *res : false;
 }
 
 Optional<int64_t> Interval::width_days() const {
@@ -1442,6 +1631,26 @@ oss << "}";
 return oss.str();
 }
 
+// A FHIR Period list element with no `start` has an UNKNOWN start, not an unbounded one.
+// Mirrors the desktop authority (`_period_dict_to_interval` in udf/interval.py): the low
+// bound is emitted open, so it never reaches back to the point-type minimum and never merges
+// with an earlier interval. A missing `end` stays a closed null high bound (ongoing period).
+static bool is_period_with_unknown_start(const std::string &element_json) {
+	if (element_json.empty() || element_json[0] != '{') {
+		return false;
+	}
+	yyjson_doc *doc = yyjson_read(element_json.c_str(), element_json.size(), 0);
+	if (!doc) {
+		return false;
+	}
+	yyjson_val *root = yyjson_doc_get_root(doc);
+	const bool rule = yyjson_is_obj(root) && !yyjson_obj_get(root, "low") &&
+	                  !yyjson_obj_get(root, "high") && !yyjson_obj_get(root, "lowClosed") &&
+	                  (yyjson_obj_get(root, "start") || yyjson_obj_get(root, "end"));
+	yyjson_doc_free(doc);
+	return rule;
+}
+
 std::vector<Interval> parse_interval_array(const std::string &json_array) {
 std::vector<Interval> result;
 if (json_array.empty()) {
@@ -1467,6 +1676,9 @@ char *elem_json = yyjson_val_write(elem, 0, NULL);
 if (elem_json) {
 auto iv = Interval::parse(elem_json);
 if (iv) {
+if (!iv->low && is_period_with_unknown_start(std::string(elem_json))) {
+	iv->low_closed = false;
+}
 result.push_back(*iv);
 }
 free(elem_json);
@@ -1476,6 +1688,9 @@ const char *str_val = yyjson_get_str(elem);
 if (str_val) {
 auto iv = Interval::parse(str_val);
 if (iv) {
+if (!iv->low && is_period_with_unknown_start(std::string(str_val))) {
+	iv->low_closed = false;
+}
 result.push_back(*iv);
 }
 }
@@ -1493,7 +1708,7 @@ Optional<bool> Interval::on_or_after(const Interval &a, const Interval &b) {
 	auto a_start = sentinel_start_bound(a);
 	auto b_end = sentinel_end_bound(b);
 	if (!a_start || !b_end) return NullOpt<bool>();
-	auto cmp = compare_interval_order_nullable(*a_start, *b_end);
+	auto cmp = compare_bounds_nullable(*a_start, *b_end);
 	if (!cmp) return NullOpt<bool>();
 	return Optional<bool>(*cmp >= 0);
 }
@@ -1502,7 +1717,7 @@ Optional<bool> Interval::on_or_before(const Interval &a, const Interval &b) {
 	auto a_end = sentinel_end_bound(a);
 	auto b_start = sentinel_start_bound(b);
 	if (!a_end || !b_start) return NullOpt<bool>();
-	auto cmp = compare_interval_order_nullable(*a_end, *b_start);
+	auto cmp = compare_bounds_nullable(*a_end, *b_start);
 	if (!cmp) return NullOpt<bool>();
 	return Optional<bool>(*cmp <= 0);
 }

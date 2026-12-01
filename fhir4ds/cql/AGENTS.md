@@ -317,6 +317,1082 @@
 
 ## Known Fragile Areas
 
+- **`distinct` over a list PARAMETER reads the parameter's value (WP-32, 2026-11-29)**:
+  `_translate_distinct_expression` (`expressions/_lists.py`) takes its CTE path (`FROM
+  "<name>" AS _dq`) only for a DEFINE (`name in context.definition_meta`). A parameter is
+  also an `Identifier`, and took that path too: `distinct "P List"` became `FROM "P List"` —
+  `CatalogException: Table with name P List does not exist!` for the whole query. A list
+  parameter is a VALUE: its declaration says `List<T>`, so its SCALAR translation is the
+  list (`"Distinct"([1, 2])`, `"Distinct"([3])`, and for the empty list
+  `"Distinct"(CAST([] AS INTEGER[]))` — the node an authored `{} as List<Integer>` default
+  lowers to, see WP-33 below), whatever was supplied.
+  Do not send it through the generic LIST-usage path: a SUPPLIED value arrives as raw SQL
+  text that `_is_list_returning_sql` cannot classify (it answers False for `[3]` and `[]`,
+  True for a default), so that path wraps it in a `LIST()` aggregate — `BinderException:
+  column "patient_id" must appear in the GROUP BY clause` for EVERY supplied value, empty
+  or not. `distinct <non-list parameter>` is a typed `TranslationError`. Every other
+  consumer of a supplied list parameter is the next bullet (WP-33); `exists(<function
+  result>)`, which lowered to `<result> IS NOT NULL` and was TRUE for an empty list
+  (`exists(distinct ({} as List<Integer>))`, no parameter involved), is WP-37, two bullets
+  down.
+
+- **A list PARAMETER reference is its list, in every binding (WP-33, 2026-11-29)**: a list
+  parameter worked with its DEFAULT and broke when a value was SUPPLIED, and its aggregates
+  were wrong in every binding — three consumers did not know that a reference to a bound list
+  parameter IS the list. (1) `_parameter_binding_expression` (`expressions/_core.py`) lowered a
+  default — the parameter's own CQL — to a typed list node, but a supplied Python list to RAW
+  SQL TEXT (`[3]`, `[]`, `[Decimal('1.5')]`): `Count("Q List")` was `COUNT([3])` (a GROUP BY
+  binder error), `intersect`/`except` answered from the text. (2)
+  `_translate_aggregate_pre` (`expressions/_functions.py`) had no case for a parameter
+  reference: `Sum`/`Avg` were binder errors and `Min`/`Max` answered the list itself even with
+  the default. (3) The `includes`/`included in`/`properly …` overload choice asked the SQL
+  shape, which cannot tell an EMPTY list parameter (`CAST([] AS INTEGER[])`) from a scalar
+  cast: `(<empty list parameter>) included in {1, 2, 3}` took the ELEMENT overload and answered
+  False. ONE resolver, `_parameter_list_reference_ast(node)` (`expressions/_core.py`): for a
+  reference to a bound list-typed parameter it returns the list the reference stands for — the
+  default's own AST, or `_authored_list_ast`'s rebuild of a supplied Python list as the authored
+  spelling (`{3, 4, 5}` is a `ListExpression` of `Literal`s, `[]` is `{} as List<T>`; Integer,
+  Long, Decimal, String, Boolean, Quantity (a mapping, or a `(value, unit)` pair — the UCUM
+  `code` wins over a display `unit`), Date, DateTime and Time elements; anything else is a typed
+  `TranslationError` naming the parameter and its declared type) — and None for everything else,
+  so no consumer needs a second "is this a list" test: the binding lowering
+  (`_parameter_binding_expression`) and the aggregate dispatch translate that node, and
+  `_operators.py::_operand_is_a_list` asks it for the overload. Both list bindings therefore
+  lower through the SAME node, which is also the referee: per consumer, on both engines, the
+  supplied spelling gives the same SQL and the same answers as the default spelling, the empty
+  list included (`duckdb/tests/integration/test_wp33_list_parameter_operand.py`; 98 of its 121
+  tests are red on dev). RESOLVED since this note: a two-element supplied list was coerced to an
+  interval pair by `translate_library_to_population_sql` BEFORE the translator saw it
+  (`[3, 4]` → `('3', '4')` → `intervalFromBounds`) regardless of the declared type — FHIR4-127
+  (`fdfe71e11fa`) type-gates that coercion, so `List<Integer>` supplied `[3, 4]` now binds the
+  list. Still open: a DEFINE alias of a list parameter (`define "Alias": "Q List"`) is the WP-31
+  family — `distinct "Alias"` is nested and `"Alias" contains 3` is a binder error in every
+  binding, and an EMPTY list through the alias answers Count 1 where an alias of an empty list
+  LITERAL answers 0. Only a Python `list` is rebuilt: a `tuple` supplied for a list parameter
+  keeps the raw-text lowering.
+
+- **A list-typed PARAMETER as a query source binds its alias to each ELEMENT (FHIR4-128,
+  2026-11-29)**: `from "P" X where X > 3 return X` and `("P") X return X` — the gap the WP-33
+  bullet above left open — failed with `Referenced table "X" not found!` and `More than one
+  row returned by a subquery` respectively. ONE mechanism, three layers that each assumed "a
+  query source is a row table": (1) the alias CLASSIFIERS (`_core._translate_identifier`'s
+  bare-alias branch and `_query._alias_is_element_value`) recognised an element source only by
+  AST shape — a `ListExpression` or a nested `Query` — so the parameter reference was qualified
+  `X.resource`, a column an element row does not have (the loud Binder Error); (2) the SHAPE
+  INFERENCE (`inference._query_source_contributes_elements`) knew a list only as a literal or as
+  a define whose `DefinitionMeta.stores_list_value` is set, so the define stayed `UNKNOWN` and
+  `cte_manager` wrapped it as a per-patient SCALAR — one row, hence "More than one row returned
+  by a subquery" for any list of two or more elements; (3) the typed-EMPTY list
+  (`{} as List<T>`, the node an authored empty default lowers to) put a bare
+  `FROM (CAST([] AS INTEGER[]))` in the select (`Parser Error`). A parameter has NO
+  `DefinitionMeta`, so nothing can be asked of it: the answer is its DECLARED type, behind ONE
+  predicate — `context.is_list_typed_parameter(name)` over `list_parameter_element_type`
+  (`translator/context.py`, which `_core._list_parameter_element_type` now delegates to) —
+  consumed by all three, plus `_query._is_list_value_source_sql` for the typed-empty cast. What
+  this buys and what it does NOT: the source still lowers through `unnest(<the parameter's
+  list>)` — the same node a list LITERAL source gets, and the same node a SUPPLIED list gets
+  (WP-33's resolver) — NOT `_element_source_item`, whose contract is "a plain
+  `SELECT * FROM <CTE>` whose metadata says the value column is a list", which a parameter
+  cannot satisfy. REFEREE:
+  `duckdb/tests/integration/test_fhir4_128_list_parameter_query_source.py` (6 of its 7 tests red
+  on 977632c679e), per patient, both engines: the parameter spelling == the equivalent DEFINE
+  spelling for 5 cases; a PER-PATIENT source paired with a parameter source stays on its own
+  patient (p1's 2 Conditions x 3 elements, p2 answers NOTHING because it has no Conditions, p3's
+  1 x 3, every foreign id asserted ABSENT); the parameter answers for the patient with no chart
+  data and no per-patient value appears in a parameter-only answer; a supplied list (same SQL as
+  the default for the default's elements, the supplied elements otherwise — the referee supplies
+  THREE because WP-33 pinned that boundary; a two-element supplied list is legal since FHIR4-127
+  type-gated the interval coercion, pinned by `test_wp33c_parameter_binding_by_declared_type.py`);
+  an empty default AND a supplied `[]`
+  answer `[]` for every patient, not NULL; a one-element list answers a ONE-ELEMENT list; and the
+  emitted SQL contains `unnest(` and no `X.resource` / `X.patient_id`. Blast radius measured:
+  121-measure population-SQL digest (qi-core-2025 47 + us-core-2025 74, `PYTHONHASHSEED=0`,
+  CTE-order-normalised) **0 changed, 0 size changes**; DQM qi-core-2025 47/47 and us-core-2025
+  74/74. That corpus evidence is a NO-REGRESSION gate only — no measure in either corpus
+  declares a list parameter. STILL BROKEN around a parameter source, each reproducing
+  identically on 977632c679e and so NOT this card: `First(from "P" X return X)` →
+  `Referenced table "_list" not found!` (the FHIR4-125 window path adds `<source>.patient_id` /
+  `<source>.resource` correlations to a parameter source, which has neither);
+  `from "P" X return { n: X }` → `Referenced column "patient_id" not found in FROM clause!` (the
+  tuple branch needs a patient key; the equivalent define source answers `[None, None, None]` —
+  pre-existing either way); `sort by` over ANY list source does not actually order (the literal
+  and define spellings included); a query with NO `return` clause answers NULL where the define
+  spelling is a Binder Error. `_lists.py` / `_functions.py` own the first three.
+
+- **`exists` reads a list VALUE by its content, whatever produces the list (WP-37,
+  2026-11-29)**: CQL 1.5 Appendix B Exists — true when the list has any non-null element, so an
+  empty list, a list of only nulls and a null list are FALSE; `empty` is the mirror (a null list
+  is null, FHIR4-75). `_translate_exists_expression` (`expressions/_lists.py`) knew a list by its
+  AST shape — a literal, an `as List<T>` cast, a stored-list define — and by four function
+  names; every other list fell to the scalar default `<source> IS NOT NULL`, TRUE for `[]`. So
+  every list that arrived through a function was wrong in ALL THREE spellings (`exists(X)`,
+  `exists X`, `X.exists()`), and so were `not exists(X)` and `X.empty()`: `exists(distinct ({}
+  as List<Integer>))`, `exists(Take({null}, 1))`, `exists(Tail({1}))`, `exists(({1, 2})
+  intersect {3})`, `exists(collapse ({} as List<Interval<Integer>>))` and `exists("E List")` (an
+  empty list parameter) answered True, a non-empty list was True only by accident, and
+  `exists(expand Interval[1, 2] per day)` was True for an expansion that is `[]`. ONE
+  classifier, `_list_value_of_existence_source(sql)` (`_lists.py`): the shape of the translated
+  source decides — a list-producing SQL node (`_is_list_returning_sql`: an array literal, a
+  typed array cast, a list call) is a list VALUE and is counted (`COALESCE(list_count(x), 0) >
+  0`; a JSON-array TEXT from the expand/collapse family is parsed with
+  `_coerce_json_list_source` first); a row-shaped source (a subquery, a select, a set operation,
+  a retrieve placeholder, a CTE name) keeps `EXISTS`; a scalar keeps `IS NOT NULL`; a source that
+  is already NULL when translated (`distinct (null as List<Integer>)`, `(null as Integer)`) is
+  the literal FALSE — the false the old `NULL IS NOT NULL` already answered. A
+  list PARAMETER is claimed at the AST level through the WP-33 resolver, and
+  `_translate_empty_source` (`_functions.py`) gives a list parameter and a list-valued FUNCTION
+  RESULT the `list_count(x) = 0` value path (`_functional_list_value`) instead of `NOT
+  exists(X)`, which answers TRUE for a null list. Do not add function names to the `exists`
+  lowering: a new list producer is recognised by its SQL shape, or it is not a list value. NOT
+  this card: `X.exists()` over a set operation or a row-shaped source is typed by its SOURCE's
+  row shape (`inference.py` — a `MethodInvocation` inherits it; `empty` has `_is_empty_test`),
+  so the Boolean arrives as the one-element list `[false]` at the population surface (fhir4ds
+  lane; a strict xfail in the test); `expand ({} as List<Interval<Integer>>)` is a
+  BinderException (`expand1(VARCHAR[][])`) and `expand (null as Interval<Integer>)` evaluates to
+  `[]`, not null (the expand lowering, not `exists`). Neither gated corpus writes `exists` over
+  a list function (2,171 `exists` sites: retrieves, define references, navigations, queries), so
+  the measure gates are a no-regression proof only. Tests:
+  `duckdb/tests/integration/test_wp37_exists_list_value.py` (values on both engines for every
+  spelling, the row-shaped and scalar controls, the list lifted into `{ … }` so FALSE is told
+  from NULL, and one translated SQL executed 60 times at the default thread count).
+
+- **`X is not T` is `not (X is T)` for every type specifier (WP-21, 2026-11-29)**: the CQL 1.5
+  grammar is `expression 'is' 'not'? typeSpecifier`, and a type specifier is a named type,
+  `List<T>`, `Interval<T>`, `Choice<...>`, a tuple type or `Any`. `parse_type_expression`
+  (`parser.py`) accepted only `null` / `true` / `false` / `empty` after `is not`, so `1 is not
+  String`, `Patient.active is not Boolean`, `O.value is not FHIR.Quantity` and
+  `Patient.name.given is not List<String>` were ParseErrors and only the hand-written
+  `not (X is T)` parsed. The parser now takes a type specifier there and builds
+  `UnaryExpression('not', BinaryExpression('is', X, T))` — the node the hand-written spelling
+  produces — so nothing changed in the translator: the `is` lowering answers and `not` negates
+  it (the static logical-operand check already types a binary `is` as Boolean). `is not null /
+  true / false / empty` are untouched, and anything else after `is not` is still a typed
+  ParseError. The `not` binds to the `is` check ALONE: `A and X is not T` lowers `A AND NOT (…)`
+  and `X is not T and A` lowers `NOT (…) AND A`. The `is` LOWERING used to raise for
+  `Patient.name.given is Interval<Integer>` and `Patient.gender is List<String>`
+  (`Invalid Input Error: Malformed JSON` — the first element was read as JSON): FIXED by WP-22,
+  the next bullet, and this card's test now asserts those two answers. Neither gated corpus nor
+  the official CQL corpus writes `is not <Type>` (0 occurrences), so every gate is a
+  no-regression proof. Tests: `duckdb/tests/integration/test_wp21_is_not_type_specifier.py`
+  (AST shape per specifier kind, the two spellings answer alike on both engines for 33 cases,
+  precedence, the spellings that already parsed, the typed ParseError for anything else after
+  `is not`).
+
+- **A list type over a navigation the schema cannot type is decided by the ELEMENTS
+  (WP-22, 2026-11-29)**: `X as List<T>` / `X is List<T>` where `X` is a navigation whose element
+  type the FHIR schema does not give — a choice reached through a repeated segment
+  (`Patient.extension.value`), or a chain it cannot type — used to fall to the generic type
+  check, which read the FIRST element as JSON: `Invalid Input Error: Malformed JSON … Input:
+  "hello"` for every target, and a silent NULL / FALSE through a define reference
+  (`define "ExtV": Patient.extension.value; "ExtV" as List<String>`). Two neighbours had the same
+  cause and are fixed here too: a list type over a source that is NOT a list (the single-valued
+  `Patient.gender is List<String>` raised) and a NON-list type over a list
+  (`Patient.name.given is String` answered TRUE; `is Interval<Integer>` raised). The reference
+  (`AsEvaluator` / `IsEvaluator`): `as` is the value when `is` holds and null otherwise;
+  `is List<T>` needs a List whose EVERY element `is T` (a false element makes it false, an
+  undecidable one null); `is <NamedType>` of a List value is false; a strict `cast` throws when
+  the check does not hold. THREE RULES, in `_operators.py::_runtime_list_type_answer`,
+  consulted by the `is` site and by the `as` site BEFORE the Period→Interval branch (which
+  reads the operand as JSON), after the static FHIR4-90 / WP-20 answers: (1) the source holds
+  ONE element → `is` FALSE, `as` NULL; (2) the source is a list and the target is not
+  `List<…>` → FALSE / NULL; (3) a runtime-typed list against `List<T>` → decided per element
+  (`List<Any>` is just `X IS NOT NULL`). The per-element typing is the FHIRPath engine's own: a
+  PARALLEL list of element type names, `from_json(fhirpath(R, '<path>.type().name'),
+  '["VARCHAR"]')` (`['string', 'Quantity']` for a string and a Quantity extension, `[]` when
+  empty — identical on the Python and the C++ engine); an element conforms when its name is in
+  the CQL type's FHIR family (`fhir_type_names_for_cql_type`: String is string, code, id, uri,
+  markdown, …; `FHIR.x` is `x` and its R4 subtypes). NEVER type an element from the shape of
+  its transported text: `valueString '5'` and `valueInteger 5` both travel as `'5'`. THE EMPTY
+  LIST: a list whose element type only the data could tell is, per the reference, `List<Any>`
+  and nothing else ("an empty list has type List<System.Any>"), so `is List<String>` is FALSE
+  and `as List<String>` is NULL for a patient with no extensions. That is a DOCUMENTED choice
+  with no official fixture behind it (the vendored corpus has no `is List<` / `as List<` test);
+  the STATIC rule is unchanged — a schema-typed navigation, or a reference whose declared type
+  is `List<T>`, answers `is List<T>` TRUE for an empty list (WP-20, CQL-05). A define reference
+  whose declared element type is unknown (`List<Any>`) is answered through its navigation
+  body, so the reference spelling lowers exactly like the inline one. NOT covered: a chain whose
+  root is not an Identifier (`First([Patient]).name.family`), `List<Choice<...>>` and tuple
+  element types, a schema-typed list DEFINE declared `List<Any>` (keeps the old lowering). The
+  check evaluates the `fhirpath()` call up to six times per row (pure and deterministic; pinned
+  by 25 repeated executions over 244 patients at the default thread count on both engines).
+  Neither gated corpus reaches the new branch: the 18 `as List<` sites are the typed-null fold
+  start `(null as List<Interval<Date>>)` (a literal source) and the 418 `as Interval<` /
+  `is Interval<` sites convert single-valued Period navigations; the one corpus path that is
+  multi-valued for some resource type (`D.diagnosis`, a bound element of `Claim.diagnosis`)
+  translates identically. Tests: `duckdb/tests/integration/test_wp22_runtime_typed_list_cast.py`
+  (values per patient and SQL shape on both engines, over four patients: a string extension, a
+  string plus a Quantity, none, a Quantity only).
+
+- **`distinct` over an inline query reads the patient's own rows (WP-31, 2026-11-29)**:
+  `_translate_distinct_expression` (`expressions/_lists.py`) ended in a PRIVATE rows-to-list
+  wrap (`_coerce_query_rows_to_list`), which copies the inner select verbatim — FROM and WHERE,
+  no patient predicate — so `distinct ([Observation] O return O.id)` had no correlation at all
+  and EVERY patient was answered from every patient's rows, on both engines, with no error
+  (the fourth instance of the WP-30 rule: a rows-to-list wrap must never copy a query's rows
+  without the patient predicate — use the shared materializer). Only `distinct` was affected:
+  `First`/`Last`/`Count`/`exists`/the indexer/`Tail`/`Length` over the same query were already
+  per patient. A retrieve-shaped source now goes through `_list_operator_full_list_source_raw`,
+  the same per-patient materializer the other list operators use (`WHERE <src>.patient_id =
+  _pt.patient_id` inside the element subquery). The RAW form is enough: its wrapper only adds a
+  query's own de-duplication, and `distinct` de-duplicates anyway. Row-scoped sources (a
+  `return distinct <property>` inside a query) are not retrieve-shaped and keep their lowering.
+  Referee: `duckdb/tests/integration/test_wp31_distinct_over_an_inline_query_is_correlated_to_the_patient.py`
+  (patients with disjoint values and one with NO rows; the whole answer per patient AND that
+  another patient's values are absent; both engines).
+
+- **A `distinct` define is filed as the list it stores (WP-31, 2026-11-29)**: `define "D":
+  distinct "Ids"` over an element-rows define lowers to ONE row per patient whose value column
+  IS the element list, but the definition-shape inference (`translator.py`) had a branch per
+  list-valued operator — element-list union, `intersect` / `except` (FHIR4-67), expand / collapse
+  — and none for `distinct`, so the define was filed as element rows and the population projection
+  wrapped the stored list a second time: column `[['o1','o2','o3']]`, `"D" contains 'o2'` FALSE,
+  `Count(distinct "D")` 1, `First("D")` the whole list — all silent. The three sites now share
+  ONE predicate, `_result_is_a_list_value()` (the lowered body is list-returning and is not a row
+  query: `SQLSelect`, `SQLSubquery`, or a row-level `SQLUnion` / `SQLExcept` / `SQLIntersect`);
+  the element-list union site was widened from the first two types to all five, which its own
+  Retrieve guards already rejected. A `distinct` define (function or method form) keeps the
+  element type the inference gave (`List<String>`), or takes the element type of its own source
+  when the schema knows it (`define "D": distinct Patient.name.given` was filed `Any` / UNKNOWN /
+  `has_resource`), and is stored-list + `PATIENT_SCALAR`. Tests:
+  `duckdb/tests/integration/test_wp31_distinct_define_stores_its_list.py`.
+
+- **`X.distinct()` is `distinct X` (FHIR4-129, 2026-11-30)**: the method spelling never
+  reached the `distinct` lowering at all — `_translate_method_invocation`
+  (`expressions/_lists.py`) answered it itself with DuckDB's `ARRAY_DISTINCT(<receiver>)`, so
+  an element-rows define (`"Ids".distinct()`, a `LIMIT 1` VARCHAR) and every inline query
+  (`([Observation] O return O.id).distinct()`) binder-failed with `array_distinct(VARCHAR)`,
+  while a receiver that IS a list was de-duplicated by RAW value comparison instead of CQL
+  equality (`{100 'cm', 1 'm'}` stayed two elements, FHIR4-118) with no patient correlation.
+  The method spelling now builds the prefix-operator node
+  (`DistinctExpression(source=expr.source)`) and hands it to `_translate_distinct_expression` —
+  the ONE lowering that owns the define / parameter / null cases, the mechanism choice by
+  element type, and the patient correlation — and rejects an argument (the method form takes
+  none). Doctrine, same family as `X.first()` / `X.last()` (FHIR4-70) and
+  `Patient.ageInYearsAt(asOf)` (WP-29): **a method invocation is an INVOCATION, and dispatch
+  must not depend on which spelling the author chose**; when a lowering exists for the
+  function form, delegate to it instead of writing a second one. The claim in the older
+  Domain-3 entry below ("Fluent-form `X.distinct()` previously lowered to `ARRAY_DISTINCT` …
+  fix location `_lists.py:544-545`") was NEVER true of this tree: `git log -S ARRAY_DISTINCT
+  -- fhir4ds/cql/translator/expressions/_lists.py` returns only the initial import, i.e. no
+  commit ever changed that site, and no commit adds a `"Distinct"` call there. This card is the
+  replacement for it. The method-spelled
+  define keeps WP-31's shape rule for free (`translator.py`'s distinct-list inference already
+  matched `MethodInvocation(method='distinct')`). Referee:
+  `duckdb/tests/integration/test_fhir4_129_distinct_method_spelling.py` — per source shape
+  (element-rows define, stored-list define, navigation define, literal list, list parameter,
+  inline query, inline navigation) the WHOLE answer per patient for both spellings, the two
+  spellings' lowered SQL expressions identical, `array_distinct(` absent, and another
+  patient's values ABSENT (patients p1/p2/p4 disjoint, p3 with no rows).
+
+- **A single-valued navigation define reference is its navigation in EVERY position (WP-23,
+  2026-11-30)**: `define Gen: Patient.gender` is a `String` in CQL (`gender` is 0..1), stored like
+  every navigation define as a one-row list. FHIR4-105 decoded a reference to it at three operand
+  positions (binary, unary, function arguments); every other position received the stored list —
+  `year from "B"` was null for `define "B": Patient.birthDate`, a tuple element answered
+  `{"g": ["female"]}`, a query's `let` / `return` carried the list, `First({"Gen"})` answered a
+  list, and `sort by "Gen"` was DROPPED without a word. The reference is now decoded ONCE, where
+  it is translated: `_translate_identifier` (`expressions/_core.py`) inlines the define's
+  navigation body for any non-alias reference whose navigation holds one element
+  (`_as_scalar_navigation`, the FHIR4-105 helper), so every position gets what the inline
+  `Patient.gender` gets, including positions nobody enumerated. Three COLLECTION consumers resolve
+  such a define by metadata before they reach that point (`exists`, `distinct`, the indexer — which
+  character-sliced the stored text), so each substitutes the navigation at its own entry
+  (`expressions/_lists.py`); and a `sort by` key that names such a define is the navigation
+  (`_resolve_sort_expr`, `expressions/_query.py`). Do NOT try to choose by the caller's `usage`:
+  value positions and the indexer ask for LIST usage while `exists` / `distinct` / `let` ask for
+  SCALAR, so usage cannot tell a value position from a collection consumer. The referee is PARITY,
+  not an expectation table: for 88 templates (the card's cases, other positions, list consumers,
+  list operators, the FHIR4-105 sites, multi-valued controls) the define spelling answers what the
+  inline navigation answers per patient AND lowers to the same SQL, on both engines. One difference
+  is pinned, not hidden: `if … then "Gen" else …` projects `AS resource` through the define because
+  the define is TYPED `List<Any>` — that is the definition-typing layer, not the reference. NOT
+  this card: `Message(Patient.gender, …)` passes a navigation through as a list in the inline
+  spelling too (WP-40); an aggregate body over a context navigation raises `Referenced table "P"
+  not found` in both spellings; a sort key that is some other unknown identifier is still dropped
+  silently. NOT A BUG (a probe of mine carded it as one): a list selector element in SINGLE quotes
+  is a String literal — `Combine({'Givens'}, ',')` is `'Givens'` because that selector is the
+  one-string list `['Givens']`; a define name in a selector is spelled with DOUBLE quotes
+  (`{"Givens"}`), which is the case this card covers. Tests:
+  `duckdb/tests/integration/test_wp23_scalar_navigation_define_reference.py`.
+- **A query alias that names an ELEMENT has no `patient_id` (WP-25, 2026-11-30)**: a
+  query whose single source is a nested query projecting a VALUE is flattened onto the
+  nested query's own rows (`(from [Observation] O … return O.valueInteger) N` becomes
+  `FROM "Observation" AS O` with `N` bound to the projected element), and the
+  context-resource navigation (`Patient.gender`, or a define reference to one) in the
+  OUTER `where` / `let` was correlated through `N.patient_id` — no table `N` exists
+  there, so DuckDB refused the whole query (`Referenced table "N" not found`) while the
+  inner-where and flat forms worked. `_bind_value_projection_alias` now records the
+  flattened source's row alias (`SymbolInfo.patient_row_alias`: the inner FROM alias, or
+  `"_pt"` when the source cannot supply a patient key) and the `Patient` branch of
+  `_core.py::_translate_identifier` correlates through it. The alias-RENAME path (a
+  nested source without a retrieve placeholder) makes the alias name the row itself and
+  records nothing, so its SQL is unchanged. STILL OPEN with the same root, other sites
+  (carded — do not re-file): a RETRIEVE inside the same outer clause still correlates
+  through the element alias (WP-43); a query over an ELEMENT source — a list literal, a
+  `{ <query> }` selector, a multi-valued navigation — fails the same way (WP-41); a query
+  over a set-operation source drops its `where` silently (WP-42). A nested source joined
+  with a second source, and a tuple `return` carrying a navigation over a nested source,
+  fail through their own lowerings (measured, uncarded at filing). Tests:
+  `duckdb/tests/integration/test_wp25_nested_source_context_navigation.py`.
+- **The order-vs-hash invariant (FHIR4-123, 2026-11-29)**: any consumer whose
+  ANSWER depends on element order — `First`, `Last`, `Tail`, `Take`, `Skip`, the
+  indexer, and interval-boundary extraction over a built list — must not depend
+  on the output order of a `SELECT DISTINCT` / `GROUP BY` / hash-joined source.
+  De-duplication is the likeliest trigger, because `SELECT DISTINCT` has no
+  defined order and DuckDB's parallel hash aggregate emits groups in whatever
+  order its threads finish. Cite the measured case: the first version of the
+  FHIR4-112 fix made `list()` over a DISTINCT source hash-ordered, and `Tail`
+  answered py `[1,3]` vs native `[3,2]` on identical data; it was caught by
+  `test_list_part2_parity` and fixed by ordering the aggregate's elements —
+  measured to touch 0 of 121 corpus aggregates. **This still bites the
+  query-`return` form**: `define "Codes": [Observation] O return O.code.coding.code`
+  lowers to `(SELECT COALESCE(LIST(value), []) FROM "<distinct source>" WHERE
+  ...)` with no `ORDER BY`, so `First("Codes")` measured 6 DIFFERENT answers over
+  6 repeats of one query (`threads=1` is deterministic; the default thread pool
+  is not, and different patients get different orders inside one result).
+  DETECTION HEURISTIC: a `list()` aggregate over a DISTINCT/GROUP BY source with
+  no ORDER BY that feeds an order-sensitive operator. **Corpus greenness is not
+  evidence here** — a permutation changes a measure's answer only when the
+  consumer bound is order-sensitive and its values differ, so the referee is
+  cross-engine plus repeated-run comparison (FHIR4-110's content digests exist
+  for exactly this purpose). Pin:
+  `fhir4ds/cql/duckdb/tests/integration/test_order_hash_invariant_fhir4_123.py`
+  (a `threads=1` control that passes, plus a strict `xfail` invariant that
+  announces the gap and will fail as XPASS when determinism lands).
+- **A list cast as a query source is the source it casts (WP-34 / WP-36,
+  2026-11-29)**: where a query takes its source, `X as List<T>` is unwrapped to
+  `X` itself, so the cast spelling iterates exactly what the bare reference
+  iterates. TWO halves, and neither works alone: (1) the LOWERING — the three
+  query-source hooks in `_translate_query` (`expressions/_query.py`; the lines
+  reading `self._list_cast_source(X, inline=True)`: single-source, multi-source
+  primary, secondary) return the reference for a conforming non-strict cast and a
+  typed-null `as` for a non-conforming one; (2) the CLASSIFICATION — a define
+  whose single source is a conforming list cast of a define reference gets the
+  same `RowShape`/`cql_type` as over the bare reference (`inference.py`, fhir4ds
+  lane). Lowering alone turned the plain rows form into "More than one row
+  returned by a subquery" and the where-form into a new wrong answer; without it,
+  `Count(from ("G" as List<String>) Y return Y)` answered 1 for every patient.
+  The same hook closes WP-36 for an INLINE cast source
+  (`from (Patient.name.given as List<String>) Y where Y = 'Jane' return Y`
+  silently dropped its `where`: the return path recognised list sources BY
+  FUNCTION NAME, and the FHIR4-90 lowering is `from_json(fhirpath(…))`, not in
+  the list). With `inline=True` the hook unwraps a cast whose left is a
+  navigation, decided by `_inline_navigation_conforms_to_list`, so it takes the
+  bare navigation's per-element path. `inline=True` is passed ONLY at the
+  query-source hooks; an inline cast in an OPERAND position keeps its FHIR4-90
+  lowering. OUT OF SCOPE: a multi-source query over two list-valued defines is
+  not correlated to the patient (WP-35, fhir4ds lane) — the referee's one strict
+  xfail. Tests: `duckdb/tests/integration/test_wp34_query_source_list_cast.py`
+  (every pair asserted per patient, empty case included, the rows EXCLUDED
+  asserted as well as the rows kept).
+
+- **A list-typed define reference is its list (WP-20, 2026-11-29)**: `X as List<T>`,
+  `X is List<T>` and `cast X as List<T>`, where `X` names a define or a list
+  parameter, are answered from the reference's DECLARED type. `_list_typed_reference`
+  (`expressions/_operators.py`) reads `definition_meta[name].cql_type`, compares it
+  with the target, and takes the VALUE by define shape: the one-row lookup for a
+  stored list (`define "G": Patient.name.given`), `_multi_row_define_list` for
+  element rows (`[Observation] O return O.id`), `_list_operator_full_list_source`
+  for a resource define. Conforming: `as` is the list and `is` is
+  `<value> IS NOT NULL` — an EMPTY list is not null and IS a `List<T>`, a null list
+  is not. Non-conforming: `as` is NULL, `is` is FALSE, `cast` raises. The runtime
+  check this replaces re-translated the define's BODY as a scalar (its first
+  element), so an empty navigation define answered `is` FALSE and `as` NULL, an
+  element-rows define raised "More than one row returned by a subquery", and
+  `cast` raised on an empty list. A list consumer (binary operands, unary
+  operands, function arguments, `exists`, the indexer) sees `X as List<T>` as `X`
+  itself through `_list_cast_source`, so the cast spelling lowers exactly like the
+  bare reference (a consumer handed the cast's SQL keyed on its shape and wrapped
+  the one-row list lookup into a list of one list); the value node carries
+  `result_type`, the marker `_is_list_returning_sql` already reads. DO NOT widen
+  `_coerce_query_rows_to_list`'s idempotence guard (`expressions/_utils.py`) to "any
+  array projection": a tuple selector lowers to one ARRAY per row, and those rows
+  must still be gathered into one list element per row. The first draft of this card
+  did, and turned the US-Core NHSNGLYCEMICCONTROL define "SDE Location" into a
+  first-row-only scalar subquery (caught by the measure SQL diff; pinned by
+  `test_rows_that_each_carry_a_tuple_are_gathered_into_one_list`). `List<Any>`
+  keeps the runtime check. NOTE: an untyped `{}` is `List<Any>`, so
+  `{} is List<Integer>` is FALSE; the typed forms are what the CQL-05 pins say
+  (`({} as List<Integer>) is List<Integer>` is TRUE, `(null as List<Integer>) is
+  List<Integer>` is FALSE). A list cast as a QUERY source or a fold source
+  (`from ("G" as List<String>) Y …`) is handled where the query takes its source
+  — see "A list cast as a query source is the source it casts" above. NOT
+  covered: a strict `cast` nested inside a consumer, a library-qualified
+  reference. Tests:
+  `duckdb/tests/integration/test_wp20_define_reference_list_cast.py`.
+
+- **`Combine` over a navigation reads the navigation's list (WP-26, 2026-11-28)**:
+  `Combine(Patient.name.given, ' ')` lowers to the list-returning projection
+  `CombineSep(from_json(fhirpath(_pt.patient_resource, 'name.given'), '["VARCHAR"]'), ' ')`,
+  and `Combine("Given", ' ')` over `define "Given": Patient.name.given` passes the
+  define's one-row lookup AS IT IS — that lookup already is the element list. Before: the
+  inline spelling was a typed TranslationError whose premise ("lowered to scalar element
+  extraction") had been stale since FHIR4-89, and the reference spelling wrapped the lookup
+  into a list of ONE list (`CQL Combine requires List<String> source` at run time). A
+  navigation that holds at most ONE element (`Patient.gender`) is a String, not a
+  List<String>: it stays a typed translate-time error, decided by the FHIR4-89 typing
+  (`_navigation_holds_one_element`) — the FHIR4-91 scalar marker is NOT set for that shape,
+  so promoting on the marker alone would turn the type error into the single value. Source
+  order in the Combine block of `_translate_function_ref`: the FHIR4-106 multi-row define,
+  an inline query (WP-30), a stored-list define (no wrap), a promotable navigation, then the
+  rows fallbacks. Tests: `duckdb/tests/integration/test_wp26_combine_navigation_source.py`
+  (the spellings sit in SEPARATE libraries: one inline `Combine` used to stop the whole
+  library from translating, which would have made the controls fail too). The CQL-12
+  HISTORIAN pin `test_cql_string_combine_scalar_fhirpath_source_fails_typed` MOVED and got
+  stronger: `Combine(First([Patient]).name.given, '+')` is asserted by VALUE on both
+  engines (`'Jane+Ann'`, NULL for a patient without names), and the typed error is still
+  pinned for the single-valued navigations (`Patient.gender`, `First([Patient]).gender`) by
+  `test_cql_string_combine_single_valued_navigation_fails_typed` — a root that is a
+  single-element function result resolves through the same typing.
+- **A list operator's inline query source is correlated to the patient (WP-30,
+  2026-11-28)**: `Combine([Patient] P return P.id, '|')` wrapped its query source with
+  a private rows-to-list helper that copied the UNcorrelated select verbatim, so every
+  patient was answered from EVERY patient's rows (`'p2|p1|p3'` for all three patients; a
+  male patient answered with the female patient's id) — no error, a wrong answer.
+  Combine's query-source argument now goes through `_list_operator_full_list_source`
+  (`expressions/_lists.py`), the same correlated per-patient list that
+  `Count`/`First`/`Length` build; a later pass rewrites the correlation to the enclosing
+  row inside a query (`X.patient_id = O.patient_id`), and a patient-independent source
+  (a list-literal query) gets none. Rule: a rows-to-list wrap must never copy a query's
+  WHERE without the patient predicate — use the shared materializer, not a private one.
+  Still open: the un-parenthesized `Combine(from [Patient] P return P.id, '|')`
+  mis-parses (ParserException); the parenthesized spelling is the one that lowers.
+  Tests: `duckdb/tests/integration/test_wp30_combine_query_source_correlation.py`.
+- **The method spelling of the age operators takes the typed lowering (WP-29,
+  2026-11-28)**: `Patient.ageInYearsAt(asOf)` is `AgeInYearsAt(asOf)` (CQL 1.5 §22.21:
+  the age of the patient in context), and `_translate_method_invocation`
+  (`expressions/_lists.py`) answers it AFTER the function inliner, never before: a library
+  may declare its own function of the same name, and the library's definition wins — CMS125,
+  the one gated measure that uses the spelling, only works because `USCoreElements`
+  declares a fluent `ageInYearsAt(patient, asOf)`. Before this the method spelling fell
+  through to a raw UDF call named as written (`ageInYearsAt(<patient>, asOf)`): the right
+  number as a VALUE, but a VARCHAR no comparison or arithmetic recognised
+  (`Cannot compare values of type VARCHAR and type INTEGER_LITERAL`,
+  `+(VARCHAR, INTEGER_LITERAL)`), and `= 40` crashed on a patient whose age is a §22.21
+  interval. Now the context-patient receiver lowers exactly like the function form
+  (`CalculateAgeInYearsAt(CAST(_pt.birth_date AS VARCHAR), CAST(asOf AS VARCHAR))`), another
+  Patient receiver is aged by its own `birthDate`, and `_is_uncertain_between_expr`
+  (`_operators.py`) recognises the METHOD spelling too, so arithmetic routes through
+  `cqlUncertainAdd`. The `CalculateAgeIn*` family has fixed arities and no registration:
+  `CalculateAgeInYearsAt(asOf)` (one argument), `CalculateAgeInDays()` (none) and the
+  one-argument FUNCTION form `AgeInYears(birthDate)` are typed `TranslationError`s
+  (`_CALCULATE_AGE_OPERATORS`, `_translate_age_function`), raised after the inliner as
+  well. `_translate_age_function` / `_translate_age_at_function` take a receiver's birth
+  date through `birth_date=`, never through `args`.
+- **The age operators take their CQL signatures (WP-27, 2026-11-28)**: CQL 1.5 §22.21
+  `AgeInYearsAt(asOf)` has ONE argument — the age of the patient in context at that
+  date — and `AgeInYears()` none. The DuckDB UDFs behind them are called
+  `AgeInYearsAt(patient_resource, as_of_date)`, and `_translate_age_at_function`
+  (`expressions/_functions.py`) took that calling convention for a CQL signature: an
+  author's `AgeInYearsAt(Patient.birthDate, @2020)` — the spelling copied from languages
+  where the birth date is an argument — handed a DATE where the patient resource was
+  expected and answered null for every patient (a crash inside the UDF on the
+  Python-supplement engine), and `AgeInYearsAt()` answered null. Both are now typed
+  `TranslationError`s naming `CalculateAgeInYearsAt(birthDate, asOf)`. The mirror defect
+  was in the method spelling of today's age: `Patient.ageInYears()`
+  (`_translate_method_invocation`) passed the receiver — the patient RESOURCE — as the
+  birth date; it now lowers exactly like `AgeInYears()`, and a query-alias receiver
+  (`P.ageInYears()`) reads `P`'s own `birthDate`. The one-argument method spelling
+  `Patient.ageInYearsAt(asOf)` is the WP-29 bullet above. The gated corpora use only
+  the valid one-argument function form (161 calls in 98 files) plus that one method call.
+  A UDF's parameter list is never evidence of a CQL signature: check Appendix B before
+  accepting an argument count. The three neighbours carded as WP-29 — the method spelling
+  in a comparison, `CalculateAgeInYearsAt(@d)` with one argument, and
+  `AgeInYears(<birthDate>)` — are closed by the WP-29 bullet above.
+- **A navigation define reference is the navigation it names (FHIR4-105, 2026-11-28)**: a define
+  whose body is a navigation on the context resource is stored like every navigation define, as a
+  one-row list — but in CQL it is a LIST only when the FHIR schema makes the path multi-valued.
+  `_operators.py::_as_scalar_navigation` asks the schema (`argument_type`, the FHIR4-89 typing) and,
+  when the navigation holds at most ONE element (`define Gen: Patient.gender` is a `String`),
+  substitutes the define's body at the operand: binary operands, unary operands and function
+  arguments lower exactly as the inline spelling (`"Gen" = 'female'` is
+  `fhirpath_text(_pt.patient_resource, 'gender') = 'female'`, `Upper("Gen")` is `'FEMALE'`,
+  `Coalesce("Gen", 'none')` is a String). Only a navigation of a RESOURCE is substituted: a
+  define that merely names an INCLUDED library's define (`define "Initial Population":
+  AHA."Is Adults ..."`, the `"SDE Race": SDE."SDE Race"` re-exports — 225 of them in the two DQM
+  corpora) is also a `Property`, with the library alias as its source, and is left exactly as it
+  was (`_navigation_define_body`); inlining those rewrote the SQL of two measures (CMS135, CMS144)
+  and is pinned by `test_a_define_that_only_aliases_an_included_define_is_left_as_it_is`.
+  Undecoded, the reference reached every consumer as
+  `VARCHAR[]`: `CQLListEqualEq(<list>, 'female')` (`array_length(STRING_LITERAL)`),
+  `upper(VARCHAR[])`, and — silently wrong — `CAST(<list> AS VARCHAR)` on the temporal path
+  (`"BYear" = @1980-02-29` was FALSE for a patient born that day) and a `Coalesce` that answered a
+  list. A list-typed navigation define compared with a single value (`"Given" = 'Jane'`, also
+  `!=`, `~`, `!~`, in either order) has no CQL overload and is a typed `TranslationError` at
+  translate time that names both operand types (`_reject_list_against_single_value`); nothing is
+  rejected when a type is unknown. A list compared with a list is unchanged and IN ORDER for `=` AND
+  for `~` (CQL 1.5 and 2.0 Appendix B §10.4: "for each element in the lists, in order, the elements
+  are equivalent") — the same elements in another order are NOT equivalent, so never write a test
+  that asserts which order a navigation produces. List consumers (`Count`, `exists`, `First`, the
+  indexer) keep reading the stored list. NOT covered: other positions (`year from "B"` is a
+  `DateComponent`; a tuple element, a `let` or a `sort by` key still carries the list), a navigation
+  the schema cannot type from a non-resource root (`First([Patient]).name.family`, `List<Any>`) or
+  through a choice element, and the define-reference `as`/`is List<T>` spelling (WP-20).
+
+- **An inline navigation cast to `List<T>` is the list it already is (FHIR4-90,
+  2026-11-28)**: `Patient.name.given as List<String>` (and `is List<String>`) is answered
+  by the SCHEMA, not at runtime. `_operators.py::_inline_navigation_conforms_to_list` asks
+  the library translator's `_navigation_list_element_type` (FHIR4-89) for the navigation's
+  element type and compares `List<element>` with the target: a conforming cast is the
+  promoted list itself (`_promote_fhirpath_text_list`, the same value the define stores), a
+  non-conforming one is NULL, and `is` is a literal Boolean. The previous lowering probed
+  the runtime value with `json_extract_string(fhirpath_text(…), '$.resourceType') =
+  'List<T>'`: it read the FIRST element as JSON, so the cast crashed the whole population
+  query on plain strings (`Invalid Input Error: Malformed JSON … Input: "Jane"`) and, had it
+  not crashed, would have answered that first element instead of the list. A single-valued
+  or choice-typed navigation has no element type to compare and keeps the previous lowering.
+  NOT covered here: the same cast on a DEFINE REFERENCE (`"G" as List<String>` still tests
+  the first element — card WP-20), a choice-typed navigation inline
+  (`Patient.extension.value as List<String>` — card WP-22), and a resource define
+  (`"Obs" as List<FHIR.Observation>` is still a binder error).
+
+
+- **A Quantity list is aggregated unit-aware, whatever spelling carries its type
+  (FHIR4-108, 2026-11-28)**: `_functions.py::_list_element_is_quantity` recognises both
+  `List<Quantity>` and `List<FHIR.Quantity>` (definition metadata keeps the authored
+  spelling), and the stored-list and element-rows branches of `_translate_aggregate_pre`
+  dispatch such defines through `_translate_list_aggregate_dispatch(…, {"Quantity"})` —
+  `list_reduce` with `quantityAdd` / `quantityCompare`, converted across units. Excluding
+  them (the old `cql_type != "List<Quantity>"` gate) dropped the aggregate onto a SQL ROW
+  aggregate over the define's demoted scalar: `SUM(TRY_CAST((SELECT sub.value …) AS DOUBLE))`
+  beside the patient column is `Binder Error: column "patient_id" must appear in the GROUP BY
+  clause`, and the `FHIR.Quantity` spelling reached `list_min`/`list_max`/`list_sum` over
+  Quantity JSON TEXT. A Quantity list must never reach those list aggregates or a row
+  aggregate. The dispatch sits AFTER the expand/collapse `from_json` conversion (a
+  JSON-array-text value column must be parsed first) and leaves `Count` as it was.
+  **A Quantity-typed precomputed column must hold the OBJECT, not a number.** The retrieve
+  precompute mapped `Quantity -> fhirpath_number`, which is NULL for a Quantity object on both
+  engines, so `[Observation] O return O.valueQuantity as Quantity` answered Count 0 and null
+  aggregates SILENTLY (`parse_quantity(CAST(NULL AS VARCHAR))`). `valueQuantity` is now
+  overridden to `fhirpath_text` in `precomputed_path_udf_overrides` of BOTH
+  `fhir_type_mappings.json` copies (the versioned schema and the legacy `resources/fhir/r4`),
+  the file's existing mechanism; the general `Quantity -> fhirpath_number` mapping is
+  unchanged, and `get_udf_for_element` still uses it outside the precompute — measure before
+  changing it. TRAP: a multi-path precomputed column is registered under the JOINED string of
+  its paths (`cte_builder.py`), which `ColumnRegistry.lookup` never matches, so such a column
+  is dead and navigation falls back to `fhirpath_text` — a coincident `.value` consumer made
+  the cast above look correct in an earlier probe. Tests:
+  `duckdb/tests/integration/test_fhir4_108_quantity_list_aggregates.py`.
+
+- **A filtered navigation is ONE navigation (FHIR4-107, 2026-11-28)**: a query
+  whose only clause is a `where` over a navigation — the every-day
+  `Patient.extension.where(url = '…').value` — lowers to ONE FHIRPath call on the
+  resource the navigation starts from,
+  `fhirpath_text(_pt.patient_resource, 'extension.where(url = ''…'').value')`
+  (`PropertyMixin._filtered_navigation`, `expressions/_property.py`). It must never
+  be lowered to a per-element list whose alias-less criterion becomes a bare SQL
+  column (`Binder Error: Referenced column "url" not found`, in a define body just
+  as much as inline), nor to a filter applied AFTER taking the first element (the
+  alias spelling `Patient.extension E where E.url = '…'` answered with the FIRST
+  extension whenever ANY matched). Recognised predicates: `=`/`!=`/`<>` with the
+  literal on either side, `and`/`or`, `not` (rewritten — the engine answers EMPTY
+  for `not` inside `where`) and `~`/`!~` (FHIR4-111, see the bullet below).
+  Everything after the query is folded into the same call (`.value`, `.url`,
+  `.exists()`, `.select(<field>)`); `First`/`Last`/`first()`/`last()` become
+  `.first()`/`.last()`; `Count`/`count()` become `ARRAY_LENGTH(fhirpath(…))`; and
+  the method spelling `X.exists()` (previously an SQL function literally named
+  `exists`) is `fhirpath_bool(…, '….exists()')` for ANY navigation. Conventions
+  unchanged: a by-URL `.value` is the SCALAR first match (NULL when absent) because
+  `translator.py` keeps `extension.where(…).value` scalar, and so are the CHOICE
+  tails `.valueCode`/`.valueString`/… (FHIR4-111 item 5); other tails are stored
+  lists. Every spelling of the same filter must agree — the bare query as a define
+  body and a query with a `return` clause followed by more navigation are covered by
+  FHIR4-111.
+
+- **A filtered navigation is ONE navigation, in EVERY spelling (FHIR4-111, 2026-11-28)**:
+  the six shapes FHIR4-107 left on the step-by-step lowering are closed, and each one had the
+  same failure — a criterion or projection resolved as a bare SQL column, or a scalar-looking
+  answer produced by a list-typed lowering. Referees for all six:
+  `duckdb/tests/integration/test_fhir4_111_filtered_navigation_holes.py` (values through the
+  define body, the inline expression and the `extension E where E.url = …` alias spelling, on
+  both engines, for a patient whose FIRST extension carries a different url, plus the SQL SHAPE
+  of the define-body CTEs).
+  1. A BARE filtered navigation as a define body (`define X: Patient.extension.where(url = '…')`)
+     fuses in `_translate_query` (`_filtered_navigation_list`), and the define is filed as a
+     STORED LIST (`filtered_navigation_list` marker → `_definition_is_navigation_list`), the
+     same shape as `Patient.name.given`. It used to be a row query whose criterion was a bare
+     column, and whose alias spelling answered the WHOLE collection whenever the first element
+     matched.
+  2. `.first()`/`.last()`/`.singletonFrom()` count as ELEMENT SELECTORS
+     (`_utils._navigation_source_is_single_element`, `inference._source_collection`), and **the
+     TAIL's cardinality then decides the shape** (`_utils._navigation_tail_is_multi_valued`):
+     `…where(url = '…').first().url` is the SCALAR url (Extension.url is 0..1),
+     `First(Patient.name).family` is the SCALAR `'Montavon'` (HumanName.family 0..1), and
+     `First(Patient.name).given` / `Patient.name[0].given` stay the LIST `['Joel','Jim']`
+     (HumanName.given 0..*). Both consumers of the marker consult it —
+     `_property.py::_scalar_navigation_projection` (shape) and
+     `inference.py::_single_element_cql_type` (typing), so the metadata cannot contradict the
+     value. THE SELECTOR DOES NOT DECIDE THE SHAPE: collapsing a 0..* tail loses elements
+     silently, which is why an UNKNOWN tail PRESERVES the list. Two metadata sources answer:
+     `FHIRSchemaRegistry.is_multi_valued_element` (complete for RESOURCES, prefix-walked, so it
+     owns multi-segment tails such as `First([Patient]).name.family`, and `"Rows"[1].id` via the
+     define's `Retrieve` type) and `translator/datatype_cardinality.py` +
+     `resources/fhir/r4/datatype_cardinality.json` for COMPLEX-DATATYPE elements, which the
+     registry cannot answer because its element tables are built from resource
+     StructureDefinitions only (`HumanName.given` has no entry there). That table is generated
+     from the FHIR R4 4.0.1 datatype StructureDefinitions vendored at
+     `fhir4ds/operations/resources/schemas/datatypes/` — it is a STOPGAP, and teaching the schema
+     registry to load datatype StructureDefinitions (so the table is derived, not committed) is
+     its own card. A define reference is resolved to its BODY for this question only
+     (`First("Names").given` must ask HumanName, not the define's honest `List<Any>`), which is
+     what keeps `First("Bare").url` scalar. RECORDED BOUNDARY: a DEEPER datatype tail cannot be
+     stepped (`First(Patient.address).period.start` answers the LIST `['2020-01-01']`, since the
+     table stops at the first level and the conservative default applies) — the same follow-up
+     card should walk `path2Type.json` to close it.
+  3. `.select(<field>)` folds into the same navigation (`_filtered_navigation`'s wrapper loop
+     handles `select` alongside `first`/`last`), so it reaches every consumer — property tail,
+     `exists`, `count`, the list form. Lowered separately it was `LIST_SELECT(<list>, value)`
+     with `value` as a bare column. Only a plain field path is rendered; anything else keeps
+     the previous lowering.
+  4. A navigation over a LIST VALUE is re-serialised, not handed to `fhirpath` raw:
+     `(… return E.value).value` was `fhirpath(VARCHAR[], 'value')`, which does not even bind
+     (`No function matches … fhirpath(VARCHAR[], VARCHAR)`). `_flatten_fhirpath_source` wraps a
+     BARE DuckDB-list source via `_json_array_text_from_list_values`, which embeds each element
+     verbatim when it already parses as JSON and JSON-encodes it otherwise — a list of nodes
+     carries JSON TEXTS, a `list_transform` over primitive accessors carries RAW text, and the
+     previous plain concatenation silently produced invalid JSON for the latter. NARROWING
+     THAT MATTERS: the source must be a bare list EXPRESSION. A list-valued SUBQUERY is
+     excluded on purpose — `encounterDiagnosis().code in <valueset>` (CMS190) unnests the
+     returned Conditions element by element, and re-serialising it replaced that lowering and
+     dropped CMS190 100% → 95.2% (so did CMS0334/CMS1218/CMS506). A query define whose value
+     is a list still keeps its pre-existing `PATIENT_MULTI_VALUE` metadata, which nests the
+     list once at the population surface; that is a separate card's shape question.
+  5. `.valueCode`/`.valueString`/… are the SAME element as `.value` on the same matched
+     extension, so `translator.py`'s scalar exemption covers the choice tails, not just
+     `extension.where(…).value`. Filed as lists they made every predicate silently FALSE:
+     `extension.where(url = '…').valueCode = 'c1'` compared a `List<Any>` with a String for a
+     patient whose stored value WAS `c1`. The scalar path types them `Any` + `has_resource`
+     exactly like `.value`, so no Boolean-typed define appears (the FHIR4-104 encoding
+     hazard); the corpus digest is unchanged because no measure uses `extension.where(`.
+  6. `~`/`!~` predicates are rendered. FHIRPath `~` is case-insensitive but does NOT normalize
+     whitespace, while CQL string equivalence does (`trim(regexp_replace(lower(x), '\s+', ' '))`),
+     so the field is rendered through the two normalizations FHIRPath can express
+     (`replaceMatches('\s+', ' ').trim()`) and the operator supplies the case folding. Only
+     STRING literals are rendered (CQL's Quantity/Code `~` signatures have no FHIRPath
+     equivalent); a non-string field compared with a string literal follows FHIRPath (empty →
+     no match) where CQL would compare the transported text.
+  Note the function-form `Count(<filtered>.select(…))` still needs `_functions.py`'s
+  `_translate_aggregate_pre` gate to accept the wrapper (it only fuses a bare `Query`); the
+  method form `….select(…).count()` works. `_functions.py` is another lane's file.
+  Referees measured on the final tree: `-k "fhir4_ or list or query or property"` **665
+  passed / 5 skipped / 1 xfail** (one more test than before this card — its own — and zero
+  churn from the tail-cardinality rule); `cql/tests/unit` + `cql/tests/translator` 2286; the
+  FHIR4-107/111 + 70/81/91/101 + `test_list_part2_parity` referee set **127 passed**; DQM
+  qi-core-2025 47/47 and us-core-2025 74/74 at 100%; 121-measure population-SQL content
+  digest (CTE-order-normalised, `PYTHONHASHSEED=0`) **0 measures changed**, re-taken after
+  the tail-cardinality rule landed. MEASUREMENT
+  NOTE: that corpus evidence is VACUOUS for these six shapes — grep finds ZERO
+  `extension.where(` and ZERO `.select(` in either corpus (the only `extension E where`
+  spellings are two commented-out lines in `Harm.cql`), so the gates prove no regression,
+  never coverage. Two of them DID catch a real regression during development (the
+  un-narrowed item-4 wrap), which is what a no-regression gate is for.
+
+- **A retrieve is a table, not a list (FHIR4-78, 2026-11-27)**: a retrieve, or a define of
+  retrieves, used as a source of a multi-source aggregate becomes the patient's own resources
+  as JSON text (`unnest((SELECT COALESCE(list_transform(list(<row>.resource), e -> CAST(e AS
+  VARCHAR)), []) FROM <retrieve CTE> AS <row> WHERE <row>.patient_id = _pt.patient_id))`),
+  exactly as in the single-source fold. The multi-source lowering wrapped every non-list source
+  in a single-element array, so the table reference landed inside a list and the fold was a
+  binder error. Property access on such an element routes through `fhirpath_text`.
+  A LIST-valued define is the OTHER shape and contributes per ELEMENT — see FHIR4-86/87 below.
+- **A fold source is classified by its DEFINE's metadata, never by its SQL text (FHIR4-86/87,
+  2026-11-27)**: `expressions/_query.py::_fold_source_element_sql` is the ONE decision both
+  fold lowerings use (the single-source working table and the multi-source cross join). It is
+  keyed on `DefinitionMeta`, the single discriminator (CQL-18 doctrine): `has_resource` -> the
+  patient's resources as JSON text, one element per resource (FHIR4-78); `stores_list_value`
+  -> the define's value column IS the element list (static lists, `{} as List<T>`, navigation
+  defines such as `Patient.name.given`); otherwise a list-valued define (a query define,
+  `PATIENT_MULTI_VALUE`) -> one element per value ROW. Reading every definition CTE as
+  `(patient_id, resource)` rows made `define "L": {1, 2, 3, 4, 5, 6}` +
+  `define "R": "L" N aggregate A starting 0.5: A + 1` a Binder Error
+  (`Referenced table "N" not found` — DuckDB's message for a missing COLUMN, not a missing
+  table), and in a multi-source fold it wrapped a list-valued define as ONE element, so the
+  cross join ran once per patient instead of once per element: a plausible number over the
+  wrong multiplicity, which is worse than an error. The helper resolves the definition through
+  ONE derived-table wrapper because the query layer unnest-expands a stored-list source when the
+  query has a `where`/`return` clause; the fold then applies the query's own `where` to the
+  ELEMENTS (`_plan_where`), and `where_is_reapplied` refuses to claim a source select whose
+  `where` is not that predicate (dropping it would change an answer instead of failing).
+  `distinct`, `sort by`, `let`, quantities, strings, empty lists and resource defines all keep
+  working. Tests: `duckdb/tests/integration/test_fhir4_86_define_fold_source.py`,
+  `test_fhir4_87_multi_source_list_define.py`.
+- **A list source gets no patient-id correlation, and an aggregate gets no EXISTS wrapper
+  (FHIR4-98, 2026-11-27)**: the multi-source query handler builds `<secondary>.patient_id =
+  <primary alias>.patient_id` predicates for its sources and, when there is no `return` clause,
+  an `EXISTS (SELECT 1 FROM <secondaries> …)` filter over the PRIMARY. Both were gated on
+  `isinstance(ast, ListExpression)` — a list LITERAL — so a list-valued DEFINE got the predicate
+  even though its alias names the unnested ELEMENT, and an AGGREGATE query got the wrapper even
+  though the fold cross-joins the sources itself. Over an INCLUDED list define
+  (`from Base."Nums" N, [Condition] C aggregate A starting 0: A + N`) that read
+  `Binder Error: Referenced table "N" not found`; and because the single-source rows-source
+  preparation block also ran for multi-source queries, it pushed the wrapper's WHERE into the
+  primary's derived subquery IN PLACE — the same object held in `_multi_source_info` — so the
+  fold could no longer recognise a definition table (the sibling symptom there is
+  `Subquery returns 2 columns`). `_source_contributes_a_list` (`_query.py`, DefinitionMeta
+  keyed: `stores_list_value`) now decides, and it is consulted for AGGREGATE queries only, so
+  non-aggregate multi-source queries keep their previous SQL byte for byte (their
+  tuple-existence EXISTS filter binds for a local define and stays as it was). Two retrieves
+  keep their correlation — dropping it would cross patients. Tests:
+  `duckdb/tests/integration/test_fhir4_98_included_list_define_fold.py`.
+  RESOLVED since this note was written — the first two items below are FHIR4-96 and FHIR4-97
+  (2026-11-28). Both were a source being shaped as a ROW when it was a LIST, and both are now
+  fixed; the third is genuinely separate and remains open.
+
+  * A multi-source QUERY over list sources (`define "M": from ({1,2,3}) A, ({4,5,6}) B
+    return A + B`) did not translate. THREE layers each assumed a query source is a row
+    table: the multi-source branch put the unnested list straight into the FROM
+    (`FROM unnest([1,2,3]) AS A`), which in DuckDB makes `A` a `STRUCT(unnest INTEGER)` — a
+    column called `unnest`, not a table alias — so every `A.<something>` failed, including
+    `A.patient_id`; a SECONDARY alias was registered without its source AST while the primary
+    got one, so `return A + B` spelled `A` as the element and `B` as `B.resource` in one
+    query; and `cte_manager._add_patient_id` took the patient key from the FIRST from-alias,
+    which a list source does not have. `_element_source_item` now binds each element source as
+    `(SELECT unnest AS <alias> FROM unnest(<arr>)) AS <alias>` (and the stored-list define
+    form keeps the patient key so correlation still binds), a `stores_list_value` define is
+    read as its ELEMENTS rather than as one row (it used to answer the concatenated list — a
+    silent wrong multiplicity), and `_derived_from_is_patient_independent` extends the
+    existing patient-independent doctrine to an unnest element source. Note the tuple branch
+    had ALWAYS wrapped the source correctly: two paths of one branch disagreed, which is why
+    the bug looked like a correlation problem.
+  * A nested INLINE query as the single fold source (`([Condition] C return C.id) X
+    aggregate A starting 0: A + 1`) correlated to the aggregate's alias `X` instead of the
+    projection's own FROM alias (`Referenced table "X" not found`). The fold's rows→list
+    coercion passed the QUERY alias while the projection's rows come from `C`; `X` names the
+    query's RESULT and is not in scope inside the element list. `_row_source_alias` now reads
+    the alias the select's rows actually answer to (`from_clause.alias`), matching what the
+    multi-column-rows branch always did.
+  * An INCLUDED ROWS define as a fold source
+  (`from Base."Obs" O, [Condition] C aggregate A starting 0: A + 1`) fails with
+  `Referenced column "Observation" not found in FROM clause` while its local spelling works
+  (`from "O2" O, …` → 2) — the include path's retrieve-define source, not the list discriminator.
+- **Every PER-PATIENT source of a multi-source query is tied to one patient (WP-35,
+  2026-11-28)**: `from "G" Y, "Ids" Z return Y` with `define "G": Patient.name.given` (a
+  stored-list navigation define) and `define "Ids": ([Condition] C return C.id)` (an
+  element-rows define) must emit `Z.patient_id = Y.patient_id`. It did not: FHIR4-96's
+  `_element_source_item` made the primary's alias look like a pure ELEMENT, and the
+  correlation loop's "the primary supplies patient_id, so skip it" rule then skipped the tie
+  for EVERY source it considered a list — including that one, whose element item keeps
+  `__src.patient_id` precisely so the correlation binds. Measured consequence: the parent
+  `be0dedff2c0` emitted both predicates; FHIR4-96 emitted only `Z.patient_id = _pt.patient_id`
+  (loud: "More than one row returned by a subquery"); FHIR4-92's `PATIENT_MULTI_VALUE` +
+  `SELECT DISTINCT` projection turned it into a SILENT cross-patient answer (`p1` and `p3`
+  both answered `['Ann','Jane','Zoe']`). The gate is now "does the source expose a
+  `patient_id` column": a ROWS source does, an ELEMENT source does only when
+  `_element_source_item` kept the key (its second return value), and a list LITERAL never
+  does. EVERY key-carrying source is tied to the FIRST one (the primary when it has a key),
+  so the rows x rows shape is byte-identical: 125 of the 129 non-lateral CROSS JOINs in the
+  two DQM corpora tie their sources at the top of the owning WHERE and 4 tie each source to
+  the outer query's alias inside its EXISTS — no measure writes a multi-source query over
+  LIST sources, so this is a LATENT leak in the corpus and the 121-measure digest is
+  unchanged.
+  THE REFEREE LESSON (why the defect survived its own card): `test_fhir4_96_multi_source_
+  list_query.py` DID cover two stored-list define sources, but both were PATIENT-INDEPENDENT
+  literals (`{1,2,3}` / `{4,5,6}`), so the sources could not disagree about which patient
+  they belong to and the test passed with the tie gone. It was VACUOUS for this property: it
+  covered the SHAPE and was blind to the CORRELATION. Its per-patient case now pairs the
+  navigation define with the element-rows define and asserts the EXCLUDED rows;
+  `test_wp35_multi_source_patient_correlation.py` is the referee (both source orders, two
+  navigation defines, a where clause, the SQL shape, and a list-literal control — red on
+  `a7c8fc41463`, `496be0ee272` and `16b966fc64c`). When writing a correlation test: give
+  every patient DISJOINT values, assert the whole answer per patient, and assert that
+  another patient's values are ABSENT; a one-patient fixture or a subset assertion cannot see
+  a cross product at all.
+  The sibling gap on the LIST consumers of an INLINE multi-source query (`Count`/`First` over
+  `from "G" Y, "Ids" Z return Y`) is FIXED — see the FHIR4-125 bullet below. The TUPLE branch
+  (a multi-source query with NO `return` clause over list sources) now receives
+  the source tie too — `from "G" Y, "G2" W` went from 6 crossed pairs per patient to 3 — but
+  its `list(...)` subquery is still not correlated to `_pt`, so every patient still answers
+  every patient's tuples. That is the same `PATIENT_SCALAR` outer-correlation seam the
+  parent commit closed with a wrapper, NOT the source tie; do not build the outer correlation
+  into the tuple branch without checking that `_pt` is in scope where that branch is emitted.
+- **A list consumer of an INLINE multi-source query reads the row's ELEMENT, not its patient
+  key (FHIR4-125, 2026-11-29)**: a multi-source query's `return` materializes its rows as
+  `(patient_id, <value>)` (`expressions/_query.py`, the `_multi_return_sql` branch — patient_id
+  FIRST, because that is what `cte_manager._add_patient_id` prepends everywhere else), and every
+  list consumer then REBUILDS its own element list out of that shape. Two rebuilds assumed a
+  single-column projection: `_utils._coerce_query_rows_to_list` projected `columns[0]` and
+  DROPPED the other columns (so `Count(from "G" Y, "Ids" Z return Y)` answered 1 for a patient
+  with two names — the "list" was the patient's own deduplicated patient id), and
+  `_lists._translate_first_last_with_window` rebuilt its select from the source's
+  `FROM`/`WHERE` only, dropping the JOIN list while its correlation predicate stayed in the
+  WHERE (`Binder Error: Referenced table "Z" not found`), then read `<alias>.resource` for its
+  tie-breaker, which an element row does not have. The rule is now ONE predicate,
+  `_utils._row_element_column`: with ≥2 columns the element is the one that is not a
+  `patient_id` column (`columns[0]` is only the element while the select is single-column);
+  `_translate_first_last_with_window` additionally carries `joins` through and tie-breaks on
+  the element EXPRESSION. `First`/`Last` over a multi-source query of two RETRIEVES was the
+  same dropped-JOIN defect and works for the same reason. Referee:
+  `duckdb/tests/integration/test_fhir4_125_inline_multi_source_list_consumers.py` (inline ==
+  NAMED define per patient, disjoint per-patient values, the EXCLUDED values asserted, the
+  empty patient, the SQL shape, and the WP-35 list-literal control — 4 of its 6 tests red on
+  `3433120225a`). STILL BROKEN, and NOT this card (each reproduces before and after, in
+  `_functions.py` — another lane's file — or in the outer-correlation seam above):
+  `Length`/`Tail`/`Take` project `columns[0] AS _val` (`_functions._wrap_list_aggregate`),
+  `Min`/`Max`/`Sum`/`Avg` do the same AND aggregate without any patient correlation
+  (`_lists.py`'s aggregate-over-query branch has the column bug but its correlation gap is the
+  seam), `Skip`/`Take`/`IndexOf`/`Combine` on the inline spelling mis-parse the second ARGUMENT
+  as a third query source (`CROSS JOIN 1 AS` → ParserException), `singleton from` feeds a
+  2-column subquery to a scalar consumer, and `Distinct` reaches the right element but the
+  define wrap still nests it once and does not correlate it. Do NOT fix the column half alone
+  where the correlation half is missing: it turns an obvious patient-id answer into a
+  plausible cross-patient one.
+- **A fold's `let` and `where` apply to the source rows, not to the list (FHIR4-77,
+  2026-11-27)**: each `let` of an aggregate is computed in its own derived-table level over
+  the cross-joined sources (`__l0` … `__lN`); earlier lets are visible to later lets and to the
+  `where`. The values travel in the working table (one `__cN` column per let) and the body reads
+  them as plain columns. A `where` on a SINGLE-source fold filters the elements inside the items
+  subquery and is never pushed into an unnest-only derived table (DuckDB rejects
+  `SELECT unnest(…) AS X WHERE X > 1`). Before this a multi-source `let N: X * 2` was a Binder
+  Error (`Referenced column "X" not found`), a single-source let bound the name to the WHOLE
+  source list, and a single-source `where` over a list literal did not bind. Folds without a
+  `let` keep their previous SQL byte for byte.
+  CORRECTED 2026-11-27 (FHIR4-88 was filed on the note below and the note was wrong): the CQL
+  grammar makes `aggregateClause` and `returnClause` ALTERNATIVES and puts `sortClause` AFTER
+  them (`query : sourceClause letClause? queryInclusionClause* whereClause?
+  (aggregateClause | returnClause)? sortClause?`, identical in 1.5.0 and 2.0.0 R2), so
+  `sort by`/`return` BEFORE `aggregate` is NOT spec-legal and a ParseError is correct. 192
+  permutations of {let, where, sort by, return} before `aggregate` all parse on HEAD apart from
+  the `starting <number>: <number>` shape, which was FHIR4-85's Ratio greediness (fixed in
+  9cd012f0a5a) wearing a `sort by`. The grammar-legal order works today:
+  `from (...) A, (...) B aggregate R starting 0: R + A sort by R`.
+  DECIDED 2026-11-27 (FHIR4-93, Joel): this parser is MORE PERMISSIVE than the grammar — it
+  accepts `return … aggregate` (the grammar makes `aggregateClause` and `returnClause`
+  ALTERNATIVES) and `sort by` in any position (the grammar puts `sortClause` last) — and that
+  permissiveness is INTENTIONAL, not an oversight. Tightening would be spec-correct but is a
+  ONE-WAY break for any CQL in the wild leaning on the spelling, and nothing in our corpora
+  needs the strictness. Pinned by `fhir4ds/cql/tests/unit/test_parser_permissiveness_pin.py`,
+  which also pins the grammar-legal spellings so a tightening has an alternative to point
+  callers at: change the decision and that file together, never delete the tests to go green.
+  Being lenient about CLAUSE ORDER is not leniency about syntax: malformed folds still raise.
+  RESOLVED (FHIR4-92, 2026-11-28): a list-valued query was lowered to a SCALAR
+  subquery by `cte_manager`'s scalar path, so any list with more than one element was
+  `More than one row returned by a subquery used as an expression` — the plain literal
+  form (`from ({3,1,2}) D return D`) while the expression form (`return all D * 10`) was
+  fine. The cause was ONE shape decision (`_infer_row_shape`: a bare-alias `return`
+  inherited the LIST source's own "one list per patient" shape instead of one row per
+  element), not `_derived_from_is_patient_independent`; see "A bare-alias `return` over a
+  LIST source is one row per ELEMENT" below.
+- **The indexer over a define alias reads the define's whole list (FHIR4-81,
+  2026-11-27)**: `_translate_indexer_expression` (`expressions/_lists.py`)
+  must materialize the source before `LIST_EXTRACT`, exactly where the
+  element-rows gate already sat (`meta.shape == RESOURCE_ROWS`): an
+  element-rows, resource-rows or inline-query source goes through
+  `_list_operator_full_list_source` (the same per-patient list
+  Tail/Take/Skip/Length use), and a stored-list define whose element type is
+  known (`List<T>`, T != Any) or whose body is not a navigation `Property`
+  is indexed in its CTE value column
+  (`_stored_list_define_is_a_list`). Indexing the demoted scalar
+  (`(SELECT sub.value ... LIMIT 1)`) character-slices the first element
+  (`{'abc','d'}[1]` answered 'b') or raises "More than one row returned by a
+  subquery". Literal Strings and scalar String-valued defines keep the public
+  `Indexer` macro — `_is_string_index_source` is unchanged and
+  `test_cql_string_indexer_over_scalar_string_define` pins it.
+  RESOLVED for navigation defines by FHIR4-89 (4cd9420f5ab), 2026-11-27: a
+  stored-list navigation define now carries its element type
+  (`define Given: Patient.name.given` is `List<String>`), so `Given[0]` is
+  **'Joel'**, not 'J', and the element-type branch above claims it.
+  CLOSED by FHIR4-101 (2026-11-27): the `body is not Property` half turned out
+  to be the DEFECT, not a guard. The classes typing still leaves `List<Any>` —
+  an untypeable chain and a single-valued navigation — fell through to
+  `Indexer(array_extract(value, 1), i)` and answered a CHARACTER:
+  `define Fam: First([Patient]).name.family` → `Fam[0]` 'M' (now **'Montavon'**),
+  `define Flag: Patient.active` → 't' (now **'true'**),
+  `define ExtV: Patient.extension.value` → 'h' (now **'hello'**). The feared
+  binder error does not exist: the value column holds a list, so `LIST_EXTRACT`
+  reads element i+1 and out-of-range/negative indexes stay NULL. `Fam` IS the
+  FHIR4-89 sibling `Patient.name.family` (0..1 in R4, flattened through the
+  repeated `name`), which is already `List<String>` — so the list reading is the
+  consistent one. `_stored_list_define_is_a_list` now claims every stored-list
+  define whose body it can see; a NO-BODY define keeps the string Indexer.
+  A genuine scalar String define never reaches it and keeps the character
+  Indexer (`'Montavon'[1]` is still 'o'). Pinned by
+  `duckdb/tests/integration/test_fhir4_101_stored_list_indexer.py` (values AND
+  SQL shape, both engines) and by the re-pinned
+  `test_cql_string_indexer_over_scalar_string_define` /
+  `test_stored_list_define_classifier`.
+  The `bare in ("Any", "List<Any>")` arm of `_is_string_index_source` is now
+  unreachable in every shape probed (matrix + 5 constructed Any-typed scalar
+  spellings); it is kept as the null-safe fallback for an Any-typed NON-stored
+  scalar, not deleted on "could not construct it".
+
+- **A navigation over a SINGLE element is a SCALAR (FHIR4-91, 2026-11-27)**: the indexer
+  answers one element (CQL 1.5 §17.6 `Indexer(source List<T>, index Integer) T`), so
+  `"Rows"[1].id` is the id of ONE resource — the same cardinality class as
+  `First(X).id`, `Last(X).id` and `(singleton from X).id`, and `"Given"[0]` itself. Several
+  layers assumed "navigation/indexer body ⇒ multi-valued FHIR element" and mistyped all of
+  them, and the value looked right (`'c2'`) inside a one-element list, which is how it hid:
+  `translator.py`'s define-materialisation heuristic rewraps any define whose body is a bare
+  2-arg `fhirpath_text` as the list projection `from_json(fhirpath(...), '["VARCHAR"]')`
+  (`List<Any>` + `DefinitionMeta.stores_list_value`); `_promote_fhirpath_text_list` did the
+  same to list-operator operands (`Length("Rows"[1].id)` was the list length 1, not 2); and
+  the FHIR4-72 correlated-list hoist moved the operand into a value CTE typed `List<Any>`,
+  which routed `"Rows"[1].id = 'c2'` to the LIST equality macro over a VARCHAR
+  (`BinderException: array_length(VARCHAR)`). A FIRST, PARTIAL fix repaired only the
+  projected VALUE (and hid it from the heuristic with a `CAST(... AS VARCHAR)`); the ALIAS
+  still answered a list, because the layer that decides is the META:
+  `_list_operator_source_is_retrieve_shaped` treats a `has_resource` define as a rows source
+  and materializes its value column as a per-patient LIST, so `Length(<alias of X[0]>)` was 1
+  while `Length(<inline>)` was 2. THE LESSON: assert the CONSUMER side (Length/First/Last/
+  singleton-from/Distinct/IndexOf/Count/=/Upper over the alias), not just the projection — a
+  projection-only test passes a half fix.
+  ONE predicate, `_utils.py::_navigation_source_is_single_element` (Indexer, First, Last,
+  `singleton from`, `SingletonFrom`), is the single definition of the class, and TWO layers
+  consume it: `_property.py::_scalar_navigation_projection` MARKS the scalar accessor
+  (`node.scalar_navigation = True`, honoured by the define-materialisation gate,
+  `_promote_fhirpath_text_list` and the FHIR4-72 hoist), and
+  `inference.py::_single_element_cql_type` types the define as its ELEMENT (`String` for
+  `.id`, `Integer` for an indexed integer list, the FHIR type for a resource element) with
+  `shape = PATIENT_SCALAR` — so `cql_type`/`stores_list_value`/`has_resource` are right for
+  every META-consulting consumer. No value reshaping is done: the `CAST(... AS VARCHAR)`
+  workaround from the partial fix is DELETED (one mechanism, not two). An UNTYPED list
+  source (`define Lit: ({'c2'}) X` is filed `List<Any>` by the query-list branch) is typed by
+  asking its BODY before giving up, so `Lit[0]` is still `String`.
+  NOT this card, and do NOT "fix" it by relaxing single-element detection: `_is_list_typed_ast`
+  must NOT blanket-return False for `singleton from <List<List<T>>>` (it is a list — the
+  clinical `(singleton from { { "Code A" } }) ~ (… "Code B")` transport case depends on it).
+  Referees on the completed tree: 121-measure population-SQL digest diff (qi-core-2025 47 +
+  us-core-2025 74, `PYTHONHASHSEED=0`, CTE-order-normalised) = **0 content diffs, 0 size
+  changes**; DQM qi-core-2025 47/47 and us-core-2025 74/74 at 100%. The only defines in
+  either corpus whose AST matches the class are CMS122 "Lowest Glycemic Status Assessment
+  Reading on Most Recent Day", CMS128 "IPSD" and CMS137 "First SUD Episode During Measurement
+  Period" (plus duplicate library versions) — every one is a `First(<query> return {tuple})`
+  whose accessor lowers to `json_extract_string`, never a bare `fhirpath_text`, which is why
+  the corpus cannot move.
+  Tests: `duckdb/tests/integration/test_fhir4_91_indexer_scalar_result.py` (both spellings;
+  the DUCKDB COLUMN TYPE and the definition META as shape assertions; and the CONSUMER
+  matrix over an alias — Length alias == Length inline, First/Last/singleton-from over
+  `{ alias }`, `Count(Distinct({alias}))`, `IndexOf({alias}, …)`, `Count({alias})`,
+  `alias = 'c2'`, `Upper(alias)`).
+
+- **A fold's accumulator is typed by its starting value (FHIR4-76, 2026-11-27)**: the
+  anchor of a fold's working table is `CAST(<starting value> AS T)` with T from the
+  CQL type of the starting value (`expressions/_utils.py::_fold_accumulator_sql_type`:
+  Integer -> INTEGER, Long -> BIGINT, Decimal -> DECIMAL(38,8), String/Date/DateTime/
+  Time -> VARCHAR, Boolean -> BOOLEAN; an integral start whose body is statically Long
+  or Decimal is widened). Every step's result is cast back to T, so the first shape
+  (every multi-source start cast to BIGINT; a single-source accumulator carried
+  inside the ELEMENT list through `list_reduce`) truncated or rounded each step:
+  `starting 0.5` with `R + 1` answered 7, `starting 0` with `R + 0.5` answered 6,
+  Integer and Long overflow raised instead of answering null, and String, Boolean and
+  Date starts did not bind. Every fold now uses the working table
+  (`_fold_sql`) — including a fold WITHOUT a starting value, whose accumulator is
+  typed from its BODY (FHIR4-84, see below). The element the
+  body reads is a plain column (`__fold.__cur`), which is what keeps `TRY(...)` and
+  numeric typing in the body. A Quantity starting value is not supported (the `+`
+  dispatch lowers it to `dateAddQuantity` and answers null). Tests:
+  `duckdb/tests/integration/test_fhir4_76_scalar_starting_value.py`.
+- **A fold with NO starting value starts from null, typed from its BODY (FHIR4-84,
+  2026-11-27)**: CQL 1.5 §Aggregate Queries — "if no starting clause is specified, the
+  aggregation result is initially null", which is why the spec's own no-start example is
+  `aggregate Result: Coalesce(Result, 1) * Num`; the official fixture
+  `AggregateEmptySourceNoStart` answers null, not the body's zero. So the anchor is a
+  typed NULL and the type comes from `_fold_body_cql_type` (the translator's static
+  inference, NOT `infer_cql_type_compat`, whose missing Coalesce rule answers Any for the
+  canonical shape) through `_fold_body_accumulator_sql_type`. That inference failing
+  (unknown/Any body, no source alias) keeps the pre-FHIR4-84 `list_reduce` lowering. Two
+  defects this closed: the no-start fold was the last one on `list_reduce`, whose
+  accumulator lives INSIDE the element list and so was cast to the ELEMENT type on every
+  step (`Coalesce(R, 0.0) + 0.5` over `{1,2,3}` answered 0 where `starting 0.0` answers
+  1.5; a Decimal body over Integer elements, a Long body answered as INTEGER, a Boolean
+  body as 1, a Quantity accumulator as NULL, a list accumulator a binder error), and its
+  `let` was translated against the WHOLE source list (binder error). The multi-source
+  no-start anchor had the sibling defect — a fixed `CAST(NULL AS BIGINT)` — and now takes
+  the body type too. A no-start fold that answers null is CORRECT when the body does not
+  normalise the null: it equals the same fold with `starting (null as T)`. Do not "fix"
+  that to zero-init, and do not pin the population-surface reading of it (a null
+  accumulator reads FALSE at a Boolean define, by the standing null→FALSE encoding).
+  Tests: `duckdb/tests/integration/test_fhir4_84_no_start_fold.py` (every case asserts
+  the VALUE and the with-start control).
+- **A retrieve that appears only inside a fold gets its CTE (FHIR4-82, 2026-11-27)**:
+  a fold body cannot carry a `RetrievePlaceholder` (the branches serialize
+  `to_sql()` eagerly), so Phase 1 of `retrieve_optimizer.py` moves the placeholder
+  into the FROM of a per-patient list subquery. That collection must ALSO walk
+  `context._fold_marker_placeholders`, and the fold placeholder swap
+  (`expressions/_query.py::_fold_marker_swap`) must copy EVERY dataclass node type —
+  the two walks are independent, so fixing one alone leaves
+  `Unresolved aggregate-fold retrieve placeholder(s) after Phase 2` (aggregate over a
+  retrieve, evol-it8) or a binder error on the placeholder (multi-source WHERE,
+  B17). Tests: `test_evol_it8_domain3_historian.py`, `test_parser.py::
+  TestExternalReviewB17AggregateWhereAndAuditDemotion`.
+- **An empty stored list is empty (FHIR4-75, 2026-11-26)**: a define whose value
+  is a list stored in ONE row per patient (`DefinitionMeta.stores_list_value`:
+  `{} as List<T>`, `null as List<T>`, a multi-valued property such as
+  `Patient.name.given`) answers `exists(X)` from the list's CONTENT
+  (`COALESCE(list_count(X), 0) > 0`), never from row presence —
+  `EXISTS (SELECT sub.value … WHERE sub.value IS NOT NULL)` was TRUE for `[]`.
+  `Count(X)` of an empty or null list is `0` (`COALESCE(len(x), 0)`), not 1 or
+  NULL. `({} as List<T>)` / `(null as List<T>)` defines are stored-list,
+  patient-scalar CTEs (value column `value`), not resources. A null-list
+  LITERAL in `Count`/`Sum` is the constant `0`/NULL, never a row aggregate over
+  `_patients`. `X is null` over a stored-list define keeps the strict-spec
+  list-never-null rule (empty list: `is null` False) — an intentional asymmetry
+  with the query-valued existential doctrine, left alone.
+  `expressions/_lists.py::_stored_list_define_name`,
+  `expressions/_functions.py::_count_non_null`, `translator.py` (typed-list
+  cast defines). Tests:
+  `duckdb/tests/integration/test_fhir4_75_empty_list_semantics.py`.
+- **`empty` is an operator (FHIR4-75, 2026-11-26)**: the four spellings
+  `empty(X)`, `X.empty()`, `X is empty`, `X is not empty` lower through
+  `expressions/_functions.py::_translate_empty_source` — a list VALUE becomes
+  `list_count(x) = 0` (a null list is null), a row-shaped source becomes `NOT`
+  of its exists lowering. It is registered as the pre-translate `empty`
+  (`expressions/__init__.py`), as the unary `is empty` / `is not empty`
+  (`parser.py::parse_type_expression`, `_operators.py`), and typed Boolean in
+  `inference.py::_is_empty_test` and BOTH type maps (`type_map.py`: builder
+  `_function_type` and the compat typing — keep them together or the
+  differential-drift tripwire fires). At the Boolean population surface a null
+  list reads FALSE for every spelling (pinned in the test). Before FHIR4-75 the
+  operator did not exist at all (Catalog Error / TranslationError /
+  ParseError); the official and DQM corpora contain no use of it.
+
+- **A recursive fold's recursive term reads only the working table (WP-11,
+  2026-11-26)**: the CQL `aggregate` lowering (`expressions/_query.py`,
+  `_fold_sql`) keeps the accumulator, the step counter, the whole element list
+  and the current element as columns of `__fold`, so the recursive term is a
+  filter and a projection over `__fold`. Never reintroduce a JOIN, an `unnest`
+  of the (correlated) source or a window inside the recursion: the first shape
+  joined `__fold` to an `unnest` + `ROW_NUMBER()` table and nothing guaranteed
+  that join's build side was complete when the recursion read it, so the same
+  SQL answered NULL (the anchor-only row survives an empty element list) or a
+  truncated list in about half of its executions at `threads=4` and in 3-9%
+  at the default thread count on duckdb-python 1.5.6 — and was always right at
+  `threads=1`. The variance is per EXECUTION inside one connection, which is
+  what makes the regression test cheap
+  (`duckdb/tests/integration/test_wp11_recursive_fold.py`, 200 executions per
+  engine) and what hid it from every translate-once, run-once gate. Do not pin
+  `threads=1` in a test to make it pass. Keep the current element a plain
+  column rather than an inline `list_extract(...)`: the arithmetic overflow
+  guard (`TRY(...)`, `_operators._contains_function_call`) and numeric type
+  inference apply only to function-call-free operands.
+  `SQLRecursiveCTEFold` was deleted (FHIR4-74, 2026-11-26): it had no constructor call
+  sites and documented the old join shape — `_fold_sql` is the only fold emitter.
+
+- **A multi-source fold is a query with clauses, not a bare cross join
+  (FHIR4-73, 2026-11-26)**: `from (…) P, (…) Q aggregate …` lowers through the
+  same `_fold_sql` with one working-table column per source alias
+  (`__c0..__cN`, each a `struct_extract` of the current element). Three rules,
+  each violated before this fix: (1) the anchor follows the STARTING VALUE —
+  a typed null or empty list (`null as List<T>` / `{} as List<T>`,
+  `_fold_start_is_typed_list` in `expressions/_utils.py`) gets
+  `CAST(NULL AS VARCHAR[])` / `CAST([] AS VARCHAR[])` and
+  `result_type = "List<Any>"`; the multi-source path used to cast every anchor
+  to BIGINT, so a list accumulator never bound. (2) The query's WHERE clause
+  filters the cross-joined rows inside the element-list subquery (`__d`
+  columns); it used to be dropped, so the fold ran over rows the query had
+  excluded — a wrong answer, not an error. (3) A list-accumulator aggregate is
+  already ONE list value per patient: `_is_query_list_source` in
+  `_operators._translate_binary_expression` must not coerce its row
+  rows-to-list again, or `"X" contains e` tests a one-element list of the whole
+  list. Assert CONTENT in fold tests (which elements), never a length. Known
+  limits of the multi-source fold, NOT fixed here (each reproduces on dev):
+  a LET clause does not bind (`Referenced column "P" not found`); a non-integer
+  scalar starting value still gets the BIGINT anchor (`starting 0.5` with the
+  body `R + 1` over six rows answers 7 where 6.5 is right, a String start is a
+  conversion error); retrieve-typed sources do not lower. Separate finding:
+  `exists <list-valued define>` answers TRUE for an empty list (also for
+  `define L: {} as List<String>`). Tests:
+  `duckdb/tests/integration/test_fhir4_73_multi_source_list_fold.py`.
+
 - **Lateral-dedup portability (FHIR4-15 / CQL20-F, 2026-11-19)**: the
   lateral-dedup pass (`translator/types.py::_dedup_select`) must NEVER nest
   a correlated scalar subquery inside a `CROSS JOIN LATERAL` projection —
@@ -337,6 +1413,41 @@
   never restores a projection referencing the lateral's internal alias.
   Regression:
   `fhir4ds/cql/tests/integration/test_cql20_f_lateral_portability.py`.
+
+- **Order is part of the answer (WP-6, 2026-11-26; found by the real-engine
+  Tier C gate)**: DuckDB returns rows with equal sort keys, and the rows an
+  unordered aggregate consumes, in query-plan order, and desktop and
+  duckdb-wasm have different plans. Whatever picks or folds in row order
+  therefore answers differently in the browser. Four rules, each with a
+  regression in
+  `fhir4ds/cql/duckdb/tests/integration/test_sort_tie_break_wp6.py`:
+  1. A row-producing `sort by` over resource rows appends the resource id and
+     then the resource text as final ORDER BY keys (`_sort_tie_break`), never
+     together with DISTINCT or GROUP BY.
+  2. `sort by <name>` is evaluated in the scope of the query result (CQL 1.5
+     §19.29), so it may name an element of a `return { ... }` tuple. That
+     result is ONE `json_object` column, which is why the old alias lookup
+     found nothing and dropped the sort silently
+     (`_sort_key_of_tuple_projection`).
+  3. `(<query> sort by K).field` that feeds an aggregate is listified
+     (`_listify_tuple_projection`); that `list(...)` carries `ORDER BY` over
+     the sort keys, brought along as hidden columns, plus the resource id. An
+     ORDER BY on the derived table alone does not order the aggregate it
+     feeds. A key of the form `start of <field>` / `end of <field>` reads the
+     bound off the projected field instead of repeating the field expression
+     (CMS136: +17 KB of SQL instead of +10 MB). `_fold_marker_swap` rebuilds
+     selects and must keep every clause.
+  4. `"<resource-rows define>" contains X` and `X in "<resource-rows define>"`
+     receive the define as its scalar LIMIT-1 demotion; the membership test
+     drops that LIMIT (`_whole_rows_container`), or only the plan's first row
+     can match (CMS986 lost every other encounter). FHIR4-65 covers the same
+     defect for a PATIENT_MULTI_VALUE define that has no resource column.
+  NOT FIXED, filed separately: a define whose value IS an aggregate fold (the
+  fold as a correlated scalar subquery in the CTE projection) is plan-sensitive
+  on DuckDB 1.5.6. The same SQL answers `['m-a', 'm-b', 'm-c']` with
+  `SET disabled_optimizers = 'join_order'` and NULL by default. CMS136's fold
+  sits in a LATERAL and is not affected; the behavioural regression therefore
+  lifts the list subquery out of the fold and runs it on its own.
 
 - `fhir4ds/cql/duckdb/macros/clinical.py` (`_RESOLVE_MACRO_SQL`) and
   `fhir4ds/cql/loader/fhir_loader.py` (`_register_resolve_macro`): the
@@ -5759,7 +6870,9 @@ composition, and temporal boundary paths all verified correct.
   string Indexer. Regression:
   test_cql_string_indexer_over_fhirpath_chain_is_list_indexing. The
   ARCH-001 chained-typing drift entry remains open for the general typing
-  question, but its string-Indexer manifestation is closed.
+  question, but its string-Indexer manifestation is closed — and as of FHIR4-89
+  the same is true for navigation defines (`Given[0]` = 'Joel'); only untypeable
+  CHAINS remain.
 - CQL-14 EXPLORER fragile-area additions (2026-08-21, QA of timing-phrase
   qualifiers): (1) `starts/ends same <prec> or after|or before` — the parser
   branch at fhir4ds/cql/parser/parser.py (~L739 starts / ~L802 ends)
@@ -7094,3 +8207,1853 @@ test (mocked 400) alongside it.
 When adding a new adapter or endpoint operation, decide explicitly which class a
 refusal raises; a new "permanent gap" path that returns `[]` + WARNING recreates
 the silent-under-match bug this ruling exists to prevent.
+
+## Interval-point `properly includes`: authored vs effective bounds (AMUX-168, 2026-11-24)
+
+`fhir4ds/cql/duckdb/udf/interval.py::intervalProperlyContains` compares the
+point strictly against the AUTHORED bound. `_parse_interval` normalizes an open
+bound into the closed effective bound, so the comparison must be `cmp <= 0` when
+the bound came from an open bound (`low_closed and low_was_open`) and `cmp < 0`
+when it was authored closed — `Interval(1, 5] properly includes 2` is TRUE
+(reference engine: `ProperContainsEvaluator.properContains` = `After(point,
+start) && Before(point, end)` on the raw bounds). Closed-boundary strictness is
+fixture-pinned and must NOT change: cql-tests fixtures `TimeProperContainsFalse`
+/ `TimeProperInFalse` expect FALSE for a point equal to a CLOSED start, so
+cql-tests PR #159's flip is deliberately not applied (see the NOT A BUG
+registry adjudication in `extensions/cql/AGENTS.md`). The same normalizer bug
+leaked Time bounds as raw millisecond counts — Time bounds are integers, so the
+Time case in `_parse_interval` must precede the plain-integer case and re-render
+via `_format_time_bound_for_raw` at the authored precision. Pinned by
+`duckdb/tests/integration/test_interval_part3_parity.py::
+test_cql_interval_point_properly_includes_authored_bound_amux168` (dual-engine
++ no-Python parity).
+
+## AMUX-171 — Time ms-null combined precision at interval boundaries (2026-11-24)
+
+CQL §Time (cql.hl7.org/09-b-cqlreference.html#time, text present from 1.5.3):
+"Although the milliseconds are specified with a separate component, seconds and
+milliseconds are combined and represented as a Decimal for the purposes of
+comparison ... When milliseconds are null, they are combined as .0 ... This is
+true of all comparison operations for time values, whether explicit ... or
+implicit ... or when comparison is performed as part of other operations such
+as interval meets and overlaps."
+
+`fhir4ds/cql/duckdb/udf/interval.py::_precision_aware_compare` passed
+`combined_seconds_ms=False` for EVERY temporal precision mismatch (the
+DateTimeIncludedInNull doctrine), so every TIME interval operator returned NULL
+whenever one operand's milliseconds were null. It now passes
+`combined_seconds_ms=` TRUE only when BOTH operands are TIME-only
+(`datetime._is_time_only_text`). DateTime/Date bounds are untouched — the
+official fixture `CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull` still
+pins interval-boundary second-vs-millisecond mismatch as UNCERTAIN, and that
+fixture remains the referee.
+
+Visible behaviour changes (all on the Python authority, which serves every
+desktop connection because the interval UDFs are in
+`_PYTHON_PREFERRED_CPP_CONFLICTS`):
+
+| expression | before | after |
+|---|---|---|
+| `Interval[@T12:00:00.001, @T21:59:59.999] properly includes @T12:00:00` | null | false |
+| `@T12:00:00 properly included in Interval[@T12:00:00.001, @T21:59:59.999]` | null | false |
+| `Interval[@T12:00:00.000, …] properly includes @T12:00:00` | null | false |
+| `Interval[@T10:00:00, @T11:00:00] = Interval[@T10:00:00.000, @T11:00:00.000]` | null | true |
+| same with `~` | false | true |
+
+cql-tests PR #184 pins rows 1-2 at `version="1.5.3"` and caps the previous
+`null` pins at `versionTo="1.5.2"`; harness run (corpus `d95d6c6`, conf
+`Build.CqlVersion = "2.0"`) went 4 pass / 4 fail → 6 pass / 2 fail, with both
+`*NoMillisecondsFalse` cases flipping null→false and the precision-pin referees
+still null.
+
+TWO ADJACENT GAPS LEFT OPEN (each deserves its own card — do not fold them
+into an interval-boundary change):
+
+1. **List-element temporal equality.** `cqlDateTimeEqualListElement` /
+   `cqlDateTimeEquivalentListElement` (`udf/datetime.py`) also pass
+   `combined_seconds_ms=False`, so `{ @T15:59:59.999, … } properly includes
+   @T15:59:59` returns null where the official (version 1.0, still on main)
+   fixtures `CqlListOperatorsTest.xml::ProperContainsTimeNull` /
+   `ProperInTimeNull` expect FALSE. Their docstring claims the fixtures pin
+   null — that is stale. Fixing it requires the C++ mirror
+   (`CqlDateTimeEqualListElementFunc`) in lockstep plus an extension rebuild.
+   FHIR4-33 (2026-11-24) made the INTERNAL gate see this class: `run_cql.py`
+   now compares Boolean results strictly (null != false in both directions,
+   with the single allowance that a fixture carrying no `<output>` element at
+   all can only assert "empty"), so both fixtures are visible failures in the
+   new 2022/2037 baseline and the external cql-tests-runner is no longer the
+   only referee for null-vs-false.
+2. ~~**`<point> in <Interval>` with literal Time bounds** lowers to raw SQL
+   `BETWEEN` in `_translate_in_op` (lexicographic string compare), so
+   `@T12:00:00 in Interval[@T12:00:00.000, @T21:59:59.999]` is FALSE where
+   the combined-precision rule requires TRUE.~~ **RESOLVED by FHIR4-35
+   (2026-11-24)** — see "FHIR4-35 — Time point-in-literal-Interval" below.
+   The reroute is gated on a provably-certain operand set, so the DQM blast
+   radius the note warned about is empty (79 `in Interval[` sites across the
+   qi-core + us-core corpora contain ZERO `@T` Time literals).
+
+REBUILD REQUIRED for the no-Python/WASM surface:
+`extensions/cql/src/cql/interval.cpp`
+(`Interval::properly_contains_point_nullable` and the sibling bound
+comparison) has not been rebuilt with the Time rule, so a `no_python_connection`
+still returns NULL for rows 1-3 above. `test_interval_part2_parity.py` pins
+that gap in `_NO_PYTHON_TIME_MS_STALE` / the per-engine expectation in
+`test_cql_interval_part2_boundary_regressions_match_no_python_cpp`; delete both
+when the bundled extensions are rebuilt and the assertions become plain
+cross-engine equality again.
+
+### FHIR4-33 strict-gate ledger (2026-11-24)
+
+`run_cql.py::compare_results` no longer treats `False ≡ None`; the internal CQL
+baseline moved **2031/2037 -> 2022/2037** and the 9 newly-visible cells are the
+honest inventory, not regressions: **7 real engine gaps** -
+`TestMaxIntervalStartsFalse`/`TestMaxIntervalEndsFalse` (a CLOSED-null bound
+needs the peer interval's point type inside `starts`/`ends`, the CQL-16
+`_cql_maximum_for_peer_bound` doctrine applied to those two operators),
+`ProperContains1`/`ProperIn1` (a null LIST operand with a SCALAR peer must be
+false; the engine already answers false for a null SCALAR peer, so it is an
+internal inconsistency — **CLOSED by FHIR4-39, see below; baseline is now
+2024/2037**), `TestIntegerInUnknownIntervalNull` (`in`/`contains`
+over an OPEN-null interval must be null, not false) and the two Time-list cells
+of gap 1 above - plus **2 STALE fixtures** (`TimeProperContainsNull` /
+`TimeProperInNull`, capped at `versionTo="1.5.2"` by cql-tests PR #184 commit
+`d95d6c6`; our corpus pin predates it and the engine already answers the 1.5.3
+`false`). Never re-add a blanket falsy rule to silence these.
+
+### FHIR4-39 — list `properly includes`/`included in` null propagation is LIST-LIST only (2026-11-24)
+
+CQL 2.0 §10.19 Properly Includes / §10.20 Properly Included In scope the null
+rule explicitly: *"**For the list-list overload**, if either argument is null,
+the result is null."* The list-singleton overload gets no null-propagation
+clause — its rule is "returns true if the list contains (i.e. includes) the
+element, and it is not the only element in the list" — and §10.1 Contains pins
+the consequence for a null list: *"If the first argument is null, the result is
+false."* Hence a NULL LIST against a SCALAR peer is **FALSE**: it contains
+nothing (so it properly contains nothing), and `'a'` cannot be properly
+included in it either. Only a null LIST-LIST pair is NULL.
+
+`_operators.py` had the guard right for one side and wrong for the other: the
+null LIST guards fired on `left_is_list and left_is_null` /
+`right_is_list and right_is_null` WITHOUT checking that the peer was also a
+list, so they hijacked the element overload before the
+`left_is_list and not right_is_list` branch (the branch that already answers
+the null-SCALAR-peer case, fixture `ProperInNullRightFalse`) could run. The
+guards are now `left_is_list and right_is_list and (left_is_null or
+right_is_null)`, with a residual `null in the LIST position that is not
+list-typed` guard for the unsatisfiable-signature case (`null as Integer
+properly includes { 1 }`).
+
+Pinned by `test_list_part2_parity.py::
+test_cql_list_part2_null_list_with_scalar_peer_is_false_per_spec` (4 fixed
+cells + 2 non-null controls + 4 list-list null cells + 4 null-scalar-peer
+cells, py == native == no-Python). Official gate 2022/2037 -> **2024/2037**
+with exactly `ProperContains1` and `ProperIn1` flipping; DQM qi-core 47/47 and
+us-core 73/73 unchanged. Translator-only — no extension rebuild.
+
+### FHIR4-38 — `starts`/`ends` resolve a CLOSED null bound to the point-type extreme (2026-11-24)
+
+CQL 1.5 §9.14 Start / §9.15 End: *"If the low [high] boundary is null and the
+boundary is closed, the result is the minimum [maximum] value of the point
+type."* `Starts` (§19.30) and `Ends` (§19.13) are defined through Start/End, so
+
+    Interval[null, null] starts Interval[1, 10]   // false  (min Integer < 1)
+    Interval[1, 10] ends Interval[null, null]     // false  (max Integer > 10)
+
+are DEFINITE, while the OPEN form `Interval(null, null)` stays UNKNOWN (null)
+because an open null bound is an unknown boundary. `intervalStartsSame` /
+`intervalEndsSame` used to bail out whenever any low/high bound was null, so
+both closed-null cells returned null (official fixtures
+`TestMaxIntervalStartsFalse` / `TestMaxIntervalEndsFalse` expect false;
+`TestUnknownIntervalStartsNull` / `TestUnknownIntervalEndsNull` keep null).
+
+The point type is `Interval<T>` — SHARED by both operands — so when the
+operand's own opposite bound is also null the extremum is inferred from the
+PEER interval. `_sentinel_effective_start` / `_sentinel_effective_end`
+(fhir4ds/cql/duckdb/udf/interval.py) now take an optional `peer_iv`; the
+CQL-16 HISTORIAN `_cql_minimum_for_peer_bound` / `_cql_maximum_for_peer_bound`
+tables are unchanged, and an unresolvable point type (`Interval<Any>`, e.g.
+`Interval[null, null] starts Interval[null, null]`) still returns null. The
+same rule is mirrored in `extensions/cql/src/cql/interval.cpp`
+(`minimum_sentinel_text` / `maximum_sentinel_text`, peer-aware
+`sentinel_start_bound` / `sentinel_end_bound`, `starts_same_nullable` /
+`ends_same_nullable`); the UDF wrappers no longer reject any null-bound
+interval up front.
+
+Official gate 2024/2037 -> **2026/2037** with exactly those two fixtures
+flipping (A/B: reverting only `udf/interval.py` restores 2024/2037); DQM
+qi-core 47/47 and us-core 73/73 unchanged. Pinned by
+`test_interval_part3_parity.py::test_cql_interval_part3_closed_null_bound_starts_ends_fhir4_38`
+plus the direct-UDF sibling.
+
+**REBUILD REQUIRED** for the no-Python/WASM surface: the bundled
+`cql.duckdb_extension` predates the C++ change, so `intervalStartsSame` /
+`intervalEndsSame` still return null there. The parity test carries a
+`no_python_stale` map pinning that; delete it when the bundles are rebuilt.
+Desktop is unaffected (both names are in `_PYTHON_PREFERRED_CPP_CONFLICTS`, so
+py-fallback and native-loaded connections use the Python authority).
+
+KNOWN SEPARATE GAP (not this fix): the PRECISION-qualified form
+(`starts day of`) lowers to `cqlSameAsP(intervalStart(...), intervalStart(...),
+precision)` per operand, and a single all-null interval cannot infer its point
+type, so the closed-null cells stay null there. The same seam also returns null
+for a NON-null Integer interval (`Interval[1, 10] starts day of Interval[1, 15]`)
+because the precision qualifier is defined only for Date/DateTime/Time point
+types. **CLOSED by FHIR4-41 — see below; the `*PrecisionGapNull` pins are now
+determined booleans.**
+
+
+### FHIR4-40 — point `in` an OPEN-null-bound interval is UNKNOWN (2026-11-24)
+
+CQL 1.5.3 §In (Interval) is the whole rule:
+
+> "For open interval boundaries, exclusive comparison operators are used. For
+> closed interval boundaries, if the interval boundary is null, the result of
+> the boundary comparison is considered true."
+
+So a CLOSED null bound drops out of the conjunction (true — the point-type
+extremum via §9.14/§9.15), while an OPEN null bound is an exclusive comparison
+against an UNKNOWN value, i.e. the boundary comparison is NULL and three-valued
+AND decides the rest. `_translate_in_op`'s literal-`Interval` branch
+(`fhir4ds/cql/translator/expressions/_operators.py`) dropped open-null boundary
+comparisons entirely and returned a literal FALSE when both bounds were open:
+
+| expression | before | after |
+|---|---|---|
+| `5 in Interval(null, null)` (fixture `TestIntegerInUnknownIntervalNull`) | false | **null** |
+| `5 in Interval[null, null]` (fixture `TestIntegerInMaxIntervalTrue`) | true | true |
+| `5 in Interval(null, 10]` | true | **null** |
+| `5 in Interval[0, null)` | true | **null** |
+| `500 in Interval(null, 10]` | false | false (`NULL AND FALSE`) |
+| `500 in Interval[0, null)` | true | **null** (`TRUE AND NULL`) |
+| `5 in Interval[null, 10]` / `Interval[0, null]` | true | true (closed = true) |
+| `null in Interval[null, null]` | null | null (§In: null point → null) |
+
+Open null bounds contribute `CAST(NULL AS BOOLEAN)` operands, so the emitted SQL
+is `CAST(NULL AS BOOLEAN) AND <other side>` — no new UDF, no C++ change, and the
+both-closed-null maximum-interval `intervalContains` dispatch plus its §19.3
+null-point handling are untouched.
+
+Official gate 2028/2037 -> **2029/2037** with exactly that one fixture flipping
+(A/B reverted only `_operators.py`); DQM qi-core 47/47 and us-core 73/73
+unchanged. Pinned by
+`test_interval_part2_parity.py::test_cql_point_in_interval_open_null_bound_is_unknown_fhir4_40`
+(py-fallback == native-loaded == no-Python).
+
+KNOWN SEPARATE GAP (not this fix): the PRECISION-qualified form
+(`5 in day of Interval(null, null)`) delegates to the `intervalContainsPrecise`
+UDF, and BOTH `intervalContains` and `intervalContainsPrecise`
+(`fhir4ds/cql/duckdb/udf/interval.py`) still lack the
+`_open_null_bound_uncertain` guard their sibling relationship predicates carry,
+so an open null bound is treated as unbounded and the verdict is definite
+(`5 in day of Interval(null, null)` -> false, `5 in day of Interval(null, 10]`
+-> true). That is the same defect one layer down and it is NOT unpinned
+boilerplate: real DQM data carries open-null bounds —
+`collapse_intervals` turns a FHIR Period with only `end` (unknown start) into
+`{"low": null, "high": "...", "lowClosed": false, "highClosed": true}` (the
+CMS645/CMS133 one-sided-Period doctrine), and `intervalContains` answers true
+for a point inside it. Adding the guard therefore changes measure SQL wherever a
+point or interval is tested against such a period, and it needs a C++
+`IntervalContains*Func` mirror plus an extension rebuild.
+**CLOSED by FHIR4-42 — see below.**
+
+
+### FHIR4-41 — the PRECISION-qualified `starts`/`ends` infer the point type from the PEER (2026-11-24)
+
+FHIR4-38 fixed the unqualified form and pinned the precision-qualified one as a
+gap: `starts day of` lowered to
+`cqlSameAsP(intervalStart(X), intervalStart(Y), precision)` plus the end
+conjunct, and `intervalStart` cannot infer a point type from a single all-null
+interval. Two distinct shapes were both NULL:
+
+1. **All-null closed operand, temporal point type** — `Interval[null, null]
+   starts day of Interval[@2024-01-01, @2024-12-31]`. CQL 1.5 §19.30 Starts /
+   §19.13 Ends: *"This operator uses the semantics described in the Start and
+   End operators to determine interval boundaries, particularly when those
+   boundaries are null."* §9.14/§9.15 make a CLOSED null bound the point-type
+   extremum, and `Interval<T>` is satisfied by BOTH operands — so the type comes
+   from the PEER, exactly as FHIR4-38's peer-aware sentinels do. New UDFs
+   `intervalStartWithPeer(interval, peer)` / `intervalEndWithPeer(interval,
+   peer)` (`fhir4ds/cql/duckdb/udf/interval.py`, thin wrappers over the shared
+   `_interval_start`/`_interval_end` bodies, so 1-arg behaviour and bound
+   formatting are byte-identical) supply it; the translator emits them in the
+   precision branches of `_translate_starts_op` / `_translate_ends_op`.
+   OPEN null bounds still return null (`Interval(null, null)`), and a pair where
+   NEITHER side carries a bound (`Interval[null, null] ... Interval[null,
+   null]`) stays null (`Interval<Any>`).
+
+2. **Non-temporal point type with a precision qualifier** — ADJUDICATED, not a
+   gap. §19.13/§19.30: *"If precision is specified **and the point type is a
+   Date, DateTime, or Time type**, comparisons used in the operation are
+   performed at the specified precision."* The qualifier is CONDITIONAL, and the
+   reference implementation ignores it outside that branch:
+   `StartsEvaluator`/`EndsEvaluator`
+   (cqframework/clinical_quality_language,
+   `engine/src/commonMain/kotlin/.../elm/executing/`) select the precision-aware
+   comparison only under `leftStart is BaseTemporal && rightStart is
+   BaseTemporal`; the else branch is `Equal + LessOrEqual` (starts) /
+   `GreaterOrEqual + Equal` (ends). So `Interval[1, 10] starts day of
+   Interval[1, 15]` is **TRUE**, not null, and
+   `Interval[null, null] starts day of Interval[1, 10]` is **FALSE**.
+   `_precision_qualifier_is_noop` (translator `_operators.py`) drops the
+   qualifier and emits `intervalStartsSame`/`intervalEndsSame` when every
+   STATICALLY KNOWN point type is non-temporal. Residual (documented, not
+   pinned): a non-temporal interval whose point type is only known at runtime
+   (static type `Any`) still takes the precision form and returns null — the
+   static check is conservative on purpose, and CQL's own typing knows `T` here.
+
+Lowering contract pinned in `test_interval_part3_parity.py`: temporal/unknown
+point types emit `intervalStartWithPeer`, statically non-temporal ones emit
+`intervalStartsSame` and no `cqlSameAsP`.
+
+Official gate unchanged at 2036/2043 (A/B on a pristine `dev` worktree: the
+same 7 pre-existing failures, no starts/ends fixture exercises an all-null
+bound); DQM qi-core 47/47 and us-core 73/73 unchanged. Pinned by
+`test_interval_part3_parity.py::
+test_cql_interval_part3_precision_starts_ends_peer_point_type_fhir4_41`
+(Date/DateTime/Time across `starts`/`ends`, plus the open-null and uninferrable
+null controls, plus the Integer/Decimal/Quantity adjudication) and the
+direct-UDF sibling.
+
+**REBUILD REQUIRED** for the no-Python/WASM surface: the C++ mirrors
+(`IntervalStartWithPeerFunc`/`IntervalEndWithPeerFunc` in
+`extensions/cql/src/cql_extension.cpp`, sharing `SentinelForNullBound` with the
+1-arg forms) are in the source but not in the shipped bundles. Until
+`scripts/build_extension_bundles.py --build --abi <slot>` runs, translated SQL
+that uses those two names raises a Catalog Error there.
+`wasm_runtime_helpers.FHIR4_41_NO_PYTHON_STALE` pins the window (and
+`test_wasm_cpp_surface.CQL_REQUIRED` subtracts the two pending names); set it to
+False after the rebuild and the same tests assert real parity. Desktop is
+unaffected — both names are in `_PYTHON_PREFERRED_CPP_CONFLICTS`, so the Python
+UDFs are the conformance authority on py-fallback and native-loaded
+connections alike.
+
+
+## AMUX-169 — duration-uncertainty minimum uses the first comparand's LATEST possible value (2026-11-24)
+CQL 1.5 Language Semantics "Determining Difference and Duration": *"The lower
+bound of that range is found by determining the duration between the maximum
+possible value of the first comparand and the minimum possible value of the
+second comparand; and the upper bound is determined using the minimum possible
+value of the first comparand and the maximum possible value of the second."*
+Two consequences were missing from `cqlDurationBetween`
+(`fhir4ds/cql/duckdb/udf/datetime.py::_duration_between_with_uncertainty` and
+its C++ mirror in `extensions/cql/src/cql_extension.cpp`):
+
+1. **A day-precision DATETIME is uncertain WITHIN its day.** §Types/DateTime
+   values with partial precision are "an undefined DateTime occurring sometime
+   during" that day — `[@2014-01-15T00:00:00.000, @2014-01-15T23:59:59.999]`.
+   The engine encodes the difference in the operand text: `DateTime(2014, 1, 15)`
+   lowers to the trailing-`T` marker `'2014-01-15T'`, while the DATE literal
+   `@2014-01-15` lowers to `'2014-01-15'`. A DATE at day precision is COMPLETE
+   (the spec's own `days between Date(2014, 1, 15) and Date(2014, 2, 1) // 17
+   days`), so ONLY a marker-free Date value keeps the midnight convention for
+   the uncertain start's high boundary.
+2. **An operand whose precision is exactly the requested unit still has unknown
+   finer components**, so sub-day duration certainty now requires `rank >
+   unit_rank` on BOTH sides (not `>=`): `hours between @T06 and @T07:00:00` is
+   `[0, 1]`, not `1`. Date-only operands were already `>`-gated, so DQM/FHIR
+   data paths (day- or finer-precision values) are unaffected.
+
+| expression | before | after |
+|---|---|---|
+| `days between DateTime(2014, 1, 15) and DateTime(2014, 2)` | [17, 44] | **[16, 44]** |
+| `days between DateTime(2015, 2, 10) and DateTime(2015, 3)` | [19, 49] | **[18, 49]** |
+| `days between @2014-01-15 and @2014-02` (Date, complete) | [17, 44] | [17, 44] (unchanged) |
+| `hours between @T06 and @T07:00:00` | 1 | **[0, 1]** |
+| `hours between @2014-01-15T10 and @2014-01-15T12` | 2 | **[1, 2]** |
+| `minutes between @2014-01-15T10:30 and @2014-01-15T11:30` | 60 | **[59, 60]** |
+| `months between @2012-01-02 and @2012` (Appendix B) | [0, 10] | [0, 10] (unchanged) |
+| `years between DateTime(2005) and DateTime(2010)` | [4, 5] | [4, 5] (unchanged) |
+| `days between @2014-01 and @2014-02` (month precision) | [1, 58] | [1, 58] (unchanged) |
+
+Adjudicated from cql-tests PR #183 (`Count duration uncertainties from the end
+of an imprecise start`), which is the spec-correct reading: the vendored
+official fixtures are self-inconsistent without it —
+`DateTimeDurationBetweenUncertainAdd` [32, 88] = 16+16,
+`...Subtract` [0, 40] = 16−16, `...Multiply` [256, 1936] = 16² and
+`CqlTypesTest.xml::DateTimeUncertain` [18, 49] all pin a 16/18-day minimum
+while the standalone `DateTimeDurationBetweenUncertainInterval` oracle still
+said 17. Note cql-tests PR #175/#176 assume a 17-day minimum and are NOT the
+reference; and the Kotlin reference engine's `isUncertain(precision)` shortcut
+(`own precision < requested precision`) misses both cases above, so it also
+answers 17 — the spec text + fixture arithmetic govern, not that shortcut.
+
+**REBUILD REQUIRED.** `cqlDurationBetween` is NOT in
+`_PYTHON_PREFERRED_CPP_CONFLICTS`, so the bundled (pre-AMUX-169)
+`cql.duckdb_extension` still serves desktop and the release referee stays
+2029/2037. After `python3 scripts/build_extension_bundles.py --build --abi
+<ver>` the official gate becomes ~2030/2037: the four duration-uncertainty
+fixtures above start passing while the two vendored oracles PR #183 corrects
+(`DateTimeDurationBetweenUncertainInterval` 17 and
+`TimeDurationBetweenHourDiffPrecision2` 1) fail until the vendored
+`fhir4ds/cql/tests/official/cql-tests` snapshot is refreshed from upstream
+post-#183. `test_datetime_part1_parity.py::_NATIVE_DURATION_UNCERTAINTY_STALE`
+and `test_wasm_translate_execute_gate.py::EXPECTED["DurationUncertainDays"]`
+pin the stale values and auto-flip on rebuild — delete the map and update the
+gate expectation then.
+
+## AMUX-170 — successor/predecessor are CQL-VERSION aware (2026-11-24)
+
+CQL changed the `successor of` / `predecessor of` step for Decimal and Quantity
+values between 1.5.3 and 2.0, and the engine implements BOTH rules, selected by
+translator configuration.
+
+- CQL 1.5.3 (§6.14 Predecessor / §6.18 Successor,
+  https://cql.hl7.org/2019May/09-b-cqlreference.html): "For Decimal, successor
+  is equivalent to adding the minimum precision value for the Decimal type, or
+  10^-08"; "For Quantity values, the successor is equivalent to adding 1 if the
+  quantity is an integer, and the minimum precision value for the Decimal type
+  if the quantity is a decimal." Fixtures: `successor of 1.0 // 1.00000001`,
+  `predecessor of 1.0 // 0.99999999`.
+- CQL 2.0.0 (§Successor, https://cql.hl7.org/09-b-cqlreference.html#successor):
+  "For Decimal, successor is equivalent to adding 1 * the precision of the
+  argument"; Quantity likewise. Fixtures: `successor of 1.0 // 1.1`,
+  `successor of 1.00000000 // 1.00000001`. This is what the engine did
+  unconditionally before AMUX-170 (the "CQL-11 doctrine" integer-authored ->
+  step 1 / decimal-authored -> authored scale rule is exactly the 2.0 rule).
+
+**Default is 2.0** (`fhir4ds/cql/translator/cql_version.py::
+DEFAULT_CQL_VERSION`), so nothing moved: DQM result sets and the vendored
+cql-tests snapshot's `version="2.0"` fixtures are gated on 2.0 semantics, and
+the official gate stays 2029/2037. 1.5.3 semantics are opt-in per translation
+via `cql_version` on `CQLToSQLTranslator`, `translate_cql` /
+`translate_library` / `translate_library_to_sql`, `evaluate_measure`, and
+`CQLServerConfig` (the `$cql` facade).
+
+WHERE THE VERSION COMES FROM — there is no in-library CQL-version marker:
+`library X version 'n'` is the library's own semantic version (the cql-tests
+harness emits `library Conformance version '1.0'` for every fixture and the
+official corpus carries BOTH version-gated variants), `using FHIR version` is
+the model version, and the cql-tests-runner's `Build.CqlVersion` only selects
+WHICH fixtures run (`versionSkipReason` in
+`src/shared/run-test-core.ts`) — it is never sent to the engine. So the mode is
+engine configuration and MUST match the conf the harness runs: a 1.5 conf
+against a 2.0-mode facade still fails the 1.5-era rows.
+
+Implementation: the version is translated into the emitted SQL by choosing the
+UDF NAME (`_ordinal_helper_name` in `expressions/_operators.py`) —
+`successorOf`/`predecessorOf` (2.0, authored precision) vs
+`successorOfMinimumPrecision`/`predecessorOfMinimumPrecision` (<= 1.5.3, fixed
+10^-8). No hidden session state, no arity change to the existing UDFs, and the
+policy lives on the translation context (`context.cql_version`) so included
+libraries inherit it through `include_handler` (pinned by
+`test_cql_successor_predecessor_version_flows_into_included_libraries_amux170`).
+Integer/Long/Date/DateTime/Time steps are identical in both versions and the
+CQL-11 Integer-range boundary CASE guards are unchanged (the guard's else arm
+swaps helper name only).
+
+**NO REBUILD NEEDED, but the browser surface is 2.0-only.**
+`predecessorOf`/`successorOf` are in `_PYTHON_PREFERRED_CPP_CONFLICTS` (Python
+is the desktop authority), and the two new helpers are Python-only — so
+`cql.duckdb_extension` is untouched. Consequence: a library translated with
+`cql_version < 2.0` emits a function the C++/WASM surface does not implement.
+The browser demo and every default path translate at 2.0, so nothing regresses;
+if 1.5 mode is ever needed in WASM, port the two helpers to
+`extensions/cql/src/cql/math.cpp` + `cql_extension.cpp` and add a
+`cql-macros.ts` entry.
+
+Harness evidence (cql-tests PR #187, corpus `c532391`, `$cql` facade on
+127.0.0.1:8187, runner `npx tsx src/bin/cql-tests.ts run-tests`):
+Successor+Predecessor groups at `Build.CqlVersion=1.5` went 14 pass / 8 fail
+(engine 2.0) -> 20 pass / 2 fail (engine 1.5.3). The 6 semantic rows flipped
+(`SuccessorOf1D/101D/1QCM`, `PredecessorOf1D/101D/1QCM`); the remaining 2 are
+a pre-existing runner-side Long rendering artifact (`PredecessorOf1L` /
+`SuccessorOf1L` compare `0L`/`2L` as text and fail identically in BOTH modes —
+the internal conformance gate passes both).
+
+## FHIR4-35 — Time point-in-literal-`Interval` compares instants, not text (2026-11-24)
+
+CQL 1.5 §Time: "seconds and milliseconds are combined and represented as a
+Decimal for the purposes of comparison ... When milliseconds are null, they are
+combined as .0 ... This is true of all comparison operations for time values
+... or when comparison is performed as part of other operations". So
+`@T12:00:00` and `@T12:00:00.000` are the SAME instant.
+
+The literal-`Interval` branch of `_translate_in_op` lowered closed/bounded
+membership to a raw SQL `BETWEEN`, which compares the VARCHAR spellings
+LEXICOGRAPHICALLY: `'T12:00:00' < 'T12:00:00.000'`, so the point fell below its
+own closed low bound. The mirror operators (`contains`, `during`) and every
+sibling interval predicate already dispatched to `intervalContains`; only the
+point-in-interval form was lexicographic.
+
+    'T12:00:00' BETWEEN 'T12:00:00.000' AND 'T21:59:59.999'        -- FALSE
+    intervalContains(intervalFromBounds('T12:00:00.000', 'T21:59:59.999',
+                     TRUE, TRUE), CAST('T12:00:00' AS VARCHAR))    -- TRUE
+
+THE NARROWING RULE (why this is not a broad reroute). A new
+`_is_engine_routed_time_interval_membership` gate fires ONLY when the point AND
+both bounds are statically Time-valued at second-or-finer (and no finer than
+millisecond) precision, with both bounds closed — i.e. exactly the set where
+§Time makes every comparison CERTAIN. `_static_time_operand_rank` accepts
+`@T..` `TimeLiteral`s, `T`-prefixed literals, `Time(...)` with all-literal
+components, and `TimeOfDay()` (second precision). Everything else keeps its
+existing lowering, deliberately:
+
+* **Date/DateTime operands** — a second-vs-millisecond mismatch at a
+  DATE/TIME BOUNDARY is UNCERTAIN per the official fixture
+  `CqlIntervalOperatorsTest.xml::DateTimeIncludedInNull` (the AMUX-171 /
+  CQL-03 doctrine). `intervalContains` does not model that uncertainty, so
+  routing DateTime through it would manufacture a definitive TRUE the fixtures
+  forbid. `@2012-01-01T12:00:00 in Interval[@2012-01-01T12:00:00.000, ...]`
+  therefore still returns FALSE (the `contains` mirror says TRUE — a
+  pre-existing inconsistency between the two spellings, NOT this card).
+* **hour/minute-precision Time operands** — the CQL verdict there is
+  *uncertain*, not lexicographic; that is an orthogonal, still-unpinned gap
+  (`@T12 in Interval[@T12:00:00.000, ...]` stays FALSE).
+* **dynamic operands** (`Observation.effective`, `Encounter.period`, `.value`)
+  and **numeric / String / Quantity** operands — the raw comparison is what
+  those paths were introduced for; the `in`/`during` over measurement periods
+  shape is untouched.
+
+Evidence that the blast radius is empty: 79 `in Interval[` sites exist across
+the qi-core-2025 and us-core-2025 CQL corpora and NOT ONE contains a `@T` Time
+literal, so the gate cannot fire in any measure. Confirmed empirically — every
+qi-core (47) and us-core (73) measure's `sql_size_bytes` is BYTE-IDENTICAL to
+the pre-change report, and a pristine `git archive dev` snapshot generates the
+same sizes for the four sentinels: CMS0334 766,779 / CMS1218 1,180,020 /
+CMS190 146,248 / CMS2 135,193 bytes (delta 0 on each).
+
+Gate: official CQL conformance stays 2029/2037 with ZERO cells moving (no
+official fixture covers Time literal `in`); DQM qi-core 47/47 and us-core 73/73
+unchanged. Pinned by
+`duckdb/tests/integration/test_interval_part1_parity.py::
+test_cql_interval_part1_time_point_in_literal_interval_match_no_python_cpp`
+(11 Time cells on py-fallback / native-loaded / no-Python engines + a dispatch
+assertion that the emitted SQL uses `intervalContains` and no `BETWEEN`) and
+`::test_cql_interval_part1_dynamic_point_in_literal_interval_keeps_between_fast_path`
+(the narrowing guard: dynamic FHIR, numeric, String, Quantity, Age-uncertainty,
+hour-precision Time and DateTime operands all keep `BETWEEN`).
+
+No C++ change and NO REBUILD: `intervalContains`/`intervalFromBounds` already
+exist natively and the no-Python engine answers the Time cells correctly (the
+parity test asserts all three engines).
+
+SEPARATE PRE-EXISTING BUG found while probing the operator family (verified
+identically on the pristine `dev` snapshot, out of this card's scope): the
+`properly contains` KEYWORD spelling is not translated for ANY point type —
+`Interval[1, 10] properly contains 5` emits the raw text
+`intervalFromBounds(CAST(1 AS VARCHAR), CAST(10 AS VARCHAR), TRUE, TRUE)
+properly contains 5` and raises a DuckDB ParserException at execution
+(`properly included in` and `Interval properly contains Interval` are fine).
+Give it its own card.
+
+## cql-tests corpus pin + official-gate failure ledger (FHIR4-37, 2026-11-24)
+
+**Pin**: upstream `cqframework/cql-tests` **0a8f7d3** (2026-11-21, "Merge pull
+request #186 … truncate-integer-range-tests"), previous `316c493` (2026-11-16).
+Both halves of the pin must agree: the `cql-tests` entry is a **gitlink**
+in the fhir4ds index AND a working clone. They had drifted (gitlink `f724ee4`
+vs tree `316c493`); a local `diff.ignoresubmodules=all` in this repo HIDES the
+bump from `git diff`/`git show --stat`, so verify with
+`git ls-tree HEAD fhir4ds/cql/tests/official/cql-tests` and
+`git -C fhir4ds/cql/tests/official/cql-tests rev-parse HEAD` (both must equal
+the pin). Refresh procedure + per-file counts: `official/CQL_TESTS_README.md`.
+
+**Gate**: official CQL 2029/2037 -> **2035/2043** (+6 Truncate range-edge cells
+from upstream #186, 0 newly failing). The 4 re-pinned expressions (#178
+`System.Quantity`/`System.Ratio` qualification, #179 `ToBoolean(null as
+String)`) already passed. The same 8 cells fail before and after — their
+ledger, so nobody re-triages them as regressions:
+
+| cell | class | why the engine is not wrong |
+|---|---|---|
+| `CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval` | stale oracle (open upstream #183) | expects 17; **16** is the spec answer. Language Semantics "Determining Difference and Duration": the low bound is the duration from the first comparand's MAXIMUM possible value — `DateTime(2014,1,15)` is a day-precision datetime, i.e. `[…T23:59:59.999]` -> 16 days (AMUX-169 entry in the root AGENTS.md). |
+| `CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2` | stale oracle (open upstream #183) | expects 1; `hours between @T06 and @T07:00:00` is `[0,1]` — an operand whose precision IS the requested unit still has unknown finer components (same normative sentence as above). |
+| `CqlIntervalOperatorsTest.xml::TimeProperContainsNull` / `::TimeProperInNull` | stale oracle (open upstream #184) | pin `null` at `version="1.0"`; CQL §Time combines seconds+milliseconds as one decimal (".0 when milliseconds are null") for ALL comparison operations, so the 1.5.3 answer is **false** (AMUX-171). |
+| `CqlComparisonOperatorsTest.xml::EquivTupleJohnJohnFalse` / `::…False2` | fixture asserts a STATIC error (`invalid="true"`), engine evaluates | §Equivalent: "two tuple values are equivalent if and only if the tuples are of the same type, and the values for all elements by name are equivalent" — different element sets are **false**, which is what the engine returns. Only a static type checker would reject the expression. |
+| `CqlComparisonOperatorsTest.xml::NotEquivalentNullNull` | fixture asserts `invalid="semantic"` for the untyped `null` (`null !~ null`) | §Equivalent: "returns true if the arguments are equivalent in value, **or if they are both null**; and false otherwise" -> `!~` is false. Same untyped-null ambiguity class upstream #179 just fixed for `ToBoolean(null)`. |
+**Failure attribution (2026-12-01).** `run_cql.py` labels every failing cell from the CORPUS XML —
+`<expression invalid=...>` (the fixture demands the translator REJECT the call) or `<test
+version="...">` below 2.0 (pre-2.0 semantics; this engine runs `DEFAULT_CQL_VERSION` = 2.0) — and
+prints the composition under the summary, e.g. `7 failing cell(s): 3 fixture asserts a static error,
+4 pre-2.0 fixture`. Per-cell fields land in `conformance/reports/cql_report.json`
+(`failure_class`, `fixture_version`, `invalid`). Never derive attribution from a list of test
+names: the classes come from the fixture's own declarations. A cell with NO fixture-level
+explanation prints a WARNING and fails
+`test_cql_corpus_gate_integrity::test_the_shipped_corpus_has_no_unexplained_failing_cell`, so a
+regression cannot hide inside the rate. Current 7 = **4 pre-2.0 + 3 static-error**, 0 unexplained;
+the per-cell table is in `official/CQL_TESTS_README.md`. Both groups are owned for 0.0.28:
+**FHIR4-134** (static type check on operator resolution, 2036 → 2039) and **FHIR4-135**
+(corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
+
+| `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |
+
+**COALESCE DOCTRINE CORRECTION (supersedes the CQL-08 "variadic, no upper
+bound" note; ARITY GUARD LANDED as FHIR4-44).** The spec's own Coalesce
+examples carry
+`define CoalesceError: Coalesce(null, 15, null, null, null, null) // more than 5
+inputs must be represented as list` — present verbatim in BOTH
+`https://cql.hl7.org/2019May/09-b-cqlreference.html` (1.5.3) and the current
+`https://cql.hl7.org/09-b-cqlreference.html`, alongside a CLOSED signature list
+of four scalar overloads (2..5 args) plus one unbounded `Coalesce<T>(arguments
+List<T>) T`. FHIR4-44 restored the cap on BOTH surfaces —
+`_functions.py::_validate_coalesce_scalar_arity` (translator choke point +
+`_translate_function_ref` pre-check, constant `_COALESCE_MAX_SCALAR_ARITY = 5`)
+and `udf/logical.py::Coalesce` — measured on the AUTHORED CQL argument count so
+the single-list overload stays unbounded and one list argument expanding to six
+SQL `COALESCE` arguments is still the list overload. Gate 2035/2043 ->
+**2036/2043** (exactly this cell), DQM qi-core 47/47 / us-core 73/73 unchanged
+(no 6+ scalar `Coalesce` in either corpus). Do not re-assert the old "no upper
+bound" doctrine without re-reading the signature list AND the example.
+
+**`versionTo` gating caveat (`conformance/scripts/run_cql.py`).** A cell capped
+at `versionTo < 2.0` is treated as a superseded pass ONLY when a sibling with
+`version >= 2.0` and the BYTE-IDENTICAL expression exists; otherwise the
+1.5-era cell still runs and fails. The five `SuccessorOf*/PredecessorOf*` rows
+resolve that way today. When the pin moves past upstream #184 (which re-pins
+the two Time cells at 1.5.3 and caps the null ones at 1.5.2), re-check that the
+gate recognises the new pairing — a 1.5.2 cap with a 1.5.3 (not 2.0) sibling
+would keep running the capped cell and keep failing.
+
+**CLEAN-CHECKOUT HOLE — RESOLVED by FHIR4-45 (2026-11-24).** The `cql-tests`
+gitlink had NO `.gitmodules` entry, so `git submodule update --init` could not
+materialise it and the CI conformance job only checks out
+`tests/data/ecqm-content-qicore-2025`. In a fresh `git worktree add … dev` the
+directory was EMPTY; `run_cql.py` then printed "CQL tests directory not found"
+and returned WITHOUT rewriting the TRACKED `conformance/reports/cql_report.json`
+(exit 0), so `run_all.py`/CI reported the previously committed numbers as a
+pass. Reproduced on this card: fresh `dev` worktree -> 0 XML files, exit 0,
+report md5 unchanged (548f7c57), `run_all.get_summary` -> 2035/2043.
+
+Two-part fix (both parts are load-bearing):
+
+1. **The corpus is VENDORED** (plain tracked files, gitlink deleted) — precedent
+   `fhir4ds/viewdef/tests/spec_tests/` and `tests/data/ecqm-content-qicore-2025/`.
+   A `.gitmodules` entry was rejected because it does not fix the observed
+   failure: linked worktrees do not materialise submodules either, and the CI
+   step names a different path (verified: `git submodule update --init
+   tests/data/ecqm-content-qicore-2025` exits 0 as a no-op because that path is
+   itself vendored). Fresh worktree now has all 16 XML files.
+2. **`run_cql.py` hard-fails on corpus problems**: absent / empty / fewer XML
+   files than the pin -> exit **2**, stale report DELETED then replaced by an
+   explicit `__corpus_integrity__` failure; fewer test cases collected than the
+   pin -> exit 2 with the real numbers plus a shortfall sentinel; an unparseable
+   corpus XML is a failed cell instead of a silently-dropped file; more files
+   than the pin -> loud WARNING. `fhir4ds/cql/tests/official/corpus_manifest.json`
+   (pin + 16 files + 2043 cases) is the single source of truth.
+3. **`run_all.py` can no longer be fooled**: it keeps each child's outcome
+   (a failed child is printed as NOT RUN and contributes nothing to the totals),
+   verifies the report was REWRITTEN this run by `(mtime_ns, size)` fingerprint,
+   rejects a 0-test report, and exits 1 on any of those. This closes the DQM
+   "stale report summarized as 47/47" pattern for every suite, not just CQL.
+   Rate-based failures (the 8 known cells above) still exit 0 with the
+   INCOMPLETE banner, so those honest fixtures do not make the gate
+   permanently red.
+
+Doctrine for future corpora: a conformance corpus must either be vendored or be
+a REAL submodule with a checkout step in the workflow that runs the gate — and
+either way the runner must hard-fail when its input is missing. A runner that
+prints an error and returns has no referee.
+
+## `properly contains` is not CQL (FHIR4-43, 2026-11-24)
+
+There is no `properly contains` operator. In CQL 1.5.3
+(https://cql.hl7.org/2019May/grammar.html) and 2.0
+(https://cql.hl7.org/grammar.html) the `properly` modifier is accepted only by
+`between`, `includes`, `during` / `included in`, and `within ... of`; the
+reference implementation's `grammar/cql.g4` agrees, and Appendix B has zero
+`properly contains` entries in either version. The point-in-interval reads are
+spelled
+
+    properly includes      (left Interval<T>, right T)      -- §9.22
+    properly included in   (left T, right Interval<T>)      -- §9.23 (also `properly during`)
+
+The lexer used to pre-tokenize `properly contains` into a dedicated
+`PROPER_CONTAINS` token, so the parser produced an operator string that no
+translator dispatch site handled: `SQLBinaryOp` then carried the raw text
+(`intervalFromBounds(...) properly contains 5`) into the generated SQL and
+DuckDB raised a `ParserException` at execution — for every point type, the
+list form and the interval-interval form. `properly in` was the same defect.
+Both are now rejected in the parser's `PROPERLY` branch with a typed
+`ParseError` naming the valid spellings; `BINARY_OPERATOR_MAP` no longer
+carries the stale `"properly contains": None  # Handled specially` entry, which
+no site ever handled.
+
+**Do not "fix" this by adding a dispatch entry.** Translating a spelling the
+language does not have would extend CQL silently (invisible to conformance)
+and would require inventing the interval-interval reading too — CQL `contains`
+over an interval only takes a point (§9.4). Rejecting it is also this branch's
+established behaviour: an unrecognised `properly` combination already surfaced
+as a trailing-token error rather than being silently accepted.
+
+### Operator-string audit (repeat after parser changes)
+
+`ast`-walk `fhir4ds/cql/parser/parser.py` for every `BinaryExpression(operator=...)`
+site (static literals, one-hole f-strings, and the dynamic `op`/`operator`/
+`full_operator` variables), then resolve each against the translator: a literal
+reference anywhere under `fhir4ds/cql/translator/`, a documented prefix family
+(`after <prec> of`, `starts ...`, `within <N> <unit> of`, `on or after <prec> of`,
+...), or a bare timing quantifier (`_parse_bare_temporal_operator` /
+`_parse_within_operator` in `_temporal_utils.py`). Re-run state after FHIR4-46:
+**69 distinct literal/template specs + 3 dynamic-variable families
+(`operator`, `op`, `full_operator`) + 1 fully-assembled template
+(`"{} {} {} {}"`, the bare timing quantifier), 0 unresolved.** An earlier
+note recorded "82 distinct emitted specs" from a per-SITE count; the
+re-runnable audit (`ast` over every `BinaryExpression(operator=...)` keyword
+plus operator strings assigned to the dynamic variables) reports 65 specs
+before FHIR4-46 and 69 after — same 0-unresolved verdict either way, so quote
+the method, not just the number. Two categories need explicit handling in any
+reimplementation, because they carry no literal fragment to grep for: the
+assembled `"{} {} {} {}"` (dispatched by `_parse_bare_temporal_operator` /
+`_translate_bare_temporal_operator`) and `full_operator`
+(`" ".join(operator_parts)`, dispatched by
+`_translate_complex_interval_temporal` / `_translate_simple_starts_ends_temporal`).
+The invariant is the CQL-19 doctrine — a parser-emitted operator string with no
+dispatch falls through to SQL pass-through and produces Binder/Parser exceptions
+at execution, so a new operator spelling must either get a dispatch site or be
+rejected where it is produced.
+
+After FHIR4-46 there is **no grammar-valid `properly` spelling left
+unimplemented**: `properly between`, `properly within <N> <unit> of` (with the
+optional `starts` / `ends` / `occurs` prefix), `properly includes`,
+`properly included in` / `properly during` all parse AND dispatch.
+
+Gate after the change: CQL conformance 2036/2043 unchanged (`cql_report.json`
+byte-identical — no fixture uses the spelling), DQM qi-core-2025 47/47 and
+us-core-2025 73/73.
+
+## FHIR4-46 — `properly between` / `properly within ... of` (2026-11-24)
+
+The CQL grammar accepts `properly` on FOUR productions
+(https://cql.hl7.org/2019May/grammar.html, identical in 2.0):
+
+    expression 'properly'? 'between' expressionTerm 'and' expressionTerm        #betweenExpression
+    ('starts'|'ends'|'occurs')? 'properly'? 'within' quantity 'of'
+        ('start'|'end')?                                                       #withinIntervalOperatorPhrase
+    'properly'? 'includes' dateTimePrecisionSpecifier? ('start'|'end')?        #includesIntervalOperatorPhrase
+    ('starts'|'ends'|'occurs')? 'properly'? ('during'|'included in') ...       #includedInIntervalOperatorPhrase
+
+Before this card ONLY the last two were dispatched: the parser's `PROPERLY`
+branch restored its position otherwise, so `5 properly between 1 and 10` was a
+`ParseError: Unexpected trailing tokens ... PROPERLY 'properly'` and
+`@2014-01-01 properly within 3 days of @2014-01-03` the same (FHIR4-43 recorded
+them as "grammar-valid but still unsupported"). Both now parse and dispatch,
+including the `starts` / `ends` prefixed forms.
+
+**Semantics — Appendix B has no `Properly Between` / `Properly Within` section,
+so the operators these phrases lower to are the norm, and the HL7 reference
+implementation (`cqframework/clinical_quality_language`) is the authority for
+the lowering.** Everything below was read from source, not inferred:
+
+* `cql-to-elm` `Cql2ElmVisitor.visitBetweenExpression` — NON-interval first
+  argument: `And(Greater(first, second), Less(first, third))` for
+  `properly between`, `And(GreaterOrEqual, LessOrEqual)` for `between`;
+  `cql-to-elm/src/commonTest/kotlin/.../ProperlyBetweenTest.kt` pins exactly
+  that ("`between` should emit `And(GreaterOrEqual, LessOrEqual)`.
+  `properly between` should emit `And(Greater, Less)`"). **Both bounds
+  exclusive → boundary contact is FALSE.** (That test file exists because the
+  legacy translator read `ctx.getChild(0).text == "properly"` — child 0 is the
+  expression — so `isProper` was always false and `properly between` silently
+  behaved like `between`.)
+* `visitBetweenExpression` — INTERVAL first argument: `IncludedIn(first,
+  Interval[second, third])`, and `ProperIncludedIn` for the proper form. The
+  bound interval stays INCLUSIVE; the strictness is "first is strictly
+  smaller". Appendix B §Between agrees on the plain reading ("a synonym for the
+  during (or included in) operator, using the first argument and an inclusive
+  interval constructed from the second and third arguments"), and the ELM
+  schema pins `ProperIncludedIn(i1, i2) = IncludedIn(i1, i2) and i1 <> i2`, so
+  `Interval[1, 9] properly between 1 and 10` is **TRUE** (shares the low bound
+  but is strictly smaller) while `Interval[1, 10] properly between 1 and 10` is
+  FALSE.
+* `visitWithinIntervalOperatorPhrase` — `In(A, Interval(B - Q, B + Q))` where
+  the constructed bounds are CLOSED for `within` and OPEN for
+  `properly within` (`createInterval(lower, !isProper, upper, !isProper)`),
+  i.e. `|A - B| < Q` instead of `|A - B| <= Q`. **Boundary contact is FALSE.**
+  `starts` / `ends` extract `Start` / `End` of the left operand first; an
+  Interval right operand uses its `Start`/`End` (this engine's `within ... of`
+  still compares the right operand as a point — see the gap below).
+* ELM schema `ProperIn` documents the `T, Interval` overload as "greater than
+  the starting point, and less than the ending point"; `In` adds "for open
+  interval boundaries, exclusive comparison operators are used ... If the
+  second argument is null the result is false", and an OPEN NULL bound is an
+  unknown boundary (FHIR4-40/FHIR4-42) — so `A properly within Q of null`
+  is **null**. `A within Q of null` (plain) is null here too, while the
+  reference's extra `not IsNull(B)` conjunct would answer false; PRE-EXISTING,
+  unpinned by any fixture, and deliberately out of this card.
+
+**Lowering (no new UDFs, no extension rebuild).** `properly between` reuses
+`_translate_between_expression(expr, strict=True)`: point form re-uses the
+normal `>` / `<` translation (so DateTime precision-uncertainty, Quantity unit
+conversion and dynamic-FHIR dispatch are inherited — the reference's own
+`Greater`/`Less` semantics), interval form switches `intervalIncludedIn` →
+`intervalProperlyIncludedIn`. `properly within` is a `proper` flag on
+`_parse_within_operator` + a `<`/`<=` choice in `_translate_within_operator`.
+`properly between` keeps `between`'s null-argument guard (`CASE WHEN <any
+operand> IS NULL THEN NULL`), so the two forms stay consistent — note the
+reference's raw 3VL AND would answer false for `5 properly between null and 3`
+where this engine answers null (the same divergence `between` already has;
+unpinned by fixtures, engine-consistent by deliberate choice).
+
+Known fragile areas:
+
+* The parser parity is four separate code paths: the `PROPERLY` branch
+  (`between`, `within`) plus the `STARTS` and `ENDS` branches (their own
+  `properly within` arms, because `starts within` lives there). Adding a new
+  `properly <phrase>` means touching the branch that owns the phrase, not just
+  `PROPERLY`.
+* `_parse_within_operator` now returns a third key (`proper`); any new caller
+  must read it with `.get("proper")` so hand-built component dicts keep working.
+* PRE-EXISTING GAP (kept visible by an `xfail` in
+  `fhir4ds/cql/duckdb/tests/integration/test_properly_timing_phrases_parity.py`):
+  the `within N unit of` lowering casts both operands through `TIMESTAMP`, so a
+  TIME operand (`@T10:00 within 3 hours of @T12:00`) raises a DuckDB
+  ConversionException. It reproduces identically for the plain form, so
+  `properly` did not introduce it; fixing it means giving the whole
+  `within ... of` family a Time-aware comparison path.
+
+Coverage: `fhir4ds/cql/duckdb/tests/integration/test_properly_timing_phrases_parity.py`
+(parse + lowering shape + 39-case semantic matrix on py-fallback /
+native-loaded / no-Python + a population-WHERE-clause end-to-end case). Gate:
+CQL conformance 2036/2043 (delta 0, same 7 known cells), DQM qi-core-2025
+47/47 at 100%, us-core-2025 73/73 at 100%.
+
+### FHIR4-42 — containment through an OPEN null bound is UNKNOWN, with 3VL (2026-11-24)
+
+`intervalContains` / `intervalContainsPrecise` treated EVERY null bound as
+unbounded, so an OPEN null bound produced a definite verdict. Every sibling
+relationship predicate (`intervalOverlaps`, `intervalIncludes`,
+`intervalProperlyContains`, `intervalMeets`, `intervalStartsSame`, …) already
+carried `_open_null_bound_uncertain`. CQL 1.5.3 §In (Interval) is the whole
+rule and it is asymmetric:
+
+> "For open interval boundaries, exclusive comparison operators are used. For
+> closed interval boundaries, if the interval boundary is null, the result of
+> the boundary comparison is considered true."
+
+So a CLOSED null bound drops out of the conjunction (the point-type extremum via
+§9.14/§9.15 Start/End) while an OPEN null bound is an exclusive comparison
+against an UNKNOWN value — the boundary comparison is NULL and three-valued AND
+decides. Containment therefore does NOT hard-bail on open nulls the way the
+one-sided sibling predicates do; it contributes an UNKNOWN operand
+(`_and3` in `fhir4ds/cql/duckdb/udf/interval.py`):
+
+| expression | before | after |
+|---|---|---|
+| `5 in day of Interval(null, null)` | false | **null** |
+| `5 in day of Interval(null, 10]` | true | **null** (`NULL AND TRUE`) |
+| `500 in day of Interval(null, 10]` | false | false (`NULL AND FALSE`) |
+| `5 in day of Interval[0, null)` | true | **null** |
+| `500 in day of Interval[0, null)` | true | **null** (`TRUE AND NULL`) |
+| `5 in day of Interval[null, null]` / `Interval[null, 10]` / `Interval[0, null]` | true | true (closed) |
+| `null in day of Interval(null, null)` | null | null (§In point-null) |
+
+Both shapes reach the UDF through different routes and BOTH needed a fix:
+
+1. **One-sided open null bounds** arrive as interval JSON (a null bound with its
+   open flag) — `intervalFromBounds(NULL, 10, FALSE, TRUE)` works. The UDF
+   three-valued bounds handle them (`intervalContains`,
+   `intervalContainsPrecise`). Because `intervalIncludesPrecise` /
+   `intervalIncludedInPrecise` delegate their bound checks to
+   `intervalContainsPrecise`, they inherit it and finally agree with plain
+   `intervalIncludes` (which already answered null for the same container).
+2. **BOTH bounds untyped-null with at least one open bracket** never reach the
+   UDF at all: both bounds are SQL NULL, `intervalFromBounds` returns NULL, and
+   §19.3's first-argument-null rule then answers FALSE. That is why
+   `5 in day of Interval(null, null)` was false even before the UDF question.
+   `_translate_in_op`'s precision branch now short-circuits that authored shape
+   to `NULL` (`Unknown AND <extra>` when the parser's AND-inside-precision
+   workaround supplies a second condition). Note `Interval[null, null]` is
+   unaffected: closed null bounds go through the `__null__` sentinel and render
+   real interval JSON.
+
+**DOCTRINE — the one-sided FHIR Period decision (option A: guard in general).**
+`collapse_intervals` maps a Period with only `end` onto an OPEN null low
+("the start is UNKNOWN": `start of` is null, Min/Max ignore it — CMS645) and a
+Period with only `start` onto a CLOSED null high ("the period is ongoing": the
+point-type maximum, so `overlaps` stays determined — CMS145). Only the OPEN half
+moves: an unknown start cannot be claimed to contain a point, while an ongoing
+period genuinely does extend past its start, which the spec's closed-null clause
+sanctions. Making containment agree with `intervalOverlaps` /
+`intervalProperlyContains` (both already returned null for the same one-sided
+shape) is the coherence argument; DQM is the referee and it agrees —
+instrumenting both gated corpora with the guard in place found **ZERO**
+containment calls whose container carried an open null bound, so no measure
+relies on the definite verdict (qi-core-2025 47/47, us-core-2025 73/73
+unchanged). The `end`-only → unknown / `start`-only → ongoing asymmetry is
+pinned by `test_cql_interval_contains_one_sided_period_doctrine_fhir4_42`.
+
+Gate: CQL conformance 2036/2043 with ZERO cells moving (no official fixture
+covers the precision form); DQM qi-core-2025 47/47, us-core-2025 73/73. Pinned
+by `test_interval_part2_parity.py::
+test_cql_interval_contains_open_null_bound_is_unknown_fhir4_42` and
+`::test_cql_interval_contains_one_sided_period_doctrine_fhir4_42` (py-fallback
+== native-loaded == no-Python, plus a dispatch assertion on the one-sided
+Period shapes `collapse_intervals` emits and on the
+`intervalIncludesPrecise` → `intervalIncludes` agreement).
+
+**REBUILD REQUIRED** for the no-Python/WASM surface. The C++ mirrors
+(`IntervalContainsFunc`, `IntervalContainsPreciseFunc`, plus the
+`guard_open_null` instance of `DEFINE_PREC_INTERVAL_UDF` for
+`IntervalIncludesPreciseFunc` and the container guard in
+`IntervalIncludedInPreciseFunc`, all in
+`extensions/cql/src/cql_extension.cpp`) are in the source and compile-check
+clean with production flags, but the shipped bundles predate them.
+`_FHIR4_42_NO_PYTHON_STALE` / `_FHIR4_42_ONE_SIDED_NO_PYTHON_STALE` in
+`test_interval_part2_parity.py` pin the window and flip automatically
+(`_fh42_native_guard_current` probes the loaded binary); delete both maps and
+their branches after `python3 scripts/build_extension_bundles.py --build --abi
+<slot>`. Desktop is unaffected on both connections — `intervalContains` and
+`intervalContainsPrecise` are `_PYTHON_PREFERRED_CPP_CONFLICTS` members, so the
+Python UDFs are the conformance authority.
+
+KNOWN SIBLING GAP (out of this card): the other precision-qualified relationship
+predicates (`intervalOverlapsPrecise`, `intervalBeforePrecise`,
+`intervalAfterPrecise`, `intervalOverlapsBefore/AfterPrecise`) still lack the
+open-null treatment on BOTH engines. Do not widen FHIR4-42's guard into them
+without doing the dual-engine pair and re-running both DQM suites.
+
+## FHIR4-48 — generated SQL must be single-row BY CONSTRUCTION (2026-11-25)
+
+DuckDB's default is `scalar_subquery_error_on_multiple_rows=true`: a scalar
+subquery that yields more than one row is an ERROR. The desktop DQM harness
+masks that (`fhir4ds/dqm/tests/conformance/database.py` sets it false), so a
+lowering emitting a multi-row scalar subquery ran green in the gate and raised
+"More than one row returned by a subquery used as an expression" on EVERY
+non-masked consumer — duckdb-wasm in all the web apps and any user connection.
+The wasm-parity lane found it; the gate could not. **A harness flag that hides a
+shape defect is part of the defect.** Two root causes and their fixes:
+
+- **A query-return alias referenced from a nested scope was re-materialised as
+  the whole source query.** `_temporal_intervals.py::_ensure_resource_to_interval`
+  returned `symbol.ast_expr` — `intervalStart((SELECT <expr> FROM "<cte>" AS
+  Inner))` — for any query-return alias whose source was a computed projection.
+  That is multi-row (one per element of the source) AND uncorrelated (no
+  `patient_id` predicate), so it could also answer from another patient's row.
+  A query source `( <source> X return <expr> ) Y` iterates ELEMENTS, so `Y` has
+  a value only for the CURRENT row: `_rebase_query_return_projection` re-points
+  `<expr>` from `X` onto the enclosing row alias `Y` (exactly what the enclosing
+  select projects). No aggregate and no LIMIT-1 "pick a row" guess is needed,
+  and correctness does not depend on row order. The rebase is narrow on
+  purpose — single column, no joins/grouping/ordering/DISTINCT, FROM must be a
+  quoted identifier naming the symbol's own CTE, no nested subquery, no
+  qualified reference to any OTHER alias — and returns None (previous shape)
+  otherwise. The inner WHERE is deliberately NOT carried: it selects which
+  source rows become elements, which the enclosing FROM already applied.
+  FIXED CMS56 (5 "Has THA with Initial and Follow Up … Assessments" + "Numerator").
+- **A multi-source query's `return` never de-duplicated.** CQL 1.5 §Query:
+  `return` (no `all`) ELIMINATES DUPLICATE TUPLE RESULTS. The single-source
+  path honoured it; the CROSS JOIN path did not, so `from A X, B Y … return X`
+  emitted one row per B. Any definition — and every promoted `_fn_…` CTE
+  derived from it — was then non-unique on `(patient_id, _row_key)`, and the
+  `(SELECT value FROM "_fn_…" WHERE patient_id AND _row_key)` lookups returned
+  several rows. FIXED CMS832 (10 CTEs incl. the three `_fn_` CTEs and
+  "Denominator Exclusion"). The rule now lives in ONE helper,
+  `_query.py::_return_clause_is_distinct`, used by BOTH lowering paths:
+  explicit `return distinct` always de-duplicates; the IMPLICIT default of a
+  plain `return` stays ROOT-scoped, because a nested DISTINCT leaks into scalar
+  property extractions (`intervalStart((SELECT DISTINCT …))`, CMS56 54/58 /
+  QI gate 46/47 history). `return all` and no-return-clause queries untouched.
+
+Effect to expect from the de-dup fix: duplicated entries inside NON-population
+list columns collapse (CMS832 "Qualifying Creatinine Lab Result by Time" lost
+582 duplicate elements, "Inpatient Encounter with Creatinine" 14). Every
+POPULATION column keeps identical patient membership — verified, and consistent
+with qi-core staying 100%.
+
+**Verification recipe (use it whenever you touch query/CTE lowering).** The gate
+cannot see this class, so measure it directly: compile each measure, `SET
+scalar_subquery_error_on_multiple_rows=true` on that connection, then (a)
+`{with-head} SELECT count(*) FROM "<each definition CTE>"` and (b) execute the
+FULL generated SQL. `all_columns=True` matters — column CTEs a population-only
+projection never touches still crash a web app that asks for them. Measured:
+qi-core-2025 **2/47 before → 0/47 after**; us-core-2025 **0/73 population
+columns clean for CMS56/CMS832** but `CMS145` and `CMS156` still raise on a
+strict connection (2 and 4 CTEs) — PRE-EXISTING (identical on the parent tree),
+out of FHIR4-48's scope, and the reason the harness flag is not flipped yet (see
+the recommendation in the FHIR4-48 report). Pinned for the fixed measures by
+`fhir4ds/dqm/tests/integration/test_strict_scalar_subqueries_fhir4_48.py`,
+whose synthetic case is built so a "just append LIMIT 1" non-correlated fix
+fails the opposite patient's assertion.
+
+## FHIR4-53 — the other two multi-row shapes, and the flag is now ON (2026-11-25)
+
+FHIR4-48 fixed two shapes and left the harness flag permissive because us-core
+still failed 2 of 73. Those two are fixed, the survey reads 0/N on BOTH suites,
+and `fhir4ds/dqm/tests/conformance/database.py` now sets
+`scalar_subquery_error_on_multiple_rows=true` explicitly — **the gate no longer
+masks this class**. Two more shapes, both about *how many rows a construct may
+contribute*, neither about "pick a row":
+
+- **A fluent overload resolved by its RECEIVER chose the wrong SHAPE.**
+  `X.f(y)` resolves on the receiver's resource type. When that type names no
+  declared receiver — CMS145: `HypotensionDiagnosis` is a union of two
+  US-QUALITY-CORE Condition profiles, whose shared base type is plain
+  `Condition`, while both `overlapsDayOfEncounter` overloads declare
+  `ConditionProblemsHealthConcerns` — `get_function` answered with
+  `_functions[name]`, the LAST-DECLARED overload. That is a blind guess: the
+  single-`Encounter` shape won for a `List<Encounter>` argument and its body
+  (`TheEncounter Visit where … return …`) made the whole list an inline query
+  source, one row per element. Fixed by routing the tie through the existing
+  conservative policy (`overload_call.choose_call_overload(..., fluent=True)`):
+  only a UNIQUE least-converting candidate among the parameters AFTER the
+  receiver wins; a tie / unknown argument type / unreadable parameter keeps
+  today's answer. **A fluent family whose shapes differ only in their arguments
+  must be resolved by the arguments — "last declared" is not a resolution.**
+  The `No overload … using the last-declared overload` warning now fires only
+  when nothing could decide, and says the arguments were tried.
+- **A promoted `let` CTE over a FLUENT-CALL source lost its row key.** Lets
+  referenced ≥3× promote to `_let_<define>_<name>` CTEs correlated by
+  `(patient_id, _row_key)`; the key is added only when the promotion proves the
+  alias iterates resource rows (`definition_meta[cte].has_resource` or
+  `_alias_resource_types[alias]`). A query source that is a fluent call over a
+  retrieve (`([MedicationRequest: VS]).moreThanOneOrder() AntiInfectives`)
+  iterates the SAME rows but is a `MethodInvocation`, so
+  `_extract_query_source_resource_type` names no type and the CTE claimed to be
+  patient-scoped. The sibling let that consumes it (`timing: dosage.timing`)
+  then lowered to `(SELECT value FROM "_let_…_dosage" WHERE patient_id =
+  <alias>.patient_id)` — one row per order. Fixed by recovering the resource
+  type from the bound CTE name (`"<ResourceType>: <terminology>"`), which also
+  pins `_resource_row_key_expr` to ONE branch (`id`) for the CTE column and
+  every later lookup: the two branches render different keys (`Type/id` vs
+  `id`), and a mismatch NULLs the value silently instead of raising.
+
+Verification recipe (unchanged from FHIR4-48, one addition): compile the
+measure, keep DuckDB's default strictness, then (a) execute the FULL generated
+SQL and (b) scan every CTE with `SELECT *` — `count(*)` lets the optimizer prune
+the very projection that raises, which is why a `count(*)` survey misses
+CMS145's shape. Both suites: `qi-core-2025 0/47`, `us-core-2025 0/73`.
+`all_columns=True` still matters. Dead CTEs are the one false positive: CMS832
+(`_fn_FirstSerumCreatinineIn48Hours_…`) in both suites and CMS1028
+("SDE SOC Procedure Detail") in us-core still contain a multi-row subquery, are
+referenced from nowhere, are pre-existing, and are pruned by DuckDB — do not
+"fix" a CTE no consumer reads, but do not let a `SELECT *` scan report it as a
+measure failure either. The 3 us-core measures that fail to BIND at all
+(CMS986 `value` ordering, NHSNAcuteCare/NHSNGlycemicControl
+`str_split(VARCHAR[], …)`) are a separate pre-existing family, identical before
+and after this card, and unaffected by the flag.
+
+**FHIR4-56 (2026-11-25) fixed 2 of those 3 bind failures.** Neither was a
+multi-row shape — both were scalars-vs-lists, so the strict flag was irrelevant:
+
+* NHSNAcuteCare / NHSNGlycemicControl — `_promote_fhirpath_text_deep`
+  (`expressions/_functions.py`), the flatten() row-projection promotion, was a
+  BLIND recursion: it also rewrote `fhirpath_text` nodes living in WHERE
+  clauses, so `references()`'s `LIST_EXTRACT(STR_SPLIT(<ref url>, '/'), -1)`
+  chain received `from_json(fhirpath(...))` — a list. It is now a VALUE-position
+  walk: SELECT columns and their transparent wrappers only; WHERE / HAVING /
+  ORDER BY / GROUP BY / join ON-conditions and CASE WHEN-conditions stay scalar
+  (a predicate never contributes a flattened element). Both measures now run to
+  100% on a strict connection and are in the FHIR4-48 belt.
+* CMS986's assigned error — the `value` column — was the method-form inliner
+  bug, see the root-cause correction in the repo-root AGENTS.md
+  ("Inlined-function parameter names shadowed by CTE columns").
+* CMS986's SECOND defect was a list-valued QUERY SOURCE and is FIXED by
+  FHIR4-60 — see "A list-valued query source binds its alias per ELEMENT"
+  below.
+
+## A list-valued query source binds its alias per ELEMENT (FHIR4-60)
+
+CQL 1.5 §Query: `<source> <alias> <clauses>` binds `<alias>` to EACH ELEMENT of
+the source collection. When a source lowers to a **one-row scalar LIST
+projection** — `(SELECT list(<elem>) FROM ... )`, which is what a fluent
+function whose body is a query with a `return` clause produces — the translator
+used to bind the alias to the LIST itself. Every `<alias>.<property>` access
+then emitted a list-valued `fhirpath_text(JSON[], '<property>')`, which has no
+matching signature (`fhirpath_text(VARCHAR, VARCHAR)`), so the measure did not
+BIND at all:
+
+    -- CMS986, before (Binder Error: No function matches the given name and
+    -- argument types 'fhirpath_text(JSON[], STRING_LITERAL)')
+    fhirpath_text((SELECT list(CASE WHEN ... END) FROM (...) AS _lt_unnest),
+                  'verificationStatus')
+
+    -- after (per-element UNNEST, one-column scalar list preserved)
+    fhirpath_text(_lt_A, 'verificationStatus')
+
+`_query.py` now has ONE gate (`QueryMixin._should_iterate_list_source`) and ONE
+lowering (`QueryMixin._translate_query_over_list_source`), applied at both
+source paths that can produce the shape:
+
+* the `ParameterPlaceholder` branch — an inlined function's body over an
+  argument from an INCLUDED library (the CMS986 path:
+  `FHIRCommon.verified(conditions List<FHIR.Condition>)` over
+  `Encounter.encounterDiagnosis()`);
+* the generic source branch — the same body with the argument expanded as a
+  nested `MethodInvocation` in one library.
+
+Three shape rules are load-bearing:
+
+1. **The result must stay a ONE-COLUMN scalar list.** The first prototype
+   unnested into a `patient_id`/`resource` row projection and scalar consumers
+   (`in_valueset(...)`, `coding_matches(...)`) rejected it with
+   `Subquery returns 2 columns - expected 1`. The lowering therefore rebuilds
+   `SELECT list(<body>) FROM (SELECT unnest(<list>) AS _lt_<alias>) AS _lt_unnest
+   [WHERE ...]` — the same discipline FHIR4-48 used when it rebased a
+   projection onto the current row instead of aggregating.
+2. **`EXISTS` is rewritten, not aggregated.** An aggregate projection emits one
+   row even for empty input, so `EXISTS (SELECT list(...) ...)` would be
+   unconditionally true. The method returns the list subquery for `EXISTS` usage
+   and lets `_strip_aggregates_for_exists` turn it into `SELECT 1`; `BOOLEAN`
+   usage yields `array_length(<list>) > 0` (mirroring the
+   Children()/Descendants() list-source branch).
+3. **Claim only the aggregate-projection shape** (`(SELECT list(...))`, plus its
+   `COALESCE(list(...), [])` wrapper). JSON-array *text* sources
+   (`expand(...)`, `collapse_intervals(...)`) and bare list macros
+   (`from_json`, `list_transform`) are NOT claimed — `UNNEST` over a VARCHAR
+   text is not a list iteration, and those already have their own element
+   iterations. This is what keeps retrieve/set-op row sources (which are `SELECT`
+   row shapes) off the branch. Queries with `sort` are also left alone: `list()`
+   is an aggregate, so an ORDER BY cannot travel with it and silently dropping
+   the sort would be worse than the old shape.
+
+Evidence (A/B on the same tree, one commit apart in the working copy):
+
+* CMS986 binds on a strict connection and produces **identical per-patient
+  results** (146 patients; 0 diffs, order-insensitive, over the population
+  columns; also 0 cell diffs with `all_columns=True` for CMS1028 — 55 columns ×
+  141 patients — and CMS0334 — 14 × 135) while its SQL shrinks 174,916 →
+  172,159 bytes. The pre-fix alias inlined the WHOLE list subquery at every
+  property access, which is why the sizes fall: CMS1028 is −154 KB (−26%),
+  CMS0334 −1.4 KB, CMS72/CMS832/CMS71 −0.1…−0.35 KB.
+* Gates: DQM qi-core-2025 47/47 and us-core-2025 73/73 with ZERO
+  accuracy/patient-count movement in either suite; official CQL 2036/2043
+  (delta 0); `fhir4ds/dqm/tests` 248 passed; `fhir4ds/cql/tests/{unit,translator}`
+  2244 passed.
+
+Beware when probing this class: the DQM harness projects POPULATION columns only
+for CMS986 (its population definitions are just the six `Initial Population N`),
+and DuckDB does not bind an unreferenced CTE — so the broken CTE is invisible to
+a default `run_dqm.py` run (`all_columns=False`) and the measure "passed" at
+73/73 before the fix. The defect is only visible with `all_columns=True` (what
+every web app requests), which is why it lives in
+`fhir4ds/dqm/tests/integration/test_strict_scalar_subqueries_fhir4_48.py`
+together with a translator-shape assertion.
+
+Adjacent shapes FOUND but deliberately NOT fixed (each is a separate pre-existing
+defect, verified identical before and after this change):
+
+* a DEFINITION-ROOT list-valued query emits `SELECT <expr> AS C AS value`
+  (double alias → `Parser Error: syntax error at or near "AS"`), from the
+  nested-query-source value-projection branch;
+* `Count(<list-valued expression>)` outside a query can reference the alias as a
+  table (`fhirpath_text(C.resource, ...)` → `Referenced table "C" not found`).
+
+## A list-valued CONSUMER materializes the full list; the define keeps its row CTE (FHIR4-65)
+
+The FHIR4-60 rule covers a query alias inside a query body. Its mirror image is
+outside: a define whose body is a query with a `return` clause
+(`define Ids: ([Condition] C return C.id) X`) materializes as
+`RowShape.PATIENT_MULTI_VALUE` — ONE ROW PER ELEMENT. Consuming it through the
+generic SCALAR identifier lookup emitted
+`(SELECT sub.value FROM "Ids" ... LIMIT 1)`, so a LIST operator inspected ONE
+row:
+
+    'c1' in "Ids"   -- Ids = [c2, c1, c3] -> FALSE   (c1 IS in Ids)
+
+That is a SILENT WRONG ANSWER, not an error: it reads as correct whenever the
+probed element happens to be the row the LIMIT kept, and both engines answer
+wrong identically (so a parity probe looks clean). Carded and fixed as
+FHIR4-65; the same family produced FHIR4-62 (doubled alias) and FHIR4-63
+(aggregate over a query alias).
+
+The rule, and the boundary that keeps DQM green:
+
+* **Consumers materialize the full list; the define keeps its row CTE.**
+  `OperatorsMixin._multi_row_define_list` delegates to
+  `_list_operator_full_list_source` (`_list_operators`, CQL-19 EXPLORER
+  doctrine), producing `COALESCE((SELECT list(<val>) FROM "<Def>" WHERE
+  patient_id = _pt.patient_id), [])` — the same shape `Count(<define>)` already
+  produced.
+* **NEVER coerce in identifier resolution.** `_core.py`'s identifier /
+  promoted-lookup branches must not add `list(sub.value)`: the flattening
+  unwraps an aggregate next to bare `patient_id` columns and DuckDB demands
+  GROUP BY (DQM 47 -> 28 observed). List coercion belongs at the consumer.
+* **The gate**: `PATIENT_MULTI_VALUE` AND NOT `stores_list_value` AND NOT
+  `has_resource`. A `stores_list_value` define (`define G:
+  Patient.name.given`) already holds the WHOLE list in one row, and a
+  `has_resource` define (`define Obs: [Observation]`) is a resource CTE scan —
+  both keep the scalar lookup, which is correct for them. Mirrors
+  `_union_operand_as_list` so one definition of "element-rows define" serves the
+  set-operation and the membership consumers.
+* **Library-qualified names** (`Common."SharedIds"`) are registered in
+  `definition_meta` under their DOTTED name and had the identical defect; the
+  parser spells them as `Property(Identifier('Common'), 'Def')` in an operand
+  position, so a Property is claimed only when its dotted name resolves.
+
+Audited consumers (translation-only, both engines) after FHIR4-65: `in` /
+`contains` / `~in` are FIXED; `Count/Sum/Max/Avg/Length/Exists/Distinct/Skip/
+Take/Tail/Union/SingletonFrom` were already correct. STILL SCALARIZED and carded:
+`=`/`!=`/`~`, `includes`/`properly includes`, `IndexOf`, `First`, `Last`, and
+arithmetic (`<define> + 1`) — the last four SILENTLY wrong. Corpus measurement:
+0 firings across qi-core-2025 (47) and us-core-2025 (74) for the membership
+gate, so the fix cannot move the DQM gate.
+
+### The remaining list consumers of a multi-row define (FHIR4-70)
+
+FHIR4-65 left the other consumers of the same element-rows define
+(`RowShape.PATIENT_MULTI_VALUE`, one CTE row per element) on the generic
+SCALAR lookup. FHIR4-70 wired all of them to the SAME gate
+(`OperatorsMixin._multi_row_define_list`) — no second mechanism:
+
+* **`First` / `Last`** — SILENT WRONG: `LIST_EXTRACT(<VARCHAR>, 1)` CHARACTER
+  SLICED the single kept row (`'c1'` -> `'c'`, `... -> '1'`). Fixed at BOTH
+  spellings and all three lowering sites: the function form
+  (`_functions.py::_translate_first_last_list_define_pre`, the pre-translate
+  hook that already owned the `stores_list_value` case), the method form
+  (`_lists.py::_translate_method_invocation`), and the prefix form
+  (`_lists.py::_translate_first_expression`/`_translate_last_expression`).
+  A list-valued define must NEVER reach the string `Indexer` (the CQL-12
+  EXPLORER `_is_string_index_source` boundary: `Patient.name.given[0]` is LIST
+  indexing, not character indexing).
+* **`IndexOf`** — SILENT WRONG: the define lowered to the scalar lookup and
+  `_query_rows_as_index_list` wrapped that single row into a ONE-ELEMENT list,
+  so `CQLIndexOf` answered 0 for whichever row `LIMIT 1` kept and -1 for every
+  other member. Gate in `_functions.py` `indexof` branch, before the
+  rows-to-list coercion (which keys off the scalar-subquery shape).
+* **`=` / `!=` / `~` / `!~` / `includes` / `included in` / `properly
+  includes` / `properly included in`** — LOUD (`array_length(VARCHAR)` binder
+  error). ONE gate at the `_translate_binary_expression` list-consumer choke
+  point, right after the `_coerce_query_rows_to_list` block, so each operator
+  keeps its own already-correct list lowering. `in`/`contains` are deliberately
+  EXCLUDED there (they own the identical FHIR4-65 gate inside
+  `_translate_in_op`/`_translate_contains_op`; duplicating it re-shaped their
+  tested SQL), and `union`/`intersect`/`except` keep `_union_operand_as_list`.
+* **`Flatten({ <define> })`** — LOUD (`flatten(VARCHAR[])`). A list-selector
+  ELEMENT is a list value (`{ "Ids" }` is `List<List<T>>`), so
+  `_translate_list_expression` materializes element-rows defines the same way
+  a `stores_list_value` define already nested.
+* **Arithmetic (`<define> + 1`)** — TYPED ERROR, never elementwise. CQL 1.5
+  Appendix B defines NO list arithmetic: Add (§9.1), Subtract (§9.2),
+  Multiply (§9.3), Divide (§9.4), Truncated Divide (§9.5), Modulo (§9.6) and
+  Power (§9.9) all take scalar operands, and there is no `List<T>` signature or
+  elementwise promotion rule (the reference engine raises
+  InvalidOperatorArgument). `_translate_binary_expression` raises a
+  `TranslationError` for `+ - * / ^ div mod` over a claimed define.
+
+ORDER IS NOT A GUARANTEE — the tests assert order-independent properties.
+A query's row order is not a CQL guarantee, so `First`/`Last`/`IndexOf` values
+legitimately differ across engines for the same data. The regression file
+(`test_fhir4_70_list_consumer_scalarization.py`) therefore asserts membership
+(`First(Ids) in Ids` — the card's own signature), distinct in-range indexes for
+every member, and `includes` over MULTI-element lists; `=`/`!=`/`~` are
+asserted only to EXECUTE (they are order-SENSITIVE over lists, so their value
+depends on row order). `First("Ids").first()`'s projected column shape
+(`['c1']`) remains a separate pre-existing list-typed-metadata issue: the
+element is correct post-fix, the projection wrap is not part of this card.
+
+Corpus measurement (translation-only, every definition as an output column,
+qi-core-2025 47 + us-core-2025 74, Measurement Period supplied): the gate fires
+**0 times**, so no measure SQL changes bytes and the DQM gate cannot move.
+Red-first: neutralizing only the five new gate sites fails 7 of 7 tests.
+
+### Set operations over a multi-row define are LIST operations (FHIR4-67)
+
+`intersect` / `except` / `union` are the CQL 1.5 Appendix B **List** overloads
+(`intersect(left List<T>, right List<T>) List<T>`, same for `except`/`union`),
+and a define whose body is a query with a `return` clause IS a list — the
+Developer's Guide, "Queries": *"If the query is plural, the result type is a
+list whose element types are the type of the return expression."* So
+`define Ids: ([Condition] C return C.id) X` is `List<String>` and every set
+operation over it is the list overload, never a row-level SQL set operation.
+
+`union` already normalized its operands back to the full CTE scan
+(`_as_subquery` widening), which is why `"Ids" union "Other"` was correct.
+`intersect`/`except` did not: each operand was consumed through the generic
+SCALAR lookup `(SELECT sub.value FROM "Ids" ... LIMIT 1)`, so define-vs-define
+answered from ONE arbitrary element (silently, row order deciding whether it
+looked right) and any real list peer raised `UNNEST() for correlated
+expressions is not supported yet` (or `array_length(VARCHAR)`).
+
+`OperatorsMixin._setop_operands_as_lists` (one gate, delegating to the FHIR4-65
+`_multi_row_define_list`) now materializes each operand as the per-patient
+element list before dispatch. Two details are load-bearing:
+
+* `_setop_operand_rows_shaped(..., define_aware=True)` decides "rows" from the
+  DEFINE, not from the SQL shape — an element define's SCALAR translation is
+  also a subquery, so the shape-first answer made every element define look
+  like a row collection and suppressed the conversion.
+* `union` keeps `define_aware=False` (the historical SQL-shape-first answer) so
+  its row-level SQL UNION path and the CMS130/133 resource-union guard are
+  untouched; the definition-shape inference in `translator.py` marks a
+  list-returning `intersect`/`except` define as stored-list (one row, value =
+  the whole list), without which the `PATIENT_MULTI_VALUE` projection aggregates
+  the single row into `[[...]]`. That marking also fixes
+  `Ids union { 'zz' }`, which had the same nesting.
+
+Consumers outside this card still differ (each verified identical before/after):
+a VALUE define against a RESOURCE peer (`"Ids" intersect [Condition]`) keeps
+rows semantics and raises a column-count BinderException (it is a static type
+error in CQL); a query operand (`"Ids" intersect ([Condition] C return C.id) X`)
+is blocked by the pre-existing double-alias defect (`SELECT <expr> AS X AS
+value`).
+
+**Parallelism hazard, MEASURED and FIXED (card FHIR4-72):** a list-VALUE
+comparison over an *element-rows define* was NOT deterministic at `threads>1`.
+The earlier note here claimed the correlated `list()` materialisation "never
+truncated" — that is true of the VALUE in isolation and FALSE once the value is
+a list-macro argument, and it is not an operand-count effect. Measured on this
+tree (patients p1={c1,c2,c3}, p2=empty, p3={c9}; 3000 executions of ONE
+translated population SQL, p1's answer recorded):
+
+| shape | threads=8 | threads=4 |
+|---|---|---|
+| `intersect` over two element-rows defines (two inline aggregates) | 71/3000 wrong (13 empty + 58 len-1) | 371/3000 wrong (90 empty + 281 len-1) |
+| `"Ids" intersect { 'c2','zz' }` (**one** inline aggregate + literal list) | 88/3000 wrong | 560/3000 wrong |
+| the same aggregate projected as a plain VALUE (no macro) | 0/3000 | 0/3000 |
+| the same aggregate hoisted into a value CTE, passed as a lookup | 0/3000 | 0/3000 |
+| `CQLListContainsEq(<inline aggregate>, 'c1')` (`in`/`contains`) | 0/3000 | 0/3000 |
+
+So the VERIFIED rule is: **a correlated `list()` aggregate must be MATERIALIZED
+before it becomes a list-macro argument.** The macros re-expand their arguments
+textually (`CQLListEqualEq` mentions `left_lst` in `array_length` twice and again
+inside two nested `EXISTS (… unnest(left_lst) …)` subqueries), so the aggregate
+is re-evaluated inside nested subqueries and one of those evaluations
+intermittently answers with a PARTIAL list. NOT the operand count (one is as bad
+as two), NOT `DISTINCT`, distinct inner aliases or `AS MATERIALIZED` — those make
+no difference. Fewer threads is WORSE, so a small CI runner is the worst case,
+and plain `duckdb.connect()` defaults to the core count (**32 on the DQM host**),
+so every desktop `run_dqm.py` / `conformance/scripts/run_all.py` gate run has
+been executing inside this window.
+
+WORKAROUND (now the lowering): `OperatorsMixin._hoist_correlated_list_operands`
+(`fhir4ds/cql/translator/expressions/_operators.py`) evaluates each aggregated
+operand ONCE into its own `_cse_*` value CTE (`SELECT _pt.patient_id, <operand>
+AS value FROM "_patients" AS _pt`, emitted `AS MATERIALIZED` immediately before
+the consuming definition CTE) and passes a correlated value lookup to the macro.
+Wired into the `=`/`!=`, `~`/`!~`, `includes`/`included in`/`properly includes`/
+`properly included in`, `intersect` and `except` lowerings, at the
+`_translate_binary_expression` dispatch point AND inside the four list helpers so
+every re-use of the operands (the audit wrapper's evidence args, `properly
+includes`' length comparison) sees the hoisted form. `in`/`contains`/`IndexOf`
+are deliberately NOT re-shaped: a single list operand there was measured clean in
+both forms.
+
+Consequence for tests: assert list VALUES at the DEFAULT thread count, never with
+`SET threads=1` (that is what hid this) and never by non-emptiness. Regression
+coverage: `duckdb/tests/integration/test_fhir4_72_list_operand_determinism.py`
+(shape invariant + 250 executions × 2 engines at default threads with exact
+per-patient content). `test_fhir4_67_setops_over_list_define.py` keeps its
+`SET threads=1` only for the row-order-sensitive `First`/`Last` assertions.
+
+**The SAME hazard on the UNARY wrap, fixed in the MACRO (FHIR4-123, 2026-11-29).**
+The FHIR4-72 hoist covers the list-BINARY lowerings it was wired into. It never
+covered the unary `"Distinct"(<correlated list()>)` wrap that
+`_dedup_query_result_list` emits for `Count(<query>)`, the Min/Max/Sum/Avg family
+and Tail/Skip/Take/Length/SingletonFrom — and that wrap re-evaluated its argument
+INSIDE the macro: `CQLListDistinctEq` dereferenced `lst` three times (null guard,
+item side, `prev` side) and de-duplicates by POSITION (`prev_pos < pos`), so the
+`prev` copy could be a PERMUTATION of the item copy and every element was compared
+against a shuffled version of itself. Measured on one translated library
+(patients p1={c1,c2,c3}, threads=32, same SQL, old body re-registered in
+connection): `Count(...)` 22/200 wrong (python supplements), 17/200 (desktop
+`register()`), 10/200 (no-Python) — answers 1 or 2 instead of 3, and
+`(… X)[1]` returned NULL because the collapsed list was too short. Same SQL,
+new body: 0/200 on all three.
+
+The fix is the MACRO body, deliberately not a translator materialisation: a hoist
+at the call sites we remember would leave `Except`/`Intersect` (built on
+`CQLListDistinctEq`) and every future consumer exposed, and this macro is pure SQL
+so one change reaches desktop AND the browser. The list now travels as a COLUMN
+of the item side's derived table (`_cql_distinct_all`) and the `prev` scan unnests
+that column, so ONE evaluation feeds both sides. RULE for macro authors: **a macro
+may not assume that re-evaluating its argument yields the same value — bind it
+once (a derived-table column) and reference the column.** `CQLListEqualEq`,
+`CQLIndexOf` and `CQLListHasAllEq` still mention their operands repeatedly; they
+are not reachable with a correlated-aggregate operand today (those CQL shapes
+binder-fail on `array_length(VARCHAR)`/`list_concat`), so convert them the same
+way before making those shapes reachable.
+
+Referee: `duckdb/tests/integration/test_fhir4_123_list_distinct_single_eval.py`
+(120 executions × 2 engines at DEFAULT threads, the `Count` and indexer cases plus
+an `Except`/`Intersect` pin and the seven Distinct semantics), red at 58/240 and
+13/240 on the old body. The regenerated
+`web/cql-cleanroom/src/lib/cql-macros.ts` is part of the change (Step 0 T8 fails
+on a macro edit without it); no C++/wasm rebuild is needed because the macro is
+pure SQL.
+
+DQM REFEREE (both suites, `--all-columns`, DuckDB default 32 threads, per
+patient × per column): qi-core-2025 92,737 cells and us-core-2025 166,351 cells
+give **0 content differences and 0 POPULATION-column differences** before vs
+after; both suites stay 47/47 and 73/73 perfect. The exact-text diffs that do
+appear (17 qi-core, 13 us-core) are ALL non-population list columns whose
+elements are reordered — the SAME churn appears between two identical runs of
+the pre-fix tree (23 qi-core, 61 us-core), so it is pre-existing run-to-run list
+order, not this change. The new hoist fires ZERO times across the corpora (no
+measure uses a list `=`/`intersect`/`except`/`includes` over an element-rows
+define), which is why the SQL of 45+60 measures is byte-identical; the one
+material SQL change is CMS136, where the shared `_register_value_cte` DEDUPES
+identical value-CTE bodies (14 `_cse_` CTEs -> 7, 22.3 MB -> 12.0 MB) with
+identical results.
+
+## `within N unit of` is Time-aware (FHIR4-50)
+
+The whole family (`within`, `properly within`, `starts/ends [properly] within`)
+used to cast both operands through TIMESTAMP (`_temporal_utils.py::
+_temporal_target_type` is hardcoded TIMESTAMP), so a CQL Time value — a
+'T'-prefixed clock string — raised `ConversionException` at bind time, for the
+plain form as well as the FHIR4-46 `properly` variant.
+`_temporal_comparisons.py::_translate_within_time_offsets` now owns the Time
+path and is selected by `_within_operand_is_time` when either operand is
+statically Time (literals, `Time(...)`, `ToTime(...)`, `x as Time`,
+declares whose `definition_meta.cql_type` is `Time`/`Interval<Time>`, interval
+literals with Time bounds, or an already-inlined Time literal SQL value).
+It composes EXISTING helpers — no new UDF, no new macro, no native rebuild:
+
+    |A - B| <= Q  ->  cqlSameOrAfter(A, dateSubtractQuantity(B, Q))
+                      and cqlSameOrBefore(A, dateAddQuantity(B, Q))
+    |A - B| <  Q  ->  cqlAfter(A, dateSubtractQuantity(B, Q))
+                      and cqlBefore(A, dateAddQuantity(B, Q))
+
+Reference (cqframework cql-to-elm `Cql2ElmVisitor.visitWithinIntervalOperatorPhrase`):
+`In(left, Interval(right - Q, right + Q))` with bounds CLOSED for the plain form
+and OPEN for `properly within`; the reference's Time arithmetic is
+`java.time.LocalTime.plus` (AddEvaluator), i.e. it WRAPS modulo midnight, while
+`InEvaluator` does NOT wrap the interval. So bound pairs that cross midnight
+answer FALSE for points outside the wrapped range
+(`@T23:30 within 1 hour of @T00:15` -> FALSE, `@T21:00 within 3 hours of
+@T23:00` -> FALSE). Keep both halves: wrapping arithmetic
+(`dateAdd/SubtractQuantity`) plus a directional precision-aware compare
+(`cqlSameOrAfter/cqlSameOrBefore/cqlAfter/cqlBefore`, all four in
+`_PYTHON_PREFERRED_CPP_CONFLICTS`, so desktop Python is the authority and the
+C++ mirror serves WASM — verified identical on Time). Do NOT lower this to
+`intervalContains(intervalFromBounds(...))` or to a reference-date TIMESTAMP
+trick: both change the midnight answers.
+
+Boundaries that are deliberate:
+- DAY-LEVEL units on Time (`within 3 days of`) stay NULL: CQL 1.5 §8.1/§8.15
+  allow only hours/minutes/seconds/milliseconds for Time, so the offset bounds
+  are unknown. The reference inherits `LocalTime.plus(3, DAYS)` (a silent
+  no-op), an artifact of the Java type rather than spec semantics; in a
+  population WHERE a NULL is already read as not-in-population.
+- A bare `Interval within Q of point` is NOT a CQL signature (`In` takes a
+  point; the interval spellings are `starts/ends within`). It keeps its
+  historical TIMESTAMP lowering on both engines — the Time path must not
+  swallow it, or the engines diverge (Python answers NULL for a malformed
+  operand where C++ answers FALSE). Pinned by
+  `test_within_time_operands_parity.py::
+  test_cql_bare_interval_within_is_left_on_its_historical_lowering`.
+- Dynamically-typed operands on BOTH sides (e.g. `O.valueTime within 3 hours of
+  N.valueTime`) still take the TIMESTAMP path: no static Time signal exists.
+  One statically-Time side is enough (`O.valueTime within 3 hours of @T12:00`
+  works and is covered end-to-end).
+- The Date/DateTime lowering is BYTE-IDENTICAL to the pre-fix SQL; the new
+  test file pins the golden strings.
+
+Sub-precision Time arithmetic (found through this card):
+`dateAddQuantity`'s Time branch shifted and THEN formatted the result, so
+`@T12:00 - 30 seconds` produced 'T11:59' on the Python authority while the C++
+extension and the reference (`truncateValueToTargetPrecision`) answer 'T12:00'.
+CQL §8.1/§8.15 truncate the QUANTITY to the input precision BEFORE the shift;
+the branch now does that (and restates the amount in the input unit, so
+`@T12:00:00 + 1500 milliseconds` is 'T12:00:01', not 'T12:00:00'). Pinned by
+`test_datetime_part1_parity.py::
+test_cql_datetime_part1_time_subprecision_quantity_truncation_parity`.
+
+## FHIR4-79 — reciprocal per-volume units: a null is a RESULT, not a warning
+
+`1 / microliter` is per-volume (`1/uL`); the value a measure can meet in real
+data is the exact UCUM code `1/uL`, the FHIR `unit` display promoted to a code
+by FHIRHelpers' `Coalesce(code, unit, '1')` (`1 / microliter`), and the JSON code
+the engine itself normalizes a CQL literal to (`1/microliter`). All three now
+convert on the desktop engine: `quantityConvert(5 '1/uL', '1/L')` = 5,000,000
+per litre instead of NULL.
+
+- **The C++ quantity layer answers NULL for every compound/reciprocal
+  conversion** (it is a flat table: `to_base`/`from_base` need BOTH unit codes
+  to share a table base unit; `mg/dL -> g/L` fails too). This is the
+  CQL-03 HISTORIAN QA-004 deferred family. `quantityConvert`/`quantity_convert`
+  therefore joined `_PYTHON_PREFERRED_CPP_CONFLICTS` (same doctrine and
+  precedent as `ratioCompare`, `CanConvertQuantity`, `ConvertsToQuantity`): the
+  pint-backed Python UDF is the desktop authority, the C++ implementation stays
+  the WASM/no-Python surface until a native compound-unit converter exists.
+  Do NOT "fix" a desktop NULL for a compound unit by rerouting only the
+  browser — check this list first.
+- **`quantityConvert` preserves the authored target unit code verbatim**
+  (`_format_quantity_with_code`). Routing the pint result back through
+  `_pint_to_ucum_unit` invents a spelling for units the reverse table does not
+  name (pint renders `1/uL` as `1 / microliter`, so a round-trip returned code
+  `1/microliter`) and diverges from the C++ implementation, which emits
+  `target_unit` verbatim.
+- **A conversion CQL defines as NULL must not be logged at WARNING.** CQL 1.5
+  Appendix B §ConvertQuantity: "if the units are not comparable, the result is
+  null". `DimensionalityError`/`UndefinedUnitError` are that null and now log
+  at DEBUG; `ValueError` (malformed input) keeps the WARNING. Reason it
+  matters: `fhir4ds/dedup/values.py` probes nine canonical targets per
+  quantity, so an incommensurable unit (per-volume against mass/length/time)
+  produced 9 WARNINGs per value — 13,758 lines in one fhir4px dedup run. A
+  row-resilient UDF that logs its SPECIFIED nulls at WARNING makes a normal
+  data shape look like a defect.
+- Known gaps (measured, unchanged, both engines agree where noted):
+  identical-unit comparison of the DISPLAY spelling stays NULL
+  (`1 / microliter` vs itself — `microliter` is the UCUM *name*, not the code
+  `uL`, and CQL §Equal nulls invalid units) while `1/uL` compares by value;
+  CROSS-unit reciprocal comparison (`5 '1/uL' > 1 '1/L'`) answers TRUE in the
+  Python authority and NULL natively (`units_compatible` cannot resolve a
+  reciprocal) — flipping `quantityCompare` to Python is a much larger card
+  because it is every Quantity measure's per-row comparison primitive.
+  Tests: `fhir4ds/cql/duckdb/tests/integration/test_fhir4_79_reciprocal_units.py`.
+
+## FHIR4-94 — a UDF registration is not dead until you check what the TRANSLATOR emits
+
+`ConvertQuantity(argument Quantity, unit String)` is a spec function (CQL 1.5
+Appendix B) and it was listed in the translator's `static_inline_functions`
+set — i.e. KNOWN — but it had **no lowering**, so `_translate_function_ref`
+fell through to raw pass-through and emitted the CQL spelling as a SQL
+identifier. Neither engine registers that name (the implementation is
+`quantityConvert` in both), so every `ConvertQuantity(...)` in real CQL died at
+`CatalogException: Scalar Function with name convertquantity does not exist`.
+
+How it got that way matters more than the fix. `ConvertQuantity` was once a
+Python registration and was deleted as **dead** during the v0.0.14 WASM
+campaign *because nothing seemed to emit it*. Something did — the pass-through.
+**A registration can only be judged dead by looking at what the TRANSLATOR
+emits**, never by looking for other registrations of the same name; a
+pass-through makes any name "unused" right up until a user writes the CQL.
+
+Fixed as a RENAME (`"convertquantity": "quantityConvert"` in
+`_translate_function_ref`'s `_RENAMES`), deliberately, rather than by adding a
+second registration: `quantityConvert` already exists in BOTH engines and is in
+`_PYTHON_PREFERRED_CPP_CONFLICTS` (FHIR4-79), so one rename fixes the desktop
+authority AND the WASM/no-Python surface with no C++ rebuild and no new public
+name. `_function_return_type` now declares it `Quantity` — a converter with an
+undeclared return type is how mistyping creeps in downstream.
+
+**The re-route exposed a second defect and the fix owns it rather than
+introducing it:** `quantityConvert` is registered with
+`null_handling="special"`, so DuckDB passes NULLs straight through and a NULL
+target unit reached `_ucum_to_pint_unit` and raised
+`TypeError: argument of type 'NoneType' is not iterable` →
+`InvalidInputException`. CQL says *"If the unit is not specified ... the result
+is null"*, so both arguments are now guarded at the top of the UDF. When
+re-routing CQL onto an existing UDF, check that UDF's null contract against the
+calling operator's — a rename inherits every weakness of its target.
+
+Referees worth knowing about: NO corpus measure (qi-core 2025, us-core 2025,
+qi-core 2026) and NO vendored official CQL fixture mentions `ConvertQuantity`,
+so both the 121-measure digest and the official conformance count are
+**0-diff by construction** here. The real referees are the unit/translator trees
+and `fhir4ds/cql/duckdb/tests/integration/test_fhir4_94_convert_quantity.py`
+(which pins the SQL text, the values, the nulls, and the CQL-06 UCUM Julian
+factors so a future re-route cannot silently re-implement them).
+
+## FHIR4-99 — a declared element type the COLUMN contradicts is worse than no type
+
+A `(null as List<T>)` definition stores the whole element list in its value
+column. FHIR4-75 made the META right (`List<Integer>`, `stores_list_value`,
+`PATIENT_SCALAR`) but the column was hard-coded `CAST(NULL AS VARCHAR[])` for
+every `T`, so the declared type and the physical type disagreed:
+
+    define "L": (null as List<Integer>)
+    "L" -> SELECT _pt.patient_id, CAST(NULL AS VARCHAR[]) AS value ...
+
+Every consumer that took one element and did arithmetic then added VARCHAR to a
+number — `"L"[0] + 1` and `("L") N return N + 1` both died with
+`Binder Error: No function matches '+(VARCHAR, INTEGER_LITERAL)'`. A
+statically null list has no data to transport, so the only thing its column type
+can carry is the element type the cast just declared; `_utils._list_element_sql_type`
+now emits it (`INTEGER[]`, `BIGINT[]`, `BOOLEAN[]`, `DECIMAL(38,8)[]`) and
+REUSES `_FOLD_ACCUMULATOR_SQL_TYPES` so the two answers cannot drift.
+
+- **Element types transported as JSON TEXT deliberately keep `VARCHAR[]`**:
+  `Quantity`, `Interval<T>`, `Concept`, `Any`, tuples, and String (whose text IS
+  the representation). Their consumers already decode text, so giving them a
+  native array type would change the TRANSPORT, not the type. Pinned in
+  `test_fhir4_99_typed_null_list_element_type.py` precisely so "make it typed"
+  cannot quietly become "make everything typed".
+- **`_fold_list_start_sql` (`_utils.py`) is a DIFFERENT site and still anchors
+  folds with `VARCHAR[]`.** That is load-bearing: the corpus's only typed-null
+  list starts are `null as List<Interval<Date>>` in
+  `CumulativeMedicationDuration` (CMS122/CMS1017/CMS832), an element type that
+  stays JSON text anyway. Do not "unify" the two without re-running DQM.
+- Shape asserted, not just value: `CAST(NULL AS VARCHAR[])` also answers NULL
+  for `"L"[0]`, so a value-only assertion passes on the broken form.
+- **Known sibling gap, carded separately (FHIR4-108; RESOLVED 2026-11-28), do not attribute it
+  here:** `Sum(<stored-list define>)` with a **Quantity** element type lowers to
+  a SQL row aggregate `SUM(TRY_CAST(<scalar subquery> AS DOUBLE))` instead of
+  the `list_sum(list_transform(...))` path the Integer case takes, so it
+  binder-fails on `GROUP BY patient_id` AND would answer NULL anyway (a Quantity
+  does not `TRY_CAST` to DOUBLE). It reproduces with `({} as List<Quantity>)`,
+  which this change never touches, so it is not a regression from FHIR4-99.
+
+## FHIR4-83 — a fold accumulator's CQL type is its STARTING VALUE's type
+
+`({1, 2, 3}) X aggregate R starting 0 'mg': R + 1 'mg'` answered NULL: the fold
+bound the accumulator alias to `__fold.__acc` with NO CQL type, so the `+`
+dispatch could not see that `R` is a Quantity and took the "the peer is a
+Quantity, so this operand must be a temporal" branch — every step lowered to
+`dateAddQuantity('{"value":0,"unit":"mg",…}', …)` and nulled.
+
+- The accumulator alias (`add_alias(..., cql_type=<starting value's CQL type>)`)
+  and each fold ELEMENT alias whose source is statically `Quantity` now carry
+  their CQL type; `_is_cql_quantity_expr` consults `lookup_symbol(name).cql_type`
+  for an Identifier (a Quantity-typed PARAMETER benefits too). The element alias
+  is typed ONLY for a statically `Quantity` source: a resource element must keep
+  its alias untyped (resource property navigation depends on it) and an unknown
+  element type must stay unknown.
+- Answers, dual-engine (`fhir4ds/cql/duckdb/tests/integration/
+  test_fhir4_83_quantity_fold_starting_value.py`): `3 'mg'` for the referee;
+  `3000 'mg'` for `({1 'g', 2 'g'}) X … R + X` (unit-aware cross-unit fold);
+  the starting value for an empty source; NULL for incompatible units
+  (`+ 1 'cm'`, CQL §Add); Date/Integer/Decimal/String/Boolean accumulator
+  typing (FHIR4-76) unchanged; the fold body contains `quantity_add` and no
+  `dateAddQuantity` (SQL-shape pin). `R + X` over INTEGER elements is still
+  NULL — that is CQL-correct (the Integer promotes to unit `'1'`, which is
+  incompatible with `'mg'`), not a regression.
+- Quantities are transported as float JSON, so three `0.1 'mg'` steps answer
+  `0.30000000000000004` and `= 0.3 'mg'` is false — the engine-wide Quantity
+  transport doctrine, NOT a fold defect (plain `0.0 'mg' + 0.1 'mg' + 0.1 'mg'
+  + 0.1 'mg'` answers identically).
+- Corpus gate for this change: 121-measure population-SQL content diff
+  (CTE-order-normalised digests, qi-core-2025 + us-core-2025) = 0; DQM 47/47 and
+  74/74. MEASUREMENT NOTE: capture the digest with `PYTHONHASHSEED=0` on BOTH
+  trees. CTE emission order is hash-seed dependent for at least two large
+  measures (us-core CMS145, CMS506: identical SQL length, different CTE order
+  across processes), and a hand-rolled `WITH`-member sort does not fully
+  normalise them, so an unpinned corpus diff shows 2 phantom measures.
+
+## A query define is typed by its RETURN, never its source (FHIR4-106, 2026-11-28)
+
+`define "Q": ([Observation] O return O.id)` was typed `List<Observation>`. Two causes, both in
+`type_map.infer_cql_type_compat`'s Query branch:
+
+* **A silent fall-through.** When the return expression's type could not be computed the code
+  dropped through to the "no return clause" branch, which reports the SOURCE's type. The source
+  is a query's INPUT; the define's value is its OUTPUT. A return clause that exists but cannot be
+  typed must yield `List<Any>` (or the bare singular form for a singular source), NEVER the
+  source type.
+* **Base elements were missing from the metadata.** `infer_fhir_property_type_str` answers for
+  resource-SPECIFIC elements (`Observation.status` → String) but the loaded schema carries no
+  base `Resource`/`DomainResource` elements, so `Observation.id` resolved to nothing — which is
+  what triggered the fall-through. `_RESOURCE_BASE_ELEMENT_TYPES` now supplies `id`,
+  `implicitRules` and `language` (all String subtypes). The complex base elements (`meta`,
+  `text`, `contained`, `extension`, `modifierExtension`) are deliberately NOT guessed: an honest
+  `List<Any>` beats an invented element type.
+
+**The consequence is part of the fix, not a follow-up.** With the typing corrected, `Combine(Q,
+',')` stopped being rejected at translate time and started RUNNING — and answered the FIRST id,
+because `Combine` lowered its source through the generic definition lookup, which is
+`(SELECT sub.value FROM "Q" … LIMIT 1)`, one row wearing a list's clothes. `Combine` now routes a
+multi-row define through the same FHIR4-65 `_multi_row_define_list` gate `in`/`contains` use. A
+typing fix that turns a loud rejection into a silent wrong answer is a regression with better
+manners; check what the newly-allowed path ANSWERS before calling the typing fix done.
+
+## A DEFINE's materialized list is evaluated ONCE (FHIR4-109)
+
+A define denotes ONE value (CQL). The translator MATERIALIZES a multi-row
+define's list **per consumer**, and `list()` over a CTE whose row order is
+undefined — the retrieve CTE is `SELECT DISTINCT …` — is free to return a
+different PERMUTATION at each evaluation site (DuckDB's order for a
+hash-deduped source is thread-schedule dependent). Every list is a complete
+permutation, `Count` is always right (length is invariant), and every
+POSITIONAL consumer silently disagrees with its sibling:
+`define "A": "Ids"[0]` and `define "B": "Ids"[0]` answered different elements
+in 44 of 120 executions at the default thread count and 0 of 200 at
+`threads=1`. FIVE consumers of one define emitted the same aggregate five
+times.
+
+The fix shares ONE evaluation (`OperatorsMixin._share_define_list`,
+`expressions/_operators.py`): the list is evaluated once per patient into a
+MATERIALIZED `_cse_deflist_<define>_<column>_<n>` value CTE and every consumer
+reads a correlated lookup. It is NOT an `ORDER BY` inside the aggregate —
+that is a stop-gap: it leaves the redundant re-evaluation (5x the work) and the
+whole class open (`string_agg` reproduces the defect).
+
+Load-bearing details:
+
+- **The reuse key is the DEFINE (+ the column), not the scope.**
+  `_register_value_cte` keys on `(scope_name, rendered_operand)`, and `"Ids"[0]`
+  in `A`, in `B` and in `I0` are three scopes, so a per-scope CTE is never
+  shared. Worse, `A` and `B` are separate CTEs.
+- **Placement: register under EVERY consuming definition's scope with the SAME
+  name.** The emission loop emits a let-CTE immediately before its owner and
+  skips names already emitted (`seen_lower`), so whichever consumer is emitted
+  FIRST carries the CTE and no reference can be a forward one — independent of
+  the order definitions were translated in.
+- **One mechanism, FOUR builders.** The per-patient list of an element-rows
+  define was built independently by the list-operator path
+  (`_lists._list_operator_full_list_source`), the aggregate path
+  (`_functions._element_rows_define_list`), the resource-rows path
+  (`_functions._definition_resource_rows_list`) and `First`/`Last` over a
+  resource define (`_functions._translate_first_last_over_cte`, which now
+  delegates to the resource-rows path). All four key on the define, so a
+  `Count` and a `First` of the same define read ONE CTE.
+- **ROW-scoped operands are REFUSED** (`_list_operand_is_hoistable`, the
+  FHIR4-72 rule: every free alias root must be `_pt`). An aggregate written
+  INSIDE a query correlates to the query alias (`… WHERE _lst_src.patient_id =
+  C.patient_id`) and cannot bind under the value CTE's `FROM "_patients"`, so
+  it keeps its inline evaluation. CMS117's two defines are aggregated that way
+  and are deliberately NOT shared — do not "fix" them by relaxing the rule.
+- **The definition-only path now emits value CTEs.** `translate_library_to_sql`
+  never drained `_let_variable_ctes`, so a hoisted `_cse_…` reference dangled
+  (`Catalog Error: Table with name _cse_deflist_… does not exist`). It now
+  emits the `_cse_`-prefixed entries before their owner (and `_patients`
+  before them; it used to append `_patients` after all definitions). Scoped to
+  `_cse_` on purpose — the `_let_` promotion mechanism is a population-path
+  concern.
+- **A shape test is not a meaning test.** `IndexOf`'s rows-to-list coercion
+  keys on `isinstance(source_arg, SQLSubquery)`; the shared list IS a subquery
+  (a correlated lookup), so the coercion re-wrapped it into
+  `list([the whole list])` and every `IndexOf` answered -1. It is now skipped
+  explicitly when the gate fired (`_multi_row_list is not None`).
+
+Tests: `duckdb/tests/integration/test_fhir4_109_define_is_one_value.py` (the
+card's gate: two consumers agree, 0..n-1 index every element, and ONE
+`list(_lst_src.value)` in the SQL) and
+`test_fhir4_109_define_list_is_shared.py` (resource defines indexed twice,
+`First`/`Last`, aggregate + list-operator sharing, and the row-scoped
+refusal). `test_fhir4_72_list_operand_determinism.py`'s
+`in`/`contains` pin was SUPERSEDED: those operators still carry ONE list
+operand and still must not be double-hoisted, but that operand is now the
+shared define CTE, not a per-consumer aggregate.
+
+Measured (this tree, `threads=8`, 200 executions of one translated population
+SQL, positive control = the same harness with the mechanism disabled):
+element-rows define 66-96/200 disagreeing -> 0/200 and 5 aggregates -> 1;
+resource define indexed 71-79/200 -> 0/200; `First`/`Last` over a resource
+define 89-90/200 -> 0/200; aggregate + `First` sharing 6 -> 1. At
+`threads=1` the control is 0/200 (the race needs parallel execution). Corpus:
+121 measures translated with the mechanism ON and OFF in ONE process —
+exactly ONE measure changes (us-core CMS136, +242 bytes, the same aggregate
+moved into a CTE); qi-core-2025 47/47 and us-core-2025 74/74 at 100% with
+per-patient/per-column equality on the changed measure.
+
+## A bare-alias `return` over a LIST source is one row per ELEMENT (FHIR4-92)
+
+`define Result: from ({3,1,2}) D return D` is a three-element CQL value. It
+translated to a SCALAR CTE — `SELECT _pt.patient_id, (SELECT D FROM (SELECT
+unnest([3,1,2]) AS D) AS _list) AS value` — and every multi-element list died at
+execution with `More than one row returned by a subquery used as an expression`.
+The tell was a contradiction the translator produced itself: shape
+`PATIENT_SCALAR`, `cql_type List<Integer>`. The `return all D * 10` twin was
+correct (`PATIENT_MULTI_VALUE`), so the defect was never "a nested query source"
+— it was the bare-alias RETURN.
+
+ROOT CAUSE (`inference.py::_infer_row_shape`, Query/return branch): a bare
+`return <alias>` inherited the SOURCE EXPRESSION's shape, and a list source is
+classified `PATIENT_SCALAR` (a list literal is one value per patient). But a
+query source binds its alias to ONE ELEMENT at a time (CQL 1.5 §Query), so
+`return <alias>` over a list source is one row per ELEMENT. The new
+`_query_source_contributes_elements` distinguishes the two list source shapes a
+scalar-typed expression can hide: a list LITERAL, and a define whose
+`DefinitionMeta.stores_list_value` is set (CQL-18 doctrine — never from `List<`
+typing or SQL text). `RESOURCE_ROWS` and `PATIENT_MULTI_VALUE` sources keep
+their shape (`return <resource alias>` is the resource itself).
+
+Consequence, and the reason `in`/`contains` moved too: once the define is an
+element-rows define, its generic LIST translation can be a list that is built
+around a `LIMIT 1` scalar lookup — one element wearing a list's clothes.
+`_translate_in_op` / `_translate_contains_op` therefore run the FHIR4-65
+`_multi_row_define_list` gate BEFORE `_is_list_operands`; the SQL-shape test
+accepts that one-element list and short-circuited the gate, so
+`2 in <{1,2,3}>` answered FALSE (it ERRORED before the shape fix, so the
+regression would have been a silent wrong answer).
+
+Element-rows LIST construction (`_lists._list_operator_full_list_source`) now
+builds the list from the define's OWN BODY when that body reads no CTE
+(`_utils._rows_come_from_a_cte`): such rows are patient-independent, so the
+`_cse_deflist_…` shared-evaluation CTE (FHIR4-109) buys nothing and an
+EXPRESSION-ONLY consumer cannot emit it — `translate_cql` returns bare
+expressions with no WITH clause, so `Last(<literal-list query define>)` dangled
+(`Catalog Error: Table with name _cse_deflist_… does not exist`). CTE-backed
+bodies keep the CTE scan, which carries the per-patient correlation. NOT A BUG
+(eventually): `'c1' in <retrieve-backed define>` still dangles on that surface —
+identical at HEAD, because the FHIR4-109 CTE is the shared list by design.
+
+RESOLVED by FHIR4-112 (2026-11-28): implicit `return` de-duplication now fires
+for EVERY query-form definition. `_return_clause_is_distinct` asks
+`_is_definition_root_query`, which answers the real question — *is this select
+the one that materialises a DEFINE's value?* — in TWO places, because a define is
+evaluated in two:
+
+1. the definition root, through the parser's TRANSPARENT wrapper
+   (`_is_transparent_query_wrapper`: a single-source `Query` with no clause of
+   its own). The parser's wrapper for a `from`-led body is
+   `Query(alias='', …)` whose sole source expression is the query carrying the
+   `return`, so `root_ast is node` could never see it; the wrapper is descended
+   exactly ONE level and only when it is transparent. The same test recognises
+   the alias-only user spelling `( <query> ) X`. A wrapper with ANY clause of
+   its own (where/sort/let/aggregate/with/return) is NOT transparent and keeps
+   the suppression.
+2. the body of ANY definition, because consumers INLINE a define's body instead
+   of reading its CTE — `Count("<query define>")` re-translates the body into the
+   aggregate's source, so the de-duplicated LENGTH is otherwise invisible (the
+   CMS136 `Count(…) >= 2` shape). The inlined select is still the DEFINE's
+   select, so the DISTINCT lands at a materialisation boundary either way.
+
+WARNING — do not widen this to "any query". What stays suppressed is a query
+that is an OPERAND: CMS56's
+`exists( ( "THA" THAProcedure return THAProcedure.performed.toInterval() ) TotalHip
+with … )` breaks if its inner select becomes DISTINCT (54/58, QI gate 46/47), and
+it is nobody's definition body. `test_fhir4_112_return_dedup.py` pins both
+halves. `return all` is untouched everywhere (`distinct=False` answers before the
+root question is asked).
+
+MEASURED blast radius: 121-measure population-SQL digest (CTE-order-normalised,
+`PYTHONHASHSEED=0`) — 2 of 121 measures changed, both CMS1017 (+18 bytes: two
+`SELECT DISTINCT` insertions), because only 2 defines per corpus are a
+SINGLE-source `from`-led query with a plain `return`. The other 43 (qi-core) / 56
+(us-core) `from`-led plain-`return` defines are multi-source, where the parser
+LIFTS the clauses onto the outer query — they were already the definition root
+and already de-duplicated. CMS56/CMS136/CMS506/CMS190 population SQL is
+byte-identical. DQM qi-core-2025 47/47 and us-core-2025 74/74, 33,907 result
+cells with ZERO content changes.
+
+A DEFINITION-BODY query with a duplicate-bearing projection now returns FEWER
+elements, so consumers that COUNT or SUM it change: `define Nums:
+([Condition] C return 1) X` is `[1]`, not `[1,1,1]`, and `Sum("Nums")` is 1 —
+which is the spec answer, and `test_fhir4_70`'s pinned 3 was updated with a
+distinct-valued control (`NumsDistinct`) so the list-completeness claim it exists
+for survives. DOCUMENTED BOUNDARY (pinned `xfail(strict=False)`): a query written
+INLINE as a function argument (`Count(from ({3,1,3,2}) D return D)`) is not a
+definition body and still counts its duplicates — the spec answer there is 3, and
+fixing it would put DISTINCT on an inner query select, i.e. the CMS56 shape.
+
+Tests: `duckdb/tests/integration/test_fhir4_112_return_dedup.py` (values, the
+`Count(…) >= 2` predicate, the emitted-DISTINCT shape, and the two suppression
+pins) plus the FHIR4-92 `xfail` it turns green.
+
+Tests: `duckdb/tests/integration/test_fhir4_92_scalar_query_source.py`
+(multiset assertions only — a multi-row define's list is materialised per
+consumer and its ORDER is not a contract, FHIR4-109). Referees: 510-test
+`-k "fhir4_ or list or query or aggregate"` selection, `cql/tests/unit` +
+`cql/tests/translator` (2286), `dqm/tests` (277), DQM qi-core-2025 47/47 and
+us-core-2025 74/74, and the 121-measure population-SQL digest diff (0 diffs,
+`PYTHONHASHSEED=0`, CTE-order-normalised). MEASUREMENT NOTE: the corpus digest
+is VACUOUS here — instrumenting `_query_source_contributes_elements` over all
+121 measures shows 10 consultations and ZERO True answers (CMS1218, CMS832), so
+no measure takes this path; the digest proves "nothing else moved", not coverage.
+
+## FHIR4-113(ii) — a precomputed column answers only the paths it OWNS (2026-11-29)
+
+`ColumnRegistry.lookup` compared `ColumnInfo.fhirpath == fhirpath` while
+`cte_builder` stored `fhirpath=", ".join(col_def.paths)`, so a column built from
+more than one path could never be found and navigation fell back to an inline
+`fhirpath_text`. Two halves fix it, and the SECOND is what makes the first
+sound:
+
+1. `ColumnInfo.paths: tuple[str, ...]` + `ColumnInfo.answers()`; `lookup` and
+   the three `retrieve_optimizer` path-matching sites now use it. The
+   `(self.fhirpath,)` fallback keeps any `ColumnInfo` built without `paths`
+   (older constructions, tests) behaving exactly as before.
+2. `column_generation._sanctioned_paths_for_column` keeps a path out of a
+   column's group unless `fhir_schema._type_config["column_to_fhir_paths"]`
+   authorises it for that name (with `[x]` as a choice wildcard).
+
+WHY (2) IS LOAD-BEARING — the ticket's stated cause was wrong, and acting on it
+would have shipped a wrong-value bug. Multi-path groups are NOT choice arms:
+choice arms map to DISTINCT column names (`valueQuantity` -> `value_quantity`,
+`effectiveDateTime` -> `effective_date`), so no genuine alternative-selector
+multi-path column exists. They are LAST-SEGMENT COLLISIONS from
+`property_to_column_name` (which reduces a path to its last segment):
+`gender` and `contact.gender` both become `gender`; `code` and `component.code`
+both become `code`. `is_valid_precomputed_column` cannot see this — it validates
+the column NAME for the resource type, not whether a PATH belongs to that name —
+so the writer COALESCEd unrelated elements into one column:
+
+    COALESCE(fhirpath_text(r,'contact.gender'), fhirpath_text(r,'gender'))
+
+For a patient whose contact has a different gender that column returns the
+CONTACT's (measured: `male` where `gender` is `female`). Eight such groups exist
+across the R20 schema (Condition.code, Coverage.type, Encounter.status,
+Encounter.type, MedicationDispense.type, Observation.code, Patient.gender,
+Task.type). Ticket-suggested membership matching alone would have served all
+eight from these columns. After (2) `gender` becomes a truthful single-path
+column, so it is REACHABLE — the emitted SQL is `P.gender` instead of
+`fhirpath_text(P.resource, 'gender')` — and it serves the patient's own gender.
+
+The single-path case was always correct and is the reason the collision stayed
+invisible: `lookup`'s equality test never matched the joined string, so the
+fallback produced the right answer at the cost of the column's work. A corpus
+digest therefore cannot distinguish "column unused" from "column correct".
+Pins: `fhir4ds/cql/tests/unit/test_column_registry_multipath_fhir4_113.py`
+(6 tests; 5 of them fail on the pre-fix tree, including the value assertion that
+serves `male` instead of `female` there).

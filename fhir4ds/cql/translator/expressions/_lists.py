@@ -78,12 +78,15 @@ from ...translator.types import (
     SQLUnion,
     SQLIntersect,
     SQLExcept,
+    _is_null_expression,
 )
 from ...translator.expressions._utils import (
     _promote_fhirpath_text_list,
     BINARY_OPERATOR_MAP,
     UNARY_OPERATOR_MAP,
     _coerce_query_rows_to_list,
+    _coerce_json_list_source,
+    _row_element_column,
     _is_list_returning_sql,
     _list_has_order_by,
     _contains_sql_subquery,
@@ -105,6 +108,63 @@ from ...translator.fhirpath_builder import (
     build_where_return_expr,
     FHIRPathBuilder,
 )
+
+#: The METHOD spelling of the CQL 1.5 §22.21 age operators: lower-case method
+#: name -> the operator's CQL spelling. ``Patient.ageInYears()`` is
+#: ``AgeInYears()`` and ``Patient.ageInYearsAt(asOf)`` is ``AgeInYearsAt(asOf)``
+#: (WP-27, WP-29).
+_BUILTIN_AGE_METHOD_OPERATORS: dict[str, str] = {
+    **{
+        f"agein{unit}": f"AgeIn{unit.title()}"
+        for unit in ("years", "months", "weeks", "days", "hours", "minutes", "seconds")
+    },
+    **{
+        f"agein{unit}at": f"AgeIn{unit.title()}At"
+        for unit in ("years", "months", "weeks", "days", "hours", "minutes", "seconds")
+    },
+}
+
+
+def _stored_list_define_is_a_list(meta: Any, body_ast: Any) -> bool:
+    """FHIR4-81/101: does a stored-list define hold a LIST for the indexer to index?
+
+    A stored-list define keeps its whole value in ONE CTE row per patient, and — by the meaning
+    of the marker — that value IS the element list: a list literal, a typed list cast, a query's
+    ``return`` values, or the elements of a multi-valued FHIR property. ``Indexer(source
+    List<T>, index Integer) T`` (CQL 1.5 §17.6) is therefore the only signature that applies:
+    element 0 is the whole element, element 1 does not exist. The answer is "a list" for every
+    body we can see (``body_ast is not None``), and the element-type branch above is only a
+    fast path.
+
+    FHIR4-81 could not say that, because it could not TYPE a navigation define, so it carved
+    navigation out ("the element type is known, or the body is not a Property"). FHIR4-89
+    removed the reason (a navigation define now carries its element type; the FHIR4-89 sibling
+    ``Patient.name.family`` is ``List<String>`` — 0..1 in R4, flattened through the repeated
+    ``name`` — and ``First([Patient]).name.family`` is that same element). FHIR4-101 removed the
+    carve-out: it was not a guard, it was the DEFECT, because the classes typing still leaves
+    ``List<Any>`` (an untypeable chain, a single-valued navigation such as ``Patient.active``)
+    fell through to ``Indexer(array_extract(value, 1), i)`` and answered a CHARACTER:
+
+        define "Fam": First([Patient]).name.family      "Fam"[0]  'M'   -> 'Montavon'
+        define "Flag": Patient.active                   "Flag"[0] 't'   -> 'true'
+        define "ExtV": Patient.extension.value          "ExtV"[0] 'h'   -> 'hello'
+
+    The feared failure mode (a binder error) does not exist: the value column holds a list, so
+    ``LIST_EXTRACT`` reads element i+1 and out-of-range/negative indexes stay NULL. A genuine
+    scalar String define is untouched — it is not a stored-list define, so it never reaches this
+    function and keeps the character ``Indexer`` (``'Montavon'[1]`` is still 'o').
+
+    A stored-list define with NO recorded body keeps the string Indexer: with nothing known about
+    the body we do not claim a list we cannot see.
+    """
+    cql_type = str(getattr(meta, "cql_type", "") or "")
+    element_type = ""
+    if cql_type.startswith("List<") and cql_type.endswith(">"):
+        element_type = cql_type[5:-1].split(".")[-1]
+    if element_type and element_type != "Any":
+        return True
+    return body_ast is not None
+
 
 class ListsMixin:
     """Mixin providing list operations, method invocations, and aggregation."""
@@ -259,6 +319,19 @@ class ListsMixin:
         elements = []
         for element in lst.elements:
             source = self._static_conversion_source_node(element)
+            # FHIR4-70: a multi-row ELEMENT-ROWS define
+            # (`define Ids: ([Condition] C return C.id) X`) is one CTE ROW PER
+            # ELEMENT, so the generic element translation produced the scalar
+            # `LIMIT 1` VARCHAR — the selector became `[VARCHAR]` and
+            # `Flatten({"Ids"})` failed with `flatten(VARCHAR[])` while the
+            # stored-list spelling (`{ "G" }`, `define G: Patient.name.given`)
+            # already nested correctly. Materialize the element list so the
+            # selector element is the LIST (CQL 1.5 Appendix B list selector:
+            # `{ "Ids" }` is a List<List<T>> holding the whole define list).
+            _multi_row = self._multi_row_define_materialized_list(source or element)
+            if _multi_row is not None:
+                elements.append(_multi_row)
+                continue
             elements.append(self.translate(source or element, boolean_context=False))
         return SQLArray(elements=elements)
 
@@ -775,6 +848,14 @@ class ListsMixin:
             concept_obj["display"] = display
         return SQLLiteral(value=_json.dumps(concept_obj, separators=(",", ":")))
 
+    def _receiver_is_context_patient(self, node: Any) -> bool:
+        """True when ``node`` is the context resource itself (``Patient`` in a
+        patient-context library) - not an alias and not a navigation of one."""
+        if not isinstance(node, Identifier) or node.quoted:
+            return False
+        symbol = self.context.resolve_symbol(node.name)
+        return symbol is None or symbol.symbol_type != "alias"
+
     def _translate_method_invocation(self, expr: MethodInvocation, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL method invocation to SQL."""
         # Check if this is a library-qualified function call (e.g., QICoreCommon.ToInterval(X))
@@ -788,6 +869,16 @@ class ListsMixin:
             return self._translate_function_ref(qualified_func, boolean_context=boolean_context)
 
         method = expr.method
+        # CQL 1.5 §Empty, method spelling: `X.empty()`.
+        if method.lower() == "empty":
+            return self._translate_empty_source(expr.source)
+        # CQL 1.5 §10.1: `X.exists()` is `exists (X)`. It fell through to the
+        # generic method call below and emitted an SQL function named `exists`.
+        if method.lower() == "exists":
+            return self._translate_exists_expression(
+                ExistsExpression(source=expr.source), usage=ExprUsage.BOOLEAN
+            )
+
         # RESOURCE_ROWS definition aliases must surface the per-patient
         # element LIST for element-selection methods (CQL 1.5 Appendix B
         # First/Last/SingletonFrom); generic identifier translation
@@ -804,6 +895,20 @@ class ListsMixin:
                     name="list_extract",
                     args=[_rows_list, SQLLiteral(value=_pos)],
                 )
+            # FHIR4-70: the method form of the same element-rows-define defect
+            # the function form has (`"Ids".first()`). Materialize the whole
+            # per-patient element list — the generic receiver translation
+            # scalarizes it to a `LIMIT 1` VARCHAR and list_extract
+            # CHARACTER-SLICES it ('c1' -> 'c'). FHIR4-65 doctrine: the
+            # consumer materializes, the define keeps its row CTE.
+            if _method_lower in {"first", "last"}:
+                _multi_row_src = self._multi_row_define_materialized_list(expr.source)
+                if _multi_row_src is not None:
+                    _pos = 1 if _method_lower == "first" else -1
+                    return SQLFunctionCall(
+                        name="list_extract",
+                        args=[_multi_row_src, SQLLiteral(value=_pos)],
+                    )
         source_usage = (
             ExprUsage.LIST
             if method.lower() in {"first", "last", "singletonfrom", "count", "distinct", "where", "select"}
@@ -846,7 +951,31 @@ class ListsMixin:
                 ),
             ))
         else:
-            source = self.translate(expr.source, usage=source_usage)
+            # FHIR4-107: a filtered navigation as the receiver of a list method
+            # (`X.where(url = '…').first()`, `.count()`) is ONE navigation.
+            _fused = (
+                self._filtered_navigation_list(expr.source)
+                if isinstance(expr.source, Query)
+                else None
+            )
+            if _fused is not None and _method_lower == "count":
+                # FHIRPath `count()` of an empty navigation is 0, not null.
+                return SQLFunctionCall(
+                    name="COALESCE",
+                    args=[
+                        SQLFunctionCall(name="ARRAY_LENGTH", args=[_fused, SQLLiteral(value=1)]),
+                        SQLLiteral(value=0),
+                    ],
+                )
+            # FHIR4-111 item 3: `.select(<field>)` over a filtered navigation folds into the
+            # SAME navigation. Lowered separately it became `LIST_SELECT(<list>, value)`,
+            # which resolved the projection as a bare SQL column
+            # (`Binder Error: Referenced column "value" not found`).
+            if _method_lower == "select":
+                _fused_projection = self._filtered_navigation_list(expr)
+                if _fused_projection is not None:
+                    return _fused_projection
+            source = _fused if _fused is not None else self.translate(expr.source, usage=source_usage)
         args = [self.translate(arg, boolean_context=False) for arg in expr.arguments]
 
         # Element-selection methods need the LIST-returning fhirpath UDF as
@@ -902,7 +1031,32 @@ class ListsMixin:
             return SQLFunctionCall(name="ARRAY_LENGTH", args=[source])
 
         if method.lower() == "distinct":
-            return SQLFunctionCall(name="ARRAY_DISTINCT", args=[source])
+            # FHIR4-129: `X.distinct()` IS the CQL prefix operator `distinct X` (CQL 1.5
+            # §10.2 / Appendix B), exactly as `X.first()` is `First(X)` (FHIR4-70) and
+            # `Patient.ageInYearsAt(asOf)` is `AgeInYearsAt(asOf)` (WP-29). It used to be
+            # answered here, in isolation, by DuckDB's `ARRAY_DISTINCT(<receiver>)`:
+            #
+            #   * a receiver that lowers to a scalar - every element-rows define
+            #     (`([Observation] O return O.id)` becomes a `LIMIT 1` VARCHAR) and every
+            #     inline query - binder-failed: `array_distinct(VARCHAR)`;
+            #   * a receiver that IS a list was de-duplicated by RAW value comparison
+            #     instead of CQL equality, so `{100 'cm', 1 'm'}` stayed two elements
+            #     (FHIR4-118), and no patient correlation was applied to a rows-shaped
+            #     receiver.
+            #
+            # So: build the prefix-operator node and let the ONE `distinct` lowering answer
+            # it (`_translate_distinct_expression`), which owns the define/parameter/null
+            # cases, the CQL-equality mechanism choice by element type, and the patient
+            # correlation. Dispatch must not depend on the spelling the author chose.
+            if expr.arguments:
+                # §10.2 declares ONE signature, `Distinct(argument List<T>) List<T>`; the
+                # method spelling takes no argument. Ignoring an author's argument would
+                # answer a different question silently (WP-29 arity discipline).
+                raise TranslationError(
+                    "CQL 'distinct' takes no argument: it is the prefix operator "
+                    f"'distinct <list>', and {method}() is its method spelling."
+                )
+            return self._translate_distinct_expression(DistinctExpression(source=expr.source))
 
         if method.lower() == "where":
             # where is handled by the query translator
@@ -927,10 +1081,6 @@ class ListsMixin:
                     name="fhirpath_json",
                     args=[source, SQLLiteral(value=fhirpath_expr)],
                 )
-
-        # Age methods
-        if method.lower() in ("ageinyears", "ageinmonths", "ageindays"):
-            return self._translate_age_function(method, [source])
 
         # toInterval(): converts choice-type values (Period, DateTime, etc.)
         # to an interval.  intervalStart/End UDFs natively parse Period JSON
@@ -1045,6 +1195,13 @@ class ListsMixin:
                     args=args,
                     context=self.context,
                     resource_type=resource_type,
+                    # The receiver type cannot always name a declared receiver
+                    # (CMS145: a union of two Condition profiles resolves to the
+                    # base `Condition`); the argument ASTs let the resolver
+                    # break that tie instead of taking the last-declared
+                    # overload, whose shape may expect a different arity kind
+                    # (single Encounter vs List<Encounter>).
+                    argument_asts=expr.arguments,
                 )
             except NotImplementedError:
                 pass  # No AST builder — fall through to inliner
@@ -1057,6 +1214,53 @@ class ListsMixin:
             )
             if expanded_cql is not None:
                 return self.translate(expanded_cql)
+
+        # CQL 1.5 section 22.21: `AgeInYears()` and `AgeInYearsAt(asOf)` are
+        # the age of the PATIENT IN CONTEXT, so their method spelling
+        # `Patient.ageInYears()` / `Patient.ageInYearsAt(asOf)` is that
+        # operator. This sits after the inliner ON PURPOSE: a library may
+        # define its own function of the same name (USCoreElements declares
+        # fluent `ageInYearsAt`), and the library's definition wins. A receiver
+        # that is another Patient is aged by its own birth date. Before this,
+        # the method spelling fell through to a raw UDF call named as written
+        # (`ageInYearsAt(<patient>, asOf)`) - a VARCHAR no comparison or
+        # arithmetic could use (WP-27, WP-29).
+        _age_operator = _BUILTIN_AGE_METHOD_OPERATORS.get(method.lower())
+        if _age_operator is not None:
+            from ...errors import TranslationError as _TE
+
+            _as_of_form = _age_operator.endswith("At")
+            if len(args) != (1 if _as_of_form else 0):
+                if _as_of_form:
+                    _method_name = _age_operator[0].lower() + _age_operator[1:]
+                    if expr.arguments:
+                        _hint = (
+                            f"{_age_operator}(birthDate, asOf) is not a CQL operator; "
+                            f"to age any birth date use "
+                            f"Calculate{_age_operator}(birthDate, asOf)."
+                        )
+                    else:
+                        _hint = (
+                            f"It has no zero-argument form; the patient's age today is "
+                            f"Patient.{_method_name[:-2]}()."
+                        )
+                    raise _TE(
+                        f"CQL '{_age_operator}' takes one argument, the as-of date: "
+                        f"Patient.{_method_name}(asOf) is the age of the patient at "
+                        f"that date. {_hint}"
+                    )
+                raise _TE(
+                    f"CQL '{method}' takes no argument: {method}() is the age of "
+                    f"the patient today. {method}(asOf) is not a CQL operator; "
+                    f"the age at a given date is {method}At(asOf)."
+                )
+            if self._receiver_is_context_patient(expr.source):
+                _birth_date = None
+            else:
+                _birth_date = self._make_fhirpath_call(source, "birthDate", False)
+            if _as_of_form:
+                return self._translate_age_at_function(method, args, birth_date=_birth_date)
+            return self._translate_age_function(method, [], birth_date=_birth_date)
 
         # Default: treat as fluent function call (fallback to function call)
         return SQLFunctionCall(name=method, args=[source] + args)
@@ -1201,43 +1405,22 @@ class ListsMixin:
 
     def _translate_indexer_expression(self, expr: IndexerExpression, boolean_context: bool = False) -> SQLExpression:
         """Translate an indexer expression (array[i]) to SQL."""
+        # WP-20: `("G" as List<String>)[0]` is `"G"[0]`.
+        import dataclasses as _dc
+
+        _list_cast = self._list_cast_source(expr.source)
+        if _list_cast is not None:
+            expr = _dc.replace(expr, source=_list_cast)
+        # WP-23: `"Gen"[0]` is `Patient.gender[0]` — the indexer asks the reference for
+        # its VALUE (SCALAR usage), which would be the one-row list the define stores.
+        _scalar_navigation = self._as_scalar_navigation(expr.source)
+        if _scalar_navigation is not None:
+            expr = _dc.replace(expr, source=_scalar_navigation)
         # RESOURCE_ROWS definition aliases (``define L: [Observation]`` then
         # ``L[0].status``) must index the per-patient element LIST; generic
         # identifier translation scalarizes the reference (LIMIT-1 row or a
         # multi-row scalar-subquery binder error).
-        if isinstance(expr.source, Identifier):
-            _rows_list = self._definition_resource_rows_list(expr.source.name)
-            if _rows_list is not None:
-                index = self.translate(expr.index, boolean_context=False)
-                adjusted_index = SQLCast(
-                    expression=SQLBinaryOp(
-                        operator="+",
-                        left=index,
-                        right=SQLLiteral(value=1),
-                    ),
-                    target_type="BIGINT",
-                )
-                return SQLFunctionCall(
-                    name="list_extract", args=[_rows_list, adjusted_index]
-                )
-        source = self.translate(expr.source, boolean_context=False)
         index = self.translate(expr.index, boolean_context=False)
-
-        # Stored-list defines hold the element(s) as a per-patient LIST in
-        # the CTE value column; scalar string indexing (CQL §17.6) unwraps
-        # element 1 so the Indexer macro receives a VARCHAR (array_extract:
-        # the list_extract alias — empty/absent lists yield NULL, so
-        # out-of-range stays null per the Indexer contract).
-        if isinstance(expr.source, Identifier):
-            _src_meta = self.context.definition_meta.get(expr.source.name)
-            if _src_meta is not None and getattr(_src_meta, "stores_list_value", False):
-                source = SQLFunctionCall(
-                    name="array_extract", args=[source, SQLLiteral(value=1)]
-                )
-
-        if self._is_string_index_source(expr.source, source):
-            return SQLFunctionCall(name="Indexer", args=[source, index])
-
         # DuckDB uses 1-based indexing, CQL uses 0-based
         adjusted_index = SQLCast(
             expression=SQLBinaryOp(
@@ -1247,6 +1430,42 @@ class ListsMixin:
             ),
             target_type="BIGINT",
         )
+        if isinstance(expr.source, Identifier):
+            _rows_list = self._definition_resource_rows_list(expr.source.name)
+            if _rows_list is not None:
+                return SQLFunctionCall(
+                    name="list_extract", args=[_rows_list, adjusted_index]
+                )
+        # FHIR4-81: every other source that is a LIST of rows — an element-rows define
+        # alias (`define Ids: ([Condition] C return C.id) X; Ids[0]`), an inline
+        # query with a return clause, a bare retrieve, a retrieve union — is
+        # indexed as the per-patient element list, the same materialization
+        # Tail/Take/Skip/Length use. The generic path below consumed such a
+        # define through its scalar lookup and indexed one kept row.
+        _full_list = self._list_operator_full_list_source(expr.source)
+        if _full_list is not None:
+            return SQLFunctionCall(name="LIST_EXTRACT", args=[_full_list, adjusted_index])
+        source = self.translate(expr.source, boolean_context=False)
+
+        # Stored-list defines hold the element(s) as a per-patient LIST in
+        # the CTE value column; scalar string indexing (CQL §17.6) unwraps
+        # element 1 so the Indexer macro receives a VARCHAR (array_extract:
+        # the list_extract alias — empty/absent lists yield NULL, so
+        # out-of-range stays null per the Indexer contract).
+        if isinstance(expr.source, Identifier):
+            _src_meta = self.context.definition_meta.get(expr.source.name)
+            if _src_meta is not None and getattr(_src_meta, "stores_list_value", False):
+                _body_of = getattr(self, "_definition_ast_for_identifier", None)
+                _src_body = _body_of(expr.source) if callable(_body_of) else None
+                if _stored_list_define_is_a_list(_src_meta, _src_body):
+                    # FHIR4-81: the value column holds the whole list — index it.
+                    return SQLFunctionCall(name="LIST_EXTRACT", args=[source, adjusted_index])
+                source = SQLFunctionCall(
+                    name="array_extract", args=[source, SQLLiteral(value=1)]
+                )
+
+        if self._is_string_index_source(expr.source, source):
+            return SQLFunctionCall(name="Indexer", args=[source, index])
 
         # When the source is a JSON string (from json_extract_string, json_extract,
         # fhirpath, or fhirpath_text), convert it to a DuckDB list before calling
@@ -1335,6 +1554,17 @@ class ListsMixin:
 
         # For non-Query sources, use list_extract (pre-sorted list)
         source = self.translate(node.source, boolean_context=False)
+        # FHIR4-70: a multi-row element-rows define (`define Ids: ([Condition]
+        # C return C.id) X`) holds ONE ROW PER ELEMENT, so the scalar lookup
+        # above produced `(SELECT sub.value ... LIMIT 1)` — a VARCHAR that
+        # LIST_EXTRACT CHARACTER-SLICES ('c1' -> 'c'), a SILENT WRONG ANSWER.
+        # A list-valued define must never reach the string Indexer (CQL-12
+        # EXPLORER `_is_string_index_source` boundary); materialize the whole
+        # per-patient element list instead (FHIR4-65 doctrine: the CONSUMER
+        # materializes the list, the define keeps its row CTE).
+        _full_list = self._multi_row_define_materialized_list(node.source)
+        if _full_list is not None:
+            source = _full_list
         # EXP1-009: the method form (X.first()) must enforce the same
         # List<T> signature as the function form — a statically String
         # source silently character-indexed ('abc'.first() -> 'a').
@@ -1355,6 +1585,11 @@ class ListsMixin:
 
         # For non-Query sources, use list_extract (pre-sorted list)
         source = self.translate(node.source, boolean_context=False)
+        # FHIR4-70: same element-rows-define fix as First (above) — the
+        # `LIMIT 1` scalar was CHARACTER-SLICED ('c1' -> '1').
+        _full_list = self._multi_row_define_materialized_list(node.source)
+        if _full_list is not None:
+            source = _full_list
         # EXP1-009: same List<T> signature enforcement as First (above).
         self._reject_scalar_string_list_function_arg([source], "Last")
         return SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=-1)])
@@ -1367,7 +1602,22 @@ class ListsMixin:
         """
         from ...parser.ast_nodes import Identifier as CQLIdentifier
 
-        if isinstance(node.source, CQLIdentifier):
+        # WP-23: `distinct "Gen"` is `distinct Patient.gender` — `distinct` asks the
+        # reference for its VALUE (SCALAR usage), which would be the stored list.
+        _scalar_navigation = self._as_scalar_navigation(node.source)
+        if _scalar_navigation is not None:
+            node = DistinctExpression(source=_scalar_navigation)
+
+        # WP-32: the CTE path below reads `FROM "<name>"`, which only exists for
+        # a DEFINE. A list PARAMETER is also an Identifier but has no
+        # definition metadata, and went to that path too: `distinct "P List"`
+        # became `FROM "P List" AS _dq` — CatalogException "Table with name P
+        # List does not exist!" for the whole query. A parameter is answered
+        # below, from its declared type.
+        if (
+            isinstance(node.source, CQLIdentifier)
+            and node.source.name in self.context.definition_meta
+        ):
             name = node.source.name
             meta = self.context.definition_meta.get(name)
             if (
@@ -1381,6 +1631,16 @@ class ListsMixin:
             col = "value"
             if meta:
                 col = "resource" if meta.has_resource else (meta.value_column or "value")
+            # FHIR4-115: `distinct` is CQL equality (§10.2 -> §12.1), so the mechanism is chosen
+            # by ELEMENT TYPE (FHIR4-118) exactly as in the literal and aggregate spellings —
+            # a value hash where raw comparison already agrees with CQL equality, the CQL-aware
+            # `"Distinct"` macro where it does not (and for unknown types, correctness wins).
+            # Before this, the alias spelling was the last `list_distinct` bypass:
+            # `Length(distinct "<rows define>")` over `{100 'cm', 1 'm'}` answered 2.
+            _distinct_elems = None
+            _cql_type = str(getattr(meta, "cql_type", "") or "")
+            if _cql_type.startswith("List<") and _cql_type.endswith(">"):
+                _distinct_elems = {_cql_type[len("List<"):-1]}
             _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
             # Build: list_distinct((SELECT COALESCE(LIST(cte.col), []) FROM cte WHERE cte.patient_id = outer.patient_id))
             # Wrap the SELECT in SQLSubquery inside SQLFunctionCall so the CTE builder
@@ -1407,7 +1667,7 @@ class ListsMixin:
                 ),
             )
             return SQLFunctionCall(
-                name="list_distinct",
+                name=self._distinct_fn_for(_distinct_elems),
                 args=[SQLSubquery(query=inner_select)]
             )
 
@@ -1420,6 +1680,26 @@ class ListsMixin:
         ) or self._is_static_null_case(_probe):
             return SQLNull()
 
+        # WP-32: a list PARAMETER is a value, not a row source. Its declaration
+        # says `List<T>`, so its scalar translation IS the list — including a
+        # SUPPLIED value, which arrives as raw SQL text the list-shape
+        # recogniser cannot classify, and which the LIST() wrap at the end of
+        # this function would turn into an aggregate that cannot sit next to
+        # the patient column (BinderException "patient_id must appear in the
+        # GROUP BY clause") for every supplied value, empty or not.
+        if (
+            isinstance(node.source, CQLIdentifier)
+            and node.source.name in self.context.parameters
+        ):
+            _parameter = self.context.parameters[node.source.name]
+            _declared = str(getattr(_parameter, "cql_type", "") or "")
+            if not _declared.startswith("List<"):
+                raise TranslationError(
+                    f"CQL 'distinct' takes a list: parameter "
+                    f"\"{node.source.name}\" is declared {_declared or 'without a type'}."
+                )
+            return SQLFunctionCall(name='"Distinct"', args=[_probe])
+
         # Generic fallback: translate source as list, apply order-preserving Distinct macro
         source = self.translate(node.source, usage=ExprUsage.LIST)
         # CQL-18 SKEPTIC relaunch QA-003: dynamic multi-valued FHIR properties
@@ -1428,6 +1708,19 @@ class ListsMixin:
         source = _promote_fhirpath_text_list(source)
         if _is_list_returning_sql(source):
             return SQLFunctionCall(name='"Distinct"', args=[source])
+        # WP-31: a retrieve-shaped source is materialised PER PATIENT by the
+        # shared list materializer the other list operators use (the WP-30
+        # rule: a rows-to-list wrap must never copy a query's rows without the
+        # patient predicate). The private wrap below copies the inner select
+        # verbatim, so `distinct (<an inline query over a retrieve>)` had no
+        # correlation at all: every patient was answered from every patient's
+        # rows — `define "R": distinct ([Observation] O return O.id)` gave p2
+        # p1's ids, on both engines, with no error. The RAW materializer is
+        # enough: its wrapper only adds a query's own de-duplication, and
+        # `distinct` de-duplicates here anyway.
+        materialized = self._list_operator_full_list_source_raw(node.source)
+        if materialized is not None and _is_list_returning_sql(materialized):
+            return SQLFunctionCall(name='"Distinct"', args=[materialized])
         # Iteration 8 QA-012: a row-shaped source (query return over a
         # retrieve: `distinct ([Observation] O return O.status)`) must be
         # coerced to the scalar per-patient list subquery BEFORE wrapping —
@@ -1479,6 +1772,20 @@ class ListsMixin:
             inner_computed_cols = source_sql.columns
         elif isinstance(source_sql, SQLSubquery) and isinstance(source_sql.query, SQLSelect):
             inner_computed_cols = source_sql.query.columns
+
+        # FHIR4-125: a row-shaped source that already carries the patient key projects
+        # `(patient_id, <value>)` — the shape a multi-source query's `return` materializes.
+        # `columns[0]` is then the KEY, not the row's value, so the projection and the
+        # tie-breaker below must both read the element column instead.
+        source_value_col = _row_element_column(inner_computed_cols or [])
+        source_value_expr = (
+            (source_value_col.expr if isinstance(source_value_col, SQLAlias) else source_value_col)
+            if source_value_col is not None
+            else None
+        )
+        source_value_alias = (
+            source_value_col.alias if isinstance(source_value_col, SQLAlias) else None
+        )
 
         # Determine the value column name from the source definition
         # If source is RESOURCE_ROWS (has_resource=True), use 'resource'
@@ -1559,6 +1866,13 @@ class ListsMixin:
                             break
                     if all_scalar:
                         source_is_json_resource = False
+
+        # FHIR4-125: when the source PROJECTS its own element column, that column is the
+        # row's value — there is no `resource` column to fall back to, so neither the
+        # projection nor the resource-id tie-breaker below may assume one.
+        if source_value_alias is not None:
+            value_col_name = source_value_alias
+            source_is_json_resource = False
 
         # Build ORDER BY for window function from query's sort clause
         window_order = []
@@ -1659,6 +1973,12 @@ class ListsMixin:
         # Get the FROM clause from the source query
         from_clause = None
         where_sql = None
+        # FHIR4-125: a multi-source query's rows come from a CROSS JOIN of its sources, so
+        # the JOIN list is part of the row set. Rebuilding the select with only
+        # `from_clause`/`where` left every secondary source unreferenced while its own
+        # correlation predicate stayed in the WHERE: `First(from "G" Y, "Ids" Z return Y)`
+        # raised `Referenced table "Z" not found`.
+        source_joins = None
 
         # Check for list-returning expressions FIRST, before decomposing.
         # Backbone array queries produce (SELECT list(...) FROM UNNEST(...) ...)
@@ -1701,9 +2021,11 @@ class ListsMixin:
         if isinstance(source_sql, SQLSelect):
             from_clause = source_sql.from_clause
             where_sql = source_sql.where
+            source_joins = source_sql.joins
         elif isinstance(source_sql, SQLSubquery) and isinstance(source_sql.query, SQLSelect):
             from_clause = source_sql.query.from_clause
             where_sql = source_sql.query.where
+            source_joins = source_sql.query.joins
         else:
             # source_sql is not a row-producing SELECT.  Check if it's a
             # list-returning expression — if so, First/Last should extract
@@ -1787,8 +2109,14 @@ class ListsMixin:
             window_order.append((tie_breaker, "ASC NULLS LAST"))
         else:
             # For scalar values (including promoted scalars in "resource" column),
-            # use the value column directly as tie-breaker
-            tie_breaker = SQLIdentifier(name=value_col_name)
+            # use the value column directly as tie-breaker. FHIR4-125: a source that
+            # projects its own element column has no column by that name at this FROM
+            # level — the element EXPRESSION is what binds here.
+            tie_breaker = (
+                source_value_expr
+                if source_value_expr is not None
+                else SQLIdentifier(name=value_col_name)
+            )
             window_order.append((tie_breaker, "ASC NULLS LAST"))
 
         patient_corr = SQLBinaryOp(
@@ -1818,7 +2146,12 @@ class ListsMixin:
             cols_to_check = source_sql.columns
         elif inner_computed_cols is not None:
             cols_to_check = inner_computed_cols
-        if cols_to_check:
+        if cols_to_check and source_value_col is not None:
+            # FHIR4-125: the source carries `(patient_id, <element>)`. Project ONLY the
+            # element — the key is a per-row column, not part of the value, and DuckDB
+            # resolves a bare reference to a multi-column projection's FIRST column.
+            result_columns = [source_value_col]
+        elif cols_to_check:
             first_col = cols_to_check[0]
             is_passthrough = (
                 isinstance(first_col, SQLIdentifier)
@@ -1832,6 +2165,7 @@ class ListsMixin:
             columns=result_columns,
             from_clause=from_clause,
             where=where_sql,
+            joins=source_joins or None,
             order_by=order_by_clauses,
             limit=1,
         )
@@ -2655,7 +2989,49 @@ class ListsMixin:
             return True
         return False
 
+    def _multi_row_define_materialized_list(self, node) -> Optional[SQLExpression]:
+        """FHIR4-70: materialize a multi-row element-rows define as a list.
+
+        Thin delegating wrapper over ``OperatorsMixin._multi_row_define_list``
+        (FHIR4-65, ``_operators.py``) so the list-consuming expression
+        translators in THIS module share ONE definition of "element-rows
+        define" instead of growing a second gate.
+
+        A define whose body is a query with a ``return`` clause
+        (``define Ids: ([Condition] C return C.id) X``) materializes as
+        ``RowShape.PATIENT_MULTI_VALUE`` — ONE ROW PER ELEMENT. Consumed
+        through the generic SCALAR identifier lookup it becomes
+        ``(SELECT sub.value ... LIMIT 1)``, so a list consumer inspected one
+        element (and LIST_EXTRACT character-sliced the VARCHAR).
+
+        Returns ``None`` for every operand the FHIR4-65 gate does not claim
+        (``stores_list_value`` defines, ``has_resource`` defines, literals,
+        retrieves, queries, unions, dotted references that are not
+        definitions), leaving the caller's existing lowering untouched.
+        """
+        gate = getattr(self, "_multi_row_define_list", None)
+        if gate is None:  # pragma: no cover - composed translator always has it
+            return None
+        return gate(node)
+
     def _list_operator_full_list_source(self, node) -> Optional[SQLExpression]:
+        """FHIR4-115: the per-patient list of a list-operator source, de-duplicated when the spec says so.
+
+        A query consumed directly as a LIST never reaches a materialisation boundary, so FHIR4-112's
+        de-duplication did not apply to it and ``Tail(from ({1,1,2,3,3}) D return D)`` kept every
+        duplicate. CQL 1.5.3 says "By default, a query returns a list of distinct results,
+        suppressing duplicates", and the query's RESULT is a list — so the de-duplication belongs
+        here, where the consumer builds it. NOT as DISTINCT on the inner select: that is the CMS56
+        shape.
+
+        ``_dedup_query_result_list`` owns the rule; this is the list-operator call site of it. Only
+        a query whose return clause de-duplicates is wrapped; ``return all`` and literal/stored
+        lists pass through untouched.
+        """
+        result = self._list_operator_full_list_source_raw(node)
+        return self._dedup_query_result_list(node, result)
+
+    def _list_operator_full_list_source_raw(self, node) -> Optional[SQLExpression]:
         """CQL-19 EXPLORER QA-002: materialize retrieve-shaped list-operator
         operands into the per-patient element list.
 
@@ -2689,6 +3065,24 @@ class ListsMixin:
                 ],
             )
 
+        def _shared(shared_key, inline_cols: SQLExpression) -> SQLExpression:
+            """FHIR4-109: one evaluation per DEFINE, shared by every consumer.
+
+            A define denotes one value, but this aggregate is built once per
+            consumer and runs over a CTE whose row order is undefined, so the
+            consumers each got their own permutation of the same list and
+            positional consumers disagreed (`"Ids"[0]` in two defines). Share
+            ONE materialized evaluation instead — see
+            `OperatorsMixin._share_define_list`. Falls back to the inline
+            operand when the CTE cannot be attached (no definition scope).
+            """
+            share = getattr(self, "_share_define_list", None)
+            if share is not None:
+                shared = share(shared_key, inline_cols)
+                if shared is not None:
+                    return shared
+            return inline_cols
+
         # Bare retrieve (list of resources) -> per-patient resource list.
         if isinstance(node, Retrieve):
             return _patient_list(self.translate(node, usage=ExprUsage.LIST))
@@ -2699,7 +3093,10 @@ class ListsMixin:
         if isinstance(node, Identifier):
             meta = self.context.definition_meta.get(node.name)
             if meta is not None and getattr(meta, "has_resource", False):
-                return _patient_list(SQLIdentifier(name=node.name, quoted=True))
+                return _shared(
+                    (node.name, "resource"),
+                    _patient_list(SQLIdentifier(name=node.name, quoted=True)),
+                )
             if (
                 meta is not None
                 and (
@@ -2710,7 +3107,22 @@ class ListsMixin:
             ):
                 # Element-rows value CTE: LIST()-aggregate the value column
                 # rows per patient.
-                return _patient_list(SQLIdentifier(name=node.name, quoted=True), col=meta.value_column or "value")
+                _col = meta.value_column or "value"
+                # FHIR4-92: when the define's own body reads no CTE its rows
+                # are patient-independent, so build the list from the BODY —
+                # a scan of the define's rows CTE buys nothing there and costs
+                # a `_cse_deflist_…` shared-evaluation CTE that an
+                # expression-only consumer cannot emit (translate_cql returns
+                # bare expressions with no WITH clause). CTE-backed bodies
+                # (retrieves, other defines' rows) keep the CTE scan, which is
+                # what carries the per-patient correlation.
+                _body_list = self._inline_element_rows_define_list(node.name)
+                if _body_list is not None:
+                    return _shared((node.name, _col), _body_list)
+                return _shared(
+                    (node.name, _col),
+                    _patient_list(SQLIdentifier(name=node.name, quoted=True), col=_col),
+                )
 
         # Retrieve union (`Length([Observation] union [Condition])`) —
         # resolve resource-define aliases to their retrieves, then LIST the
@@ -2751,6 +3163,57 @@ class ListsMixin:
                     )
 
         return None
+
+    def _inline_element_rows_define_list(self, name: str) -> Optional[SQLExpression]:
+        """FHIR4-92: an element-rows define's list, built from its OWN body.
+
+        Returns ``None`` unless the body translates to a list that reads no CTE
+        (``_rows_come_from_a_cte``). Such rows are PATIENT-INDEPENDENT, so the
+        list is deterministic per patient and a scan of the define's rows CTE
+        adds nothing — while it does add a ``_cse_deflist_…`` shared-evaluation
+        CTE (FHIR4-109) that an EXPRESSION-ONLY consumer cannot emit:
+        ``translate_cql``/``translate_library`` return bare expressions with no
+        WITH clause, so ``Last(define)`` over a literal-list query used to
+        dangle with ``Catalog Error: Table with name _cse_deflist_… does not
+        exist``.
+
+        CTE-backed bodies (retrieves, another define's rows, retrieve unions)
+        deliberately keep the CTE scan: that is what carries the per-patient
+        correlation, and inlining them would leak rows across patients — the
+        same rule the aggregate path applies when it prefers an inlined
+        definition expression.
+        """
+        from ._utils import _rows_come_from_a_cte
+
+        ast_def = getattr(self.context, "_definition_cql_asts", {}).get(name)
+        if ast_def is None:
+            return None
+        stack = getattr(self.context, "_inlined_element_define_stack", None)
+        if stack is None:
+            stack = set()
+            self.context._inlined_element_define_stack = stack
+        if name in stack:  # pragma: no cover - CQL forbids definition cycles
+            return None
+        stack.add(name)
+        try:
+            body = self.translate(ast_def, usage=ExprUsage.LIST)
+        except Exception:  # noqa: BLE001 - fall back to the CTE scan
+            return None
+        finally:
+            stack.discard(name)
+        if body is None or isinstance(body, RetrievePlaceholder):
+            return None
+        inner = body.query if isinstance(body, SQLSubquery) else body
+        if not isinstance(inner, SQLSelect) or not inner.columns:
+            # Already a scalar list value (a list macro, a stored array): leave
+            # it to the CTE scan, which reads the define's value column.
+            return None
+        if _rows_come_from_a_cte(inner.from_clause):
+            return None
+        wrapped = self._wrap_list_aggregate("list", body)
+        if wrapped is None:
+            return None
+        return SQLFunctionCall(name="COALESCE", args=[wrapped, SQLArray(elements=[])])
 
     def _apply_singleton_from_list_value(self, source: SQLExpression) -> SQLExpression:
         """Element-cardinality CASE for an SQL expression that EVALUATES to
@@ -3033,6 +3496,74 @@ class ListsMixin:
         """
         return placeholder.sql_expr
 
+    def _stored_list_define_name(self, node: Any) -> Optional[str]:
+        """The define name when ``node`` references a stored-list define, else None.
+
+        A stored-list define's CTE holds ONE row per patient whose value column is the whole
+        element list (`stores_list_value`), so consumers must look at the list, never at row
+        presence.
+        """
+        from ...parser.ast_nodes import Identifier, QualifiedIdentifier
+
+        name = None
+        if isinstance(node, Identifier):
+            name = node.name
+        elif isinstance(node, QualifiedIdentifier) and node.parts:
+            name = node.parts[-1]
+        if not name:
+            return None
+        meta = self.context.definition_meta.get(name)
+        if meta is None or not getattr(meta, "stores_list_value", False):
+            return None
+        if getattr(meta, "has_resource", False):
+            return None
+        return name
+
+    def _list_is_non_empty(self, source: SQLExpression) -> SQLExpression:
+        """``COALESCE(list_count(source), 0) > 0`` — non-emptiness of a list VALUE.
+
+        Null elements do not count (the `exists` doctrine) and a null list is empty.
+        """
+        return SQLBinaryOp(
+            operator=">",
+            left=SQLFunctionCall(
+                name="COALESCE",
+                args=[SQLFunctionCall(name="list_count", args=[source]), SQLLiteral(value=0)],
+            ),
+            right=SQLLiteral(value=0),
+        )
+
+    def _list_value_of_existence_source(self, source: SQLExpression) -> Optional[SQLExpression]:
+        """The DuckDB LIST behind a list-VALUED existence source, else None.
+
+        `exists` and `empty` ask whether a list has a non-null element (CQL 1.5
+        Appendix B), so a list VALUE is read by its content. The value is recognised
+        by the shape of its SQL — an array literal, a typed array cast, a
+        list-producing call — never by a hand-kept list of function names. A
+        JSON-array TEXT (the expand/collapse family) is parsed to a list first.
+
+        Row-shaped sources are NOT list values and answer None, because their
+        emptiness is row presence (`EXISTS`): a subquery, a select, a set
+        operation, a retrieve placeholder, a CTE name.
+        """
+        if isinstance(
+            source,
+            (
+                SQLSubquery,
+                SQLSelect,
+                SQLExists,
+                SQLUnion,
+                SQLIntersect,
+                SQLExcept,
+                RetrievePlaceholder,
+                SQLIdentifier,
+            ),
+        ):
+            return None
+        if not _is_list_returning_sql(source):
+            return None
+        return _coerce_json_list_source(source)
+
     def _translate_exists_expression(self, node: ExistsExpression, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:
         """Handle: exists [Condition: "Diabetes"]
 
@@ -3040,6 +3571,18 @@ class ListsMixin:
         Retrieve expressions register JOINs instead of generating subqueries.
         """
         from ...translator.types import SQLUnion
+
+        # WP-20: `exists("G" as List<String>)` is `exists("G")`.
+        _list_cast = self._list_cast_source(node.source)
+        if _list_cast is not None:
+            node = ExistsExpression(source=_list_cast)
+
+        # WP-23: `exists "Gen"` is `exists Patient.gender` — `exists` asks the reference
+        # for its VALUE (SCALAR usage), which would be the stored list, and then
+        # tests it as a scalar. It is the navigation, exactly as the inline spelling.
+        _scalar_navigation = self._as_scalar_navigation(node.source)
+        if _scalar_navigation is not None:
+            node = ExistsExpression(source=_scalar_navigation)
 
         # For backward compatibility with old callers
         if isinstance(usage, bool):
@@ -3060,8 +3603,18 @@ class ListsMixin:
         ):
             node = ExistsExpression(source=node.source.elements[0])
 
+        # FHIR4-107: `exists (<filtered navigation>.a.b)` is one fhirpath_bool.
+        fused = self._translate_filtered_navigation_exists(node.source)
+        if fused is not None:
+            return fused
+
         if self._is_list_typed_ast(node.source) and not isinstance(node.source, ListExpression):
             source = self.translate(node.source, usage=ExprUsage.SCALAR)
+            # FHIR4-75: a stored-list define is ONE row per patient whose value
+            # is the whole element list. Row presence therefore says nothing
+            # about emptiness: `exists(X)` was TRUE for `[]`. Test the list.
+            if self._stored_list_define_name(node.source) is not None:
+                return self._list_is_non_empty(source)
             # Queries with WHERE clauses lower to row subqueries; DuckDB has no
             # scalar list_count over a subquery and a multi-row scalar subquery
             # errors at run time.  EXISTS is the faithful non-empty test.
@@ -3084,9 +3637,21 @@ class ListsMixin:
                 right=SQLLiteral(value=0),
             )
 
+        # WP-37: a list PARAMETER is a list value in every binding (WP-33), but no
+        # definition metadata types it, so the block above never claims it and it fell
+        # to the scalar `IS NOT NULL` default — TRUE for an empty list.
+        if self._parameter_list_reference_ast(node.source) is not None:
+            return self._list_is_non_empty(self.translate(node.source, usage=ExprUsage.SCALAR))
+
         # The source should be translated with EXISTS context
         # This allows nested Retrieves to register JOINs
         source = self.translate(node.source, usage=ExprUsage.EXISTS)
+
+        # WP-37: a source that is null when it is translated (`distinct (null as
+        # List<Integer>)` folds to NULL) is false — CQL 1.5 Appendix B Exists: a null
+        # argument is false. It was left to the scalar `NULL IS NOT NULL` default.
+        if _is_null_expression(source):
+            return SQLLiteral(value=False)
 
         # CQL-18 SKEPTIC relaunch QA-001: dynamic FHIR paths lower to scalar
         # fhirpath_bool, which is NULL for non-boolean collections, so
@@ -3265,6 +3830,13 @@ class ListsMixin:
                     left=SQLFunctionCall(name="list_count", args=[source]),
                     right=SQLLiteral(value=0),
                 )
+
+        # WP-37: every other list VALUE — `distinct (X)`, `Take`/`Tail`/`Skip`, the list
+        # set operations, `flatten`, the expand/collapse family — fell through to the
+        # `IS NOT NULL` default, which is TRUE for `[]` and for a list of nulls.
+        list_value = self._list_value_of_existence_source(source)
+        if list_value is not None:
+            return self._list_is_non_empty(list_value)
 
         # For scalar JSON values (CASE expressions returning single resource), check IS NOT NULL
         if isinstance(source, SQLCase):

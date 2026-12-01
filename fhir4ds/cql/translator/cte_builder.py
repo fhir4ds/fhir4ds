@@ -511,6 +511,7 @@ def build_retrieve_cte(
             fhirpath=", ".join(col_def.paths),
             sql_type=col_def.sql_type,
             is_choice_type=col_def.is_choice_type,
+            paths=tuple(col_def.paths),
         )
         if _is_temporal_bound_column(resource_type, col_def, fhir_schema):
             for suffix, boundary_func in (("start", "intervalStart"), ("end", "intervalEnd")):
@@ -532,6 +533,7 @@ def build_retrieve_cte(
                     fhirpath=f"{', '.join(col_def.paths)}.{suffix}",
                     sql_type="VARCHAR",
                     is_choice_type=False,
+                    paths=tuple(f"{p}.{suffix}" for p in col_def.paths),
                 )
         generated_paths.update(col_def.paths)
 
@@ -570,6 +572,7 @@ def build_retrieve_cte(
             is_choice_type=is_choice_type_column(
                 col_name, choice_type_prefixes=choice_type_prefixes,
             ),
+            paths=(prop,),
         )
 
     # Gap 16: Add property chain columns for deep paths (2+ dots)
@@ -605,6 +608,7 @@ def build_retrieve_cte(
             fhirpath=prop,
             sql_type=infer_sql_type_from_function(chain_ast.name),
             is_choice_type=is_choice_type_column(col_name),
+            paths=(prop,),
         )
 
     # Build WHERE clause
@@ -1154,6 +1158,7 @@ def build_patient_demographics_cte() -> Tuple[str, SQLSelect, Dict[str, ColumnIn
             fhirpath="birthDate",
             sql_type="VARCHAR",
             is_choice_type=False,
+            paths=("birthDate",),
         ),
     }
 

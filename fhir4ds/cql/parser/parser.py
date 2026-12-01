@@ -174,6 +174,11 @@ class CQLParser:
         """
         self.tokens = tokens
         self.pos = 0
+        # FHIR4-85: ratio literal construction (`<qty>:<qty>`) is disabled while
+        # re-reading an aggregate clause's `starting` expression, whose clause
+        # colon is otherwise stolen by a numeric anchor followed by a numeric
+        # body (`starting 0: 1 + R` read as the Ratio `0:1`).
+        self._ratio_literals_enabled = True
 
     # =========================================================================
     # Helper Methods
@@ -1168,9 +1173,6 @@ class CQLParser:
             elif self.match_and_advance(TokenType.CONTAINS):
                 right = self.parse_type_expression()
                 left = BinaryExpression(operator="contains", left=left, right=right)
-            elif self.match_and_advance(TokenType.PROPER_CONTAINS):
-                right = self.parse_type_expression()
-                left = BinaryExpression(operator="properly contains", left=left, right=right)
             elif self.match_and_advance(TokenType.PROPER_IN):
                 right = self.parse_type_expression()
                 left = BinaryExpression(operator="properly included in", left=left, right=right)
@@ -1288,6 +1290,34 @@ class CQLParser:
                     right = self.parse_type_expression()
                     op = f"on or after {precision} of" if precision else "on or after"
                     left = BinaryExpression(operator=f"starts {op}", left=left, right=right)
+                # Handle "starts properly within N unit of EXPR" timing
+                # operator (CQL 1.5 grammar: ('starts'|'ends'|'occurs')?
+                # 'properly'? 'within' quantity 'of' ...).
+                elif self.match(TokenType.PROPERLY) \
+                        and self.peek().type == TokenType.IDENTIFIER \
+                        and self.peek().value.lower() == "within":
+                    saved_pos = self.pos
+                    self.advance()  # consume 'properly'
+                    self.advance()  # consume 'within'
+                    if self.match(TokenType.INTEGER, TokenType.DECIMAL) and self._within_unit_follows():
+                        quantity_value = self.advance().value
+                        unit = self.advance().value
+                        self.expect(
+                            TokenType.OF,
+                            "Expected 'of' after unit in 'starts properly within N unit of'",
+                        )
+                        right = self.parse_type_expression()
+                        left = BinaryExpression(
+                            operator=f"starts properly within {quantity_value} {unit} of",
+                            left=left,
+                            right=right,
+                        )
+                    else:
+                        self.pos = saved_pos
+                        right = self._try_parse_complex_interval_comparison("starts")
+                        if right is None:
+                            right = self.parse_type_expression()
+                        left = BinaryExpression(operator="starts", left=left, right=right)
                 # Handle "starts within N unit of EXPR" timing operator
                 elif self.match(TokenType.IDENTIFIER) and self.current().value.lower() == "within":
                     # Grammar (withinIntervalOperatorPhrase) requires
@@ -1367,6 +1397,34 @@ class CQLParser:
                     right = self.parse_type_expression()
                     op = f"on or after {precision} of" if precision else "on or after"
                     left = BinaryExpression(operator=f"ends {op}", left=left, right=right)
+                # Handle "ends properly within N unit of EXPR" timing operator
+                # (CQL 1.5 grammar: ('starts'|'ends'|'occurs')? 'properly'?
+                # 'within' quantity 'of' ...).
+                elif self.match(TokenType.PROPERLY) \
+                        and self.peek().type == TokenType.IDENTIFIER \
+                        and self.peek().value.lower() == "within":
+                    saved_pos = self.pos
+                    self.advance()  # consume 'properly'
+                    self.advance()  # consume 'within'
+                    if self.match(TokenType.INTEGER, TokenType.DECIMAL) and self._within_unit_follows():
+                        quantity_value = self.advance().value
+                        unit = self.advance().value
+                        self.expect(
+                            TokenType.OF,
+                            "Expected 'of' after unit in 'ends properly within N unit of'",
+                        )
+                        right = self.parse_type_expression()
+                        left = BinaryExpression(
+                            operator=f"ends properly within {quantity_value} {unit} of",
+                            left=left,
+                            right=right,
+                        )
+                    else:
+                        self.pos = saved_pos
+                        right = self._try_parse_complex_interval_comparison("ends")
+                        if right is None:
+                            right = self.parse_type_expression()
+                        left = BinaryExpression(operator="ends", left=left, right=right)
                 # Handle "ends within N unit of EXPR" timing operator
                 elif self.match(TokenType.IDENTIFIER) and self.current().value.lower() == "within":
                     saved_pos = self.pos
@@ -1404,9 +1462,6 @@ class CQLParser:
             elif self.match_and_advance(TokenType.PROPER_INCLUDES):
                 right = self.parse_type_expression()
                 left = BinaryExpression(operator="properly includes", left=left, right=right)
-            elif self.match_and_advance(TokenType.PROPER_CONTAINS):
-                right = self.parse_type_expression()
-                left = BinaryExpression(operator="properly contains", left=left, right=right)
             elif self.match_and_advance(TokenType.PROPER_IN):
                 right = self.parse_type_expression()
                 left = BinaryExpression(operator="properly included in", left=left, right=right)
@@ -1422,19 +1477,78 @@ class CQLParser:
                 if self.match_and_advance(TokenType.INCLUDES):
                     right = self.parse_type_expression()
                     left = BinaryExpression(operator="properly includes", left=left, right=right)
-                elif self.match_and_advance(TokenType.CONTAINS):
-                    right = self.parse_type_expression()
-                    left = BinaryExpression(operator="properly contains", left=left, right=right)
+                elif self.match(TokenType.CONTAINS) or self.match(TokenType.IN):
+                    # FHIR4-43: `properly contains` / `properly in` are NOT
+                    # CQL. The CQL grammar (cql.hl7.org 1.5 `expression` /
+                    # `intervalOperatorPhrase`, cql.hl7.org 2.0, and the
+                    # reference implementation's grammar/cql.g4) lets
+                    # `properly` qualify only `between`, `includes`,
+                    # `during`/`included in`, and `within ... of`; Appendix B
+                    # §9.22/§9.23 spell the point reads as
+                    #   properly includes (left Interval<T>, right T)
+                    #   properly included in (left T, right Interval<T>)
+                    # The parser used to accept both rejected spellings and
+                    # emit operator strings with no translator dispatch, so
+                    # the raw text reached DuckDB (`... properly contains 5`)
+                    # and raised a ParserException at execution. Reject at
+                    # the grammar boundary instead, naming the valid forms.
+                    _bad = self.current()
+                    raise ParseError(
+                        f"'{_bad.value}' cannot be used with 'properly': CQL "
+                        f"defines no 'properly {_bad.value}' operator. The "
+                        f"point-in-interval reads are spelled 'A properly "
+                        f"includes B' (interval on the left) or 'B properly "
+                        f"included in A' (interval on the right, or 'properly "
+                        f"during').",
+                        position=(_bad.line, _bad.column),
+                    )
                 elif self.match_and_advance(TokenType.INCLUDED_IN):
                     right = self.parse_type_expression()
                     left = BinaryExpression(operator="properly included in", left=left, right=right)
-                elif self.match_and_advance(TokenType.IN):
-                    right = self.parse_type_expression()
-                    left = BinaryExpression(operator="properly in", left=left, right=right)
                 elif self.match_and_advance(TokenType.DURING):
                     # CQL §9.17: "properly during" is a synonym for "properly included in"
                     right = self.parse_type_expression()
                     left = BinaryExpression(operator="properly included in", left=left, right=right)
+                elif self.match_and_advance(TokenType.BETWEEN):
+                    # CQL grammar (`betweenExpression`):
+                    #   expression 'properly'? 'between' expressionTerm
+                    #       'and' expressionTerm
+                    # `properly` makes both bounds EXCLUSIVE: the reference
+                    # implementation lowers the point form to
+                    # And(Greater, Less) where plain `between` is
+                    # And(GreaterOrEqual, LessOrEqual).
+                    low = self.parse_type_expression()
+                    self.expect(TokenType.AND, "Expected 'and' in between expression")
+                    high = self.parse_type_expression()
+                    left = BinaryExpression(
+                        operator="properly between",
+                        left=left,
+                        right=BinaryExpression(operator="and", left=low, right=high),
+                    )
+                elif self.match(TokenType.IDENTIFIER) and self.current().value.lower() == "within":
+                    # CQL grammar (`withinIntervalOperatorPhrase`):
+                    #   'properly'? 'within' quantity 'of' ('start' | 'end')?
+                    # `properly` makes the constructed bounds EXCLUSIVE
+                    # (|A - B| < N rather than |A - B| <= N). As in the
+                    # plain form, an incomplete phrase must surface the
+                    # leftover tokens rather than consume the modifier.
+                    self.advance()  # consume 'within'
+                    if not (self.match(TokenType.INTEGER, TokenType.DECIMAL)
+                            and self._within_unit_follows()):
+                        self.pos = saved_pos
+                        break
+                    quantity_value = self.advance().value
+                    unit = self.advance().value
+                    self.expect(
+                        TokenType.OF,
+                        "Expected 'of' after unit in 'properly within N unit of'",
+                    )
+                    right = self.parse_type_expression()
+                    left = BinaryExpression(
+                        operator=f"properly within {quantity_value} {unit} of",
+                        left=left,
+                        right=right,
+                    )
                 else:
                     # Unknown properly combination
                     self.pos = saved_pos
@@ -1603,12 +1717,38 @@ class CQLParser:
                         left = UnaryExpression(operator="is not true", operand=left)
                     elif self.match_and_advance(TokenType.FALSE):
                         left = UnaryExpression(operator="is not false", operand=left)
+                    elif (
+                        self.current().type == TokenType.IDENTIFIER
+                        and self.current().value.lower() == "empty"
+                    ):
+                        # CQL 1.5 §Empty: `X is not empty`
+                        self.advance()
+                        left = UnaryExpression(operator="is not empty", operand=left)
                     else:
-                        token = self.current()
-                        raise ParseError(
-                            f"Expected 'null', 'true', or 'false' after 'is not', got {token.type.name} '{token.value}'",
-                            position=(token.line, token.column),
+                        # CQL 1.5 grammar: `expression 'is' 'not'? typeSpecifier`, so
+                        # `X is not T` is `not (X is T)`: the ordinary `is` lowering,
+                        # negated. The negation is built INSIDE this precedence level,
+                        # so `A and B is not T` is `A and (not (B is T))`.
+                        try:
+                            type_spec = self.parse_type_specifier()
+                        except ParseError:
+                            token = self.current()
+                            raise ParseError(
+                                f"Expected 'null', 'true', 'false', 'empty', or a type specifier "
+                                f"after 'is not', got {token.type.name} '{token.value}'",
+                                position=(token.line, token.column),
+                            ) from None
+                        left = UnaryExpression(
+                            operator="not",
+                            operand=BinaryExpression(operator="is", left=left, right=type_spec),
                         )
+                elif (
+                    self.current().type == TokenType.IDENTIFIER
+                    and self.current().value.lower() == "empty"
+                ):
+                    # CQL 1.5 §Empty: `X is empty` (not a type check)
+                    self.advance()
+                    left = UnaryExpression(operator="is empty", operand=left)
                 else:
                     # Type check
                     type_spec = self.parse_type_specifier()
@@ -2334,7 +2474,15 @@ class CQLParser:
         string-delimited UCUM unit. Otherwise, leave the COLON in the
         token stream and return the numerator unchanged so the caller's
         context-specific parser handles it.
+
+        That lookahead cannot decide the aggregate-clause case, because a
+        numeric anchor followed by a numeric body looks exactly like a Ratio.
+        ``parse_aggregate_clause`` therefore re-reads the anchor with
+        ``_ratio_literals_enabled`` cleared when the greedy reading does not
+        reach the clause colon (FHIR4-85).
         """
+        if not self._ratio_literals_enabled:
+            return numerator
         if not self.match(TokenType.COLON):
             return numerator
         # Peek at the token *after* the COLON. Only commit to Ratio if it
@@ -3616,7 +3764,7 @@ class CQLParser:
         # Check for 'starting' clause
         starting = None
         if self.match_and_advance(TokenType.STARTING):
-            starting = self.parse_expression()
+            starting = self._parse_aggregate_starting_expression()
 
         # Expect colon and parse the aggregation expression
         self.expect(TokenType.COLON, "Expected ':' after aggregate clause")
@@ -3629,6 +3777,40 @@ class CQLParser:
             distinct=distinct,
             all_=all_
         )
+
+    def _parse_aggregate_starting_expression(self) -> Expression:
+        """Parse an aggregate clause's ``starting`` expression (FHIR4-85).
+
+        The anchor is the one place where a greedy expression parse is followed
+        by ``expect(COLON)``, and a Ratio literal (``<quantity>:<quantity>``)
+        starts with the same two tokens a numeric anchor and a numeric fold body
+        do: ``aggregate R starting 0: 1 + R`` read ``0:1`` as a Ratio, consumed
+        the clause colon and failed at EOF with an error naming a Ratio the
+        author never wrote.
+
+        Ratio construction is therefore tried FIRST (a genuine Ratio anchor such
+        as ``starting 1:8:`` keeps working), and only when that reading does not
+        land on the clause colon is the anchor re-read with ratio literals
+        disabled. The re-read can only turn a former ParseError into a parse, so
+        no anchor that parses today changes meaning.
+
+        KNOWN BOUNDARY (unchanged by this fix): a Ratio literal that is the
+        FIRST thing in the fold body directly after a numeric anchor
+        (``starting 0: 1:8 + R``) still raises "Expected Quantity after ':'",
+        because the greedy anchor reading nests ``1:8`` as the denominator. An
+        explicit paren (``starting 0: (1:8) + R``) parses.
+        """
+        saved_pos = self.pos
+        starting = self.parse_expression()
+        if self.match(TokenType.COLON):
+            return starting
+        self.pos = saved_pos
+        saved_flag = self._ratio_literals_enabled
+        self._ratio_literals_enabled = False
+        try:
+            return self.parse_expression()
+        finally:
+            self._ratio_literals_enabled = saved_flag
 
     # =========================================================================
     # Type Specifier Parsing

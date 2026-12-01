@@ -1,7 +1,9 @@
 """Query translation mixin for CQL to SQL."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional
+import copy
+import dataclasses
+from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from ...parser.ast_nodes import (
     BinaryExpression,
@@ -66,8 +68,33 @@ from ...translator.expressions._utils import (
     _canonical_fhir_r4_type_name,
     _contains_sql_subquery,
     _ensure_scalar_body,
+    _fold_accumulator_sql_type,
+    _fold_anchor_sql,
+    _fold_body_accumulator_sql_type,
+    _fold_list_start_sql,
+    _fold_start_is_typed_list,
     _is_list_returning_sql,
 )
+
+# CQL 1.5 Appendix B aggregate functions whose result type IS their argument's
+# element type (Min/Max/Sum/Avg/Median/Mode/Product/StdDev/Variance/…).
+# `Count` and the AllTrue/AnyTrue family are excluded on purpose: they answer
+# Integer/Boolean regardless of the element type.
+_ELEMENT_TYPED_AGGREGATES = frozenset({
+    "min",
+    "max",
+    "sum",
+    "avg",
+    "average",
+    "median",
+    "mode",
+    "product",
+    "stddev",
+    "populationstddev",
+    "variance",
+    "populationvariance",
+    "geometricmean",
+})
 
 # Spec-published FHIR resource types (valueset-resource-types R4-R6 superset)
 # used to validate CQL retrieve primary source types at translation time.
@@ -81,6 +108,22 @@ def _spec_resource_types() -> frozenset:
         from ....viewdef.metadata import KNOWN_FHIR_RESOURCE_TYPES
         _SPEC_RETRIEVE_RESOURCE_TYPES = KNOWN_FHIR_RESOURCE_TYPES
     return _SPEC_RETRIEVE_RESOURCE_TYPES
+
+
+def _retrieve_resource_type_from_cte_name(cte_name: Optional[str]) -> Optional[str]:
+    """The FHIR resource type a RETRIEVE CTE name denotes, else ``None``.
+
+    Retrieve CTEs are named ``"<ResourceType>: <terminology>"`` (phase 2 adds the
+    profile in parentheses); a definition/pre-computed CTE has no such prefix.
+    Used to recover the resource type of an alias whose query source is a
+    MethodInvocation, where no receiver type can be inferred.
+    """
+    if not cte_name:
+        return None
+    prefix, sep, _rest = cte_name.partition(": ")
+    if not sep:
+        return None
+    return prefix if prefix in _spec_resource_types() else None
 
 if TYPE_CHECKING:
     from ...translator.context import SQLTranslationContext
@@ -204,6 +247,48 @@ def _demoted_rows_source_cte(sql_expr) -> "str | None":
     return fc.expr.name
 
 
+def _is_iterable_list_source(source_expr) -> bool:
+    """True when *source_expr* is a one-row scalar LIST projection.
+
+    Shape: ``(SELECT list(<element>) FROM ... )`` — the single-column aggregate
+    projection a fluent function's query body lowers to, and the shape a LIST
+    aggregation generally takes. ``COALESCE(list(...), <empty list>)`` wrappers
+    count as well (the ``{ <query> }`` list-selector lowering uses them).
+
+    Deliberately narrow:
+
+    * JSON-array **text** sources (``expand(...)``, ``collapse_intervals(...)``)
+      are plain ``VARCHAR`` function calls, not subqueries — ``UNNEST`` on them
+      is not a list iteration, and their own lowering paths already handle
+      element iteration.
+    * Bare list macros (``from_json``, ``list_transform``) are handled by their
+      own branches (early list-transform, return-clause transform).
+
+    Only this aggregate-projection shape is claimed, so the per-element
+    iteration added in FHIR4-60 cannot silently reroute the retrieve/set-op
+    row sources (which are ``SELECT`` row shapes, never list projections).
+    """
+    if not isinstance(source_expr, SQLSubquery):
+        return False
+    inner = source_expr.query
+    if not isinstance(inner, SQLSelect) or not inner.columns:
+        return False
+    if len(inner.columns) != 1:
+        return False
+    col = inner.columns[0]
+    return _is_list_projection_expr(col.expr if isinstance(col, SQLAlias) else col)
+
+
+def _is_list_projection_expr(expr) -> bool:
+    """True for ``list(...)`` and ``COALESCE(list(...), <empty list>)``."""
+    if isinstance(expr, SQLFunctionCall):
+        if expr.name in ("list", "LIST"):
+            return True
+        if expr.name.upper() == "COALESCE" and expr.args:
+            return _is_list_projection_expr(expr.args[0])
+    return False
+
+
 def _references_qualified(expr, alias: str, column: str) -> bool:
     """True when `expr` references `<alias>.<column>` anywhere."""
     from ...translator.types import SQLQualifiedIdentifier
@@ -228,6 +313,93 @@ def _references_qualified(expr, alias: str, column: str) -> bool:
     return False
 
 
+#: Hidden column the listified tuple projection carries the resource id in,
+#: the final ORDER BY key of a list built from a ``sort by`` query.
+_LIST_SORT_ID = "__sid"
+#: Alias of the row projection a sort key reads the tuple field back from.
+_LIST_PROJ = "__fhir4ds_proj"
+
+
+def _sort_key_of_tuple_projection(select, name):
+    """The SQL expression behind tuple element *name* in a ``return { ... }`` projection.
+
+    CQL §19.29: a ``sort by`` expression is evaluated in the scope of the
+    query result, so for ``[R] X return all {a: ..., b: ...} sort by b`` the
+    key is the ``b`` expression. The result is ONE ``json_object`` column, so
+    the plain-column lookup finds nothing — and the sort used to be dropped
+    silently, leaving the order of such a query to the query plan.
+    """
+    import copy
+
+    from ...translator.types import SQLFunctionCall, SQLLiteral
+
+    if len(select.columns) != 1:
+        return None
+    column = select.columns[0]
+    expr = column.expr if isinstance(column, SQLAlias) else column
+    if not (isinstance(expr, SQLFunctionCall) and expr.name == "json_object"):
+        return None
+    args = expr.args
+    for index in range(0, len(args) - 1, 2):
+        key = args[index]
+        if isinstance(key, SQLLiteral) and key.value == name:
+            if select.distinct:
+                # A DISTINCT select may only be ordered by expressions over
+                # its projected columns.
+                return SQLFunctionCall(
+                    name="json_extract_string",
+                    args=[copy.deepcopy(expr), SQLLiteral(value=f"$.{name}")],
+                )
+            return copy.deepcopy(args[index + 1])
+    return None
+
+
+def _tuple_field_text(tuple_expr, path_arg):
+    """SQL text of the tuple field that ``json_extract_string(<tuple>, path)`` reads, or None."""
+    from ...translator.types import SQLFunctionCall, SQLLiteral
+
+    if not (
+        isinstance(tuple_expr, SQLFunctionCall)
+        and tuple_expr.name == "json_object"
+        and isinstance(path_arg, SQLLiteral)
+    ):
+        return None
+
+    text = str(path_arg.value)
+    key = text[2:] if text.startswith("$.") else None
+    args = tuple_expr.args
+    for index in range(0, len(args) - 1, 2):
+        field = args[index]
+        if isinstance(field, SQLLiteral) and field.value == key:
+            return args[index + 1].to_sql()
+    return None
+
+
+def _sort_key_of_projected_field(sort_expr, field_text, path_arg):
+    """``start of <field>`` / ``end of <field>`` evaluated on the projected tuple field.
+
+    CMS136 sorts by ``start of X.medicationRequestPeriod()`` while the
+    projected field is ``period: X.medicationRequestPeriod()`` — the same
+    (very large) expression in both. Reading the bound off the projected field
+    is the same value at a fraction of the SQL and of the per-row work.
+    """
+    from ...translator.types import SQLFunctionCall, SQLQualifiedIdentifier
+
+    if field_text is None:
+        return None
+    text = sort_expr.to_sql()
+    for name in ("intervalStart", "intervalEnd"):
+        prefix = f"{name}("
+        if text.startswith(prefix) and text.endswith(")"):
+            inner = text[len(prefix):-1]
+            if inner in (field_text, f"CAST({field_text} AS VARCHAR)"):
+                return SQLFunctionCall(name=name, args=[SQLFunctionCall(
+                    name="json_extract_string",
+                    args=[SQLQualifiedIdentifier(parts=[_LIST_PROJ, "v"]), path_arg],
+                )])
+    return None
+
+
 def _listify_tuple_projection(node):
     """Turn a SCALAR tuple-field extraction into a LIST projection.
 
@@ -241,10 +413,11 @@ def _listify_tuple_projection(node):
 
     Rewrite to ``(SELECT list(json_extract_string(t.v, '$.field')) FROM
     (<query>) AS t)`` when the extraction wraps an unlimited multi-row tuple
-    projection.
+    projection. The query's ``sort by`` orders that list.
     """
     from ...translator.types import (
-        SQLAlias, SQLFunctionCall, SQLQualifiedIdentifier, SQLSelect, SQLSubquery,
+        SQLAlias, SQLFunctionCall, SQLLiteral, SQLQualifiedIdentifier, SQLSelect,
+        SQLSubquery,
     )
 
     if not (isinstance(node, SQLFunctionCall)
@@ -272,8 +445,54 @@ def _listify_tuple_projection(node):
     if path_arg is None:
         return node
     aliased = SQLAlias(expr=col_expr, alias="v")
+    inner_columns = [aliased]
+    #: Sort keys read off the projected field need the tuple one level up.
+    outer_columns: list = []
+    aggregate_order: list = []
+    sort_items = list(sel.order_by or [])
+    if sort_items and not sel.distinct and not sel.group_by:
+        # ``(<query> sort by K).field``: the list must come out in the query's
+        # order, so the sort keys ride along as hidden columns and order the
+        # aggregate (an ORDER BY on the derived table alone is not something
+        # SQL promises an aggregate it feeds). Ties on K are broken by the
+        # resource id — the key ``sort by`` itself appends — because a list()
+        # over equal keys is otherwise in query-plan order, which differs
+        # between DuckDB builds (CMS136: two requests with one authored date
+        # produced different medication periods on duckdb-wasm).
+        field_text = _tuple_field_text(col_expr, path_arg)
+        for index, (sort_expr, direction) in enumerate(sort_items):
+            name = f"__s{index}"
+            bound_of_field = _sort_key_of_projected_field(sort_expr, field_text, path_arg)
+            if bound_of_field is None:
+                inner_columns.append(SQLAlias(expr=sort_expr, alias=name))
+            else:
+                outer_columns.append(SQLAlias(expr=bound_of_field, alias=name))
+            aggregate_order.append(
+                (SQLQualifiedIdentifier(parts=["t", name]), direction)
+            )
+        from_alias = (
+            sel.from_clause.alias if isinstance(sel.from_clause, SQLAlias) else None
+        )
+        if (
+            from_alias
+            and f"{from_alias}.resource" in col_expr.to_sql()
+            and not any("$.id" in sort_expr.to_sql() for sort_expr, _ in sort_items)
+        ):
+            inner_columns.append(SQLAlias(
+                expr=SQLFunctionCall(
+                    name="json_extract_string",
+                    args=[
+                        SQLQualifiedIdentifier(parts=[from_alias, "resource"]),
+                        SQLLiteral(value="$.id"),
+                    ],
+                ),
+                alias=_LIST_SORT_ID,
+            ))
+            aggregate_order.append(
+                (SQLQualifiedIdentifier(parts=["t", _LIST_SORT_ID]), "ASC NULLS LAST")
+            )
     new_inner = SQLSelect(
-        columns=[aliased],
+        columns=inner_columns,
         from_clause=sel.from_clause,
         where=sel.where,
         joins=sel.joins,
@@ -281,6 +500,18 @@ def _listify_tuple_projection(node):
         having=sel.having,
         distinct=sel.distinct,
     )
+    if outer_columns:
+        new_inner = SQLSelect(
+            columns=[
+                SQLQualifiedIdentifier(parts=[_LIST_PROJ, "v"]),
+                *outer_columns,
+                *(
+                    SQLQualifiedIdentifier(parts=[_LIST_PROJ, column.alias])
+                    for column in inner_columns[1:]
+                ),
+            ],
+            from_clause=SQLAlias(expr=SQLSubquery(query=new_inner), alias=_LIST_PROJ),
+        )
     list_call = SQLFunctionCall(
         name="list",
         args=[SQLFunctionCall(
@@ -290,6 +521,7 @@ def _listify_tuple_projection(node):
                 path_arg,
             ],
         )],
+        order_by=aggregate_order or None,
     )
     return SQLSubquery(query=SQLSelect(
         columns=[list_call],
@@ -350,6 +582,25 @@ def _correlate_inlined_aggregate_source(
     return node
 
 
+def _row_source_alias(select, fallback: str) -> str:
+    """The alias the ROW source of *select* answers to (its FROM alias).
+
+    ``_patient_correlated_where`` qualifies a column of the select's row source, so the name it
+    takes must be the alias that source is bound to. A consumer's own alias for the select's
+    RESULT is a different name and is not in scope in the select's WHERE: FHIR4-97 correlated a
+    fold source whose inner query supplies rows under ``C`` with the fold's query alias ``X``,
+    emitting ``X.patient_id = _pt.patient_id`` (``Referenced table "X" not found``). The
+    multi-column rows branch below has always read the alias from ``from_clause``; this keeps the
+    value-projection branch on the same rule.
+    """
+    from_clause = getattr(select, "from_clause", None)
+    if isinstance(from_clause, SQLAlias) and from_clause.alias:
+        return from_clause.alias
+    if isinstance(from_clause, SQLIdentifier) and from_clause.name:
+        return from_clause.name
+    return fallback
+
+
 def _patient_correlated_where(existing_where, row_alias: str, outer_pid: str):
     """AND a patient correlation predicate onto an existing WHERE.
 
@@ -366,6 +617,386 @@ def _patient_correlated_where(existing_where, row_alias: str, outer_pid: str):
     if existing_where is None:
         return correlation
     return SQLBinaryOp(operator="AND", left=existing_where, right=correlation)
+
+
+def _fold_sql(
+    *, start_sql: str, items_sql: str, body_sql: str, current: list[tuple[str, str]]
+) -> str:
+    """A CQL ``aggregate`` fold as a recursive CTE whose recursive term reads ONLY the working
+    table (WP-11).
+
+    The working table carries the accumulator (``__acc``), the step number (``__rn``), the whole
+    element list (``__items``) and the element the row's step consumes: one ``(column, template)``
+    per source alias in ``current``, where the template names its element with ``{seed}`` (the
+    list) and ``{step}`` (its 1-based position). Each is a plain column of the working table, so
+    the body's arithmetic keeps its overflow guard.
+    The recursive term is a filter and a projection over ``__fold``: no join with a second table,
+    no ``unnest`` and no window inside the recursion.
+
+    The first shape joined the working table to a second table built by an ``unnest`` of the
+    (correlated) source and a ``ROW_NUMBER()`` window, and nothing guaranteed that join's build
+    side was complete when the recursion read it. On duckdb-python 1.5.6 the same SQL then
+    answered NULL (the anchor-only row survives when the element list comes back empty) or a
+    truncated list in about half of its executions at ``threads=4`` and in 3-9% at the default
+    thread count, and was always right at ``threads=1``.
+    """
+    return (
+        f"(WITH RECURSIVE __fold(__acc, __rn, __items, {', '.join(c for c, _ in current)}) AS ("
+        f"SELECT __seed0.__acc, __seed0.__rn, __seed0.__items, "
+        f"{', '.join(tpl.format(seed='__seed0.__items', step='1') for _, tpl in current)} "
+        f"FROM (SELECT {start_sql} AS __acc, CAST(0 AS BIGINT) AS __rn, {items_sql} AS __items) "
+        f"AS __seed0 "
+        f"UNION ALL "
+        f"SELECT {body_sql}, __fold.__rn + 1, __fold.__items, "
+        f"{', '.join(tpl.format(seed='__fold.__items', step='__fold.__rn + 2') for _, tpl in current)} "
+        f"FROM __fold WHERE __fold.__rn < len(__fold.__items)"
+        f") SELECT __acc FROM __fold ORDER BY __rn DESC LIMIT 1)"
+    )
+
+
+#: Column template of the element a single-source fold consumes in its current step.
+_FOLD_CUR_SINGLE = "list_extract({seed}, {step})"
+#: Column templates of the elements a multi-source fold consumes (one struct field per alias).
+_FOLD_CUR_MULTI = "struct_extract(list_extract({seed}, {step}), '{alias}')"
+
+
+def _select_unnests_only(select) -> bool:
+    """True when a select's FROM is a derived table that only UNNESTs an expression.
+
+    Such a source (`SELECT X FROM (SELECT unnest([1, 2, 3]) AS X) AS _list`) comes from a
+    list literal: it has no patient column, so a patient correlation on it cannot bind.
+    """
+    from_clause = getattr(select, "from_clause", None)
+    if isinstance(from_clause, SQLAlias):
+        from_clause = from_clause.expr
+    if isinstance(from_clause, SQLSubquery):
+        from_clause = from_clause.query
+    if not isinstance(from_clause, SQLSelect):
+        return False
+    columns = [c.expr if isinstance(c, SQLAlias) else c for c in (from_clause.columns or [])]
+    return bool(columns) and all(
+        isinstance(c, SQLFunctionCall) and c.name == "unnest" for c in columns
+    )
+
+
+def _fold_accumulator_type(context: Any, agg: Any) -> str | None:
+    """SQL type of a scalar fold's accumulator column, from the CQL types of its starting value
+    and its body (FHIR4-76). The expression layer has no ``_infer_cql_type``: the
+    lowering-authority inference is the standalone function over the shared context."""
+    from ...translator.type_map import infer_cql_type_compat
+
+    return _fold_accumulator_sql_type(
+        infer_cql_type_compat(context, agg.starting),
+        infer_cql_type_compat(context, agg.expression),
+    )
+
+
+def _fold_start_cql_type(context: Any, agg: Any) -> str | None:
+    """The CQL type of a fold accumulator, taken from its starting value (FHIR4-83).
+
+    The fold binds the accumulator alias to ``__fold.__acc``; without its CQL type the
+    arithmetic dispatch cannot see that the accumulator is a Quantity, so
+    ``aggregate R starting 0 'mg': R + 1 'mg'`` lowered the step to ``dateAddQuantity``
+    ("the other operand is a Quantity, so the accumulator must be a date") and every
+    step answered NULL instead of ``3 'mg'``.
+    """
+    from ...translator.type_map import infer_cql_type_compat
+
+    if agg.starting is None:
+        return None
+    return infer_cql_type_compat(context, agg.starting)
+
+
+def _fold_element_cql_type(translator: Any, query: Any, alias: str) -> str | None:
+    """The CQL type of a fold source's element, when it is statically a Quantity (FHIR4-83).
+
+    The element alias is a working-table column of the fold; without a CQL type the
+    arithmetic dispatch cannot tell a Quantity element from a temporal one, so
+    ``aggregate R starting 0 'mg': R + X`` over ``{1 'g', 2 'g'}`` lowered to
+    ``dateAddQuantity`` and answered NULL. Only a STATICALLY Quantity-typed element is
+    declared here: a resource element must keep its alias untyped (resource property
+    navigation depends on that), and an unknown element type stays unknown.
+    """
+    sources = getattr(query, "source", None) or []
+    if not isinstance(sources, list):
+        sources = [sources]
+    for source in sources:
+        if not isinstance(source, QuerySource) or getattr(source, "alias", None) != alias:
+            continue
+        static = translator._static_structural_type_name(
+            getattr(source, "expression", None)
+        )
+        if static == "Quantity":
+            return "Quantity"
+        if isinstance(static, str) and static.startswith("List<") and static.endswith(">"):
+            if static[len("List<") : -1] == "Quantity":
+                return "Quantity"
+        return None
+    return None
+
+
+def _fold_body_cql_type(translator: Any, agg: Any) -> str | None:
+    """The CQL type of a fold accumulator that has NO starting value, from its BODY (FHIR4-84).
+
+    With no anchor there is nothing else to type the accumulator from, and the accumulator's
+    type IS the body's type: the body's result is what the next step reads. The translator's
+    static inference is used rather than ``infer_cql_type_compat`` because the canonical
+    no-start shape is ``Coalesce(R, <default>) <op> …`` (CQL 1.5 §Aggregate Queries: "if no
+    starting clause is specified, the aggregation result is initially null, and Coalesce must
+    be used to provide the default value"), and only the translator's inference knows that a
+    Coalesce's type is the common type of its arguments — the compat port has no Coalesce rule
+    and answers Any, which left the anchor untyped and every step cast to it.
+    """
+    infer = getattr(translator, "_infer_static_cql_type_for_logical_operand", None)
+    static = infer(agg.expression) if infer is not None else None
+    if not static or static == "Any":
+        from ...translator.type_map import infer_cql_type_compat
+
+        static = infer_cql_type_compat(translator.context, agg.expression)
+    return static
+
+
+def _is_list_value_source_sql(node: Any) -> bool:
+    """True when a query source's SQL is the collection ITSELF, so the alias names its ELEMENTS.
+
+    Two spellings reach the source hook with the list as a plain value: a list LITERAL
+    (``[1, 2, 3]``) and the typed-EMPTY list (``CAST([] AS INTEGER[])``, the node an authored
+    ``{} as List<Integer>`` lowers to). Both are sources whose elements the query iterates
+    (CQL 1.5 §Query); leaving the cast form unwrapped put a bare
+    ``FROM (CAST([] AS INTEGER[]))`` in the select, which DuckDB rejects
+    (``Parser Error: syntax error at or near \")\"``) — the empty list parameter's failure
+    (FHIR4-128).
+    """
+    if isinstance(node, SQLArray):
+        return True
+    return (
+        isinstance(node, SQLCast)
+        and str(node.target_type or "").endswith("[]")
+        and isinstance(node.expression, SQLArray)
+    )
+
+
+def _fold_quote_ident(name: Any) -> str:
+    """A definition/column name as a quoted SQL identifier (the fold SQL is composed as text)."""
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _source_contributes_a_list(node: Any, ast_expr: Any, definition_meta: Any) -> bool:
+    """True when a multi-source query source contributes LIST elements, not patient-keyed rows.
+
+    ``<alias>.patient_id`` is a ROW column reference; a LIST source's alias names the unnested
+    ELEMENT (`unnest([1, 2, 3]) AS N`), so a patient-id correlation on it cannot bind. FHIR4-98:
+    a multi-source fold over an INCLUDED list define died with `Referenced table "N" not found`
+    because the include path injected `C.patient_id = N.patient_id` into the source select — and
+    the WHERE-push then moved that predicate INSIDE the derived select, where the fold's own
+    metadata classification could no longer see a plain definition table.
+
+    A list LITERAL is a list; so is a stored-list DEFINE (``DefinitionMeta.stores_list_value``,
+    the single discriminator — CQL-18 / FHIR4-86-87: never decide this from the SQL text). A
+    definition whose elements are ROWs (``has_resource``, a query define) keeps its correlation.
+    """
+    from ...parser.ast_nodes import ListExpression as _ListExpression
+
+    if isinstance(ast_expr, _ListExpression):
+        return True
+    if isinstance(node, SQLSubquery):
+        node = node.query
+    if isinstance(node, SQLFunctionCall) and node.name == "unnest" and node.args:
+        node = node.args[0]
+    if isinstance(node, SQLSubquery):
+        node = node.query
+    if not isinstance(node, SQLSelect):
+        return False
+    definition_name = _fold_source_definition_name(node)
+    if definition_name is None:
+        return False
+    meta = definition_meta.get(definition_name)
+    return bool(meta is not None and getattr(meta, "stores_list_value", False))
+
+
+def _element_source_item(source_expr, alias: str, definition_meta: Any):
+    """The FROM item that binds *alias* to each ELEMENT of a LIST-valued query source.
+
+    CQL 1.5 §Query binds a source alias to each ELEMENT of the source collection, so a source
+    that contributes a list must expose those elements as the alias' COLUMN. Two shapes reach
+    here (FHIR4-96):
+
+    * a list LITERAL / list-valued expression, already unnested as ``unnest(<array>)``. Putting
+      that call in the FROM as ``AS A`` makes ``A`` a ``STRUCT(unnest T)`` — DuckDB names the
+      unnested value with a column called ``unnest`` — so every alias reference binder-failed
+      (``Table "A" does not have a column named "patient_id"``, and even ``where A > 1``:
+      ``Cannot compare values of type STRUCT(unnest INTEGER)``);
+    * a stored-list DEFINE, whose CTE is ONE row per patient holding the WHOLE list. ``AS A``
+      then names a ROW, so a two-source query crossed two rows instead of the elements and
+      answered the CONCATENATED list — a plausible number over the wrong multiplicity.
+
+    Returns ``(SQLAlias(expr=<derived select>, alias=alias), has_patient_key)`` exposing
+    ``<alias>`` as the element column, or None when the source is not one of these shapes.
+    ``has_patient_key`` says whether the derived select ALSO carries the source's patient key
+    column, i.e. whether ``<alias>.patient_id`` binds — the per-patient correlation between two
+    such sources (WP-35) depends on it, and a list LITERAL has no patient to belong to.
+    """
+    if not alias:
+        return None
+    source = source_expr.expr if isinstance(source_expr, SQLAlias) else source_expr
+
+    if isinstance(source, SQLFunctionCall) and (source.name or "").lower() == "unnest":
+        inner = SQLSelect(
+            columns=[SQLAlias(expr=SQLIdentifier(name="unnest"), alias=alias)],
+            from_clause=source,
+        )
+        return SQLAlias(expr=SQLSubquery(query=inner), alias=alias), False
+
+    if isinstance(source, SQLSubquery):
+        source = source.query
+    if not isinstance(source, SQLSelect):
+        return None
+    # Only a PLAIN definition row (`SELECT * FROM "<CTE>"`) is re-read as elements; a select
+    # carrying its own clauses is someone else's projection and is left alone.
+    if (
+        source.where is not None
+        or source.joins
+        or source.group_by
+        or source.having
+        or source.order_by
+        or source.limit is not None
+        or source.distinct
+    ):
+        return None
+    if len(source.columns or []) != 1:
+        return None
+    only_column = source.columns[0]
+    if not (isinstance(only_column, SQLIdentifier) and only_column.name == "*"):
+        return None
+    definition_name = _fold_source_definition_name(source)
+    if definition_name is None:
+        return None
+    meta = definition_meta.get(definition_name)
+    if meta is None or not getattr(meta, "stores_list_value", False):
+        return None
+    value_col = getattr(meta, "value_column", "value") or "value"
+    key_col = getattr(meta, "patient_key_col", "patient_id") or "patient_id"
+    row = "__src"
+    columns = [
+        SQLAlias(
+            expr=SQLFunctionCall(
+                name="unnest",
+                args=[SQLQualifiedIdentifier(parts=[row, value_col])],
+            ),
+            alias=alias,
+        )
+    ]
+    if key_col != value_col:
+        columns.append(SQLQualifiedIdentifier(parts=[row, key_col]))
+    inner = SQLSelect(
+        columns=columns,
+        from_clause=SQLAlias(
+            expr=SQLIdentifier(name=definition_name, quoted=True),
+            alias=row,
+        ),
+    )
+    return SQLAlias(expr=SQLSubquery(query=inner), alias=alias), key_col != value_col
+
+
+def _fold_source_definition_name(select: Any, _depth: int = 0):
+    """The definition CTE a fold source's FROM ultimately reads, else None.
+
+    ``SELECT * FROM "D" [AS a]`` is the plain form, but the query layer wraps a stored-list
+    define in a derived table of its own (an ``unnest`` expansion) when the query has a
+    ``where`` or ``return`` clause — the fold must still recognize the definition behind that
+    wrapper, because it applies the query's ``where`` to the ELEMENTS itself.
+    """
+    if not isinstance(select, SQLSelect) or _depth > 2:
+        return None
+    from_clause = select.from_clause
+    table = from_clause.expr if isinstance(from_clause, SQLAlias) else from_clause
+    if isinstance(table, SQLSubquery):
+        table = table.query
+    if isinstance(table, SQLSelect):
+        return _fold_source_definition_name(table, _depth + 1)
+    if isinstance(table, SQLIdentifier) and table.quoted:
+        return table.name
+    return None
+
+
+def _fold_source_element_sql(
+    source: Any, definition_meta: Any, outer_pid: str, *, where_is_reapplied: bool = False
+):
+    """The element LIST a fold iterates when its source names a DEFINITION (FHIR4-86/87).
+
+    A fold source is not always a list, and a definition CTE is not always a rows table.
+    ``DefinitionMeta`` is the single discriminator (CQL-18 doctrine: never an SQL-text guess):
+
+    * **resource rows** (``has_resource``): one row per resource, so the elements are the
+      patient's resources as JSON text — exactly what a retrieve contributes (FHIR4-78);
+    * **stored list** (``stores_list_value``): the value column holds the patient's WHOLE
+      element list, so the list IS the elements;
+    * **value rows** (a query define: ``PATIENT_MULTI_VALUE``): one element per row in the
+      value column.
+
+    Deciding from the SQL text alone sent every shape down the rows path, so a stored list was
+    read through a ``.resource`` column it does not have (FHIR4-86: `Binder Error: Referenced
+    table "N" not found`), and a LIST-valued define used as one source of a multi-source fold
+    was wrapped as ONE element (FHIR4-87), which is the wrong multiplicity with no error.
+
+    Returns ``(array_sql, elements_are_json)``, or None when ``source`` is not a definition
+    table reference (the caller keeps its own list/scalar rules).
+
+    ``where_is_reapplied`` says the fold translates the query's own ``where`` against the
+    ELEMENTS itself, so a predicate the query layer already attached to this source select is
+    the same predicate and can be left behind with the select. Without it a source select that
+    carries a ``where`` is not claimed — dropping an unrelated predicate would change the
+    answer instead of failing.
+    """
+    select = source
+    if isinstance(select, SQLAlias):
+        select = select.expr
+    if isinstance(select, SQLSubquery):
+        select = select.query
+    if not isinstance(select, SQLSelect):
+        return None
+    if (select.where is not None and not where_is_reapplied) or (
+        select.joins
+        or select.group_by
+        or select.having
+        or select.order_by
+        or select.limit is not None
+        or select.distinct
+    ):
+        return None
+    columns = select.columns or []
+    if len(columns) != 1 or not isinstance(columns[0], SQLIdentifier):
+        return None
+    if columns[0].name != "*":
+        return None
+    cte_name = _fold_source_definition_name(select)
+    if cte_name is None:
+        return None
+    meta = definition_meta.get(cte_name)
+    if meta is None:
+        return None
+    cte = _fold_quote_ident(cte_name)
+    column = _fold_quote_ident(getattr(meta, "value_column", "value") or "value")
+    key = _fold_quote_ident(getattr(meta, "patient_key_col", "patient_id") or "patient_id")
+    correlation = f"{cte}.{key} = {outer_pid}.{key}"
+    if getattr(meta, "has_resource", False):
+        return (
+            f"(SELECT COALESCE(list_transform(list({cte}.{column}), "
+            f"lambda __agg_e: CAST(__agg_e AS VARCHAR)), []) "
+            f"FROM {cte} WHERE {correlation})",
+            True,
+        )
+    if getattr(meta, "stores_list_value", False):
+        return f"(SELECT {cte}.{column} FROM {cte} WHERE {correlation})", False
+    is_list = getattr(meta, "shape", None) == RowShape.PATIENT_MULTI_VALUE or str(
+        getattr(meta, "cql_type", "") or ""
+    ).startswith("List<")
+    if is_list:
+        return (
+            f"(SELECT COALESCE(list({cte}.{column}), []) FROM {cte} WHERE {correlation})",
+            False,
+        )
+    return None
 
 
 def _push_where_into_derived_source(select_node) -> bool:
@@ -1268,12 +1899,20 @@ class QueryMixin:
                 self._ensure_known_type_specifier_target(element.type, operator)
             return
 
-    def _static_structural_type_name(self, node: Any) -> Optional[str]:
-        """Infer exact CQL structural type when it is known before SQL execution."""
+    def _static_structural_type_name(self, node: Any, _depth: int = 0) -> Optional[str]:
+        """Infer exact CQL structural type when it is known before SQL execution.
+
+        ``_depth`` bounds the AGGREGATE route this method takes through a
+        define reference (``define A: Max(B)``): a mutually recursive define
+        pair would otherwise recurse forever. Other branches keep their
+        historical (unguarded) recursion.
+        """
+        if _depth > 12:
+            return None
         if isinstance(node, UnaryExpression):
             operator = node.operator.lower() if isinstance(node.operator, str) else node.operator
             if operator == "singleton from":
-                operand_type = self._static_structural_type_name(node.operand)
+                operand_type = self._static_structural_type_name(node.operand, _depth + 1)
                 if operand_type and operand_type.startswith("List<") and operand_type.endswith(">"):
                     return operand_type[5:-1]
                 return operand_type
@@ -1336,6 +1975,27 @@ class QueryMixin:
                 return f"Interval<{first}>"
             return "Interval<Any>"
         if isinstance(node, FunctionRef):
+            # An aggregate returns its argument's ELEMENT type (CQL 1.5
+            # Appendix B). Typing it here is what routes a comparison between
+            # a quantity aggregate and a static Quantity literal through
+            # `quantity_compare`: without it `Max(<quantity list>) > 300 '1'`
+            # compared a Quantity JSON VARCHAR against an INTEGER_LITERAL
+            # (DuckDB Binder Error) and, through a define alias, silently
+            # answered FALSE (TRY_CAST(<quantity JSON> AS DOUBLE) -> NULL).
+            _aggregate_name = (node.name or "").lower()
+            if _aggregate_name in _ELEMENT_TYPED_AGGREGATES:
+                if _depth >= 4:  # `define A: Max(B)` / `define B: Max(A)`
+                    return None
+                _aggregate_args = getattr(node, "arguments", None) or []
+                if len(_aggregate_args) == 1:
+                    _element_type = self._static_structural_type_name(
+                        _aggregate_args[0], _depth + 1
+                    )
+                    if _element_type and _element_type.startswith("List<") and _element_type.endswith(">"):
+                        _element_type = _element_type[5:-1]
+                    if _element_type and _element_type != "Any":
+                        return _element_type
+                return None
             return {
                 "toboolean": "Boolean",
                 "tointeger": "Integer",
@@ -1368,10 +2028,14 @@ class QueryMixin:
                 if isinstance(returned, Identifier):
                     for source in sources:
                         if isinstance(source, QuerySource) and source.alias == returned.name:
-                            return self._static_structural_type_name(source.expression)
-                return self._static_structural_type_name(returned)
+                            return self._static_structural_type_name(
+                                source.expression, _depth + 1
+                            )
+                return self._static_structural_type_name(returned, _depth + 1)
             if len(sources) == 1 and isinstance(sources[0], QuerySource):
-                source_type = self._static_structural_type_name(sources[0].expression)
+                source_type = self._static_structural_type_name(
+                    sources[0].expression, _depth + 1
+                )
                 if source_type and source_type.startswith("List<") and source_type.endswith(">"):
                     return source_type[5:-1]
                 return source_type
@@ -1434,7 +2098,7 @@ class QueryMixin:
                 return meta.cql_type
             ast_def = self._definition_source_ast(node.name, node)
             if ast_def is not None and ast_def is not node:
-                return self._static_structural_type_name(ast_def)
+                return self._static_structural_type_name(ast_def, _depth + 1)
         if isinstance(node, Property) and isinstance(node.source, Identifier):
             source_ast = self.context._alias_source_asts.get(node.source.name)
             field_type = self._static_tuple_field_type(source_ast, node.path)
@@ -2518,6 +3182,28 @@ class QueryMixin:
             self.context.let_variables[let_name] = let_expr_sql
             return
 
+        # A query source that is a FLUENT CALL over a retrieve
+        # (`([MedicationRequest: VS]).moreThanOneOrder() AntiInfectives`)
+        # iterates exactly the retrieve's resource rows, but the receiver is a
+        # MethodInvocation, so `_extract_query_source_resource_type` cannot name
+        # a resource type and the alias never lands in `_alias_resource_types`.
+        # The bound CTE name still names the retrieve, so record the type from
+        # it: without it the promoted let CTE below claims to be PATIENT-only
+        # (no `_row_key`), and a SIBLING let that consumes it
+        # (`timing: dosage.timing`) lowers to
+        #     (SELECT value FROM "_let_…_dosage" WHERE patient_id = <alias>.patient_id)
+        # which returns one row per order of the patient — a multi-row scalar
+        # subquery (`_let_…_timing` and, through it, CMS156 "Two High Risk
+        # Medications with Prolonged Duration" / "Numerator 1" / "Numerator 3").
+        # Recording the type also keeps `_resource_row_key_expr` on ONE branch
+        # (plain `id`) for both the CTE column and every later lookup; the two
+        # branches render different keys (`Type/id` vs `id`) and a mismatch would
+        # silently NULL the value instead of raising.
+        if not self.context._alias_resource_types.get(alias):
+            _retrieve_rt = _retrieve_resource_type_from_cte_name(cte_name)
+            if _retrieve_rt:
+                self.context._alias_resource_types[alias] = _retrieve_rt
+
         # Check if source CTE has a resource column.  Patient-only lookups are
         # ambiguous for multi-row resource sources, so resource-backed CTEs add
         # a row key derived from resourceType/id with full-resource fallback.
@@ -3022,6 +3708,105 @@ class QueryMixin:
             where=_combined_where,
         ))
 
+        return result
+
+    def _should_iterate_list_source(self, node, source_expr, alias) -> bool:
+        """True when *node*'s LIST-valued *source_expr* must iterate elements.
+
+        Single gate for both source paths that can produce a one-row scalar LIST
+        projection (a ``ParameterPlaceholder`` from function inlining, and a
+        nested call expanded in place). Requires an iteration alias and a clause
+        that can reference it — without one the list value itself is the result,
+        so unnesting would only cost a round trip. Queries with ``sort`` are
+        left on their existing lowering: element order must not be silently
+        dropped (``list()`` is an aggregate, so it cannot carry the ORDER BY).
+        """
+        return bool(
+            alias
+            and (node.where or node.return_clause)
+            and not getattr(node, 'sort', None)
+            and _is_iterable_list_source(source_expr)
+        )
+
+    def _translate_query_over_list_source(
+        self, node, source_expr, alias: str, usage: ExprUsage, source_ast=None,
+    ) -> SQLExpression:
+        """Translate a Query whose source is a per-row scalar LIST value.
+
+        CQL 1.5 §Query: the source alias binds to EACH ELEMENT of the source
+        collection. A query source can lower to a one-row scalar LIST
+        projection — ``(SELECT list(<elem>) FROM ... )`` — when it is a fluent
+        function call whose body is a query with a ``return`` clause (FHIR4-60:
+        ``FHIRCommon.verified(conditions List<FHIR.Condition>)``'s body
+        ``conditions C where C.verificationStatus ...``, inlined as an argument
+        of ``Encounter.encounterDiagnosis()``). Binding the alias to that LIST
+        made every ``<alias>.<property>`` access a list-valued
+        ``fhirpath_text(JSON[], 'verificationStatus')`` call, which has no
+        matching signature — the whole measure failed to BIND.
+
+        The fix iterates ONE ELEMENT PER ROW (``UNNEST``) and rebuilds the
+        query result as a single-column ``list(...)`` projection, so:
+
+        * ``<alias>.<property>`` lowers to a per-element
+          ``fhirpath_text(_lt_<alias>, '<property>')`` scalar (correct);
+        * the query stays a ONE-COLUMN scalar value, so scalar consumers
+          (``in_valueset(...)``, ``coding_matches(...)``) keep working — a
+          ``patient_id``/``resource`` row projection here is rejected with
+          ``Subquery returns 2 columns - expected 1`` (the failed prototype).
+
+        Usage handling mirrors the Children()/Descendants() list-source
+        branch: ``BOOLEAN`` yields ``array_length(<list>) > 0``; ``EXISTS``
+        yields the list subquery, which ``_strip_aggregates_for_exists``
+        rewrites to ``SELECT 1`` before it becomes an ``EXISTS`` (an aggregate
+        projection always emits one row, so leaving ``list(...)`` in place
+        would make ``EXISTS`` unconditionally true).
+        """
+        _lt_param = f"_lt_{alias}"
+        self.context.push_scope()
+        try:
+            self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
+            if source_ast is not None:
+                self.context._alias_source_asts[alias] = source_ast
+            if hasattr(node, 'let_clauses') and node.let_clauses:
+                self._process_let_clauses(node.let_clauses, node=node)
+
+            _where = None
+            if node.where:
+                _where = _demote_audit_struct_to_bool(
+                    self.translate(node.where, usage=ExprUsage.BOOLEAN)
+                )
+
+            _body: SQLExpression = SQLIdentifier(name=_lt_param)
+            if node.return_clause:
+                _body = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
+        finally:
+            # Pop even on exception: a leaked scope corrupts alias resolution
+            # for every later translation in this library.
+            self.context.pop_scope()
+
+        _body = _ensure_scalar_body(_body)
+        _unnest_from = SQLAlias(
+            expr=SQLSubquery(query=SQLSelect(columns=[SQLAlias(
+                expr=SQLFunctionCall(name="unnest", args=[source_expr]),
+                alias=_lt_param,
+            )])),
+            alias="_lt_unnest",
+        )
+        # No ORDER BY: list() is an aggregate, so a non-aggregated ORDER BY is
+        # invalid. Element order follows the source list order.
+        _list_expr = SQLFunctionCall(name="list", args=[_body])
+        result: SQLExpression = SQLSubquery(query=SQLSelect(
+            columns=[_list_expr],
+            from_clause=_unnest_from,
+            where=_where,
+        ))
+
+        if usage == ExprUsage.BOOLEAN:
+            return SQLBinaryOp(
+                left=SQLFunctionCall(name="array_length", args=[result]),
+                operator=">",
+                right=SQLLiteral(value=0),
+            )
         return result
 
     def _try_backbone_array_on_definition(
@@ -3635,10 +4420,20 @@ class QueryMixin:
         bind the alias to each *element* value via UNNEST, not to a table
         row with a ``resource`` column.  Qualifying such aliases with
         ``.resource`` produces invalid SQL ("Referenced table N not found").
+
+        FHIR4-128: a reference to a list-typed PARAMETER is the same kind of
+        source — its value IS a list, so the alias names one ELEMENT (the
+        parameter is not a define, so it carries no ``stores_list_value``
+        metadata to ask).
         """
         from ...parser.ast_nodes import ListExpression as _ListExpr, FunctionRef as _FnRef, Query as _QueryExpr
         source_ast = self.context._alias_source_asts.get(alias_name)
         if isinstance(source_ast, _ListExpr):
+            return True
+        if (
+            isinstance(source_ast, Identifier)
+            and self.context.is_list_typed_parameter(source_ast.name)
+        ):
             return True
         if isinstance(source_ast, _QueryExpr):
             # Nested query source (``[X] x return e a where a is T``): the
@@ -4515,6 +5310,324 @@ class QueryMixin:
         """Handle IntervalTypeSpecifier - interval type references."""
         return SQLNull()
 
+    @staticmethod
+    def _is_transparent_query_wrapper(query) -> bool:
+        """True when a ``Query`` contributes NOTHING but an alias binding.
+
+        Two AST shapes wrap a definition body that is itself a query, and both
+        are transparent — the value of the wrapper IS the value of its sole
+        source expression:
+
+        * the PARSER's wrapper for a ``from``-led body.  ``parse_query`` enters
+          ``parse_query_source`` → ``parse_primary_expression`` → the own
+          ``from`` branch, so ``define D: from ({1,2}) X return X`` arrives as
+          ``Query(alias='', …)`` whose single source expression is the query
+          that carries the ``return``;
+        * the alias-only wrapper a user can write, ``( <query> ) X``, which
+          applies no clause of its own.
+
+        A wrapper with ANY clause of its own is not transparent: it changes the
+        value (``where``/``aggregate``/``sort``/``let``/``with``) or produces a
+        new one (``return``), and its source query is then an INNER query whose
+        DISTINCT would leak (see ``_return_clause_is_distinct``).
+        """
+        from ...parser.ast_nodes import Query as _QueryAST
+
+        if not isinstance(query, _QueryAST):
+            return False
+        if query.return_clause is not None or query.where is not None:
+            return False
+        if query.sort is not None or query.aggregate is not None:
+            return False
+        if query.let_clauses or query.with_clauses or query.relationships:
+            return False
+        return not isinstance(query.source, (list, tuple))
+
+    def _matches_definition_root(self, root_ast, node) -> bool:
+        """True when *node* is *root_ast*, or the query a transparent wrapper wraps."""
+        if root_ast is node:
+            return True
+        if not self._is_transparent_query_wrapper(root_ast):
+            return False
+        return getattr(root_ast.source, "expression", None) is node
+
+    def _is_definition_root_query(self, node) -> bool:
+        """True when ``node`` IS the query that defines a definition's value.
+
+        Two questions, both about the same thing — *is this select the one that
+        materialises a define's value?* — because a define is evaluated in two
+        places:
+
+        * the CURRENT definition's root AST, which is what
+          ``root_ast is node`` answered.  The parser wraps a ``from``-led
+          definition body in a transparent outer query
+          (``_is_transparent_query_wrapper``), so the query that actually
+          carries the ``return`` clause is never identity-equal to the root AST
+          and the wrapper is descended exactly ONE level, and only when it is
+          transparent.  A genuinely nested query keeps the suppression.
+        * the body of ANY other definition, because consumers INLINE a define's
+          body instead of reading its CTE — ``Count("<query define>")``
+          re-translates the body into the aggregate's source, and the CTE the
+          implicit default already de-duplicated is not what the consumer sees.
+          Without this half the de-duplicated LENGTH is invisible, which is
+          precisely the CMS136 ``fcd9a2f3`` ``Count(…) >= 2`` shape this rule
+          exists to protect (two same-day encounters must collapse to one, or
+          Numerator flips to true).
+
+        The inlined body's select is still the DEFINE's select — it materialises
+        that define's value list — so the DISTINCT lands at a materialisation
+        boundary either way.  What stays suppressed is the CMS56 shape: a query
+        that is an OPERAND (``exists( (…) THAProcedure return … ) TotalHip with
+        … )``), which is nobody's definition body.
+        """
+        asts = getattr(self.context, "_definition_cql_asts", None)
+        if not asts:
+            return False
+        current_definition = getattr(self.context, "_current_definition", None)
+        root_ast = asts.get(current_definition) if current_definition else None
+        if self._matches_definition_root(root_ast, node):
+            return True
+        return any(
+            self._matches_definition_root(other, node)
+            for other in asts.values()
+            if other is not root_ast
+        )
+
+    def _return_clause_is_distinct(self, node) -> bool:
+        """True when this query's ``return`` de-duplicates its tuples.
+
+        CQL 1.5 §Query: ``return all`` keeps duplicates, while ``return`` and
+        ``return distinct`` eliminate them.  The IMPLICIT default of a plain
+        ``return`` is honoured only where a DEFINE's value is produced — its own
+        CTE (``SELECT DISTINCT patient_id, value``) or the select a consumer
+        inlines that CTE's body into.  A query that is merely an OPERAND keeps
+        the suppression: its DISTINCT would ride into scalar property
+        extractions — ``intervalStart((SELECT DISTINCT …))`` over a multi-row set
+        changes shape and breaks ``with … such that`` correlation (CMS56 54/58,
+        QI gate 46/47).  An EXPLICIT ``return distinct`` always de-duplicates,
+        even nested (CMS506 counts distinct opioid medications inside a where
+        clause).
+
+        The definition root is recognised THROUGH the parser's transparent
+        wrapper (``_is_definition_root_query``), which is what makes the
+        implicit default fire for a ``from``-led query define at all (FHIR4-112).
+        De-duplication still lands where the define MATERIALISES — the wrapper
+        contributes no select of its own, so the DISTINCT is emitted on the
+        definition's body select, never on a nested query that is merely an
+        operand of some larger expression.
+
+        Single source of truth for both the single-source and multi-source
+        query lowering paths.
+        """
+        return_clause = getattr(node, "return_clause", None)
+        if return_clause is None:
+            return False
+        if getattr(return_clause, "explicit_distinct", False):
+            return True
+        if not getattr(return_clause, "distinct", False):
+            return False
+        return self._is_definition_root_query(node)
+
+    def _return_clause_deduplicates(self, node) -> bool:
+        """FHIR4-115: does THIS query's own ``return`` clause eliminate duplicates?
+
+        The LOCAL question, with no root scoping. ``_return_clause_is_distinct`` answers a different
+        one — *where may a DISTINCT be emitted* (a materialisation boundary, FHIR4-112) — and it is
+        deliberately False for an inline query, because an inner ``SELECT DISTINCT`` is the shape
+        that once cost CMS56 58/58 -> 54/58. A consumer that BUILDS the list itself can apply the
+        de-duplication at its own boundary, and needs to know whether the spec asks for it.
+
+        The parser wraps a ``from``-led query in a TRANSPARENT outer query whose sole source is the
+        query carrying the ``return`` (``_is_transparent_query_wrapper``), so
+        ``Count(from ({1,1,2,3,3}) D return D)`` reaches the aggregate as
+        ``Query(return_clause=None) -> Query(return_clause=…)``.  Asking only the outer node
+        answered "no de-duplication" for every ``from``-led spelling, which is the shape the
+        corpus writes.  The wrapper's value IS its inner query's value, so the question is
+        inherited through exactly one transparent wrapper — the same one-level descent
+        ``_is_definition_root_query`` makes, and a wrapper with any clause of its own still
+        answers for itself only.
+        """
+        clause = getattr(node, "return_clause", None)
+        if clause is None:
+            inner = self._transparent_wrapper_inner_query(node)
+            if inner is None:
+                return False
+            return self._return_clause_deduplicates(inner)
+        return bool(getattr(clause, "explicit_distinct", False) or getattr(clause, "distinct", False))
+
+    def _transparent_wrapper_inner_query(self, node):
+        """The query a transparent wrapper wraps, or None (FHIR4-115).
+
+        ``_is_transparent_query_wrapper`` owns the definition of "transparent"; this returns the
+        inner node so callers can ask questions about the query that actually carries the clauses.
+        """
+        if not self._is_transparent_query_wrapper(node):
+            return None
+        inner = getattr(getattr(node, "source", None), "expression", None)
+        if inner is None or inner is node:
+            return None
+        return inner
+
+    def _dedup_query_result_list(self, node, list_sql):
+        """FHIR4-115: apply a de-duplicating query's ``return`` at the LIST boundary.
+
+        THE boundary rule.  CQL 1.5.3 (Author's Guide, Queries -> Shaping): "By default, a query
+        returns a list of distinct results, suppressing duplicates."  A query's RESULT is a list,
+        so the de-duplication belongs to whoever builds that list — never to an inner
+        ``SELECT DISTINCT`` (the CMS56 shape: ``intervalStart((SELECT DISTINCT …))`` over a
+        multi-row set changes what a scalar subquery answers).
+
+        FHIR4-112 put the rule at the two places a define's value is MATERIALISED.  A query that is
+        consumed directly as a list is materialised by its CONSUMER instead — ``Count(from
+        ({1,1,2,3,3}) D return D)`` — so this helper is called by each consumer that turns a query's
+        rows into a list.  ``list_sql`` must already BE the list; the de-duplication is applied on
+        top of it, using the CQL-equality ``"Distinct"`` macro (FHIR4-118) because ``{100 'cm',
+        1 'm'}`` is ONE element: a hash would keep both.
+
+        ``return all`` and every non-query source pass through untouched, and a statically-null list
+        stays null (the macro's own ``CASE WHEN lst IS NULL THEN NULL``).
+        """
+        if list_sql is None:
+            return None
+        if not self._return_clause_deduplicates(node):
+            return list_sql
+        return SQLFunctionCall(name='"Distinct"', args=[list_sql])
+
+    @staticmethod
+    def _value_projection_column(select) -> Tuple[bool, Any]:
+        """Detect a query source whose inner select projects a VALUE.
+
+        CQL 1.5 §Query: the alias of a query source binds to each ELEMENT of the
+        source's result.  When the source is itself a query whose ``return``
+        projects a computed value — ``( (... ) C return C.id ) X`` — each row of
+        the source IS that value, so ``X`` denotes the projected EXPRESSION, not
+        a resource row and not a transient column name.
+
+        Returns ``(is_value_projection, projection_expr)``.  Row-shaped
+        projections (``SELECT *`` / ``<alias>.resource``) are not value
+        projections: they keep row semantics (``X.<property>`` ->
+        ``X.resource`` navigation).
+        """
+        if select is None or not getattr(select, "columns", None):
+            return False, None
+        first = select.columns[0]
+        first_expr = first.expr if isinstance(first, SQLAlias) else first
+        is_row_shape = (
+            isinstance(first_expr, SQLIdentifier) and first_expr.name in ("*", "resource")
+        ) or (
+            isinstance(first_expr, SQLQualifiedIdentifier)
+            and first_expr.parts
+            and first_expr.parts[-1] == "resource"
+        )
+        return (not is_row_shape), first_expr
+
+    def _bind_value_projection_alias(self, alias: str, value_expr, source_ast, row_alias: Optional[str] = None) -> None:
+        """Bind a query alias to the VALUE its source projects (CQL 1.5 §Query).
+
+        FHIR4-66/68: the alias must resolve to the projection EXPRESSION, not to
+        a column named after the alias.  A name-based binding is invalidated by
+        every downstream SQL rewrite that renames the projection column — the
+        definition wrap relabels a list define's single column to ``value``
+        (``CTEManager._wrap_definition_cte``), which turned ``where X = 'c2'``
+        into ``WHERE X = 'c2'`` over a select that no longer has an ``X``
+        column (``Binder Error: Referenced column "X" not found``).  Registering
+        the expression keeps WHERE/RETURN/let references and property access
+        (``X.coding``) correct whatever the surrounding SQL does to the column
+        name, and it lets patient correlation reach the source's own FROM alias
+        instead of a derived-table alias.
+
+        A BARE column reference (``SELECT value FROM "_fn_" ...`` — the
+        promoted-function scalar lookup) is NOT rebound: the column has no row
+        scope of its own, so property access on it would be re-pointed at a
+        non-existent ``<column>.resource``.  Such sources keep the registration
+        their shape was built for.
+
+        ``row_alias`` (WP-25): the FROM alias whose rows carry ``patient_id``
+        once the source is flattened.  The alias names an ELEMENT, so
+        ``<alias>.patient_id`` is never a column; the context-resource navigation
+        (``Patient.gender``) in the outer WHERE or a LET is correlated through the
+        row alias recorded here.  Omitted when the flatten RENAMED the inner alias
+        to this one — then the alias names the row too and ``<alias>.patient_id``
+        binds.
+        """
+        if isinstance(value_expr, SQLIdentifier):
+            self.context.add_alias(alias, table_alias=alias)
+        else:
+            self.context.add_alias(alias, ast_expr=value_expr)
+            # Mark the binding as VALUE-valued.  Consumers that coerce a bare
+            # alias to the resource it iterates (``_ensure_resource_to_interval``
+            # and friends) must skip a value binding: it is not a FHIR resource,
+            # and extracting a property from the projected value answers NULL
+            # for every patient (FHIR4-48's ``with ... such that``).
+            _value_symbol = self.context.lookup_symbol(alias)
+            if _value_symbol is not None:
+                _value_symbol.is_value_projection = True
+                if row_alias is not None:
+                    _value_symbol.patient_row_alias = row_alias
+        if source_ast is not None:
+            self.context._alias_source_asts[alias] = source_ast
+
+    @staticmethod
+    def _flattened_source_row_alias(select) -> Optional[str]:
+        """The alias whose rows carry ``patient_id`` once a nested source is flattened (WP-25).
+
+        Only the placeholder path calls this, and there the nested query's own FROM is
+        the retrieve's: an aliased, patient-keyed table kept as it is, so that FROM's
+        alias is the row alias and ``<row alias>.patient_id`` is the row's patient.
+        None when the FROM carries no alias to name.
+        """
+        from_clause = getattr(select, "from_clause", None)
+        if isinstance(from_clause, SQLAlias) and from_clause.alias:
+            return from_clause.alias
+        return None
+
+    def _sort_tie_break(self, node: Any, result: Any) -> list[tuple[Any, str]]:
+        """Final ORDER BY keys of a row-producing ``sort by`` over resource rows.
+
+        CQL 1.5 leaves the order of equal sort keys undefined, and DuckDB's tie
+        order follows the query plan: the SAME translated SQL returned the two
+        MedicationRequests of CMS136 (US-Core 2025) that share an authored date
+        in source order on desktop and in the other order on duckdb-wasm, so an
+        order-dependent ``aggregate`` produced different intervals. Keys that
+        exist in the data give every engine one answer. The first is the
+        resource id (the tie-break ``_lists.py`` already uses for First/Last
+        over a sorted query); the resource text follows, so the rule is total
+        even when a retrieve spans resource types and two rows share an id.
+        Only resource-row sources get it, and never together with DISTINCT or
+        GROUP BY, where DuckDB rejects an ORDER BY on a column that is not
+        projected or grouped.
+        """
+        sources = node.source if isinstance(node.source, list) else [node.source]
+        source = sources[0] if sources else None
+        expression = getattr(source, "expression", None)
+        if isinstance(expression, Retrieve):
+            resource_rows = True
+        elif isinstance(expression, Identifier):
+            meta = self.context.definition_meta.get(expression.name)
+            resource_rows = bool(
+                meta and meta.has_resource and meta.shape == RowShape.RESOURCE_ROWS
+            )
+        else:
+            resource_rows = False
+        if (
+            not resource_rows
+            or getattr(result, "distinct", False)
+            or getattr(result, "group_by", None)
+        ):
+            return []
+        from_clause = result.from_clause
+        alias = getattr(from_clause, "alias", None)
+        if not isinstance(from_clause, SQLAlias) or not alias:
+            return []
+        resource = SQLQualifiedIdentifier(parts=[alias, "resource"])
+        resource_id = SQLFunctionCall(
+            name="json_extract_string", args=[resource, SQLLiteral(value="$.id")]
+        )
+        return [
+            (resource_id, "ASC NULLS LAST"),
+            (SQLCast(expression=resource, target_type="VARCHAR"), "ASC NULLS LAST"),
+        ]
+
     def _translate_query(self, node, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:
         """
         Handle CQL Query expressions:
@@ -4524,6 +5637,20 @@ class QueryMixin:
         # For backward compatibility with old callers
         if isinstance(usage, bool):
             usage = ExprUsage.BOOLEAN if usage else ExprUsage.LIST
+
+        # FHIR4-111 item 1: a BARE filtered navigation is ONE navigation.
+        #
+        # FHIR4-107 fused the PROPERTY tails (`Patient.extension.where(url = '…').value`),
+        # which are lowered by the property translator. A define whose whole body IS the
+        # query (`define X: Patient.extension.where(url = '…')`) arrives here instead, and
+        # the step-by-step lowering made the criterion a bare SQL column
+        # (`Binder Error: Referenced column "url" not found`) — or, with an alias, applied
+        # the filter to the FIRST element and answered the whole collection. The value is
+        # the LIST of matching elements, so the list-returning `fhirpath` form is used and
+        # the caller keeps whatever it does with a list.
+        _filtered_navigation = self._filtered_navigation_list(node)
+        if _filtered_navigation is not None:
+            return _filtered_navigation
 
         # Handle multi-source queries (source is a list)
         _multi_source_done = False  # set True when multi-source handler builds the full result
@@ -4675,8 +5802,15 @@ class QueryMixin:
                         limit=_inner_sel.limit,
                         distinct=_inner_sel.distinct,
                     )
-                    self.context.add_alias(alias, table_alias=alias)
-                    self.context._alias_source_asts[alias] = _src0_expr
+                    # A nested query that projects a VALUE binds the alias to
+                    # that value (FHIR4-66/68); row-shaped sources keep row
+                    # semantics.
+                    _vp_is_value, _vp_expr = self._value_projection_column(_inner_sel)
+                    if _vp_is_value:
+                        self._bind_value_projection_alias(alias, _vp_expr, _src0_expr)
+                    else:
+                        self.context.add_alias(alias, table_alias=alias)
+                        self.context._alias_source_asts[alias] = _src0_expr
                 elif isinstance(source_expr, SQLArray):
                     source_expr = SQLFunctionCall(name="unnest", args=[source_expr])
             else:
@@ -4712,6 +5846,8 @@ class QueryMixin:
 
                 # --- 1. Translate the primary source (source[0]) ---
                 alias, _pi_expr = _unwrap_source(node.source[0])
+                # WP-20/WP-34/WP-36: see the single-source branch.
+                _pi_expr = self._list_cast_source(_pi_expr, inline=True) or _pi_expr
 
                 # Translate definition reference as CTE FROM clause
                 if isinstance(_pi_expr, Identifier) and _pi_expr.name in self.context._definition_names:
@@ -4746,6 +5882,42 @@ class QueryMixin:
                         self.context.add_alias(alias, table_alias=alias)
                         self.context._alias_source_asts[alias] = _pi_expr
 
+                # FHIR4-96: a source that contributes ELEMENTS (a list literal, a list-valued
+                # expression, or a stored-list define) binds its alias to each element, so the
+                # FROM item must expose the alias as a COLUMN. `_list_sources` carries that
+                # decision — and only that decision — for the correlation/projection rules
+                # below; everything else keeps the row shape it had.
+                _list_sources: set[str] = set()
+                # Element sources whose derived item ALSO exposes the patient key column —
+                # a per-patient stored-list define (`SELECT unnest(...) AS A, __src.patient_id`).
+                # A list LITERAL is in `_list_sources` but NOT here: it has no patient to belong
+                # to, so correlating it would be meaningless.
+                _list_sources_with_patient_key: set[str] = set()
+                _from_items: dict[str, SQLAlias] = {}
+
+                def _register_element_source(src_expr, src_alias):
+                    registered = _element_source_item(
+                        src_expr, src_alias, self.context.definition_meta
+                    )
+                    if registered is None:
+                        return
+                    item, has_patient_key = registered
+                    _list_sources.add(src_alias)
+                    _from_items[src_alias] = item
+                    if has_patient_key:
+                        _list_sources_with_patient_key.add(src_alias)
+                    # The alias IS the element column: reference it bare, never
+                    # `<alias>.resource` / `<alias>.value` (a row column the element
+                    # does not have).
+                    self.context.add_alias(
+                        src_alias,
+                        table_alias=src_alias,
+                        ast_expr=SQLIdentifier(name=src_alias),
+                    )
+
+                if alias:
+                    _register_element_source(source_expr, alias)
+
                 # --- 2. Build a single EXISTS with all secondary sources ---
                 # Only the LAST source carries WHERE/RETURN/LET; intermediate
                 # sources are plain alias+definition wrappers.  Put all secondary
@@ -4757,6 +5929,8 @@ class QueryMixin:
 
                 for _sec in node.source[1:]:
                     _sec_alias, _sec_expr_node = _unwrap_source(_sec)
+                    # WP-20/WP-34/WP-36: see the single-source branch.
+                    _sec_expr_node = self._list_cast_source(_sec_expr_node, inline=True) or _sec_expr_node
 
                     # Build FROM expression for this secondary source
                     if isinstance(_sec_expr_node, Identifier) and _sec_expr_node.name in self.context._definition_names:
@@ -4780,6 +5954,8 @@ class QueryMixin:
                             _sec_from_sql = SQLFunctionCall(name="unnest", args=[_sec_from_sql])
 
                     _sec_infos.append((_sec_alias, _sec_from_sql, _sec_cte_name, _sec_expr_node))
+                    if _sec_alias:
+                        _register_element_source(_sec_from_sql, _sec_alias)
 
                 # Save multi-source info for aggregate handler
                 _multi_source_info.append((alias, source_expr))
@@ -4807,6 +5983,16 @@ class QueryMixin:
                     _multi_return_alias_is_let = False
                     try:
                         for _sa, _, _scn, _ in _sec_infos:
+                            if _sa in _list_sources:
+                                # FHIR4-96: an element source's alias is the element column
+                                # itself; registering it as a CTE row would make `<alias>`
+                                # read `<alias>.value` / `<alias>.resource`.
+                                self.context.add_alias(
+                                    _sa,
+                                    table_alias=_sa,
+                                    ast_expr=SQLIdentifier(name=_sa),
+                                )
+                                continue
                             self.context.add_alias(
                                 _sa, table_alias=_sa, cte_name=_scn,
                             )
@@ -4853,32 +6039,93 @@ class QueryMixin:
                     # Build FROM clause: first secondary, then CROSS JOINs
                     _outer_alias = alias or self.context.resource_alias or "_pt"
                     _first_alias, _first_from, _, _ = _sec_infos[0]
-                    _from_clause = SQLAlias(expr=_first_from, alias=_first_alias)
+                    _from_clause = _from_items.get(
+                        _first_alias, SQLAlias(expr=_first_from, alias=_first_alias)
+                    )
                     _joins: list = []
                     for _sa, _sf, _, _ in _sec_infos[1:]:
                         _joins.append(SQLJoin(
                             join_type="CROSS JOIN",
-                            table=SQLAlias(expr=_sf, alias=_sa),
+                            table=_from_items.get(_sa, SQLAlias(expr=_sf, alias=_sa)),
                             on_condition=None,
                         ))
 
-                    # Patient-id correlations — skip for list literal sources
-                    _all_list_sources = isinstance(_pi_expr, _ListExpr) and all(
-                        isinstance(info[3], _ListExpr) for info in _sec_infos
+                    # Patient-id correlations — never for a source WITHOUT a patient key
+                    # (FHIR4-98, FHIR4-96, WP-35). `<alias>.patient_id` is a ROW column reference:
+                    # a list source's alias names the unnested ELEMENT, so the predicate can only
+                    # bind when the element item ALSO carries the key column — i.e. when the source
+                    # is a per-patient stored-list DEFINE (`_element_source_item` keeps
+                    # `__src.patient_id` for exactly that reason). A list LITERAL has no patient to
+                    # belong to and gets no predicate.
+                    #
+                    # WP-35: EVERY key-carrying source is tied to the FIRST such source. A
+                    # multi-source query over two per-patient lists with no tie between them is a
+                    # CROSS-PATIENT LEAK — `from "G" Y, "Ids" Z return Y` (navigation define x
+                    # element-rows define) answered every name of every patient. The parent commit
+                    # had this tie (`Z.patient_id = Y.patient_id`); FHIR4-96 dropped it when the
+                    # primary list source started lowering through an element item (whose alias
+                    # then looked like a pure element), and FHIR4-92 turned the loud symptom into
+                    # a silent wrong answer. The rows x rows shape is unchanged: the first key
+                    # source is the primary there, so the emitted predicates are byte-identical.
+                    _source_asts = [(alias, _pi_expr)] + [
+                        (info[0], info[3]) for info in _sec_infos
+                    ]
+
+                    def _source_has_patient_key(source_alias, ast):
+                        if not source_alias:
+                            return False
+                        if source_alias in _list_sources:
+                            return source_alias in _list_sources_with_patient_key
+                        return not isinstance(ast, _ListExpr)
+
+                    _all_list_sources = bool(alias) and all(
+                        source_alias in _list_sources
+                        for source_alias in [alias] + [info[0] for info in _sec_infos]
+                    )
+                    # The alias that supplies patient_id: the first ROWS-shaped source. None
+                    # when every source contributes elements, in which case the select is
+                    # patient-independent and nothing may be correlated to `<list>.patient_id`.
+                    _row_party = next(
+                        (
+                            source_alias
+                            for source_alias in [alias] + [info[0] for info in _sec_infos]
+                            if source_alias and source_alias not in _list_sources
+                        ),
+                        None,
+                    )
+                    # WP-35: the correlation ANCHOR — the first source that actually exposes a
+                    # `patient_id` column, whether it is a rows source or a per-patient list
+                    # source. None when no source belongs to a patient at all.
+                    _key_aliases = [
+                        source_alias
+                        for source_alias, source_ast in _source_asts
+                        if _source_has_patient_key(source_alias, source_ast)
+                    ]
+                    _patient_key_party = _key_aliases[0] if _key_aliases else None
+                    _aggregate_over_list_primary = (
+                        _source_contributes_a_list(
+                            source_expr, _pi_expr, self.context.definition_meta
+                        )
+                        and getattr(node, "aggregate", None) is not None
                     )
                     _conds: list = []
                     if _sec_where_sql and not (
                         isinstance(_sec_where_sql, SQLLiteral) and _sec_where_sql.value is True
                     ):
                         _conds.append(_sec_where_sql)
-                    if not _all_list_sources:
-                        for _sa, _, _, _ast_expr in _sec_infos:
-                            if not isinstance(_ast_expr, _ListExpr):
-                                _conds.append(SQLBinaryOp(
-                                    left=SQLQualifiedIdentifier(parts=[_sa, "patient_id"]),
-                                    operator="=",
-                                    right=SQLQualifiedIdentifier(parts=[_outer_alias, "patient_id"]),
-                                ))
+                    if not _aggregate_over_list_primary:
+                        for _sa, _sa_ast in _source_asts[1:]:
+                            if not _source_has_patient_key(_sa, _sa_ast):
+                                continue
+                            if _sa == _patient_key_party:
+                                continue
+                            _conds.append(SQLBinaryOp(
+                                left=SQLQualifiedIdentifier(parts=[_sa, "patient_id"]),
+                                operator="=",
+                                right=SQLQualifiedIdentifier(
+                                    parts=[_patient_key_party, "patient_id"]
+                                ),
+                            ))
                     if _conds:
                         _full_cond = _conds[0]
                         for _c in _conds[1:]:
@@ -4901,24 +6148,37 @@ class QueryMixin:
                         if _multi_return_sql is None:
                             # Alias return (e.g., `return GlucoseTest`): project that alias's correct column
                             # Determine if the alias's CTE uses 'resource' or 'value' column
-                            _ret_col = "resource"
-                            # Check primary source first
-                            if _multi_return_alias == alias and isinstance(_pi_expr, Identifier) and _pi_expr.name in self.context._definition_names:
-                                _ret_col = self._get_definition_value_column(_pi_expr.name)
+                            if _multi_return_alias in _list_sources:
+                                # FHIR4-96: an ELEMENT source's alias IS the element column;
+                                # `<alias>.resource` / `<alias>.value` are row columns the
+                                # element does not have.
+                                _multi_return_sql = SQLIdentifier(name=_multi_return_alias)
+                                _multi_return_output_alias = "value"
                             else:
-                                # Check secondary sources
-                                for _sa, _, _scn, _ in _sec_infos:
-                                    if _sa == _multi_return_alias and _scn:
-                                        _ret_col = self._get_definition_value_column(_scn)
-                                        break
-                            _multi_return_sql = SQLQualifiedIdentifier(parts=[_multi_return_alias, _ret_col])
-                            _multi_return_output_alias = _ret_col
+                                _ret_col = "resource"
+                                # Check primary source first
+                                if _multi_return_alias == alias and isinstance(_pi_expr, Identifier) and _pi_expr.name in self.context._definition_names:
+                                    _ret_col = self._get_definition_value_column(_pi_expr.name)
+                                else:
+                                    # Check secondary sources
+                                    for _sa, _, _scn, _ in _sec_infos:
+                                        if _sa == _multi_return_alias and _scn:
+                                            _ret_col = self._get_definition_value_column(_scn)
+                                            break
+                                _multi_return_sql = SQLQualifiedIdentifier(parts=[_multi_return_alias, _ret_col])
+                                _multi_return_output_alias = _ret_col
 
-                        _prim_from = source_expr.from_clause if isinstance(source_expr, SQLSelect) else (
-                            SQLAlias(expr=source_expr, alias=alias) if alias else source_expr
+                        _prim_from = _from_items.get(alias) or (
+                            source_expr.from_clause if isinstance(source_expr, SQLSelect) else (
+                                SQLAlias(expr=source_expr, alias=alias) if alias else source_expr
+                            )
                         )
-                        _prim_where = source_expr.where if isinstance(source_expr, SQLSelect) else None
-                        _prim_joins = source_expr.joins if isinstance(source_expr, SQLSelect) else None
+                        _prim_where = None if alias in _from_items else (
+                            source_expr.where if isinstance(source_expr, SQLSelect) else None
+                        )
+                        _prim_joins = None if alias in _from_items else (
+                            source_expr.joins if isinstance(source_expr, SQLSelect) else None
+                        )
 
                         # Add primary→secondary CROSS JOINs
                         _all_joins = list(_prim_joins or [])
@@ -4942,14 +6202,41 @@ class QueryMixin:
                                 alias=_multi_return_output_alias,
                             ),
                         ]
-                        if not _all_list_sources:
-                            _columns.insert(0, SQLQualifiedIdentifier(parts=[_outer_alias, "patient_id"]))
+                        # FHIR4-96: patient_id comes from a ROW source. A list source has no
+                        # such column, so a list primary takes it from the first rows-sourced
+                        # peer; when EVERY source is a list the select is patient-independent
+                        # and CTEManager cross-joins _patients for it.
+                        # WP-35: ... unless the list source is a PER-PATIENT one, whose element
+                        # item does carry the key; then it is a legitimate key party (and it is
+                        # the anchor the other sources are tied to).
+                        _patient_id_alias = _outer_alias
+                        if _patient_id_alias in _list_sources:
+                            _patient_id_alias = _row_party or _patient_key_party
+                        if _patient_id_alias is not None:
+                            _columns.insert(0, SQLQualifiedIdentifier(parts=[_patient_id_alias, "patient_id"]))
 
                         source_expr = SQLSelect(
                             columns=_columns,
                             from_clause=_prim_from,
                             where=_full_cond,
                             joins=_all_joins if _all_joins else None,
+                            # FHIR4-48: CQL 1.5 §Query — `return` (without
+                            # `all`) ELIMINATES DUPLICATE TUPLE RESULTS. A
+                            # multi-source query yields one tuple per CROSS
+                            # JOIN combination, so `from E Encounter48Hours,
+                            # [Obs: Creatinine] Test ... return Encounter48Hours`
+                            # produced ONE ROW PER TEST for the same encounter.
+                            # Downstream that made the definition (and every
+                            # promoted function CTE derived from it) non-unique
+                            # on (patient_id, resource), so CMS832's
+                            # `(SELECT value FROM "fn" WHERE patient_id AND
+                            # _row_key)` lookups returned several rows and the
+                            # measure raised DuckDB's default
+                            # scalar-subquery error. `return all` and queries
+                            # with no return clause are untouched, and the
+                            # implicit default stays ROOT-scoped (a nested
+                            # DISTINCT leaks into scalar property extractions).
+                            distinct=self._return_clause_is_distinct(node),
                         )
                     elif _all_list_sources:
                         # No return clause + all list-literal sources: return
@@ -4963,8 +6250,9 @@ class QueryMixin:
                         #     CROSS JOIN (SELECT unnest AS B FROM unnest([5,6])) _t1
                         #     ORDER BY A, B
                         #   ) t)
-                        # Each unnest source is wrapped in a subquery that renames
-                        # the DuckDB ``unnest`` column to the CQL alias name.
+                        # Each unnest source is exposed as a subquery whose ELEMENT column
+                        # carries the CQL alias name (FHIR4-96: the element source item
+                        # already does this; the literal wrap below is the same shape).
                         # ORDER BY ensures deterministic cross-product ordering.
                         _json_obj_args: list = []
                         _all_aliases = [alias] + [si[0] for si in _sec_infos]
@@ -4986,7 +6274,9 @@ class QueryMixin:
                             )],
                             from_clause=_prim_inner,
                         ))
-                        _prim_from_t = SQLAlias(expr=_prim_wrapped, alias="_t0")
+                        _prim_from_t = _from_items.get(alias) or SQLAlias(
+                            expr=_prim_wrapped, alias="_t0"
+                        )
                         # Wrap each secondary unnest similarly
                         _all_joins_t: list = []
                         for _idx, (_sa, _sf, _, _) in enumerate(_sec_infos):
@@ -4999,7 +6289,9 @@ class QueryMixin:
                             ))
                             _all_joins_t.append(SQLJoin(
                                 join_type="CROSS JOIN",
-                                table=SQLAlias(expr=_sec_wrapped, alias=f"_t{_idx + 1}"),
+                                table=_from_items.get(_sa) or SQLAlias(
+                                    expr=_sec_wrapped, alias=f"_t{_idx + 1}"
+                                ),
                                 on_condition=None,
                             ))
                         # Inner SELECT: rows with tuple JSON, ordered by aliases
@@ -5024,31 +6316,39 @@ class QueryMixin:
                             ),
                         ))
                     else:
-                        # No return clause + resource sources: use EXISTS pattern
-                        _exists_sub = SQLSubquery(query=SQLSelect(
-                            columns=[SQLLiteral(value=1)],
-                            from_clause=_from_clause,
-                            where=_full_cond,
-                            joins=_joins if _joins else None,
-                        ))
-                        _exists_expr = SQLExists(subquery=_exists_sub)
+                        # No return clause + resource sources: use EXISTS pattern. An AGGREGATE
+                        # query is the exception (FHIR4-98): the fold cross-joins the sources
+                        # itself, so there is no primary ROW for an EXISTS to filter — and for a
+                        # LIST primary the wrapper is not merely useless, it is damage: the
+                        # wrapper's WHERE is pushed into the primary's derived subquery IN PLACE,
+                        # and that subquery is the SAME object the fold holds in
+                        # `_multi_source_info`, so the fold stops recognising a plain definition
+                        # table and binder-fails (`Subquery returns 2 columns`).
+                        if not _aggregate_over_list_primary:
+                            _exists_sub = SQLSubquery(query=SQLSelect(
+                                columns=[SQLLiteral(value=1)],
+                                from_clause=_from_clause,
+                                where=_full_cond,
+                                joins=_joins if _joins else None,
+                            ))
+                            _exists_expr = SQLExists(subquery=_exists_sub)
 
-                        if isinstance(source_expr, SQLSelect):
-                            source_expr = SQLSelect(
-                                columns=source_expr.columns,
-                                from_clause=source_expr.from_clause,
-                                where=(
-                                    SQLBinaryOp(left=source_expr.where, operator="AND", right=_exists_expr)
-                                    if source_expr.where else _exists_expr
-                                ),
-                                joins=source_expr.joins,
-                            )
-                        else:
-                            source_expr = SQLSelect(
-                                columns=[SQLIdentifier(name="*")],
-                                from_clause=SQLAlias(expr=source_expr, alias=alias) if alias else source_expr,
-                                where=_exists_expr,
-                            )
+                            if isinstance(source_expr, SQLSelect):
+                                source_expr = SQLSelect(
+                                    columns=source_expr.columns,
+                                    from_clause=source_expr.from_clause,
+                                    where=(
+                                        SQLBinaryOp(left=source_expr.where, operator="AND", right=_exists_expr)
+                                        if source_expr.where else _exists_expr
+                                    ),
+                                    joins=source_expr.joins,
+                                )
+                            else:
+                                source_expr = SQLSelect(
+                                    columns=[SQLIdentifier(name="*")],
+                                    from_clause=SQLAlias(expr=source_expr, alias=alias) if alias else source_expr,
+                                    where=_exists_expr,
+                                )
                 _multi_source_done = True
         else:
             # Single source
@@ -5065,6 +6365,18 @@ class QueryMixin:
             else:
                 source_expr_node = source_node
                 source_alias = getattr(source_node, 'alias', None)
+
+            # WP-20/WP-34: a conforming `X as List<T>` IS `X` — on a list-typed
+            # define reference, and on an inline navigation the schema types as a
+            # list. As a QUERY SOURCE the cast must take the bare source's own
+            # element iteration. Lowered to its list VALUE (a one-row lookup) the
+            # query reads one row per patient instead of the elements, and
+            # `Count(from ("G" as List<String>) Y return Y)` answers 1 for everyone.
+            # Lowered to the inline cast's own SQL (`from_json(fhirpath(…))`, a shape
+            # the return path does not know as a list source) a `where` was dropped
+            # silently (WP-36). A non-conforming cast becomes a typed-null source; a
+            # strict `cast` is left alone because it has to raise.
+            source_expr_node = self._list_cast_source(source_expr_node, inline=True) or source_expr_node
 
             source_name = getattr(source_expr_node, 'name', None)
 
@@ -5132,6 +6444,15 @@ class QueryMixin:
                         source_expr_node,
                     )
                     alias = source_alias
+                    # FHIR4-60: the inlined argument lowered to a one-row
+                    # scalar LIST projection instead of a row/table source
+                    # (FHIRCommon.verified's `conditions C where ...` body over
+                    # a fluent-call argument). Iterate its ELEMENTS, exactly as
+                    # the list-literal / nested-query / Children() sources do.
+                    if self._should_iterate_list_source(node, source_expr, alias):
+                        return self._translate_query_over_list_source(
+                            node, source_expr, alias, usage, source_expr_node,
+                        )
             else:
                 # Check for backbone array property on a definition
                 _bb_done = self._try_backbone_array_on_definition(
@@ -5203,7 +6524,11 @@ class QueryMixin:
                     # proper alias binding when the query has WHERE/RETURN that
                     # reference the iteration variable.  Only wrap when the
                     # query actually uses the alias in a filter or projection.
-                    if isinstance(source_expr, SQLArray) and alias and (node.where or node.return_clause):
+                    if (
+                        _is_list_value_source_sql(source_expr)
+                        and alias
+                        and (node.where or node.return_clause)
+                    ):
                         _unnest_call = SQLFunctionCall(name="unnest", args=[source_expr])
                         _inner = SQLSelect(columns=[SQLAlias(expr=_unnest_call, alias=alias)])
                         source_expr = SQLSelect(
@@ -5238,6 +6563,16 @@ class QueryMixin:
                         )
                         self.context.add_alias(alias, table_alias=alias)
                         self.context._alias_source_asts[alias] = source_expr_node
+                    elif self._should_iterate_list_source(node, source_expr, alias):
+                        # FHIR4-60: the source lowers to a one-row scalar LIST
+                        # projection (`(SELECT list(<elem>) FROM ... )`). CQL
+                        # 1.5 §Query iterates ELEMENTS, so the alias must bind
+                        # per element; binding it to the list itself made every
+                        # `<alias>.<prop>` a list-valued
+                        # `fhirpath_text(JSON[], ...)` call (BinderException).
+                        return self._translate_query_over_list_source(
+                            node, source_expr, alias, usage, source_expr_node,
+                        )
 
         # Register alias in context for property access
         # Store the source SQL expression so property access can use it
@@ -5534,7 +6869,52 @@ class QueryMixin:
                     inner_query = source_expr
                     if isinstance(inner_query, SQLSubquery):
                         inner_query = inner_query.query
-                    if isinstance(inner_query, SQLSelect) and inner_query.where:
+                    # Nested query source whose projection is a computed VALUE
+                    # (e.g., ``[X] x return e a where a is T``): the alias binds
+                    # to each element VALUE (CQL 1.5 §Query), so preserve the
+                    # inner projection instead of flattening to
+                    # ``SELECT * FROM <cte>`` which silently discards the
+                    # return expression.  Row-shaped projections
+                    # (``*``/``.resource``) keep the flatten.
+                    #
+                    # FHIR4-66/68: this detection must run BEFORE the
+                    # ``inner_query.where`` branch below.  An inner WHERE made
+                    # that branch win and wrap the value projection in a
+                    # derived table (``SELECT * FROM (<projection>) AS X``),
+                    # whose column is unnamed and whose patient correlation then
+                    # addressed the derived alias (``X.patient_id``) —
+                    # ``Binder Error: Referenced table "X" not found``.
+                    _proj_sel = inner_query if isinstance(inner_query, SQLSelect) else None
+                    _is_value_projection, _proj_first = self._value_projection_column(_proj_sel)
+                    if (
+                        _is_value_projection
+                        and isinstance(_proj_sel.from_clause, SQLAlias)
+                        and _proj_sel.from_clause.alias
+                    ):
+                        result = SQLSelect(
+                            columns=[
+                                SQLAlias(expr=_proj_first, alias=alias),
+                            ],
+                            from_clause=_proj_sel.from_clause,
+                            where=_proj_sel.where,
+                            joins=_proj_sel.joins,
+                            group_by=_proj_sel.group_by,
+                            having=_proj_sel.having,
+                            order_by=_proj_sel.order_by,
+                            limit=_proj_sel.limit,
+                            distinct=_proj_sel.distinct,
+                        )
+                        # WP-25: the inner FROM alias is KEPT here, so the outer alias
+                        # names the element while the row (and its patient_id) is the
+                        # inner alias's — record that for every correlation that must
+                        # reach the row's patient (the context-resource navigation).
+                        self._bind_value_projection_alias(
+                            alias,
+                            _proj_first,
+                            source_expr_node,
+                            row_alias=self._flattened_source_row_alias(_proj_sel),
+                        )
+                    elif isinstance(inner_query, SQLSelect) and inner_query.where:
                         result = SQLSelect(
                             columns=[SQLIdentifier(name="*")],
                             from_clause=SQLAlias(
@@ -5548,59 +6928,15 @@ class QueryMixin:
                         # 2-column scalar subquery and loses correlation).
                         self.context.add_alias(alias, table_alias=alias, cte_name=provisional_cte_name)
                     else:
-                        # Nested query source whose projection is a computed
-                        # value (e.g., ``[X] x return e a where a is T``): the
-                        # alias binds to each element VALUE (CQL 1.5 §Query),
-                        # so preserve the inner projection instead of
-                        # flattening to ``SELECT * FROM <cte>`` which silently
-                        # discards the return expression.  Row-shaped
-                        # projections (``*``/``.resource``) keep the flatten.
-                        _proj_sel = inner_query if isinstance(inner_query, SQLSelect) else None
-                        _is_value_projection = False
-                        _proj_first = None
-                        if _proj_sel is not None and _proj_sel.columns:
-                            _c0 = _proj_sel.columns[0]
-                            _c0e = _c0.expr if isinstance(_c0, SQLAlias) else _c0
-                            _proj_first = _c0e
-                            _is_row_shape = (
-                                isinstance(_c0e, SQLIdentifier)
-                                and _c0e.name in ("*", "resource")
-                            ) or (
-                                isinstance(_c0e, SQLQualifiedIdentifier)
-                                and _c0e.parts
-                                and _c0e.parts[-1] == "resource"
+                        # Use the first placeholder as the FROM source
+                        result = SQLSelect(
+                            columns=[SQLIdentifier(name="*")],
+                            from_clause=SQLAlias(
+                                expr=inner_placeholder,
+                                alias=alias
                             )
-                            _is_value_projection = not _is_row_shape
-                        if (
-                            _is_value_projection
-                            and isinstance(_proj_sel.from_clause, SQLAlias)
-                            and _proj_sel.from_clause.alias
-                        ):
-                            result = SQLSelect(
-                                columns=[
-                                    SQLAlias(expr=_proj_first, alias=alias),
-                                ],
-                                from_clause=_proj_sel.from_clause,
-                                where=_proj_sel.where,
-                                joins=_proj_sel.joins,
-                                group_by=_proj_sel.group_by,
-                                having=_proj_sel.having,
-                                order_by=_proj_sel.order_by,
-                                limit=_proj_sel.limit,
-                                distinct=_proj_sel.distinct,
-                            )
-                            self.context.add_alias(alias, table_alias=alias)
-                            self.context._alias_source_asts[alias] = source_expr_node
-                        else:
-                            # Use the first placeholder as the FROM source
-                            result = SQLSelect(
-                                columns=[SQLIdentifier(name="*")],
-                                from_clause=SQLAlias(
-                                    expr=inner_placeholder,
-                                    alias=alias
-                                )
-                            )
-                            self.context.add_alias(alias, table_alias=alias, cte_name=provisional_cte_name)
+                        )
+                        self.context.add_alias(alias, table_alias=alias, cte_name=provisional_cte_name)
                 else:
                     cte_key = _extract_cte_name(source_expr)
                     result = SQLSelect(
@@ -5634,6 +6970,7 @@ class QueryMixin:
                         _inner_sel = source_expr
                     elif isinstance(source_expr, SQLSubquery) and isinstance(source_expr.query, SQLSelect):
                         _inner_sel = source_expr.query
+                    _vp_bind = None
                     if _inner_sel is not None and not (
                         len(_inner_sel.columns) == 1
                         and isinstance(_inner_sel.columns[0], SQLIdentifier)
@@ -5657,6 +6994,23 @@ class QueryMixin:
                             _cols = [replace_qualified_alias(c, _old_alias, alias) for c in _cols]
                             if _where is not None:
                                 _where = replace_qualified_alias(_where, _old_alias, alias)
+                        # FHIR4-66/68: a single computed VALUE column makes the
+                        # alias denote that VALUE (CQL 1.5 §Query), so bind it to
+                        # the expression.  Without this, `X` addressed a resource
+                        # row (`X.resource = 'c2'` — Conversion Error on the JSON
+                        # cast) and any reference was renamed out of existence by
+                        # the definition wrap.  The projection keeps its authored
+                        # (unnamed) spelling: the column name is never what
+                        # downstream SQL refers to.  A BARE column projection is
+                        # left on this path's own registration (it has no row
+                        # scope to navigate from).
+                        _vp_is_value, _ = self._value_projection_column(_inner_sel)
+                        if _vp_is_value and len(_cols) == 1:
+                            _vp_col = (
+                                _cols[0].expr if isinstance(_cols[0], SQLAlias) else _cols[0]
+                            )
+                            if not isinstance(_vp_col, SQLIdentifier):
+                                _vp_bind = _vp_col
                         result = SQLSelect(
                             columns=_cols,
                             from_clause=from_clause,
@@ -5671,13 +7025,16 @@ class QueryMixin:
                                 alias=alias
                             )
                         )
-                    # Preserve ast_expr from any prior registration so that
-                    # computed return-clause expressions (e.g., intervals from
-                    # inner query return clauses) remain accessible when the
-                    # alias is later referenced in temporal operators.
-                    _prev_sym = self.context.lookup_symbol(alias)
-                    _prev_ast = getattr(_prev_sym, 'ast_expr', None) if _prev_sym else None
-                    self.context.add_alias(alias, table_alias=alias, cte_name=cte_name, ast_expr=_prev_ast)
+                    if _vp_bind is not None:
+                        self._bind_value_projection_alias(alias, _vp_bind, source_expr_node)
+                    else:
+                        # Preserve ast_expr from any prior registration so that
+                        # computed return-clause expressions (e.g., intervals from
+                        # inner query return clauses) remain accessible when the
+                        # alias is later referenced in temporal operators.
+                        _prev_sym = self.context.lookup_symbol(alias)
+                        _prev_ast = getattr(_prev_sym, 'ast_expr', None) if _prev_sym else None
+                        self.context.add_alias(alias, table_alias=alias, cte_name=cte_name, ast_expr=_prev_ast)
 
         # Set resource_alias so scalar subquery correlations (e.g., patient_id)
         # reference the correct outer alias instead of hardcoded "_pt".
@@ -6585,33 +7942,11 @@ class QueryMixin:
 
             if not _did_list_transform:
                 return_expr = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
-                # Only the definition ROOT query can apply return-distinct
-                # safely: it materialises into a CTE (`SELECT DISTINCT
-                # patient_id, value`). A nested query select keeps its DISTINCT
-                # when its alias is inlined, and that leaks into scalar property
-                # extractions — `intervalStart((SELECT DISTINCT …))` over a
-                # multi-row set changes shape and breaks `with … such that`
-                # correlation (CMS56 54/58, QI gate 46/47).
-                _cur_def = getattr(self.context, "_current_definition", None)
-                _root_ast = (
-                    getattr(self.context, "_definition_cql_asts", {}).get(_cur_def)
-                    if _cur_def
-                    else None
-                )
-                _is_def_root = _root_ast is node
-                # Explicit `return distinct` ALWAYS de-duplicates, even nested
-                # (CMS506 counts distinct opioid medications inside a where
-                # clause: suppressing it counted duplicates and flipped the
-                # numerator on). The IMPLICIT default of plain `return` is only
-                # applied at a definition root, where it materialises into a CTE
-                # and cannot leak DISTINCT into scalar property extractions
-                # (CMS56 54/58 otherwise).
-                _return_distinct = bool(
-                    getattr(node.return_clause, 'explicit_distinct', False)
-                ) or (
-                    bool(getattr(node.return_clause, 'distinct', False))
-                    and _is_def_root
-                )
+                # `return` de-duplicates unless spelled `return all`; the
+                # implicit default is root-scoped (see
+                # `_return_clause_is_distinct` for why a nested DISTINCT is
+                # unsafe).
+                _return_distinct = self._return_clause_is_distinct(node)
                 # When early_list_transform is active, result is a lambda
                 # parameter placeholder (e.g., _lt_DayNumber).  The return
                 # expression already references the parameter directly, so
@@ -6813,8 +8148,24 @@ class QueryMixin:
                     return SQLIdentifier(name=_sort_ident_name)
                 if _sort_ident_name and _sort_ident_name in self.context.let_variables:
                     return self.context.let_variables[_sort_ident_name]
+                if (
+                    _sort_ident_name
+                    and isinstance(result, SQLSelect)
+                    and result.columns
+                ):
+                    _tuple_key = _sort_key_of_tuple_projection(result, _sort_ident_name)
+                    if _tuple_key is not None:
+                        return _tuple_key
                 if not _sort_ident_name:
                     return self.translate(sort_item.expression, usage=ExprUsage.SCALAR)
+                # WP-23: a sort key that names a define whose navigation holds ONE element
+                # (`sort by "Gen"`, `define Gen: Patient.gender`) is that navigation, exactly as
+                # the inline spelling is. It used to reach the line below and the sort was dropped
+                # without a word: invisible while the key is one value per patient (every row of a
+                # patient ties), a wrong order as soon as such a key was the query's only order.
+                _scalar_navigation = self._as_scalar_navigation(sort_item.expression)
+                if _scalar_navigation is not None:
+                    return self.translate(_scalar_navigation, usage=ExprUsage.SCALAR)
                 return None  # simple identifier not in columns or let variables
 
             _order_items = []
@@ -6831,6 +8182,8 @@ class QueryMixin:
                 # full clause set (joins/group_by/having/limit/distinct) —
                 # the old reconstruction dropped them.
                 if _order_items:
+                    # Ties on the sort key are broken by the resource id (WP-6).
+                    _order_items = _order_items + self._sort_tie_break(node, result)
                     result = SQLSelect(
                         columns=result.columns,
                         from_clause=result.from_clause,
@@ -6872,14 +8225,13 @@ class QueryMixin:
             _agg_element_is_json = False
 
             def _fold_marker_swap(node):
-                """Replace RetrievePlaceholder nodes with text markers.
+                """Replace every RetrievePlaceholder below ``node`` with a text marker.
 
-                The fold branches below serialize source expressions to raw
-                SQL strings, which cannot carry unresolved placeholders. The
-                real placeholder stays registered on the context so Phase 1/2
-                builds its retrieve CTE; the final SQL assembly substitutes
-                the marker text with the quoted CTE name (CMS136 aggregate
-                over an inlined parenthesized retrieve).
+                The fold branches below serialize source expressions to raw SQL strings,
+                which cannot carry unresolved placeholders. The walk is generic (every field
+                of every node below the source): the first version enumerated node types by
+                hand and left a placeholder untouched whenever it sat under one it did not
+                know, such as the ``EXISTS`` of a ``with ... such that`` clause.
                 """
                 if isinstance(node, RetrievePlaceholder):
                     if not hasattr(self.context, "_fold_marker_placeholders"):
@@ -6890,30 +8242,104 @@ class QueryMixin:
                             return SQLIdentifier(name=f"__f4ds_ph_{_i}__")
                     reg.append(node)
                     return SQLIdentifier(name=f"__f4ds_ph_{len(reg) - 1}__")
-                if isinstance(node, SQLFunctionCall):
-                    return SQLFunctionCall(
-                        name=node.name,
-                        args=[_fold_marker_swap(a) for a in node.args],
+                if isinstance(node, list):
+                    return [_fold_marker_swap(item) for item in node]
+                if isinstance(node, tuple):
+                    return tuple(_fold_marker_swap(item) for item in node)
+                if isinstance(node, dict):
+                    return {key: _fold_marker_swap(value) for key, value in node.items()}
+                if not dataclasses.is_dataclass(node):
+                    return node
+                # A shallow copy keeps every field (and every clause of a select); only the
+                # children that hold a placeholder are replaced.
+                swapped = copy.copy(node)
+                for field, value in vars(swapped).items():
+                    setattr(swapped, field, _fold_marker_swap(value))
+                return swapped
+
+            def _fold_rows_source_table(node):
+                """The FROM text of a rows-shaped fold source, else None (FHIR4-78).
+
+                A retrieve is an unresolved placeholder swapped for a ``__f4ds_ph_N__`` marker
+                (Phase 2 turns the marker into the quoted CTE name); a resource-rows define
+                alias is ``SELECT * FROM "Define" AS a``. Lists and scalars answer None.
+                """
+                if isinstance(node, SQLIdentifier) and node.name.startswith("__f4ds_ph_"):
+                    return node.name
+                if (
+                    isinstance(node, SQLSelect)
+                    and not node.joins
+                    and node.where is None
+                    and len(node.columns) == 1
+                    and isinstance(node.columns[0], SQLIdentifier)
+                    and node.columns[0].name == "*"
+                    and isinstance(node.from_clause, SQLAlias)
+                    and isinstance(node.from_clause.expr, (SQLIdentifier, SQLQualifiedIdentifier))
+                ):
+                    return node.from_clause.expr.to_sql()
+                return None
+
+            def _fold_let_levels(source_aliases, base_from):
+                """Translate the query's LET clauses, one derived-table level each (FHIR4-77).
+
+                ``base_from`` is the per-row source as a FROM item whose alias is ``__l0``.
+                A let reads the source aliases and the lets before it as COLUMNS of its own
+                level. Returns ``[(alias, level)]`` in clause order and the FROM item that
+                exposes every source column and every let.
+                """
+                _lets = []
+                _from = base_from
+                for _i, _let in enumerate(getattr(node, "let_clauses", None) or [], start=1):
+                    _level = f"__l{_i - 1}"
+                    self.context.push_scope()
+                    try:
+                        for _name in list(source_aliases) + [a for a, _ in _lets]:
+                            self.context.add_alias(
+                                _name, ast_expr=SQLQualifiedIdentifier(parts=[_level, _name])
+                            )
+                        _expr = _fold_marker_swap(
+                            self.translate(_let.expression, usage=ExprUsage.SCALAR)
+                        )
+                    finally:
+                        self.context.pop_scope()
+                    _from = (
+                        f'(SELECT {_level}.*, ({_expr.to_sql()}) AS "{_let.alias}" '
+                        f"FROM {_from}) AS __l{_i}"
                     )
-                if isinstance(node, SQLCast):
-                    return SQLCast(
-                        expression=_fold_marker_swap(node.expression),
-                        target_type=node.target_type,
-                    )
-                if isinstance(node, SQLSubquery):
-                    return SQLSubquery(query=_fold_marker_swap(node.query))
-                if isinstance(node, SQLSelect):
-                    return SQLSelect(
-                        columns=[_fold_marker_swap(c) for c in node.columns] if node.columns else node.columns,
-                        from_clause=_fold_marker_swap(node.from_clause) if node.from_clause else node.from_clause,
-                        where=_fold_marker_swap(node.where) if node.where else node.where,
-                    )
-                if isinstance(node, SQLAlias):
-                    return SQLAlias(
-                        expr=_fold_marker_swap(node.expr),
-                        alias=node.alias,
-                    )
-                return node
+                    _lets.append((_let.alias, f"__l{_i}"))
+                return _lets, _from
+
+            def _fold_where_sql(level, names):
+                """The query's WHERE clause as SQL over the columns of ``level``."""
+                if node.where is None:
+                    return None
+                self.context.push_scope()
+                try:
+                    for _name in names:
+                        self.context.add_alias(
+                            _name, ast_expr=SQLQualifiedIdentifier(parts=[level, _name])
+                        )
+                    _where_expr = getattr(node.where, "expression", node.where)
+                    return _demote_audit_struct_to_bool(
+                        self.translate(_where_expr, usage=ExprUsage.BOOLEAN)
+                    ).to_sql()
+                finally:
+                    self.context.pop_scope()
+
+            # FHIR4-86/87: ONE decision about what this fold source contributes as elements.
+            # A definition CTE holds one of three shapes (see `_fold_source_element_sql`);
+            # reading all of them as (patient_id, resource) rows made a stored list a binder
+            # error and a list-valued source a single element. None means "not a definition
+            # table", so the shape rules below still apply.
+            # The enclosing patient alias is the correlation target of every fold source;
+            # the shape branches below keep their own "_pt" spelling.
+            _outer_pid = self.context.patient_alias or "_pt"
+            _fold_plan = _fold_source_element_sql(
+                source_list,
+                self.context.definition_meta,
+                _outer_pid,
+                where_is_reapplied=node.where is not None,
+            )
 
             # Placeholder-shaped rows source (CMS136
             # `([MedicationRequest: "Atomoxetine"]).isMedicationOrder()
@@ -6924,8 +8350,7 @@ class QueryMixin:
             # subquery whose FROM keeps the placeholder as an AST node —
             # Phase 2 discovers it there, builds the retrieve CTE, and
             # resolve_placeholders swaps it in (QA-013 convention).
-            from ..placeholder import contains_placeholder as _contains_ph
-            if isinstance(source_list, RetrievePlaceholder):
+            if _fold_plan is None and isinstance(source_list, RetrievePlaceholder):
                 _outer_pid = "_pt"
                 _row_alias = alias or "__agg_row"
                 _inner = SQLSelect(
@@ -6970,7 +8395,7 @@ class QueryMixin:
             # returns 6 columns - expected 1"). Materialize the per-patient
             # element LIST first: keep the single value column when the
             # query projects one; otherwise fold over the resource column.
-            if (
+            if _fold_plan is None and (
                 isinstance(source_list, SQLFunctionCall)
                 and source_list.name in (
                     "expand", "expand1", "expand_points", "expand_points1",
@@ -6989,7 +8414,7 @@ class QueryMixin:
                 # the _lt_ prefix convention so Property access routes
                 # through fhirpath (consistent with the retrieve fold path).
                 _agg_element_is_json = True
-            elif isinstance(source_list, (SQLSelect, SQLSubquery)):
+            elif _fold_plan is None and isinstance(source_list, (SQLSelect, SQLSubquery)):
                 _sel = source_list.query if isinstance(source_list, SQLSubquery) else source_list
                 if isinstance(_sel, SQLSelect):
                     # Correlate against the outer patient row. NOTE: the
@@ -7021,7 +8446,12 @@ class QueryMixin:
                         # derived table (with-clause chains) BEFORE the
                         # rows-to-list coercion — it references the primary
                         # alias which binds only inside the derived select.
-                        _push_where_into_derived_source(_sel)
+                        # A WHERE on an unnest-derived source stays in the select that
+                        # reads the unnested column: DuckDB rejects
+                        # `SELECT unnest(…) AS X WHERE X > 1` ("UNNEST not supported here"),
+                        # and the fold's list source then binder-failed (FHIR4-77).
+                        if not _select_unnests_only(_sel):
+                            _push_where_into_derived_source(_sel)
                         _coerced = _coerce_query_rows_to_list(source_list)
                         if _coerced is not source_list:
                             source_list = _coerced
@@ -7038,13 +8468,22 @@ class QueryMixin:
                                     and isinstance(_w_from.expr.query, SQLSelect)
                                 ):
                                     _proj = _w_from.expr.query
-                                if _proj is not None:
+                                # A list-literal source (`({1, 2, 3}) X where X > 1
+                                # aggregate …`) has no patient column: correlating it was
+                                # a binder error (FHIR4-77).
+                                if _proj is not None and not _select_unnests_only(_proj):
                                     _proj.where = _patient_correlated_where(
-                                        _proj.where, _row_alias, _outer_pid
+                                        _proj.where,
+                                        _row_source_alias(_proj, _row_alias),
+                                        _outer_pid,
                                     )
+                                elif _proj is not None:
+                                    pass
                                 else:
                                     source_list.query.where = _patient_correlated_where(
-                                        source_list.query.where, _row_alias, _outer_pid
+                                        source_list.query.where,
+                                        _row_source_alias(source_list.query, _row_alias),
+                                        _outer_pid,
                                     )
                     else:
                         # Retrieve/multi-column rows: fold over the resource
@@ -7119,8 +8558,52 @@ class QueryMixin:
                 _all_from_parts = []
                 for idx, (_ms_alias, _ms_from) in enumerate(_multi_source_info):
                     _ms_from = _fold_marker_swap(_ms_from)
+                    # A definition source contributes the elements its metadata declares
+                    # (FHIR4-86/87): a stored list / value rows are LIST-shaped, so every
+                    # ELEMENT joins; only resource rows are a table. Deciding from the SQL
+                    # text wrapped a list-valued define as ONE element, which folded the
+                    # wrong multiplicity with no error (FHIR4-87).
+                    _ms_plan = _fold_source_element_sql(
+                        _ms_from,
+                        self.context.definition_meta,
+                        self.context.patient_alias or "_pt",
+                        where_is_reapplied=node.where is not None,
+                    )
+                    _rows_table = (
+                        None if _ms_plan is not None else _fold_rows_source_table(_ms_from)
+                    )
+                    if _ms_plan is not None:
+                        _arr_sql, _plan_is_json = _ms_plan
+                        _agg_element_is_json = _agg_element_is_json or _plan_is_json
+                    elif _rows_table is not None:
+                        # A retrieve or a resource-rows define is a TABLE (patient_id,
+                        # resource), not a list. Its elements are the patient's resources
+                        # as JSON text, as in the single-source rows path; wrapped in a
+                        # single-element array it used to be a binder error (FHIR4-78).
+                        _row = f"__ms{idx}"
+                        _elements = SQLFunctionCall(
+                            name="list_transform",
+                            args=[
+                                SQLFunctionCall(
+                                    name="list",
+                                    args=[SQLQualifiedIdentifier(parts=[_row, "resource"])],
+                                ),
+                                SQLLambda(
+                                    param="__agg_e",
+                                    body=SQLCast(
+                                        expression=SQLIdentifier(name="__agg_e"),
+                                        target_type="VARCHAR",
+                                    ),
+                                ),
+                            ],
+                        )
+                        _arr_sql = (
+                            f"(SELECT COALESCE({_elements.to_sql()}, []) "
+                            f"FROM {_rows_table} AS {_row} "
+                            f"WHERE {_patient_correlated_where(None, _row, _outer_pid).to_sql()})"
+                        )
                     # Extract the array expression for proper column-named unnest
-                    if isinstance(_ms_from, SQLFunctionCall) and _ms_from.name == "unnest":
+                    elif isinstance(_ms_from, SQLFunctionCall) and _ms_from.name == "unnest":
                         _arr_sql = _ms_from.args[0].to_sql()
                     elif isinstance(_ms_from, SQLArray):
                         _arr_sql = _ms_from.to_sql()
@@ -7133,17 +8616,50 @@ class QueryMixin:
                 _distinct_kw = "DISTINCT " if agg.distinct else ""
                 _all_aliases = [a for a, _ in _multi_source_info]
 
-                # Translate the aggregate body with proper alias mappings
+                # Translate the aggregate body with proper alias mappings. Each
+                # source alias is the working table's column that holds the
+                # element of the current step (a plain column reference).
+                _cur_cols = [f"__c{idx}" for idx in range(len(_multi_source_info))]
+
+                # The query's WHERE and LET clauses apply to the cross-joined rows before
+                # the fold sees them. The WHERE used to be dropped here, so the fold ran over
+                # rows the query had excluded (FHIR4-73: `from (…) P, (…) Q where P > 1
+                # aggregate …` folded every pair). A LET was never part of the fold: its
+                # expression had been translated against the whole source list, so the body
+                # answered `Referenced column "X" not found` (FHIR4-77). Each LET is one
+                # derived-table level over the joined rows; the WHERE reads the source
+                # aliases and every let as columns of the level it filters.
+                _ms_lets, _ms_rows_from = _fold_let_levels(
+                    _all_aliases, f"(SELECT * FROM {_xj_from}) AS __l0"
+                )
+                _ms_let_names = [n for n, _ in _ms_lets]
+                _let_cols = [f"__c{len(_cur_cols) + i}" for i in range(len(_ms_lets))]
+                # FHIR4-84: with no starting value the accumulator has no anchor to take a
+                # type from, so the type comes from the BODY (see `_fold_body_cql_type`).
+                _ms_body_type = _fold_body_cql_type(self, agg) if agg.starting is None else None
                 self.context.push_scope()
                 try:
                     self.context.add_alias(
                         accum_name,
                         ast_expr=SQLQualifiedIdentifier(parts=["__fold", "__acc"]),
+                        # FHIR4-83: the accumulator's CQL type is its starting value's
+                        # type, so the body's arithmetic dispatch sees a Quantity
+                        # accumulator instead of guessing "temporal" from the peer.
+                        # FHIR4-84: a no-start fold's accumulator type is its BODY's.
+                        cql_type=_fold_start_cql_type(self.context, agg) or _ms_body_type,
                     )
-                    for _ms_alias, _ in _multi_source_info:
+                    for _ms_alias, _cur_col in zip(_all_aliases, _cur_cols, strict=True):
                         self.context.add_alias(
                             _ms_alias,
-                            ast_expr=SQLQualifiedIdentifier(parts=["__xjn", _ms_alias]),
+                            ast_expr=SQLQualifiedIdentifier(parts=["__fold", _cur_col]),
+                            # FHIR4-83: a statically Quantity-typed element is a
+                            # Quantity operand in the body's arithmetic.
+                            cql_type=_fold_element_cql_type(self, node, _ms_alias),
+                        )
+                    for _let_alias, _cur_col in zip(_ms_let_names, _let_cols, strict=True):
+                        self.context.add_alias(
+                            _let_alias,
+                            ast_expr=SQLQualifiedIdentifier(parts=["__fold", _cur_col]),
                         )
                     agg_body = self.translate(agg.expression, usage=ExprUsage.SCALAR)
                 finally:
@@ -7152,23 +8668,78 @@ class QueryMixin:
                 _body_sql = agg_body.to_sql()
                 _start_sql = starting_sql.to_sql() if starting_sql else "NULL"
 
-                # Recursive CTE for multi-source fold: no SQLRecursiveCTE AST node
-                # exists yet, so we build the SQL string. The alias bindings above
-                # are proper AST nodes (SQLQualifiedIdentifier), ensuring the body
-                # expression is translated through the AST pipeline.
+                if _ms_lets:
+                    _where_sql = _fold_where_sql("__lw", _all_aliases + _ms_let_names)
+                    _rows_inner = f"(SELECT {_distinct_kw}* FROM {_ms_rows_from}) AS __lw"
+                    if _where_sql:
+                        _rows_item = f"(SELECT * FROM {_rows_inner} WHERE {_where_sql}) AS __d"
+                    else:
+                        _rows_item = f"{_rows_inner[:-len(' AS __lw')]} AS __d"
+                else:
+                    _where_sql = _fold_where_sql("__d", _all_aliases)
+                    _rows_item = (
+                        f"(SELECT {_distinct_kw}* FROM (SELECT * FROM {_xj_from}) __src) __d"
+                    )
+                    if _where_sql:
+                        _rows_item = f"{_rows_item} WHERE {_where_sql}"
+
+                # The cross join of the sources becomes ONE list of structs in the
+                # working table; the recursive term reads nothing else (WP-11).
+                _items_fields = ", ".join(f"{a} := __d.{a}" for a in _all_aliases)
+                _items_fields += "".join(f', "{n}" := __d."{n}"' for n in _ms_let_names)
+                _items_sql = f"(SELECT list(struct_pack({_items_fields})) FROM {_rows_item})"
+                # Recursive CTE for the multi-source fold, built as an SQL string.
+                # The alias bindings above are AST nodes (SQLQualifiedIdentifier),
+                # so the body expression is translated through the AST pipeline.
+                # A list accumulator gets a list-typed anchor (FHIR4-73). A scalar starting
+                # value is cast to ITS type (FHIR4-76): the working table's accumulator column
+                # takes the anchor's type and every step is cast back to it.
+                if _fold_start_is_typed_list(agg):
+                    _anchor_sql = _fold_list_start_sql(agg)
+                elif agg.starting is not None:
+                    _anchor_sql = _fold_anchor_sql(
+                        _start_sql,
+                        _fold_accumulator_type(self.context, agg),
+                    )
+                else:
+                    # FHIR4-84: no starting value — the aggregation result is initially null
+                    # (CQL 1.5 §Aggregate Queries) and takes its type from the BODY. The fixed
+                    # BIGINT anchor this path always used truncated a Decimal body exactly as
+                    # the single-source element list did; a body whose type cannot be inferred
+                    # keeps it.
+                    _ms_anchor_type = _fold_body_accumulator_sql_type(_ms_body_type)
+                    _anchor_sql = (
+                        f"CAST(NULL AS {_ms_anchor_type})"
+                        if _ms_anchor_type is not None
+                        else f"CAST({_start_sql} AS BIGINT)"
+                    )
                 result = SQLRaw(
-                    f"(WITH RECURSIVE __xj AS ("
-                    f"SELECT {_distinct_kw}{', '.join(_all_aliases)} FROM "
-                    f"(SELECT * FROM {_xj_from}) __src"
-                    f"), __xjn AS ("
-                    f"SELECT ROW_NUMBER() OVER () AS __rn, * FROM __xj"
-                    f"), __fold(__acc, __rn) AS ("
-                    f"SELECT CAST({_start_sql} AS BIGINT), CAST(0 AS BIGINT) "
-                    f"UNION ALL "
-                    f"SELECT {_body_sql}, __xjn.__rn "
-                    f"FROM __fold JOIN __xjn ON __xjn.__rn = __fold.__rn + 1"
-                    f") SELECT __acc FROM __fold ORDER BY __rn DESC LIMIT 1)"
+                    _fold_sql(
+                        start_sql=_anchor_sql,
+                        items_sql=_items_sql,
+                        body_sql=_body_sql,
+                        current=[
+                            (
+                                cur_col,
+                                _FOLD_CUR_MULTI.format(
+                                    alias=a, seed="{seed}", step="{step}"
+                                ),
+                            )
+                            for a, cur_col in zip(_all_aliases, _cur_cols, strict=True)
+                        ]
+                        + [
+                            (
+                                cur_col,
+                                _FOLD_CUR_MULTI.format(
+                                    alias=n, seed="{seed}", step="{step}"
+                                ),
+                            )
+                            for n, cur_col in zip(_ms_let_names, _let_cols, strict=True)
+                        ],
+                    )
                 )
+                if _fold_start_is_typed_list(agg):
+                    result.result_type = "List<Any>"
             else:
                 # ── Single-source aggregate ───────────────────────────────
                 # Detect typed-list starting values.
@@ -7178,30 +8749,38 @@ class QueryMixin:
                 # error.  Route these through the same recursive-CTE fold used
                 # for multi-source aggregates so the accumulator is typed as a
                 # list from the outset.  (CQL §19.27)
-                from ...parser.ast_nodes import (
-                    ListExpression as _ListExpression,
-                    ListTypeSpecifier as _ListTypeSpec,
-                    Literal as _ASTLiteral,
-                )
-                _starting_is_typed_list = (
-                    agg.starting is not None
-                    and isinstance(agg.starting, BinaryExpression)
-                    and agg.starting.operator == 'as'
-                    and isinstance(agg.starting.right, _ListTypeSpec)
-                    and (
-                        (
-                            isinstance(agg.starting.left, _ASTLiteral)
-                            and agg.starting.left.value is None
-                        )
-                        or (
-                            isinstance(agg.starting.left, _ListExpression)
-                            and not agg.starting.left.elements
-                        )
-                    )
-                )
+                from ...parser.ast_nodes import Literal as _ASTLiteral
+                _starting_is_typed_list = _fold_start_is_typed_list(agg)
 
-                if _starting_is_typed_list and alias:
-                    # ── Single-source list-accumulator aggregate: recursive CTE fold ──
+                # FHIR4-84: a fold with NO starting value joins the SAME working-table lowering.
+                # Its accumulator is typed from the BODY — which is the accumulator's own type,
+                # because the body's result is what the next step reads — the anchor is a typed
+                # NULL, and the query's LET/WHERE apply to the source rows exactly as they do
+                # for a fold with a start. Before this the no-start fold was the only one left on
+                # `list_reduce`, whose accumulator lives INSIDE the element list and is therefore
+                # cast to the ELEMENT type on every step (`Coalesce(R, 0.0) + 0.5` over {1,2,3}
+                # answered 0, where the same fold with `starting 0.0` answers 1.5), and whose
+                # `let` was translated against the WHOLE source list (a binder error). A body
+                # whose type cannot be inferred keeps the `list_reduce` lowering.
+                #
+                # A starting value goes through the working table for the same reason (FHIR4-76):
+                # its accumulator column takes the starting value's type, whereas list_reduce
+                # carries the accumulator inside the element list and rounds every step to the
+                # element type.
+                _fold_body_type = (
+                    _fold_body_cql_type(self, agg) if agg.starting is None else None
+                )
+                _no_start_sql_type = _fold_body_accumulator_sql_type(_fold_body_type)
+                _accumulator_is_list = _starting_is_typed_list or str(
+                    _fold_body_type or ""
+                ).startswith("List<")
+
+                if (
+                    _starting_is_typed_list
+                    or agg.starting is not None
+                    or _no_start_sql_type is not None
+                ) and alias:
+                    # ── Single-source fold over typed elements: recursive CTE ──
                     # source_list is the array expression (SQLArray or SQLFunctionCall).
                     source_list = _fold_marker_swap(source_list)
                     from ...translator.ast_helpers import ASTHelpersMixin as _AHM
@@ -7214,7 +8793,12 @@ class QueryMixin:
                         # which is the enclosing "_patients AS _pt" scope.
                         self.context.patient_alias or "_pt",
                     )
-                    if isinstance(source_list, SQLArray):
+                    if _fold_plan is not None:
+                        # A definition source contributes the elements its metadata declares
+                        # (FHIR4-86): its stored list, its value rows or its resources.
+                        _arr_sql, _plan_is_json = _fold_plan
+                        _agg_element_is_json = _agg_element_is_json or _plan_is_json
+                    elif isinstance(source_list, SQLArray):
                         _arr_sql = source_list.to_sql()
                     elif isinstance(source_list, SQLFunctionCall) and source_list.name == "unnest":
                         _arr_sql = source_list.args[0].to_sql()
@@ -7241,42 +8825,126 @@ class QueryMixin:
 
                     _distinct_kw = "DISTINCT " if agg.distinct else ""
 
+                    # The element list becomes ONE column of the working table; ``distinct``
+                    # keeps its place (the list is built from the de-duplicated elements).
+                    _elements_from = (
+                        f"(SELECT {_distinct_kw}{alias} FROM unnest({_arr_sql}) AS __t0({alias}))"
+                    )
+                    # A LET clause is evaluated per element, one derived-table level each,
+                    # and travels beside the element in the working table (FHIR4-77). It
+                    # used to be translated against the WHOLE source list, so the body
+                    # multiplied the list itself (`TRY([1, 2, 3] * 2)`).
+                    _ss_lets, _ss_rows_from = _fold_let_levels([alias], f"{_elements_from} AS __l0")
+                    _ss_let_names = [n for n, _ in _ss_lets]
+                    if _ss_lets:
+                        _ss_cols = ["__c0"] + [f"__c{1 + i}" for i in range(len(_ss_lets))]
+                    else:
+                        _ss_cols = ["__cur"]
+
                     self.context.push_scope()
                     try:
                         self.context.add_alias(
                             accum_name,
                             ast_expr=SQLQualifiedIdentifier(parts=["__fold", "__acc"]),
+                            # FHIR4-83: the accumulator takes its starting value's CQL
+                            # type (see the multi-source fold above). FHIR4-84: a fold with
+                            # no starting value has no anchor to type it, so the BODY's type
+                            # is the accumulator's type (its result is what the next step
+                            # reads) — which is what lets a Quantity or Decimal accumulator
+                            # reach the body's arithmetic dispatch at all.
+                            cql_type=_fold_start_cql_type(self.context, agg)
+                            or _fold_body_type,
                         )
+                        # The element alias (and every let) is a working-table column for
+                        # the current step (a plain column reference).
                         self.context.add_alias(
                             alias,
-                            ast_expr=SQLQualifiedIdentifier(parts=["__xjn", alias]),
+                            ast_expr=SQLQualifiedIdentifier(parts=["__fold", _ss_cols[0]]),
+                            # FHIR4-83: a statically Quantity-typed element is a
+                            # Quantity operand in the body's arithmetic.
+                            cql_type=_fold_element_cql_type(self, node, alias),
                         )
+                        for _let_alias, _col in zip(_ss_let_names, _ss_cols[1:], strict=True):
+                            self.context.add_alias(
+                                _let_alias,
+                                ast_expr=SQLQualifiedIdentifier(parts=["__fold", _col]),
+                            )
                         agg_body = self.translate(agg.expression, usage=ExprUsage.SCALAR)
                     finally:
                         self.context.pop_scope()
 
                     _body_sql = agg_body.to_sql()
-                    _start_sql = (
-                        "CAST(NULL AS VARCHAR[])"
-                        if isinstance(agg.starting.left, _ASTLiteral)
-                        else "CAST([] AS VARCHAR[])"
+                    # FHIR4-86: over a definition source the query's WHERE filters the
+                    # define's ELEMENTS (and the let values computed from them), never the
+                    # source select — that select is not part of the fold any more.
+                    _plan_where = (
+                        _fold_where_sql("__d", [alias] + _ss_let_names)
+                        if _fold_plan is not None
+                        else None
                     )
+                    _plan_where_suffix = f" WHERE {_plan_where}" if _plan_where else ""
+                    if _starting_is_typed_list:
+                        _start_sql = _fold_list_start_sql(agg)
+                    elif agg.starting is not None:
+                        _start_sql = _fold_anchor_sql(
+                            self.translate(agg.starting, usage=ExprUsage.SCALAR).to_sql(),
+                            _fold_accumulator_type(self.context, agg),
+                        )
+                    else:
+                        # FHIR4-84: no starting value — the aggregation result is initially
+                        # null (CQL 1.5 §Aggregate Queries), and the null carries the
+                        # accumulator type inferred from the body.
+                        _start_sql = f"CAST(NULL AS {_no_start_sql_type})"
+                    if _ss_lets:
+                        _items_fields = f'"{alias}" := __d."{alias}"' + "".join(
+                            f', "{n}" := __d."{n}"' for n in _ss_let_names
+                        )
+                        _top_suffix = f" AS __l{len(_ss_lets)}"
+                        assert _ss_rows_from.endswith(_top_suffix)
+                        _items_sql = (
+                            f"(SELECT list(struct_pack({_items_fields})) "
+                            f"FROM {_ss_rows_from[:-len(_top_suffix)]} AS __d"
+                            f"{_plan_where_suffix})"
+                        )
+                        _current = [("__c0", _FOLD_CUR_MULTI.format(
+                            alias=alias, seed="{seed}", step="{step}"))] + [
+                            (col, _FOLD_CUR_MULTI.format(alias=n, seed="{seed}", step="{step}"))
+                            for n, col in zip(_ss_let_names, _ss_cols[1:], strict=True)
+                        ]
+                    else:
+                        _items_sql = (
+                            f"(SELECT list({alias}) FROM {_elements_from} __d"
+                            f"{_plan_where_suffix})"
+                        )
+                        _current = [("__cur", _FOLD_CUR_SINGLE)]
                     result = SQLRaw(
-                        f"(WITH RECURSIVE __xj AS ("
-                        f"SELECT {_distinct_kw}{alias} FROM "
-                        f"unnest({_arr_sql}) AS __t0({alias})"
-                        f"), __xjn AS ("
-                        f"SELECT ROW_NUMBER() OVER () AS __rn, * FROM __xj"
-                        f"), __fold(__acc, __rn) AS ("
-                        f"SELECT {_start_sql}, CAST(0 AS BIGINT) "
-                        f"UNION ALL "
-                        f"SELECT {_body_sql}, __xjn.__rn "
-                        f"FROM __fold JOIN __xjn ON __xjn.__rn = __fold.__rn + 1"
-                        f") SELECT __acc FROM __fold ORDER BY __rn DESC LIMIT 1)"
+                        _fold_sql(
+                            start_sql=_start_sql,
+                            items_sql=_items_sql,
+                            body_sql=_body_sql,
+                            current=_current,
+                        )
                     )
-                    result.result_type = "List<Any>"
+                    if _accumulator_is_list:
+                        result.result_type = "List<Any>"
                 else:
-                    # ── Single-source scalar aggregate: list_reduce pattern ──────────
+                    # ── Single-source aggregate WITHOUT a starting value whose BODY type is
+                    # unknown (or without a source alias): the list_reduce shape ──
+                    if _fold_plan is not None:
+                        # FHIR4-86: list_reduce reads the definition's element LIST, not the
+                        # (patient_id, resource) rows it used to be handed. The query's own
+                        # WHERE still filters the ELEMENTS (the inline form always did).
+                        _ns_alias = alias or "__fold_e"
+                        _ns_list = _fold_plan[0]
+                        _ns_where = _fold_where_sql("__d", [_ns_alias]) if alias else None
+                        if _ns_where:
+                            _ns_list = (
+                                f"(SELECT list(__d.{_ns_alias}) FROM "
+                                f"(SELECT {_ns_alias} FROM unnest({_ns_list}) "
+                                f"AS __t0({_ns_alias})) AS __d WHERE {_ns_where})"
+                            )
+                        source_list = SQLRaw(_ns_list)
+                        _agg_element_is_json = _agg_element_is_json or _fold_plan[1]
                     # Apply distinct/all modifiers
                     if agg.distinct:
                         source_list = SQLFunctionCall(name="list_distinct", args=[source_list])

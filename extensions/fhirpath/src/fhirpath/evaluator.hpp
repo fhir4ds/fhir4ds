@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // Forward declare yyjson types (namespaced in DuckDB v1.5.0)
@@ -19,6 +20,12 @@ using duckdb_yyjson::yyjson_doc;
 using duckdb_yyjson::yyjson_val;
 
 namespace fhirpath {
+
+// FHIR4-120: the arm type names the model declares for choice element `base`,
+// or nullptr when `base` is not a choice element (`birth`, `reference`, ...).
+// Shared by the evaluator and the host's fast paths so nothing anywhere
+// re-derives choice membership from a name prefix.
+const std::set<std::string> *FhirChoiceArmsFor(const std::string &base);
 
 // FHIRPath result: a collection of values
 struct FPValue {
@@ -38,6 +45,14 @@ struct FPValue {
 
 	yyjson_val *json_val = nullptr;
 	yyjson_val *primitive_shadow = nullptr;
+	// FHIR4-117: this item is an ELEMENT SYNTHESIZED FROM `_field` METADATA
+	// (a primitive element that carries id/extension but no scalar value).
+	// Provenance, not shape, decides what it is: such an item exists as an
+	// element (`count()`, `exists()`, `children()`, `.extension` all see it)
+	// but has no value (`hasValue()` false, `toString()` empty) and is dropped
+	// from the FINAL result collection, matching the Python fallback's
+	// `_is_shadow_extension` flag. Never test the JSON shape for this.
+	bool is_shadow_extension = false;
 	std::string string_val;
 	int64_t int_val = 0;
 	double decimal_val = 0.0;
@@ -110,6 +125,18 @@ public:
 	// Phase 7: Arena allocator for per-batch temporary allocations
 	void setArena(ArenaAllocator *arena) {
 		arena_ = arena;
+	}
+
+	// FHIR4-58: the JSON text this evaluator's document was parsed from.
+	// yyjson keeps only the parsed double for a number, so a Decimal's AUTHORED
+	// spelling (`9.5e2` vs `950.0`) is unrecoverable from the document. The
+	// boundary helpers need it (the mantissa exponent is part of a Decimal's
+	// precision), so the host passes the source text; the pointer must stay
+	// valid for the duration of evaluate(). Read lazily — see
+	// Evaluator::authoredNumberText.
+	void setAuthoredSource(const char *text, size_t len) {
+		authored_source_ = text;
+		authored_source_len_ = len;
 	}
 
 private:
@@ -196,8 +223,13 @@ private:
 	FPCollection fn_convertsToDateTime(const FPCollection &input, const std::string &format = "");
 	FPCollection fn_convertsToTime(const FPCollection &input);
 	FPCollection fn_convertsToQuantity(const FPCollection &input, const std::string &to_unit = "");
-	FPCollection fn_lowBoundary(const FPCollection &input, const FPCollection *precision_arg);
-	FPCollection fn_highBoundary(const FPCollection &input, const FPCollection *precision_arg);
+	FPCollection fn_lowBoundary(const FPCollection &input, const FPCollection *precision_arg,
+	                            yyjson_doc *doc);
+	FPCollection fn_highBoundary(const FPCollection &input, const FPCollection *precision_arg,
+	                             yyjson_doc *doc);
+
+	// FHIR4-58: authored (raw JSON) spelling of a number node, or nullptr.
+	const std::string *authoredNumberText(yyjson_doc *doc, yyjson_val *val);
 	FPCollection fn_precision(const FPCollection &input);
 	FPCollection fn_encode(const FPCollection &input, const FPCollection &format);
 	FPCollection fn_decode(const FPCollection &input, const FPCollection &format);
@@ -244,6 +276,12 @@ private:
 
 	// Phase 7: Arena allocator (optional, set per-batch)
 	ArenaAllocator *arena_ = nullptr;
+
+	// FHIR4-58: authored JSON number spellings (see setAuthoredSource).
+	const char *authored_source_ = nullptr;
+	size_t authored_source_len_ = 0;
+	yyjson_doc *authored_numbers_doc_ = nullptr;
+	std::unordered_map<const yyjson_val *, std::string> authored_numbers_;
 
 	// Factory-created yyjson documents (freed in destructor)
 	std::vector<yyjson_doc*> owned_docs_;

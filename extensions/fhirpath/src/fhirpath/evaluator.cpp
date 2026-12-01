@@ -23,6 +23,8 @@ using namespace duckdb_yyjson; // NOLINT
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 // Defensive bounds-check macro for AST child access.
 // The parser should guarantee correct structure, but this guards against
@@ -3787,7 +3789,34 @@ FPCollection Evaluator::evaluate(const ASTNode &ast, yyjson_doc *doc, yyjson_val
 	if (root) {
 		input.push_back(FPValue::FromJson(root));
 	}
-	return eval(ast, input, doc);
+	FPCollection results = eval(ast, input, doc);
+	// FHIR4-117: an element synthesized from `_field` metadata (a primitive
+	// carrying id/extension but no scalar value) participates in the expression
+	// — it counts, it exists, its extensions navigate — but it contributes no
+	// output VALUE. Drop it here, at the single place the expression's result
+	// leaves the engine, exactly like the Python fallback's top-level
+	// `_is_shadow_extension` filter. Dropping it any earlier would make
+	// `birthDate.count()` lose the element.
+	if (!results.empty()) {
+		bool any_shadow = false;
+		for (const auto &v : results) {
+			if (v.is_shadow_extension) {
+				any_shadow = true;
+				break;
+			}
+		}
+		if (any_shadow) {
+			FPCollection visible;
+			visible.reserve(results.size());
+			for (const auto &v : results) {
+				if (!v.is_shadow_extension) {
+					visible.push_back(v);
+				}
+			}
+			return visible;
+		}
+	}
+	return results;
 }
 
 Evaluator::~Evaluator() {
@@ -4003,6 +4032,74 @@ static std::string infer_fhir_type(const std::string &field_name) {
 	return "";
 }
 
+// ---------------------------------------------------------------------------
+// FHIR4-120: the model's DECLARED choice arms.
+//
+// A FHIR `element[x]` is serialised as `element` + TypeName (`valueQuantity`),
+// and member access on the base name has to find that key. The JSON cannot
+// answer whether a key IS such an arm: `birthDate` is an ordinary Patient
+// element, not the arm `Date` of a choice `birth`; `referenceRange` is an
+// ordinary BackboneElement, not the arm `Range` of `reference`. Matching
+// "base followed by an uppercase letter" is wrong for both — and a prefix
+// match can only ever be right by accident. The match is therefore exact
+// against the arms the model declares.
+//
+// The table is GENERATED from fhir4ds/fhirpath/models/r4/choiceTypePaths.json
+// (base name -> union of that name's declared arm types, because backbone
+// elements are navigated without a path). Regenerate with
+// `python3 scripts/build_fhirpath_choice_arms.py`; the tripwire test
+// fhir4ds/fhirpath/duckdb/tests/integration/test_fhir4_120_choice_arms.py
+// fails when this blob and the model disagree.
+static const char *kFhirChoiceArms =
+// BEGIN GENERATED FHIR4-120 CHOICE ARMS
+	"abatement:Age,DateTime,Period,Range,String;additive:CodeableConcept,Reference;age:Age,CodeableConcept,Range,String;allowed:Boolean,CodeableConcept,Money,String,UnsignedInt;amount:Quantity,Range,Ratio,String;answer:Boolean,Coding,Date,DateTime,Decimal,Integer,Quantity,Reference,String,Time;asNeeded:Boolean,CodeableConcept;author:Reference,String;born:Date,Period,String;bounds:Duration,Period,Range;characteristic:CodeableConcept,Quantity;chargeItem:CodeableConcept,Reference;code:CodeableConcept,Reference;collected:DateTime,Period;content:Attachment,Reference,String;created:DateTime,Period;date:DateTime,Period;deceased:Age,Boolean,Date,DateTime,Range,String;defaultValue:Address,Age,Annotation,Attachment,Base64Binary,Boolean,Canonical,Code,CodeableConcept,Coding,ContactDetail,ContactPoint,Contributor,Count,DataRequirement,Date,DateTime,Decimal,Distance,Dosage,Duration,Expression,HumanName,Id,Identifier,Instant,Integer,Markdown,Meta,Money,Oid,ParameterDefinition,Period,PositiveInt,Quantity,Range,Ratio,Reference,RelatedArtifact,SampledData,Signature,String,Time,Timing,TriggerDefinition,UnsignedInt,Uri,Url,UsageContext,Uuid;definingSubstance:CodeableConcept,Reference;definition:Canonical,CodeableConcept,DataRequirement,Expression,Reference,TriggerDefinition,Uri;detail:Boolean,CodeableConcept,Integer,Quantity,Range,Ratio,String;diagnosis:CodeableConcept,Reference;dose:Quantity,Range;doseNumber:PositiveInt,String;due:Date,Duration;effective:DateTime,Instant,Period,Timing;entity:CodeableConcept,Reference;event:Coding,Uri;example:Boolean,Canonical;fastingStatus:CodeableConcept,Duration;fixed:Address,Age,Annotation,Attachment,Base64Binary,Boolean,Canonical,Code,CodeableConcept,Coding,ContactDetail,ContactPoint,Contributor,Count,DataRequirement,Date,DateTime,Decimal,Distance,Dosage,Duration,Expression,HumanName,Id,Identifier,Instant,Integer,Markdown,Meta,Money,Oid,ParameterDefinition,Period,PositiveInt,Quantity,Range,Ratio,Reference,RelatedArtifact,SampledData,Signature,String,Time,Timing,TriggerDefinition,UnsignedInt,Uri,Url,UsageContext,Uuid;identified:DateTime,Period;indication:CodeableConcept,Reference;item:CodeableConcept,Reference;legallyBinding:Attachment,Reference;location:Address,CodeableConcept,Reference;manufacturer:Reference,String;maxValue:Date,DateTime,Decimal,Instant,Integer,PositiveInt,Quantity,Time,UnsignedInt;medication:CodeableConcept,Reference;minValue:Date,DateTime,Decimal,Instant,Integer,PositiveInt,Quantity,Time,UnsignedInt;minimumVolume:Quantity,String;module:Canonical,CodeableConcept,Uri;multipleBirth:Boolean,Integer;name:Reference,Url;occurred:DateTime,Period;occurrence:DateTime,Period,String,Timing;offset:Duration,Range;onset:Age,DateTime,Period,Range,String;participantEffective:DateTime,Duration,Period,Timing;pattern:Address,Age,Annotation,Attachment,Base64Binary,Boolean,Canonical,Code,CodeableConcept,Coding,ContactDetail,ContactPoint,Contributor,Count,DataRequirement,Date,DateTime,Decimal,Distance,Dosage,Duration,Expression,HumanName,Id,Identifier,Instant,Integer,Markdown,Meta,Money,Oid,ParameterDefinition,Period,PositiveInt,Quantity,Range,Ratio,Reference,RelatedArtifact,SampledData,Signature,String,Time,Timing,TriggerDefinition,UnsignedInt,Uri,Url,UsageContext,Uuid;performed:Age,DateTime,Period,Range,String;probability:Decimal,Range;procedure:CodeableConcept,Reference;product:CodeableConcept,Reference;quantity:Quantity,Range,Ratio;rate:Quantity,Range,Ratio;reported:Boolean,Reference;scheduled:Period,String,Timing;seriesDoses:PositiveInt,String;serviced:Date,Period;source:Attachment,Canonical,Reference,Uri;start:CodeableConcept,Date;statusReason:CodeableConcept,Reference;studyEffective:DateTime,Duration,Period,Timing;subject:CodeableConcept,Reference;substance:CodeableConcept,Reference;target:Canonical,Identifier,Reference,Uri;time:DateTime,Period;timing:Age,Date,DateTime,Duration,Period,Range,Reference,Timing;topic:CodeableConcept,Reference;used:Money,String,UnsignedInt;value:Address,Age,Annotation,Attachment,Base64Binary,Boolean,Canonical,Code,CodeableConcept,Coding,ContactDetail,ContactPoint,Contributor,Count,DataRequirement,Date,DateTime,Decimal,Distance,Dosage,Duration,Expression,HumanName,Id,Identifier,Instant,Integer,Markdown,Meta,Money,Oid,ParameterDefinition,Period,PositiveInt,Quantity,Range,Ratio,Reference,RelatedArtifact,SampledData,Signature,String,Time,Timing,TriggerDefinition,UnsignedInt,Uri,Url,UsageContext,Uuid;when:Period,Range";
+// END GENERATED FHIR4-120 CHOICE ARMS
+
+// Parsed once, on first choice-looking member access (C++11 thread-safe
+// function-local static initialisation).
+static const std::map<std::string, std::set<std::string>> &fhirChoiceArmMap() {
+	static const std::map<std::string, std::set<std::string>> table = [] {
+		std::map<std::string, std::set<std::string>> parsed;
+		std::string blob(kFhirChoiceArms);
+		size_t pos = 0;
+		while (pos < blob.size()) {
+			size_t end = blob.find(';', pos);
+			if (end == std::string::npos) {
+				end = blob.size();
+			}
+			std::string entry = blob.substr(pos, end - pos);
+			size_t colon = entry.find(':');
+			if (colon != std::string::npos) {
+				std::string base = entry.substr(0, colon);
+				std::string arms = entry.substr(colon + 1);
+				size_t arm_pos = 0;
+				while (arm_pos <= arms.size()) {
+					size_t arm_end = arms.find(',', arm_pos);
+					if (arm_end == std::string::npos) {
+						arm_end = arms.size();
+					}
+					parsed[base].insert(arms.substr(arm_pos, arm_end - arm_pos));
+					if (arm_end == arms.size()) {
+						break;
+					}
+					arm_pos = arm_end + 1;
+				}
+			}
+			pos = end + 1;
+		}
+		return parsed;
+	}();
+	return table;
+}
+
+// The declared arms of choice element `base`, or nullptr when `base` is not a
+// choice element at all (`birth`, `reference`, ... are not).
+const std::set<std::string> *FhirChoiceArmsFor(const std::string &base) {
+	const auto &table = fhirChoiceArmMap();
+	auto it = table.find(base);
+	return it == table.end() ? nullptr : &it->second;
+}
+
 FPCollection Evaluator::evalMemberAccess(const ASTNode &node, const FPCollection &input, yyjson_doc *doc) {
 	FPCollection result;
 	const auto &field_name = node.name;
@@ -4027,6 +4124,62 @@ FPCollection Evaluator::evalMemberAccess(const ASTNode &node, const FPCollection
 				if (!fname.empty()) fpv.field_name = fname;
 				if (!ftype.empty()) fpv.fhir_type = ftype;
 				result.push_back(fpv);
+			}
+		};
+
+	// FHIR4-117: an element slot with only its `_field` companion is still an
+	// element — it carries id/extension but no scalar value. Its content is the
+	// shadow metadata (so `.extension`, `.id` and `children()` navigate it
+	// through the existing primitive_shadow path) and the provenance flag keeps
+	// it value-less and out of the FINAL result (see Evaluator::evaluate).
+	// Decided by provenance, never by the JSON's shape: a genuine element whose
+	// only member happens to be `extension` is a VALUE, not a shadow.
+	auto add_shadow_only = [&](yyjson_val *shadow, const std::string &fname, const std::string &ftype) {
+		FPValue fpv = FPValue::FromJson(shadow);
+		fpv.primitive_shadow = shadow;
+		fpv.is_shadow_extension = true;
+		if (!fname.empty()) fpv.field_name = fname;
+		if (!ftype.empty()) fpv.fhir_type = ftype;
+		result.push_back(fpv);
+	};
+
+	// Emit every element slot of `fname` from its value and its `_field`
+	// companion, slot by slot. A primitive whose value is absent (`field`
+	// missing or JSON null) but whose `_field` exists is one element, not zero;
+	// and a `_field` array longer than the value array marks elements past the
+	// last value slot. Zipping both arrays is the only shape that keeps them.
+	std::function<void(yyjson_val*, yyjson_val*, const std::string&, const std::string&)> add_element_slots =
+		[&](yyjson_val *value, yyjson_val *shadow, const std::string &fname, const std::string &ftype) {
+			bool value_is_arr = value && yyjson_is_arr(value);
+			bool shadow_is_arr = shadow && yyjson_is_arr(shadow);
+			if (!value_is_arr && !shadow_is_arr) {
+				if (value && !yyjson_is_null(value)) {
+					add_flattened(value, fname, ftype, (shadow && yyjson_is_obj(shadow)) ? shadow : nullptr);
+				} else if (shadow && yyjson_is_obj(shadow)) {
+					add_shadow_only(shadow, fname, ftype);
+				}
+				return;
+			}
+			size_t value_len =
+				value_is_arr ? yyjson_arr_size(value) : ((value && !yyjson_is_null(value)) ? 1 : 0);
+			size_t shadow_len =
+				shadow_is_arr ? yyjson_arr_size(shadow) : ((shadow && yyjson_is_obj(shadow)) ? 1 : 0);
+			size_t slots = std::max(value_len, shadow_len);
+			for (size_t i = 0; i < slots; ++i) {
+				yyjson_val *slot_value = nullptr;
+				if (i < value_len) {
+					slot_value = value_is_arr ? yyjson_arr_get(value, i) : value;
+				}
+				yyjson_val *slot_shadow = nullptr;
+				if (i < shadow_len) {
+					slot_shadow = shadow_is_arr ? yyjson_arr_get(shadow, i) : shadow;
+				}
+				if (slot_value && !yyjson_is_null(slot_value)) {
+					add_flattened(slot_value, fname, ftype,
+					              (slot_shadow && yyjson_is_obj(slot_shadow)) ? slot_shadow : nullptr);
+				} else if (slot_shadow && yyjson_is_obj(slot_shadow)) {
+					add_shadow_only(slot_shadow, fname, ftype);
+				}
 			}
 		};
 
@@ -4097,33 +4250,33 @@ FPCollection Evaluator::evalMemberAccess(const ASTNode &node, const FPCollection
 			}
 
 			yyjson_val *child = yyjson_obj_get(val, field_name.c_str());
-			if (child) {
-				std::string shadow_name = "_" + field_name;
-				yyjson_val *shadow = yyjson_obj_get(val, shadow_name.c_str());
-				add_flattened(child, field_name, infer_fhir_type(field_name), shadow);
-			} else {
-				// Check for choice types (e.g., value[x] pattern)
-				if (field_name.size() > 0) {
-					std::string prefix = field_name;
-					yyjson_obj_iter iter;
-					yyjson_obj_iter_init(val, &iter);
-					yyjson_val *key;
-					while ((key = yyjson_obj_iter_next(&iter))) {
-						const char *key_str = yyjson_get_str(key);
-						if (key_str) {
-							std::string key_s(key_str);
-							if (key_s.size() > prefix.size() && key_s.substr(0, prefix.size()) == prefix &&
-							    std::isupper(static_cast<unsigned char>(key_s[prefix.size()]))) {
-								std::string choice_type = key_s.substr(prefix.size());
-								yyjson_val *choice_val = yyjson_obj_iter_get_val(key);
-								if (choice_val) {
-									std::string shadow_name = "_" + key_s;
-									yyjson_val *shadow = yyjson_obj_get(val, shadow_name.c_str());
-									add_flattened(choice_val, field_name, choice_type, shadow);
-								}
-								break;
-							}
+			std::string shadow_name = "_" + field_name;
+			yyjson_val *field_shadow = yyjson_obj_get(val, shadow_name.c_str());
+			if (child || field_shadow) {
+				// FHIR4-117: `_field` is the id/extension companion of the
+				// primitive element `field`. It carries element slots even when
+				// the scalar value is absent (`birthDate: null`, or no
+				// `birthDate` key at all), and a longer `_field` array marks
+				// elements beyond the value array's last slot. Zipping the two
+				// slot-by-slot is the only shape that keeps every element.
+				add_element_slots(child, field_shadow, field_name, infer_fhir_type(field_name));
+			} else if (!field_name.empty()) {
+				// Choice element (`value[x]`): resolve the base name against
+				// the model's DECLARED arms only (FHIR4-120). A name-prefix
+				// match would read `birthDate` as the arm `Date` of `birth`
+				// and `referenceRange` as the arm `Range` of `reference`.
+				const std::set<std::string> *arms = FhirChoiceArmsFor(field_name);
+				if (arms) {
+					for (const auto &arm : *arms) {
+						std::string key = field_name + arm;
+						yyjson_val *choice_val = yyjson_obj_get(val, key.c_str());
+						std::string choice_shadow_name = "_" + key;
+						yyjson_val *choice_shadow = yyjson_obj_get(val, choice_shadow_name.c_str());
+						if (!choice_val && !choice_shadow) {
+							continue;
 						}
+						add_element_slots(choice_val, choice_shadow, field_name, arm);
+						break;
 					}
 				}
 			}
@@ -4133,10 +4286,10 @@ FPCollection Evaluator::evalMemberAccess(const ASTNode &node, const FPCollection
 			yyjson_arr_foreach(val, idx2, max2, elem) {
 				if (yyjson_is_obj(elem)) {
 					yyjson_val *child = yyjson_obj_get(elem, field_name.c_str());
-					if (child) {
-						std::string shadow_name = "_" + field_name;
-						yyjson_val *shadow = yyjson_obj_get(elem, shadow_name.c_str());
-						add_flattened(child, field_name, infer_fhir_type(field_name), shadow);
+					std::string shadow_name = "_" + field_name;
+					yyjson_val *shadow = yyjson_obj_get(elem, shadow_name.c_str());
+					if (child || shadow) {
+						add_element_slots(child, shadow, field_name, infer_fhir_type(field_name));
 					}
 				}
 			}
@@ -5376,6 +5529,93 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 			}
 			return {FPValue::FromString(result)};
 		}
+		if (mode == "json") {
+			// FHIR4-58: reverse of escape('json') — the JSON string escape table
+			// (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX` with
+			// surrogate pairs). Official fixtures testUnescapeJson2/3/4 pinned
+			// this and the native path used to return its input unchanged. A
+			// malformed escape keeps the input unchanged, mirroring the Python
+			// authority's `json.JSONDecodeError -> return string` fallback.
+			std::string result;
+			bool ok = true;
+			for (size_t i = 0; i < s.size() && ok; ++i) {
+				unsigned char c = static_cast<unsigned char>(s[i]);
+				if (c < 0x20) { ok = false; break; }  // raw control char: invalid JSON string
+				if (c != '\\') { result += s[i]; continue; }
+				if (i + 1 >= s.size()) { ok = false; break; }
+				char e = s[i + 1];
+				switch (e) {
+				case '"': result += '"'; i += 1; break;
+				case '\\': result += '\\'; i += 1; break;
+				case '/': result += '/'; i += 1; break;
+				case 'b': result += '\b'; i += 1; break;
+				case 'f': result += '\f'; i += 1; break;
+				case 'n': result += '\n'; i += 1; break;
+				case 'r': result += '\r'; i += 1; break;
+				case 't': result += '\t'; i += 1; break;
+				case 'u': {
+					if (i + 6 > s.size()) { ok = false; break; }
+					long cp = 0;
+					for (size_t k = 0; k < 4; k++) {
+						char h = s[i + 2 + k];
+						int v;
+						if (h >= '0' && h <= '9') v = h - '0';
+						else if (h >= 'a' && h <= 'f') v = h - 'a' + 10;
+						else if (h >= 'A' && h <= 'F') v = h - 'A' + 10;
+						else { ok = false; v = 0; }
+						if (!ok) break;
+						cp = cp * 16 + v;
+					}
+					if (!ok) break;
+					i += 6;
+					if (cp >= 0xD800 && cp <= 0xDBFF) {
+						// high surrogate: a low surrogate must follow
+						if (i + 6 > s.size() || s[i] != '\\' || s[i + 1] != 'u') { ok = false; break; }
+						long lo = 0;
+						for (size_t k = 0; k < 4; k++) {
+							char h = s[i + 2 + k];
+							int v;
+							if (h >= '0' && h <= '9') v = h - '0';
+							else if (h >= 'a' && h <= 'f') v = h - 'a' + 10;
+							else if (h >= 'A' && h <= 'F') v = h - 'A' + 10;
+							else { ok = false; v = 0; }
+							if (!ok) break;
+							lo = lo * 16 + v;
+						}
+						if (!ok) break;
+						if (lo < 0xDC00 || lo > 0xDFFF) { ok = false; break; }
+						cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+						i += 6;
+					} else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+						ok = false;  // lone low surrogate
+						break;
+					}
+					if (cp < 0x80) {
+						result += static_cast<char>(cp);
+					} else if (cp < 0x800) {
+						result += static_cast<char>(0xC0 | (cp >> 6));
+						result += static_cast<char>(0x80 | (cp & 0x3F));
+					} else if (cp < 0x10000) {
+						result += static_cast<char>(0xE0 | (cp >> 12));
+						result += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+						result += static_cast<char>(0x80 | (cp & 0x3F));
+					} else {
+						result += static_cast<char>(0xF0 | (cp >> 18));
+						result += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+						result += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+						result += static_cast<char>(0x80 | (cp & 0x3F));
+					}
+					// the loop's ++i advances past the last consumed hex digit
+					i -= 1;
+					break;
+				}
+				default:
+					ok = false;
+					break;
+				}
+			}
+			return {FPValue::FromString(ok ? result : s)};
+		}
 		return {FPValue::FromString(s)};
 	}
 
@@ -5757,10 +5997,10 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 			return fn_decode(input, arg);
 		}
 		if (name == "lowBoundary") {
-			return fn_lowBoundary(input, &arg);
+			return fn_lowBoundary(input, &arg, doc);
 		}
 		if (name == "highBoundary") {
-			return fn_highBoundary(input, &arg);
+			return fn_highBoundary(input, &arg, doc);
 		}
 		if (name == "defineVariable") {
 			// defineVariable('name', expr) - sets variable and returns input
@@ -5807,10 +6047,10 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 		return fn_round(input, nullptr);
 	}
 	if (name == "lowBoundary" && node.children.empty()) {
-		return fn_lowBoundary(input, nullptr);
+		return fn_lowBoundary(input, nullptr, doc);
 	}
 	if (name == "highBoundary" && node.children.empty()) {
-		return fn_highBoundary(input, nullptr);
+		return fn_highBoundary(input, nullptr, doc);
 	}
 	if (name == "precision" && node.children.empty()) {
 		return fn_precision(input);
@@ -10747,6 +10987,12 @@ static std::string formatDecimalNumber(double value, const std::string &source_t
 }
 
 std::string Evaluator::toString(const FPValue &val) const {
+	// FHIR4-117: an element synthesized from `_field` metadata has no value, so
+	// it stringifies to the empty string (like the Python fallback) even though
+	// its id/extension metadata is navigable.
+	if (val.is_shadow_extension) {
+		return "";
+	}
 	switch (val.type) {
 	case FPValue::Type::String:
 	case FPValue::Type::Date:
@@ -11700,7 +11946,8 @@ static std::string _pj_format_at_scale(const std::string &q_magnitude, bool q_ne
 	return out;
 }
 
-static FPCollection decimalBoundary(const FPValue &val, const FPCollection *precision_arg, bool is_high) {
+static FPCollection decimalBoundary(const FPValue &val, const FPCollection *precision_arg, bool is_high,
+                                   const std::string *authored_text = nullptr) {
 	int out_prec = 8;
 	if (precision_arg && !precision_arg->empty()) {
 		out_prec = static_cast<int>((*precision_arg)[0].type == FPValue::Type::Integer ?
@@ -11709,11 +11956,22 @@ static FPCollection decimalBoundary(const FPValue &val, const FPCollection *prec
 	if (out_prec < 0 || out_prec > 28) return {};
 
 	// Preferred: exact text path (source text, incl. e-notation spellings).
+	// Navigation stamps a JSON number's source_text with yyjson's re-rendered
+	// text ("950.0" for `9.5e2`), so for a JSON number the AUTHORED spelling
+	// must win when the host supplied the document text (FHIR4-58).
 	std::string text = val.source_text;
 	bool parsed_ok = false, negative = false;
 	std::string digits;
 	int e10 = 0;
-	if (!text.empty()) {
+	if (val.type == FPValue::Type::JsonVal && val.json_val && authored_text &&
+	    !authored_text->empty()) {
+		// FHIR4-58: a Decimal's precision is its authored digit count, mantissa
+		// exponent included (`9.5e2` has one mantissa fraction digit => boundary
+		// half-unit 5, official fixtures parameters-example-decimals), and
+		// yyjson discards that spelling on parse. See
+		// Evaluator::authoredNumberText.
+		parsed_ok = _pj_parse_decimal_text(*authored_text, negative, digits, e10);
+	} else if (!text.empty()) {
 		parsed_ok = _pj_parse_decimal_text(text, negative, digits, e10);
 	} else if (val.type == FPValue::Type::Integer) {
 		digits = std::to_string(val.int_val);
@@ -11844,7 +12102,8 @@ static FPCollection decimalBoundary(const FPValue &val, const FPCollection *prec
 }
 
 static std::string formatDateTimeBoundary(const DateTimeParts &p, int digit_prec, bool is_high,
-                                           const std::string &orig_tz, bool is_time) {
+                                           const std::string &orig_tz, bool is_time,
+                                           bool explicit_precision = true) {
 	std::ostringstream oss;
 	if (is_time) oss << "T";
 
@@ -11868,8 +12127,18 @@ static std::string formatDateTimeBoundary(const DateTimeParts &p, int digit_prec
 	oss << std::setfill('0') << std::setw(2)
 	    << ((p.precision >= 4) ? p.hour : (is_high ? (is_time ? p.hour : 23) : 0));
 	if (digit_prec <= (is_time ? 2 : 10)) return oss.str();
+	// FHIR4-58: `@2014-01-01T08` is not legal FHIR (a dateTime with an hour has
+	// minutes), so the reference implementation reads it as 08:00 and an
+	// explicit-precision boundary fills only the components BELOW the authored
+	// precision: highBoundary(17) of T08 is 08:00:59.999, not 08:59:59.999
+	// (official fixtures HighBoundaryDateTimeMillisecond1/3). A value with NO
+	// time at all keeps the whole-day fill (23:59:59.999), and the
+	// default-precision form keeps the shared fill template both engines have
+	// always produced.
 	oss << ":" << std::setfill('0') << std::setw(2)
-	    << ((p.precision >= 5) ? p.minute : (is_high ? 59 : 0));
+	    << ((p.precision >= 5) ? p.minute
+	        : (is_time ? (is_high ? 59 : 0)
+	                   : ((explicit_precision && p.precision >= 4) ? 0 : (is_high ? 59 : 0))));
 	if (digit_prec <= (is_time ? 4 : 12)) return oss.str();
 	// v0.0.24 it6 (EXPLORER): for Time inputs, preserve components at the
 	// input's precision and fill only components below it (§G-5 doctrine,
@@ -11899,7 +12168,79 @@ static std::string formatDateTimeBoundary(const DateTimeParts &p, int digit_prec
 	return oss.str();
 }
 
-FPCollection Evaluator::fn_lowBoundary(const FPCollection &input, const FPCollection *precision_arg) {
+// FHIR4-58: authored (raw JSON) spelling of a number node.
+//
+// yyjson keeps only the parsed double, so `9.5e2` and `950.0` are
+// indistinguishable after yyjson_read — yet a Decimal's precision in FHIRPath is
+// its authored digit count, including the mantissa exponent (`9.5e2` has one
+// mantissa fraction digit, so its boundary half-unit is 5, not 0.05; official
+// fixtures parameters-example-decimals: 9.5e2.highBoundary(0) = 955). The host
+// hands us the JSON text the document was parsed from; it is re-parsed ONCE per
+// document with YYJSON_READ_NUMBER_AS_RAW — the same text yields the same node
+// tree — and both trees are walked in lockstep to record each number node's raw
+// spelling. Built lazily, so only an expression that asks a boundary function
+// for the precision of a JSON number pays for it.
+static void collectAuthoredNumberTexts(yyjson_val *plain, yyjson_val *raw,
+                                       std::unordered_map<const yyjson_val *, std::string> &out) {
+	std::vector<std::pair<yyjson_val *, yyjson_val *>> stack;
+	stack.push_back(std::make_pair(plain, raw));
+	while (!stack.empty()) {
+		std::pair<yyjson_val *, yyjson_val *> top = stack.back();
+		stack.pop_back();
+		yyjson_val *p = top.first;
+		yyjson_val *r = top.second;
+		if (!p || !r) continue;
+		if (yyjson_is_num(p)) {
+			const char *text = yyjson_get_raw(r);
+			if (text) {
+				// RAW values carry their length in the tag; copy now, the raw
+				// document is freed right after the walk.
+				out.insert(std::make_pair(static_cast<const yyjson_val *>(p),
+				                          std::string(text, yyjson_get_len(r))));
+			}
+			continue;
+		}
+		if (yyjson_is_arr(p) && yyjson_is_arr(r)) {
+			size_t n = yyjson_arr_size(p);
+			for (size_t i = 0; i < n; i++) {
+				stack.push_back(std::make_pair(yyjson_arr_get(p, i), yyjson_arr_get(r, i)));
+			}
+			continue;
+		}
+		if (yyjson_is_obj(p) && yyjson_is_obj(r)) {
+			yyjson_obj_iter iter;
+			yyjson_obj_iter_init(p, &iter);
+			yyjson_val *key;
+			while ((key = yyjson_obj_iter_next(&iter))) {
+				const char *name = yyjson_get_str(key);
+				if (!name) continue;
+				stack.push_back(std::make_pair(yyjson_obj_iter_get_val(key), yyjson_obj_get(r, name)));
+			}
+		}
+	}
+}
+
+const std::string *Evaluator::authoredNumberText(yyjson_doc *doc, yyjson_val *val) {
+	if (!doc || !val) return nullptr;
+	if (authored_numbers_doc_ != doc) {
+		authored_numbers_doc_ = doc;
+		authored_numbers_.clear();
+		if (authored_source_ && authored_source_len_ > 0) {
+			yyjson_doc *raw_doc = yyjson_read(authored_source_, authored_source_len_,
+			                                  YYJSON_READ_NUMBER_AS_RAW);
+			if (raw_doc) {
+				collectAuthoredNumberTexts(yyjson_doc_get_root(doc), yyjson_doc_get_root(raw_doc),
+				                           authored_numbers_);
+				yyjson_doc_free(raw_doc);
+			}
+		}
+	}
+	auto it = authored_numbers_.find(static_cast<const yyjson_val *>(val));
+	return it == authored_numbers_.end() ? nullptr : &it->second;
+}
+
+FPCollection Evaluator::fn_lowBoundary(const FPCollection &input, const FPCollection *precision_arg,
+                                       yyjson_doc *doc) {
 	if (input.empty()) return {};
 	auto &val = input[0];
 	auto t = effectiveType(val);
@@ -11919,7 +12260,7 @@ FPCollection Evaluator::fn_lowBoundary(const FPCollection &input, const FPCollec
 			time_val.type = FPValue::Type::Time;
 			time_val.string_val = normalizeTimeLiteralString(s);
 			FPCollection single = {time_val};
-			return fn_lowBoundary(single, precision_arg);
+			return fn_lowBoundary(single, precision_arg, doc);
 		}
 		if (s.size() >= 4 && std::isdigit((unsigned char)s[0]) && std::isdigit((unsigned char)s[1]) &&
 		    std::isdigit((unsigned char)s[2]) && std::isdigit((unsigned char)s[3])) {
@@ -11934,12 +12275,12 @@ FPCollection Evaluator::fn_lowBoundary(const FPCollection &input, const FPCollec
 			}
 			date_val.string_val = s;
 			FPCollection single = {date_val};
-			return fn_lowBoundary(single, precision_arg);
+			return fn_lowBoundary(single, precision_arg, doc);
 		}
 	}
 
 	if (t == FPValue::Type::Integer || t == FPValue::Type::Decimal) {
-		return decimalBoundary(val, precision_arg, false);
+		return decimalBoundary(val, precision_arg, false, authoredNumberText(doc, val.json_val));
 	}
 	if (t == FPValue::Type::Quantity) {
 		FPValue dec_val = FPValue::FromDecimal(val.quantity_value);
@@ -11984,7 +12325,7 @@ FPCollection Evaluator::fn_lowBoundary(const FPCollection &input, const FPCollec
 		// Default behavior (no precision arg) - return at maximum precision (DateTime)
 		FPValue v;
 		v.type = FPValue::Type::DateTime;
-		v.string_val = formatDateTimeBoundary(p, 17, false, tz, false);
+		v.string_val = formatDateTimeBoundary(p, 17, false, tz, false, false);
 		return {v};
 	}
 	if (t == FPValue::Type::Time) {
@@ -12011,7 +12352,8 @@ FPCollection Evaluator::fn_lowBoundary(const FPCollection &input, const FPCollec
 	return {};
 }
 
-FPCollection Evaluator::fn_highBoundary(const FPCollection &input, const FPCollection *precision_arg) {
+FPCollection Evaluator::fn_highBoundary(const FPCollection &input, const FPCollection *precision_arg,
+                                        yyjson_doc *doc) {
 	if (input.empty()) return {};
 	auto &val = input[0];
 	auto t = effectiveType(val);
@@ -12031,7 +12373,7 @@ FPCollection Evaluator::fn_highBoundary(const FPCollection &input, const FPColle
 			time_val.type = FPValue::Type::Time;
 			time_val.string_val = normalizeTimeLiteralString(s);
 			FPCollection single = {time_val};
-			return fn_highBoundary(single, precision_arg);
+			return fn_highBoundary(single, precision_arg, doc);
 		}
 		if (s.size() >= 4 && std::isdigit((unsigned char)s[0]) && std::isdigit((unsigned char)s[1]) &&
 		    std::isdigit((unsigned char)s[2]) && std::isdigit((unsigned char)s[3])) {
@@ -12046,12 +12388,12 @@ FPCollection Evaluator::fn_highBoundary(const FPCollection &input, const FPColle
 			}
 			date_val.string_val = s;
 			FPCollection single = {date_val};
-			return fn_highBoundary(single, precision_arg);
+			return fn_highBoundary(single, precision_arg, doc);
 		}
 	}
 
 	if (t == FPValue::Type::Integer || t == FPValue::Type::Decimal) {
-		return decimalBoundary(val, precision_arg, true);
+		return decimalBoundary(val, precision_arg, true, authoredNumberText(doc, val.json_val));
 	}
 	if (t == FPValue::Type::Quantity) {
 		FPValue dec_val = FPValue::FromDecimal(val.quantity_value);
@@ -12095,7 +12437,7 @@ FPCollection Evaluator::fn_highBoundary(const FPCollection &input, const FPColle
 		// Default (no precision arg) - return at maximum precision (DateTime)
 		FPValue v;
 		v.type = FPValue::Type::DateTime;
-		v.string_val = formatDateTimeBoundary(p, 17, true, tz, false);
+		v.string_val = formatDateTimeBoundary(p, 17, true, tz, false, false);
 		return {v};
 	}
 	if (t == FPValue::Type::Time) {

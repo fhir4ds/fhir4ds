@@ -77,9 +77,11 @@ from ..translator.types import (
     SQLCast,
     SQLExists,
     SQLExpression,
+    SQLExcept,
     SQLFragment,
     SQLFunctionCall,
     SQLIdentifier,
+    SQLIntersect,
     SQLList,
     SQLLiteral,
     SQLNull,
@@ -89,12 +91,15 @@ from ..translator.types import (
     SQLJoin,
     SQLSelect,
     SQLSubquery,
+    SQLUnion,
     SQLWindowFunction,
     deduplicate_retrieve_ctes,
 )
 from ..translator.queries import SQLQueryBuilder, CTEReference
+from ..translator.cql_version import DEFAULT_CQL_VERSION, validate_cql_version
 from ..translator.context import (
     MeasurementPeriod,
+    RowShape as _ContextRowShape,
     SQLTranslationContext as ContextSQLTranslationContext,
 )
 from ..translator.retrieve_optimizer import run_optimization_phases
@@ -205,6 +210,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         closure_loaded: bool = False,
         terminology_endpoint: Optional[Any] = None,
         strict_profiles: bool = True,
+        cql_version: str = DEFAULT_CQL_VERSION,
         _inherited_comparison_precision: Optional[tuple] = None,
     ) -> None:
         """
@@ -238,6 +244,15 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 conjunct is omitted and the retrieve matches the base resource
                 type instead — use it for data that does not populate
                 ``meta.profile``. The negation-profile exclusion is unaffected.
+            cql_version: CQL specification version this library is
+                translated for (default ``"2.0"``), selecting
+                version-dependent operator semantics. Currently the
+                ``successor of`` / ``predecessor of`` step for Decimal and
+                Quantity values: CQL <= 1.5.3 uses the fixed minimum Decimal
+                precision (10^-8) while CQL 2.0 uses the authored precision.
+                Included libraries inherit it. CQL source text carries no
+                specification-version marker, so this is engine configuration
+                (see ``translator/cql_version.py`` for citations).
             _inherited_comparison_precision: Internal — CQL 2.0
                 #DefaultComparisonPrecision (FHIR-41326) propagation.
                 ``(effective_precision, parents_own_clause)`` passed to an
@@ -256,6 +271,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         self._connection = connection
         self._strict_profiles = strict_profiles
+        # CQL specification version policy for version-dependent operator
+        # semantics (successor/predecessor Decimal step). Validated eagerly
+        # so a typo surfaces at construction, not mid-translation.
+        self._cql_version = validate_cql_version(cql_version)
         # CQL 2.0 #DefaultComparisonPrecision propagation (CQL20-D).
         self._inherited_comparison_precision = _inherited_comparison_precision
         # (precision, clause) this library's OWN directive declares, or None.
@@ -620,8 +639,55 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         # 3. Definition CTEs in dependency order
         seen_lower: dict[str, str] = {}  # lower(name) -> original name
+        _patients_emitted = any(
+            cte.name.lower() == "_patients" for cte in cte_defs
+        )
+
+        def _ensure_patients_cte() -> None:
+            """Emit the `_patients` CTE once, before anything that reads it.
+
+            Hoisted value CTEs (`_cse_…`) are per-patient and therefore read
+            `_patients`; they are emitted during step 3, which is BEFORE the
+            final-definition section that used to append `_patients`. Emitting
+            them first without this produced a forward reference
+            (`Catalog Error: Table with name _patients does not exist`).
+            """
+            nonlocal _patients_emitted
+            if _patients_emitted:
+                return
+            cte_defs.append(CTEDefinition(
+                name="_patients",
+                query=self._build_patients_cte(
+                    None,
+                    patient_scope="literal",
+                    include_patient_demographics=False,
+                ),
+            ))
+            _patients_emitted = True
+
         for name in ordered_names:
             expr = definitions[name]
+            # 3a. Hoisted per-patient VALUE CTEs registered under this
+            # definition (FHIR4-72 correlated-list operands, FHIR4-109 shared
+            # define lists) MUST be emitted immediately before the definition
+            # that references them — the population builder has always done
+            # this; without it this definition-only path emitted a dangling
+            # `_cse_…` reference (Catalog Error: table does not exist).
+            # Scoped to `_cse_` on purpose: the `_let_` promotion mechanism is
+            # a separate concern of the population path and its emission here
+            # would change unrelated SQL.
+            for let_cte_name, let_cte_body in list(
+                self._context._let_variable_ctes.get(name, {}).items()
+            ):
+                if not let_cte_name.startswith("_cse_"):
+                    continue
+                quoted_let = f'"{let_cte_name}"'
+                if quoted_let.lower() not in seen_lower:
+                    _ensure_patients_cte()
+                    seen_lower[quoted_let.lower()] = quoted_let
+                    cte_defs.append(CTEDefinition(
+                        name=quoted_let, query=let_cte_body, materialized=True,
+                    ))
             cte_name = self._unique_cte_name(name, seen_lower)
             # Wrap bare expressions in SELECT so they form valid CTE bodies
             if isinstance(expr, (SQLIdentifier, SQLQualifiedIdentifier)) and (
@@ -663,12 +729,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         final_expr = definitions[final_name]
         final_inline = "_pt." in final_expr.to_sql()
         if final_inline:
-            patients_query = self._build_patients_cte(
-                None,
-                patient_scope="literal",
-                include_patient_demographics=False,
-            )
-            cte_defs.append(CTEDefinition(name="_patients", query=patients_query))
+            _ensure_patients_cte()
             final_select_ast = SQLSelect(
                 from_clause=SQLAlias(
                     expr=SQLIdentifier(name="_patients"), alias="_pt"
@@ -798,9 +859,19 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     # set_parameter_binding handles all interval parameters uniformly
                 elif isinstance(param_value, tuple) and len(param_value) == 2:
                     # Interval parameter supplied as (start, end)
-                    start, end = param_value
-                    self._context.set_parameter_binding(param_name, (str(start), str(end)))
-                    # set_parameter_binding handles all interval parameters uniformly
+                    if self._supplied_pair_is_an_interval(param_name):
+                        start, end = param_value
+                        self._context.set_parameter_binding(param_name, (str(start), str(end)))
+                        # set_parameter_binding handles all interval parameters uniformly
+                    else:
+                        # FHIR4-127: a two-element tuple for a parameter declared
+                        # something other than an Interval is the SAME sequence a JSON
+                        # array supplies, so keep it a list — a tuple left as a tuple is
+                        # re-claimed as interval bounds downstream by
+                        # `_interval_parameter_binding_parts` (any 2-element tuple), and
+                        # the list resolver (`CoreMixin._parameter_list_reference_ast`)
+                        # only recognises a list.
+                        self._context.set_parameter_binding(param_name, list(param_value))
                 elif isinstance(param_value, list) and len(param_value) == 2:
                     # QA-025 (iter 16): Interval parameter supplied as a JSON
                     # array [start, end] — the natural spelling arriving from
@@ -810,8 +881,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     # interval parameter lowering expects; without this the
                     # raw list flows into scalar positions such as
                     # intervalStart([...]) and binder-errors at execution.
-                    start, end = param_value
-                    self._context.set_parameter_binding(param_name, (str(start), str(end)))
+                    # FHIR4-127: only for a parameter DECLARED an Interval (see
+                    # `_supplied_pair_is_an_interval`); every other two-element
+                    # list is the CQL list the caller supplied.
+                    if self._supplied_pair_is_an_interval(param_name):
+                        start, end = param_value
+                        self._context.set_parameter_binding(param_name, (str(start), str(end)))
+                    else:
+                        self._context.set_parameter_binding(param_name, param_value)
                 else:
                     self._context.set_parameter_binding(param_name, param_value)
 
@@ -2077,11 +2154,23 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # `extension.where(url='...').value`) are by-URL 0..1 scalars —
             # keeping them scalar fhirpath_text yields NULL on a non-
             # matching URL (CQL null semantics) instead of an empty list.
+            #
+            # FHIR4-111 item 5: the CHOICE tails (`.valueCode`, `.valueString`,
+            # `.valueQuantity`, …) are the SAME 0..1 element of the same matched
+            # extension, so they take the same classification. Filed as lists they made
+            # every predicate silently FALSE — `extension.where(url = '…').valueCode = 'c1'`
+            # compared a List<Any> with a String while `.value = '…'` (scalar) worked.
+            #
+            # FHIR4-91: a navigation over a SINGLE element (`X[i].id`,
+            # `First(X).id`, `(singleton from X).id`) is the same scalar case —
+            # the property translator marks it `scalar_navigation`, and the
+            # heuristic must not rewrap it as a multi-valued property.
             _definition_is_dynamic_list = False
             if (
                 isinstance(result, SQLFunctionCall)
                 and result.name == "fhirpath_text"
                 and len(result.args) == 2
+                and not getattr(result, "scalar_navigation", False)
             ):
                 _dyn_path = (
                     result.args[1].value
@@ -2091,7 +2180,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 import re as _re_mod
                 if not (
                     isinstance(_dyn_path, str)
-                    and _re_mod.search(r"extension\.where\(.+\)\.value$", _dyn_path)
+                    and _re_mod.search(
+                        r"extension\.where\(.+\)\.value(?:[A-Z][A-Za-z0-9]*)?$", _dyn_path
+                    )
                 ):
                     _definition_is_dynamic_list = True
             # CQL-18 EXPLORER QA-001: deep multi-valued navigation over a
@@ -2100,6 +2191,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # per-patient element list (marked by _resource_rows_navigation).
             _definition_is_navigation_list = bool(
                 getattr(result, "stores_patient_list", False)
+                # FHIR4-111 item 1: a define whose body is a BARE filtered navigation
+                # (`define X: Patient.extension.where(url = '…')`) holds the matching
+                # elements as ONE value per patient — the same stored-list shape as
+                # `Patient.name.given`, not a row query.
+                or getattr(result, "filtered_navigation_list", False)
             )
             _definition_stores_list_value = False
 
@@ -2111,11 +2207,28 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # PATIENT_MULTI_VALUE LIST() aggregate, nesting list-in-list.
             from ..parser.ast_nodes import (
                 BinaryExpression as _DefBinExpr,
+                DistinctExpression as _DefDistinctExpr,
+                Identifier as _DefIdentifier3,
                 ListExpression as _DefListExpr,
                 Literal as _DefLiteral,
+                MethodInvocation as _DefMethodInvocation,
                 Property as _DefProperty,
                 Retrieve as _DefRetrieve,
             )
+
+            def _result_is_a_list_value() -> bool:
+                """The lowered body is ONE list value per patient — not a row query.
+
+                WP-31: the single test shared by every operator that lowers to
+                the element list (element-list union, `intersect` / `except`,
+                `distinct`). It used to be written out per site with two
+                different row-type lists; the row-level set operations
+                (``SQLUnion``, ``SQLExcept``, ``SQLIntersect``) are rows too,
+                so one wider list serves all three sites.
+                """
+                return self._definition_result_is_list_returning(result) and not isinstance(
+                    result, (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect)
+                )
 
             # CQL-19 HISTORIAN QA-003: `X union null` / `X union (null as
             # List<T>)` is still an element-list union — the null operand
@@ -2136,6 +2249,21 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     return False
                 if isinstance(_o, _DefLiteral) and _o.value is None:
                     return True
+                # FHIR4-67: an ELEMENT-VALUED define (`define Ids: ([Condition]
+                # C return C.id) X`, RowShape.PATIENT_MULTI_VALUE) holds a list
+                # VALUE, so `Ids union { 'zz' }` stores ONE row whose value
+                # column is the whole union list — the same physical shape as
+                # the property / list-literal unions above. Resource defines
+                # (`has_resource`) stay excluded (the DQM CMS130/133 guard);
+                # in any case the result check below already rejects a row-level
+                # SQL UNION, so this can never re-shape a resource union.
+                if isinstance(_o, _DefIdentifier3):
+                    _om = self._context.definition_meta.get(_o.name)
+                    if _om is not None and not getattr(_om, "has_resource", False):
+                        return bool(
+                            getattr(_om, "stores_list_value", False)
+                            or _om.shape == _ContextRowShape.PATIENT_MULTI_VALUE
+                        )
                 return False
             _uexpr = definition.expression
             if isinstance(_uexpr, _DefBinExpr):
@@ -2156,13 +2284,49 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 )
                 and not isinstance(_uexpr.left, _DefRetrieve)
                 and not isinstance(_uexpr.right, _DefRetrieve)
-                and self._definition_result_is_list_returning(result)
-                and not isinstance(result, (SQLSelect, SQLSubquery))
+                and _result_is_a_list_value()
             ):
                 # Reuse the navigation-list path below: sets cql_type
                 # List<Any>, stores_list_value, and shape PATIENT_SCALAR.
                 _definition_is_navigation_list = True
 
+            # FHIR4-67: `intersect` / `except` over LIST operands lower to the
+            # list macros (CQL 1.5 Appendix B, List Operators:
+            # `intersect(left List<T>, right List<T>) List<T>`, and the same
+            # for `except`), whose result is ONE value per patient — the whole
+            # element list. The define therefore stores a list, exactly like
+            # the element-list union above. Without this marker the
+            # PATIENT_MULTI_VALUE projection aggregates the single row with
+            # LIST() and nests the result ([[...]]), so a set operation over
+            # element defines surfaced a one-element list-of-list instead of
+            # the elements.
+            #
+            # A ROW-level `intersect`/`except` (resource rows: two retrieves,
+            # two resource defines) lowers to SQLIntersect/SQLExcept and is
+            # excluded here — those keep RESOURCE_ROWS / element rows.
+            if (
+                isinstance(_uexpr, _DefBinExpr)
+                and getattr(_uexpr, "operator", None) in ("intersect", "except")
+                and _result_is_a_list_value()
+            ):
+                _definition_is_navigation_list = True
+
+            # WP-31: `distinct` over a LIST operand lowers to the Distinct
+            # mechanism over the element list — ONE value per patient, the
+            # whole list, exactly like `intersect` / `except` above (the
+            # function form `distinct X` and the method form `X.distinct()`).
+            # Without this the define was filed as element rows and the
+            # population projection wrapped the stored list a second time
+            # (`[[...]]`), so `"D" contains 'o2'` was false and
+            # `Count(distinct "D")` was 1, with no error. The element type is
+            # applied below, after the type inference has run.
+            _definition_is_distinct_list = _result_is_a_list_value() and (
+                isinstance(_uexpr, _DefDistinctExpr)
+                or (
+                    isinstance(_uexpr, _DefMethodInvocation)
+                    and (getattr(_uexpr, "method", "") or "").lower() == "distinct"
+                )
+            )
             # Iteration 7 QA-011: expand/collapse defines
             # (`define X: expand Interval[...] per day`,
             # `define C: collapse {...} per 2`) hold ONE row per patient
@@ -2201,8 +2365,56 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                             _definition_is_query_list = True
 
             # Populate DefinitionMeta for this definition
-            shape = self._infer_row_shape(definition.expression)
-            cql_type = self._infer_cql_type(definition.expression)
+            #
+            # WP-34: classify the body through `_classification_view`, which
+            # unwraps a CONFORMING list cast of a define reference
+            # (`("G" as List<String>)` over a `List<String>` define) to the
+            # reference itself. The view is for these two calls ONLY — the cast
+            # stays in `definition.expression`, so the emitted SQL and therefore
+            # the VALUE are unchanged; what changes is that the cast spelling is
+            # now typed like the identical bare spelling (`from "G" Y return Y`).
+            _classification_ast = self._classification_view(definition.expression)
+            shape = self._infer_row_shape(_classification_ast)
+            cql_type = self._infer_cql_type(_classification_ast)
+
+            # FHIR4-91: a definition that selects ONE element — `X[i]`, `First(X)`,
+            # `Last(X)`, `(singleton from X)`, or a navigation over one of them — holds
+            # ONE value per patient, typed by that element (CQL 1.5 §17.6 Indexer
+            # returns `T`). `_infer_cql_type` cannot answer for these (an indexer body
+            # is `Any`), and `Any` is read as a RESOURCE type below, so the define was
+            # filed `has_resource=True`: every META-consulting consumer then treated the
+            # alias as a rows source and measured a list (`Length(<alias of X[0]>)` = 1
+            # while `Length(<inline>)` = 2). Type it here, from the element's own type.
+            _single_element_type = self._single_element_cql_type(definition.expression)
+            if _single_element_type is not None:
+                from ..translator.context import RowShape as _ScalarNavRowShape
+                cql_type = _single_element_type
+                shape = _ScalarNavRowShape.PATIENT_SCALAR
+
+            # FHIR4-75: a define whose body is a list cast to a list type —
+            # `({} as List<String>)`, `(null as List<String>)` — IS a stored
+            # list; the cast only names the element type. The body alone
+            # inferred as Any, so the define was filed as a resource (value
+            # column `resource`): `exists(X)` answered TRUE and `Count(X)`
+            # answered 1 for an EMPTY list.
+            from .expressions._utils import _typed_list_cast_is_null, _typed_list_cast_type
+            _typed_list_element = _typed_list_cast_type(definition.expression)
+            if _typed_list_element is not None:
+                cql_type = f"List<{_typed_list_element}>"
+                _definition_stores_list_value = True
+                from ..translator.context import RowShape as _CastRowShape
+                shape = _CastRowShape.PATIENT_SCALAR
+                if _typed_list_cast_is_null(definition.expression):
+                    # Keep the stored null list-typed, like any other stored list — and give the
+                    # column the ELEMENT type the cast declared (FHIR4-99). It used to be
+                    # VARCHAR[] for every T, so `"L"[0] + 1` for `(null as List<Integer>)` was
+                    # `+(VARCHAR, INTEGER_LITERAL)` and binder-failed even though the META said
+                    # List<Integer>. Element types transported as JSON text keep VARCHAR[].
+                    from .expressions._utils import _list_element_sql_type
+                    result = SQLCast(
+                        expression=SQLNull(),
+                        target_type=_list_element_sql_type(_typed_list_element),
+                    )
 
             # CQL-19 EXPLORER QA-001: an alias define (`define B: A`) whose
             # target is a stored-list define is itself a stored-list define —
@@ -2229,6 +2441,38 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                         )
                     from .context import RowShape as _AliasRowShape
                     shape = _AliasRowShape.PATIENT_SCALAR
+            # FHIR4-89: the schema already knows the element type of a
+            # navigation path; DISCARDING it here is what forced every
+            # consumer that asks "is this a List<String>?" to fall back to
+            # its untyped path. `_infer_cql_type` cannot answer for a FHIR
+            # navigation body (type_map.infer_cql_type_compat returns `Any`),
+            # so both stored-list sites below used to hardcode `List<Any>` —
+            # `define Given: Patient.name.given` was filed as
+            # `List<Any>` and `Given[0]` answered the first CHARACTER of the
+            # first name. `argument_types.argument_type` already steps the
+            # FHIR schema (`get_element_type` + `is_multi_valued_element`,
+            # the same helper ARGUMENT typing uses), so consult THAT instead
+            # of adding a second typing layer. None means "not a navigation
+            # body, or not statically multi-valued" and keeps `List<Any>`.
+            _navigation_element_type = self._navigation_list_element_type(
+                definition.expression
+            )
+
+            # WP-31: a `distinct` define stores the element list in ONE row —
+            # the same physical shape as the navigation-list path — keeping the
+            # element type the inference gave (`distinct "Ids"` stays
+            # `List<String>`); a body the inference leaves untyped takes the
+            # element type of its own source when the schema knows it.
+            if _definition_is_distinct_list and not (
+                _definition_is_dynamic_list or _definition_is_query_list
+            ):
+                if not str(cql_type).startswith("List<"):
+                    _distinct_element = self._navigation_list_element_type(_uexpr.source)
+                    cql_type = f"List<{_distinct_element}>" if _distinct_element else "List<Any>"
+                _definition_stores_list_value = True
+                from ..translator.context import RowShape as _DistinctRowShape
+                shape = _DistinctRowShape.PATIENT_SCALAR
+
             if _definition_is_dynamic_list or _definition_is_query_list:
                 if _definition_is_query_list and not _definition_is_dynamic_list:
                     from .expressions._utils import _coerce_query_rows_to_list
@@ -2236,7 +2480,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 from .expressions._utils import _promote_fhirpath_text_list
                 from ..translator.context import RowShape as _RowShape
                 result = _promote_fhirpath_text_list(result)
-                cql_type = "List<Any>"
+                cql_type = (
+                    f"List<{_navigation_element_type}>"
+                    if _navigation_element_type
+                    else "List<Any>"
+                )
                 _definition_stores_list_value = True
                 # The CTE stores ONE row per patient whose value column holds
                 # the full element list — the same physical shape as a static
@@ -2253,7 +2501,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 # PATIENT_SCALAR path, which keeps the `_pt` correlation that
                 # the PATIENT_MULTI_VALUE wrap would destroy.
                 from ..translator.context import RowShape as _RowShape
-                cql_type = "List<Any>"
+                cql_type = (
+                    f"List<{_navigation_element_type}>"
+                    if _navigation_element_type
+                    else "List<Any>"
+                )
                 _definition_stores_list_value = True
                 shape = _RowShape.PATIENT_SCALAR
             # has_resource should reflect whether the CTE OUTPUT has a resource column,
@@ -3746,6 +3998,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # requires the canonical in `meta.profile`.
         self._context.strict_profiles = getattr(self, "_strict_profiles", True)
 
+        # CQL specification version (successor/predecessor Decimal step):
+        # every context this translator creates inherits the policy so
+        # included libraries translate with the same semantics.
+        self._context.cql_version = getattr(self, "_cql_version", DEFAULT_CQL_VERSION)
+
         # CQL 2.0 model definitions (trial-use, chunk CQL20-E): register
         # `define type` / `define context ... of type ...` /
         # `define implicit|explicit conversion` declarations into the
@@ -4035,6 +4292,33 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     name,
                     value,
                 )
+
+    def _supplied_pair_is_an_interval(self, param_name: str) -> bool:
+        """True when a two-element SUPPLIED value is the interval for this parameter.
+
+        A ``[low, high]`` (or ``(low, high)``) value is an Interval only when the
+        DECLARATION says so. The declared type is the same source the interval lowering
+        itself reads (``_interval_parameter_binding_parts`` → ``intervalFromBounds``, which
+        keys DateTime precision off ``symbol.cql_type``), so the two cannot disagree.
+
+        Without the gate every two-element value was coerced, whatever the declaration:
+        ``List<Integer>`` supplied ``[3, 4]`` bound as the interval ``('3', '4')``, so
+        ``Count``/``Sum`` were a GROUP BY binder error and ``First``/indexing answered the
+        first CHARACTER of the interval JSON (``'{'``/``'"'``) — FHIR4-127.
+
+        A parameter that is undeclared (not in ``context.parameters``), or declared ``Any``,
+        has nothing to contradict the caller's two-element value: that is QA-025's caller,
+        which supplies an ``Interval<Date>`` as a JSON array through the browser envelope.
+        """
+        from .expressions._temporal_utils import TemporalUtilsMixin
+
+        param = self._context.parameters.get(param_name)
+        declared = getattr(param, "cql_type", None)
+        if declared is None:
+            return True
+        if str(declared).rsplit(".", 1)[-1].strip() == "Any":
+            return True
+        return TemporalUtilsMixin._cql_type_is_interval(declared)
 
     def _parameter_type_name(self, type_spec: Any) -> str:
         """Return canonical CQL text for a parameter type specifier."""

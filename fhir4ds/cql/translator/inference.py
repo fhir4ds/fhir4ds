@@ -11,6 +11,7 @@ The ``InferenceMixin`` class is intended to be used as a mixin with
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
@@ -64,6 +65,52 @@ FHIR_TYPE_TO_CQL_TYPE: Dict[str, str] = {
     "CodeableConcept": "Concept",
     "Coding": "Code",
 }
+
+
+#: Element types that must keep ``List<Any>``: they have no meaningful CQL
+#: definition type (``Any``/``Object``) or are structural backbone containers
+#: whose list element type says nothing a consumer can use.
+_UNLISTABLE_ELEMENT_TYPES = frozenset({"Any", "Object", "BackboneElement"})
+
+#: Operator spellings of a CQL set operation (keyword and symbolic forms). Used
+#: by ``_navigation_list_element_type`` to decide whether argument typing may
+#: answer for a definition body.
+_SET_OPERATOR_SPELLINGS = frozenset({"union", "|", "intersect", "except"})
+
+
+def _bare_type_name(type_name: Any) -> str:
+    """The last segment of a possibly model-qualified type name (``FHIR.HumanName`` → ``HumanName``)."""
+    return str(type_name or "").strip().split(".")[-1]
+
+
+def _list_element_types_match(declared: str, target: str) -> bool:
+    """Whether ``declared`` (a list ELEMENT type) conforms to ``target`` for WP-34.
+
+    Only what a LIST CAST needs to decide "is this the identity?" — the element
+    types are the same after dropping a ``System.``/``FHIR.`` model qualifier
+    and mapping an FHIR primitive name to its CQL type (``FHIR.string`` and
+    ``String`` are the same element). A ``List<Any>`` TARGET accepts any element
+    (``X as List<Any>`` is the identity for every list, exactly as
+    ``_list_cast_source`` reads it), but an ``Any`` DECLARATION says nothing and
+    is refused by the caller before it gets here.
+
+    DELIBERATELY NARROWER than ``_structural_type_conforms`` (the lowering's
+    arbiter): it has no subtype lattice, no ``Choice``/``Tuple``/``Vocabulary``
+    special cases, and no nested List/Interval recursion. The asymmetry is safe
+    in one direction only — "not unwrapped" preserves today's answer (an
+    untyped classification), so a case this misses can never produce a WRONG
+    ``DefinitionMeta``. Do not loosen it to make a case type; loosen it only
+    with a measurement that shows the meta is truthful for it.
+    """
+    target_element = _bare_type_name(target)
+    if target_element in ("Any", "any"):
+        return True
+    declared_element = _bare_type_name(declared)
+    canonical = (
+        FHIR_TYPE_TO_CQL_TYPE.get(declared_element, declared_element),
+        FHIR_TYPE_TO_CQL_TYPE.get(target_element, target_element),
+    )
+    return canonical[0] == canonical[1]
 
 
 def fhir_type_names_for_cql_type(cql_type: str) -> List[str]:
@@ -441,6 +488,156 @@ class InferenceMixin:
         from .expressions._utils import _is_list_returning_sql
         return _is_list_returning_sql(result)
 
+    # ------------------------------------------------------------------
+    # WP-34: the CLASSIFICATION view — a conforming list cast of a reference
+    # is the reference
+    # ------------------------------------------------------------------
+
+    def _list_cast_reference(self, node: Any) -> Any:
+        """The reference a CONFORMING, non-strict ``X as List<T>`` does not change, else None.
+
+        ``as`` is a type ASSERTION, not a conversion (CQL 1.5 §"as"): when the
+        reference's own declared type is a KNOWN list whose element conforms to
+        ``T``, the cast's value IS the reference — ``"G" as List<String>`` over a
+        ``List<String>`` define adds nothing, the list is the same list. Its
+        sibling in the lowering layer
+        (``expressions/_operators.py::_list_cast_source``, WP-20) takes the same
+        consumer's view of the same cast for the same reason: a consumer reads
+        the list either way, so it must be CLASSIFIED as the list either way.
+
+        ``None`` — keep the cast — for a strict ``cast`` (it must still raise on
+        a mismatch, so it is not the identity), for anything that is not a
+        DEFINE reference, for a declared type that is not a KNOWN list
+        (``List<Any>`` says nothing about the elements, so nothing can conform),
+        and for a target the declaration does not conform to (``"G" as
+        List<Integer>`` over a ``List<String>`` define is NULL at run time, never
+        the list).
+
+        DEFINES ONLY on purpose: a PARAMETER reference as a query source is the
+        same anti-pattern ("a parameter now stands where a define used to") but a
+        different mechanism, owned by its own card (WP-32/WP-33). Widening this
+        rule to parameters would claim behaviour those cards have to measure.
+
+        An inline NAVIGATION is not claimed either: it has no declared type, and
+        its own schema answer already exists (``_navigation_list_element_type``,
+        FHIR4-89).
+        """
+        from ..parser.ast_nodes import (
+            BinaryExpression as _Binary,
+            Identifier as _Identifier,
+            ListTypeSpecifier as _ListTypeSpecifier,
+            NamedTypeSpecifier as _NamedTypeSpecifier,
+        )
+
+        if not (
+            isinstance(node, _Binary)
+            and str(getattr(node, "operator", "") or "") == "as"
+            and not getattr(node, "strict", False)
+        ):
+            return None
+        if not isinstance(node.right, _ListTypeSpecifier):
+            return None
+        # Only a NAMED element type can be compared with a declared one. A
+        # nested List/Interval/Choice/Tuple target has no established
+        # definition-type spelling here, so it keeps today's answer.
+        element_spec = getattr(node.right, "element_type", None)
+        if not isinstance(element_spec, _NamedTypeSpecifier):
+            return None
+        target_element = getattr(element_spec, "name", None)
+        if not target_element:
+            return None
+        # A DEFINE reference (a parameter is a different mechanism, WP-32/WP-33;
+        # an inline navigation has no declared type).
+        reference = node.left
+        if not isinstance(reference, _Identifier):
+            return None
+        if not self._is_definition_reference(reference):
+            return None
+        declared = str(self._infer_cql_type(reference))
+        if not (declared.startswith("List<") and declared.endswith(">")):
+            return None
+        declared_element = declared[len("List<") : -1].strip()
+        if _bare_type_name(declared_element) in ("", "Any", "any"):
+            return None
+        if not _list_element_types_match(declared_element, target_element):
+            return None
+        return reference
+
+    def _is_definition_reference(self, reference: Any) -> bool:
+        """Whether an ``Identifier`` names a DEFINITION (not a parameter) in this library.
+
+        ``definition_meta`` is populated in declaration order, so a reference to
+        a LATER define is answered from the notation the translator already keeps
+        for forward references (``_definition_ast``). A parameter is a name in
+        ``context.parameters`` and is deliberately NOT a definition here.
+        """
+        name = str(getattr(reference, "name", "") or "")
+        if not name:
+            return False
+        if name in (getattr(self._context, "definition_meta", None) or {}):
+            return True
+        return self._definition_ast(name) is not None
+
+    def _classification_view(self, ast_node: Any) -> Any:
+        """The AST to CLASSIFY: ``ast_node``, or a copy with a conforming list cast unwrapped.
+
+        WP-34. A query whose single source is ``("G" as List<String>)`` — the
+        identity on a ``List<String>`` define — was classified by that SOURCE
+        node: ``_infer_row_shape`` could not type the cast (``UNKNOWN``),
+        ``type_map.infer_cql_type_compat`` could not either (``List<Any>``), and
+        every downstream consumer that consults ``DefinitionMeta`` then behaved
+        differently for the cast spelling than for the identical bare one
+        (``from "G" Y return Y`` is ``PATIENT_MULTI_VALUE`` / ``List<String>``).
+
+        This returns the AST a CLASSIFIER should read, with that one cast
+        replaced by the reference it does not change. It is a SHALLOW copy of
+        the query nodes on the path — the expression that is emitted (and hence
+        the value) is untouched: ``definition.expression`` is never mutated, so
+        the cast stays in the lowered SQL. Callers pass the result to
+        ``_infer_row_shape`` / ``_infer_cql_type`` ONLY.
+        """
+        from ..parser.ast_nodes import Query as _Query
+        from .expressions._query import QueryMixin
+
+        if not isinstance(ast_node, _Query):
+            return ast_node
+        # The parser wraps a `from`-led body in a TRANSPARENT outer query whose
+        # sole source expression is the query carrying the clauses (FHIR4-115),
+        # so the cast is the INNER query's source. Descend exactly that wrapper.
+        wrapper = QueryMixin._is_transparent_query_wrapper(ast_node)
+        node = ast_node.source.expression if wrapper else ast_node
+        if not isinstance(node, _Query):
+            return ast_node
+        source = node.source
+        if isinstance(source, (list, tuple)):
+            return ast_node
+        expression = getattr(source, "expression", None)
+        reference = self._list_cast_reference(expression)
+        if reference is None:
+            return ast_node
+        view = copy.copy(node)
+        view.source = copy.copy(source)
+        view.source.expression = reference
+        if not wrapper:
+            return view
+        outer = copy.copy(ast_node)
+        outer.source = copy.copy(ast_node.source)
+        outer.source.expression = view
+        return outer
+
+    @staticmethod
+    def _is_empty_test(ast_node: Any) -> bool:
+        """True for the three spellings of the CQL 1.5 §Empty operator."""
+        from ..parser.ast_nodes import FunctionRef, MethodInvocation, UnaryExpression
+
+        if isinstance(ast_node, UnaryExpression):
+            return str(ast_node.operator).lower() in ("is empty", "is not empty")
+        if isinstance(ast_node, FunctionRef):
+            return str(ast_node.name or "").lower() == "empty"
+        return isinstance(ast_node, MethodInvocation) and str(
+            ast_node.method or ""
+        ).lower() == "empty"
+
     def _infer_row_shape(self, ast_node: Any, _visited: set | None = None) -> "RowShape":
         """
         Infer the row shape of an expression from its AST.
@@ -490,6 +687,12 @@ class InferenceMixin:
 
         # Existence check produces scalar boolean
         if isinstance(ast_node, ExistsExpression):
+            return RowShape.PATIENT_SCALAR
+
+        # CQL 1.5 §Empty (`empty(X)`, `X.empty()`, `X is [not] empty`) is a
+        # per-patient Boolean whatever its source: a method call over a
+        # multi-row source must not inherit the source's row shape.
+        if self._is_empty_test(ast_node):
             return RowShape.PATIENT_SCALAR
 
         if isinstance(ast_node, DistinctExpression):
@@ -665,7 +868,23 @@ class InferenceMixin:
                     for source in sources:
                         if hasattr(source, "alias") and source.alias == ret_expr.name:
                             source_expr = getattr(source, "expression", source)
-                            return self._infer_row_shape(source_expr, _visited)
+                            source_shape = self._infer_row_shape(source_expr, _visited)
+                            if source_shape in (
+                                RowShape.RESOURCE_ROWS,
+                                RowShape.PATIENT_MULTI_VALUE,
+                            ):
+                                return source_shape
+                            # FHIR4-92: a LIST source binds its alias to ONE ELEMENT at a
+                            # time (CQL 1.5 §Query), so `return <alias>` is one row per
+                            # ELEMENT. Inheriting the list's own "one list per patient"
+                            # shape sent the element rows into cte_manager's SCALAR path,
+                            # whose value column is a single-row subquery — a `List<T>`
+                            # define that could only ever hold one element (and raised
+                            # "More than one row returned by a subquery" for any list with
+                            # more than one).
+                            if self._query_source_contributes_elements(source_expr, _visited):
+                                return RowShape.PATIENT_MULTI_VALUE
+                            return source_shape
                 if self._query_return_expr_is_resource(ast_node, ret_expr, _visited):
                     return RowShape.RESOURCE_ROWS
                 return RowShape.PATIENT_MULTI_VALUE
@@ -976,6 +1195,77 @@ class InferenceMixin:
                 alias_sources[source.alias] = source.expression
         return alias_sources
 
+    def _query_source_contributes_elements(
+        self, source_expr: Any, _visited: set | None = None
+    ) -> bool:
+        """True when a query source is a LIST whose alias names one ELEMENT at a time.
+
+        CQL 1.5 §Query binds a source alias to each ELEMENT of the source collection, so
+        ``return <alias>`` over a list source is ONE ROW PER ELEMENT — not the source's own
+        "one list value per patient" shape (FHIR4-92).
+
+        The discriminators are the ones the rest of the translator already uses: a list
+        LITERAL, or a define whose ``DefinitionMeta.stores_list_value`` is set (CQL-18
+        doctrine — never decide this from ``List<`` typing or from SQL text). A RETRIEVE and
+        a ``PATIENT_MULTI_VALUE`` define are rows already and are handled by the caller; a
+        plain scalar source genuinely contributes ONE value and is left alone.
+        """
+        from ..parser.ast_nodes import (
+            Identifier as _Identifier,
+            ListExpression as _ListExpression,
+            Property as _Property,
+            QualifiedIdentifier as _QualifiedIdentifier,
+        )
+
+        if isinstance(source_expr, _ListExpression):
+            return True
+
+        # FHIR4-128: a reference to a list-typed PARAMETER is a LIST VALUE, the same
+        # shape a list literal is. It is not a define, so it has no
+        # ``DefinitionMeta.stores_list_value`` to ask — the DECLARED type answers, and
+        # it is the same answer the expression layer uses to bind the alias to an
+        # ELEMENT. Without it the query's shape stayed UNKNOWN, so
+        # ``from "P" X where ... return X`` was wrapped as a per-patient SCALAR and a
+        # multi-element list raised "More than one row returned by a subquery".
+        if (
+            isinstance(source_expr, _Identifier)
+            and self._context.is_list_typed_parameter(source_expr.name)
+        ):
+            return True
+
+        names: list[str] = []
+        if isinstance(source_expr, _Identifier):
+            names.append(source_expr.name)
+        elif isinstance(source_expr, _QualifiedIdentifier) and source_expr.parts:
+            names.append(".".join(source_expr.parts))
+            names.append(source_expr.parts[-1])
+        elif (
+            isinstance(source_expr, _Property)
+            and isinstance(source_expr.source, _Identifier)
+            and source_expr.path
+        ):
+            # Library-qualified definition reference: CQMCommon."Some Def"
+            names.append(f"{source_expr.source.name}.{source_expr.path}")
+
+        if not names:
+            return False
+
+        _seen = set(_visited) if _visited else set()
+        for name in names:
+            meta = self._context.definition_meta.get(name)
+            if meta is not None:
+                return bool(getattr(meta, "stores_list_value", False))
+            # Forward reference: decide from the definition's own AST.
+            if name in _seen:
+                return False
+            _seen.add(name)
+            ast_def = self._definition_ast(name)
+            if ast_def is not None and self._query_source_contributes_elements(
+                ast_def, _seen
+            ):
+                return True
+        return False
+
     def _definition_tuple_field_type(
         self,
         definition_name: str,
@@ -1140,6 +1430,172 @@ class InferenceMixin:
         from .type_map import infer_cql_type_compat
 
         return infer_cql_type_compat(self._context, ast_node)
+
+    def _navigation_list_element_type(self, ast_node: Any) -> Optional[str]:
+        """CQL element type of a stored-list FHIR navigation definition, or ``None``.
+
+        The single place that turns the FHIR schema's multi-valued metadata into
+        definition typing (FHIR4-89). ``_navigation_list_element_type`` answers
+        only for a navigation ``Property`` body (or a set operation over them)
+        whose schema path is multi-valued, and returns the element type in the
+        same spelling every other definition type uses — ``string`` renders as
+        ``String`` via the canonical ``FHIR_TYPE_TO_CQL_TYPE`` table, a complex
+        type keeps its FHIR name (``HumanName``).
+
+        ``None`` means "keep ``List<Any>``": a single-valued path (typing it as a
+        list would disagree with its physical scalar shape), an untypeable chain
+        (``First([Patient]).name.family`` — the chain root is not a FHIR type
+        name), a choice/tuple/interval element, or a body that is not navigation
+        at all. The gate is deliberately narrow so it can only ever REPLACE the
+        ``List<Any>`` placeholder, never a type inferred elsewhere.
+        """
+        from ..parser.ast_nodes import (
+            BinaryExpression as _NavBinary,
+            Property as _NavProperty,
+        )
+
+        is_navigation = isinstance(ast_node, _NavProperty)
+        if not is_navigation and isinstance(ast_node, _NavBinary):
+            # ``_set_type`` (argument typing) already answers only when both
+            # operands are typed identically, so a heterogeneous union keeps
+            # ``List<Any>`` here too.
+            is_navigation = str(ast_node.operator).lower() in _SET_OPERATOR_SPELLINGS
+        if not is_navigation:
+            return None
+
+        from .argument_types import argument_type
+        from .overload import ListType, NamedType
+
+        cql_type = argument_type(self._context, ast_node)
+        if not isinstance(cql_type, ListType):
+            return None
+        element = cql_type.element
+        if not isinstance(element, NamedType):
+            # Choice<T...> / Interval<T> / Tuple{...} elements are not a plain
+            # ``List<Named>`` and have no established definition-type spelling.
+            return None
+        name = element.name
+        if not name or name in _UNLISTABLE_ELEMENT_TYPES:
+            return None
+        return FHIR_TYPE_TO_CQL_TYPE.get(name, name)
+
+    def _single_element_cql_type(self, ast_node: Any) -> Optional[str]:
+        """CQL type of an expression that selects ONE element (FHIR4-91), or ``None``.
+
+        CQL 1.5 §17.6 ``Indexer(source List<T>, index Integer) T`` returns ONE element, and
+        ``First`` / ``Last`` / ``singleton from`` are the same cardinality class — so
+        ``"Given"[0]``, ``First("Rows")`` and ``(singleton from X)`` each hold ONE value, and
+        a navigation over one of them (``"Rows"[1].id``) holds one value of that PATH's type.
+
+        The type comes from where every other definition type comes from: this module's own
+        ``_infer_cql_type`` for the source collection, then the canonical
+        ``FHIR_TYPE_TO_CQL_TYPE`` table, stepping a navigation leaf through the FHIR schema.
+        ``None`` means "leave the caller's inference alone": an untypeable source (a chain
+        root that is not a typed collection) or an unresolvable schema path.
+
+        Why it matters: mistyping these defines as ``List<Any>`` (or as ``Any``, which the
+        definition materialisation reads as a RESOURCE type) made every META-consulting
+        consumer measure a list — ``Length(<alias of X[0]>)`` answered the one-element list
+        length (1) while the inline spelling answered the String length (2).
+        """
+        from ..parser.ast_nodes import (
+            FirstExpression as _NavFirst,
+            FunctionRef as _NavFunctionRef,
+            IndexerExpression as _NavIndexer,
+            LastExpression as _NavLast,
+            MethodInvocation as _NavMethodInvocation,
+            Property as _NavProperty,
+            SingletonExpression as _NavSingleton,
+            UnaryExpression as _NavUnary,
+        )
+        from .expressions._utils import _navigation_source_is_single_element
+
+        schema = getattr(self._context, "fhir_schema", None)
+
+        def _source_collection(source: Any) -> Optional[Any]:
+            """The collection expression *source* selects one element FROM."""
+            if isinstance(source, (_NavIndexer, _NavFirst, _NavLast, _NavSingleton)):
+                return getattr(source, "source", None)
+            if isinstance(source, _NavUnary):
+                return getattr(source, "operand", None)
+            if isinstance(source, _NavMethodInvocation):
+                # FHIR4-111 item 2: `X.first()` is `First(X)`.
+                return getattr(source, "source", None) if not getattr(
+                    source, "arguments", None
+                ) else None
+            if isinstance(source, _NavFunctionRef):
+                arguments = getattr(source, "arguments", []) or []
+                return arguments[0] if len(arguments) == 1 else None
+            return None
+
+        def _element_cql_type(source: Any) -> Optional[str]:
+            collection = _source_collection(source)
+            if collection is None:
+                return None
+            listed = str(self._infer_cql_type(collection))
+            if not (listed.startswith("List<") and listed.endswith(">")):
+                return None
+            element = listed[len("List<") : -1].split(".")[-1]
+            if element in _UNLISTABLE_ELEMENT_TYPES:
+                # An UNTYPED list define — a query over a list source
+                # (`define Lit: ({'c2'}) X`) is filed `List<Any>` by the
+                # query-list branch even though its own body infers
+                # `List<String>`. Ask the body before giving up, so the
+                # element of an indexed untyped define is still typed.
+                from ..parser.ast_nodes import Identifier as _NavIdentifier
+
+                if isinstance(collection, _NavIdentifier):
+                    definitions = getattr(self._context, "_definition_cql_asts", None) or {}
+                    body = definitions.get(collection.name)
+                    if body is not None and body is not collection:
+                        body_listed = str(self._infer_cql_type(body))
+                        if body_listed.startswith("List<") and body_listed.endswith(">"):
+                            element = body_listed[len("List<") : -1].split(".")[-1]
+            if not element or element in _UNLISTABLE_ELEMENT_TYPES:
+                return None
+            typed = FHIR_TYPE_TO_CQL_TYPE.get(element, element)
+            if typed == "Boolean":
+                # DELIBERATELY NOT TYPED (FHIR4-91 boundary): a `cql_type` of Boolean puts a
+                # definition on the population BOOLEAN encoding, which collapses CQL null to
+                # FALSE at that boundary (the CQL-04 doctrine, pinned by
+                # test_cql_logical_null_propagates_in_lowered_sql_...). `singleton from
+                # (<query> return <boolean>)` keeps an uncertain NULL today
+                # (test_cql_interval_part2_dynamic_partial_fhir_points_keep_precision_uncertainty),
+                # so typing it here would silently change an expression-level NULL into FALSE
+                # — a different card. Nothing list-shaped is at stake for a Boolean value.
+                return None
+            return typed
+
+        if isinstance(ast_node, _NavProperty) and _navigation_source_is_single_element(
+            ast_node.source
+        ):
+            # FHIR4-111: a single-element SELECTOR does not make the navigation
+            # single-valued — the TAIL's cardinality does. `First(Patient.name).given`
+            # is List<String> (0..*), so it must be typed by the ordinary list path;
+            # leaving this typed as the element would contradict the stored list.
+            from .expressions._utils import _navigation_tail_is_multi_valued
+
+            if _navigation_tail_is_multi_valued(
+                self._context, ast_node, self._infer_cql_type
+            ) is not False:
+                return None
+            element = _element_cql_type(ast_node.source)
+            path = getattr(ast_node, "path", None)
+            if not element or not path:
+                return element
+            stepped = (
+                schema.get_element_type(element, path) if schema is not None else None
+            )
+            if stepped is None:
+                return None
+            leaf = str(stepped).split(".")[-1]
+            leaf_type = FHIR_TYPE_TO_CQL_TYPE.get(leaf, leaf)
+            # Same Boolean boundary as above: typing a define Boolean changes the
+            # population null→FALSE encoding, which is not this card's change.
+            return None if leaf_type == "Boolean" else leaf_type
+        if _navigation_source_is_single_element(ast_node):
+            return _element_cql_type(ast_node)
+        return None
 
     def _infer_cardinality(self, ast_node: Any) -> str:
         """

@@ -15,7 +15,7 @@ function discoverWheelName(root: string): string {
     .readdirSync(publicDir)
     .filter((f) => /^fhir4ds_v2-.*\.whl$/.test(f))
     .sort();
-  if (candidates.length === 0) return "fhir4ds_v2-0.0.25-py3-none-any.whl";
+  if (candidates.length === 0) return "fhir4ds_v2-0.0.27-py3-none-any.whl";
   if (candidates.length > 1) {
     throw new Error(
       `multiple wheels in public/: ${candidates.join(", ")} — keep exactly one`,
@@ -191,6 +191,12 @@ export default defineConfig({
   },
   server: {
     headers: ISOLATION_HEADERS,
+    // `web/shared/*` is outside this app's root (one shared ValueSet bridge
+    // for every web app, FHIR4-49); the dev server refuses to serve modules
+    // outside its allow list, so include the parent `web/` directory.
+    fs: {
+      allow: [".", ".."],
+    },
   },
   preview: {
     headers: ISOLATION_HEADERS,

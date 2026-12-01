@@ -18,6 +18,33 @@ if TYPE_CHECKING:
 
 
 
+def _derived_from_is_patient_independent(derived) -> bool:
+    """True when a derived-table source cannot supply a ``patient_id`` column.
+
+    Two shapes reach a definition CTE's FROM as a derived table and carry no patient key:
+
+    * a projection with NO FROM at all — the ``_lt_unnest`` shape (d3-EXPLORER QA-D3E-003);
+    * an ELEMENT source, ``SELECT unnest AS A FROM unnest(<list>)`` (FHIR4-96): the only
+      "table" is an ``unnest`` function call, so the alias names an element of a list, not a
+      patient's row.
+
+    Neither may be qualified as ``<alias>.patient_id``; the definition CTE cross-joins
+    ``_patients`` and projects ``_pt.patient_id`` instead.
+    """
+    from ..translator.types import SQLAlias, SQLFunctionCall, SQLSelect  # noqa: PLC0415
+
+    if not isinstance(derived, SQLSelect):
+        return False
+    from_clause = derived.from_clause
+    if from_clause is None:
+        return True
+    if isinstance(from_clause, SQLAlias):
+        from_clause = from_clause.expr
+    return isinstance(from_clause, SQLFunctionCall) and (
+        (from_clause.name or "").lower() == "unnest"
+    )
+
+
 def _flatten_audit_tree(expr: "SQLExpression") -> "SQLExpression":
     """Flatten nested audit_or/audit_and chains into a single flat struct_pack.
 
@@ -1481,9 +1508,8 @@ class CTEManagerMixin:
                         and isinstance(_from_alias_obj.expr, SQLSubquery)
                         else None
                     )
-                    _patient_independent_source = (
-                        isinstance(_inner_derived, SQLSelect)
-                        and _inner_derived.from_clause is None
+                    _patient_independent_source = _derived_from_is_patient_independent(
+                        _inner_derived
                     )
                     _pt_join = None
                     if _patient_independent_source:
@@ -1499,11 +1525,19 @@ class CTEManagerMixin:
                     else:
                         patient_id_col = SQLQualifiedIdentifier(parts=[source_alias, "patient_id"]) if source_alias else SQLIdentifier(name="patient_id")
 
-                    # Alias the value column(s) as "value" for downstream references
+                    # Alias the value column(s) as "value" for downstream references.
+                    # An already-aliased column must be UNWRAPPED, never
+                    # re-aliased: SQLSelect.to_sql renders a tuple column as
+                    # `<expr> AS "value"`, so an SQLAlias column would emit
+                    # `x AS "C" AS "value"` — a Parser Error near "AS"
+                    # (FHIR4-62: a definition-root list-valued query whose
+                    # source is a nested query's value projection).
                     value_columns = []
                     for col in sql_ast.columns:
                         if isinstance(col, tuple):
                             value_columns.append(col)
+                        elif isinstance(col, SQLAlias):
+                            value_columns.append((col.expr, "value"))
                         else:
                             value_columns.append((col, "value"))
                     new_columns = [patient_id_col] + value_columns
@@ -1575,10 +1609,16 @@ class CTEManagerMixin:
             else:
                 # Non-SELECT/UNION expression (e.g., SQLFunctionCall like jsonConcat).
                 # Wrap with patient_id from _patients and alias the expression as "value".
+                # An already-aliased expression is unwrapped first: SQLAlias renders
+                # `<expr> AS <alias>`, so nesting one under the "value" alias would
+                # emit `x AS q AS value` (FHIR4-62 alias-collision class).
                 return SQLSelect(
                     columns=[
                         SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
-                        SQLAlias(expr=sql_ast, alias="value"),
+                        SQLAlias(
+                            expr=sql_ast.expr if isinstance(sql_ast, SQLAlias) else sql_ast,
+                            alias="value",
+                        ),
                     ],
                     from_clause=SQLAlias(
                         expr=SQLIdentifier(name="_patients"),

@@ -17,7 +17,7 @@ const ISOLATION_HEADERS = {
  */
 const _publicDir = path.join(__dirname, "public");
 const _wheels = readdirSync(_publicDir).filter(f => f.startsWith("fhir4ds_v2-") && f.endsWith(".whl"));
-const WHEEL_NAME = _wheels[_wheels.length - 1] ?? "fhir4ds_v2-0.0.26-py3-none-any.whl";
+const WHEEL_NAME = _wheels[_wheels.length - 1] ?? "fhir4ds_v2-0.0.27-py3-none-any.whl";
 
 /**
  * Middleware that serves `.duckdb_extension.wasm` files from `public/extensions/`.
@@ -162,6 +162,12 @@ export default defineConfig({
   },
   server: {
     headers: ISOLATION_HEADERS,
+    // `web/shared/*` is outside this app's root (one shared ValueSet bridge
+    // for every web app, FHIR4-49); the dev server refuses to serve modules
+    // outside its allow list, so include the parent `web/` directory.
+    fs: {
+      allow: [".", ".."],
+    },
   },
   preview: {
     headers: ISOLATION_HEADERS,

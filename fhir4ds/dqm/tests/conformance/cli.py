@@ -15,6 +15,7 @@ from .config import (
     SUITE_US_CORE_2025,
     normalize_suite,
 )
+from .content_digest import measure_content, suite_content, write_digest_file
 
 
 def _normalize_suite_arg(value: str) -> str:
@@ -43,6 +44,18 @@ def main():
         "--all-columns",
         action="store_true",
         help="Output all definition columns (not just population definitions)",
+    )
+    parser.add_argument(
+        "--bind-check",
+        action="store_true",
+        help=(
+            "Bind-only gate (FHIR4-64): instead of evaluating, translate every "
+            "discovered measure with all_columns=True and EXPLAIN its SQL on a "
+            "strict connection. Catches measures whose full SQL cannot even be "
+            "planned (missing function/signature, missing table, bad SQL shape) "
+            "— the class the population-only projection never binds. Reads no "
+            "expected results and scans no rows."
+        ),
     )
     parser.add_argument(
         "--audit",
@@ -97,6 +110,16 @@ def main():
         ),
     )
     parser.add_argument(
+        "--cell-digests",
+        action="store_true",
+        help=(
+            "Also write each measure's result cells as text rows "
+            "(results/<ID>.cells.json) so a repeat-compare can name the cells that "
+            "moved between two runs. The content digests themselves are always written "
+            "(content_digests.json)."
+        ),
+    )
+    parser.add_argument(
         "--verbose", "-v",
         action="store_true",
         help="Print verbose output",
@@ -118,7 +141,7 @@ def main():
     from .config import KNOWN_FAILURES, OUTPUT_CQL_PY_DIR, SKIP_ON_FAILURE
     from .database import BenchmarkDatabase
     from .loader import load_test_suite
-    from .result_writer import write_results
+    from .result_writer import write_cell_rows, write_results
     from .runner import run_measure
 
     # Set output directory
@@ -150,6 +173,23 @@ def main():
     if not configs:
         print("ERROR: No valid measures found.")
         sys.exit(1)
+
+    if args.bind_check:
+        # FHIR4-64: bind-only mode. Nothing is scored and no row is read, so
+        # this path deliberately skips test-data / valueset loading: binding is
+        # static (generated text + table schema), and the whole point is that a
+        # measure which cannot PLAN must fail loudly even when its fixtures are
+        # unavailable.
+        sys.exit(
+            _run_bind_check(
+                configs,
+                measurement_period=(
+                    args.measurement_period_start,
+                    args.measurement_period_end,
+                ),
+                strict_profiles=not getattr(args, "no_strict_profiles", False),
+            )
+        )
 
     # Initialize database once
     print("Initializing database...")
@@ -185,6 +225,7 @@ def main():
 
     # Track results for summary
     results_summary = []
+    content_by_measure = {}
     successful = 0
     failed = 0
     skipped = 0
@@ -231,6 +272,18 @@ def main():
 
             # Write outputs
             paths = write_results(result, output_dir, args.sql_format)
+            if args.cell_digests:
+                write_cell_rows(
+                    result, output_dir / "results" / f"{result.measure_id}.cells.json"
+                )
+
+            # FHIR4-110: digest the output itself. ``normalised`` is the one two runs of one
+            # tree must share; ``exact`` also keeps order, so a run pair that differs only
+            # there moved on order, not on content.
+            content = measure_content(result.results)
+            content_by_measure[config.id] = content
+            print(f"\nContent digest ({content['cells']} cells): "
+                  f"normalised {content['digest_normalised']} | exact {content['digest_exact']}")
 
             # Print summary
             print("\nResults:")
@@ -271,6 +324,7 @@ def main():
                 "total_ms": result.timings.get('total_ms', 0),
                 "audit_fallback": getattr(result, 'audit_fallback', False),
                 "audit_tier": getattr(result, 'audit_tier', None),
+                "content": content,
             })
             successful += 1
 
@@ -299,6 +353,18 @@ def main():
         finally:
             if len(configs) > 1:
                 db.unscope_resources()
+
+    # FHIR4-110: the run's content digest. Two runs of one tree share ``digest_normalised``.
+    suite_digest = suite_content(content_by_measure)
+    digest_path = output_dir / "content_digests.json"
+    write_digest_file(digest_path, content_by_measure, suite=args.suite)
+    print(f"\n{'='*60}")
+    print("CONTENT DIGEST (FHIR4-110)")
+    print(f"  Measures: {suite_digest['measures']} | patients: {suite_digest['patients']} | "
+          f"cells: {suite_digest['cells']}")
+    print(f"  normalised: {suite_digest['digest_normalised']}")
+    print(f"  exact:      {suite_digest['digest_exact']}")
+    print(f"  per measure: {digest_path}")
 
     # Print summary if running multiple measures
     if len(configs) > 1:
@@ -394,9 +460,86 @@ def main():
                 "known_failures": len(known),
                 "regressions": len(regressions),
                 "library_cache_entries": len(library_cache),
+                "content_digest": suite_digest,
                 "measures": results_summary
             }, f, indent=2)
         print(f"\nSummary written to: {summary_path}")
+
+
+def _run_bind_check(
+    configs,
+    *,
+    measurement_period: tuple,
+    strict_profiles: bool = True,
+) -> int:
+    """FHIR4-64 bind-only sweep over ``configs``. Returns the process exit code.
+
+    Translates each measure with ``all_columns=True`` and plans the statement
+    with ``EXPLAIN`` on a STRICT connection — no rows are read and no expected
+    results are consulted, so an unbuildable measure fails here even when its
+    fixtures are missing. This is the check that would have caught CMS986's
+    unbuildable ``all_columns`` SQL while the population-only projection was
+    printing PASSED.
+    """
+    import time
+
+    from .bind_check import BindCheckError, bind_check_suite
+    from .database import BenchmarkDatabase
+
+    started = time.perf_counter()
+    print("Initializing database (bind-only: schema only, no rows loaded)...")
+    db = BenchmarkDatabase()
+    if db.is_cpp:
+        print(">>> C++ extension and Python fallback UDFs loaded successfully")
+    else:
+        print(
+            ">>> Python fallback UDFs loaded successfully "
+            "(C++ extension NOT loaded)"
+        )
+
+    # The measurement period is spliced into the SQL as literals; it cannot
+    # change whether the statement binds, so the CLI's period is enough and the
+    # (potentially large) fixture bundles are never parsed here.
+    parameters = {}
+    period_start, period_end = measurement_period
+    if period_start and period_end:
+        parameters["Measurement Period"] = (period_start, period_end)
+
+    total = len(configs)
+    done = 0
+
+    def _progress(result) -> None:
+        nonlocal done
+        done += 1
+        status = "PASS" if result.ok else "FAIL"
+        print(
+            f"  [{done}/{total}] {result.measure_id}: {status} "
+            f"({result.total_ms / 1000:.1f}s, "
+            f"{result.sql_bytes / 1024:.0f}KB SQL)",
+            flush=True,
+        )
+
+    try:
+        summary = bind_check_suite(
+            db.conn,
+            configs,
+            strict_profiles=strict_profiles,
+            parameters=parameters,
+            on_result=_progress,
+        )
+    except BindCheckError as exc:
+        # The check could not be run honestly (e.g. masked connection); that is
+        # a gate failure, never a pass.
+        print(f"ERROR: {exc}")
+        return 2
+    finally:
+        db.conn.close()
+
+    elapsed = time.perf_counter() - started
+    print()
+    print(summary.format_report())
+    print(f"  {summary.total} measures bind-checked in {elapsed:.1f}s")
+    return 0 if summary.ok else 1
 
 
 def _discover_measures(suite: str = SUITE_QI_CORE_2025):
