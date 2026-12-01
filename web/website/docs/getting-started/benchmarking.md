@@ -10,18 +10,18 @@ FHIR4DS is rigorously tested against the official CMS eCQM test bundles from the
 
 ## 1. Accuracy Results
 
-FHIR4DS achieves **100% spec compliance** across all test suites — 2,943 total tests passing.
+FHIR4DS passes **3,377 of 3,384** official conformance tests. The seven CQL cells that do not pass are documented fixture issues, not implementation gaps (see below).
 
 | Metric | Result |
 |--------|-----------------|
-| **CQL** | **100%** (1,706 / 1,706 tests) |
-| **FHIRPath** | **100%** (935 / 935 tests) |
+| **CQL** | **2,036 / 2,043** (7 documented fixture cells) |
+| **FHIRPath** | **100%** (1,038 / 1,038 tests) |
 | **SQL-on-FHIR** | **100%** (144 / 144 tests) |
 | **eCQMs (2025 QI-Core suite)** | **100% pass rate** (47 / 47) |
-| **DQMs (2025 US-Core suite)** | **100% pass rate** (73 / 73) |
+| **DQMs (2025 US-Core suite)** | **100% pass rate** (74 / 74) |
 
 ### Known Upstream Accuracy Gaps
-4 measures have documented accuracy gaps caused by bugs in the official CMS test bundles, not by FHIR4DS implementation errors. These measures fail equally in all conformant engines.
+Four measures previously showed accuracy gaps traced to bugs in the official CMS test bundles rather than FHIR4DS. Those fixture issues have since been corrected upstream: the current fixture pin passes all 47 QI-Core and all 74 US-Core measures. The table is kept as a record of what those gaps were.
 
 | Measure | Issue in Upstream Test Data |
 |---------|-----------------------------|
