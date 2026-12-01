@@ -70,8 +70,11 @@ runs in ONE process per half: `test_[a-l]*` and `test_[m-z]*`, 0 failures.
   reported as current. Re-verified on the bump: the five symbols the in-process
   adapter binds, and live `expand` (748 SNOMED codes), `expand_intensional`
   (with `compose.exclude` honoured), `search_text` lexical/hybrid and
-  `search_batch`. Note that 0.0.15 was a draft dist at bump time; confirm the
-  PyPI publication before publishing this release.
+  `search_batch`. `medterm4ds 0.0.15` is published on PyPI and both extras
+  install from the index: `[terminology]` brings the service client and the
+  in-process engine, `[ner]` additionally brings the ML runtime. Expansion and
+  **lexical** search work on `[terminology]` alone; **hybrid/semantic** search
+  needs the `[ner]` stack, which the endpoint names when it is missing.
 - Cyclic define references (`define A: Max(B)` / `define B: Max(A)`) raise
   `RecursionError` instead of a typed translation error (pre-existing).
 - **Seven CQL conformance cells remain open, and none of them is a value the
