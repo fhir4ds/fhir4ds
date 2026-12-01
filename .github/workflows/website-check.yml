@@ -54,9 +54,8 @@ jobs:
       # snapshot whose worker references a wheel the release did not ship there
       # (0.0.27 shipped three demos dead with BadZipFile that way).
       - name: Browser snapshots reference their own wheel
-        run: |
-          python3 -m pip install -q pytest
-          python3 -m pytest fhir4ds/tests/test_web_snapshot_wheels.py -q -p no:cacheprovider
+        working-directory: web/website
+        run: python3 scripts/check_snapshot_wheels.py
 
       - name: Internal link + sitemap consistency (AMUX-51 guard)
         working-directory: web/website
