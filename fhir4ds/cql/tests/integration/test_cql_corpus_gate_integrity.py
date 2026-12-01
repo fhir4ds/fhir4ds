@@ -304,3 +304,96 @@ def test_run_all_accepts_a_healthy_suite(fake_child, tmp_path):
     report = tmp_path / "report.json"
     outcome = run_all.run_script("Fake", fake_child, report, ("good", str(report)))
     assert outcome.ok is True, outcome.reason
+
+
+# ---------------------------------------------------------------------------
+# Failure attribution: the pass rate must travel with its composition
+# ---------------------------------------------------------------------------
+# A rate like "2036/2043" says nothing on its own, and the seven cells behind it
+# are NOT engine regressions: four are pre-2.0 fixtures run against an engine
+# configured for CQL 2.0 semantics, and three carry ``invalid=`` because they
+# demand the translator REJECT the call. The runner now derives that attribution
+# from the corpus XML (never from a list of test names in code) and prints it
+# under the summary. These tests pin both halves: the classifier's rules, and
+# that the shipped corpus leaves NOTHING in the unexplained class.
+
+
+def _corpus_test(**kwargs):
+    """A CorpusTest with the classifier's inputs; the XML element is unused."""
+    defaults = dict(filename="Synthetic.xml", name="Cell", test_elem=None, superseded=False)
+    defaults.update(kwargs)
+    return run_cql.CorpusTest(**defaults)
+
+
+def test_failure_attribution_reads_the_fixture_never_the_test_name():
+    """invalid= wins over the version gate; only an explained cell is not a regression."""
+    static_error = _corpus_test(invalid_kind="true", fixture_version="1.5")
+    semantic = _corpus_test(invalid_kind="semantic", fixture_version="1.0")
+    pre_2_0 = _corpus_test(fixture_version="1.4")
+    pre_2_0_old = _corpus_test(fixture_version="1.0")
+    current = _corpus_test(fixture_version="2.0")
+    undeclared = _corpus_test()
+
+    assert run_cql.classify_failure(static_error) == run_cql.FAILURE_ASSERTS_STATIC_ERROR
+    assert run_cql.classify_failure(semantic) == run_cql.FAILURE_ASSERTS_STATIC_ERROR
+    assert run_cql.classify_failure(pre_2_0) == run_cql.FAILURE_PRE_2_0_FIXTURE
+    assert run_cql.classify_failure(pre_2_0_old) == run_cql.FAILURE_PRE_2_0_FIXTURE
+    # A 2.0 fixture (or one with no version declaration) has no fixture-level
+    # explanation, so it stays loud.
+    assert run_cql.classify_failure(current) == run_cql.FAILURE_ORACLE_MISMATCH
+    assert run_cql.classify_failure(undeclared) == run_cql.FAILURE_ORACLE_MISMATCH
+
+
+def test_expression_invalid_marker_reaches_the_corpus_test(tmp_path):
+    """The ``invalid=`` attribute lives on <expression>, not on <test>."""
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "Synthetic.xml").write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<tests xmlns="http://hl7.org/fhirpath/tests" name="Synthetic" version="1.0">
+    <group name="Comparison">
+        <test name="RejectedCall" version="1.5">
+            <expression invalid="true">Tuple { Id : 1 } ~ Tuple { Id : 1, Name : 'John' }</expression>
+        </test>
+        <test name="VersionedCell" version="1.4">
+            <expression>1 + 1</expression>
+            <output>2</output>
+        </test>
+    </group>
+</tests>
+""",
+        encoding="utf-8",
+    )
+    tests = list(run_cql.iter_corpus_tests(corpus))
+    by_name = {t.name: t for t in tests}
+    assert by_name["RejectedCall"].invalid_kind == "true"
+    assert by_name["RejectedCall"].fixture_version == "1.5"
+    assert by_name["VersionedCell"].invalid_kind is None
+    assert by_name["VersionedCell"].fixture_version == "1.4"
+
+
+def test_the_shipped_corpus_has_no_unexplained_failing_cell():
+    """The real report's failures must all be attributable to their fixtures.
+
+    This is the guard that keeps the rate honest: a NEW failure (an engine
+    regression) would land in ``UNEXPLAINED oracle mismatch`` and fail here
+    instead of hiding inside "2036/2043".
+    """
+    report_path = Path("conformance/reports/cql_report.json")
+    if not report_path.exists():  # pragma: no cover - env without a gate run
+        pytest.skip("no CQL conformance report on disk")
+    report = json.loads(report_path.read_text())
+    failures = []
+    for filename, body in report.items():
+        if filename.startswith("__"):  # corpus-integrity sentinel
+            continue
+        for test in body.get("tests", []):
+            result = test.get("result") or {}
+            if result.get("passed") is False:
+                failures.append((filename, test["name"], result))
+    assert failures, "expected the documented pre-existing cells; the gate changed shape"
+    for filename, name, result in failures:
+        assert result.get("failure_class"), f"{filename}::{name} carries no failure_class"
+        assert result["failure_class"] != run_cql.FAILURE_ORACLE_MISMATCH, (
+            f"{filename}::{name} is an unexplained failure: {result.get('error')}"
+        )

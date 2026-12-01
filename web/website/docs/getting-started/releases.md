@@ -74,8 +74,16 @@ runs in ONE process per half: `test_[a-l]*` and `test_[m-z]*`, 0 failures.
   PyPI publication before publishing this release.
 - Cyclic define references (`define A: Max(B)` / `define B: Max(A)`) raise
   `RecursionError` instead of a typed translation error (pre-existing, filed).
-- The seven CQL conformance cells remain open by policy (fixtures outrank spec
-  prose for the tuple-equivalence and duration-uncertainty oracles).
+- The **seven** CQL conformance cells remain open by policy, and the gate now
+  states their composition instead of leaving a bare rate: **4 are pre-2.0
+  fixtures** (`version="1.0"`/`"1.4"`) run against this engine's CQL **2.0**
+  semantics — the uncertain-duration low bound (upstream cql-tests #183) and the
+  §Time seconds/milliseconds combined precision (#184) — and **3 assert a static
+  error** (`invalid="true"`/`"semantic"`) that the engine evaluates to `false`
+  instead of rejecting. Attribution is read from the corpus XML, never from a
+  list of test names, and an unexplained failure fails the gate's integrity
+  test. Full ledger:
+  `fhir4ds/cql/tests/official/CQL_TESTS_README.md`.
 
 ### Upgrade
 
