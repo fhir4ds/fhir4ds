@@ -11,6 +11,72 @@ entry follows the same format: **highlights**, **breaking changes** (always
 listed, even when there are none), topic sections, **conformance** (where
 recorded), **known issues**, and **upgrade** notes.
 
+## Version 0.0.27
+*November 2026*
+
+### Highlights
+
+- **Cross-patient isolation and query-source correctness.** A two-day sweep of
+  silent cross-patient defects closed the whole family: a query alias bound to a
+  nested query's value now names the element rather than the row (so an outer
+  `where` that reads the context resource resolves correctly); every per-patient
+  source of a multi-source query is tied to ONE patient; a list operator's
+  inline query source is correlated to the patient instead of every patient's
+  rows; a list-typed parameter used as a query source binds its alias per
+  ELEMENT; and a define whose body is a single-valued navigation is now
+  translated *as that navigation* at every reference site rather than as the
+  stored one-row list. Each fix ships with a multi-patient fixture that asserts
+  the EXCLUDED values as well as the included ones — the referee the DQM
+  fixtures structurally cannot be (they use one patient per case).
+- **List, de-duplication and order determinism.** A define denotes one value, so
+  its materialized list is now evaluated ONCE and shared by every consumer
+  (positional consumers used to disagree in up to 80 of 120 executions at the
+  default thread count); the dedup macro binds its argument once instead of
+  re-evaluating it inside its own subqueries (that copy could be a permutation
+  of itself); and an implicit `return` de-duplicates for every query-form
+  definition, per CQL 1.5 §Query.
+- **Aggregate correctness.** An aggregate over an element-rows define reads its
+  numbers rather than its text (`Min`/`Max` used to answer `'120'` and `'80'`,
+  lexicographically, on BOTH engines); a Quantity aggregate compared to a
+  Quantity literal is unit-aware in both spellings (inline and through a define
+  alias, which used to answer FALSE silently); and a supplied `List<Integer>`
+  is no longer coerced into an interval pair.
+- **A harness that cannot lie.** `LOAD` of an extension bundle is permanent per
+  resolved path, so the per-call bundle copies in the test harness leaked
+  ~11 mappings and ~40 MB per connection until a sweep stalled at 85 % and read
+  as a timeout. Bundles are now staged once per process, a stalled run NAMES the
+  test it is stuck in (banner after 120 s, abort with exit 66 after an hour), and
+  the CQL conformance runner hard-fails on a missing/empty/short corpus instead
+  of printing an error and passing on a stale report.
+
+### Breaking changes
+
+None. There are no API breaks in this release.
+
+### Conformance
+
+Official conformance **3377/3384** — ViewDefinition 144/144, FHIRPath
+1038/1038, CQL 2036/2043 (the seven documented pre-existing cells), DQM
+qi-core-2025 **47/47**, DQM us-core-2025 **74/74**, OMOP 38/38. Integration tree
+runs in ONE process per half: `test_[a-l]*` and `test_[m-z]*`, 0 failures.
+
+### Known issues
+
+- The `medterm4ds` pin is **not** bumped in this release: no newer `medterm4ds`
+  release exists to pin to, so the extras stay at `medterm4ds>=0.0.14,<0.0.15`
+  (unchanged from 0.0.26). Re-verify the adapter symbol surface on the next
+  bump.
+- Cyclic define references (`define A: Max(B)` / `define B: Max(A)`) raise
+  `RecursionError` instead of a typed translation error (pre-existing, filed).
+- The seven CQL conformance cells remain open by policy (fixtures outrank spec
+  prose for the tuple-equivalence and duration-uncertainty oracles).
+
+### Upgrade
+
+```
+pip install --upgrade fhir4ds-v2==0.0.27
+```
+
 ## Version 0.0.26
 *November 2026*
 
