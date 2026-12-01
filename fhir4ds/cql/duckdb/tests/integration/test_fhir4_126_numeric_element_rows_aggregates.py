@@ -158,11 +158,13 @@ def _engines() -> Iterator[tuple[str, object]]:
             yield label, con
 
 
-def _population(con, columns: dict[str, str]) -> tuple[dict[str, list], dict[str, str], str]:
+def _population(
+    con, columns: dict[str, str], library: str = LIBRARY
+) -> tuple[dict[str, list], dict[str, str], str]:
     from fhir4ds.cql.parser import parse_cql
     from fhir4ds.cql.translator.translator import CQLToSQLTranslator
 
-    library = parse_cql(LIBRARY)
+    library = parse_cql(library)
     translator = CQLToSQLTranslator(connection=con, library_loader=lambda *args: None)
     translator.translate_library(library)
     sql = translator.translate_library_to_population_sql(
@@ -354,3 +356,74 @@ define "InlineMin": Min(([Observation] O return O.valueQuantity.value))
         names = [column[0] for column in cursor.description]
         values = [row[names.index("InlineMin")] for row in cursor.fetchall()]
         assert _as_decimal(values[0]) == Decimal("80"), f"[{label}] InlineMin: {values[0]!r}"
+
+
+# ---------------------------------------------------------------------------
+# A Quantity aggregate compared to a static Quantity literal.
+#
+# The numeric family above casts the element list at the aggregate boundary. A
+# QUANTITY list transports as Quantity JSON TEXT, so its aggregate's value is a
+# VARCHAR holding ``{"value":120,"unit":"mm[Hg]",...}``. Comparing that to a
+# static Quantity literal is a CQL `>` between two Quantities (Appendix B §9.10)
+# and must go through the unit-aware ``quantity_compare``; the translator only
+# knows to do that if the AGGREGATE's static type is Quantity.
+#
+# It was not, so the two spellings failed differently — and neither failed
+# loudly in the same way, which is why this is pinned explicitly:
+#
+#   inline   Max("V") > 100 'mm[Hg]'   BinderException: Cannot compare values of
+#                                      type VARCHAR and type INTEGER_LITERAL
+#   via alias  define T: Max("V")
+#              T > 100 'mm[Hg]'        SILENTLY FALSE (TRY_CAST(<quantity JSON>
+#                                      AS DOUBLE) -> NULL -> falsy)
+#
+# `_static_structural_type_name` now types an element-typed aggregate
+# (Min/Max/Sum/Avg/Median/Mode/Product/StdDev/Variance/…) as its argument's
+# element type, so both spellings reach ``quantity_compare``.
+# ---------------------------------------------------------------------------
+
+_QUANTITY_AGGREGATE_LIBRARY = """library FHIR4_126Q version '1.0'
+using FHIR version '4.0.1'
+context Patient
+
+define "QtyVals": ([Observation] O return O.valueQuantity)
+define "QtyMax": Max("QtyVals")
+
+// The two spellings of the same comparison.
+//
+// The literal must be in the aggregate's own unit: `> 100 '1'` is an incompatible-dimension
+// comparison, which CQL §9.10 answers NULL (pinned by the CQL-09 doctrine, not here).
+define "InlineOver": Max("QtyVals") > 100 'mm[Hg]'
+define "AliasOver": "QtyMax" > 100 'mm[Hg]'
+
+// The under-threshold controls, so a comparison that always answered TRUE fails here.
+define "InlineUnder": Max("QtyVals") < 100 'mm[Hg]'
+define "AliasUnder": "QtyMax" < 100 'mm[Hg]'
+"""
+
+# `_OBSERVATIONS` carries 120 and 80 mm[Hg]; Max is 120.
+_QUANTITY_AGGREGATE_EXPECTED = {
+    "InlineOver": True,
+    "AliasOver": True,
+    "InlineUnder": False,
+    "AliasUnder": False,
+}
+
+
+@pytest.mark.parametrize("column", sorted(_QUANTITY_AGGREGATE_EXPECTED))
+def test_a_quantity_aggregate_compared_to_a_quantity_literal_is_unit_aware(column: str) -> None:
+    expected = _QUANTITY_AGGREGATE_EXPECTED[column]
+    for label, con in _engines():
+        values, _, sql = _population(
+            con, {column: column}, library=_QUANTITY_AGGREGATE_LIBRARY
+        )
+        assert len(values[column]) == 1, f"[{label}] {column}: one patient row expected"
+        actual = values[column][0]
+        assert actual is expected or bool(actual) is expected, (
+            f"[{label}] {column}: {actual!r} != {expected!r}"
+        )
+        body = _cte_body(sql, column)
+        assert "quantity_compare" in body or "quantityCompare" in body, (
+            f"[{label}] {column}: comparison did not route through the unit-aware "
+            f"helper:\n{body}"
+        )

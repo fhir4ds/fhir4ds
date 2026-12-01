@@ -76,6 +76,26 @@ from ...translator.expressions._utils import (
     _is_list_returning_sql,
 )
 
+# CQL 1.5 Appendix B aggregate functions whose result type IS their argument's
+# element type (Min/Max/Sum/Avg/Median/Mode/Product/StdDev/Variance/…).
+# `Count` and the AllTrue/AnyTrue family are excluded on purpose: they answer
+# Integer/Boolean regardless of the element type.
+_ELEMENT_TYPED_AGGREGATES = frozenset({
+    "min",
+    "max",
+    "sum",
+    "avg",
+    "average",
+    "median",
+    "mode",
+    "product",
+    "stddev",
+    "populationstddev",
+    "variance",
+    "populationvariance",
+    "geometricmean",
+})
+
 # Spec-published FHIR resource types (valueset-resource-types R4-R6 superset)
 # used to validate CQL retrieve primary source types at translation time.
 # Lazily imported to avoid a hard cql -> viewdef package dependency.
@@ -1879,12 +1899,20 @@ class QueryMixin:
                 self._ensure_known_type_specifier_target(element.type, operator)
             return
 
-    def _static_structural_type_name(self, node: Any) -> Optional[str]:
-        """Infer exact CQL structural type when it is known before SQL execution."""
+    def _static_structural_type_name(self, node: Any, _depth: int = 0) -> Optional[str]:
+        """Infer exact CQL structural type when it is known before SQL execution.
+
+        ``_depth`` bounds the AGGREGATE route this method takes through a
+        define reference (``define A: Max(B)``): a mutually recursive define
+        pair would otherwise recurse forever. Other branches keep their
+        historical (unguarded) recursion.
+        """
+        if _depth > 12:
+            return None
         if isinstance(node, UnaryExpression):
             operator = node.operator.lower() if isinstance(node.operator, str) else node.operator
             if operator == "singleton from":
-                operand_type = self._static_structural_type_name(node.operand)
+                operand_type = self._static_structural_type_name(node.operand, _depth + 1)
                 if operand_type and operand_type.startswith("List<") and operand_type.endswith(">"):
                     return operand_type[5:-1]
                 return operand_type
@@ -1947,6 +1975,27 @@ class QueryMixin:
                 return f"Interval<{first}>"
             return "Interval<Any>"
         if isinstance(node, FunctionRef):
+            # An aggregate returns its argument's ELEMENT type (CQL 1.5
+            # Appendix B). Typing it here is what routes a comparison between
+            # a quantity aggregate and a static Quantity literal through
+            # `quantity_compare`: without it `Max(<quantity list>) > 300 '1'`
+            # compared a Quantity JSON VARCHAR against an INTEGER_LITERAL
+            # (DuckDB Binder Error) and, through a define alias, silently
+            # answered FALSE (TRY_CAST(<quantity JSON> AS DOUBLE) -> NULL).
+            _aggregate_name = (node.name or "").lower()
+            if _aggregate_name in _ELEMENT_TYPED_AGGREGATES:
+                if _depth >= 4:  # `define A: Max(B)` / `define B: Max(A)`
+                    return None
+                _aggregate_args = getattr(node, "arguments", None) or []
+                if len(_aggregate_args) == 1:
+                    _element_type = self._static_structural_type_name(
+                        _aggregate_args[0], _depth + 1
+                    )
+                    if _element_type and _element_type.startswith("List<") and _element_type.endswith(">"):
+                        _element_type = _element_type[5:-1]
+                    if _element_type and _element_type != "Any":
+                        return _element_type
+                return None
             return {
                 "toboolean": "Boolean",
                 "tointeger": "Integer",
@@ -1979,10 +2028,14 @@ class QueryMixin:
                 if isinstance(returned, Identifier):
                     for source in sources:
                         if isinstance(source, QuerySource) and source.alias == returned.name:
-                            return self._static_structural_type_name(source.expression)
-                return self._static_structural_type_name(returned)
+                            return self._static_structural_type_name(
+                                source.expression, _depth + 1
+                            )
+                return self._static_structural_type_name(returned, _depth + 1)
             if len(sources) == 1 and isinstance(sources[0], QuerySource):
-                source_type = self._static_structural_type_name(sources[0].expression)
+                source_type = self._static_structural_type_name(
+                    sources[0].expression, _depth + 1
+                )
                 if source_type and source_type.startswith("List<") and source_type.endswith(">"):
                     return source_type[5:-1]
                 return source_type
@@ -2045,7 +2098,7 @@ class QueryMixin:
                 return meta.cql_type
             ast_def = self._definition_source_ast(node.name, node)
             if ast_def is not None and ast_def is not node:
-                return self._static_structural_type_name(ast_def)
+                return self._static_structural_type_name(ast_def, _depth + 1)
         if isinstance(node, Property) and isinstance(node.source, Identifier):
             source_ast = self.context._alias_source_asts.get(node.source.name)
             field_type = self._static_tuple_field_type(source_ast, node.path)
