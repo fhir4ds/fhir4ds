@@ -11,7 +11,14 @@ declare const self: any;
 declare const __FHIR4DS_WHEEL_NAME__: string;
 declare const __FHIR4DS_WHEEL_HASH__: string;
 
-import type { WorkerRequest, WorkerResponse } from "../lib/protocol";
+import type { Diagnostic, FlattenEnvelope, WorkerRequest, WorkerResponse } from "../lib/protocol";
+import {
+  composeDependencies,
+  composeToLibrary,
+  isComposeDocument,
+  validateComposeDocument,
+  type ComposeDocument,
+} from "../lib/compose";
 import { runRaw, stageAndRunFlat } from "../lib/executor";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
@@ -51,6 +58,20 @@ self.onmessage = async (e: MessageEvent) => {
 async function route(msg: WorkerRequest): Promise<WorkerResponse> {
   if (msg.type === "boot") return boot();
   await waitForBoot();
+
+  // SQLQuery composition: several ViewDefinitions + one SQL body, authored
+  // as one document. Pyodide PLANS (each view rendered to its CREATE VIEW
+  // statement, the body selected); DuckDB-WASM stages the resources, applies
+  // the DDL and runs the body — the same split the OMOP samples use.
+  if (isComposeDocument(msg.view_definition)) {
+    const envelope = await composeAndRun(msg.view_definition, msg.resources);
+    return {
+      id: msg.id,
+      type: msg.type,
+      ok: true,
+      envelope: JSON.stringify(envelope),
+    } as WorkerResponse;
+  }
 
   // SQLQuery Library resource: execute its SQL over the composed OMOP views
   // (all library views materialized as setup DDL first).
@@ -113,6 +134,81 @@ interface ViewSqlResult {
   sql: string | null;
   setup_sql?: string[];
   diagnostics: Array<Record<string, unknown>> | null;
+}
+
+/** Table names of the views in the last composition that ran (see composeAndRun). */
+let lastComposeLabels: string[] = [];
+
+interface ComposePlan {
+  ok: true;
+  ddl: string[];
+  sql: string;
+  lint: Array<{ code: string; message: string; line: number; excerpt: string }>;
+}
+
+/**
+ * Plan a composition in Pyodide (text only) and run it on DuckDB-WASM.
+ *
+ * The Library handed to the planner is the standards artifact
+ * (`composeToLibrary`), not the authoring document, so what the browser runs
+ * is exactly what `fhir4ds.run_sql` runs on the desktop. The SQL tab shows
+ * the whole composition — the view DDL followed by the query — because the
+ * DDL IS the answer to "what SQL did my ViewDefinitions become".
+ */
+async function composeAndRun(
+  doc: ComposeDocument,
+  resources: Array<Record<string, unknown>>,
+): Promise<FlattenEnvelope> {
+  await waitForBoot();
+  const problem = validateComposeDocument(doc);
+  if (problem) {
+    return { schema: 1, ok: false, diagnostics: [{ code: "compose_invalid", message: problem }] };
+  }
+  pyodide.globals.set("__lib_json", JSON.stringify(composeToLibrary(doc)));
+  pyodide.globals.set("__deps_json", JSON.stringify(composeDependencies(doc)));
+  const labels = doc.views.map((v) => v.label);
+  const out: string = pyodide.runPython(`
+import json
+
+try:
+    from fhir4ds.sqlquery import plan_sqlquery
+
+    plan = plan_sqlquery(
+        json.loads(__lib_json),
+        json.loads(__deps_json),
+        source_table="__vd_src",
+    )
+    result = {"ok": True, **plan}
+except Exception as exc:
+    from fhir4ds.operations.errors import diagnostic_from_exception
+    diag = diagnostic_from_exception(exc, context="sqlquery_compose")
+    result = {"ok": False, "diagnostics": [diag.to_dict()]}
+json.dumps(result)
+`);
+  const plan = JSON.parse(out) as ComposePlan | { ok: false; diagnostics: Diagnostic[] };
+  if (!plan.ok) {
+    return { schema: 1, ok: false, diagnostics: plan.diagnostics };
+  }
+  // Views outlive a run on the worker's connection. A view that LEFT the
+  // composition must go too, or SQL still naming it would be answered by a
+  // stale definition instead of failing with "table does not exist".
+  const retired = lastComposeLabels.filter((label) => !labels.includes(label));
+  lastComposeLabels = labels;
+  const drops = retired.map((label) => `DROP VIEW IF EXISTS "${label.replace(/"/g, '""')}"`);
+  const envelope = await stageAndRunFlat(plan.sql, resources, [...drops, ...plan.ddl]);
+  const lint: Diagnostic[] = plan.lint.map((w) => ({
+    code: w.code,
+    severity: "warning",
+    message: `${w.message} (line ${w.line}: ${w.excerpt})`,
+    location: { start_line: w.line, end_line: w.line },
+  }));
+  if (envelope.ok) {
+    envelope.sql = [...plan.ddl, plan.sql].join(";\n\n");
+    envelope.diagnostics = lint;
+  } else {
+    envelope.diagnostics = [...lint, ...(envelope.diagnostics ?? [])];
+  }
+  return envelope;
 }
 
 async function generateLibrarySql(

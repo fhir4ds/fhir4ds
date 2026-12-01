@@ -177,6 +177,12 @@ export default defineConfig({
   },
   server: {
     headers: ISOLATION_HEADERS,
+    // `web/shared/compose/*` is outside this app's root (one composition
+    // model for every web app, like the ValueSet bridge); the dev server
+    // refuses to serve modules outside its allow list.
+    fs: {
+      allow: [".", ".."],
+    },
   },
   preview: {
     headers: ISOLATION_HEADERS,

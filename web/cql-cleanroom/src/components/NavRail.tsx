@@ -103,6 +103,7 @@ export function NavRail({
   onAddMeasures,
   onAddTests,
   onAddView,
+  onAddSqlQuery,
   onAddExpected,
   onAddValuesets,
   onImportItem,
@@ -133,6 +134,8 @@ export function NavRail({
   /** Opens a fresh resource-builder tab (dataset authoring). */
   onAddTests: () => void;
   onAddView: () => void;
+  /** Views drawer: create a SQLQuery composition (optional; omitted hides it). */
+  onAddSqlQuery?: () => void;
   onAddExpected: () => void;
   /** Creates a fresh workspace ValueSet and opens its editor tab. */
   onAddValuesets: () => void;
@@ -224,14 +227,26 @@ export function NavRail({
         +
       </button>
     ) : panelId === "views" ? (
-      <button
-        className="nav-add-btn"
-        data-testid="nav-add-views"
-        title="new ViewDefinition"
-        onClick={onAddView}
-      >
-        +
-      </button>
+      <>
+        <button
+          className="nav-add-btn"
+          data-testid="nav-add-views"
+          title="new ViewDefinition"
+          onClick={onAddView}
+        >
+          +
+        </button>
+        {onAddSqlQuery && (
+          <button
+            className="nav-add-btn nav-add-btn-wide"
+            data-testid="nav-add-sqlquery"
+            title="new SQLQuery composition (several ViewDefinitions + one SQL)"
+            onClick={onAddSqlQuery}
+          >
+            +SQL
+          </button>
+        )}
+      </>
     ) : panelId === "expected" ? (
       <button
         className="nav-add-btn"

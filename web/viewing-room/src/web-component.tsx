@@ -74,7 +74,7 @@ class ViewingRoomElement extends HTMLElement {
 
   private applySuite(): void {
     const raw = this.getAttribute("suite");
-    const valid = raw === "general" || raw === "uscore" || raw === "omop";
+    const valid = raw === "general" || raw === "uscore" || raw === "omop" || raw === "compose";
     setSuiteOverride(valid ? (raw as SampleSuite) : null);
   }
 

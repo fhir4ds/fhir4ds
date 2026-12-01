@@ -1,0 +1,329 @@
+"""Planning a SQLQuery without a DuckDB connection (``SQLQueryRunner.plan``).
+
+The plan is the connection-free half of ``execute``: parse, resolve
+``relatedArtifact`` entries in declaration order, detect cycles, and render
+each dependency as a ``CREATE OR REPLACE VIEW``. These tests pin that the
+split changed nothing for ``execute`` (a plan describes exactly the views
+``execute`` creates, in the same order) and that the plan is complete enough
+for a different engine to run it.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from typing import Any, Dict
+
+import pytest
+
+from fhir4ds.sqlquery import (
+    SQLQueryCycleError,
+    SQLQueryMaterializationError,
+    SQLQueryRunner,
+    UnsupportedDialectError,
+    plan_sqlquery,
+)
+from fhir4ds.sqlquery.types import (
+    SQLQUERY_PROFILE_CANONICAL,
+    SQLVIEW_PROFILE_CANONICAL,
+    SQLQuery,
+    SQLView,
+)
+from fhir4ds.viewdef.utils import quote_identifier
+
+_PATIENT_VD: Dict[str, Any] = {
+    "resource": "Patient",
+    "select": [{"column": [{"name": "pid", "path": "id", "type": "string"}]}],
+}
+_OBS_VD: Dict[str, Any] = {
+    "resource": "Observation",
+    "select": [
+        {
+            "column": [
+                {"name": "obs_pid", "path": "subject.reference", "type": "string"},
+                {"name": "loinc", "path": "code.coding.first().code", "type": "string"},
+            ]
+        }
+    ],
+}
+_DEPS = {
+    "https://example.org/vd/patient": _PATIENT_VD,
+    "https://example.org/vd/observation": _OBS_VD,
+}
+
+
+@pytest.fixture
+def duckdb_con():
+    """A real connection with two patients and one observation per patient."""
+    pytest.importorskip("duckdb")
+    import duckdb
+
+    from fhir4ds.fhirpath.duckdb import register_fhirpath
+
+    con = duckdb.connect(":memory:")
+    register_fhirpath(con)
+    con.execute("CREATE TABLE resources (resource JSON)")
+    rows = [{"resourceType": "Patient", "id": rid} for rid in ("p1", "p2")]
+    rows += [
+        {
+            "resourceType": "Observation",
+            "id": f"o-{rid}",
+            "status": "final",
+            "subject": {"reference": f"Patient/{rid}"},
+            "code": {"coding": [{"system": "http://loinc.org", "code": "8480-6"}]},
+        }
+        for rid in ("p1", "p2")
+    ]
+    for row in rows:
+        con.execute("INSERT INTO resources VALUES (?::JSON)", [json.dumps(row)])
+    return con
+
+
+def _b64(s: str) -> str:
+    return base64.b64encode(s.encode("utf-8")).decode("ascii")
+
+
+_QUERY_SQL = "SELECT p.pid, o.loinc FROM pt p JOIN obs o ON o.obs_pid = 'Patient/' || p.pid"
+
+
+def _library(sql: str, related=None, profile=SQLQUERY_PROFILE_CANONICAL) -> Dict[str, Any]:
+    lib: Dict[str, Any] = {
+        "resourceType": "Library",
+        "id": "plan-test",
+        "url": "https://example.org/SQL/PlanTest",
+        "meta": {"profile": [profile]},
+        "status": "active",
+        "type": {"coding": [{"code": "sql-query" if profile == SQLQUERY_PROFILE_CANONICAL else "sql-view"}]},
+        "content": [{"contentType": "application/sql;dialect=duckdb", "data": _b64(sql)}],
+    }
+    if related:
+        lib["relatedArtifact"] = related
+    return lib
+
+
+def _related(label: str, canonical: str) -> Dict[str, str]:
+    return {"type": "depends-on", "label": label, "resource": canonical}
+
+
+_TWO_VIEW_QUERY = _library(
+    _QUERY_SQL,
+    related=[
+        _related("pt", "https://example.org/vd/patient"),
+        _related("obs", "https://example.org/vd/observation"),
+    ],
+)
+
+
+def _runner(dependencies=_DEPS) -> SQLQueryRunner:
+    return SQLQueryRunner(None, lambda canonical: dependencies[canonical], source_table="resources")
+
+
+class TestPlanIsConnectionFree:
+    def test_plan_needs_no_connection_and_returns_ddl_in_declaration_order(self):
+        plan = _runner().plan(_TWO_VIEW_QUERY)
+
+        assert [view.label for view in plan.views] == ["pt", "obs"]
+        assert [view.resource for view in plan.views] == [
+            "https://example.org/vd/patient",
+            "https://example.org/vd/observation",
+        ]
+        assert plan.sql == "SELECT p.pid, o.loinc FROM pt p JOIN obs o ON o.obs_pid = 'Patient/' || p.pid"
+
+    def test_every_ddl_statement_is_the_runner_s_own_create_view_form(self):
+        plan = _runner().plan(_TWO_VIEW_QUERY)
+
+        for view, ddl in zip(plan.views, plan.ddl):
+            assert ddl == view.create_sql
+            assert ddl.startswith(f"CREATE OR REPLACE VIEW {quote_identifier(view.label)} AS ")
+            assert ddl.endswith(view.sql)
+
+    def test_each_view_body_reads_the_runner_s_source_table_and_filters_its_type(self):
+        plan = _runner().plan(_TWO_VIEW_QUERY)
+
+        patient_body, observation_body = (view.sql for view in plan.views)
+        assert '"resources"' in patient_body and "'Patient'" in patient_body
+        assert '"resources"' in observation_body and "'Observation'" in observation_body
+
+    def test_plan_accepts_a_parsed_library_as_well_as_a_dict(self):
+        from fhir4ds.sqlquery import parse_library
+
+        from_dict = _runner().plan(_TWO_VIEW_QUERY)
+        from_parsed = _runner().plan(parse_library(_TWO_VIEW_QUERY))
+
+        assert from_dict.ddl == from_parsed.ddl
+        assert from_dict.sql == from_parsed.sql
+
+    def test_a_dict_that_is_not_a_library_is_a_parse_error_like_execute(self):
+        from fhir4ds.sqlquery import SQLQueryParseError
+
+        with pytest.raises(SQLQueryParseError, match="Expected resourceType='Library'"):
+            _runner().plan({"resourceType": "Patient"})  # type: ignore[arg-type]
+
+    def test_a_non_library_object_is_a_typed_materialization_error(self):
+        with pytest.raises(SQLQueryMaterializationError, match="Expected SQLQuery or SQLView, got int"):
+            _runner().plan(42)  # type: ignore[arg-type]
+
+
+class TestPlanMatchesExecute:
+    def test_execute_creates_exactly_the_views_the_plan_describes(self, duckdb_con):
+        created: list[str] = []
+
+        class RecordingConnection:
+            """DuckDB connections do not allow patching ``execute``; proxy it."""
+
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args, **kwargs):
+                if isinstance(sql, str) and sql.startswith("CREATE OR REPLACE VIEW"):
+                    created.append(sql)
+                return self._inner.execute(sql, *args, **kwargs)
+
+        con = RecordingConnection(duckdb_con)
+        runner = SQLQueryRunner(con, lambda c: _DEPS[c], source_table="resources")  # type: ignore[arg-type]
+        plan = runner.plan(_TWO_VIEW_QUERY)
+        rows = runner.execute(_TWO_VIEW_QUERY)
+
+        assert created == plan.ddl
+        # Two patients × one observation each in the fixture connection.
+        assert len(rows) == 2
+
+    def test_plan_of_a_re_executed_query_is_stable(self, duckdb_con):
+        runner = SQLQueryRunner(duckdb_con, lambda c: _DEPS[c], source_table="resources")
+
+        before = runner.plan(_TWO_VIEW_QUERY).ddl
+        runner.execute(_TWO_VIEW_QUERY)
+
+        assert runner.plan(_TWO_VIEW_QUERY).ddl == before
+
+
+class TestNestedViewsAndCycles:
+    def test_nested_sqlview_dependencies_are_flattened_before_their_consumer(self):
+        inner = _library(
+            "SELECT pid FROM base",
+            related=[_related("base", "https://example.org/vd/patient")],
+            profile=SQLVIEW_PROFILE_CANONICAL,
+        )
+        outer = _library(
+            "SELECT b.pid FROM b",
+            related=[_related("b", "https://example.org/sql/inner")],
+        )
+        plan = _runner({**_DEPS, "https://example.org/sql/inner": inner}).plan(outer)
+
+        assert [view.label for view in plan.views] == ["base", "b"]
+        # The consumer view is the inner library's own SQL body.
+        assert plan.views[1].sql == "SELECT pid FROM base"
+
+    def test_cycle_is_detected_without_a_connection(self):
+        a = _library("SELECT 1", related=[_related("b", "https://example.org/sql/b")], profile=SQLVIEW_PROFILE_CANONICAL)
+        b = _library("SELECT 2", related=[_related("a", "https://example.org/sql/a")], profile=SQLVIEW_PROFILE_CANONICAL)
+        deps = {"https://example.org/sql/a": a, "https://example.org/sql/b": b}
+
+        with pytest.raises(SQLQueryCycleError, match="Cycle detected"):
+            _runner(deps).plan(a)
+
+    def test_unresolvable_dependency_names_its_label_and_canonical(self):
+        query = _library("SELECT 1", related=[_related("missing", "https://example.org/vd/none")])
+
+        with pytest.raises(SQLQueryMaterializationError) as excinfo:
+            _runner({}).plan(query)
+
+        message = str(excinfo.value)
+        assert "Resolver failed" in message
+        assert "label='missing'" in message and "https://example.org/vd/none" in message
+
+    def test_unsupported_dialect_is_reported_by_the_plan(self):
+        query = _library("SELECT 1")
+        query["content"][0]["contentType"] = "application/sql;charset=utf-8"
+
+        with pytest.raises(UnsupportedDialectError):
+            _runner().plan(query).sql
+
+
+class TestPlanSqlqueryJson:
+    def test_returns_json_data_with_ddl_sql_and_lint(self):
+        result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS)
+
+        assert set(result) == {"ddl", "sql", "lint"}
+        assert len(result["ddl"]) == 2
+        assert result["sql"].startswith("SELECT p.pid, o.loinc")
+        assert result["lint"] == []
+        # Every value is JSON-serialisable: this is what crosses to JS.
+        json.dumps(result)
+
+    def test_lint_findings_are_reported_not_raised(self):
+        query = _library("SELECT TOP 1 pid FROM pt", related=[_related("pt", "https://example.org/vd/patient")])
+
+        result = plan_sqlquery(query, _DEPS)
+
+        assert [w["code"] for w in result["lint"]] == ["non-duckdb-top"]
+        assert result["sql"] == "SELECT TOP 1 pid FROM pt"
+
+    def test_missing_dependency_is_a_typed_error_naming_the_canonical(self):
+        query = _library("SELECT 1", related=[_related("pt", "https://example.org/vd/none")])
+
+        with pytest.raises(SQLQueryMaterializationError, match="no dependency was supplied"):
+            plan_sqlquery(query, _DEPS)
+
+    def test_parameterised_queries_are_rejected_rather_than_silently_unbound(self):
+        query = _library("SELECT pid FROM pt WHERE pid = :pid", related=[_related("pt", "https://example.org/vd/patient")])
+        query["parameter"] = [{"name": "pid", "type": "string", "use": "in"}]
+
+        with pytest.raises(SQLQueryMaterializationError, match="does not bind parameters"):
+            plan_sqlquery(query, _DEPS)
+
+    def test_source_table_reaches_every_view_body(self):
+        result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS, source_table="__staged")
+
+        assert all('"__staged"' in ddl for ddl in result["ddl"])
+
+
+class TestPerViewSourceTable:
+    def test_a_callable_source_table_answers_per_dependency_canonical(self):
+        tables = {
+            "https://example.org/vd/patient": "__reports",
+            "https://example.org/vd/observation": "resources",
+        }
+        calls: list[str] = []
+
+        def source_table(canonical: str) -> str:
+            calls.append(canonical)
+            return tables[canonical]
+
+        plan = SQLQueryRunner(None, lambda c: _DEPS[c], source_table=source_table).plan(_TWO_VIEW_QUERY)
+
+        assert calls == ["https://example.org/vd/patient", "https://example.org/vd/observation"]
+        assert '"__reports"' in plan.views[0].sql and '"resources"' not in plan.views[0].sql
+        assert '"resources"' in plan.views[1].sql and '"__reports"' not in plan.views[1].sql
+
+    def test_plan_sqlquery_passes_a_callable_through(self):
+        result = plan_sqlquery(
+            _TWO_VIEW_QUERY, _DEPS, source_table=lambda canonical: "__staged_reports"
+        )
+
+        assert all('"__staged_reports"' in ddl for ddl in result["ddl"])
+
+    def test_a_plain_name_still_applies_to_every_view(self):
+        result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS, source_table="resources")
+
+        assert all('"resources"' in ddl for ddl in result["ddl"])
+
+
+class TestParsedLibraryTypesStillAccepted:
+    def test_plan_returns_the_parsed_library_it_was_given(self):
+        from fhir4ds.sqlquery import parse_sqlquery
+
+        parsed = parse_sqlquery(_TWO_VIEW_QUERY)
+        plan = _runner().plan(parsed)
+
+        assert isinstance(plan.library, SQLQuery)
+        assert plan.library is parsed
+
+    def test_sqlview_plans_have_no_parameters(self):
+        from fhir4ds.sqlquery import parse_sqlview
+
+        view = _library("SELECT 1", profile=SQLVIEW_PROFILE_CANONICAL)
+        plan = _runner().plan(parse_sqlview(view))
+
+        assert isinstance(plan.library, SQLView)
+        assert plan.views == ()

@@ -177,3 +177,22 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   `run_sql(lint=True)` logs findings at WARNING before execution. Zero
   false positives on valid DuckDB is the bar — every pattern must match
   syntax DuckDB rejects or misreads; do not add "style" rules here.
+
+## Planning without a connection (2026-12-01)
+
+- `SQLQueryRunner.plan(library)` and `plan_sqlquery(library, dependencies, source_table=…)`
+  are the connection-free half of `execute`: parse, resolve `relatedArtifact`s in
+  declaration order, cycle-check, and render each dependency as a `CREATE OR REPLACE VIEW`.
+  They exist so an engine that is not the runner's connection (DuckDB-WASM in a browser
+  worker) can apply `plan.ddl` and run `plan.sql` itself. `SQLQueryRunner(None, …)` is
+  valid for planning only.
+- `_iter_views` is a GENERATOR and `execute` consumes it lazily on purpose: view N is
+  created before view N+1 is resolved, exactly as before the split. Materialising the
+  whole plan first would change which views survive a mid-chain failure. Do not "simplify"
+  it to a list.
+- Parameters are NOT part of a plan (binding casts temporal values through the
+  connection); `plan_sqlquery` rejects a parameterised SQLQuery with a typed error rather
+  than returning SQL whose `:name` placeholders would never be bound.
+- `_resolve_view_sql` became a generator too (it emits nested SQLView dependencies before
+  returning the body via `yield from`); its return value is only reachable through
+  `yield from`.

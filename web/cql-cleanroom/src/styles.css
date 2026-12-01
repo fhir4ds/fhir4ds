@@ -364,6 +364,8 @@ body { margin: 0; }
   border: 1px solid #232a35; border-radius: 6px; color: #aab4c3;
   cursor: pointer; font-size: 13px; line-height: 1;
 }
+/* A labelled sibling of "+" (Views: "+SQL" = new SQLQuery composition). */
+.nav-add-btn-wide { width: auto; padding: 0 6px; font-size: 11px; }
 .nav-add-btn:hover { color: #e6ebf2; border-color: #3b82f6; }
 /* Split + | ▾ in the section toolbar (#64): the ▾ opens the section's
    file-import menu. Sized to hug the panel — the shared .dropdown-list
@@ -2300,4 +2302,120 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   color: #dce7f5;
   padding: 3px 4px;
   font-size: 12px;
+}
+
+/* ---------- SQLQuery composition pane (SqlQueryPane) ---------- */
+.sqlquery-tabs {
+  display: flex;
+  gap: 2px;
+  flex: none;
+  overflow-x: auto;
+  border-bottom: 1px solid #1c2534;
+  margin-bottom: 6px;
+}
+.sqlquery-tabs button,
+.sqlquery-output-tabs button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #8fa3bf;
+  font-size: 12px;
+  padding: 5px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sqlquery-tabs button.active,
+.sqlquery-output-tabs button.active {
+  color: #e6edf3;
+  border-bottom-color: #58a6ff;
+}
+.sqlquery-tabs button:focus-visible,
+.sqlquery-output-tabs button:focus-visible,
+.sqlquery-view-bar button:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: 2px;
+}
+.sqlquery-view-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  flex: none;
+  font-size: 12px;
+  color: #8fa3bf;
+  margin-bottom: 6px;
+}
+.sqlquery-view-bar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.sqlquery-view-bar .pane-meta {
+  margin-left: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.sqlquery-view-bar button {
+  background: none;
+  border: 1px solid #232a35;
+  border-radius: 6px;
+  color: #aab4c3;
+  font-size: 12px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.sqlquery-view-bar button:hover {
+  color: #e6edf3;
+  border-color: #58a6ff;
+}
+.sqlquery-pane textarea.vd-editor {
+  width: 100%;
+  min-height: 180px;
+  flex: 1 1 220px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.sqlquery-pane textarea.vd-editor[wrap="off"] {
+  white-space: pre;
+  overflow-x: auto;
+}
+.sqlquery-output {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 200px;
+  min-height: 160px;
+  margin-top: 8px;
+}
+.sqlquery-output-tabs {
+  display: flex;
+  gap: 2px;
+  flex: none;
+  border-bottom: 1px solid #1c2534;
+}
+.sqlquery-output-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-top: 6px;
+}
+.sqlquery-sql {
+  margin: 0;
+  font-size: 11px;
+  white-space: pre;
+}
+.sqlquery-diagnostics {
+  list-style: none;
+  margin: 4px 0;
+  padding-left: 6px;
+  font-size: 12px;
+}
+.sqlquery-diagnostics .pane-error {
+  margin: 2px 0;
+}
+.sqlquery-warning {
+  color: #d29922;
+}
+.sqlquery-warning strong {
+  color: #d29922;
 }

@@ -20,11 +20,19 @@ declare const __FHIR4DS_WHEEL_NAME__: string;
 declare const __FHIR4DS_WHEEL_HASH__: string;
 
 import type {
+  ComposeSqlQueryResult,
   DatasetSpec,
+  Diagnostics,
   WorkerRequest,
   WorkerResponse,
 } from "../lib/protocol";
 import { runSqlOnDuckDB, initDuckDB } from "../lib/executor";
+import {
+  composeDependencies,
+  composeToLibrary,
+  validateComposeDocument,
+  type ComposeDocument,
+} from "../../../shared/compose/composeDocument";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -161,6 +169,14 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
         gen.sql!,
         msg.resources,
       );
+      return { id: msg.id, type: msg.type, ok: true, envelope: resultJson } as WorkerResponse;
+    }
+    case "compose_sqlquery": {
+      // SQLQuery composition: Pyodide PLANS (each ViewDefinition rendered to
+      // its CREATE VIEW, the SQL body selected); duckdb-wasm stages the
+      // MeasureReports, applies the DDL and runs the body — the same
+      // exact-SQL split as flatten_view, over more than one source table.
+      const resultJson = await composeAndRun(msg.compose, msg.measure_reports);
       return { id: msg.id, type: msg.type, ok: true, envelope: resultJson } as WorkerResponse;
     }
     case "evaluate_snippet":
@@ -615,6 +631,163 @@ except Exception as exc:
 json.dumps(result)
 `);
   return JSON.parse(out) as ViewSqlResult;
+}
+
+/** Temp table holding the session MeasureReports for a composition run. */
+const COMPOSE_REPORTS_TABLE = "__cleanroom_compose_reports";
+
+/** Tables a composition may not name: the session's own. */
+const RESERVED_COMPOSE_LABELS = ["resources"];
+
+interface ComposePlan {
+  ok: true;
+  ddl: string[];
+  sql: string;
+  lint: Array<{ code: string; message: string; line: number; excerpt: string }>;
+}
+
+/**
+ * Plan a composition in Pyodide (text only) and run it on duckdb-wasm.
+ *
+ * A view reads ONE of two tables, by its `source`: `dataset` views read the
+ * session's persistent `resources` table; `measureReports` views read the
+ * reports the CQL evaluation produced, staged here for the run. The planner
+ * is told which table per dependency (a callable `source_table`).
+ *
+ * The connection is shared with everything else in the Cleanroom, so the run
+ * leaves it as it found it: the composition's views and the reports table
+ * are dropped afterwards.
+ */
+async function composeAndRun(
+  doc: ComposeDocument,
+  measureReports: Array<Record<string, unknown>>,
+): Promise<string> {
+  const fail = (message: string): string =>
+    JSON.stringify({ schema: 1, ok: false, diagnostics: [{ code: "compose_invalid", severity: "error", message }] });
+
+  const problem = validateComposeDocument(doc);
+  if (problem) return fail(problem);
+  const reserved = doc.views.filter((v) => RESERVED_COMPOSE_LABELS.includes(v.label));
+  if (reserved.length) {
+    return fail(
+      `Table name "${reserved[0].label}" is the loaded dataset's own table; choose another name for this view.`,
+    );
+  }
+  const needsReports = doc.views.some((v) => v.source === "measureReports");
+
+  await waitForBoot();
+  pyodide.globals.set("__lib_json", JSON.stringify(composeToLibrary(doc)));
+  pyodide.globals.set("__deps_json", JSON.stringify(composeDependencies(doc)));
+  pyodide.globals.set(
+    "__tables_json",
+    JSON.stringify(
+      Object.fromEntries(
+        doc.views.map((v) => [v.resource, v.source === "measureReports" ? COMPOSE_REPORTS_TABLE : "resources"]),
+      ),
+    ),
+  );
+  const out: string = pyodide.runPython(`
+import json
+
+try:
+    from fhir4ds.sqlquery import plan_sqlquery
+
+    _tables = json.loads(__tables_json)
+    plan = plan_sqlquery(
+        json.loads(__lib_json),
+        json.loads(__deps_json),
+        source_table=lambda canonical: _tables[canonical],
+    )
+    result = {"ok": True, **plan}
+except Exception as exc:
+    from fhir4ds.operations.errors import diagnostic_from_exception
+    diag = diagnostic_from_exception(exc, context="sqlquery_compose")
+    result = {"ok": False, "diagnostics": [diag.to_dict()]}
+json.dumps(result)
+`);
+  const plan = JSON.parse(out) as ComposePlan | { ok: false; diagnostics: Diagnostics[] };
+  if (!plan.ok) {
+    return JSON.stringify({ schema: 1, ok: false, diagnostics: plan.diagnostics });
+  }
+  // Lint notes flag syntax DuckDB does not support; the lint rule's own
+  // code travels in `detail`.
+  const lint: Diagnostics[] = plan.lint.map((w) => ({
+    code: "unsupported_feature",
+    severity: "warning",
+    message: `${w.message} (line ${w.line}: ${w.excerpt})`,
+    detail: `lint:${w.code}`,
+    location: { start_line: w.line, start_column: 0, end_line: w.line },
+  }));
+
+  await initDuckDB();
+  const quoted = (label: string) => `"${label.replace(/"/g, '""')}"`;
+  // The reports are staged in batches: one giant VALUES list spikes
+  // DuckDB-WASM parse memory.
+  const staged: string[] = [`CREATE OR REPLACE TEMP TABLE ${COMPOSE_REPORTS_TABLE} (resource JSON)`];
+  if (needsReports) {
+    if (measureReports.length === 0) {
+      staged.push(`INSERT INTO ${COMPOSE_REPORTS_TABLE} SELECT NULL WHERE false`);
+    } else {
+      const BATCH = 150;
+      for (let i = 0; i < measureReports.length; i += BATCH) {
+        const values = measureReports
+          .slice(i, i + BATCH)
+          .map((r) => `('${JSON.stringify(r).replace(/'/g, "''")}')`)
+          .join(", ");
+        staged.push(`INSERT INTO ${COMPOSE_REPORTS_TABLE} VALUES ${values}`);
+      }
+    }
+  }
+  const envelope: ComposeSqlQueryResult = { schema: 1, ok: true };
+  try {
+    for (const stmt of staged) await runSqlOnDuckDBRaw(stmt);
+    for (const ddl of plan.ddl) await runSqlOnDuckDBRaw(ddl);
+    const result = (await runSqlOnDuckDBRaw(plan.sql)) as {
+      schema: { fields: Array<{ name: string }> };
+      toArray: () => Promise<Array<Record<string, unknown>>>;
+    };
+    const columns = result.schema.fields.map((f) => f.name);
+    const rowsRaw = await result.toArray();
+    const rows = rowsRaw.map((row) => {
+      const out: Record<string, unknown> = {};
+      for (const c of columns) out[c] = row[c] === undefined ? null : row[c];
+      return out;
+    });
+    envelope.sql = [...plan.ddl, plan.sql].join(";\n\n");
+    envelope.columns = columns;
+    envelope.rows = JSON.parse(JSON.stringify(rows, jsonSafeReplacer));
+    envelope.diagnostics = lint;
+  } catch (err) {
+    envelope.ok = false;
+    envelope.diagnostics = [
+      ...lint,
+      {
+        code: "evaluation_error",
+        severity: "error",
+        message: String(err instanceof Error ? err.message : err),
+      },
+    ];
+  } finally {
+    // Leave the shared connection as it was found (best-effort, like flatten_view).
+    for (const view of doc.views) {
+      try {
+        await runSqlOnDuckDBRaw(`DROP VIEW IF EXISTS ${quoted(view.label)}`);
+      } catch {
+        /* cleanup best-effort */
+      }
+    }
+    try {
+      await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS ${COMPOSE_REPORTS_TABLE}`);
+    } catch {
+      /* cleanup best-effort */
+    }
+  }
+  return JSON.stringify(envelope);
+}
+
+/** DuckDB-WASM hands back BigInt for 64-bit integers; JSON has no BigInt. */
+function jsonSafeReplacer(_key: string, value: unknown): unknown {
+  return typeof value === "bigint" ? value.toString() : value;
 }
 
 /** Stage resources into the isolated SO-3 temp table, run VD SQL verbatim. */

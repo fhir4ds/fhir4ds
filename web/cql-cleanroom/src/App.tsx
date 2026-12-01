@@ -79,7 +79,9 @@ import {
 } from "./lib/navSections";
 import type { NavItem, NavSectionId } from "./lib/navSections";
 import { buildDerivedView } from "./lib/viewDerivation";
-import type { RunEntry } from "./state/workspace";
+import { buildStarterComposition } from "./lib/composeStarter";
+import { isComposeDocument } from "../../shared/compose/composeDocument";
+import type { RunEntry, WorkspaceViewDefEntry } from "./state/workspace";
 import { RUN_HISTORY_CAP } from "./state/workspace";
 import {
   casesFromReports,
@@ -399,9 +401,8 @@ export default function App() {
     id: string;
     resource: Record<string, unknown>;
   } | null>(null);
-  const [viewDefs, setViewDefs] = useState<
-    Array<{ id: string; name: string; resource: Record<string, unknown> }>
-  >([]);
+  // A stored entry is a ViewDefinition, or a SQLQuery composition (kind).
+  const [viewDefs, setViewDefs] = useState<WorkspaceViewDefEntry[]>([]);
   // Parameter values are GLOBAL (v7): keyed by CQL parameter name, not
   // by measure — the declarations belong to the primary library.
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
@@ -2793,6 +2794,21 @@ export default function App() {
         pickSectionImport(json, async (f) => {
           try {
             const resource = await readJsonObject(f);
+            // A SQLQuery composition (several ViewDefinitions + one SQL body)
+            // is stored beside ViewDefinitions; it gets its own pane.
+            if (isComposeDocument(resource)) {
+              const id = `vd_${Date.now().toString(36)}`;
+              const name: string =
+                (typeof resource.name === "string" && resource.name) ||
+                `SQLQuery ${viewDefs.length + 1}`;
+              setViewDefs((vs) => [
+                ...vs.filter((v) => v.id !== id),
+                { id, name, resource, kind: "sqlquery" as const },
+              ]);
+              openEditorTab("view", id);
+              setStatusNote(`imported SQLQuery composition ${name}`);
+              return;
+            }
             if (resource.resourceType !== "ViewDefinition") {
               setStatusNote("not a ViewDefinition resource");
               return;
@@ -3957,6 +3973,24 @@ export default function App() {
     setViewDefs((vs) => [...vs, entry]);
     openEditorTab("view", id);
   };
+  /** "+SQL" on Views — a SQLQuery composition that starts from THIS
+   *  workspace: the measure's reports joined to the dataset's patients. */
+  const addSqlQueryComposition = () => {
+    const id = `vd_${Date.now().toString(36)}`;
+    const measureName =
+      (measure?.name as string | undefined) ??
+      (measure?.title as string | undefined) ??
+      null;
+    const doc = buildStarterComposition(
+      buildDerivedView(measure, null),
+      measureName,
+    );
+    setViewDefs((vs) => [
+      ...vs,
+      { id, name: doc.name || `SQLQuery ${viewDefs.length + 1}`, resource: { ...doc }, kind: "sqlquery" as const },
+    ]);
+    openEditorTab("view", id);
+  };
   /** "+" on Expected Results — open the authoring editor. Patients are
    *  added to the authored MeasureReports from inside the editor (6c):
    *  one individual MR per added patient, so no skeleton is needed. */
@@ -4476,6 +4510,7 @@ export default function App() {
           onAddMeasures={addMeasure}
           onAddTests={addNewDatasetResource}
           onAddView={addStoredView}
+          onAddSqlQuery={addSqlQueryComposition}
           onAddExpected={openExpectedEditor}
           onAddValuesets={addWorkspaceValueset}
           onImportItem={handleNavImport}
@@ -4764,6 +4799,18 @@ export default function App() {
                   ? pendingViewOpen.resource
                   : null
               }
+              storedView={
+                hostTab?.kind === "view"
+                  ? (viewDefs.find((v) => v.id === hostTab.resourceId) ?? null)
+                  : null
+              }
+              onSqlQueryChange={(doc) => {
+                if (hostTab?.kind !== "view") return;
+                const id = hostTab.resourceId;
+                setViewDefs((vs) =>
+                  vs.map((v) => (v.id === id ? { ...v, resource: { ...doc } } : v)),
+                );
+              }}
             />
           )}
           </div>

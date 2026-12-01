@@ -3,6 +3,7 @@ import type {
   WorkspaceMeasureEntry,
   WorkspaceViewDefEntry,
 } from "../state/workspace";
+import { isSqlQueryEntry } from "../state/workspace";
 
 /**
  * WORKBENCH_REORG phase 2 — the 7 nav drawers' shared item model. Pure
@@ -240,9 +241,12 @@ export function viewItems(viewDefs: WorkspaceViewDefEntry[]): NavItem[] {
     id: `view:${v.id}`,
     kind: "view" as const,
     label: v.name || v.id,
-    sublabel: String(
-      (v.resource as { resource?: string } | undefined)?.resource ?? "",
-    ),
+    // A composition spans several resource types; say what it is instead.
+    sublabel: isSqlQueryEntry(v)
+      ? `SQLQuery · ${(v.resource as { views?: unknown[] }).views?.length ?? 0} views`
+      : String(
+          (v.resource as { resource?: string } | undefined)?.resource ?? "",
+        ),
     meta: { index: i, viewDefId: v.id },
   }));
 }

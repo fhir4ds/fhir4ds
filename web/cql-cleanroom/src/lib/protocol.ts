@@ -12,6 +12,7 @@
 // Envelope shapes (mirror of Python envelopes.py)
 // ---------------------------------------------------------------------------
 
+import type { ComposeDocument } from "../../../shared/compose/composeDocument";
 export const ENVELOPE_SCHEMA = 1;
 
 export type Severity = "error" | "warning" | "info";
@@ -248,6 +249,14 @@ export interface FlattenViewResult extends EnvelopeBase {
   rows: Array<Record<string, unknown>>;
 }
 
+/** Result of a SQLQuery composition (capability twin of `compose_sqlquery`). */
+export interface ComposeSqlQueryResult extends EnvelopeBase {
+  /** The whole composition: each view's CREATE VIEW, then the query. */
+  sql?: string;
+  columns?: string[];
+  rows?: Array<Record<string, unknown>>;
+}
+
 /** Default MeasureReport flatten ViewDefinition (capability twin). */
 export const DEFAULT_MEASURE_REPORT_VIEW: Record<string, unknown> = {
   resource: "MeasureReport",
@@ -397,6 +406,15 @@ export type WorkerRequest =
       type: "flatten_view";
       view_definition: Record<string, unknown>;
       resources: Array<Record<string, unknown>>;
+    }
+  | {
+      /** SQLQuery composition: several ViewDefinitions + one SQL body.
+       * `measure_reports` are the session's MeasureReports (the CQL output);
+       * views sourced `dataset` read the loaded dataset table instead. */
+      id: number;
+      type: "compose_sqlquery";
+      compose: ComposeDocument;
+      measure_reports: Array<Record<string, unknown>>;
     };
 
 export type WorkerResponse =

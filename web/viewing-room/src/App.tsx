@@ -6,7 +6,7 @@
  * DIAGNOSTICS). Run button + Cmd/Ctrl+Enter; auto-run on sample load only.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { BootStatus, flattenView, onBootStatus } from "./lib/engineClient";
 import { boot as bootEngine } from "./lib/engineClient";
@@ -14,6 +14,8 @@ import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSampl
 import { ResultsTable } from "./components/ResultsTable";
 import { DiagnosticsList } from "./components/DiagnosticsList";
 import { SqlView } from "./components/SqlView";
+import { ComposeEditor } from "./components/ComposeEditor";
+import { isComposeDocument, type ComposeDocument } from "./lib/compose";
 import { ResourceDataViewer } from "./components/ResourceDataViewer";
 
 type OutputTab = "table" | "sql" | "diagnostics";
@@ -48,6 +50,22 @@ export default function App() {
   const [outputTab, setOutputTab] = useState<OutputTab>("table");
   const [sampleSetup, setSampleSetup] = useState<string[]>([]);
   const [resourcesTab, setResourcesTab] = useState<ResourcesTab>("browse");
+  // A composition (several ViewDefinitions + one SQLQuery) is edited with
+  // the tabbed ComposeEditor; everything else keeps the single JSON editor.
+  // Unknown = the text is not JSON right now: keep the last known mode so a
+  // half-typed edit never swaps the editor out from under the cursor.
+  const composeShape = useMemo<ComposeDocument | "single" | "unknown">(() => {
+    try {
+      const parsed: unknown = JSON.parse(vdText);
+      return isComposeDocument(parsed) ? parsed : "single";
+    } catch {
+      return "unknown";
+    }
+  }, [vdText]);
+  const lastComposeRef = useRef(false);
+  if (composeShape !== "unknown") lastComposeRef.current = composeShape !== "single";
+  const composeMode = lastComposeRef.current;
+
   const vdRef = useRef<string>("");
   vdRef.current = vdText;
   const resRef = useRef<string>("");
@@ -144,7 +162,9 @@ export default function App() {
       columns: env.ok ? (env.columns ?? []) : [],
       rows: env.ok ? (env.rows ?? []) : [],
       sql: env.sql ?? null,
-      diagnostics: env.ok ? null : (env.diagnostics ?? []),
+      // A successful run carries diagnostics only when there is something to
+      // say (lint notes on a composition).
+      diagnostics: env.diagnostics?.length ? env.diagnostics : env.ok ? null : [],
       ranAt: Date.now(),
       parsedResources: parsed.resources,
     });
@@ -369,9 +389,12 @@ export default function App() {
           onKeyDown={onSplitterKeyDown}
           onPointerDown={onSplitterPointerDown}
         />
-        <section className="pane pane-viewdef" aria-label="ViewDefinition" style={{ flex: `${100 - splitPct} 1 0%` }}>
-          <div className="pane-header">ViewDefinition</div>
+        <section className="pane pane-viewdef" aria-label={composeMode ? "SQLQuery composition" : "ViewDefinition"} style={{ flex: `${100 - splitPct} 1 0%` }}>
+          <div className="pane-header">{composeMode ? "SQLQuery composition" : "ViewDefinition"}</div>
           <div className="pane-body">
+            {composeMode ? (
+              <ComposeEditor text={vdText} onChange={setVdText} />
+            ) : (
             <div className="editor-container" style={{ flex: "0 0 38%" }} data-testid="vd-editor">
               <Editor
                 language="json"
@@ -390,6 +413,7 @@ export default function App() {
                 }}
               />
             </div>
+            )}
             <div className="output-tabs" style={{ flex: "1 1 62%" }}>
               <div
                 className="tab-strip"

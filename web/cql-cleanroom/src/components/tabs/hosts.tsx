@@ -1,6 +1,9 @@
 import type { EditorTab } from "../../lib/editorTabs";
 import { MeasurePane } from "../MeasurePane";
 import { ViewPane } from "../ViewPane";
+import { SqlQueryPane } from "../SqlQueryPane";
+import { isSqlQueryEntry, type WorkspaceViewDefEntry } from "../../state/workspace";
+import type { ComposeDocument } from "../../../../shared/compose/composeDocument";
 import { ValuesetEditor } from "./ValuesetEditor";
 import type { LibraryClosure } from "../../lib/libraryGraph";
 import type { FlattenViewResult } from "../../lib/protocol";
@@ -55,6 +58,10 @@ export interface TabHostProps {
   recalcMs?: number;
   /* S27: session-imported VD for this tab (nav Views > disk VD). */
   initialVd?: Record<string, unknown> | null;
+  /* The stored Views-drawer entry this tab was opened from, if any. */
+  storedView?: WorkspaceViewDefEntry | null;
+  /* Persist an edited SQLQuery composition back into its entry. */
+  onSqlQueryChange?: (doc: ComposeDocument) => void;
 }
 
 export function TabHost(p: TabHostProps) {
@@ -97,6 +104,21 @@ export function TabHost(p: TabHostProps) {
     case "patient":
       return <PatientEditor patientId={p.tab.resourceId} onSaved={p.onPatientSaved} />;
     case "view":
+      // A stored entry that is a SQLQuery composition gets its own pane; a
+      // ViewDefinition (stored or session-imported) keeps the View pane.
+      const storedView = p.storedView ?? null;
+      if (isSqlQueryEntry(storedView)) {
+        return (
+          <SqlQueryPane
+            entry={storedView}
+            measureReports={p.measureReports}
+            onChange={(doc) => p.onSqlQueryChange?.(doc)}
+            recalcMs={p.recalcMs ?? 0}
+            connected={p.connected}
+            onBusy={p.onViewBusy}
+          />
+        );
+      }
       return (
         <ViewPane
           measure={p.measure}

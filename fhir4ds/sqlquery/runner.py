@@ -28,7 +28,20 @@ from __future__ import annotations
 import datetime
 import re
 from decimal import Decimal
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from dataclasses import dataclass
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from .errors import (
     SQLQueryCycleError,
@@ -46,6 +59,96 @@ from ..viewdef.utils import quote_identifier
 DependencyResolver = Callable[[str], Union[Dict[str, Any], ViewDefinition, SQLQuery, SQLView]]
 
 
+@dataclass(frozen=True)
+class PlannedView:
+    """One ``relatedArtifact`` rendered as a view, not yet created.
+
+    ``label`` is the name the SQLQuery body references (its
+    ``relatedArtifact.label``), ``resource`` the canonical it resolved from,
+    and ``sql`` the generated body. :attr:`create_sql` is the exact statement
+    :meth:`SQLQueryRunner.execute` runs, so another engine can run the same
+    one.
+    """
+
+    label: str
+    resource: str
+    sql: str
+
+    @property
+    def create_sql(self) -> str:
+        return f"CREATE OR REPLACE VIEW {quote_identifier(self.label)} AS {self.sql}"
+
+
+@dataclass(frozen=True)
+class SQLQueryPlan:
+    """A SQLQuery / SQLView resolved to SQL text, independent of any engine.
+
+    Built by :meth:`SQLQueryRunner.plan`. Apply :attr:`ddl` in order, then run
+    :attr:`sql`.
+    """
+
+    library: Union[SQLQuery, SQLView]
+    views: Tuple[PlannedView, ...]
+
+    @property
+    def ddl(self) -> List[str]:
+        """The ``CREATE OR REPLACE VIEW`` statements, in dependency order."""
+        return [view.create_sql for view in self.views]
+
+    @property
+    def sql(self) -> str:
+        """The library's own SQL body (best-supported dialect)."""
+        return select_best_content(self.library.content).data
+
+
+def plan_sqlquery(
+    library: Union[SQLQuery, SQLView, Dict[str, Any]],
+    dependencies: Mapping[str, Any],
+    *,
+    source_table: Union[str, Callable[[str], str]] = "resources",
+) -> Dict[str, Any]:
+    """Plan a SQLQuery against a fixed set of dependencies and return JSON data.
+
+    A convenience wrapper over :meth:`SQLQueryRunner.plan` for engines that
+    cannot hold a DuckDB connection (a browser worker, for example): the
+    resolver is a plain lookup in ``dependencies`` keyed by the
+    ``relatedArtifact.resource`` canonical, and no connection is needed.
+
+    Returns ``{"ddl": [...], "sql": "...", "lint": [...]}`` where ``lint`` is
+    :func:`lint_sql_body` applied to the SQL body (advisory, never raises).
+    Parameterised queries are rejected: binding parameters needs a connection.
+
+    Raises:
+        SQLQueryMaterializationError: when a relatedArtifact cannot be
+            resolved, or the library declares parameters.
+        SQLQueryCycleError: when dependency resolution detects a cycle.
+        UnsupportedDialectError: when no supported DuckDB content type is
+            present.
+    """
+    from .lint import lint_sql_body
+
+    def resolve(canonical: str) -> Any:
+        try:
+            return dependencies[canonical]
+        except KeyError:
+            raise LookupError(f"no dependency was supplied for {canonical!r}") from None
+
+    plan = SQLQueryRunner(None, resolve, source_table=source_table).plan(library)
+    if getattr(plan.library, "parameter", None):
+        raise SQLQueryMaterializationError(
+            "plan_sqlquery does not bind parameters; use SQLQueryRunner.execute "
+            "with a connection for a parameterised SQLQuery"
+        )
+    return {
+        "ddl": plan.ddl,
+        "sql": plan.sql,
+        "lint": [
+            {"code": w.code, "message": w.message, "line": w.line, "excerpt": w.excerpt}
+            for w in lint_sql_body(plan.sql)
+        ],
+    }
+
+
 class SQLQueryRunner:
     """Execute SQLQuery / SQLView resources against a DuckDB connection.
 
@@ -61,13 +164,14 @@ class SQLQueryRunner:
         connection: Any,
         resolver: DependencyResolver,
         *,
-        source_table: str = "resources",
+        source_table: Union[str, Callable[[str], str]] = "resources",
     ) -> None:
         """Initialize the runner.
 
         Args:
             connection: A DuckDB connection. Caller-supplied so tests can
                 share fixtures and production can attach to a pooled conn.
+                May be ``None`` when only :meth:`plan` is used.
             resolver: A callable mapping canonical URLs to the referenced
                 resource, per :data:`DependencyResolver`. Accepted returns
                 for any canonical: a parsed :class:`ViewDefinition`, a
@@ -78,6 +182,10 @@ class SQLQueryRunner:
                 "not found".
             source_table: The physical DuckDB table the generated
                 ViewDefinition SQL reads from (default ``"resources"``).
+                Either one name for every dependency, or a callable taking
+                the dependency's ``relatedArtifact.resource`` canonical and
+                returning its table — for callers whose views read different
+                tables (raw resources in one, derived reports in another).
         """
         self._con = connection
         self._resolver = resolver
@@ -118,8 +226,17 @@ class SQLQueryRunner:
                 f"Expected SQLQuery or SQLView, got {type(library).__name__}"
             )
 
-        # Materialize all relatedArtifact dependencies.
-        self._materialize_dependencies(library.related_artifact, in_progress=set())
+        # Materialize all relatedArtifact dependencies. The plan is consumed
+        # lazily so each view is created before the next one is resolved — the
+        # same order (and failure order) the runner has always had.
+        for view in self._iter_views(library.related_artifact, set()):
+            try:
+                self._con.execute(view.create_sql)
+            except Exception as exc:
+                raise SQLQueryMaterializationError(
+                    f"Failed to materialize relatedArtifact.label={view.label!r} "
+                    f"resource={view.resource!r}: {exc}"
+                ) from exc
 
         # Select best-supported content.
         content = select_best_content(library.content)
@@ -207,11 +324,42 @@ class SQLQueryRunner:
             i += 1
         return "".join(out)
 
-    def _materialize_dependencies(
+    def plan(
+        self,
+        library: Union[SQLQuery, SQLView, Dict[str, Any]],
+    ) -> "SQLQueryPlan":
+        """Resolve a SQLQuery / SQLView into SQL text without executing it.
+
+        This is the half of :meth:`execute` that needs no DuckDB connection:
+        it parses the library, resolves every ``relatedArtifact`` in
+        declaration order (detecting cycles), and renders each dependency
+        as a ``CREATE OR REPLACE VIEW`` statement. An engine that is not the
+        one this runner holds — DuckDB-WASM in a browser, for example — can
+        apply :attr:`SQLQueryPlan.ddl` itself and then run
+        :attr:`SQLQueryPlan.sql`.
+
+        Parameters are deliberately NOT part of a plan: binding them needs
+        the connection (temporal values are cast through it). Use
+        :meth:`execute` for a parameterised SQLQuery.
+        """
+        from .parser import parse_library
+
+        if isinstance(library, dict):
+            library = parse_library(library)
+        if not isinstance(library, (SQLQuery, SQLView)):
+            raise SQLQueryMaterializationError(
+                f"Expected SQLQuery or SQLView, got {type(library).__name__}"
+            )
+        return SQLQueryPlan(
+            library=library,
+            views=tuple(self._iter_views(library.related_artifact, set())),
+        )
+
+    def _iter_views(
         self,
         related_artifacts: Sequence[Any],
         in_progress: set,
-    ) -> None:
+    ) -> "Iterator[PlannedView]":
         for ra in related_artifacts:
             label = ra.label
             resource = ra.resource
@@ -220,47 +368,37 @@ class SQLQueryRunner:
                     f"Cycle detected in relatedArtifact resolution: "
                     f"label {label!r} -> {resource!r} (already being resolved)"
                 )
-            self._materialize_one(label, resource, in_progress | {resource})
-
-    def _materialize_one(
-        self,
-        label: str,
-        canonical: str,
-        in_progress: set,
-    ) -> None:
-        try:
-            resolved = self._resolver(canonical)
-        except Exception as exc:
-            raise SQLQueryMaterializationError(
-                f"Resolver failed for relatedArtifact.label={label!r} "
-                f"resource={canonical!r}: {exc}"
-            ) from exc
-
-        # Every failure path below (kind detection, parsing, dialect
-        # selection, SQL generation, view creation) is part of materializing
-        # the dependency for this label+canonical, so all of it is
-        # translated to SQLQueryMaterializationError with that context.
-        # Cycle errors from nested dependency resolution must surface as
-        # themselves, and nested materialization errors already carry
-        # their own context — both re-raise untouched.
-        try:
-            view_sql = self._resolve_view_sql(resolved, canonical, in_progress)
-            quoted_label = quote_identifier(label)
-            self._con.execute(f'CREATE OR REPLACE VIEW {quoted_label} AS {view_sql}')
-        except (SQLQueryCycleError, SQLQueryMaterializationError):
-            raise
-        except Exception as exc:
-            raise SQLQueryMaterializationError(
-                f"Failed to materialize relatedArtifact.label={label!r} "
-                f"resource={canonical!r}: {exc}"
-            ) from exc
+            try:
+                resolved = self._resolver(resource)
+            except Exception as exc:
+                raise SQLQueryMaterializationError(
+                    f"Resolver failed for relatedArtifact.label={label!r} "
+                    f"resource={resource!r}: {exc}"
+                ) from exc
+            # Every failure path below (kind detection, parsing, dialect
+            # selection, SQL generation) is part of materializing the
+            # dependency for this label+canonical, so all of it is translated
+            # to SQLQueryMaterializationError with that context. Cycle errors
+            # from nested resolution surface as themselves, and nested
+            # materialization errors already carry their own context — both
+            # re-raise untouched.
+            try:
+                sql = yield from self._resolve_view_sql(resolved, resource, in_progress | {resource})
+            except (SQLQueryCycleError, SQLQueryMaterializationError):
+                raise
+            except Exception as exc:
+                raise SQLQueryMaterializationError(
+                    f"Failed to materialize relatedArtifact.label={label!r} "
+                    f"resource={resource!r}: {exc}"
+                ) from exc
+            yield PlannedView(label=label, resource=resource, sql=sql)
 
     def _resolve_view_sql(
         self,
         resolved: Any,
         canonical: str,
         in_progress: set,
-    ) -> str:
+    ) -> "Iterator[str]":
         """Turn a resolver result into the SQL body for a dependency view.
 
         Accepted shapes: parsed :class:`ViewDefinition`, parsed
@@ -271,11 +409,11 @@ class SQLQueryRunner:
         typed error rather than silently misparsed as either.
         """
         if isinstance(resolved, ViewDefinition):
-            return self._generate_view_sql(resolved)
+            return self._generate_view_sql(resolved, canonical)
         if isinstance(resolved, (SQLQuery, SQLView)):
             # Recursively materialize the inner library's dependencies
             # first, then use its best-supported SQL body as the view.
-            self._materialize_dependencies(resolved.related_artifact, in_progress)
+            yield from self._iter_views(resolved.related_artifact, in_progress)
             return select_best_content(resolved.content).data
         if isinstance(resolved, dict):
             is_library = resolved.get("resourceType") == "Library"
@@ -290,13 +428,13 @@ class SQLQueryRunner:
                 from ..viewdef.parser import parse_view_definition
 
                 vd = parse_view_definition(resolved)
-                return self._generate_view_sql(vd)
+                return self._generate_view_sql(vd, canonical)
             if is_library:
                 from .parser import parse_library
 
                 inner = parse_library(resolved)
                 # Recursively materialize the inner SQLView's dependencies first.
-                self._materialize_dependencies(inner.related_artifact, in_progress)
+                yield from self._iter_views(inner.related_artifact, in_progress)
                 return select_best_content(inner.content).data
             raise SQLQueryMaterializationError(
                 f"Cannot materialize canonical {canonical!r}: expected "
@@ -309,10 +447,15 @@ class SQLQueryRunner:
             f"for canonical {canonical!r}"
         )
 
-    def _generate_view_sql(self, view_definition: ViewDefinition) -> str:
+    def _generate_view_sql(self, view_definition: ViewDefinition, canonical: str) -> str:
         from ..viewdef.generator import SQLGenerator
 
-        gen = SQLGenerator(source_table=self._source_table)
+        source_table = (
+            self._source_table(canonical)
+            if callable(self._source_table)
+            else self._source_table
+        )
+        gen = SQLGenerator(source_table=source_table)
         return gen.generate(view_definition)
 
     def _bind_parameters(

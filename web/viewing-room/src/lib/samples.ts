@@ -17,7 +17,12 @@ export interface Sample {
   suite: SampleSuite;
 }
 
-export type SampleSuite = "general" | "uscore" | "omop";
+/**
+ * `compose` samples are SQLQuery compositions: several ViewDefinitions plus
+ * one SQL body authored together (see lib/compose.ts), rather than a single
+ * ViewDefinition or Library.
+ */
+export type SampleSuite = "general" | "uscore" | "omop" | "compose";
 
 /**
  * Base URL of the PUBLIC Hugging Face dataset hosting the full OMOP sample
@@ -39,6 +44,7 @@ export const SUITE_LABELS: Record<SampleSuite, string> = {
   general: "General",
   uscore: "US Core",
   omop: "OMOP",
+  compose: "SQLQuery composition",
 };
 
 export const SAMPLES: Sample[] = [
@@ -134,6 +140,15 @@ export const SAMPLES: Sample[] = [
     vdUrl: "samples/omop-drug-exposure-sqlquery/viewdefinition.json",
     resourcesUrl: "samples/omop-drug-exposure-sqlquery/resources.ndjson",
     remoteResources: "medication-resources.ndjson",
+  },
+  {
+    slug: "compose-cms125",
+    suite: "compose",
+    name: "Screening evidence, five views (SQLQuery)",
+    description:
+      "The CQL Cleanroom's CMS125 cohort: five ViewDefinitions (patients, encounters, conditions, procedures, observations) composed by one SQLQuery into one row of evidence per patient.",
+    vdUrl: "samples/compose-cms125/compose.json",
+    resourcesUrl: "samples/compose-cms125/resources.ndjson",
   },
 ];
 

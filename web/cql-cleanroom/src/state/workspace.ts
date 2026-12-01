@@ -100,11 +100,25 @@ export interface WorkspaceMeasureEntry {
   primaryLibraryName?: string;
 }
 
-/** A stored ViewDefinition resource (WORKBENCH_V6). */
+/**
+ * A stored ViewDefinition resource (WORKBENCH_V6), or — with
+ * `kind: "sqlquery"` — a SQLQuery composition (several ViewDefinitions plus
+ * one SQL body; `resource` is then the composition document, see
+ * web/shared/compose/composeDocument.ts). Both live in the Views drawer and
+ * persist the same way; only the pane that edits them differs.
+ */
 export interface WorkspaceViewDefEntry {
   id: string; // "vd_<n>"
   name: string;
   resource: Record<string, unknown>;
+  kind?: "sqlquery";
+}
+
+/** Type guard: the entry is a SQLQuery composition rather than one ViewDefinition. */
+export function isSqlQueryEntry(entry: WorkspaceViewDefEntry | undefined | null): entry is WorkspaceViewDefEntry & {
+  kind: "sqlquery";
+} {
+  return entry?.kind === "sqlquery";
 }
 
 /** §3.5 View drawer config — MeasureReport VD overrides (F8).
