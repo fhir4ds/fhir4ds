@@ -62,10 +62,16 @@ runs in ONE process per half: `test_[a-l]*` and `test_[m-z]*`, 0 failures.
 
 ### Known issues
 
-- The `medterm4ds` pin is **not** bumped in this release: no newer `medterm4ds`
-  release exists to pin to, so the extras stay at `medterm4ds>=0.0.14,<0.0.15`
-  (unchanged from 0.0.26). Re-verify the adapter symbol surface on the next
-  bump.
+- **`medterm4ds` bumped to `>=0.0.15,<0.0.16`** (both the `terminology` and
+  `ner` extras). 0.0.15 adds the opt-in `MEDTERM4DS_NATIVE_THREADS` pin, allows
+  transformers 5.x, and fixes an env-var class that lands on this boundary: a
+  blank `MEDTERM4DS_*`/`HF_TOKEN` value now reads as unset, and an interrupted
+  refresh or a failed cache/schema build no longer leaves a half-built state
+  reported as current. Re-verified on the bump: the five symbols the in-process
+  adapter binds, and live `expand` (748 SNOMED codes), `expand_intensional`
+  (with `compose.exclude` honoured), `search_text` lexical/hybrid and
+  `search_batch`. Note that 0.0.15 was a draft dist at bump time; confirm the
+  PyPI publication before publishing this release.
 - Cyclic define references (`define A: Max(B)` / `define B: Max(A)`) raise
   `RecursionError` instead of a typed translation error (pre-existing, filed).
 - The seven CQL conformance cells remain open by policy (fixtures outrank spec
