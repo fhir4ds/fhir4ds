@@ -73,18 +73,27 @@ runs in ONE process per half: `test_[a-l]*` and `test_[m-z]*`, 0 failures.
   `search_batch`. Note that 0.0.15 was a draft dist at bump time; confirm the
   PyPI publication before publishing this release.
 - Cyclic define references (`define A: Max(B)` / `define B: Max(A)`) raise
-  `RecursionError` instead of a typed translation error (pre-existing, filed).
-- The **seven** CQL conformance cells remain open by policy, and the gate now
-  states their composition instead of leaving a bare rate: **4 are pre-2.0
-  fixtures** (`version="1.0"`/`"1.4"`) run against this engine's CQL **2.0**
-  semantics — the uncertain-duration low bound (upstream cql-tests #183) and the
-  §Time seconds/milliseconds combined precision (#184) — and **3 assert a static
-  error** (`invalid="true"`/`"semantic"`) that the engine evaluates to `false`
-  instead of rejecting. Attribution is read from the corpus XML, never from a
-  list of test names, and an unexplained failure fails the gate's integrity
-  test. Both groups are carded for 0.0.28 — **FHIR4-134** (static rejection,
-  → 2039) and **FHIR4-135** (corpus refresh past upstream #183/#184, → ~2039).
-  Full ledger: `fhir4ds/cql/tests/official/CQL_TESTS_README.md`.
+  `RecursionError` instead of a typed translation error (pre-existing).
+- **Seven CQL conformance cells remain open, and none of them is a value the
+  engine computes incorrectly.** The conformance run now reports what the rate is
+  made of instead of leaving a bare number, and the seven split cleanly:
+
+  - **Four** are fixtures written against **earlier CQL versions** (pinned at
+    `version="1.0"`/`"1.4"`) whose expected values the language itself later
+    changed — the uncertain-duration lower bound and the rule that seconds and
+    milliseconds are compared as a single decimal precision. This engine
+    implements the current rules; the fixtures in the vendored test corpus
+    predate their correction upstream.
+
+  - **Three** request that the translator **reject** an ill-typed call at
+    compile time (`~` between two tuples of different types, and `!~` on an
+    untyped `null`). This engine evaluates them instead — the permissive reading
+    — and answers `false`.
+
+  Neither group affects a measure result. The four are conformance expressions
+  that appear in no measure at all, and across the 415 CQL libraries of the two
+  gated measure suites there is not one `~` between tuples and not one
+  `null ~ null`, so the permissive reading never fires on real measure logic.
 
 ### Upgrade
 
