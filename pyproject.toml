@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fhir4ds-v2"
-version = "0.0.26"
+version = "0.0.27"
 description = "FHIR for Data Science — unified package for FHIRPath, CQL, and SQL-on-FHIR analytics"
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}
@@ -108,43 +108,39 @@ mongo = [
 # adapter. medterm4ds is published on PyPI so it is declared normally —
 # pip install 'fhir4ds-v2[terminology]' pulls both.
 #
-# Bounded to <0.0.15: medterm4ds 0.0.14 (draft dist at ~/src/medterm4ds/dist
-# as of 2026-11-20; PENDING PyPI publication, Joel-gated). The 0.0.14 release
-# carries the PR-#24 inference lock that fixes concurrent-native-inference
-# (the root cause behind the fhir4ds FHIR4-22 min-TypeErrors and same-process
-# segfaults) and ships docs/threading-and-embedding.md — one thread per
-# DuckDB connection is the supported in-process contract. 0.0.14 final also
-# widens its duckdb bound to >=0.9.0,<3 (medterm4ds PR #25 11d7341; their CI
-# matrix runs the full suite on duckdb 1.5.5/1.5.6/2.0.0 — evidence-backed),
-# so these extras resolve with fhir4ds's duckdb 2.0 default on py3.11+.
-# Install-from-draft until it publishes:
-# pip install ~/src/medterm4ds/dist/medterm4ds-0.0.14-py3-none-any.whl
+# Bounded to <0.0.16: medterm4ds 0.0.15 (2026-11-30, PUBLISHED on PyPI).
+# 0.0.15 adds the opt-in
+# thread-pool pin MEDTERM4DS_NATIVE_THREADS=N (torch intra/inter, faiss and
+# medterm4ds's own DuckDB connections, forwarded to OMP/MKL/OPENBLAS) — the knob
+# the fhir4ds in-process autocoding benchmark needs when several processes share
+# a host; allows transformers 5.x; and fixes an env-var class that lands
+# directly on this boundary: a blank MEDTERM4DS_* / HF_TOKEN value now reads as
+# UNSET (an exported-but-empty MEDTERM4DS_LAYOUT="" used to turn the terminology
+# layout off, MEDTERM4DS_SOURCES="" started a server with no sources, HF_TOKEN=""
+# was sent as an empty bearer token), and an interrupted `data cache-refresh` or a
+# failed prepare_cache / prepare-derived no longer leaves an active release or a
+# half-built schema reported as current.
+# RE-VERIFIED on this bump: the five symbols the adapter binds (LocalDuckDBEngine
+# at both import paths, Terminology.expand_url, apps.fhir_api.expand_url_pattern,
+# expand_intensional_value_set, services.discovery.search_names), the in-process
+# connect -> expand -> search_text/search_batch -> AutoCoder path, and the
+# terminology suites. Both extras resolve from the index:
+# `[terminology]` -> medterm4ds 0.0.15 + httpx; `[ner]` -> gliner 0.2.30,
+# medspacy 1.3.1, numpy 1.26.4 (the py<3.12 pin), torch, transformers 5.x.
 # Both extras are pinned to the same bound so they stay mutually satisfiable;
 # they had drifted apart (terminology <0.0.11, ner <0.0.10) and could not be
-# installed together. (Previous bound <0.0.14 resolved against PyPI on
-# 2026-11-15: fhir4ds-v2 0.0.24 + medterm4ds 0.0.13.)
-# 0.0.12 (2026-11-13) and 0.0.13 (2026-11-15) were validated together with
-# this bump via the fhir4ds terminology/OMOP suites and the clean-venv
-# install smoke. 0.0.10 was the last independently reviewed release (search
-# performance — cached lexical orphan surfaces, hybrid fusion depth 25,
-# v3-index-ready posting keys with a 2-char acronym casing guard; reviewed
-# independently 2026-11-05, SHIP-WITH-FINDINGS, v2-index behavior
-# verified bit-identical for the fhir4ds consumer). 0.0.9 was the search
-# fusion release (reciprocal-rank fusion over the UNION of lexical +
-# semantic candidates with agreement-aware match_grade; exact-surface
-# lexical tier + acronym/2-char token search; single-source path
-# defaults via medterm4ds.core.paths). The 0.0.8 integration surfaces
-# (closure-ancestry queries, the urn:medterm4ds:athena-conceptmap
-# $translate seam, LocalDuckDB hybrid serving) keep the same API.
-# medterm4ds minors have shipped silent
-# behavior changes before (0.0.2 flipped expansion to active-only by
-# default and moved $search to system/searchMode params; 0.0.9 changed
-# hybrid ranking and match_grade semantics), so re-verify
-# the integration deliberately before each minor bump — see
-# USER_DIRECTIVES in fhir4ds-private/docs/prompts/.ai_loop/.
+# installed together. Prior bounds, for the record: <0.0.15 (0.0.14 — the PR-#24
+# inference lock and docs/threading-and-embedding.md, one thread per DuckDB
+# connection), <0.0.14 (0.0.13, resolved against PyPI 2026-11-15), and
+# 0.0.9-0.0.12 before that.
+# medterm4ds minors have shipped silent behavior changes before (0.0.2 flipped
+# expansion to active-only by default and moved $search to system/searchMode
+# params; 0.0.9 changed hybrid ranking and match_grade semantics), so re-verify
+# the integration deliberately before each minor bump — see USER_DIRECTIVES in
+# fhir4ds-private/docs/prompts/.ai_loop/.
 terminology = [
     "httpx>=0.24",
-    "medterm4ds>=0.0.14,<0.0.15",
+    "medterm4ds>=0.0.15,<0.0.16",
 ]
 # Phase 4 — Clinical Notes NER. Pulls the medspaCy + HuggingFace NER +
 # SapBERT cascade transitively via medterm4ds[extraction]. fhir4ds
@@ -152,7 +148,7 @@ terminology = [
 # those heavy deps are owned by medterm4ds so the core ``import fhir4ds``
 # path remains zero-dep.
 ner = [
-    "medterm4ds[extraction]>=0.0.14,<0.0.15",
+    "medterm4ds[extraction]>=0.0.15,<0.0.16",
 ]
 # Agentic interfaces: MCP stdio server (fhir4ds-mcp). Optional per the
 # operations-layer FDD — core install stays dependency-lean.

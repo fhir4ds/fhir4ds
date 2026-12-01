@@ -3334,14 +3334,20 @@
         "name": "EquivTupleJohnJohnFalse",
         "result": {
           "passed": false,
-          "error": "Expected error or NULL per CQL \u00a716, got False"
+          "error": "Expected error or NULL per CQL \u00a716, got False",
+          "failure_class": "fixture asserts a static error the engine evaluates",
+          "fixture_version": "1.5",
+          "invalid": "true"
         }
       },
       {
         "name": "EquivTupleJohnJohnFalse2",
         "result": {
           "passed": false,
-          "error": "Expected error or NULL per CQL \u00a716, got False"
+          "error": "Expected error or NULL per CQL \u00a716, got False",
+          "failure_class": "fixture asserts a static error the engine evaluates",
+          "fixture_version": "1.5",
+          "invalid": "true"
         }
       },
       {
@@ -3618,7 +3624,10 @@
         "name": "NotEquivalentNullNull",
         "result": {
           "passed": false,
-          "error": "Expected error or NULL per CQL \u00a716, got False"
+          "error": "Expected error or NULL per CQL \u00a716, got False",
+          "failure_class": "fixture asserts a static error the engine evaluates",
+          "fixture_version": "1.0",
+          "invalid": "semantic"
         }
       },
       {
@@ -4857,7 +4866,9 @@
         "name": "DateTimeDurationBetweenUncertainInterval",
         "result": {
           "passed": false,
-          "error": "Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {\"start\":16,\"end\":44,\"lowClosed\":true,\"highClosed\":true} (str)"
+          "error": "Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {\"start\":16,\"end\":44,\"lowClosed\":true,\"highClosed\":true} (str)",
+          "failure_class": "pre-2.0 fixture run against a CQL 2.0 engine",
+          "fixture_version": "1.4"
         }
       },
       {
@@ -4984,7 +4995,9 @@
         "name": "TimeDurationBetweenHourDiffPrecision2",
         "result": {
           "passed": false,
-          "error": "Expected 1 (int), got {\"start\":0,\"end\":1,\"lowClosed\":true,\"highClosed\":true} (str)"
+          "error": "Expected 1 (int), got {\"start\":0,\"end\":1,\"lowClosed\":true,\"highClosed\":true} (str)",
+          "failure_class": "pre-2.0 fixture run against a CQL 2.0 engine",
+          "fixture_version": "1.4"
         }
       },
       {
@@ -7939,7 +7952,9 @@
         "name": "TimeProperContainsNull",
         "result": {
           "passed": false,
-          "error": "Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]"
+          "error": "Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]",
+          "failure_class": "pre-2.0 fixture run against a CQL 2.0 engine",
+          "fixture_version": "1.0"
         }
       },
       {
@@ -7976,7 +7991,9 @@
         "name": "TimeProperInNull",
         "result": {
           "passed": false,
-          "error": "Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]"
+          "error": "Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]",
+          "failure_class": "pre-2.0 fixture run against a CQL 2.0 engine",
+          "fixture_version": "1.0"
         }
       },
       {

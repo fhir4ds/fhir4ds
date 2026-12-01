@@ -121,6 +121,52 @@ fail until the PRs merge and the pin moves past them:
 Do **not** hand-edit the vendored XML to silence them — the pin is upstream's
 content, and the failures are the honest inventory.
 
+### The seven failing cells, attributed (2026-12-01)
+
+`run_cql.py` attributes every failing cell to the FIXTURE that asserts it and prints
+the composition under the summary, because a rate on its own ("2036/2043") invites
+exactly the wrong reading:
+
+```
+Summary: 2036/2043 tests passed (99.7%)
+  7 failing cell(s), attributed to the fixture that asserts them (the engine runs CQL 2.0 semantics):
+       3  fixture asserts a static error the engine evaluates
+       4  pre-2.0 fixture run against a CQL 2.0 engine
+```
+
+Attribution is derived from the corpus XML — the `<test version="...">` declaration
+and the `<expression invalid="...">` marker — **never** from a list of test names in
+code. A cell that lands in `UNEXPLAINED oracle mismatch` prints a WARNING and fails
+`test_cql_corpus_gate_integrity::test_the_shipped_corpus_has_no_unexplained_failing_cell`,
+so a genuine regression cannot hide inside the rate. The same fields are recorded per
+cell in `conformance/reports/cql_report.json` (`failure_class`, `fixture_version`,
+`invalid`).
+
+| cell | fixture `version` | fixture says | engine says | why |
+|---|---|---|---|---|
+| `CqlComparisonOperatorsTest::EquivTupleJohnJohnFalse` | 1.5 | `invalid="true"`: reject the call | `false` | different tuple TYPES; §Equivalent's rule ("same type, all elements equivalent by name") makes `false` a legitimate evaluation, so the fixture demands a static-typing check this engine does not implement |
+| `::EquivTupleJohnJohnFalse2` | 1.5 | `invalid="true"` | `false` | same |
+| `::NotEquivalentNullNull` | 1.0 | `invalid="semantic"`: reject `null !~ null` | `false` | §Equivalent: both-null are equivalent, so `!~` is false |
+| `CqlDateTimeOperatorsTest::DateTimeDurationBetweenUncertainInterval` | 1.4 | `Interval[17, 44]` | `[16, 44]` | upstream #183: the uncertain low bound starts from the first comparand's MAXIMUM possible value (AMUX-169) |
+| `::TimeDurationBetweenHourDiffPrecision2` | 1.4 | `1` | `[0, 1]` | upstream #183: an operand whose precision IS the requested unit still has unknown finer components |
+| `CqlIntervalOperatorsTest::TimeProperContainsNull` | 1.0 | `null` | `false` | upstream #184: §Time combines seconds and milliseconds into ONE decimal, so `.001` is a real boundary (AMUX-171) |
+| `::TimeProperInNull` | 1.0 | `null` | `false` | same |
+
+Read it as two facts, not one: **four cells encode pre-2.0 semantics** and **three
+assert a static error instead of a value**. The engine runs `DEFAULT_CQL_VERSION`
+(2.0), and the gate only *skips* a pre-2.0 pin when a byte-identical 2.0 sibling
+exists in the corpus — these have none in this snapshot, so they run and fail
+honestly. None of the seven is a value the engine gets wrong.
+
+Both groups are owned for the next release:
+
+| cells | card | what it does |
+|---|---|---|
+| the 3 `invalid=` fixtures | **FHIR4-134** | static type check on operator resolution — ill-typed `~`/`!~` rejected at translate time instead of evaluated (2036 → 2039) |
+| the 4 pre-2.0 fixtures | **FHIR4-135** | refresh the pin past upstream #183/#184 — the corrected oracles / superseded pins (→ ~2039, with the `versionTo` pairing trap called out) |
+
+Do not move either one's expectation by editing the XML.
+
 ## Overview
 
 Counted at the pinned commit (the CQL gate runs every `<test>` element; the

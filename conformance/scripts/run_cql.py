@@ -589,12 +589,51 @@ def compare_results(actual: Any, expected: Any, *, expected_asserted: bool = Tru
 
 @dataclass(frozen=True)
 class CorpusTest:
-    """One corpus test plus the version-gating decision of the gate."""
+    """One corpus test plus the version-gating decision of the gate.
+
+    ``fixture_version`` and ``invalid_kind`` are the corpus's own declarations,
+    copied here so a FAILING cell can be attributed to the fixture that made the
+    assertion rather than to a hand-maintained list of test names.
+    """
 
     filename: str
     name: str
     test_elem: Any
     superseded: bool  # recorded as pass ("superseded by 2.0 pin"), never executed
+    fixture_version: str | None = None  # the <test version="..."> declaration
+    invalid_kind: str | None = None  # the <expression invalid="..."> declaration
+
+
+#: Every failing cell is attributed to the fixture that asserted it. A cell in
+#: the LAST class is an unexplained oracle mismatch: the fixtures expect a value
+#: the engine does not produce, with no version or ``invalid=`` marker to explain
+#: it. That class must stay EMPTY (the summary says so out loud, and
+#: ``test_cql_corpus_gate_integrity`` pins it).
+FAILURE_ASSERTS_STATIC_ERROR = "fixture asserts a static error the engine evaluates"
+FAILURE_PRE_2_0_FIXTURE = "pre-2.0 fixture run against a CQL 2.0 engine"
+FAILURE_ORACLE_MISMATCH = "UNEXPLAINED oracle mismatch"
+
+
+def classify_failure(corpus_test: "CorpusTest") -> str:
+    """Attribute one failing cell to the reason its FIXTURE implies.
+
+    Derived from the corpus XML only - never from the test name:
+
+    * ``invalid="true"`` / ``invalid="semantic"`` on the expression -> the
+      fixture demands the translator REJECT the call (a static-typing
+      assertion), which this engine does not implement; it evaluates instead.
+    * a ``version`` below 2.0 -> the fixture encodes semantics that CQL 1.5.3+
+      changed. This engine runs ``DEFAULT_CQL_VERSION`` (2.0), and the gate only
+      skips a pre-2.0 pin when a byte-identical 2.0 sibling exists; these have
+      none in the vendored snapshot.
+    * anything else -> an unexplained oracle mismatch.
+    """
+    if corpus_test.invalid_kind:
+        return FAILURE_ASSERTS_STATIC_ERROR
+    version = (corpus_test.fixture_version or "").strip()
+    if version and version not in ("2.0", "2.0.0"):
+        return FAILURE_PRE_2_0_FIXTURE
+    return FAILURE_ORACLE_MISMATCH
 
 
 @dataclass(frozen=True)
@@ -875,7 +914,16 @@ def iter_file_tests(filepath: Path) -> Iterator[CorpusTest]:
                 if s is not test_elem
             )
             superseded = has_2_0_sibling
-        yield CorpusTest(filepath.name, test_name, test_elem, superseded)
+        expr_elem = test_elem.find("ns:expression", NS)
+        invalid_attr = (expr_elem.get("invalid") or "").strip() if expr_elem is not None else ""
+        yield CorpusTest(
+            filepath.name,
+            test_name,
+            test_elem,
+            superseded,
+            fixture_version=test_elem.get("version"),
+            invalid_kind=invalid_attr if invalid_attr not in ("", "false") else None,
+        )
 
 
 def iter_corpus_tests(tests_dir: Path | None = None) -> Iterator[CorpusTest]:
@@ -968,6 +1016,7 @@ def main(argv: list[str] | None = None) -> int:
 
     total_tests = 0
     passed_tests = 0
+    failures_by_class: dict[str, int] = {}
     unreadable_files = []
 
     print(f"Running {len(test_files)} CQL test files...")
@@ -1002,6 +1051,15 @@ def main(argv: list[str] | None = None) -> int:
                 test_obj["result"]["passed"] = passed
                 if not passed:
                     test_obj["result"]["error"] = reason
+                    # Attribute the cell to the FIXTURE that asserted it (its
+                    # version gate or its invalid= marker), so the pass rate is
+                    # never read without its composition.
+                    failure_class = classify_failure(corpus_test)
+                    test_obj["result"]["failure_class"] = failure_class
+                    test_obj["result"]["fixture_version"] = corpus_test.fixture_version
+                    if corpus_test.invalid_kind:
+                        test_obj["result"]["invalid"] = corpus_test.invalid_kind
+                    failures_by_class[failure_class] = failures_by_class.get(failure_class, 0) + 1
 
             file_results.append(test_obj)
             total_tests += 1
@@ -1041,6 +1099,22 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nConformance report generated at {report_path}")
     if total_tests > 0:
         print(f"Summary: {passed_tests}/{total_tests} tests passed ({passed_tests/total_tests:.1%})")
+        if failures_by_class:
+            attributed = sum(failures_by_class.values())
+            print(
+                f"  {attributed} failing cell(s), attributed to the fixture that asserts them "
+                "(the engine runs CQL 2.0 semantics):"
+            )
+            for label in (FAILURE_ASSERTS_STATIC_ERROR, FAILURE_PRE_2_0_FIXTURE, FAILURE_ORACLE_MISMATCH):
+                if label in failures_by_class:
+                    print(f"    {failures_by_class[label]:4d}  {label}")
+            unexplained = failures_by_class.get(FAILURE_ORACLE_MISMATCH, 0)
+            if unexplained:
+                print(
+                    f"  WARNING: {unexplained} failing cell(s) carry no fixture-level explanation "
+                    "(a 2.0 fixture with an asserted value the engine does not produce). "
+                    "Treat those as regressions, not as known cells."
+                )
     log_run("CQL", report_path)
 
     if integrity_shortfall:

@@ -8761,6 +8761,20 @@ ledger, so nobody re-triages them as regressions:
 | `CqlIntervalOperatorsTest.xml::TimeProperContainsNull` / `::TimeProperInNull` | stale oracle (open upstream #184) | pin `null` at `version="1.0"`; CQL §Time combines seconds+milliseconds as one decimal (".0 when milliseconds are null") for ALL comparison operations, so the 1.5.3 answer is **false** (AMUX-171). |
 | `CqlComparisonOperatorsTest.xml::EquivTupleJohnJohnFalse` / `::…False2` | fixture asserts a STATIC error (`invalid="true"`), engine evaluates | §Equivalent: "two tuple values are equivalent if and only if the tuples are of the same type, and the values for all elements by name are equivalent" — different element sets are **false**, which is what the engine returns. Only a static type checker would reject the expression. |
 | `CqlComparisonOperatorsTest.xml::NotEquivalentNullNull` | fixture asserts `invalid="semantic"` for the untyped `null` (`null !~ null`) | §Equivalent: "returns true if the arguments are equivalent in value, **or if they are both null**; and false otherwise" -> `!~` is false. Same untyped-null ambiguity class upstream #179 just fixed for `ToBoolean(null)`. |
+**Failure attribution (2026-12-01).** `run_cql.py` labels every failing cell from the CORPUS XML —
+`<expression invalid=...>` (the fixture demands the translator REJECT the call) or `<test
+version="...">` below 2.0 (pre-2.0 semantics; this engine runs `DEFAULT_CQL_VERSION` = 2.0) — and
+prints the composition under the summary, e.g. `7 failing cell(s): 3 fixture asserts a static error,
+4 pre-2.0 fixture`. Per-cell fields land in `conformance/reports/cql_report.json`
+(`failure_class`, `fixture_version`, `invalid`). Never derive attribution from a list of test
+names: the classes come from the fixture's own declarations. A cell with NO fixture-level
+explanation prints a WARNING and fails
+`test_cql_corpus_gate_integrity::test_the_shipped_corpus_has_no_unexplained_failing_cell`, so a
+regression cannot hide inside the rate. Current 7 = **4 pre-2.0 + 3 static-error**, 0 unexplained;
+the per-cell table is in `official/CQL_TESTS_README.md`. Both groups are owned for 0.0.28:
+**FHIR4-134** (static type check on operator resolution, 2036 → 2039) and **FHIR4-135**
+(corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
+
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |
 
 **COALESCE DOCTRINE CORRECTION (supersedes the CQL-08 "variadic, no upper
