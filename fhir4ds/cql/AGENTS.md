@@ -8771,7 +8771,9 @@ names: the classes come from the fixture's own declarations. A cell with NO fixt
 explanation prints a WARNING and fails
 `test_cql_corpus_gate_integrity::test_the_shipped_corpus_has_no_unexplained_failing_cell`, so a
 regression cannot hide inside the rate. Current 7 = **4 pre-2.0 + 3 static-error**, 0 unexplained;
-the per-cell table is in `official/CQL_TESTS_README.md`.
+the per-cell table is in `official/CQL_TESTS_README.md`. Both groups are owned for 0.0.28:
+**FHIR4-134** (static type check on operator resolution, 2036 → 2039) and **FHIR4-135**
+(corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |
 

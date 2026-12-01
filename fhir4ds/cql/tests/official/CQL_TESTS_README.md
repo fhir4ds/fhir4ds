@@ -158,6 +158,15 @@ assert a static error instead of a value**. The engine runs `DEFAULT_CQL_VERSION
 exists in the corpus — these have none in this snapshot, so they run and fail
 honestly. None of the seven is a value the engine gets wrong.
 
+Both groups are owned for the next release:
+
+| cells | card | what it does |
+|---|---|---|
+| the 3 `invalid=` fixtures | **FHIR4-134** | static type check on operator resolution — ill-typed `~`/`!~` rejected at translate time instead of evaluated (2036 → 2039) |
+| the 4 pre-2.0 fixtures | **FHIR4-135** | refresh the pin past upstream #183/#184 — the corrected oracles / superseded pins (→ ~2039, with the `versionTo` pairing trap called out) |
+
+Do not move either one's expectation by editing the XML.
+
 ## Overview
 
 Counted at the pinned commit (the CQL gate runs every `<test>` element; the

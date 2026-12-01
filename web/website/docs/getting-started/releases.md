@@ -82,8 +82,9 @@ runs in ONE process per half: `test_[a-l]*` and `test_[m-z]*`, 0 failures.
   error** (`invalid="true"`/`"semantic"`) that the engine evaluates to `false`
   instead of rejecting. Attribution is read from the corpus XML, never from a
   list of test names, and an unexplained failure fails the gate's integrity
-  test. Full ledger:
-  `fhir4ds/cql/tests/official/CQL_TESTS_README.md`.
+  test. Both groups are carded for 0.0.28 — **FHIR4-134** (static rejection,
+  → 2039) and **FHIR4-135** (corpus refresh past upstream #183/#184, → ~2039).
+  Full ledger: `fhir4ds/cql/tests/official/CQL_TESTS_README.md`.
 
 ### Upgrade
 
