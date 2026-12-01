@@ -108,8 +108,8 @@ mongo = [
 # adapter. medterm4ds is published on PyPI so it is declared normally —
 # pip install 'fhir4ds-v2[terminology]' pulls both.
 #
-# Bounded to <0.0.16: medterm4ds 0.0.15 (2026-11-30; draft dist at
-# ~/src/medterm4ds/dist, PENDING PyPI publication). 0.0.15 adds the opt-in
+# Bounded to <0.0.16: medterm4ds 0.0.15 (2026-11-30, PUBLISHED on PyPI).
+# 0.0.15 adds the opt-in
 # thread-pool pin MEDTERM4DS_NATIVE_THREADS=N (torch intra/inter, faiss and
 # medterm4ds's own DuckDB connections, forwarded to OMP/MKL/OPENBLAS) — the knob
 # the fhir4ds in-process autocoding benchmark needs when several processes share
@@ -124,8 +124,9 @@ mongo = [
 # at both import paths, Terminology.expand_url, apps.fhir_api.expand_url_pattern,
 # expand_intensional_value_set, services.discovery.search_names), the in-process
 # connect -> expand -> search_text/search_batch -> AutoCoder path, and the
-# terminology suites. Install-from-draft until it publishes:
-# pip install ~/src/medterm4ds/dist/medterm4ds-0.0.15-py3-none-any.whl
+# terminology suites. Both extras resolve from the index:
+# `[terminology]` -> medterm4ds 0.0.15 + httpx; `[ner]` -> gliner 0.2.30,
+# medspacy 1.3.1, numpy 1.26.4 (the py<3.12 pin), torch, transformers 5.x.
 # Both extras are pinned to the same bound so they stay mutually satisfiable;
 # they had drifted apart (terminology <0.0.11, ner <0.0.10) and could not be
 # installed together. Prior bounds, for the record: <0.0.15 (0.0.14 — the PR-#24
