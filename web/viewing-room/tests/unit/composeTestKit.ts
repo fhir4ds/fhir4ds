@@ -37,6 +37,7 @@ import {
   runComposeSteps,
   type ComposeEngine,
   type ComposeStepsEnvelope,
+  type ComposeTarget,
   type Diagnostic,
   type StopAfter,
 } from "../../../shared/compose/composeSteps";
@@ -222,6 +223,8 @@ export interface RunOptions {
   cache?: ComposeCache;
   engine?: ComposeEngine;
   planner?: ComposePlanner;
+  /** What the run executes (plan §6.7); the SQLQuery when omitted. */
+  target?: ComposeTarget;
   /** Override the dependency map (to feed the key walk a shape it must decline). */
   deps?: Record<string, unknown>;
   /** Override the Library the run plans from (e.g. one that declares parameters). */
@@ -245,6 +248,7 @@ export class Harness {
       engine_generation: opts.engineGeneration ?? 1,
       planner: opts.planner ?? this.planner,
       engine: opts.engine ?? this.engine,
+      ...(opts.target ? { target: opts.target } : {}),
       lintToDiagnostic: (item): Diagnostic => ({ code: "unsupported_feature", severity: "warning", message: `${item.message} (line ${item.line})` }),
     });
   }

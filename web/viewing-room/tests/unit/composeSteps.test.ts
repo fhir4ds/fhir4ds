@@ -12,11 +12,11 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { ComposeCache } from "../../../shared/compose/composeCache";
-import { runComposeSteps } from "../../../shared/compose/composeSteps";
+import { ComposeCache, computeKeys } from "../../../shared/compose/composeCache";
+import { composeReportLine, readComposeTarget, runComposeSteps } from "../../../shared/compose/composeSteps";
 import type { ComposeDocument, ComposeSqlView, ComposeView } from "../../../shared/compose/composeDocument";
 import { composeDependencies, composeToLibrary } from "../../../shared/compose/composeDocument";
-import { answer, clone, createStatements, FakeEngine, FIXTURE_DOCUMENT, fixtureTables, Harness } from "./composeTestKit";
+import { answer, clone, createStatements, FakeEngine, FakePlanner, FIXTURE_DOCUMENT, fixtureTables, Harness } from "./composeTestKit";
 
 const view = (doc: ComposeDocument, label: string) => doc.views.find((v) => v.label === label)! as ComposeView & { viewDefinition: Record<string, unknown> };
 
@@ -438,5 +438,127 @@ describe("S-19 — merged order equals Python's", () => {
     const env = await h.run(doc);
     expect(env.cache).toMatchObject({ mode: "all-cached", planner_calls: 0 });
     expect(answer(env)).toEqual(answer(await h.cold(doc)));
+  });
+});
+
+/**
+ * AMENDMENT 2 — the target is the node the user is on (plan §6.7). A view
+ * run is scoped to ITS block: the planner is asked `parts=[i]` only when
+ * that block's key is stale, `"query"` is never requested, the block's
+ * views are created in plan order with NO DROP, and the view's own `sql`
+ * runs. The target selects which cached entries are READ; no key changes.
+ */
+describe("the target — the node the user is on (§6.7 b, c; S-20, S-21)", () => {
+  const targetOf = (label: string): { kind: "view"; index: number } => ({ kind: "view", index: FIXTURE_DOCUMENT.views.findIndex((v) => v.label === label) });
+  async function viewSql(label: string): Promise<string> {
+    const i = FIXTURE_DOCUMENT.views.findIndex((v) => v.label === label);
+    const plan = await new FakePlanner().parts([i], { library: composeToLibrary(FIXTURE_DOCUMENT), deps: composeDependencies(FIXTURE_DOCUMENT), tables: fixtureTables(FIXTURE_DOCUMENT) });
+    return plan.views.find((v) => v.label === label)!.sql;
+  }
+
+  it("(i) a ViewDefinition primary: parts=[i] and no query; the engine gets the block's create_sql, then the view's own sql", async () => {
+    const h = new Harness();
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { target: targetOf("patients") });
+    expect(h.planner.calls).toEqual(["parts:[0]"]);
+    expect(env.ok).toBe(true);
+    expect(env.steps.execute).toMatchObject({ status: "ok", target: { kind: "view", index: 0 }, target_label: "patients" });
+    expect(env.steps.generate.views.map((v) => v.label)).toEqual(["patients"]);
+    expect(env.steps.generate.sql).toBeNull();
+    expect(env.steps.generate.lint).toEqual([]);
+    expect(h.engine.log).toEqual([env.steps.generate.views[0].create_sql, await viewSql("patients")]);
+    expect(env.cache).toMatchObject({ first_run: true, mode: "full", planner_calls: 1 });
+    expect(composeReportLine(env)).toBe("First run · 0 reused · 1 regenerated · planner calls: 1 · CREATE statements: 1 · dropped: 0");
+  });
+
+  it("(ii) an SQLView primary: its dependencies are created first and ITS body runs, not a dependency's", async () => {
+    const h = new Harness();
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { target: targetOf("summary") });
+    expect(h.planner.calls).toEqual(["parts:[3]"]);
+    expect(env.steps.generate.views.map((v) => v.label)).toEqual(["patients", "joined", "summary"]);
+    expect(h.engine.log.slice(0, 3)).toEqual(createStatements(env));
+    expect(h.engine.log).toHaveLength(4);
+    expect(h.engine.log[3]).toBe(await viewSql("summary"));
+    expect(h.engine.log[3]).not.toBe(await viewSql("joined"));
+    expect(env.steps.create.create_statements).toBe(3);
+  });
+
+  it("(iii) NO drop_sql on a view run, even when the engine map holds a retired label of this composition", async () => {
+    const h = new Harness();
+    await warm(h);
+    const renamed = clone(FIXTURE_DOCUMENT);
+    renamed.views[1].label = "obs2";
+    renamed.views[1].resource = "https://example.org/ViewDefinition/obs2";
+    const sql = await h.run(renamed);
+    expect(sql.steps.create.dropped).toEqual(["observations"]);
+    h.engine.log.length = 0;
+
+    // Back to the original document: `observations` is now the retired label.
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { target: targetOf("patients") });
+    expect(h.engine.log.some((s) => /^DROP/i.test(s))).toBe(false);
+    expect(env.steps.create.dropped).toEqual([]);
+    expect(env.steps.generate.views.map((v) => v.label)).toEqual(["patients"]);
+  });
+
+  it("(iv) uncacheable + view primary → parts([i]), nothing cached", async () => {
+    const h = new Harness();
+    const doc = clone(FIXTURE_DOCUMENT);
+    doc.views[3] = { ...(doc.views[3] as ComposeSqlView), dependsOn: ["summary"] };
+    const env = await h.run(doc, "execute", { target: targetOf("patients") });
+    expect(env.cache).toMatchObject({ mode: "uncacheable", planner_calls: 1 });
+    expect(h.planner.calls).toEqual(["parts:[0]"]);
+    expect(h.cache.size).toBe(0);
+    expect(env.ok).toBe(true);
+    // The SQLQuery's run still reports the cycle in the SIBLING entry.
+    const query = await h.run(doc);
+    expect(query.ok).toBe(false);
+    expect(query.steps.generate.failed).toEqual({ error_type: "SQLQueryCycleError" });
+  });
+
+  it("(v) a bad target is a typed failure before any planner call", async () => {
+    const h = new Harness();
+    for (const target of [{ kind: "view", index: 4 }, { kind: "view", index: -1 }, { kind: "view", index: 1.5 }, { kind: "query" }, "patients"]) {
+      const env = await h.run(FIXTURE_DOCUMENT, "execute", { target: target as never });
+      expect(env.ok).toBe(false);
+      expect(env.steps.generate.failed).toEqual({ error_type: "ComposeRequestInvalid" });
+      expect(env.steps.generate.status).toBe("failed");
+      expect(env.diagnostics[0]).toMatchObject({ code: "compose_request_invalid", severity: "error" });
+      expect(env.diagnostics[0].message).toMatch(/^target must be/);
+    }
+    expect(h.planner.calls).toEqual([]);
+    expect(h.engine.log).toEqual([]);
+    expect(readComposeTarget({ kind: "sqlquery" }, 4)).toEqual({ kind: "sqlquery" });
+    expect(readComposeTarget({ kind: "view", index: 3 }, 4)).toEqual({ kind: "view", index: 3 });
+    expect(readComposeTarget({ kind: "view", index: 4 }, 4)).toMatch(/index 4 is outside 0\.\.3/);
+  });
+
+  it("S-20: switching to a view whose block is cached is 0 planner calls and 0 CREATE, with the VIEW's rows and byte-identical keys", async () => {
+    const h = new Harness();
+    const before = computeKeys(composeToLibrary(FIXTURE_DOCUMENT), composeDependencies(FIXTURE_DOCUMENT), fixtureTables(FIXTURE_DOCUMENT), "wheelhash‖0.0.28‖1");
+    await warm(h);
+    h.engine.log.length = 0;
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { target: targetOf("patients") });
+    expect(env.cache).toMatchObject({ first_run: false, mode: "all-cached", planner_calls: 0 });
+    expect(env.steps.generate.reused).toEqual(["patients"]);
+    expect(env.steps.create).toMatchObject({ create_statements: 0, reused: ["patients"], dropped: [] });
+    expect(h.engine.log.filter((s) => s.startsWith("CREATE"))).toEqual([]);
+    expect(h.engine.log.at(-1)).toBe(await viewSql("patients"));
+    const after = computeKeys(composeToLibrary(FIXTURE_DOCUMENT), composeDependencies(FIXTURE_DOCUMENT), fixtureTables(FIXTURE_DOCUMENT), "wheelhash‖0.0.28‖1");
+    expect(after).toEqual(before);
+  });
+
+  it("S-21: editing a view OUTSIDE the primary's block: the primary run plans nothing; the SQLQuery's run regenerates that block", async () => {
+    const h = new Harness();
+    await warm(h);
+    const doc = clone(FIXTURE_DOCUMENT);
+    (view(doc, "observations").viewDefinition as { where: unknown }).where = { path: "status", expr: "'final'" };
+    const primary = await h.run(doc, "execute", { target: targetOf("patients") });
+    expect(primary.cache.planner_calls).toBe(0);
+    expect(primary.steps.generate.reused).toEqual(["patients"]);
+    expect(primary.steps.create.create_statements).toBe(0);
+    const query = await h.run(doc);
+    expect(query.cache.planner_calls).toBe(1);
+    expect(query.steps.generate.regenerated).toEqual(["observations"]);
+    expect(query.steps.generate.views.find((v) => v.label === "observations")!.create_sql).toContain("status");
+    expect(answer(query)).toEqual(answer(await h.cold(doc)));
   });
 });
