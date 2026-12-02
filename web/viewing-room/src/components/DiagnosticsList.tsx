@@ -10,10 +10,10 @@
 
 import type { Diagnostic } from "../lib/protocol";
 import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
-import { HOW_IT_RAN_TITLE, howItRan, NOT_RUN_YET } from "../../../shared/compose/composeReport";
+import { HOW_IT_RAN_TITLE, howItRan, NOT_RUN_YET, type ViewKinds } from "../../../shared/compose/composeReport";
 
-export function DiagnosticsList({ diagnostics, steps, runSeq }: { diagnostics: Diagnostic[]; steps: ComposeStepsEnvelope | null; runSeq: number }) {
-  const ran = steps ? howItRan(steps) : null;
+export function DiagnosticsList({ diagnostics, steps, runSeq, viewKinds }: { diagnostics: Diagnostic[]; steps: ComposeStepsEnvelope | null; runSeq: number; viewKinds: ViewKinds }) {
+  const ran = steps ? howItRan(steps, viewKinds) : null;
   return (
     <>
       {diagnostics.length ? (

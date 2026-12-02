@@ -11,9 +11,76 @@
  * section; here it is only counted in `dropped:`.
  */
 
-import { composeReportLine, type ComposeStepsEnvelope, type StepStatus } from "./composeSteps";
+import { composeReportLine, type ComposeStepsEnvelope, type ComposeTarget, type StepStatus } from "./composeSteps";
 
 export const HOW_IT_RAN_TITLE = "How this ran";
+
+/** The kind of a composition node, as a tab badge and as "How this ran" names it (§6.8 b). */
+export type ViewKind = "sqlquery" | "viewDefinition" | "sqlView";
+export const VIEW_KIND_LABEL: Record<ViewKind, string> = {
+  sqlquery: "SQLQuery",
+  viewDefinition: "VD",
+  sqlView: "SQLView",
+};
+/** The kind's full name for a sentence: the tab badge `VD` is short for ViewDefinition. */
+const KIND_IN_SENTENCE: Record<ViewKind, string> = { sqlquery: "SQLQuery", viewDefinition: "ViewDefinition", sqlView: "SQLView" };
+
+/** The kinds of a document's views, in document order — what `howItRan` names a view target by. */
+export type ViewKinds = ReadonlyArray<ViewKind>;
+
+/**
+ * The envelope names the node that ran by its label only; its KIND is read
+ * from the document as it was when the run started (the app records the
+ * kinds beside the run; the envelope is not extended).
+ */
+export function kindOfTarget(target: ComposeTarget, viewKinds: ViewKinds): ViewKind {
+  if (target.kind === "sqlquery") return "sqlquery";
+  return viewKinds[target.index] ?? "viewDefinition";
+}
+
+/** "<kind> <label>": how a node is named in a sentence (the tab's accessible name is the same words). */
+export function composeNodeName(target: ComposeTarget, targetLabel: string, viewKinds: ViewKinds): string {
+  const kind = kindOfTarget(target, viewKinds);
+  return kind === "sqlquery" ? "SQLQuery" : `${KIND_IN_SENTENCE[kind]} ${targetLabel}`;
+}
+
+/**
+ * A run that never reached the worker's answer (the request itself threw):
+ * the same node, reported as "could not run", with NO step of the previous
+ * run left standing (REV-103). The rows of the last good run are kept by the
+ * caller; this is only the detail.
+ */
+export function thrownRun(steps: ComposeStepsEnvelope | null, target: ComposeTarget, targetLabel: string, message: string): ComposeStepsEnvelope {
+  const previous = steps?.cache;
+  return {
+    schema: 1,
+    ok: false,
+    stop_after: "execute",
+    steps: {
+      generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: "WorkerError" } },
+      create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
+      execute: { status: "failed", target, target_label: targetLabel },
+    },
+    cache: {
+      first_run: true,
+      mode: "uncacheable",
+      planner_calls: 0,
+      wheel: previous?.wheel ?? "",
+      engine_generation: previous?.engine_generation ?? 0,
+    },
+    diagnostics: [{ code: "worker_error", severity: "error", message }],
+  };
+}
+
+/**
+ * The caption of a table that still shows the rows of an earlier, successful
+ * run because the last run failed (REV-104): the rows are named by the node
+ * and count that produced them, never by the tab that is open now.
+ */
+export const STALE_ROWS_PREFIX = "Rows from the previous successful run";
+export function staleRowsCaption(label: string, rowCount: number): string {
+  return `${STALE_ROWS_PREFIX}: Ran ${label} · ${rowCount} rows`;
+}
 export const NOT_RUN_YET = "Not run yet.";
 
 /** "ok" | "failed" | "not_run" — the machine value journeys read. */
@@ -39,7 +106,7 @@ export interface HowItRan {
   firstRun: boolean;
 }
 
-export function howItRan(steps: ComposeStepsEnvelope): HowItRan {
+export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = []): HowItRan {
   const { generate, create, execute } = steps.steps;
   const reusedOrRegenerated =
     `${statusOf(generate.status)} · ${generate.reused.length} reused · ${generate.regenerated.length} regenerated` +
@@ -64,9 +131,11 @@ export function howItRan(steps: ComposeStepsEnvelope): HowItRan {
     },
     execute: {
       status: statusOf(execute.status),
-      line: `③ Execute — ${statusOf(execute.status)}${execute.status === "ok" ? ` · ${execute.row_count} rows` : ""} · ${
-        execute.target.kind === "view" ? "view " : ""
-      }${execute.target_label}`,
+      line: `③ Execute — ${statusOf(execute.status)}${execute.status === "ok" ? ` · ${execute.row_count} rows` : ""} · ${composeNodeName(
+        execute.target,
+        execute.target_label,
+        viewKinds,
+      )}`,
     },
     report: composeReportLine(steps),
     firstRun: steps.cache.first_run,

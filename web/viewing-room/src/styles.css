@@ -638,9 +638,143 @@ details[open] > summary > .tree-caret::before {
   overflow-x: auto;
 }
 
+/* ---------- Tab kinds, the "+" menu, "Built on" (plan §6.8 b–d) ---------- */
 .tab-strip button.compose-add {
   color: var(--accent);
   white-space: nowrap;
+  text-transform: none;
+}
+
+/* The compose tabs keep the case of their labels: a table name is `adults`, not `ADULTS`. */
+.compose-toolbar .tab-strip button {
+  text-transform: none;
+}
+
+/* A kind badge is TEXT; the colour is a redundant cue, never the only signal. */
+.compose-tab-kind {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
+}
+
+.compose-tab-kind-sql,
+.compose-tab-kind.compose-tab-kind-sqlview {
+  color: var(--text);
+}
+
+.tab-strip button.compose-tab-kind-sql .compose-tab-kind,
+.compose-tab-kind.compose-tab-kind-sql {
+  background: rgba(88, 166, 255, 0.28);
+}
+
+.tab-strip button.compose-tab-kind-vd .compose-tab-kind,
+.compose-tab-kind.compose-tab-kind-vd {
+  background: rgba(63, 185, 80, 0.28);
+  color: var(--ok);
+}
+
+.tab-strip button.compose-tab-kind-sqlview .compose-tab-kind,
+.compose-tab-kind.compose-tab-kind-sqlview {
+  background: rgba(210, 153, 34, 0.3);
+  color: var(--warn);
+}
+
+.compose-add-root {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.compose-add-menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 5;
+  min-width: 22ch;
+  padding: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+button.compose-add-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.compose-add-item:hover,
+button.compose-add-item:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.compose-add-hint {
+  display: block;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.compose-depends {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.compose-depends legend {
+  padding: 0 4px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.compose-depends-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.compose-depends-none {
+  color: var(--text-muted);
+}
+
+.compose-sql-hint {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* The table keeps the rows of an earlier, successful run after a failed one: it says so (REV-104). */
+.compose-stale-rows {
+  flex: none;
+  padding: 4px 8px;
+  background: rgba(210, 153, 34, 0.15);
+  border-bottom: 1px solid var(--warn);
+  color: var(--text);
+  font-size: 11px;
 }
 
 .compose-view-bar {
@@ -730,23 +864,6 @@ button.compose-download:hover {
   padding: 6px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
-}
-
-button.compose-run {
-  flex: none;
-  padding: 3px 12px;
-  background: var(--accent);
-  border: 1px solid var(--accent);
-  color: var(--bg);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-button.compose-run:disabled {
-  cursor: default;
-  opacity: 0.6;
 }
 
 .compose-output-target {

@@ -283,16 +283,18 @@ export function newComposeView(existing: ComposeView[]): ComposeViewDefinitionVi
   };
 }
 
-/** A fresh SQLView stub for a new view tab, built on the first view there is. */
-export function newComposeSqlView(existing: ComposeView[]): ComposeSqlView {
-  const label = freshLabel(existing);
-  const base = existing[0]?.label;
+/**
+ * A fresh SQLView stub for a new view tab, built on NOTHING: the user
+ * chooses what it is built on (the tab's "Built on" checklist, plan §6.8 d).
+ */
+export function newComposeSqlView(_existing: ComposeView[]): ComposeSqlView {
+  const label = freshLabel(_existing);
   return {
     kind: "sqlView",
     label,
     resource: `https://example.org/SQLView/${label}`,
-    sql: base ? `SELECT * FROM ${base}` : "SELECT 1 AS one",
-    dependsOn: base ? [base] : [],
+    sql: "SELECT 1 AS one",
+    dependsOn: [],
   };
 }
 

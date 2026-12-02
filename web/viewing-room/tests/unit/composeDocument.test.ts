@@ -292,14 +292,16 @@ describe("view stubs and renames", () => {
     expect(newComposeView(taken).label).toBe("view3");
   });
 
-  it("newComposeSqlView builds on the first view there is, and its canonical says SQLView", () => {
+  it("newComposeSqlView starts built on nothing — the user ticks what it is built on (plan §6.8 d) — and its canonical says SQLView", () => {
     const alone = newComposeSqlView([]);
     expect(isSqlView(alone)).toBe(true);
     expect(alone.dependsOn).toEqual([]);
-    const onPatients = newComposeSqlView(doc().views);
-    expect(onPatients.dependsOn).toEqual(["patients"]);
-    expect(onPatients.sql).toBe("SELECT * FROM patients");
-    expect(resourceForLabel(onPatients, "x")).toBe("https://example.org/SQLView/x");
+    expect(alone.sql).toBe("SELECT 1 AS one");
+    // Not even when the document already holds a ViewDefinition: nothing is ticked by default.
+    const besidePatients = newComposeSqlView(doc().views);
+    expect(besidePatients.dependsOn).toEqual([]);
+    expect(besidePatients.sql).toBe("SELECT 1 AS one");
+    expect(resourceForLabel(besidePatients, "x")).toBe("https://example.org/SQLView/x");
     expect(resourceForLabel(doc().views[0], "x")).toBe("https://example.org/ViewDefinition/x");
   });
 });

@@ -8,13 +8,20 @@
  * `onChange`, so the app's one source of truth, its dirty guard and its
  * auto-recalculation all keep working unchanged.
  *
- * Above the tabs: ONE Run button and the run line (feature plan §6.7,
- * Amendment 2). The tab that is active is the node that runs — the
- * SQLQuery, or a view — and the output is THAT node's rows; the line
- * (`compose-output-target`) always names the node that actually ran, so a
- * result is never mistaken for another tab's. The three steps (Generate ·
+ * NO Run button (feature plan §6.8 a, Amendment 3): the active tab runs by
+ * itself — the app re-runs when the tab changes or the text is edited; the
+ * run line (`compose-output-target`) always names the node that actually
+ * ran, so a result is never mistaken for another tab's. Cmd/Ctrl+Enter is
+ * the explicit re-run (handled by the app). The three steps (Generate ·
  * Create · Execute) and the cache counters are detail: they live in the
  * Diagnostics tab ("How this ran"), never on this surface.
+ *
+ * Every tab says its KIND in text — `SQLQuery`, `VD` (a ViewDefinition) or
+ * `SQLView` — in the visible text and in the accessible name; colour is a
+ * redundant cue (§6.8 b). ONE "+" button offers the two kinds of view (§6.8
+ * c). An SQLView tab has a "Built on" checklist: the other views of the
+ * document it is built on, by label (§6.8 d) — one field, one document, the
+ * same `dependsOn` the JSON tab shows.
  *
  * Editing is LENIENT: a label that is mid-word, or a view whose JSON is not
  * valid yet, stays editable. Validation happens when the composition runs
@@ -35,7 +42,8 @@ import {
   type ComposeDocument,
   type ComposeView,
 } from "../lib/compose";
-import type { ComposeStepsEnvelope, ComposeTarget } from "../../../shared/compose/composeSteps";
+import type { ComposeTarget, ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
+import { VIEW_KIND_LABEL, type ViewKind } from "../../../shared/compose/composeReport";
 
 interface Props {
   /** The full composition document as text (the app's source of truth). */
@@ -43,8 +51,6 @@ interface Props {
   onChange: (nextText: string) => void;
   /** The last run's envelope (null before the first run). */
   steps: ComposeStepsEnvelope | null;
-  /** Run the composition for the active tab's node. */
-  onRun: () => void;
   /** The active tab changed: this is the node the next run targets. */
   onTargetChange: (target: ComposeTarget) => void;
   running: boolean;
@@ -76,7 +82,9 @@ export function tabTarget(key: PartKey): ComposeTarget {
   return key === "sql" ? { kind: "sqlquery" } : { kind: "view", index: Number(key.split(":")[1]) };
 }
 
-export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, running, unavailable, runSeq }: Props) {
+const indexActive = (key: PartKey): number => (key === "sql" ? -1 : Number(key.split(":")[1]));
+
+export function ComposeEditor({ text, onChange, steps, onTargetChange, running, unavailable, runSeq }: Props) {
   const doc = useMemo(() => parseComposeLeniently(text), [text]);
   const [active, setActive] = useState<PartKey>("sql");
   useEffect(() => {
@@ -86,8 +94,14 @@ export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, ru
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [jsonErrors, setJsonErrors] = useState<Record<number, string>>({});
   const editors = useRef<Record<string, unknown>>({});
+  const [menuOpen, setMenuOpen] = useState(false);
+  const addButton = useRef<HTMLButtonElement | null>(null);
+  const firstMenuItem = useRef<HTMLButtonElement | null>(null);
 
   const views = doc?.views ?? [];
+  const activeIndex = indexActive(active);
+  const activeView = activeIndex >= 0 ? views[activeIndex] : undefined;
+  const disabled = !!unavailable;
 
   const commit = (mutate: (d: ComposeDocument) => void, resetsDrafts = false) => {
     const current = parseComposeLeniently(text);
@@ -111,6 +125,18 @@ export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, ru
     (window as any).__vrComposeSetDocument = (next: string) => onChange(next);
     (window as any).__vrComposeDocument = () => text;
   });
+
+  // The "+" menu: focus lands on its first item when it opens; a click
+  // outside closes it.
+  useEffect(() => {
+    if (!menuOpen) return;
+    firstMenuItem.current?.focus();
+    const onPointer = (e: PointerEvent) => {
+      if (!(e.target instanceof Node) || !e.target.parentElement?.closest('[data-testid="compose-add-menu"]')) setMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointer);
+    return () => window.removeEventListener("pointerdown", onPointer);
+  }, [menuOpen]);
 
   const setSql = (next: string | undefined) => {
     if (next === undefined) return;
@@ -156,6 +182,30 @@ export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, ru
     });
   };
 
+  /** "Built on": tick or untick one base of an SQLView. The JSON tab shows the same array. */
+  const setBuiltOn = (index: number, base: string, on: boolean) => {
+    const dropDraft = () => {
+      setDrafts((prev) => {
+        const rest = { ...prev };
+        delete rest[index];
+        return rest;
+      });
+      setJsonErrors((prev) => {
+        const rest = { ...prev };
+        delete rest[index];
+        return rest;
+      });
+    };
+    commit((d) => {
+      const view = d.views[index];
+      if (!isSqlView(view)) return;
+      const has = view.dependsOn.includes(base);
+      if (on && !has) view.dependsOn = [...view.dependsOn, base];
+      if (!on && has) view.dependsOn = view.dependsOn.filter((l) => l !== base);
+    });
+    dropDraft();
+  };
+
   const removeView = (index: number) => {
     commit((d) => {
       d.views.splice(index, 1);
@@ -163,11 +213,45 @@ export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, ru
     setActive("sql");
   };
 
+  // Choosing from the "+" menu adds the view, opens its tab (the app then
+  // runs it) and closes the menu.
   const addView = (make: (existing: ComposeView[]) => ComposeView) => {
     commit((d) => {
       d.views.push(make(d.views));
     }, true);
+    setMenuOpen(false);
+    addButton.current?.focus();
     setActive(`view:${views.length}`);
+  };
+
+  const chooseFromMenu = (make: (existing: ComposeView[]) => ComposeView) => {
+    const next = make(views);
+    addView(() => next);
+  };
+
+  const onAddKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
+      e.preventDefault();
+      setMenuOpen(true);
+    }
+  };
+
+  const onMenuKeyDown = (e: React.KeyboardEvent) => {
+    const items = ["compose-add-view", "compose-add-sqlview"].map((id) => document.getElementById(id)).filter((el): el is HTMLElement => el !== null);
+    const at = items.findIndex((el) => el === document.activeElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setMenuOpen(false);
+      addButton.current?.focus();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      (items[(at + 1) % items.length] ?? items[0])?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      (items[(at - 1 + items.length) % items.length] ?? items[0])?.focus();
+    } else if (e.key === "Tab") {
+      setMenuOpen(false);
+    }
   };
 
   const downloadBundle = () => {
@@ -193,7 +277,7 @@ export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, ru
     : steps.ok
       ? `Ran ${ranLabel} · ${steps.steps.execute.row_count} rows`
       : `${ranLabel} could not run`;
-  const activeLabel = active === "sql" ? "SQLQuery" : String(views[tabTarget(active).kind === "view" ? (tabTarget(active) as { index: number }).index : -1]?.label ?? "");
+  const hint = activeView ? (isSqlView(activeView) ? "An SQLView is a named view other views and the query can build on — tick what it is built on." : undefined) : "Views are tables named by their label — e.g. FROM \"adults\".";
 
   return (
     <div className="editor-container" style={{ flex: "0 0 38%" }} data-testid="compose-editor">
@@ -203,16 +287,6 @@ export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, ru
         </div>
       ) : null}
       <div className="compose-run-bar">
-        <button
-          type="button"
-          className="compose-run"
-          data-testid="compose-run"
-          disabled={running || !!unavailable}
-          onClick={onRun}
-          title="Run the composition for the tab you are on: the SQLQuery, or that view. The steps it took are in Diagnostics."
-        >
-          Run · {activeLabel}
-        </button>
         <div
           className="compose-output-target"
           role="status"
@@ -220,9 +294,15 @@ export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, ru
           data-run-seq={runSeq}
           data-status={ranStatus}
           data-target={ranLabel}
+          data-running={String(running)}
         >
           {runLine}
         </div>
+        {hint ? (
+          <span className="compose-sql-hint" data-testid="compose-hint">
+            {hint}
+          </span>
+        ) : null}
       </div>
       {generate?.status === "failed" ? (
         <div className="compose-generate-error" role="alert" data-testid="compose-generate-error">
@@ -236,34 +316,71 @@ export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, ru
             role="tab"
             aria-controls="vr-compose-panel"
             aria-selected={active === "sql"}
-            className={active === "sql" ? "active" : ""}
+            aria-label="SQLQuery"
+            className={`compose-tab-kind-sql${active === "sql" ? " active" : ""}`}
             onClick={() => setActive("sql")}
             data-testid="compose-tab-sql"
+            data-kind="sqlquery"
           >
-            SQLQuery
+            <span className="compose-tab-kind">SQLQuery</span>
           </button>
-          {views.map((view, i) => (
+          {views.map((view, i) => {
+            const kind: ViewKind = isSqlView(view) ? "sqlView" : "viewDefinition";
+            const label = String(view.label);
+            return (
+              <button
+                key={i}
+                id={`vr-compose-tab-view-${i}`}
+                role="tab"
+                aria-controls="vr-compose-panel"
+                aria-selected={active === `view:${i}`}
+                aria-label={`${VIEW_KIND_LABEL[kind]} ${label}`}
+                className={`compose-tab-kind-${kind === "sqlView" ? "sqlview" : "vd"}${active === `view:${i}` ? " active" : ""}`}
+                onClick={() => setActive(`view:${i}`)}
+                data-testid={`compose-tab-view-${label}`}
+                data-kind={kind}
+                title={isSqlView(view) ? `SQLView — built on ${view.dependsOn.join(", ") || "nothing"}` : `${String(view.viewDefinition.resource)} — ${view.resource}`}
+              >
+                <span className="compose-tab-kind">{VIEW_KIND_LABEL[kind]}</span> {label}
+              </button>
+            );
+          })}
+          <span className="compose-add-root" data-testid="compose-add-root">
             <button
-              key={i}
-              id={`vr-compose-tab-view-${i}`}
-              role="tab"
-              aria-controls="vr-compose-panel"
-              aria-selected={active === `view:${i}`}
-              className={active === `view:${i}` ? "active" : ""}
-              onClick={() => setActive(`view:${i}`)}
-              data-testid={`compose-tab-view-${String(view.label)}`}
-              title={isSqlView(view) ? `SQLView — built on ${view.dependsOn.join(", ") || "nothing"}` : `${String(view.viewDefinition.resource)} — ${view.resource}`}
+              type="button"
+              className="compose-add"
+              ref={addButton}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="Add a view"
+              onClick={() => setMenuOpen((open) => !open)}
+              onKeyDown={onAddKeyDown}
+              data-testid="compose-add"
+              title="Add a view to the composition: a ViewDefinition, or an SQLView built on other views"
+              disabled={disabled}
             >
-              {String(view.label)}
-              {isSqlView(view) ? " ⚙" : ""}
+              +
             </button>
-          ))}
-          <button className="compose-add" onClick={() => addView(newComposeView)} data-testid="compose-add-view" title="Add another ViewDefinition to the composition" disabled={!!unavailable}>
-            + View
-          </button>
-          <button className="compose-add" onClick={() => addView(newComposeSqlView)} data-testid="compose-add-sqlview" title="Add an SQLView: a view built on other views of this composition" disabled={!!unavailable}>
-            + SQL view
-          </button>
+            {menuOpen ? (
+              <div className="compose-add-menu" role="menu" aria-label="Add a view" data-testid="compose-add-menu" onKeyDown={onMenuKeyDown}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  id="compose-add-view"
+                  ref={firstMenuItem}
+                  className="compose-add-item"
+                  onClick={() => chooseFromMenu(newComposeView)}
+                  data-testid="compose-add-view"
+                >
+                  ViewDefinition…
+                </button>
+                <button type="button" role="menuitem" id="compose-add-sqlview" className="compose-add-item" onClick={() => chooseFromMenu(newComposeSqlView)} data-testid="compose-add-sqlview">
+                  SQLView…
+                  <span className="compose-add-hint">a named SQL view other views and the query can build on</span>
+                </button>
+              </div>
+            ) : null}
+          </span>
         </div>
         <button
           className="compose-download"
@@ -274,31 +391,50 @@ export function ComposeEditor({ text, onChange, steps, onRun, onTargetChange, ru
           Download Bundle
         </button>
       </div>
-      {active !== "sql" ? (
+      {activeView ? (
         <div className="compose-toolbar compose-view-bar" data-testid="compose-view-bar">
           <label>
             Table name{" "}
             <input
-              value={String(views[Number(active.split(":")[1])]?.label ?? "")}
-              onChange={(e) => renameView(Number(active.split(":")[1]), e.target.value)}
+              value={String(activeView.label ?? "")}
+              onChange={(e) => renameView(activeIndex, e.target.value)}
               aria-label="Table name the SQL references"
               data-testid="compose-view-label"
               spellCheck={false}
-              disabled={!!unavailable}
+              disabled={disabled}
             />
           </label>
           <span className="compose-resource-type">
-            {(() => {
-              const v = views[Number(active.split(":")[1])];
-              return v ? (isSqlView(v) ? `SQLView · reads ${v.dependsOn.join(", ") || "nothing"}` : String(v.viewDefinition.resource)) : "";
-            })()}
+            {isSqlView(activeView) ? `SQLView · reads ${activeView.dependsOn.join(", ") || "nothing"}` : String(activeView.viewDefinition.resource)}
           </span>
-          <button className="compose-remove" onClick={() => removeView(Number(active.split(":")[1]))} data-testid="compose-remove-view" disabled={!!unavailable}>
+          {isSqlView(activeView) ? (
+            <fieldset className="compose-depends" data-testid="compose-depends-on">
+              <legend>Built on</legend>
+              {views.length <= 1 ? <span className="compose-depends-none">no other view yet — add one with +</span> : null}
+              {views.map((other, j) =>
+                j === activeIndex ? null : (
+                  <label key={j} className="compose-depends-item" data-kind={isSqlView(other) ? "sqlView" : "viewDefinition"}>
+                    <input
+                      type="checkbox"
+                      checked={activeView.dependsOn.includes(String(other.label))}
+                      onChange={(e) => setBuiltOn(activeIndex, String(other.label), e.target.checked)}
+                      aria-label={`Built on ${VIEW_KIND_LABEL[isSqlView(other) ? "sqlView" : "viewDefinition"]} ${String(other.label)}`}
+                      data-testid={`compose-depends-on-${String(other.label)}`}
+                      data-kind={isSqlView(other) ? "sqlView" : "viewDefinition"}
+                      disabled={disabled}
+                    />
+                    <span className={`compose-tab-kind compose-tab-kind-${isSqlView(other) ? "sqlview" : "vd"}`}>{VIEW_KIND_LABEL[isSqlView(other) ? "sqlView" : "viewDefinition"]}</span> {String(other.label)}
+                  </label>
+                ),
+              )}
+            </fieldset>
+          ) : null}
+          <button className="compose-remove" onClick={() => removeView(activeIndex)} data-testid="compose-remove-view" disabled={disabled}>
             Remove
           </button>
         </div>
       ) : null}
-      <div id="vr-compose-panel" role="tabpanel" aria-labelledby={active === "sql" ? "vr-compose-tab-sql" : `vr-compose-tab-view-${active.split(":")[1]}`} className="compose-editor-host">
+      <div id="vr-compose-panel" role="tabpanel" aria-labelledby={active === "sql" ? "vr-compose-tab-sql" : `vr-compose-tab-view-${activeIndex}`} className="compose-editor-host">
         <div hidden={active !== "sql"} className="compose-editor-pane">
           <Editor
             language="sql"

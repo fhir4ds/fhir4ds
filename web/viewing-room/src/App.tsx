@@ -3,7 +3,9 @@
  *
  * Two-pane layout (design §4): left = FHIR RESOURCES (Editor|Browse tabs),
  * right = VIEWDEFINITION editor + output tabs (OUTPUT TABLE / SQL /
- * DIAGNOSTICS). Run button + Cmd/Ctrl+Enter; auto-run on sample load only.
+ * DIAGNOSTICS). No Run button for a composition (plan §6.8 a, Amendment 3):
+ * the ACTIVE TAB runs by itself — when it changes, and after an edit's
+ * debounce; Cmd/Ctrl+Enter is the explicit re-run. Auto-run on sample load.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -11,6 +13,7 @@ import Editor from "@monaco-editor/react";
 import { BootStatus, composeSqlquery, flattenView, onBootStatus } from "./lib/engineClient";
 import { boot as bootEngine } from "./lib/engineClient";
 import { SQLQUERY_TARGET, type ComposeStepsEnvelope, type ComposeTarget } from "../../shared/compose/composeSteps";
+import { staleRowsCaption, type ViewKind, type ViewKinds } from "../../shared/compose/composeReport";
 import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, resourceStats, sampleResourcesUrl, sampleUrl } from "./lib/samples";
 import { ResultsTable } from "./components/ResultsTable";
 import { DiagnosticsList } from "./components/DiagnosticsList";
@@ -23,6 +26,7 @@ type OutputTab = "table" | "sql" | "diagnostics";
 type ResourcesTab = "editor" | "browse";
 
 interface RunState {
+  /** A run is requested and not completed yet: scheduled behind the debounce, or in the worker. */
   running: boolean;
   columns: string[];
   rows: Array<Record<string, unknown>>;
@@ -36,6 +40,10 @@ interface RunState {
   ranWith: { vd: string; res: string } | null;
   /** Counts completed runs (the composition report line carries it as data-run-seq). */
   seq: number;
+  /** The kinds of the views of the document AS RUN, in document order ("How this ran" names a view by kind). */
+  viewKinds: ViewKinds;
+  /** The node and row count of the last run that produced rows; the table shows them after a later run failed. */
+  rowsFrom: { label: string; rowCount: number } | null;
 }
 
 const EMPTY_RUN: RunState = {
@@ -49,7 +57,16 @@ const EMPTY_RUN: RunState = {
   steps: null,
   ranWith: null,
   seq: 0,
+  viewKinds: [],
+  rowsFrom: null,
 };
+
+const kindsOf = (doc: ComposeDocument): ViewKind[] => doc.views.map((v) => ("sql" in v && v.kind === "sqlView" ? "sqlView" : "viewDefinition"));
+
+/** What started a run: the tab or the text (automatic), or Cmd/Ctrl+Enter (explicit). */
+type RunCause = "auto" | "explicit";
+
+const sameTarget = (a: ComposeTarget, b: ComposeTarget) => a.kind === b.kind && (a.kind === "sqlquery" || b.kind === "sqlquery" || a.index === b.index);
 
 export default function App() {
   const [bootStatus, setBootStatus] = useState<BootStatus>({ phase: "idle" });
@@ -149,13 +166,34 @@ export default function App() {
   // The node a run targets is the composer's ACTIVE TAB (owner, 2026-12-02:
   // "it just follows whichever tab is active"); nothing is stored beside the
   // document. The ref is what the auto-recalc and the Run button read.
-  const [runTarget, setRunTarget] = useState<ComposeTarget>(SQLQUERY_TARGET);
+  const [runTarget, setRunTargetState] = useState<ComposeTarget>(SQLQUERY_TARGET);
+  // A tab change reports a fresh object every time; only a DIFFERENT node is a change.
+  const setRunTarget = useCallback((next: ComposeTarget) => setRunTargetState((prev) => (sameTarget(prev, next) ? prev : next)), []);
   const runTargetRef = useRef<ComposeTarget>(SQLQUERY_TARGET);
   runTargetRef.current = runTarget;
-  const doRun = useCallback(async (vdOverride?: string, resOverride?: string, setupOverride?: string[]) => {
+  // Runs are never cancelled: the worker serves them in order. `running`
+  // ("recalculating…") is true from the moment a run is SCHEDULED behind the
+  // debounce until the LAST requested run has completed, so a second run
+  // queued behind the first never blinks the badge off between them.
+  const scheduled = useRef(0);
+  const outstanding = useRef(0);
+  const scheduleRun = useCallback(() => {
+    scheduled.current += 1;
+    setRun((r) => (r.running ? r : { ...r, running: true }));
+  }, []);
+  const doRun = useCallback(async (cause: RunCause, vdOverride?: string, resOverride?: string, setupOverride?: string[]) => {
     const vdTextNow = vdOverride ?? vdRef.current;
     const resTextNow = resOverride ?? resRef.current;
+    scheduled.current = Math.max(0, scheduled.current - 1);
+    outstanding.current += 1;
     setRun((r) => ({ ...r, running: true }));
+    // Only an explicit run (Cmd/Ctrl+Enter, or loading a sample) moves the user
+    // to the rows or to Diagnostics: a run the tab or the text started must
+    // not pull the user out of what they were reading (§6.8 a).
+    const land = (ok: boolean) => {
+      if (cause === "explicit") setOutputTab(ok ? "table" : "diagnostics");
+    };
+    try {
     const ranWith = { vd: vdTextNow, res: resTextNow };
     let vd: Record<string, unknown>;
     try {
@@ -163,18 +201,20 @@ export default function App() {
     } catch (e) {
       setRun({
         ...EMPTY_RUN,
+        running: true,
         diagnostics: [{ code: "vd_json_error", message: `ViewDefinition is not valid JSON: ${(e as Error).message}` }],
       });
-      setOutputTab("diagnostics");
+      land(false);
       return;
     }
     const parsed = parseResourcesInput(resTextNow);
     if (parsed.error) {
       setRun({
         ...EMPTY_RUN,
+        running: true,
         diagnostics: [{ code: "resources_parse_error", message: parsed.error }],
       });
-      setOutputTab("diagnostics");
+      land(false);
       return;
     }
     // A SQLQuery composition runs as three steps (Generate · Create ·
@@ -188,16 +228,17 @@ export default function App() {
       // the guard refuses unless compose is affirmatively OK; the "run once
       // when ready" effect below re-fires the run after boot.
       if (!bootRef.current.compose?.ok) {
-        setRun((r) => ({ ...r, running: false }));
         return;
       }
       const steps = await composeSqlquery(vd, parsed.resources, runTargetRef.current, sample?.slug ?? "adhoc");
       // A failed run never yields an empty table: the last good rows stay (§6.7 e).
       const executed = steps.steps.execute.status === "ok";
       setRun((r) => ({
-        running: false,
+        running: true,
         columns: executed ? (steps.columns ?? []) : r.columns,
         rows: executed ? (steps.rows ?? []) : r.rows,
+        rowsFrom: executed ? { label: steps.steps.execute.target_label ?? "", rowCount: (steps.rows ?? []).length } : r.rowsFrom,
+        viewKinds: kindsOf(vd as ComposeDocument),
         sql: steps.ok ? (steps.sql ?? null) : r.sql,
         // A successful run carries diagnostics only when there is something to
         // say (lint notes, a retired view that could not be dropped).
@@ -208,14 +249,16 @@ export default function App() {
         ranWith,
         seq: r.seq + 1,
       }));
-      setOutputTab(steps.ok ? "table" : "diagnostics");
+      land(steps.ok);
       return;
     }
     const env = await flattenView(vd, parsed.resources, setupOverride ?? sampleSetup);
     setRun((r) => ({
-      running: false,
+      running: true,
       columns: env.ok ? (env.columns ?? []) : [],
       rows: env.ok ? (env.rows ?? []) : [],
+      rowsFrom: env.ok ? { label: "ViewDefinition", rowCount: (env.rows ?? []).length } : r.rowsFrom,
+      viewKinds: [],
       sql: env.sql ?? null,
       diagnostics: env.diagnostics?.length ? env.diagnostics : null,
       ranAt: Date.now(),
@@ -224,17 +267,24 @@ export default function App() {
       ranWith,
       seq: r.seq + 1,
     }));
-    setOutputTab(env.ok ? "table" : "diagnostics");
+    land(env.ok);
+    } finally {
+      outstanding.current -= 1;
+      setRun((r) => ({ ...r, running: outstanding.current > 0 || scheduled.current > 0 }));
+    }
   }, []);
 
+  /** A sample load replaces the whole document: it runs at once and shows its rows (as before). */
   const doRunRef = useRef<((vd?: string, res?: string, setup?: string[]) => void) | null>(null);
-  doRunRef.current = (vd?, res?, setup?) => void doRun(vd, res, setup);
+  doRunRef.current = (vd?, res?, setup?) => void doRun(vd === undefined ? "auto" : "explicit", vd, res, setup);
 
   // AUTO-RECALC (Joel, S5): debounced auto-run on editor changes once the
   // engine is ready AND at least one run has happened (i.e. after the initial
   // sample auto-run). Rapid edits collapse to the latest text; the single
   // worker serializes runs naturally (postMessage queue) and the S3
   // staging-race fix made table reuse safe.
+  // The tab I am on is what runs (plan §6.8 a): a tab change goes through the
+  // SAME debounce, so rapid tab clicks collapse to the last one.
   const activeSuite = activeSamples().suite;
   const autoRunArmed = useRef(false);
   const engineReadyRef = useRef(false);
@@ -246,27 +296,37 @@ export default function App() {
   useEffect(() => {
     if (!autoRunArmed.current) return;
     if (!engineReadyRef.current) return;
-    const t = window.setTimeout(() => void doRun(), 800);
-    return () => window.clearTimeout(t);
+    scheduleRun();
+    let fired = false;
+    const t = window.setTimeout(() => {
+      fired = true;
+      void doRun("auto");
+    }, 800);
+    // A timer that is replaced (a newer edit or tab) never starts: that request is the newer one's.
+    return () => {
+      window.clearTimeout(t);
+      if (!fired) scheduled.current = Math.max(0, scheduled.current - 1);
+    };
     // vdText/resourcesText intentionally read via closure; doRun reads refs.
-  }, [vdText, resourcesText, bootStatus.phase]);
+  }, [vdText, resourcesText, bootStatus.phase, runTarget, scheduleRun]);
 
   // BOOT-RETRY GAP (S6, Run-button removal): with no Run button, a failed
   // boot + Retry would leave stale (never-run) editors. When boot reaches
   // ready and NO run has completed yet, run once automatically.
   useEffect(() => {
     if (bootStatus.phase === "ready" && !run.ranAt && !run.running) {
-      const t = window.setTimeout(() => void doRun(), 200);
+      const t = window.setTimeout(() => void doRun("auto"), 200);
       return () => window.clearTimeout(t);
     }
   }, [bootStatus.phase, run.ranAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Cmd/Ctrl+Enter runs.
+  // Cmd/Ctrl+Enter: the explicit re-run — always available, even when
+  // nothing changed; a failure opens Diagnostics.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
-        void doRun();
+        void doRun("explicit");
       }
     };
     window.addEventListener("keydown", onKey);
@@ -275,13 +335,15 @@ export default function App() {
 
   const engineReady = bootStatus.phase === "ready";
 
-  // Stale badge (S5): editors changed since the last completed run. The texts
+  // "recalculating…" badge (S5): a run is on its way (scheduled or in the
+  // worker), or the editors changed since the last completed run. The texts
   // the run was computed from travel WITH the run state, so the badge clears
   // in the same render that shows the result (a ref updated in an effect
   // left it stuck until some unrelated re-render).
   const autoStale =
-    autoRunArmed.current && run.ranAt !== null && run.ranWith !== null &&
-    (vdText !== run.ranWith.vd || resourcesText !== run.ranWith.res);
+    run.running ||
+    (autoRunArmed.current && run.ranAt !== null && run.ranWith !== null &&
+      (vdText !== run.ranWith.vd || resourcesText !== run.ranWith.res));
 
   // Loaded-type summary feeding the 0-row hint (the Browse tab's summary
   // covers the pane-header role; the header itself was removed).
@@ -452,7 +514,6 @@ export default function App() {
                 text={vdText}
                 onChange={setVdText}
                 steps={run.steps}
-                onRun={() => void doRun()}
                 onTargetChange={setRunTarget}
                 running={run.running}
                 unavailable={bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null}
@@ -504,13 +565,19 @@ export default function App() {
               </div>
               <div className="output-body">
                 <div className="tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"}>
+                  {run.steps && !run.steps.ok && run.rowsFrom ? (
+                    // The last run failed and the table keeps the rows of the run before it: say so (REV-104).
+                    <div className="compose-stale-rows" role="note" data-testid="compose-stale-rows" data-from={run.rowsFrom.label}>
+                      {staleRowsCaption(run.rowsFrom.label, run.rowsFrom.rowCount)}
+                    </div>
+                  ) : null}
                   <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={vdResourceOf(vdText)} loadedTypes={stats.byType.map((t) => t.type).join(", ")} />
                 </div>
                 <div className="tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"}>
                   <SqlView sql={run.sql} />
                 </div>
                 <div className="tab-panel" id="vr-panel-diagnostics" role="tabpanel" aria-labelledby="vr-tab-diagnostics" hidden={outputTab !== "diagnostics"}>
-                  <DiagnosticsList diagnostics={run.diagnostics ?? []} steps={run.steps} runSeq={run.seq} />
+                  <DiagnosticsList diagnostics={run.diagnostics ?? []} steps={run.steps} runSeq={run.seq} viewKinds={run.viewKinds} />
                 </div>
               </div>
             </div>
