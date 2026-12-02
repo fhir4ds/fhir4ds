@@ -638,7 +638,7 @@ details[open] > summary > .tree-caret::before {
   overflow-x: auto;
 }
 
-/* ---------- Tab kinds, the "+" menu, "Built on" (plan §6.8 b–d) ---------- */
+/* ---------- Tab kinds, the "+" menu, "Depends on" (plan §6.8 b–d, §6.9 d–e) ---------- */
 .tab-strip button.compose-add {
   color: var(--accent);
   white-space: nowrap;
@@ -662,26 +662,25 @@ details[open] > summary > .tree-caret::before {
   vertical-align: 1px;
 }
 
-.compose-tab-kind-sql,
-.compose-tab-kind.compose-tab-kind-sqlview {
+.tab-strip button.compose-tab-kind-query,
+.compose-tab-kind.compose-tab-kind-query {
   color: var(--text);
 }
 
-.tab-strip button.compose-tab-kind-sql .compose-tab-kind,
-.compose-tab-kind.compose-tab-kind-sql {
+.tab-strip button.compose-tab-kind-query .compose-tab-kind,
+.compose-tab-kind.compose-tab-kind-query {
   background: rgba(88, 166, 255, 0.28);
 }
 
-.tab-strip button.compose-tab-kind-vd .compose-tab-kind,
-.compose-tab-kind.compose-tab-kind-vd {
-  background: rgba(63, 185, 80, 0.28);
+.tab-strip button.compose-tab-kind-view,
+.compose-tab-kind.compose-tab-kind-view {
   color: var(--ok);
 }
 
-.tab-strip button.compose-tab-kind-sqlview .compose-tab-kind,
-.compose-tab-kind.compose-tab-kind-sqlview {
-  background: rgba(210, 153, 34, 0.3);
-  color: var(--warn);
+.tab-strip button.compose-tab-kind-view .compose-tab-kind,
+.compose-tab-kind.compose-tab-kind-view {
+  background: rgba(63, 185, 80, 0.28);
+  color: var(--ok);
 }
 
 .compose-add-root {
@@ -690,12 +689,17 @@ details[open] > summary > .tree-caret::before {
   flex: none;
 }
 
-.compose-add-menu {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  z-index: 5;
+/* Both menus render through a portal, fixed to the viewport: nothing above
+   them in the DOM clips them (the owner: "the dropdown option get overlayed
+   by the rest of the window"), and they sit above the boot overlay (100). */
+.compose-add-menu,
+.compose-depends-menu {
+  position: fixed;
+  z-index: 110;
   min-width: 22ch;
+  max-width: min(60vw, 420px);
+  max-height: 50vh;
+  overflow: auto;
   padding: 4px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
@@ -703,7 +707,8 @@ details[open] > summary > .tree-caret::before {
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
 }
 
-button.compose-add-item {
+button.compose-add-item,
+button.compose-depends-item {
   display: block;
   width: 100%;
   padding: 6px 8px;
@@ -714,12 +719,19 @@ button.compose-add-item {
   font-size: 12px;
   text-align: left;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 button.compose-add-item:hover,
-button.compose-add-item:focus-visible {
+button.compose-add-item:focus-visible,
+button.compose-depends-item:hover,
+button.compose-depends-item:focus-visible {
   background: var(--accent-soft);
   outline: none;
+}
+
+button.compose-depends-item[aria-selected="true"] {
+  background: rgba(88, 166, 255, 0.14);
 }
 
 .compose-add-hint {
@@ -728,57 +740,54 @@ button.compose-add-item:focus-visible {
   font-size: 10px;
 }
 
-.compose-depends {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px 10px;
-  margin: 0;
-  padding: 2px 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.compose-depends legend {
-  padding: 0 4px;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.compose-depends-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
+.compose-depends-search {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 4px;
+  padding: 4px 6px;
+  background: var(--bg);
   color: var(--text);
-  cursor: pointer;
+  border: 1px solid var(--border);
+  font: inherit;
+  font-size: 12px;
 }
 
 .compose-depends-none {
-  color: var(--text-muted);
-}
-
-.compose-sql-hint {
-  flex: none;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-/* The table keeps the rows of an earlier, successful run after a failed one: it says so (REV-104). */
-.compose-stale-rows {
-  flex: none;
   padding: 4px 8px;
-  background: rgba(210, 153, 34, 0.15);
-  border-bottom: 1px solid var(--warn);
+  color: var(--text-muted);
+}
+
+button.compose-depends {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
   color: var(--text);
+  font: inherit;
   font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.compose-depends:hover,
+button.compose-depends[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+
+.compose-label-problem {
+  color: var(--err);
+  font-size: 11px;
+}
+
+.compose-view-bar input[aria-invalid="true"] {
+  border-color: var(--err);
+  outline: 1px solid var(--err);
 }
 
 .compose-view-bar {
   justify-content: flex-start;
+  flex-wrap: wrap;
   padding: 4px 8px;
   font-size: 12px;
   color: var(--text-muted);
@@ -804,13 +813,8 @@ button.compose-add-item:focus-visible {
   font: inherit;
 }
 
-.compose-resource-type {
-  margin-left: auto;
-  font-family: var(--mono, monospace);
-}
-
 button.compose-remove,
-button.compose-download {
+button.compose-export {
   background: none;
   border: 1px solid var(--border);
   color: var(--text-muted);
@@ -821,7 +825,7 @@ button.compose-download {
 }
 
 button.compose-remove:hover,
-button.compose-download:hover {
+button.compose-export:hover {
   color: var(--text);
   border-color: var(--accent);
 }
@@ -855,34 +859,36 @@ button.compose-download:hover {
   font-size: 12px;
 }
 
-/* ---------- Composition steps: Generate · Create · Execute ---------- */
-.compose-run-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+/* ---------- The run status: one quiet line in the results footer (plan §6.9 c) ---------- */
+.compose-status {
   flex: none;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
-}
-
-.compose-output-target {
-  flex: 1;
-  min-width: 0;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
   font-family: var(--mono, monospace);
   font-size: 11px;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.compose-output-target[data-status="ok"] {
+.compose-status[data-status="ok"] {
   color: var(--text);
 }
 
-.compose-output-target[data-status="failed"] {
+.compose-status[data-status="failed"] {
   color: var(--err);
+}
+
+.compose-rerun-hint {
+  color: var(--text-muted);
+}
+
+.compose-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .compose-cache-report,

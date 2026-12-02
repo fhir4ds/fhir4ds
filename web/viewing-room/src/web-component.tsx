@@ -18,6 +18,7 @@ import "./lib/monaco-setup";
 import App from "./App";
 import { startMonacoStylePorting } from "./lib/monaco-shadow-fix";
 import { SampleSuite, setSampleBase, setSuiteOverride } from "./lib/samples";
+import { setPortalHost } from "./lib/portalHost";
 
 // Import full app CSS as a string for Shadow DOM injection.
 import appStyles from "./styles.css?inline";
@@ -85,6 +86,8 @@ class ViewingRoomElement extends HTMLElement {
     this.container = document.createElement("div");
     this.container.className = "viewing-room-root";
     this.container.style.height = this.getAttribute("height") ?? "85vh";
+    // The composer's floating menus render inside the shadow tree, where the app's CSS reaches them.
+    setPortalHost(this.container);
 
     const shadow = this.attachShadow({ mode: "open" });
     this.stopStylePorting = startMonacoStylePorting(shadow);
@@ -140,6 +143,8 @@ class ViewingRoomElement extends HTMLElement {
   attributeChangedCallback(name: string) {
     if (name === "height" && this.container) {
       this.container.style.height = this.getAttribute("height") ?? "85vh";
+    // The composer's floating menus render inside the shadow tree, where the app's CSS reaches them.
+    setPortalHost(this.container);
     }
     if (name === "suite") this.applySuite();
   }
@@ -150,6 +155,7 @@ class ViewingRoomElement extends HTMLElement {
     this.root?.unmount();
     this.root = null;
     this.container = null;
+    setPortalHost(null);
   }
 }
 

@@ -1,113 +1,126 @@
 /**
- * ComposeEditor: the right-pane editor for a SQLQuery composition.
+ * ComposeEditor: the canvas — ONE surface for every composition (plan §6.9,
+ * Amendment 4 "one canvas").
  *
- * One tab per part — the SQL body, and each view (a ViewDefinition, or an
- * SQLView with its SQL and the views it is built on) by the table name it
- * exposes — over the same single-document model the rest of the app runs.
+ * A composition is a flat list of nodes; every node is a View or a Query
+ * and nothing else. One tab per node, badged with its kind in text and in
+ * its accessible name (`View patients`, `Query adults`). Any node runs when
+ * its tab is active; there is no primary and no Run button (Amendment 3):
+ * the app re-runs when the tab changes or the text is edited, and reports
+ * the run in the results footer. Nothing mechanical lives here — no run
+ * line, no steps, no counters; they are in Diagnostics.
+ *
+ * Every node's bar: its label (the table name the SQL references — a
+ * sql-name, or an inline invalid state that blocks the commit), and for a
+ * Query a "Depends on" multi-select. ONE "+" offers Add View… / Add Query….
+ * Both menus render through a portal to the app's portal host with
+ * `position: fixed`, so no scroll container or the composer's own Monaco
+ * containment can clip them. Export gives the Bundle of the ACTIVE node.
+ *
  * Every edit is committed by re-serialising the WHOLE document through
  * `onChange`, so the app's one source of truth, its dirty guard and its
- * auto-recalculation all keep working unchanged.
+ * auto-recalculation all keep working unchanged. The picker and a Query's
+ * JSON tab are one field: both write `dependsOn` through the same commit.
  *
- * NO Run button (feature plan §6.8 a, Amendment 3): the active tab runs by
- * itself — the app re-runs when the tab changes or the text is edited; the
- * run line (`compose-output-target`) always names the node that actually
- * ran, so a result is never mistaken for another tab's. Cmd/Ctrl+Enter is
- * the explicit re-run (handled by the app). The three steps (Generate ·
- * Create · Execute) and the cache counters are detail: they live in the
- * Diagnostics tab ("How this ran"), never on this surface.
- *
- * Every tab says its KIND in text — `SQLQuery`, `VD` (a ViewDefinition) or
- * `SQLView` — in the visible text and in the accessible name; colour is a
- * redundant cue (§6.8 b). ONE "+" button offers the two kinds of view (§6.8
- * c). An SQLView tab has a "Built on" checklist: the other views of the
- * document it is built on, by label (§6.8 d) — one field, one document, the
- * same `dependsOn` the JSON tab shows.
- *
- * Editing is LENIENT: a label that is mid-word, or a view whose JSON is not
+ * Editing is LENIENT: a label that is mid-word, or a node whose JSON is not
  * valid yet, stays editable. Validation happens when the composition runs
  * (in the worker), where problems are reported as diagnostics.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import Editor from "@monaco-editor/react";
 import {
-  composeLibraryId,
-  composeToBundle,
-  isComposeDocument,
-  isSqlView,
-  newComposeSqlView,
+  composeBundleFileName,
+  composeLabelProblem,
+  composeNodeBundle,
+  isQueryNode,
+  isViewNode,
+  migrateComposeDocument,
+  newComposeQuery,
   newComposeView,
   resourceForLabel,
   serializeComposeDocument,
   type ComposeDocument,
-  type ComposeView,
+  type ComposeNode,
 } from "../lib/compose";
-import type { ComposeTarget, ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
-import { VIEW_KIND_LABEL, type ViewKind } from "../../../shared/compose/composeReport";
+import type { NodeKind } from "../../../shared/compose/composeStatus";
+import type { NodeTarget } from "../lib/protocol";
+import { getPortalHost } from "../lib/portalHost";
 
 interface Props {
   /** The full composition document as text (the app's source of truth). */
   text: string;
   onChange: (nextText: string) => void;
-  /** The last run's envelope (null before the first run). */
-  steps: ComposeStepsEnvelope | null;
   /** The active tab changed: this is the node the next run targets. */
-  onTargetChange: (target: ComposeTarget) => void;
-  running: boolean;
+  onTargetChange: (target: NodeTarget) => void;
   /** Why composition is unavailable on this build, when it is (the composer is disabled and says so). */
   unavailable: string | null;
-  /** Counts completed runs; lets a reader tell one run's report from the previous run's. */
-  runSeq: number;
 }
 
-type PartKey = "sql" | `view:${number}`;
-
-/** The document as far as its SHAPE goes, ignoring validation problems. */
+/** The document as far as its SHAPE goes, ignoring validation problems; a persisted v2 document is read through the migration. */
 export function parseComposeLeniently(text: string): ComposeDocument | null {
   try {
-    const parsed: unknown = JSON.parse(text);
-    return isComposeDocument(parsed) ? parsed : null;
+    return migrateComposeDocument(JSON.parse(text));
   } catch {
     return null;
   }
 }
 
-/** The JSON an editor tab shows for a view: the ViewDefinition, or the SQLView's own definition. */
-export function viewTabJson(view: ComposeView): string {
-  return isSqlView(view) ? JSON.stringify({ kind: view.kind, sql: view.sql, dependsOn: view.dependsOn }, null, 2) : JSON.stringify(view.viewDefinition, null, 2);
+/** The JSON a node's editor tab shows: a View is its plain ViewDefinition; a Query is `{kind, sql, dependsOn}`. */
+export function nodeTabJson(node: ComposeNode): string {
+  return isQueryNode(node)
+    ? JSON.stringify({ kind: node.kind, sql: node.sql, dependsOn: node.dependsOn }, null, 2)
+    : JSON.stringify(node.viewDefinition, null, 2);
 }
 
-/** The node a tab stands for: the SQLQuery, or the view at document index `i`. */
-export function tabTarget(key: PartKey): ComposeTarget {
-  return key === "sql" ? { kind: "sqlquery" } : { kind: "view", index: Number(key.split(":")[1]) };
+const kindOf = (node: ComposeNode): NodeKind => (isQueryNode(node) ? "query" : "view");
+const BADGE: Record<NodeKind, string> = { view: "View", query: "Query" };
+const isJsonObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The label's problem for THIS document: the sql-name rule, and no two nodes under one label (two editors would write one table). */
+function labelProblem(label: string, nodes: ReadonlyArray<ComposeNode>, index: number): string | null {
+  const own = composeLabelProblem(label);
+  if (own) return own;
+  return nodes.some((other, j) => j !== index && other.label === label)
+    ? `Another node is already called "${label}" — each node needs its own label (it is a table name).`
+    : null;
 }
 
-const indexActive = (key: PartKey): number => (key === "sql" ? -1 : Number(key.split(":")[1]));
-
-export function ComposeEditor({ text, onChange, steps, onTargetChange, running, unavailable, runSeq }: Props) {
+export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: Props) {
   const doc = useMemo(() => parseComposeLeniently(text), [text]);
-  const [active, setActive] = useState<PartKey>("sql");
+  const nodes = doc?.nodes ?? [];
+  /** The open tab, by label. `null` opens the LAST node — a migrated composition's former SQLQuery, a lifted sample's one View. */
+  const [activeLabel, setActive] = useState<string | null>(null);
+  const wanted = activeLabel === null ? -1 : nodes.findIndex((n) => n.label === activeLabel);
+  const activeIndex = nodes.length === 0 ? -1 : wanted >= 0 ? wanted : nodes.length - 1;
+  const activeNode = activeIndex >= 0 ? nodes[activeIndex] : undefined;
+  const disabled = !!unavailable;
+
+  // The node a run targets is the open tab (owner, 2026-12-02: "it just
+  // follows whichever tab is active"); nothing is stored beside the document.
+  const hasDoc = doc !== null;
   useEffect(() => {
-    onTargetChange(tabTarget(active));
-  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
-  /** Per-view JSON as the user typed it; cleared when the view list changes. */
+    if (hasDoc && activeIndex >= 0) onTargetChange({ kind: "node", index: activeIndex });
+  }, [hasDoc, activeIndex]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Per-node JSON as the user typed it; cleared when the node list changes. */
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [jsonErrors, setJsonErrors] = useState<Record<number, string>>({});
+  /** A label that is not a sql-name (or is taken) stays here, uncommitted, until it is fixed. */
+  const [labelDrafts, setLabelDrafts] = useState<Record<number, string>>({});
   const editors = useRef<Record<string, unknown>>({});
-  const [menuOpen, setMenuOpen] = useState(false);
   const addButton = useRef<HTMLButtonElement | null>(null);
-  const firstMenuItem = useRef<HTMLButtonElement | null>(null);
-
-  const views = doc?.views ?? [];
-  const activeIndex = indexActive(active);
-  const activeView = activeIndex >= 0 ? views[activeIndex] : undefined;
-  const disabled = !!unavailable;
 
   const commit = (mutate: (d: ComposeDocument) => void, resetsDrafts = false) => {
     const current = parseComposeLeniently(text);
     if (!current) return;
     mutate(current);
-    if (resetsDrafts) setDrafts({});
+    if (resetsDrafts) {
+      setDrafts({});
+      setJsonErrors({});
+      setLabelDrafts({});
+    }
     onChange(serializeComposeDocument(current));
   };
 
@@ -118,34 +131,27 @@ export function ComposeEditor({ text, onChange, steps, onTargetChange, running, 
 
   // The app-wide editor hook (tests, focus handling) is the ACTIVE editor;
   // the document hook replaces the whole composition the way an edit would.
-  const activeKey = active as string;
   useEffect(() => {
     (window as any).__vrComposeEditors = editors.current;
-    (window as any).__vrVdEditor = editors.current[activeKey];
+    (window as any).__vrVdEditor = activeIndex >= 0 ? editors.current[`node:${activeIndex}`] : undefined;
     (window as any).__vrComposeSetDocument = (next: string) => onChange(next);
     (window as any).__vrComposeDocument = () => text;
   });
 
-  // The "+" menu: focus lands on its first item when it opens; a click
-  // outside closes it.
-  useEffect(() => {
-    if (!menuOpen) return;
-    firstMenuItem.current?.focus();
-    const onPointer = (e: PointerEvent) => {
-      if (!(e.target instanceof Node) || !e.target.parentElement?.closest('[data-testid="compose-add-menu"]')) setMenuOpen(false);
-    };
-    window.addEventListener("pointerdown", onPointer);
-    return () => window.removeEventListener("pointerdown", onPointer);
-  }, [menuOpen]);
-
-  const setSql = (next: string | undefined) => {
-    if (next === undefined) return;
-    commit((d) => {
-      d.sql = next;
+  const dropDraft = (index: number) => {
+    setDrafts((prev) => {
+      const rest = { ...prev };
+      delete rest[index];
+      return rest;
+    });
+    setJsonErrors((prev) => {
+      const rest = { ...prev };
+      delete rest[index];
+      return rest;
     });
   };
 
-  const setViewJson = (index: number, next: string) => {
+  const setNodeJson = (index: number, next: string) => {
     if (next === undefined) return;
     setDrafts((prev) => ({ ...prev, [index]: next }));
     let parsed: unknown;
@@ -155,193 +161,157 @@ export function ComposeEditor({ text, onChange, steps, onTargetChange, running, 
       setJsonErrors((prev) => ({ ...prev, [index]: (e as Error).message }));
       return;
     }
+    if (!isJsonObject(parsed)) {
+      setJsonErrors((prev) => ({ ...prev, [index]: "a node definition is a JSON object" }));
+      return;
+    }
     setJsonErrors((prev) => {
-      const next_errors = { ...prev };
-      delete next_errors[index];
-      return next_errors;
+      const rest = { ...prev };
+      delete rest[index];
+      return rest;
     });
-    const parsedObj = parsed as Record<string, unknown>;
     commit((d) => {
-      const view = d.views[index];
-      if (isSqlView(view)) {
-        if (parsedObj && typeof parsedObj === "object") {
-          if (typeof parsedObj.sql === "string") view.sql = parsedObj.sql;
-          if (Array.isArray(parsedObj.dependsOn)) view.dependsOn = parsedObj.dependsOn.filter((x): x is string => typeof x === "string");
-        }
+      const node = d.nodes[index];
+      if (!node) return;
+      if (isQueryNode(node)) {
+        if (typeof parsed.sql === "string") node.sql = parsed.sql;
+        if (Array.isArray(parsed.dependsOn)) node.dependsOn = parsed.dependsOn.filter((x): x is string => typeof x === "string");
       } else {
-        view.viewDefinition = parsedObj;
+        node.viewDefinition = parsed;
       }
     });
   };
 
-  const renameView = (index: number, label: string) => {
+  const renameNode = (index: number, label: string) => {
     commit((d) => {
-      const view = d.views[index];
-      view.label = label;
-      view.resource = resourceForLabel(view, label);
+      const node = d.nodes[index];
+      if (!node) return;
+      node.label = label;
+      node.resource = resourceForLabel(node, label);
     });
+    // The open tab follows the node it was on, under its new name.
+    if (index === activeIndex) setActive(label);
   };
 
-  /** "Built on": tick or untick one base of an SQLView. The JSON tab shows the same array. */
-  const setBuiltOn = (index: number, base: string, on: boolean) => {
-    const dropDraft = () => {
-      setDrafts((prev) => {
-        const rest = { ...prev };
-        delete rest[index];
-        return rest;
-      });
-      setJsonErrors((prev) => {
-        const rest = { ...prev };
-        delete rest[index];
-        return rest;
-      });
-    };
-    commit((d) => {
-      const view = d.views[index];
-      if (!isSqlView(view)) return;
-      const has = view.dependsOn.includes(base);
-      if (on && !has) view.dependsOn = [...view.dependsOn, base];
-      if (!on && has) view.dependsOn = view.dependsOn.filter((l) => l !== base);
+  const onLabelInput = (index: number, label: string) => {
+    const problem = labelProblem(label, nodes, index);
+    if (problem) {
+      setLabelDrafts((prev) => ({ ...prev, [index]: label }));
+      return;
+    }
+    setLabelDrafts((prev) => {
+      if (!(index in prev)) return prev;
+      const rest = { ...prev };
+      delete rest[index];
+      return rest;
     });
-    dropDraft();
+    if (nodes[index].label !== label) renameNode(index, label);
   };
 
-  const removeView = (index: number) => {
+  /** "Depends on": tick or untick one dependency of a Query. The JSON tab shows the same array. */
+  const setDependsOn = (index: number, base: string, on: boolean) => {
     commit((d) => {
-      d.views.splice(index, 1);
+      const node = d.nodes[index];
+      if (!isQueryNode(node)) return;
+      const has = node.dependsOn.includes(base);
+      if (on && !has) node.dependsOn = [...node.dependsOn, base];
+      if (!on && has) node.dependsOn = node.dependsOn.filter((l) => l !== base);
+    });
+    dropDraft(index);
+  };
+
+  const removeNode = (index: number) => {
+    commit((d) => {
+      d.nodes.splice(index, 1);
     }, true);
-    setActive("sql");
+    // The last node opens (a composition's entry is its last node).
+    setActive(null);
   };
 
-  // Choosing from the "+" menu adds the view, opens its tab (the app then
+  // Choosing from the "+" menu adds the node, opens its tab (the app then
   // runs it) and closes the menu.
-  const addView = (make: (existing: ComposeView[]) => ComposeView) => {
+  const addNode = (make: (existing: ReadonlyArray<ComposeNode>) => ComposeNode) => {
+    const node = make(nodes);
     commit((d) => {
-      d.views.push(make(d.views));
+      d.nodes.push(node);
     }, true);
-    setMenuOpen(false);
+    setAddOpen(false);
     addButton.current?.focus();
-    setActive(`view:${views.length}`);
+    setActive(node.label);
   };
 
-  const chooseFromMenu = (make: (existing: ComposeView[]) => ComposeView) => {
-    const next = make(views);
-    addView(() => next);
-  };
-
-  const onAddKeyDown = (e: React.KeyboardEvent) => {
+  const onAddKeyDown = (e: ReactKeyboardEvent) => {
     if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
       e.preventDefault();
-      setMenuOpen(true);
+      setAddOpen(true);
     }
   };
 
-  const onMenuKeyDown = (e: React.KeyboardEvent) => {
-    const items = ["compose-add-view", "compose-add-sqlview"].map((id) => document.getElementById(id)).filter((el): el is HTMLElement => el !== null);
-    const at = items.findIndex((el) => el === document.activeElement);
-    if (e.key === "Escape") {
-      e.preventDefault();
-      setMenuOpen(false);
-      addButton.current?.focus();
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      (items[(at + 1) % items.length] ?? items[0])?.focus();
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      (items[(at - 1 + items.length) % items.length] ?? items[0])?.focus();
-    } else if (e.key === "Tab") {
-      setMenuOpen(false);
-    }
-  };
+  const [addOpen, setAddOpen] = useState(false);
+  const addMenu = useAnchoredMenu(addOpen, addButton, "compose-add-menu", () => setAddOpen(false));
 
-  const downloadBundle = () => {
-    if (!doc) return;
-    const bundle = JSON.stringify(composeToBundle(doc), null, 2);
+  const exportNode = () => {
+    if (!doc || !activeNode) return;
+    const bundle = JSON.stringify(composeNodeBundle(activeNode, doc), null, 2);
     const url = URL.createObjectURL(new Blob([bundle], { type: "application/fhir+json" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${composeLibraryId(doc)}.bundle.json`;
+    a.download = composeBundleFileName(activeNode, doc);
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
   };
 
-  const generate = steps?.steps.generate;
-  // The run line names the node that ACTUALLY ran (from the envelope), never
-  // the tab that happens to be open now.
-  const ranStatus = !steps ? "not_run" : steps.ok ? "ok" : "failed";
-  const ranLabel = steps?.steps.execute.target_label ?? "SQLQuery";
-  const runLine = !steps
-    ? "Not run yet."
-    : steps.ok
-      ? `Ran ${ranLabel} · ${steps.steps.execute.row_count} rows`
-      : `${ranLabel} could not run`;
-  const hint = activeView ? (isSqlView(activeView) ? "An SQLView is a named view other views and the query can build on — tick what it is built on." : undefined) : "Views are tables named by their label — e.g. FROM \"adults\".";
+  // A persisted label the rules refuse is shown as invalid too (the run names it; the input says why).
+  const labelProblemNow = activeNode ? labelProblem(activeIndex in labelDrafts ? labelDrafts[activeIndex] : activeNode.label, nodes, activeIndex) : null;
+
+  const others = activeIndex >= 0 ? nodes.filter((_, j) => j !== activeIndex) : [];
+  const activeQuery = activeNode && isQueryNode(activeNode) ? activeNode : null;
+  const dependsButton = useRef<HTMLButtonElement | null>(null);
+  const [dependsOpen, setDependsOpen] = useState(false);
+  const [dependsSearch, setDependsSearch] = useState("");
+  const dependsMenu = useAnchoredMenu(dependsOpen, dependsButton, "compose-depends-menu", () => setDependsOpen(false));
+  useEffect(() => {
+    if (!dependsOpen) setDependsSearch("");
+  }, [dependsOpen]);
+  // The picker belongs to the node whose bar shows it.
+  useEffect(() => setDependsOpen(false), [activeIndex]);
+  const visibleOthers = dependsSearch === "" ? others : others.filter((o) => o.label.toLowerCase().includes(dependsSearch.toLowerCase()));
 
   return (
     <div className="editor-container" style={{ flex: "0 0 38%" }} data-testid="compose-editor">
       {unavailable ? (
         <div className="compose-unavailable" role="alert" data-testid="compose-unavailable">
-          This build cannot compose SQLQueries: {unavailable}. The composition is shown read-only — it never shows an empty table.
+          This build cannot compose: {unavailable}. The composition is shown read-only — it never shows an empty table.
         </div>
       ) : null}
-      <div className="compose-run-bar">
-        <div
-          className="compose-output-target"
-          role="status"
-          data-testid="compose-output-target"
-          data-run-seq={runSeq}
-          data-status={ranStatus}
-          data-target={ranLabel}
-          data-running={String(running)}
-        >
-          {runLine}
-        </div>
-        {hint ? (
-          <span className="compose-sql-hint" data-testid="compose-hint">
-            {hint}
-          </span>
-        ) : null}
-      </div>
-      {generate?.status === "failed" ? (
-        <div className="compose-generate-error" role="alert" data-testid="compose-generate-error">
-          {generate.failed?.error_type ?? "Error"}: {steps?.diagnostics[0]?.message}
+      {!doc ? (
+        <div className="editor-container compose-unparsable" role="alert" data-testid="compose-unparsable">
+          The composition is not a document with nodes yet.
         </div>
       ) : null}
       <div className="compose-toolbar">
-        <div className="tab-strip" role="tablist" aria-label="Composition parts" data-testid="compose-tabs">
-          <button
-            id="vr-compose-tab-sql"
-            role="tab"
-            aria-controls="vr-compose-panel"
-            aria-selected={active === "sql"}
-            aria-label="SQLQuery"
-            className={`compose-tab-kind-sql${active === "sql" ? " active" : ""}`}
-            onClick={() => setActive("sql")}
-            data-testid="compose-tab-sql"
-            data-kind="sqlquery"
-          >
-            <span className="compose-tab-kind">SQLQuery</span>
-          </button>
-          {views.map((view, i) => {
-            const kind: ViewKind = isSqlView(view) ? "sqlView" : "viewDefinition";
-            const label = String(view.label);
+        <div className="tab-strip" role="tablist" aria-label="Composition nodes" data-testid="compose-tabs">
+          {nodes.map((node, i) => {
+            const kind = kindOf(node);
+            const label = String(node.label);
+            const isActive = i === activeIndex;
             return (
               <button
-                key={i}
-                id={`vr-compose-tab-view-${i}`}
+                key={label}
+                id={`vr-compose-tab-${i}`}
                 role="tab"
                 aria-controls="vr-compose-panel"
-                aria-selected={active === `view:${i}`}
-                aria-label={`${VIEW_KIND_LABEL[kind]} ${label}`}
-                className={`compose-tab-kind-${kind === "sqlView" ? "sqlview" : "vd"}${active === `view:${i}` ? " active" : ""}`}
-                onClick={() => setActive(`view:${i}`)}
-                data-testid={`compose-tab-view-${label}`}
+                aria-selected={isActive}
+                aria-label={`${BADGE[kind]} ${label}`}
+                className={`compose-tab-kind-${kind}${isActive ? " active" : ""}`}
+                onClick={() => setActive(label)}
+                data-testid={`compose-tab-${label}`}
                 data-kind={kind}
-                title={isSqlView(view) ? `SQLView — built on ${view.dependsOn.join(", ") || "nothing"}` : `${String(view.viewDefinition.resource)} — ${view.resource}`}
+                title={isViewNode(node) ? `View — ${String(node.viewDefinition.resource)}` : `Query — depends on ${node.dependsOn.join(", ") || "nothing"}`}
               >
-                <span className="compose-tab-kind">{VIEW_KIND_LABEL[kind]}</span> {label}
+                <span className="compose-tab-kind">{BADGE[kind]}</span> {label}
               </button>
             );
           })}
@@ -351,108 +321,149 @@ export function ComposeEditor({ text, onChange, steps, onTargetChange, running, 
               className="compose-add"
               ref={addButton}
               aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              aria-label="Add a view"
-              onClick={() => setMenuOpen((open) => !open)}
+              aria-expanded={addOpen}
+              aria-label="Add a View or a Query"
+              onClick={() => setAddOpen((open) => !open)}
               onKeyDown={onAddKeyDown}
               data-testid="compose-add"
-              title="Add a view to the composition: a ViewDefinition, or an SQLView built on other views"
+              title="Add a View or a Query to the composition"
               disabled={disabled}
             >
               +
             </button>
-            {menuOpen ? (
-              <div className="compose-add-menu" role="menu" aria-label="Add a view" data-testid="compose-add-menu" onKeyDown={onMenuKeyDown}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  id="compose-add-view"
-                  ref={firstMenuItem}
-                  className="compose-add-item"
-                  onClick={() => chooseFromMenu(newComposeView)}
-                  data-testid="compose-add-view"
-                >
-                  ViewDefinition…
-                </button>
-                <button type="button" role="menuitem" id="compose-add-sqlview" className="compose-add-item" onClick={() => chooseFromMenu(newComposeSqlView)} data-testid="compose-add-sqlview">
-                  SQLView…
-                  <span className="compose-add-hint">a named SQL view other views and the query can build on</span>
-                </button>
-              </div>
-            ) : null}
           </span>
         </div>
-        <button
-          className="compose-download"
-          onClick={downloadBundle}
-          data-testid="compose-download"
-          title="Download as a FHIR Bundle: the SQLQuery Library plus every view"
-        >
-          Download Bundle
-        </button>
       </div>
-      {activeView ? (
+      {addOpen
+        ? createPortal(
+            <div
+              className="compose-add-menu"
+              role="menu"
+              aria-label="Add a View or a Query"
+              data-testid="compose-add-menu"
+              ref={addMenu.ref}
+              style={addMenu.style}
+              onKeyDown={(e) => addMenu.onKeyDown(e)}
+            >
+              <button type="button" role="menuitem" className="compose-add-item" onClick={() => addNode(newComposeView)} data-testid="compose-add-view" ref={addMenu.firstItem}>
+                Add View…
+              </button>
+              <button type="button" role="menuitem" className="compose-add-item" onClick={() => addNode(newComposeQuery)} data-testid="compose-add-query">
+                Add Query…
+                <span className="compose-add-hint">SQL over the Views and Queries it depends on</span>
+              </button>
+            </div>,
+            getPortalHost(),
+          )
+        : null}
+      {activeNode ? (
         <div className="compose-toolbar compose-view-bar" data-testid="compose-view-bar">
           <label>
             Table name{" "}
             <input
-              value={String(activeView.label ?? "")}
-              onChange={(e) => renameView(activeIndex, e.target.value)}
+              value={activeIndex in labelDrafts ? labelDrafts[activeIndex] : String(activeNode.label)}
+              onChange={(e) => onLabelInput(activeIndex, e.target.value)}
               aria-label="Table name the SQL references"
+              aria-invalid={labelProblemNow !== null}
+              aria-describedby={labelProblemNow ? "vr-compose-label-problem" : undefined}
               data-testid="compose-view-label"
               spellCheck={false}
               disabled={disabled}
             />
           </label>
-          <span className="compose-resource-type">
-            {isSqlView(activeView) ? `SQLView · reads ${activeView.dependsOn.join(", ") || "nothing"}` : String(activeView.viewDefinition.resource)}
-          </span>
-          {isSqlView(activeView) ? (
-            <fieldset className="compose-depends" data-testid="compose-depends-on">
-              <legend>Built on</legend>
-              {views.length <= 1 ? <span className="compose-depends-none">no other view yet — add one with +</span> : null}
-              {views.map((other, j) =>
-                j === activeIndex ? null : (
-                  <label key={j} className="compose-depends-item" data-kind={isSqlView(other) ? "sqlView" : "viewDefinition"}>
-                    <input
-                      type="checkbox"
-                      checked={activeView.dependsOn.includes(String(other.label))}
-                      onChange={(e) => setBuiltOn(activeIndex, String(other.label), e.target.checked)}
-                      aria-label={`Built on ${VIEW_KIND_LABEL[isSqlView(other) ? "sqlView" : "viewDefinition"]} ${String(other.label)}`}
-                      data-testid={`compose-depends-on-${String(other.label)}`}
-                      data-kind={isSqlView(other) ? "sqlView" : "viewDefinition"}
-                      disabled={disabled}
-                    />
-                    <span className={`compose-tab-kind compose-tab-kind-${isSqlView(other) ? "sqlview" : "vd"}`}>{VIEW_KIND_LABEL[isSqlView(other) ? "sqlView" : "viewDefinition"]}</span> {String(other.label)}
-                  </label>
-                ),
-              )}
-            </fieldset>
+          {labelProblemNow ? (
+            <span className="compose-label-problem" id="vr-compose-label-problem" role="alert" data-testid="compose-label-problem">
+              {labelProblemNow}
+            </span>
           ) : null}
-          <button className="compose-remove" onClick={() => removeView(activeIndex)} data-testid="compose-remove-view" disabled={disabled}>
+          {activeQuery ? (
+            <>
+              <button
+                type="button"
+                className="compose-depends"
+                ref={dependsButton}
+                aria-haspopup="listbox"
+                aria-expanded={dependsOpen}
+                onClick={() => setDependsOpen((open) => !open)}
+                data-testid="compose-depends"
+                disabled={disabled}
+              >
+                Depends on: {activeQuery.dependsOn.length ? activeQuery.dependsOn.join(", ") : "nothing"} ▾
+              </button>
+              {dependsOpen
+                ? createPortal(
+                    <div
+                      className="compose-depends-menu"
+                      role="listbox"
+                      aria-multiselectable="true"
+                      aria-label="Depends on"
+                      data-testid="compose-depends-menu"
+                      ref={dependsMenu.ref}
+                      style={dependsMenu.style}
+                      onKeyDown={(e) => dependsMenu.onKeyDown(e)}
+                    >
+                      {others.length > 6 ? (
+                        <input
+                          className="compose-depends-search"
+                          type="search"
+                          placeholder="Find a node…"
+                          aria-label="Find a node"
+                          value={dependsSearch}
+                          onChange={(e) => setDependsSearch(e.target.value)}
+                          data-testid="compose-depends-search"
+                        />
+                      ) : null}
+                      {visibleOthers.length === 0 ? <div className="compose-depends-none">no other node yet — add one with +</div> : null}
+                      {visibleOthers.map((other) => {
+                        const kind = kindOf(other);
+                        const selected = activeQuery.dependsOn.includes(String(other.label));
+                        return (
+                          <button
+                            key={String(other.label)}
+                            type="button"
+                            role="option"
+                            className="compose-depends-item"
+                            aria-selected={selected}
+                            data-kind={kind}
+                            data-testid={`compose-depends-on-${String(other.label)}`}
+                            ref={other === visibleOthers[0] ? dependsMenu.firstItem : undefined}
+                            onClick={() => setDependsOn(activeIndex, String(other.label), !selected)}
+                          >
+                            <span className={`compose-tab-kind compose-tab-kind-${kind}`}>{BADGE[kind]}</span> {String(other.label)}
+                            {selected ? " ✓" : ""}
+                          </button>
+                        );
+                      })}
+                    </div>,
+                    getPortalHost(),
+                  )
+                : null}
+            </>
+          ) : (
+            <span className="compose-resource-type">{String(isViewNode(activeNode) ? activeNode.viewDefinition.resource : "")}</span>
+          )}
+          <button className="compose-remove" onClick={() => removeNode(activeIndex)} data-testid="compose-remove-view" disabled={disabled}>
             Remove
+          </button>
+          <button className="compose-export" onClick={exportNode} data-testid="compose-export" title={`Export ${String(activeNode.label)} as a FHIR Bundle: its Library (a Query), the Queries it depends on, their Views`}>
+            Export {String(activeNode.label)}
           </button>
         </div>
       ) : null}
-      <div id="vr-compose-panel" role="tabpanel" aria-labelledby={active === "sql" ? "vr-compose-tab-sql" : `vr-compose-tab-view-${activeIndex}`} className="compose-editor-host">
-        <div hidden={active !== "sql"} className="compose-editor-pane">
-          <Editor
-            language="sql"
-            value={doc?.sql ?? ""}
-            onChange={setSql}
-            onMount={(editor) => expose("sql", editor)}
-            theme="vs-dark"
-            options={monacoOptions}
-          />
-        </div>
-        {views.map((view, i) => (
-          <div key={i} hidden={active !== `view:${i}`} className="compose-editor-pane" data-testid={`compose-pane-view-${String(view.label)}`}>
+      <div id="vr-compose-panel" role="tabpanel" aria-labelledby={activeIndex >= 0 ? `vr-compose-tab-${activeIndex}` : undefined} className="compose-editor-host">
+        {nodes.length === 0 ? (
+          <div className="compose-empty" data-testid="compose-empty">
+            Add a View or a Query
+          </div>
+        ) : null}
+        {nodes.map((node, i) => (
+          <div key={String(node.label)} hidden={i !== activeIndex} className="compose-editor-pane" data-testid={`compose-pane-${String(node.label)}`}>
             <Editor
-              language="json"
-              value={drafts[i] ?? viewTabJson(view)}
-              onChange={(next) => setViewJson(i, next ?? "")}
-              onMount={(editor) => expose(`view:${i}`, editor)}
-              path={`compose-view-${i}`}
+              language={isQueryNode(node) ? "sql" : "json"}
+              value={drafts[i] ?? nodeTabJson(node)}
+              onChange={(next) => setNodeJson(i, next ?? "")}
+              onMount={(editor) => expose(`node:${i}`, editor)}
+              path={`compose-node-${i}`}
               theme="vs-dark"
               options={monacoOptions}
             />
@@ -466,6 +477,81 @@ export function ComposeEditor({ text, onChange, steps, onTargetChange, running, 
       </div>
     </div>
   );
+}
+
+/**
+ * A menu that renders through a portal and floats `position: fixed` beside
+ * its anchor button (below, right-aligned; flipped above when there is no
+ * room below). Nothing in the DOM clips it. It closes on Escape, on Tab, on
+ * a pointer press outside, and on scroll; focus returns to the anchor. The
+ * arrow keys move between its items; Enter/Space activate the focused one.
+ */
+function useAnchoredMenu(
+  open: boolean,
+  anchor: RefObject<HTMLElement | null>,
+  testId: string,
+  close: () => void,
+): { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; firstItem: RefObject<HTMLButtonElement | null>; onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => void } {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const firstItem = useRef<HTMLButtonElement | null>(null);
+  const [style, setStyle] = useState<CSSProperties>({ position: "fixed", left: -10_000, top: -10_000 });
+
+  const place = () => {
+    const button = anchor.current;
+    const menu = ref.current;
+    if (!button || !menu) return;
+    const r = button.getBoundingClientRect();
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    const left = Math.max(4, Math.min(r.right - w, window.innerWidth - 4 - w));
+    const below = r.bottom + 4;
+    const top = below + h <= window.innerHeight - 4 ? below : Math.max(4, r.top - 4 - h);
+    setStyle({ position: "fixed", left, top });
+  };
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    place();
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!open) return;
+    firstItem.current?.focus();
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target instanceof Node ? e.target : null;
+      const inside = (el: Element | null) => !!el?.closest(`[data-testid="${testId}"]`);
+      if (inside(target as Element | null) || (target && anchor.current?.contains(target))) return;
+      close();
+    };
+    const onScroll = () => close();
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open, testId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="option"]') ?? []);
+    const at = items.findIndex((el) => el === document.activeElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+      anchor.current?.focus();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" || e.key === "End" ? 1 : -1;
+      const next = e.key === "Home" ? items[0] : e.key === "End" ? items.at(-1) : items[(at + step + items.length) % items.length];
+      next?.focus();
+    } else if (e.key === "Tab") {
+      close();
+    }
+  };
+
+  return { ref, style, firstItem, onKeyDown };
 }
 
 const monacoOptions = {
