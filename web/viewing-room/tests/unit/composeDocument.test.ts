@@ -159,6 +159,28 @@ describe("validateComposeDocument — shape only", () => {
     expect(validateComposeDocument(doc({ views: [{ label: "x", resource: "r", viewDefinition: [] } as unknown as ComposeView] }))).toMatch(/views\[0\]\.viewDefinition must be a ViewDefinition object/);
     expect(validateComposeDocument(doc({ views: [{ ...doc().views[0], source: "elsewhere" as never }] }))).toMatch(/views\[0\]\.source must be "dataset" or "measureReports"/);
   });
+
+  it("refuses two views that share one canonical, naming both views", () => {
+    // The canonical is what the Library's depends-on names and what the
+    // dependency map is keyed by: two views under one canonical would keep
+    // only the last one's definition, silently. (Duplicate LABELS stay the
+    // Python planner's answer — these labels differ.)
+    const first = { label: "women", resource: "https://example.org/ViewDefinition/patients", viewDefinition: { resource: "Patient", select: [] } };
+    const last = { ...first, label: "men", viewDefinition: { resource: "Patient", select: [{ column: [{ name: "id", path: "id", type: "string" }] }] } };
+    const d = doc({ views: [first, last] });
+    // The silent wrong answer the check prevents: the first view's edits vanish.
+    expect(composeDependencies(d)["https://example.org/ViewDefinition/patients"]).toEqual(stampedViewDefinition(last));
+    expect(validateComposeDocument(d)).toBe(
+      'views[0] and views[1] share the canonical "https://example.org/ViewDefinition/patients"; each view needs its own (it is what the Library depends on and what the dependency map is keyed by).',
+    );
+    // Any pair, any kind: a ViewDefinition and an SQLView under one canonical.
+    expect(validateComposeDocument(doc({ views: [{ ...doc().views[0], resource: "urn:shared" }, sqlView({ label: "recent", resource: "urn:shared" })] }))).toMatch(
+      /^views\[0\] and views\[1\] share the canonical "urn:shared"/,
+    );
+    expect(validateComposeDocument(doc({ views: [doc().views[0], sqlView(), { ...doc().views[0], label: "others" }] }))).toMatch(/^views\[0\] and views\[2\] share the canonical/);
+    // Distinct canonicals stay accepted.
+    expect(validateComposeDocument(doc({ views: [first, { ...first, label: "men", resource: "https://example.org/ViewDefinition/men" }] }))).toBeNull();
+  });
 });
 
 describe("composeToLibrary", () => {

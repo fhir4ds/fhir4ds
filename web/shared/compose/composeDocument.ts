@@ -98,12 +98,21 @@ export function isSqlView(view: ComposeView): view is ComposeSqlView {
  * rule; those are the Python planner's typed answers.
  */
 export function validateComposeDocument(doc: ComposeDocument): string | null {
+  // The canonical is the view's identity for everything downstream: the
+  // Library's depends-on names it and the dependency map is keyed by it, so
+  // two views under one canonical would keep only the last one's definition.
+  const canonicalOwner = new Map<string, number>();
   for (const [i, view] of doc.views.entries()) {
     const at = `views[${i}]`;
     if (typeof view.label !== "string" || view.label === "") return `${at}.label must be a non-empty string; it is the table name the SQL references.`;
     if (typeof view.resource !== "string" || view.resource.trim() === "") {
       return `${at}.resource must be a non-empty canonical URL identifying the view.`;
     }
+    const owner = canonicalOwner.get(view.resource);
+    if (owner !== undefined) {
+      return `views[${owner}] and ${at} share the canonical ${JSON.stringify(view.resource)}; each view needs its own (it is what the Library depends on and what the dependency map is keyed by).`;
+    }
+    canonicalOwner.set(view.resource, i);
     if (view.kind === "sqlView") {
       if (typeof view.sql !== "string" || view.sql.trim() === "") return `${at}.sql must be a non-empty SQL body.`;
       if (!Array.isArray(view.dependsOn) || !view.dependsOn.every((d) => typeof d === "string" && d !== "")) {
