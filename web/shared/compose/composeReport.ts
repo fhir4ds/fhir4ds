@@ -9,39 +9,42 @@
  * reads that list only). A warning that IS a diagnostic — a retired view
  * that could not be dropped — stays in the diagnostics list above this
  * section; here it is only counted in `dropped:`.
+ *
+ * Vocabulary (plan §6.9 b): a node is a View or a Query — never SQLQuery,
+ * SQLView or ViewDefinition as a label the UI writes.
  */
 
 import { composeReportLine, type ComposeStepsEnvelope, type ComposeTarget, type StepStatus } from "./composeSteps";
+import { NODE_KIND_LABEL, nodeName, NOT_RUN_YET, rows, type NodeKind, type NodeRef } from "./composeStatus";
+
+export { NOT_RUN_YET };
+export { NODE_KIND_LABEL };
+export type { NodeKind, NodeRef };
 
 export const HOW_IT_RAN_TITLE = "How this ran";
 
-/** The kind of a composition node, as a tab badge and as "How this ran" names it (§6.8 b). */
-export type ViewKind = "sqlquery" | "viewDefinition" | "sqlView";
-export const VIEW_KIND_LABEL: Record<ViewKind, string> = {
-  sqlquery: "SQLQuery",
-  viewDefinition: "VD",
-  sqlView: "SQLView",
-};
-/** The kind's full name for a sentence: the tab badge `VD` is short for ViewDefinition. */
-const KIND_IN_SENTENCE: Record<ViewKind, string> = { sqlquery: "SQLQuery", viewDefinition: "ViewDefinition", sqlView: "SQLView" };
-
-/** The kinds of a document's views, in document order — what `howItRan` names a view target by. */
-export type ViewKinds = ReadonlyArray<ViewKind>;
+/** The kinds of a document's nodes, in document order — what `howItRan` names a view target by. */
+export type ViewKinds = ReadonlyArray<NodeKind>;
 
 /**
  * The envelope names the node that ran by its label only; its KIND is read
  * from the document as it was when the run started (the app records the
  * kinds beside the run; the envelope is not extended).
  */
-export function kindOfTarget(target: ComposeTarget, viewKinds: ViewKinds): ViewKind {
-  if (target.kind === "sqlquery") return "sqlquery";
-  return viewKinds[target.index] ?? "viewDefinition";
+export function kindOfTarget(target: ComposeTarget, viewKinds: ViewKinds): NodeKind {
+  if (target.kind === "sqlquery") return "query";
+  return viewKinds[target.index] ?? "view";
 }
 
-/** "<kind> <label>": how a node is named in a sentence (the tab's accessible name is the same words). */
-export function composeNodeName(target: ComposeTarget, targetLabel: string, viewKinds: ViewKinds): string {
+/**
+ * "<Kind> <label>": how a node is named in a sentence (the tab's accessible
+ * name is the same words). The envelope carries no label for the SQLQuery
+ * target, so the app passes it (`queryLabel`); without one the kind alone.
+ */
+export function composeNodeName(target: ComposeTarget, targetLabel: string, viewKinds: ViewKinds, queryLabel?: string): string {
   const kind = kindOfTarget(target, viewKinds);
-  return kind === "sqlquery" ? "SQLQuery" : `${KIND_IN_SENTENCE[kind]} ${targetLabel}`;
+  // The SQLQuery target's `target_label` is the word "SQLQuery", not a label: the app passes it.
+  return target.kind === "sqlquery" ? (queryLabel === undefined ? NODE_KIND_LABEL.query : nodeName({ kind, label: queryLabel })) : nodeName({ kind, label: targetLabel });
 }
 
 /**
@@ -72,16 +75,6 @@ export function thrownRun(steps: ComposeStepsEnvelope | null, target: ComposeTar
   };
 }
 
-/**
- * The caption of a table that still shows the rows of an earlier, successful
- * run because the last run failed (REV-104): the rows are named by the node
- * and count that produced them, never by the tab that is open now.
- */
-export const STALE_ROWS_PREFIX = "Rows from the previous successful run";
-export function staleRowsCaption(label: string, rowCount: number): string {
-  return `${STALE_ROWS_PREFIX}: Ran ${label} · ${rowCount} rows`;
-}
-export const NOT_RUN_YET = "Not run yet.";
 
 /** "ok" | "failed" | "not_run" — the machine value journeys read. */
 export const statusOf = (status: string | undefined): StepStatus => (status === "ok" || status === "failed" ? status : "not_run");
@@ -106,7 +99,7 @@ export interface HowItRan {
   firstRun: boolean;
 }
 
-export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = []): HowItRan {
+export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [], queryLabel?: string): HowItRan {
   const { generate, create, execute } = steps.steps;
   const reusedOrRegenerated =
     `${statusOf(generate.status)} · ${generate.reused.length} reused · ${generate.regenerated.length} regenerated` +
@@ -131,10 +124,11 @@ export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [])
     },
     execute: {
       status: statusOf(execute.status),
-      line: `③ Execute — ${statusOf(execute.status)}${execute.status === "ok" ? ` · ${execute.row_count} rows` : ""} · ${composeNodeName(
+      line: `③ Execute — ${statusOf(execute.status)}${execute.status === "ok" ? ` · ${rows(execute.row_count ?? 0)}` : ""} · ${composeNodeName(
         execute.target,
         execute.target_label,
         viewKinds,
+        queryLabel,
       )}`,
     },
     report: composeReportLine(steps),

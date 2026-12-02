@@ -11,19 +11,21 @@ declare const self: any;
 declare const __FHIR4DS_WHEEL_NAME__: string;
 declare const __FHIR4DS_WHEEL_HASH__: string;
 
-import type { StopAfter, WorkerRequest, WorkerResponse } from "../lib/protocol";
-import { VIEWING_ROOM_SOURCE_TABLE } from "../lib/protocol";
+import type { NodeTarget, StopAfter, WorkerRequest, WorkerResponse } from "../lib/protocol";
+import { VIEWING_ROOM_SOURCE_TABLE, composeTargetOfNode, readNodeTarget } from "../lib/protocol";
 import {
-  composeDependencies,
-  composeToLibrary,
+  composeNodeDependencies,
+  composeNodeLibrary,
   isComposeDocument,
+  isViewDefinitionResource,
   validateComposeDocument,
   type ComposeDocument,
+  type ComposeNode,
 } from "../lib/compose";
 import { engineGeneration, queryTable, runRaw, srcStagingStatements, stageAndRunFlat } from "../lib/executor";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
-import { composeFailure, composeTargetLabel, readComposeTarget, runComposeSteps, SQLQUERY_TARGET, type ComposeEngine, type ComposeStepsEnvelope, type ComposeTarget, type Diagnostic as StepDiagnostic } from "../../../shared/compose/composeSteps";
+import { composeFailure, runComposeSteps, type ComposeEngine, type ComposeStepsEnvelope, type ComposeTarget, type Diagnostic as StepDiagnostic } from "../../../shared/compose/composeSteps";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -76,7 +78,7 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
   // only), CREATE on DuckDB-WASM, EXECUTE the body — each a reported step.
   if (msg.type === "compose_sqlquery") {
     // The target is checked here, at the worker boundary, against the document it runs.
-    const target = readComposeTarget(msg.target, msg.compose.views.length);
+    const target = readNodeTarget(msg.target, msg.compose.nodes.length);
     if (typeof target === "string") {
       return {
         id: msg.id,
@@ -88,9 +90,10 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
     const envelope = await composeAndRun(msg.compose, msg.resources, msg.stop_after, msg.composition_id, target);
     return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
   }
-  // A compose document sent through the legacy path runs as a full compose.
+  // A compose document sent through the legacy path runs its LAST node (a
+  // migrated composition's former SQLQuery is its last node).
   if (isComposeDocument(msg.view_definition)) {
-    const envelope = await composeAndRun(msg.view_definition, msg.resources, "execute", "adhoc");
+    const envelope = await composeAndRun(msg.view_definition, msg.resources, "execute", "adhoc", { kind: "node", index: msg.view_definition.nodes.length - 1 });
     return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
   }
 
@@ -175,8 +178,12 @@ const composeEngine: ComposeEngine = {
   query: (sql: string) => queryTable(sql),
 };
 
-/** A compose document that is not even well-shaped: said before anything runs. */
-function composeShapeFailure(problem: string, stopAfter: StopAfter, target: ComposeTarget, views: ComposeDocument["views"]): ComposeStepsEnvelope {
+/**
+ * A compose document that is not even well-shaped: said before anything runs,
+ * naming the node the user is on (its label, or the index when it is gone).
+ */
+function composeShapeFailure(problem: string, stopAfter: StopAfter, node: ComposeNode | undefined): ComposeStepsEnvelope {
+  const target: ComposeTarget = node ? composeTargetOfNode(node) : { kind: "view", index: 0 };
   return {
     schema: 1,
     ok: false,
@@ -184,7 +191,7 @@ function composeShapeFailure(problem: string, stopAfter: StopAfter, target: Comp
     steps: {
       generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: "ComposeDocumentInvalid" } },
       create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
-      execute: { status: "not_run", target, target_label: composeTargetLabel(target, (i) => String(views[i]?.label) || `views[${i}]`) },
+      execute: { status: "not_run", target, target_label: node?.label ?? "" },
     },
     cache: { first_run: true, mode: "uncacheable", planner_calls: 0, wheel: wheelTag(), engine_generation: engineGeneration() },
     diagnostics: [{ code: "compose_invalid", severity: "error", message: problem }],
@@ -196,37 +203,43 @@ function wheelTag(): string {
 }
 
 /**
- * Run a composition up to `stop_after` as three reported steps
- * (`runComposeSteps`, shared with the Cleanroom): GENERATE asks Pyodide only
- * for the blocks whose key it does not hold; CREATE drops this composition's
- * retired labels, then per view reuses it iff the engine map holds it with
- * the plan's own statement AND the engine answers its column probe, else
- * applies the planner's `create_sql` verbatim; EXECUTE runs the body, always.
+ * Run ONE node — the tab the user is on — up to `stop_after` as three
+ * reported steps (`runComposeSteps`, shared with the Cleanroom): GENERATE
+ * asks Pyodide only for the blocks whose key it does not hold; CREATE drops
+ * this composition's retired labels, then per view reuses it iff the engine
+ * map holds it with the plan's own statement AND the engine answers its
+ * column probe, else applies the planner's `create_sql` verbatim; EXECUTE
+ * runs the node's own statement, always.
  *
- * The Library handed to the planner is the standards artifact
- * (`composeToLibrary`), never the authoring document, so what the browser
- * runs is what a desktop would run (INV-6). The viewing room stages ONE
- * table (`__vd_src`), so every view's source maps to it; it is re-staged on
- * every Create/Execute (data is never cached).
+ * The artifacts are the ACTIVE NODE's (plan §6.9 f): its Library — the
+ * standards artifact a desktop would run (INV-6), never the authoring
+ * document — and the map of every node reachable from it. A View's Library
+ * is run-only (`SELECT * FROM "<label>"`, depending on the view); it is
+ * never exported. The viewing room stages ONE table (`__vd_src`), so every
+ * View in the map reads it; it is re-staged on every Create/Execute (data is
+ * never cached).
  */
 async function composeAndRun(
   doc: ComposeDocument,
   resources: Array<Record<string, unknown>>,
   stopAfter: StopAfter,
   compositionId: string,
-  target: ComposeTarget = SQLQUERY_TARGET,
+  target: NodeTarget,
 ): Promise<ComposeStepsEnvelope> {
   await waitForBoot();
+  const node = doc.nodes[target.index];
   const problem = validateComposeDocument(doc);
-  if (problem) return composeShapeFailure(problem, stopAfter, target, doc.views);
-  const library = composeToLibrary(doc);
-  const deps = composeDependencies(doc);
+  if (problem || !node) return composeShapeFailure(problem ?? `nodes[${target.index}] does not exist`, stopAfter, node);
+  const library = composeNodeLibrary(node, doc);
+  const deps = composeNodeDependencies(node, doc);
   const tables: Record<string, string> = {};
-  for (const v of doc.views) tables[v.resource] = VIEWING_ROOM_SOURCE_TABLE;
+  for (const [canonical, dependency] of Object.entries(deps)) {
+    if (isViewDefinitionResource(dependency)) tables[canonical] = VIEWING_ROOM_SOURCE_TABLE;
+  }
   return runComposeSteps({
     stop_after: stopAfter,
     composition_id: compositionId,
-    target,
+    target: composeTargetOfNode(node),
     library,
     deps,
     tables,

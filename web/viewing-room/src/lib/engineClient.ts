@@ -5,7 +5,8 @@
 
 import type { CapabilityResponse, ComposeCapability, ComposeStepsEnvelope, FlattenEnvelope, WorkerResponse } from "./protocol";
 import type { ComposeDocument } from "../../../shared/compose/composeDocument";
-import { composeTargetLabel, type ComposeTarget } from "../../../shared/compose/composeSteps";
+import { thrownRun } from "../../../shared/compose/composeReport";
+import { composeTargetOfNode, type NodeTarget } from "./protocol";
 
 export interface BootStatus {
   phase: "idle" | "booting" | "ready" | "error";
@@ -119,7 +120,7 @@ export async function flattenView(
 export async function composeSqlquery(
   compose: ComposeDocument,
   resources: Array<Record<string, unknown>>,
-  target: ComposeTarget,
+  target: NodeTarget,
   compositionId: string,
 ): Promise<ComposeStepsEnvelope> {
   const w = ensureWorker();
@@ -132,19 +133,11 @@ export async function composeSqlquery(
     w.postMessage({ id, type: "compose_sqlquery", compose, stop_after: "execute", target, composition_id: compositionId, resources });
   });
   const cap = resp as { ok: boolean; envelope?: string; error?: string };
+  // The request itself threw: the node it asked for is reported as "could not run" (REV-103).
   if (!cap.ok || !cap.envelope) {
-    return {
-      schema: 1,
-      ok: false,
-      stop_after: "execute",
-      steps: {
-        generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: "WorkerError" } },
-        create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
-        execute: { status: "not_run", target, target_label: composeTargetLabel(target, (i) => String(compose.views[i]?.label) || `views[${i}]`) },
-      },
-      cache: { first_run: true, mode: "uncacheable", planner_calls: 0, wheel: "", engine_generation: 0 },
-      diagnostics: [{ code: "worker_error", message: cap.error ?? "no envelope" }],
-    };
+    const node = compose.nodes[target.index];
+    if (!node) throw new Error(`compose_sqlquery response for node ${target.index} of a document with ${compose.nodes.length} node(s)`);
+    return thrownRun(null, composeTargetOfNode(node), node.label, cap.error ?? "no envelope");
   }
   return JSON.parse(cap.envelope) as ComposeStepsEnvelope;
 }
