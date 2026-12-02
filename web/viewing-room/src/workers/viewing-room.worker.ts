@@ -240,6 +240,7 @@ async function composeAndRun(
     stop_after: stopAfter,
     composition_id: compositionId,
     target: composeTargetOfNode(node),
+    document_labels: doc.nodes.map((n) => n.label),
     library,
     deps,
     tables,

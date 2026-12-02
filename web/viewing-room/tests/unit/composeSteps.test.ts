@@ -440,11 +440,18 @@ describe("the CREATE step with a cache (§6.6 d)", () => {
     expect(env.steps.create.created.map((c) => c.label)).not.toContain("observations");
     expect(env.steps.create.reused).not.toContain("observations");
     expect(env.steps.generate.views.map((v) => v.label)).not.toContain("observations");
-    expect(env.ok).toBe(false);
-    expect(env.steps.execute.status).toBe("failed");
-    expect(env.diagnostics.at(-1)!.message).toContain("observations");
-    expect(env.rows).toBeUndefined();
-    expect(answer(env)).toEqual(answer(await h.cold(doc)));
+    // (i) of plan §6.9 e: `observations` is still a NODE of the document, so the engine still
+    // holds it and the SQL runs on it — the label is never REPORTED as created-or-verified here.
+    expect(env.ok).toBe(true);
+    expect(env.steps.create.created.map((c) => c.label)).not.toContain("observations");
+    // (ii) of plan §6.9 e: the label is NOT in the engine any more.
+    h.engine.dropBehindTheMapsBack("observations");
+    const gone = await h.run(doc);
+    expect(gone.ok).toBe(false);
+    expect(gone.steps.execute.status).toBe("failed");
+    expect(gone.diagnostics.at(-1)!.message).toContain("observations");
+    expect(gone.rows).toBeUndefined();
+    expect(answer(gone)).toEqual(answer(await h.cold(doc)));
   });
 
   it("S-23 (VR-35) a failed CREATE never drops a label this composition did not create", async () => {

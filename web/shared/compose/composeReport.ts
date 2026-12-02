@@ -114,7 +114,8 @@ export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [],
   }`;
   const createLine = `② Create — ${statusOf(create.status)} · ${holds} · dropped: ${create.dropped.length}`;
   return {
-    generate: { status: statusOf(generate.status), line: `① Generate — ${reusedOrRegenerated}` },
+    // A failed Generate names the planner's error type (it quotes Python — the one place the spec's class names appear).
+    generate: { status: statusOf(generate.status), line: `① Generate — ${reusedOrRegenerated}${generate.failed ? ` · ${generate.failed.error_type}` : ""}` },
     createSql: generate.views.map((v) => ({ label: v.label, create_sql: v.create_sql })),
     create: {
       status: statusOf(create.status),

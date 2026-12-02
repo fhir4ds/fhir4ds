@@ -267,6 +267,7 @@ export class Harness {
     return runComposeSteps({
       stop_after: stopAfter,
       composition_id: opts.compositionId ?? "P",
+      document_labels: doc.nodes.map((n) => n.label),
       library: opts.library ?? composeNodeLibrary(node, doc),
       deps: opts.deps ?? composeNodeDependencies(node, doc),
       tables: fixtureTables(doc),

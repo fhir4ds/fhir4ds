@@ -159,6 +159,14 @@ export interface StepInput {
   deps: Record<string, unknown>;
   /** canonical → physical table (built by the app from each view's `source`). */
   tables: Record<string, string>;
+  /**
+   * Every label the DOCUMENT plans — each node's, whatever node this run
+   * targets. A Query-target run plans one node's reachable set only, so a
+   * sibling node's view is not in that plan yet is not retired either;
+   * without this list the retired-label pass would drop it. Absent: the plan
+   * is the whole document (a Library planned in full).
+   */
+  document_labels?: string[];
   cache: ComposeCache;
   wheelTag: string;
   engine_generation: number;
@@ -358,12 +366,12 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     return envelope;
   }
 
-  // Retired labels: THIS composition's, no longer in the plan. Never on a
-  // view run (B-3): its plan is ONE block and cannot say which of the
-  // composition's other labels are retired; the SQLQuery's next run does.
+  // Retired labels: THIS composition's, no longer planned by the document.
+  // Never on a view run (B-3): its plan is ONE block and cannot say which of
+  // the composition's other labels are retired; a Query run does.
   if (!viewTarget) {
   // A failing DROP is a warning and the entry stays, so the next run retries it.
-  const planned = new Set(labels);
+  const planned = new Set([...labels, ...(input.document_labels ?? [])]);
   const retired = new Set<string>();
   for (const [label, record] of cache.engineEntries()) {
     if (record.compositionId !== composition_id || planned.has(label) || retired.has(label)) continue;
