@@ -128,3 +128,11 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   `npx playwright test -c playwright.compose.config.ts tests/e2e/journey-compose.spec.ts`,
   then delete the temporary config. Shared unit tests live in
   `web/viewing-room/tests/unit/compose*.test.ts` (one copy for both apps).
+- **The cms125 showcase (journey 16, the plan §9 demo):** a fresh standalone boot loads it in
+  the CELL view, where the auto-evaluate heartbeat is suppressed (`App.tsx`, the
+  `cellsViewActive && activeTabIsLibrary` guard) — NO MeasureReports exist until the text
+  view (or a host tab) runs the heartbeat. With recalc on, `SqlQueryPane` auto-runs the
+  composition when it opens, so the first "Run → …" a presenter clicks is already a Re-run;
+  to show "First run" on stage, turn recalc off or edit a view first. Verified 2026-12-01:
+  66 MeasureReports → 66 rows (`patient_id, initial_population, denominator,
+  denominator_exclusion, numerator, birth_date, gender`).
