@@ -31,10 +31,11 @@ const tableRows = (page: Page) => page.getByTestId("sqlquery-table").locator("tb
 /**
  * A workspace whose measure HAS been evaluated, so the session holds
  * MeasureReports: the demo workspace, auto-evaluated on load (the same
- * recipe the View-pane journeys use in measure.spec.ts). The cms125 example
- * is NOT used here: its evaluation errors on the first auto-run in this
- * harness and the text editor's Run button does not refresh MeasureReports
- * (pre-existing; see the feature handoff).
+ * recipe the View-pane journeys use in measure.spec.ts). CR-1…CR-15 take
+ * the demo workspace because its dataset is small and its population columns
+ * are known. The cms125 example is journey 16 (the plan §9 demo): it loads
+ * in the CELL view, where nothing evaluates, so that journey switches to the
+ * text view first.
  */
 async function evaluatedWorkspace(page: Page): Promise<void> {
   test.setTimeout(600_000);
@@ -393,5 +394,40 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await openViewsDrawer(page);
     await expect(page.getByTestId("nav-add-sqlquery")).toBeDisabled();
     await expect(page.getByTestId("nav-add-sqlquery")).toHaveAttribute("title", /plan_sqlquery_parts/);
+  });
+  test("16: the cms125 showcase (plan §9): once evaluated, +SQL joins its MeasureReports with the patients, and an unchanged re-run redoes nothing", async ({ page }) => {
+    test.setTimeout(600_000);
+    // A fresh standalone boot auto-loads the cms125 example in the CELL view, where
+    // the heartbeat is suppressed; the text view is where the whole library evaluates.
+    await bootTextReady(page);
+    await expect(page.locator("[data-testid=results-table]")).toBeVisible({ timeout: 300_000 });
+    await expect
+      .poll(async () => page.evaluate(() => (window as any).__cleanroomReports?.().count as number | null), { timeout: 120_000 })
+      .toBe(66);
+    await addComposition(page);
+
+    // With auto-recalc on, the composition runs by itself when it opens:
+    // that is the FIRST run (① GENERATE ② CREATE ③ EXECUTE) — every counted
+    // patient with their demographics.
+    await expect.poll(async () => status(page, "execute"), { timeout: STEP_TIMEOUT }).toBe("ok");
+    expect(await status(page, "generate")).toBe("ok");
+    expect(await status(page, "create")).toBe("ok");
+    await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+    const header = (await page.getByTestId("sqlquery-table").locator("thead").innerText()).replace(/\s+/g, " ");
+    for (const column of ["patient_id", "initial_population", "denominator", "numerator", "birth_date", "gender"]) expect(header).toContain(column);
+    const ids = await page.getByTestId("sqlquery-table").locator("tbody tr td:first-child").allInnerTexts();
+    expect(new Set(ids).size).toBe(66);
+    await expect(report(page)).toContainText("First run");
+    await expect(report(page)).toContainText("planner calls: 1");
+    await expect(report(page)).toContainText("CREATE statements: 2");
+    await expect(page.getByTestId("sqlquery-reports-stale")).toHaveCount(0);
+
+    // ④ RE-RUN — change nothing: the same answer, nothing regenerated, nothing created.
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(report(page)).toContainText("Re-run");
+    await expect(report(page)).toContainText("2 reused");
+    await expect(report(page)).toContainText("planner calls: 0");
+    await expect(report(page)).toContainText("CREATE statements: 0");
+    await expect(tableRows(page)).toHaveCount(66);
   });
 });
