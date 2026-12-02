@@ -22,9 +22,11 @@ import {
   type PlannedViewJson,
 } from "../../../shared/compose/composeCache";
 import {
-  composeDependencies,
-  composeToLibrary,
+  composeNodeDependencies,
+  composeNodeLibrary,
   type ComposeDocument,
+  type ComposeNode,
+  type ComposeQueryNode,
 } from "../../../shared/compose/composeDocument";
 import type {
   ComposePlanner,
@@ -45,6 +47,7 @@ import {
 type Json = Record<string, unknown>;
 
 const SQL_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+export { SQL_NAME };
 
 function reject(errorType: string, message: string, context = "sqlquery_compose"): never {
   throw { error_type: errorType, diagnostic: { code: "evaluation_error", message, detail: `${context}:${errorType}` } } satisfies PlannerFailure;
@@ -228,7 +231,9 @@ export interface RunOptions {
   cache?: ComposeCache;
   engine?: ComposeEngine;
   planner?: ComposePlanner;
-  /** What the run executes (plan §6.7); the SQLQuery when omitted. */
+  /** The node the run is for (plan §6.9 f: the ACTIVE node); the document's last node when omitted. */
+  node?: ComposeNode | number;
+  /** Override what the run executes (a dependency of the node's Library, as `{kind: "view", index}`). */
   target?: ComposeTarget;
   /** Override the dependency map (to feed the key walk a shape it must decline). */
   deps?: Record<string, unknown>;
@@ -241,19 +246,36 @@ export class Harness {
   planner = new FakePlanner();
   engine = new FakeEngine();
 
+  /** The artifacts of ONE node — what the worker builds for the active node. */
+  artifacts(doc: ComposeDocument, node: ComposeNode, opts: RunOptions = {}): PlannerArtifacts {
+    return {
+      library: opts.library ?? composeNodeLibrary(node, doc),
+      deps: opts.deps ?? composeNodeDependencies(node, doc),
+      tables: fixtureTables(doc),
+    };
+  }
+
+  /**
+   * Run ONE node (the document's last node unless `opts.node` says which):
+   * the per-node Library is planned and the node's own statement executes —
+   * a Query as the SQLQuery target, a View as `{kind: "view", index: 0}` of
+   * its run-only Library.
+   */
   async run(doc: ComposeDocument, stopAfter: StopAfter = "execute", opts: RunOptions = {}): Promise<ComposeStepsEnvelope> {
+    const node = typeof opts.node === "number" ? doc.nodes[opts.node] : (opts.node ?? doc.nodes.at(-1)!);
+    const target: ComposeTarget = opts.target ?? (node.kind === "view" ? { kind: "view", index: 0 } : { kind: "sqlquery" });
     return runComposeSteps({
       stop_after: stopAfter,
       composition_id: opts.compositionId ?? "P",
-      library: opts.library ?? composeToLibrary(doc),
-      deps: opts.deps ?? composeDependencies(doc),
+      library: opts.library ?? composeNodeLibrary(node, doc),
+      deps: opts.deps ?? composeNodeDependencies(node, doc),
       tables: fixtureTables(doc),
       cache: opts.cache ?? this.cache,
       wheelTag: opts.wheelTag ?? "wheelhash‖0.0.28",
       engine_generation: opts.engineGeneration ?? 1,
       planner: opts.planner ?? this.planner,
       engine: opts.engine ?? this.engine,
-      ...(opts.target ? { target: opts.target } : {}),
+      target,
       lintToDiagnostic: (item): Diagnostic => ({ code: "unsupported_feature", severity: "warning", message: `${item.message} (line ${item.line})` }),
     });
   }
@@ -270,21 +292,28 @@ export class Harness {
 }
 
 /**
- * Four top-level entries, both kinds, a chain of depth 2:
- * `summary → joined → patients`, plus `observations` beside it.
+ * Four dependencies, both kinds, a chain of depth 2 —
+ * `summary → joined → patients`, plus `observations` beside it — and the
+ * Query that reads them: exactly what `migrateComposeDocument` makes of the
+ * model-v2 fixture (the former top-level SQL is the LAST node and depends
+ * on every view, in order).
  */
+export const FIXTURE_SQL = [
+  "SELECT s.patient_id, s.n, o.loinc",
+  "FROM summary s",
+  "JOIN observations o ON o.obs_pid = 'Patient/' || s.patient_id",
+  "ORDER BY s.patient_id",
+].join("\n");
+
+export const FIXTURE_ENTRY_LABEL = "sharedComposeFixture";
+
 export const FIXTURE_DOCUMENT: ComposeDocument = {
-  compose: 1,
+  compose: 3,
   name: "Shared compose fixture",
-  description: "One artifact read by vitest and pytest: two ViewDefinitions, two SQLViews, one query.",
-  sql: [
-    "SELECT s.patient_id, s.n, o.loinc",
-    "FROM summary s",
-    "JOIN observations o ON o.obs_pid = 'Patient/' || s.patient_id",
-    "ORDER BY s.patient_id",
-  ].join("\n"),
-  views: [
+  description: "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+  nodes: [
     {
+      kind: "view",
       label: "patients",
       resource: "https://example.org/ViewDefinition/patients",
       viewDefinition: {
@@ -301,6 +330,7 @@ export const FIXTURE_DOCUMENT: ComposeDocument = {
       },
     },
     {
+      kind: "view",
       label: "observations",
       resource: "https://example.org/ViewDefinition/observations",
       viewDefinition: {
@@ -317,25 +347,46 @@ export const FIXTURE_DOCUMENT: ComposeDocument = {
       },
     },
     {
-      kind: "sqlView",
+      kind: "query",
       label: "joined",
       resource: "https://example.org/SQLView/joined",
       sql: "SELECT p.patient_id, p.birth_date FROM patients p",
       dependsOn: ["patients"],
     },
     {
-      kind: "sqlView",
+      kind: "query",
       label: "summary",
       resource: "https://example.org/SQLView/summary",
       sql: "SELECT j.patient_id, COUNT(*) AS n FROM joined j GROUP BY j.patient_id",
       dependsOn: ["joined"],
     },
+    {
+      kind: "query",
+      label: FIXTURE_ENTRY_LABEL,
+      resource: `https://example.org/SQLQuery/${FIXTURE_ENTRY_LABEL}`,
+      sql: FIXTURE_SQL,
+      dependsOn: ["patients", "observations", "joined", "summary"],
+    },
   ],
 };
 
-/** The canonical every view of a document reads, as the shared fixture does. */
+/** The canonical every node of a document reads, as the shared fixture does. */
 export function fixtureTables(doc: ComposeDocument): Record<string, string> {
-  return Object.fromEntries(doc.views.map((v) => [v.resource, "resources"]));
+  return Object.fromEntries(doc.nodes.map((v) => [v.resource, "resources"]));
+}
+
+/** The document's entry Query (its last node). */
+export function entryQuery(doc: ComposeDocument): ComposeQueryNode {
+  const last = doc.nodes.at(-1)!;
+  if (last.kind !== "query") throw new Error("the fixture's last node must be a Query");
+  return last;
+}
+
+/** A model-v2-shaped document written as v3: the former top-level SQL is one more Query node, `entry`, depending on every node before it. */
+export function v2Like(doc: Omit<ComposeDocument, "nodes"> & { sql: string; nodes: Array<ComposeNode | { label: string; resource: string; viewDefinition: Record<string, unknown> }> }, entry: string = "query"): ComposeDocument {
+  const nodes: ComposeNode[] = doc.nodes.map((n) => ("kind" in n ? n : { kind: "view", ...n }));
+  nodes.push({ kind: "query", label: entry, resource: `https://example.org/SQLQuery/${entry}`, sql: doc.sql, dependsOn: nodes.map((n) => n.label) });
+  return { compose: 3, name: doc.name, ...(doc.description !== undefined ? { description: doc.description } : {}), nodes };
 }
 
 export function clone<T>(value: T): T {

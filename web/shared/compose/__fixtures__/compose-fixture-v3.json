@@ -1,0 +1,917 @@
+{
+  "v2Document": {
+    "compose": 1,
+    "name": "Shared compose fixture",
+    "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+    "sql": "SELECT s.patient_id, s.n, o.loinc\nFROM summary s\nJOIN observations o ON o.obs_pid = 'Patient/' || s.patient_id\nORDER BY s.patient_id",
+    "views": [
+      {
+        "label": "patients",
+        "resource": "https://example.org/ViewDefinition/patients",
+        "viewDefinition": {
+          "name": "patients",
+          "resource": "Patient",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "patient_id",
+                  "path": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "birth_date",
+                  "path": "birthDate",
+                  "type": "date"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "label": "observations",
+        "resource": "https://example.org/ViewDefinition/observations",
+        "viewDefinition": {
+          "name": "observations",
+          "resource": "Observation",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "obs_pid",
+                  "path": "subject.reference",
+                  "type": "string"
+                },
+                {
+                  "name": "loinc",
+                  "path": "code.coding.first().code",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "kind": "sqlView",
+        "label": "joined",
+        "resource": "https://example.org/SQLView/joined",
+        "sql": "SELECT p.patient_id, p.birth_date FROM patients p",
+        "dependsOn": [
+          "patients"
+        ]
+      },
+      {
+        "kind": "sqlView",
+        "label": "summary",
+        "resource": "https://example.org/SQLView/summary",
+        "sql": "SELECT j.patient_id, COUNT(*) AS n FROM joined j GROUP BY j.patient_id",
+        "dependsOn": [
+          "joined"
+        ]
+      }
+    ]
+  },
+  "bareViewDefinition": {
+    "name": "patients",
+    "resource": "Patient",
+    "select": [
+      {
+        "column": [
+          {
+            "name": "patient_id",
+            "path": "id",
+            "type": "string"
+          },
+          {
+            "name": "birth_date",
+            "path": "birthDate",
+            "type": "date"
+          }
+        ]
+      }
+    ]
+  },
+  "document": {
+    "compose": 3,
+    "name": "Shared compose fixture",
+    "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+    "nodes": [
+      {
+        "kind": "view",
+        "label": "patients",
+        "resource": "https://example.org/ViewDefinition/patients",
+        "viewDefinition": {
+          "name": "patients",
+          "resource": "Patient",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "patient_id",
+                  "path": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "birth_date",
+                  "path": "birthDate",
+                  "type": "date"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "kind": "view",
+        "label": "observations",
+        "resource": "https://example.org/ViewDefinition/observations",
+        "viewDefinition": {
+          "name": "observations",
+          "resource": "Observation",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "obs_pid",
+                  "path": "subject.reference",
+                  "type": "string"
+                },
+                {
+                  "name": "loinc",
+                  "path": "code.coding.first().code",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "kind": "query",
+        "label": "joined",
+        "resource": "https://example.org/SQLView/joined",
+        "sql": "SELECT p.patient_id, p.birth_date FROM patients p",
+        "dependsOn": [
+          "patients"
+        ]
+      },
+      {
+        "kind": "query",
+        "label": "summary",
+        "resource": "https://example.org/SQLView/summary",
+        "sql": "SELECT j.patient_id, COUNT(*) AS n FROM joined j GROUP BY j.patient_id",
+        "dependsOn": [
+          "joined"
+        ]
+      },
+      {
+        "kind": "query",
+        "label": "sharedComposeFixture",
+        "resource": "https://example.org/SQLQuery/sharedComposeFixture",
+        "sql": "SELECT s.patient_id, s.n, o.loinc\nFROM summary s\nJOIN observations o ON o.obs_pid = 'Patient/' || s.patient_id\nORDER BY s.patient_id",
+        "dependsOn": [
+          "patients",
+          "observations",
+          "joined",
+          "summary"
+        ]
+      }
+    ]
+  },
+  "sourceTables": {
+    "https://example.org/ViewDefinition/patients": "resources",
+    "https://example.org/ViewDefinition/observations": "resources",
+    "https://example.org/SQLView/joined": "resources",
+    "https://example.org/SQLView/summary": "resources",
+    "https://example.org/SQLQuery/sharedComposeFixture": "resources"
+  },
+  "resources": [
+    {
+      "resourceType": "Patient",
+      "id": "p1",
+      "birthDate": "1980-01-01"
+    },
+    {
+      "resourceType": "Patient",
+      "id": "p2",
+      "birthDate": "1990-02-02"
+    },
+    {
+      "resourceType": "Observation",
+      "id": "o-p1",
+      "status": "final",
+      "subject": {
+        "reference": "Patient/p1"
+      },
+      "code": {
+        "coding": [
+          {
+            "system": "http://loinc.org",
+            "code": "8480-6"
+          }
+        ]
+      }
+    },
+    {
+      "resourceType": "Observation",
+      "id": "o-p2",
+      "status": "final",
+      "subject": {
+        "reference": "Patient/p2"
+      },
+      "code": {
+        "coding": [
+          {
+            "system": "http://loinc.org",
+            "code": "8480-6"
+          }
+        ]
+      }
+    }
+  ],
+  "nodes": {
+    "patients": {
+      "bundle": {
+        "resourceType": "Bundle",
+        "type": "collection",
+        "entry": [
+          {
+            "name": "patients",
+            "resource": "Patient",
+            "select": [
+              {
+                "column": [
+                  {
+                    "name": "patient_id",
+                    "path": "id",
+                    "type": "string"
+                  },
+                  {
+                    "name": "birth_date",
+                    "path": "birthDate",
+                    "type": "date"
+                  }
+                ]
+              }
+            ],
+            "url": "https://example.org/ViewDefinition/patients"
+          }
+        ]
+      },
+      "dependencies": {
+        "https://example.org/ViewDefinition/patients": {
+          "name": "patients",
+          "resource": "Patient",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "patient_id",
+                  "path": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "birth_date",
+                  "path": "birthDate",
+                  "type": "date"
+                }
+              ]
+            }
+          ],
+          "url": "https://example.org/ViewDefinition/patients"
+        }
+      }
+    },
+    "observations": {
+      "bundle": {
+        "resourceType": "Bundle",
+        "type": "collection",
+        "entry": [
+          {
+            "name": "observations",
+            "resource": "Observation",
+            "select": [
+              {
+                "column": [
+                  {
+                    "name": "obs_pid",
+                    "path": "subject.reference",
+                    "type": "string"
+                  },
+                  {
+                    "name": "loinc",
+                    "path": "code.coding.first().code",
+                    "type": "string"
+                  }
+                ]
+              }
+            ],
+            "url": "https://example.org/ViewDefinition/observations"
+          }
+        ]
+      },
+      "dependencies": {
+        "https://example.org/ViewDefinition/observations": {
+          "name": "observations",
+          "resource": "Observation",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "obs_pid",
+                  "path": "subject.reference",
+                  "type": "string"
+                },
+                {
+                  "name": "loinc",
+                  "path": "code.coding.first().code",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "url": "https://example.org/ViewDefinition/observations"
+        }
+      }
+    },
+    "joined": {
+      "bundle": {
+        "resourceType": "Bundle",
+        "type": "collection",
+        "entry": [
+          {
+            "resourceType": "Library",
+            "id": "shared-compose-fixture-joined",
+            "url": "https://example.org/SQLView/joined",
+            "name": "sharedComposeFixtureJoined",
+            "status": "active",
+            "type": {
+              "coding": [
+                {
+                  "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+                  "code": "sql-query"
+                }
+              ]
+            },
+            "meta": {
+              "profile": [
+                "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+              ]
+            },
+            "content": [
+              {
+                "contentType": "application/sql;dialect=duckdb",
+                "data": "U0VMRUNUIHAucGF0aWVudF9pZCwgcC5iaXJ0aF9kYXRlIEZST00gcGF0aWVudHMgcA=="
+              }
+            ],
+            "title": "Shared compose fixture \u00b7 joined",
+            "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+            "relatedArtifact": [
+              {
+                "type": "depends-on",
+                "label": "patients",
+                "resource": "https://example.org/ViewDefinition/patients"
+              }
+            ]
+          },
+          {
+            "name": "patients",
+            "resource": "Patient",
+            "select": [
+              {
+                "column": [
+                  {
+                    "name": "patient_id",
+                    "path": "id",
+                    "type": "string"
+                  },
+                  {
+                    "name": "birth_date",
+                    "path": "birthDate",
+                    "type": "date"
+                  }
+                ]
+              }
+            ],
+            "url": "https://example.org/ViewDefinition/patients"
+          }
+        ]
+      },
+      "dependencies": {
+        "https://example.org/ViewDefinition/patients": {
+          "name": "patients",
+          "resource": "Patient",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "patient_id",
+                  "path": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "birth_date",
+                  "path": "birthDate",
+                  "type": "date"
+                }
+              ]
+            }
+          ],
+          "url": "https://example.org/ViewDefinition/patients"
+        }
+      },
+      "expectedPlanLabels": [
+        "patients"
+      ],
+      "expectedColumns": [
+        "patient_id",
+        "birth_date"
+      ],
+      "expectedRows": [
+        [
+          "p1",
+          "1980-01-01"
+        ],
+        [
+          "p2",
+          "1990-02-02"
+        ]
+      ]
+    },
+    "summary": {
+      "bundle": {
+        "resourceType": "Bundle",
+        "type": "collection",
+        "entry": [
+          {
+            "resourceType": "Library",
+            "id": "shared-compose-fixture-summary",
+            "url": "https://example.org/SQLView/summary",
+            "name": "sharedComposeFixtureSummary",
+            "status": "active",
+            "type": {
+              "coding": [
+                {
+                  "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+                  "code": "sql-query"
+                }
+              ]
+            },
+            "meta": {
+              "profile": [
+                "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+              ]
+            },
+            "content": [
+              {
+                "contentType": "application/sql;dialect=duckdb",
+                "data": "U0VMRUNUIGoucGF0aWVudF9pZCwgQ09VTlQoKikgQVMgbiBGUk9NIGpvaW5lZCBqIEdST1VQIEJZIGoucGF0aWVudF9pZA=="
+              }
+            ],
+            "title": "Shared compose fixture \u00b7 summary",
+            "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+            "relatedArtifact": [
+              {
+                "type": "depends-on",
+                "label": "joined",
+                "resource": "https://example.org/SQLView/joined"
+              }
+            ]
+          },
+          {
+            "resourceType": "Library",
+            "id": "joined",
+            "url": "https://example.org/SQLView/joined",
+            "name": "joined",
+            "status": "active",
+            "type": {
+              "coding": [
+                {
+                  "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+                  "code": "sql-view"
+                }
+              ]
+            },
+            "meta": {
+              "profile": [
+                "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLView"
+              ]
+            },
+            "content": [
+              {
+                "contentType": "application/sql;dialect=duckdb",
+                "data": "U0VMRUNUIHAucGF0aWVudF9pZCwgcC5iaXJ0aF9kYXRlIEZST00gcGF0aWVudHMgcA=="
+              }
+            ],
+            "relatedArtifact": [
+              {
+                "type": "depends-on",
+                "label": "patients",
+                "resource": "https://example.org/ViewDefinition/patients"
+              }
+            ]
+          },
+          {
+            "name": "patients",
+            "resource": "Patient",
+            "select": [
+              {
+                "column": [
+                  {
+                    "name": "patient_id",
+                    "path": "id",
+                    "type": "string"
+                  },
+                  {
+                    "name": "birth_date",
+                    "path": "birthDate",
+                    "type": "date"
+                  }
+                ]
+              }
+            ],
+            "url": "https://example.org/ViewDefinition/patients"
+          }
+        ]
+      },
+      "dependencies": {
+        "https://example.org/ViewDefinition/patients": {
+          "name": "patients",
+          "resource": "Patient",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "patient_id",
+                  "path": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "birth_date",
+                  "path": "birthDate",
+                  "type": "date"
+                }
+              ]
+            }
+          ],
+          "url": "https://example.org/ViewDefinition/patients"
+        },
+        "https://example.org/SQLView/joined": {
+          "resourceType": "Library",
+          "id": "joined",
+          "url": "https://example.org/SQLView/joined",
+          "name": "joined",
+          "status": "active",
+          "type": {
+            "coding": [
+              {
+                "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+                "code": "sql-view"
+              }
+            ]
+          },
+          "meta": {
+            "profile": [
+              "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLView"
+            ]
+          },
+          "content": [
+            {
+              "contentType": "application/sql;dialect=duckdb",
+              "data": "U0VMRUNUIHAucGF0aWVudF9pZCwgcC5iaXJ0aF9kYXRlIEZST00gcGF0aWVudHMgcA=="
+            }
+          ],
+          "relatedArtifact": [
+            {
+              "type": "depends-on",
+              "label": "patients",
+              "resource": "https://example.org/ViewDefinition/patients"
+            }
+          ]
+        }
+      },
+      "expectedPlanLabels": [
+        "patients",
+        "joined"
+      ],
+      "expectedColumns": [
+        "patient_id",
+        "n"
+      ],
+      "expectedRows": [
+        [
+          "p1",
+          1
+        ],
+        [
+          "p2",
+          1
+        ]
+      ]
+    },
+    "sharedComposeFixture": {
+      "bundle": {
+        "resourceType": "Bundle",
+        "type": "collection",
+        "entry": [
+          {
+            "resourceType": "Library",
+            "id": "shared-compose-fixture-sharedcomposefixture",
+            "url": "https://example.org/SQLQuery/sharedComposeFixture",
+            "name": "sharedComposeFixtureSharedComposeFixture",
+            "status": "active",
+            "type": {
+              "coding": [
+                {
+                  "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+                  "code": "sql-query"
+                }
+              ]
+            },
+            "meta": {
+              "profile": [
+                "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+              ]
+            },
+            "content": [
+              {
+                "contentType": "application/sql;dialect=duckdb",
+                "data": "U0VMRUNUIHMucGF0aWVudF9pZCwgcy5uLCBvLmxvaW5jCkZST00gc3VtbWFyeSBzCkpPSU4gb2JzZXJ2YXRpb25zIG8gT04gby5vYnNfcGlkID0gJ1BhdGllbnQvJyB8fCBzLnBhdGllbnRfaWQKT1JERVIgQlkgcy5wYXRpZW50X2lk"
+              }
+            ],
+            "title": "Shared compose fixture \u00b7 sharedComposeFixture",
+            "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+            "relatedArtifact": [
+              {
+                "type": "depends-on",
+                "label": "patients",
+                "resource": "https://example.org/ViewDefinition/patients"
+              },
+              {
+                "type": "depends-on",
+                "label": "observations",
+                "resource": "https://example.org/ViewDefinition/observations"
+              },
+              {
+                "type": "depends-on",
+                "label": "joined",
+                "resource": "https://example.org/SQLView/joined"
+              },
+              {
+                "type": "depends-on",
+                "label": "summary",
+                "resource": "https://example.org/SQLView/summary"
+              }
+            ]
+          },
+          {
+            "resourceType": "Library",
+            "id": "joined",
+            "url": "https://example.org/SQLView/joined",
+            "name": "joined",
+            "status": "active",
+            "type": {
+              "coding": [
+                {
+                  "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+                  "code": "sql-view"
+                }
+              ]
+            },
+            "meta": {
+              "profile": [
+                "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLView"
+              ]
+            },
+            "content": [
+              {
+                "contentType": "application/sql;dialect=duckdb",
+                "data": "U0VMRUNUIHAucGF0aWVudF9pZCwgcC5iaXJ0aF9kYXRlIEZST00gcGF0aWVudHMgcA=="
+              }
+            ],
+            "relatedArtifact": [
+              {
+                "type": "depends-on",
+                "label": "patients",
+                "resource": "https://example.org/ViewDefinition/patients"
+              }
+            ]
+          },
+          {
+            "resourceType": "Library",
+            "id": "summary",
+            "url": "https://example.org/SQLView/summary",
+            "name": "summary",
+            "status": "active",
+            "type": {
+              "coding": [
+                {
+                  "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+                  "code": "sql-view"
+                }
+              ]
+            },
+            "meta": {
+              "profile": [
+                "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLView"
+              ]
+            },
+            "content": [
+              {
+                "contentType": "application/sql;dialect=duckdb",
+                "data": "U0VMRUNUIGoucGF0aWVudF9pZCwgQ09VTlQoKikgQVMgbiBGUk9NIGpvaW5lZCBqIEdST1VQIEJZIGoucGF0aWVudF9pZA=="
+              }
+            ],
+            "relatedArtifact": [
+              {
+                "type": "depends-on",
+                "label": "joined",
+                "resource": "https://example.org/SQLView/joined"
+              }
+            ]
+          },
+          {
+            "name": "patients",
+            "resource": "Patient",
+            "select": [
+              {
+                "column": [
+                  {
+                    "name": "patient_id",
+                    "path": "id",
+                    "type": "string"
+                  },
+                  {
+                    "name": "birth_date",
+                    "path": "birthDate",
+                    "type": "date"
+                  }
+                ]
+              }
+            ],
+            "url": "https://example.org/ViewDefinition/patients"
+          },
+          {
+            "name": "observations",
+            "resource": "Observation",
+            "select": [
+              {
+                "column": [
+                  {
+                    "name": "obs_pid",
+                    "path": "subject.reference",
+                    "type": "string"
+                  },
+                  {
+                    "name": "loinc",
+                    "path": "code.coding.first().code",
+                    "type": "string"
+                  }
+                ]
+              }
+            ],
+            "url": "https://example.org/ViewDefinition/observations"
+          }
+        ]
+      },
+      "dependencies": {
+        "https://example.org/ViewDefinition/patients": {
+          "name": "patients",
+          "resource": "Patient",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "patient_id",
+                  "path": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "birth_date",
+                  "path": "birthDate",
+                  "type": "date"
+                }
+              ]
+            }
+          ],
+          "url": "https://example.org/ViewDefinition/patients"
+        },
+        "https://example.org/ViewDefinition/observations": {
+          "name": "observations",
+          "resource": "Observation",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "obs_pid",
+                  "path": "subject.reference",
+                  "type": "string"
+                },
+                {
+                  "name": "loinc",
+                  "path": "code.coding.first().code",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "url": "https://example.org/ViewDefinition/observations"
+        },
+        "https://example.org/SQLView/joined": {
+          "resourceType": "Library",
+          "id": "joined",
+          "url": "https://example.org/SQLView/joined",
+          "name": "joined",
+          "status": "active",
+          "type": {
+            "coding": [
+              {
+                "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+                "code": "sql-view"
+              }
+            ]
+          },
+          "meta": {
+            "profile": [
+              "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLView"
+            ]
+          },
+          "content": [
+            {
+              "contentType": "application/sql;dialect=duckdb",
+              "data": "U0VMRUNUIHAucGF0aWVudF9pZCwgcC5iaXJ0aF9kYXRlIEZST00gcGF0aWVudHMgcA=="
+            }
+          ],
+          "relatedArtifact": [
+            {
+              "type": "depends-on",
+              "label": "patients",
+              "resource": "https://example.org/ViewDefinition/patients"
+            }
+          ]
+        },
+        "https://example.org/SQLView/summary": {
+          "resourceType": "Library",
+          "id": "summary",
+          "url": "https://example.org/SQLView/summary",
+          "name": "summary",
+          "status": "active",
+          "type": {
+            "coding": [
+              {
+                "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+                "code": "sql-view"
+              }
+            ]
+          },
+          "meta": {
+            "profile": [
+              "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLView"
+            ]
+          },
+          "content": [
+            {
+              "contentType": "application/sql;dialect=duckdb",
+              "data": "U0VMRUNUIGoucGF0aWVudF9pZCwgQ09VTlQoKikgQVMgbiBGUk9NIGpvaW5lZCBqIEdST1VQIEJZIGoucGF0aWVudF9pZA=="
+            }
+          ],
+          "relatedArtifact": [
+            {
+              "type": "depends-on",
+              "label": "joined",
+              "resource": "https://example.org/SQLView/joined"
+            }
+          ]
+        }
+      },
+      "expectedPlanLabels": [
+        "patients",
+        "observations",
+        "patients",
+        "joined",
+        "patients",
+        "joined",
+        "summary"
+      ],
+      "expectedColumns": [
+        "patient_id",
+        "n",
+        "loinc"
+      ],
+      "expectedRows": [
+        [
+          "p1",
+          1,
+          "8480-6"
+        ],
+        [
+          "p2",
+          1,
+          "8480-6"
+        ]
+      ]
+    }
+  }
+}
