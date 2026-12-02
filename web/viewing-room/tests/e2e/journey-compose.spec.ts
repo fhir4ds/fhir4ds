@@ -955,6 +955,28 @@ test.describe("SQLQuery composition — viewing room", () => {
     for (const box of await page.getByTestId("compose-depends-on").locator("input[type=checkbox]").all()) expect(await box.isChecked()).toBe(false);
   });
 
+  test("33b: with the mouse, the + button opens its menu and closes it again; a click elsewhere closes it too (VR-32)", async ({ page }) => {
+    await firstRun(page);
+    const add = page.getByTestId("compose-add");
+    const menu = page.getByTestId("compose-add-menu");
+    expect(await add.getAttribute("aria-expanded")).toBe("false");
+    await add.click();
+    await expect(menu).toBeVisible();
+    expect(await add.getAttribute("aria-expanded")).toBe("true");
+    // The same button closes it.
+    await add.click();
+    await expect(menu).toHaveCount(0);
+    expect(await add.getAttribute("aria-expanded")).toBe("false");
+    // And so does a click outside.
+    await add.click();
+    await expect(menu).toBeVisible();
+    await page.getByTestId("compose-tab-sql").click();
+    await expect(menu).toHaveCount(0);
+    // Nothing was added, and nothing ran.
+    await expect(composeTab(page, "VD", "view1")).toHaveCount(0);
+    await expect(runLine(page)).toHaveText("Ran SQLQuery · 66 rows");
+  });
+
   test("34: an SQLView on an SQLView, used by name (VR-34)", async ({ page }) => {
     await firstRun(page);
     // adults: built on the patients ViewDefinition.

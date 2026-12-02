@@ -127,12 +127,13 @@ export function ComposeEditor({ text, onChange, steps, onTargetChange, running, 
   });
 
   // The "+" menu: focus lands on its first item when it opens; a click
-  // outside closes it.
+  // outside closes it. The button itself is not "outside": its own click
+  // toggles (pointerdown would otherwise close and the click re-open).
   useEffect(() => {
     if (!menuOpen) return;
     firstMenuItem.current?.focus();
     const onPointer = (e: PointerEvent) => {
-      if (!(e.target instanceof Node) || !e.target.parentElement?.closest('[data-testid="compose-add-menu"]')) setMenuOpen(false);
+      if (!(e.target instanceof Element) || !e.target.closest('[data-testid="compose-add-root"]')) setMenuOpen(false);
     };
     window.addEventListener("pointerdown", onPointer);
     return () => window.removeEventListener("pointerdown", onPointer);
