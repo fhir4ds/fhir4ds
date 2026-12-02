@@ -100,11 +100,16 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   and bar say which; the pane header states the rule. Nothing in the composition path is
   shared with the View pane. The worker REFUSES a ViewDefinition view without `source`
   before anything runs — it is never defaulted.
-- **Three steps, one op** (`compose_sqlquery`, `stop_after`): GENERATE in Pyodide (text
-  only, `plan_sqlquery`/`plan_sqlquery_parts`), CREATE on duckdb-wasm (views stay in the
-  shared connection for inspection; retired labels are dropped), EXECUTE the body. The
-  logic is the shared reducer `web/shared/compose/composeSteps.ts`; the worker only binds
-  tables, the Pyodide handle and the engine.
+- **One Run button, the active tab is what runs (Amendment 2, 2026-12-02):** `compose-run`
+  runs the node of the tab that is active — the SQLQuery's rows or a view's — and
+  `compose-output-target` ("Ran <node> · N rows" / "<node> could not run", `data-run-seq`)
+  always names the node that ACTUALLY ran. A failed run keeps the last good rows. The three
+  steps (① Generate ② Create ③ Execute) and the counters are DETAIL in the Diagnostics tab
+  ("How this ran", always rendered, tab-hidden; never a diagnostic). The request carries
+  `target` (`readComposeTarget`, typed `ComposeRequestInvalid` at the worker boundary); the
+  MeasureReports check stays document-wide (B-4). The step logic is the shared reducer
+  `web/shared/compose/composeSteps.ts` (`stop_after` stays in the protocol); the worker only
+  binds tables, the Pyodide handle and the engine.
 - **Cache rule (`web/shared/compose/composeCache.ts`, plan §6.6):** generated SQL per
   top-level view block and per query, keyed by the exact canonical JSON of every input
   (Library + dependency map + table mapping), namespaced by wheel hash+version and
