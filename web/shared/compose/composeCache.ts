@@ -83,7 +83,10 @@ export function canonical(value: unknown): string {
 function sortDeep(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(sortDeep);
-  const out: Json = {};
+  // A null-prototype object: an own key literally named "__proto__" (JSON.parse
+  // creates those) must become an own property here too, not reassign the
+  // prototype — otherwise two different documents would share one key.
+  const out: Json = Object.create(null);
   for (const key of Object.keys(value as Json).sort()) {
     const item = (value as Json)[key];
     if (item !== undefined) out[key] = sortDeep(item);

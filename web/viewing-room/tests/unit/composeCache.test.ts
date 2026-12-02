@@ -38,6 +38,18 @@ describe("canonical()", () => {
     expect(canonical({ a: 1, b: undefined })).toBe('{"a":1}');
   });
 
+  it("keeps an own key named __proto__ (JSON.parse creates it) — two different documents never share a key", () => {
+    // JSON.parse gives the object an OWN "__proto__" data property; JSON.stringify
+    // (what Python receives) emits it. A plain-object rebuild would silently
+    // reassign the prototype instead and drop the key — a false hit.
+    const withProto = JSON.parse('{"resource":"Patient","__proto__":{"x":1},"select":[]}') as Record<string, unknown>;
+    const without = JSON.parse('{"resource":"Patient","select":[]}') as Record<string, unknown>;
+    expect(JSON.stringify(withProto)).toContain("__proto__");
+    expect(canonical(withProto)).toContain("__proto__");
+    expect(canonical(without)).not.toContain("__proto__");
+    expect(canonical(withProto)).not.toBe(canonical(without));
+  });
+
   it("is an exact text, not a digest: different inputs, different strings", () => {
     expect(canonical(["vd", "x", 1])).not.toBe(canonical(["vd", "x", "1"]));
   });
