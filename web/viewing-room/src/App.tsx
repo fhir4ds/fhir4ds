@@ -176,8 +176,12 @@ export default function App() {
     // · Execute) up to `stopAfter`; everything else is one flatten.
     if (isComposeDocument(vd)) {
       // A build that cannot compose says so once, up front — it never shows
-      // an empty table (INV-4).
-      if (bootRef.current.compose && !bootRef.current.compose.ok) {
+      // an empty table (INV-4). The capability is UNKNOWN until boot
+      // answers, and the initial sample auto-run fires long before that
+      // (the sample fetch is milliseconds, the boot is tens of seconds), so
+      // the guard refuses unless compose is affirmatively OK; the "run once
+      // when ready" effect below re-fires the run after boot.
+      if (!bootRef.current.compose?.ok) {
         setRun((r) => ({ ...r, running: false }));
         return;
       }
