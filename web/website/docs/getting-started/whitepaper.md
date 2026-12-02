@@ -16,7 +16,7 @@ FHIR4DS represents a paradigm shift in clinical quality measurement and populati
 |--------|-----------------|
 | **Execution Speed** | **~6.9ms median** per patient on DuckDB 2.0.0 across the 2025 QI-Core benchmark suite (mean ~15ms — a small heavy tail of complex measures inflates it; the median is the representative figure) |
 | **Throughput Advantage** | **~83× faster (median)** than the Java Clinical Reasoning engine on shared successful measures (DuckDB 2.0.0; DuckDB 1.5.6 footnote: ~4.5ms median, ~131×) |
-| **Standards Compliance** | **100%** across CQL (1,706), FHIRPath (935), SQL-on-FHIR v2 (144), and DQM (47 QI-Core + 73 US-Core) |
+| **Standards Compliance** | **CQL 2,036 / 2,043** (7 documented fixture cells), **FHIRPath 1,038 / 1,038**, **SQL-on-FHIR v2 144 / 144**, **DQM 47 QI-Core + 74 US-Core** (both 100%) |
 | **Auditability** | Full per-expression evidence narratives |
 | **Infrastructure** | **Zero-server** — runs in notebooks or browser (WASM) |
 | **Scale** | Vectorized execution handles 100k+ patients with ease |
@@ -63,12 +63,12 @@ Phase 1 and 2 are **pre-compilation steps** that happen once per library version
 
 FHIR4DS is built for production healthcare environments where accuracy is non-negotiable.
 
-- **CQL Spec Compliance**: 100% compliance across 1,706 tests.
-- **FHIRPath Spec Compliance**: 100% compliance across 935 tests.
+- **CQL Spec Compliance**: 2,036 of 2,043 official tests. The seven remaining cells are documented fixture issues (three assert a static error the engine evaluates, four are pre-2.0 fixtures).
+- **FHIRPath Spec Compliance**: 100% compliance across 1,038 tests.
 - **SQL-on-FHIR v2 Compliance**: 100% compliance across 144 tests.
 - **2025 QI-Core suite**: 47/47 CMS eCQMs pass.
-- **2025 US-Core suite**: 73/73 CMS eCQMs pass.
-- **Clinical Accuracy**: Tested against both official 2025 measure corpora — 47 2025 QI-Core CMS eCQMs and 73 2025 US-Core CMS eCQMs. Every measure in both suites achieves a 100% pass rate (4 QI-Core measures have known upstream test data issues that affect all conformant engines equally).
+- **2025 US-Core suite**: 74/74 CMS eCQMs pass.
+- **Clinical Accuracy**: Tested against both official 2025 measure corpora — 47 QI-Core CMS eCQMs and 74 US-Core CMS eCQMs. Every measure in both suites achieves a 100% pass rate.
 
 ---
 
