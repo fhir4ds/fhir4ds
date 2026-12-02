@@ -90,3 +90,38 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
 (cycles 1-3), `FEATURE_CLEANROOM_MEASURE_REPORTS.md`,
 `FEATURE_CLEANROOM_TEST_DATA_AUTHORING.md`,
 `FEATURE_CLEANROOM_WORKBENCH_REORG.md`.
+
+## SQLQuery composition (2026-12-01, FEATURE_SQLQUERY_COMPOSITION_BROWSER)
+
+- **Doctrine, restated:** Views-drawer *ViewDefinitions* run over MeasureReports ONLY
+  (`ViewPane.tsx`) — unchanged. A *SQLQuery composition* (`SqlQueryPane.tsx`, entry
+  `kind: "sqlquery"`) is a SEPARATE kind in the same drawer. Every view STATES its source
+  (`dataset` = the loaded `resources` table, `measureReports` = the CQL's output); the tab
+  and bar say which; the pane header states the rule. Nothing in the composition path is
+  shared with the View pane. The worker REFUSES a ViewDefinition view without `source`
+  before anything runs — it is never defaulted.
+- **Three steps, one op** (`compose_sqlquery`, `stop_after`): GENERATE in Pyodide (text
+  only, `plan_sqlquery`/`plan_sqlquery_parts`), CREATE on duckdb-wasm (views stay in the
+  shared connection for inspection; retired labels are dropped), EXECUTE the body. The
+  logic is the shared reducer `web/shared/compose/composeSteps.ts`; the worker only binds
+  tables, the Pyodide handle and the engine.
+- **Cache rule (`web/shared/compose/composeCache.ts`, plan §6.6):** generated SQL per
+  top-level view block and per query, keyed by the exact canonical JSON of every input
+  (Library + dependency map + table mapping), namespaced by wheel hash+version and
+  `engineGeneration()`. A view is reused only if the engine map holds (label, block key)
+  with the view's exact statement AND the engine answers its column probe. Rows are never
+  cached; the query always runs; nothing is persisted. On any surprise the run is
+  uncacheable and Python plans it in full. **A stale hit is a silent-wrong-answer defect** —
+  if you add an input the planner reads, add it to the key (`computeKeys`) and a row to
+  `web/viewing-room/tests/unit/composeCache.test.ts`.
+- **MeasureReports:** absent (measure never evaluated) → the run FAILS
+  (`sqlquery-reports-missing`); never an empty table. Stale (CQL text or dataset changed
+  since the evaluation, see `reportsProvenance` in `App.tsx`) → the run succeeds with the
+  `sqlquery-reports-stale` banner. The reports table (`__cleanroom_compose_reports`) is
+  re-staged on every run that needs it.
+- `+SQL` is disabled with the reason when the installed wheel lacks the planner (boot probe
+  → `capabilities.compose`). `web/cql-cleanroom/vite.config.ts` no longer falls back to a
+  hardcoded wheel name: no wheel in `public/` fails the build.
+- Journeys: `tests/e2e/journey-compose.spec.ts` (run with the temporary
+  `playwright.compose.config.ts` when 5176 is held). Shared unit tests live in
+  `web/viewing-room/tests/unit/compose*.test.ts` (one copy for both apps).
