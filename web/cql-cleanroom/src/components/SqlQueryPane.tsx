@@ -21,12 +21,14 @@
  * dataset changed since the evaluation, the run succeeds and a banner says
  * the reports are older than the CQL.
  *
- * The three steps — Generate · Create · Execute — are each observable here,
- * with a "run to here" action, a status, and one cache report line
- * (`compose-cache-report`: reused / regenerated / planner calls / CREATE
- * statements — counters, never a clock). The document text is the single
- * source of truth (edits persist through `onChange`); the run recomputes
- * after the text or the reports change (settings recalc delay).
+ * ONE Run button (feature plan §6.7, Amendment 2): the tab that is active
+ * is the node that runs — the SQLQuery, or a view — and the output is THAT
+ * node's rows; the run line (`compose-output-target`) always names the node
+ * that actually ran. The three steps and the cache counters are detail: they
+ * live in the Diagnostics tab ("How this ran", always rendered, hidden by
+ * the tab). The document text is the single source of truth (edits persist
+ * through `onChange`); the run recomputes after the text, the reports or the
+ * active tab's node change (settings recalc delay).
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -42,9 +44,10 @@ import {
   type ComposeSource,
   type ComposeView,
 } from "../../../shared/compose/composeDocument";
-import { composeReportLine, type ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
+import type { ComposeTarget } from "../../../shared/compose/composeSteps";
+import { HOW_IT_RAN_TITLE, howItRan, NOT_RUN_YET } from "../../../shared/compose/composeReport";
 import { workerRequest } from "./BootOverlay";
-import type { ComposeSqlQueryResult, ReportsProvenance, StopAfter } from "../lib/protocol";
+import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
 
 export interface SqlQueryPaneProps {
   /** The stored composition (`entry.resource` is the ComposeDocument). */
@@ -79,9 +82,10 @@ export function parseComposeLeniently(resource: Record<string, unknown> | null):
     : null;
 }
 
-/** "ok" | "failed" | "not_run" — the machine value journeys read; the label is for people. */
-const statusOf = (status: string | undefined) => (status === "ok" || status === "failed" ? status : "not_run");
-const statusLabel = (status: string | undefined) => statusOf(status).replace("_", " ");
+/** The node a tab stands for: the SQLQuery, or the view at document index `i`. */
+const tabTarget = (key: PartKey): ComposeTarget =>
+  key === "sql" ? { kind: "sqlquery" } : { kind: "view", index: Number(key.split(":")[1]) };
+const targetLabel = (target: ComposeTarget, views: ComposeView[]) => (target.kind === "sqlquery" ? "SQLQuery" : String(views[target.index]?.label ?? ""));
 
 export function SqlQueryPane({ entry, measureReports, reportsProvenance, composeUnavailable, onChange, recalcMs, connected = false, onBusy }: SqlQueryPaneProps) {
   const doc = useMemo(() => parseComposeLeniently(entry.resource), [entry.resource]);
@@ -104,8 +108,11 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
 
   const views = doc?.views ?? [];
 
-  // Recompute after the document or the reports change (settings recalc
-  // delay); never two runs at once.
+  // The active tab is the node a run targets (owner: "it just follows
+  // whichever tab is active"); the re-run an edit triggers uses it too.
+  const target = tabTarget(active);
+  // Recompute after the document, the reports or the target change (settings
+  // recalc delay); never two runs at once.
   const docJson = entry.resource ? JSON.stringify(entry.resource) : "";
   const busyRef = useRef(false);
   const measureReportsJson = useMemo(() => JSON.stringify(measureReports ?? []), [measureReports]);
@@ -120,9 +127,9 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
     }, recalcMs);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docJson, measureReportsJson, canAutoRun, recalcMs]);
+  }, [docJson, measureReportsJson, canAutoRun, recalcMs, target.kind, target.kind === "view" ? target.index : -1]);
 
-  async function run(stopAfter: StopAfter = "execute") {
+  async function run() {
     if (!doc || connected || composeUnavailable) return;
     busyRef.current = true;
     onBusy?.(true);
@@ -131,22 +138,24 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
       const resp = await workerRequest({
         type: "compose_sqlquery",
         compose: doc,
-        stop_after: stopAfter,
+        stop_after: "execute",
+        target,
         composition_id: entry.id,
         measure_reports: { reports: measureReports, provenance: reportsProvenance },
       });
       const env = JSON.parse((resp as { envelope: string }).envelope) as ComposeSqlQueryResult;
-      setResult(env);
+      // A failed run never yields an empty table: the last good rows stay (plan §6.7 e);
+      // the run line says which node could not run.
+      setResult((last) => (env.rows || !last?.rows ? env : { ...env, rows: last.rows, columns: last.columns }));
       setRunSeq((n) => n + 1);
-      // A Generate- or Create-only run leaves the output tab where it is:
-      // the table keeps the last Execute's rows (the last good result).
-      if (stopAfter === "execute") setOutputTab(env.ok ? "table" : "diagnostics");
+      setOutputTab(env.ok ? "table" : "diagnostics");
       if (!env.ok) {
         setError(env.diagnostics?.map((d) => d.message).join("; ") ?? "composition failed");
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      setResult(null);
+      // The last good rows stay; only this run's detail is cleared.
+      setResult((last) => (last ? { ...last, ok: false, diagnostics: [{ code: "worker_error", severity: "error", message: e instanceof Error ? e.message : String(e) }] } : last));
     } finally {
       busyRef.current = false;
       onBusy?.(false);
@@ -227,15 +236,15 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
   const diagnostics = result?.diagnostics ?? [];
   const errors = diagnostics.filter((d) => d.severity === "error");
   const warnings = diagnostics.filter((d) => d.severity !== "error");
-  const steps: ComposeStepsEnvelope | null = result;
   const generate = result?.steps.generate;
-  const create = result?.steps.create;
-  const createSummary = (() => {
-    if (!create || create.status === "not_run") return null;
-    const distinct = new Map<string, string[]>();
-    for (const c of create.created) if (!distinct.has(c.label)) distinct.set(c.label, c.columns);
-    return [...distinct.entries()];
-  })();
+  const ran = result ? howItRan(result) : null;
+  // The run line names the node that ACTUALLY ran (from the envelope), never the tab open now.
+  const ranStatus = !result ? "not_run" : result.ok ? "ok" : "failed";
+  const runLine = !result
+    ? NOT_RUN_YET
+    : result.ok
+      ? `Ran ${result.steps.execute.target_label} · ${result.steps.execute.row_count} rows`
+      : `${result.steps.execute.target_label} could not run`;
   const sourceOf = (view: ComposeView): string => (isSqlView(view) ? "SQLView (built on other views)" : SOURCE_LABELS[view.source ?? "dataset"]);
 
   return (
@@ -251,12 +260,16 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
           </button>
           <button
             type="button"
-            data-testid="sqlquery-run"
+            data-testid="compose-run"
             onClick={() => void run()}
             disabled={connected || !!composeUnavailable}
-            title={connected ? "SQLQuery composition runs in the browser, not on a connected server" : "Run the whole composition (Generate, Create, Execute)"}
+            title={
+              connected
+                ? "SQLQuery composition runs in the browser, not on a connected server"
+                : "Run the composition for the tab you are on: the SQLQuery, or that view. The steps it took are in Diagnostics."
+            }
           >
-            Run
+            Run · {targetLabel(target, views)}
           </button>
           <button
             type="button"
@@ -307,61 +320,23 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
           SQLQuery composition runs in the browser. It is not available while the Cleanroom is connected to a server.
         </div>
       )}
-      <div className="sqlquery-steps" role="group" aria-label="Composition steps" data-testid="sqlquery-steps">
-        {(["generate", "create", "execute"] as StopAfter[]).map((step, i) => (
-          <button
-            type="button"
-            key={step}
-            className="sqlquery-step"
-            data-testid={`sqlquery-step-${step}`}
-            data-status={statusOf(result?.steps[step].status)}
-            disabled={connected || !!composeUnavailable}
-            onClick={() => void run(step)}
-            title={
-              step === "generate"
-                ? "Run to Generate: pure Python in Pyodide turns each view into a CREATE VIEW statement plus the query. Nothing touches the engine."
-                : step === "create"
-                  ? "Run to Create: DuckDB-WASM applies the generated statements and reports the views it holds, with their columns."
-                  : "Run to Execute: the query runs over those views."
-            }
-          >
-            <span>{["①", "②", "③"][i]}</span> {step[0].toUpperCase() + step.slice(1)}
-            <span className="sqlquery-step-state">{statusLabel(result?.steps[step].status)}</span>
-          </button>
-        ))}
-      </div>
-      <div
-        className="sqlquery-cache-report"
-        data-testid="compose-cache-report"
-        data-first-run={steps ? String(steps.cache.first_run) : undefined}
-        data-run-seq={runSeq}
-      >
-        {composeReportLine(steps)}
+      <div className="compose-run-bar">
+        <div
+          className="compose-output-target"
+          role="status"
+          data-testid="compose-output-target"
+          data-run-seq={runSeq}
+          data-status={ranStatus}
+          data-target={result?.steps.execute.target_label ?? "SQLQuery"}
+        >
+          {runLine}
+        </div>
       </div>
       {generate?.status === "failed" ? (
         <div className="pane-error" role="alert" data-testid="sqlquery-generate-error">
           {generate.failed?.error_type ?? "Error"}: {result?.diagnostics[0]?.message}
         </div>
       ) : null}
-      {create && create.status !== "not_run" ? (
-        <details className="sqlquery-create-list" data-testid="sqlquery-create-list">
-          <summary data-testid="sqlquery-create-summary">
-            DuckDB-WASM holds {createSummary?.length ?? 0} views{create.reused.length ? ` · ${create.reused.length} verified present` : ""}
-            {create.create_statements ? ` · ${create.create_statements} created` : ""} · dropped {create.dropped.length}
-          </summary>
-          <ul>
-            {(createSummary ?? []).map(([label, columns]) => (
-              <li key={label}>
-                <strong>{label}</strong> ({columns.length}): {columns.join(", ")}
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : (
-        <span className="sqlquery-create-summary" data-testid="sqlquery-create-summary">
-          {create ? "" : "Create has not run — no view is in the engine yet."}
-        </span>
-      )}
       <div className="sqlquery-tabs" role="tablist" aria-label="Composition parts" data-testid="sqlquery-tabs">
         <button
           type="button"
@@ -471,56 +446,97 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
           ))}
         </div>
         <div className="sqlquery-output-body" data-testid={`sqlquery-out-${outputTab}`}>
-          {outputTab === "table" ? (
-            result?.ok && result.rows ? (
-              <div className="results-table-wrap">
-                <table className="results-table" data-testid="sqlquery-table">
-                  <thead>
-                    <tr>
+          {/* Every tab's body is always rendered and hidden by the tab, so the run detail stays assertable. */}
+          <div hidden={outputTab !== "table"}>
+          {result?.rows ? (
+            <div className="results-table-wrap">
+              <table className="results-table" data-testid="sqlquery-table">
+                <thead>
+                  <tr>
+                    {(result.columns ?? []).map((c) => (
+                      <th key={c}>{c}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.rows.map((row, i) => (
+                    <tr key={i}>
                       {(result.columns ?? []).map((c) => (
-                        <th key={c}>{c}</th>
+                        <td key={c}>{row[c] === null || row[c] === undefined ? "" : String(row[c])}</td>
                       ))}
                     </tr>
-                  </thead>
-                  <tbody>
-                    {result.rows.map((row, i) => (
-                      <tr key={i}>
-                        {(result.columns ?? []).map((c) => (
-                          <td key={c}>{row[c] === null || row[c] === undefined ? "" : String(row[c])}</td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="pane-empty">{errors.length ? "The composition did not run — see Diagnostics." : `Run the ${targetLabel(target, views)} to see its rows.`}</div>
+          )}
+          </div>
+          <div hidden={outputTab !== "sql"}>
+          {result?.sql ? (
+            <pre className="sqlquery-sql" data-testid="sqlquery-sql">
+              {result.sql}
+            </pre>
+          ) : (
+            <div className="pane-empty">The SQL shows once the composition has generated.</div>
+          )}
+          </div>
+          <div hidden={outputTab !== "diagnostics"}>
+          {diagnostics.length ? (
+            <ul className="sqlquery-diagnostics" data-testid="sqlquery-diagnostics">
+              {diagnostics.map((d, i) => (
+                <li key={i} className={d.severity === "error" ? "pane-error" : "sqlquery-warning"}>
+                  <strong>{d.severity}</strong> {d.message}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="pane-empty">{warnings.length === 0 && result?.ok ? "No diagnostics." : "No diagnostics yet."}</div>
+          )}
+          <section className="compose-how-it-ran" data-testid="compose-how-it-ran" aria-label={HOW_IT_RAN_TITLE}>
+            <h3>{HOW_IT_RAN_TITLE}</h3>
+            {!ran ? (
+              <p className="compose-run-note">{NOT_RUN_YET}</p>
             ) : (
-              <div className="pane-empty">
-                {errors.length ? "The composition did not run — see Diagnostics." : "Run the composition to see its rows."}
-              </div>
-            )
-          ) : null}
-          {outputTab === "sql" ? (
-            result?.sql ? (
-              <pre className="sqlquery-sql" data-testid="sqlquery-sql">
-                {result.sql}
-              </pre>
-            ) : (
-              <div className="pane-empty">The SQL shows once the composition has generated.</div>
-            )
-          ) : null}
-          {outputTab === "diagnostics" ? (
-            diagnostics.length ? (
-              <ul className="sqlquery-diagnostics" data-testid="sqlquery-diagnostics">
-                {diagnostics.map((d, i) => (
-                  <li key={i} className={d.severity === "error" ? "pane-error" : "sqlquery-warning"}>
-                    <strong>{d.severity}</strong> {d.message}
-                  </li>
+              <>
+                <div className="compose-run-step" data-testid="compose-step-generate" data-status={ran.generate.status}>
+                  {ran.generate.line}
+                </div>
+                {ran.createSql.map((v) => (
+                  <pre className="compose-create-sql" data-testid={`compose-create-sql-${v.label}`} key={v.label}>
+                    {v.create_sql}
+                  </pre>
                 ))}
-              </ul>
-            ) : (
-              <div className="pane-empty">{warnings.length === 0 && result?.ok ? "No diagnostics." : "No diagnostics yet."}</div>
-            )
-          ) : null}
+                <div className="compose-run-step" data-testid="compose-step-create" data-status={ran.create.status}>
+                  {ran.create.line}
+                </div>
+                {ran.create.status === "not_run" ? (
+                  <span className="sqlquery-create-summary" data-testid="sqlquery-create-summary">
+                    {ran.create.summary}
+                  </span>
+                ) : (
+                  <details className="sqlquery-create-list" data-testid="sqlquery-create-list">
+                    <summary data-testid="sqlquery-create-summary">{ran.create.summary}</summary>
+                    <ul>
+                      {ran.create.held.map((v) => (
+                        <li key={v.label}>
+                          <strong>{v.label}</strong> ({v.columns.length}): {v.columns.join(", ")}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <div className="compose-run-step" data-testid="compose-step-execute" data-status={ran.execute.status}>
+                  {ran.execute.line}
+                </div>
+                <div className="sqlquery-cache-report" data-testid="compose-cache-report" data-first-run={String(ran.firstRun)} data-run-seq={runSeq}>
+                  {ran.report}
+                </div>
+              </>
+            )}
+          </section>
+          </div>
         </div>
       </div>
     </section>

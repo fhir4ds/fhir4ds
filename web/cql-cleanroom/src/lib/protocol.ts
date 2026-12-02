@@ -14,6 +14,7 @@
 
 import type { ComposeDocument } from "../../../shared/compose/composeDocument";
 import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
+import { readComposeTarget, type ComposeTarget } from "../../../shared/compose/composeSteps";
 export const ENVELOPE_SCHEMA = 1;
 
 export type Severity = "error" | "warning" | "info";
@@ -267,6 +268,8 @@ export interface ComposeCapability {
 }
 
 export type StopAfter = "generate" | "create" | "execute";
+export type { ComposeTarget };
+export { readComposeTarget };
 
 /** Default MeasureReport flatten ViewDefinition (capability twin). */
 export const DEFAULT_MEASURE_REPORT_VIEW: Record<string, unknown> = {
@@ -428,6 +431,8 @@ export type WorkerRequest =
       type: "compose_sqlquery";
       compose: ComposeDocument;
       stop_after: StopAfter;
+      /** The node that runs — the tab the user is on (plan §6.7); checked at the worker boundary. */
+      target: ComposeTarget;
       composition_id: string;
       measure_reports: MeasureReportsRequest;
     };

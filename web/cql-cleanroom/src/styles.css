@@ -2429,52 +2429,50 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   border-bottom: 1px solid var(--border, #334155);
 }
 
-.sqlquery-steps {
+.compose-run-bar {
   display: flex;
-  gap: 6px;
-  padding: 6px 10px 2px;
+  align-items: center;
+  gap: 10px;
   flex: none;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 
-button.sqlquery-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  background: var(--bg, #0f172a);
-  border: 1px solid var(--border, #334155);
-  color: inherit;
+button.compose-run {
+  flex: none;
+  padding: 3px 12px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: var(--bg);
   font: inherit;
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
 
-button.sqlquery-step:disabled {
+button.compose-run:disabled {
   cursor: default;
-  opacity: 0.85;
+  opacity: 0.6;
 }
 
-.sqlquery-step-state {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: rgba(148, 163, 184, 0.2);
+.compose-output-target {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-button.sqlquery-step[data-status="ok"] .sqlquery-step-state {
-  background: rgba(22, 163, 74, 0.28);
-  color: #86efac;
+.compose-output-target[data-status="ok"] {
+  color: var(--text);
 }
 
-button.sqlquery-step[data-status="failed"] {
-  border-color: var(--err, #ef4444);
-}
-
-button.sqlquery-step[data-status="failed"] .sqlquery-step-state {
-  background: rgba(220, 38, 38, 0.3);
-  color: #fca5a5;
+.compose-output-target[data-status="failed"] {
+  color: var(--err);
 }
 
 .sqlquery-cache-report,
@@ -2522,4 +2520,50 @@ button.sqlquery-step[data-status="failed"] .sqlquery-step-state {
   font-size: 10px;
   opacity: 0.75;
   margin-left: 4px;
+}
+
+/* "How this ran" (Diagnostics tab, feature plan §6.7 d): information, not a diagnostic. */
+.compose-how-it-ran {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.compose-how-it-ran h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.compose-run-step {
+  padding: 2px 0;
+  font-family: var(--mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compose-run-step[data-status="failed"] {
+  color: var(--err);
+}
+
+.compose-create-sql {
+  margin: 2px 0 2px 14px;
+  padding: 4px 6px;
+  max-height: 7em;
+  overflow: auto;
+  font-family: var(--mono, monospace);
+  font-size: 10px;
+  white-space: pre;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+}
+
+.compose-run-note {
+  margin: 0;
 }

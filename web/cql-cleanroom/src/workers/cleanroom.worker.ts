@@ -37,7 +37,7 @@ import {
 } from "../../../shared/compose/composeDocument";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
-import { composeFailure, runComposeSteps, type ComposeEngine } from "../../../shared/compose/composeSteps";
+import { composeFailure, readComposeTarget, runComposeSteps, type ComposeEngine, type ComposeTarget } from "../../../shared/compose/composeSteps";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -188,7 +188,19 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
       // SQLQuery composition as three reported steps: GENERATE in Pyodide
       // (text only), CREATE on duckdb-wasm (the dataset's `resources` table
       // and a table staged from the session's MeasureReports), EXECUTE.
-      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id);
+      // The target is checked here, at the worker boundary, against the document it runs.
+      const target = readComposeTarget(msg.target, msg.compose.views.length);
+      if (typeof target === "string") {
+        return {
+          id: msg.id,
+          type: msg.type,
+          ok: true,
+          envelope: JSON.stringify(
+            composeFailure({ stop_after: msg.stop_after, wheel: wheelTag(), engine_generation: engineGeneration(), error_type: "ComposeRequestInvalid", code: "compose_request_invalid", message: target }),
+          ),
+        } as WorkerResponse;
+      }
+      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id, target);
       return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
     }
     case "evaluate_snippet":
@@ -708,9 +720,12 @@ async function composeAndRun(
   measureReports: MeasureReportsRequest,
   stopAfter: StopAfter,
   compositionId: string,
+  target: ComposeTarget,
 ): Promise<ComposeSqlQueryResult> {
+  // The failure envelope names the node that could not run, like a successful one does.
+  const targetLabel = target.kind === "view" ? String(doc.views[target.index]?.label) : "SQLQuery";
   const failure = (error_type: string, code: string, message: string, reports?: { missing: boolean; stale: boolean }) =>
-    composeFailure({ stop_after: stopAfter, wheel: wheelTag(), engine_generation: engineGeneration(), error_type, code, message, reports });
+    composeFailure({ stop_after: stopAfter, wheel: wheelTag(), engine_generation: engineGeneration(), error_type, code, message, reports, target, target_label: targetLabel });
 
   const problem = validateComposeDocument(doc);
   if (problem) return failure("ComposeDocumentInvalid", "compose_invalid", problem);
@@ -748,6 +763,7 @@ async function composeAndRun(
   const envelope: ComposeSqlQueryResult = await runComposeSteps({
     stop_after: stopAfter,
     composition_id: compositionId,
+    target,
     library: composeToLibrary(doc),
     deps: composeDependencies(doc),
     tables,

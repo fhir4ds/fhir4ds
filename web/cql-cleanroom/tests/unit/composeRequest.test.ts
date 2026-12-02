@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { readMeasureReportsRequest } from "../../src/lib/protocol";
+import { readComposeTarget, readMeasureReportsRequest } from "../../src/lib/protocol";
 
 const evaluated = {
   reports: [{ resourceType: "MeasureReport", id: "p1" }],
@@ -55,5 +55,23 @@ describe("readMeasureReportsRequest", () => {
     for (const provenance of [1, "x", [], {}, { evaluated_at: "t" }, { stale: false }, { evaluated_at: 1, stale: false }, { evaluated_at: "t", stale: "no" }]) {
       expect(readMeasureReportsRequest({ reports: [], provenance })).toMatch(/provenance must be \{ evaluated_at, stale \} or null; got /);
     }
+  });
+});
+
+/** `target` of a compose request (plan §6.7 a): the node that runs, checked against the document. */
+describe("readComposeTarget", () => {
+  it("accepts the two shapes", () => {
+    expect(readComposeTarget({ kind: "sqlquery" }, 2)).toEqual({ kind: "sqlquery" });
+    expect(readComposeTarget({ kind: "view", index: 1 }, 2)).toEqual({ kind: "view", index: 1 });
+  });
+
+  it("names the problem for an index out of range, a non-integer index, and a target that is neither shape", () => {
+    expect(readComposeTarget({ kind: "view", index: 2 }, 2)).toMatch(/^target must be .* — index 2 is outside 0\.\.1\.$/);
+    expect(readComposeTarget({ kind: "view", index: -1 }, 2)).toMatch(/index -1 is outside 0\.\.1/);
+    expect(readComposeTarget({ kind: "view", index: 1.5 }, 2)).toMatch(/index must be an integer; got 1\.5/);
+    expect(readComposeTarget({ kind: "view" }, 2)).toMatch(/index must be an integer; got undefined/);
+    expect(readComposeTarget({ kind: "query" }, 2)).toMatch(/kind must be "sqlquery" or "view"/);
+    expect(readComposeTarget("patients", 2)).toMatch(/^target must be .* — got "patients"\.$/);
+    expect(readComposeTarget(undefined, 2)).toMatch(/got undefined/);
   });
 });
