@@ -28,72 +28,9 @@ import {
   type ComposeSqlView,
   type ComposeView,
 } from "../../../shared/compose/composeDocument";
+import { FIXTURE_DOCUMENT } from "./composeTestKit";
 
 const FIXTURE_PATH = fileURLToPath(new URL("../../../shared/compose/__fixtures__/compose-fixture.json", import.meta.url));
-
-/**
- * Four top-level entries, both kinds, a chain of depth 2:
- * `summary → joined → patients`, plus `observations` beside it.
- */
-export const FIXTURE_DOCUMENT: ComposeDocument = {
-  compose: 1,
-  name: "Shared compose fixture",
-  description: "One artifact read by vitest and pytest: two ViewDefinitions, two SQLViews, one query.",
-  sql: [
-    "SELECT s.patient_id, s.n, o.loinc",
-    "FROM summary s",
-    "JOIN observations o ON o.obs_pid = 'Patient/' || s.patient_id",
-    "ORDER BY s.patient_id",
-  ].join("\n"),
-  views: [
-    {
-      label: "patients",
-      resource: "https://example.org/ViewDefinition/patients",
-      viewDefinition: {
-        name: "patients",
-        resource: "Patient",
-        select: [
-          {
-            column: [
-              { name: "patient_id", path: "id", type: "string" },
-              { name: "birth_date", path: "birthDate", type: "date" },
-            ],
-          },
-        ],
-      },
-    },
-    {
-      label: "observations",
-      resource: "https://example.org/ViewDefinition/observations",
-      viewDefinition: {
-        name: "observations",
-        resource: "Observation",
-        select: [
-          {
-            column: [
-              { name: "obs_pid", path: "subject.reference", type: "string" },
-              { name: "loinc", path: "code.coding.first().code", type: "string" },
-            ],
-          },
-        ],
-      },
-    },
-    {
-      kind: "sqlView",
-      label: "joined",
-      resource: "https://example.org/SQLView/joined",
-      sql: "SELECT p.patient_id, p.birth_date FROM patients p",
-      dependsOn: ["patients"],
-    },
-    {
-      kind: "sqlView",
-      label: "summary",
-      resource: "https://example.org/SQLView/summary",
-      sql: "SELECT j.patient_id, COUNT(*) AS n FROM joined j GROUP BY j.patient_id",
-      dependsOn: ["joined"],
-    },
-  ],
-};
 
 /** Every canonical in the fixture reads the same table (the pytest's `resources`). */
 export const FIXTURE_TABLE = "resources";

@@ -1,0 +1,442 @@
+/**
+ * The three steps — GENERATE, CREATE, EXECUTE — over an injected planner and
+ * engine: the exact SQL handed to the engine, and the stale-hit matrix rows
+ * that are about what the ENGINE holds (plan §6.6 d, §8.5, §8.2
+ * "composeSteps.test.ts").
+ *
+ * Invariant under test (INV-10): after every change below, the envelope the
+ * CACHED run returns equals what a COLD run of the changed document returns
+ * (views, sql, created[{label, columns}], rows); only the report fields
+ * differ. The fake engine answers the query with the stored view text, so a
+ * stale definition would be a visible row difference.
+ */
+
+import { describe, expect, it } from "vitest";
+import { ComposeCache } from "../../../shared/compose/composeCache";
+import { runComposeSteps } from "../../../shared/compose/composeSteps";
+import type { ComposeDocument, ComposeSqlView } from "../../../shared/compose/composeDocument";
+import { composeDependencies, composeToLibrary } from "../../../shared/compose/composeDocument";
+import { answer, clone, createStatements, FakeEngine, FIXTURE_DOCUMENT, fixtureTables, Harness } from "./composeTestKit";
+
+const view = (doc: ComposeDocument, label: string) => doc.views.find((v) => v.label === label)!;
+
+async function warm(h: Harness, doc: ComposeDocument = FIXTURE_DOCUMENT) {
+  const first = await h.run(doc);
+  expect(first.ok).toBe(true);
+  return first;
+}
+
+describe("INV-2 — exact SQL across the seam", () => {
+  it("hands the engine each create_sql and the query byte-for-byte, in plan order, and nothing else", async () => {
+    const h = new Harness();
+    const env = await warm(h);
+
+    expect(h.engine.log).toEqual([...createStatements(env), env.steps.generate.sql]);
+    expect(createStatements(env).map((s) => s.split(" ")[4])).toEqual(['"patients"', '"observations"', '"patients"', '"joined"', '"patients"', '"joined"', '"summary"']);
+    expect(createStatements(env).map((s) => s.split(" ")[4])).toEqual([
+      '"patients"', '"observations"', '"patients"', '"joined"', '"patients"', '"joined"', '"summary"',
+    ]);
+  });
+
+  it("stop_after generate makes NO engine call", async () => {
+    const h = new Harness();
+    const env = await h.run(FIXTURE_DOCUMENT, "generate");
+
+    expect(env.ok).toBe(true);
+    expect(env.steps.generate.status).toBe("ok");
+    expect(env.steps.create.status).toBe("not_run");
+    expect(env.steps.execute.status).toBe("not_run");
+    expect(h.engine.log).toEqual([]);
+
+    // And it needs no engine at all.
+    const withoutEngine = await runComposeSteps({
+      stop_after: "generate",
+      composition_id: "P",
+      library: composeToLibrary(FIXTURE_DOCUMENT),
+      deps: composeDependencies(FIXTURE_DOCUMENT),
+      tables: fixtureTables(FIXTURE_DOCUMENT),
+      cache: new ComposeCache(),
+      wheelTag: "w",
+      engine_generation: 1,
+      planner: h.planner,
+      lintToDiagnostic: (i) => ({ code: i.code, message: i.message }),
+    });
+    expect(withoutEngine.steps.generate.status).toBe("ok");
+    expect(withoutEngine.steps.generate.views).toHaveLength(7);
+  });
+
+  it("stop_after create leaves the query unrun and lists every view of the plan with its columns", async () => {
+    const h = new Harness();
+    const env = await h.run(FIXTURE_DOCUMENT, "create");
+
+    expect(env.ok).toBe(true);
+    expect(env.steps.execute.status).toBe("not_run");
+    expect(h.engine.log).toEqual(createStatements(env));
+    expect(env.steps.create.created.map((c) => c.label)).toEqual(["patients", "observations", "patients", "joined", "patients", "joined", "summary"]);
+    expect(env.steps.create.created[0].columns).toEqual(["col_patients"]);
+  });
+});
+
+describe("the quick half, asserted by counters (VR-13 / CR-12 in unit form)", () => {
+  it("a first run plans once and creates every view; an unchanged re-run plans nothing and creates nothing", async () => {
+    const h = new Harness();
+    const first = await warm(h);
+    expect(first.cache).toMatchObject({ first_run: true, mode: "full", planner_calls: 1 });
+    expect(first.steps.generate.reused).toEqual([]);
+    expect(first.steps.generate.regenerated).toEqual(["patients", "observations", "joined", "summary"]);
+    expect(first.steps.create.create_statements).toBe(7);
+    expect(first.steps.create.created_labels).toEqual(["patients", "observations", "patients", "joined", "patients", "joined", "summary"]);
+    expect(first.steps.create.reused).toEqual([]);
+
+    h.engine.log.length = 0;
+    const again = await h.run(FIXTURE_DOCUMENT);
+    expect(again.cache).toMatchObject({ first_run: false, mode: "all-cached", planner_calls: 0 });
+    expect(again.steps.generate.reused).toEqual(["patients", "observations", "joined", "summary"]);
+    expect(again.steps.generate.regenerated).toEqual([]);
+    expect(again.steps.generate.query_reused).toBe(true);
+    expect(again.steps.create.create_statements).toBe(0);
+    expect(again.steps.create.reused).toEqual(["patients", "observations", "joined", "summary"]);
+    expect(again.steps.create.created_labels).toEqual([]);
+    // The engine was only asked for the probes and the query — never a CREATE.
+    expect(h.engine.log.filter((s) => s.startsWith("CREATE"))).toEqual([]);
+    expect(h.engine.log).toEqual([again.steps.generate.sql]);
+    expect(answer(again)).toEqual(answer(await h.cold(FIXTURE_DOCUMENT)));
+    expect(h.planner.calls).toEqual(["parts:[0,1,2,3,\"query\"]"]);
+  });
+
+  it("one view changed: ONE planner call for that block and its dependents; siblings reused", async () => {
+    const h = new Harness();
+    await warm(h);
+    const doc = clone(FIXTURE_DOCUMENT);
+    (view(doc, "patients").viewDefinition as { where: unknown }).where = { path: "active", expr: "true" };
+
+    const env = await h.run(doc);
+    expect(h.planner.calls[1]).toBe("parts:[0,2,3]");
+    expect(env.cache).toMatchObject({ mode: "partial", planner_calls: 1 });
+    expect(env.steps.generate.reused).toEqual(["observations"]);
+    expect(env.steps.generate.regenerated).toEqual(["patients", "joined", "summary"]);
+    expect(env.steps.generate.query_reused).toBe(true);
+    // Those blocks' views (dependencies included) are re-created; observations is verified, not created.
+    expect(env.steps.create.create_statements).toBe(6);
+    expect(env.steps.create.created_labels).toEqual(["patients", "patients", "joined", "patients", "joined", "summary"]);
+    expect(env.steps.create.reused).toEqual(["observations"]);
+    expect(answer(env)).toEqual(answer(await h.cold(doc)));
+  });
+
+  it("S-7 the query text changed: ONE planner call for the query; no view regenerated, no CREATE", async () => {
+    const h = new Harness();
+    await warm(h);
+    const doc = clone(FIXTURE_DOCUMENT);
+    doc.sql = `${doc.sql}\nWHERE s.n > 0`;
+
+    const env = await h.run(doc);
+    expect(h.planner.calls[1]).toBe('parts:["query"]');
+    expect(env.steps.generate.regenerated).toEqual([]);
+    expect(env.steps.generate.query_reused).toBe(false);
+    expect(env.steps.create.create_statements).toBe(0);
+    expect(answer(env)).toEqual(answer(await h.cold(doc)));
+  });
+
+  it("an unchanged run in a NEW worker (cold cache, same engine) plans and creates everything again", async () => {
+    const h = new Harness();
+    await warm(h);
+    h.forget();
+
+    const env = await h.run(FIXTURE_DOCUMENT);
+    expect(env.cache).toMatchObject({ first_run: true, mode: "full", planner_calls: 1 });
+    expect(env.steps.create.create_statements).toBe(7);
+  });
+});
+
+describe("the CREATE step with a cache (§6.6 d)", () => {
+  it("S-4 label renamed: the old label is dropped first, the new one created, dependents re-created", async () => {
+    const h = new Harness();
+    await warm(h);
+    const doc = clone(FIXTURE_DOCUMENT);
+    const patients = view(doc, "patients");
+    patients.label = "people";
+    patients.resource = "https://example.org/ViewDefinition/people";
+    (view(doc, "joined") as ComposeSqlView).dependsOn = ["people"];
+    (view(doc, "joined") as ComposeSqlView).sql = "SELECT p.patient_id FROM people p";
+    doc.sql = doc.sql.replace("summary s", "summary s");
+
+    h.engine.log.length = 0;
+    const env = await h.run(doc);
+
+    expect(h.engine.log[0]).toBe('DROP VIEW IF EXISTS "patients"');
+    expect(h.engine.log.slice(1, -1).map((s) => s.split(" ")[4])).toEqual(['"people"', '"people"', '"joined"', '"people"', '"joined"', '"summary"']);
+    expect(h.engine.log.at(-1)).toBe(env.steps.generate.sql);
+    expect(env.steps.create.created_labels).toEqual(["people", "people", "joined", "people", "joined", "summary"]);
+    expect(env.steps.create.dropped).toEqual(["patients"]);
+    expect(h.engine.held.has("patients")).toBe(false);
+    expect(h.engine.held.has("people")).toBe(true);
+    expect(h.cache.engineGet("patients")).toBeUndefined();
+    expect(h.cache.engineGet("people")?.blockKey).not.toBeNull();
+    expect(answer(env)).toEqual(answer(await h.cold(doc)));
+  });
+
+  it("S-5 view removed: nothing regenerated, its label is dropped and gone from the engine", async () => {
+    const h = new Harness();
+    await warm(h);
+    const doc = clone(FIXTURE_DOCUMENT);
+    doc.views.splice(doc.views.indexOf(view(doc, "observations")), 1);
+    doc.sql = "SELECT s.patient_id, s.n FROM summary s ORDER BY s.patient_id";
+
+    h.engine.log.length = 0;
+    const env = await h.run(doc);
+    expect(h.engine.log[0]).toBe('DROP VIEW IF EXISTS "observations"');
+    expect(env.steps.create.dropped).toEqual(["observations"]);
+    expect(env.steps.generate.regenerated).toEqual([]);
+    expect(env.steps.create.create_statements).toBe(0);
+    expect(h.engine.held.has("observations")).toBe(false);
+    expect(answer(env)).toEqual(answer(await h.cold(doc)));
+  });
+
+  it("S-9 two compositions share a label: whichever ran last owns it; the other re-creates its own", async () => {
+    const h = new Harness();
+    await h.run(FIXTURE_DOCUMENT, "execute", { compositionId: "P" });
+    // Composition Q: one view, also called `patients`, differently defined.
+    const q = clone(FIXTURE_DOCUMENT);
+    q.views = [clone(FIXTURE_DOCUMENT.views[1])];
+    q.views[0].label = "patients";
+    q.views[0].resource = "https://example.org/ViewDefinition/q-patients";
+    q.sql = "SELECT 1 FROM patients";
+    await h.run(q, "execute", { compositionId: "Q" });
+    expect(h.engine.held.get("patients")).toContain("Observation");
+
+    h.engine.log.length = 0;
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { compositionId: "P" });
+    expect(env.steps.create.create_statements).toBeGreaterThanOrEqual(1);
+    expect(h.engine.held.get("patients")).toContain("Patient");
+    expect(env.steps.create.reused).not.toContain("patients");
+    // And back: Q's run re-creates its own before its query.
+    await h.run(q, "execute", { compositionId: "Q" });
+    expect(h.engine.held.get("patients")).toContain("Observation");
+    expect(h.planner.calls.filter((c) => c !== "full")).toHaveLength(2);
+  });
+
+  it("S-10 a view dropped behind the map's back: the probe fails, the view is created — never a missing view", async () => {
+    const h = new Harness();
+    await warm(h);
+    h.engine.dropBehindTheMapsBack("summary");
+    h.engine.dropBehindTheMapsBack("observations");
+
+    const env = await h.run(FIXTURE_DOCUMENT);
+    expect(env.cache.planner_calls).toBe(0);
+    expect(env.steps.create.create_statements).toBe(2);
+    expect(env.steps.create.reused).not.toContain("summary");
+    expect(h.engine.held.has("summary")).toBe(true);
+    expect(answer(env)).toEqual(answer(await h.cold(FIXTURE_DOCUMENT)));
+  });
+
+  it("S-11 the engine was re-initialised: a new generation regenerates everything and says First run", async () => {
+    const h = new Harness();
+    await warm(h);
+    const fresh = new FakeEngine();
+
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { engineGeneration: 2, engine: fresh });
+    expect(env.cache).toMatchObject({ first_run: true, mode: "full", planner_calls: 1, engine_generation: 2 });
+    expect(env.steps.create.create_statements).toBe(7);
+    expect(answer(env)).toEqual(answer(await h.cold(FIXTURE_DOCUMENT)));
+  });
+
+  it("S-13 / S-14 rows are never cached: new data gives new rows with zero CREATE and zero planner calls", async () => {
+    const h = new Harness();
+    const before = await warm(h);
+    h.engine.dataRows = [{ view: "reload", definition: "new data" }];
+
+    const env = await h.run(FIXTURE_DOCUMENT);
+    expect(env.cache.planner_calls).toBe(0);
+    expect(env.steps.create.create_statements).toBe(0);
+    expect(env.rows).toHaveLength(before.rows!.length + 1);
+  });
+
+  it("S-17 CREATE fails mid-run: the run stops, the failure is typed with label and canonical, EXECUTE does not run, nothing false is recorded present", async () => {
+    const h = new Harness();
+    await warm(h);
+    const doc = clone(FIXTURE_DOCUMENT);
+    // `observations` (index 1) is created second; name it like the dataset's own table.
+    const second = view(doc, "observations");
+    second.label = "resources";
+    second.resource = "https://example.org/ViewDefinition/resources";
+    doc.sql = doc.sql.replace("observations o", "resources o");
+
+    const env = await h.run(doc);
+    expect(env.ok).toBe(false);
+    expect(env.steps.generate.status).toBe("ok");
+    expect(env.steps.create.status).toBe("failed");
+    expect(env.steps.create.failed).toEqual({
+      label: "resources",
+      resource: "https://example.org/ViewDefinition/resources",
+      error_type: "SQLQueryMaterializationError",
+    });
+    expect(env.steps.execute.status).toBe("not_run");
+    expect(env.rows).toBeUndefined();
+    expect(env.diagnostics[0].message).toMatch(/^Failed to materialize relatedArtifact\.label='resources' resource='https:\/\/example\.org\/ViewDefinition\/resources': Catalog Error/);
+    expect(env.diagnostics[0].detail).toBe("sqlquery_compose_create:SQLQueryMaterializationError");
+    // The view created BEFORE the failure is recorded; the failing one is not.
+    // (joined/summary are the warm run's — still truly in the engine, never claimed for THIS plan;
+    // `observations` was retired by the rename and dropped first, as it should be.)
+    expect([...new Set([...h.cache.engineEntries()].map(([l]) => l))].sort()).toEqual(["joined", "patients", "summary"]);
+    expect(env.steps.create.dropped).toEqual(["observations"]);
+    expect(h.cache.engineGet("resources", null)).toBeUndefined();
+    expect(h.engine.held.has("resources")).toBe(false);
+    expect(h.engine.held.has("summary")).toBe(true); // untouched from the warm run — never claimed for THIS plan
+
+    // Back to the valid document: every block is cached (the failing one included —
+    // its SQL was generated fine), nothing to plan, nothing to re-create.
+    const back = await h.run(FIXTURE_DOCUMENT);
+    expect(back.ok).toBe(true);
+    expect(back.cache.planner_calls).toBe(0);
+    // `observations` was retired (dropped) by the failed run, so it alone is created again.
+    expect(back.steps.create.create_statements).toBe(1);
+    expect(back.steps.create.created_labels).toEqual(["observations"]);
+    expect(answer(back)).toEqual(answer(await h.cold(FIXTURE_DOCUMENT)));
+  });
+
+  it("a failing DROP of a retired label is a warning that names the label; the entry stays and is retried", async () => {
+    const h = new Harness();
+    const doc = clone(FIXTURE_DOCUMENT);
+    doc.views.splice(doc.views.indexOf(view(doc, "observations")), 1);
+    doc.sql = "SELECT s.patient_id, s.n FROM summary s";
+    await warm(h, doc);
+
+    const removed = clone(doc);
+    removed.views.splice(removed.views.indexOf(view(removed, "joined")), 1);
+    removed.views.splice(removed.views.indexOf(view(removed, "summary")), 1);
+    removed.sql = "SELECT patient_id FROM patients";
+    h.engine.dropFailures.add("joined");
+
+    const env = await h.run(removed);
+    expect(env.ok).toBe(true);
+    expect(env.diagnostics).toContainEqual(expect.objectContaining({ code: "compose_retired_view", severity: "warning" }));
+    expect(env.diagnostics.find((d) => d.code === "compose_retired_view")!.message).toContain('"joined"');
+    expect([...new Set([...h.cache.engineEntries()].map(([l]) => l))].sort()).toEqual(["joined", "patients"]);
+
+    h.engine.dropFailures.delete("joined");
+    const retried = await h.run(removed);
+    expect(env.steps.create.dropped).toEqual(["summary"]); // the one whose DROP succeeded
+    expect(retried.steps.create.dropped).toEqual(["joined"]); // the one that was retried
+    expect([...new Set([...h.cache.engineEntries()].map(([l]) => l))]).toEqual(["patients"]);
+  });
+});
+
+describe("the cache declines before it guesses (S-15, S-16)", () => {
+  it("S-15 parameters appear: planned in full, rejected by Python's typed error; no cached block of the valid document is served", async () => {
+    const h = new Harness();
+    await warm(h);
+    const lib = { ...composeToLibrary(FIXTURE_DOCUMENT), parameter: [{ name: "n", type: "integer", use: "in" }] };
+    h.engine.log.length = 0;
+
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { library: lib });
+    expect(env.ok).toBe(false);
+    expect(env.cache.mode).toBe("uncacheable");
+    expect(env.steps.generate.failed).toEqual({ error_type: "SQLQueryMaterializationError" });
+    expect(env.diagnostics[0].message).toMatch(/does not bind parameters/);
+    expect(h.planner.calls[1]).toBe("full");
+    expect(h.engine.log.filter((s) => s.startsWith("CREATE"))).toEqual([]);
+  });
+
+  it("S-16 a cycle or a missing dependency: planned in full, Python's typed error, the engine untouched", async () => {
+    const h = new Harness();
+    await warm(h);
+
+    const cycle = clone(FIXTURE_DOCUMENT);
+    Object.assign(view(cycle, "patients"), { kind: "sqlView", sql: "SELECT * FROM summary", dependsOn: ["summary"] });
+    h.engine.log.length = 0;
+    const cyc = await h.run(cycle);
+    expect(cyc.steps.generate.failed).toEqual({ error_type: "SQLQueryCycleError" });
+    expect(cyc.diagnostics[0].message).toMatch(/Cycle detected/);
+    expect(h.engine.log).toEqual([]);
+
+    const missing = clone(FIXTURE_DOCUMENT);
+    (view(missing, "joined") as ComposeSqlView).dependsOn.push("nowhere");
+    const mis = await h.run(missing);
+    expect(mis.steps.generate.failed).toEqual({ error_type: "SQLQueryMaterializationError" });
+    expect(mis.diagnostics[0].message).toMatch(/Resolver failed for relatedArtifact\.label='nowhere'/);
+    expect(h.engine.log).toEqual([]);
+  });
+
+  it("a successful uncacheable run is served fresh, in full, and writes NOTHING to the cache", async () => {
+    const h = new Harness();
+    // A dependency the key walk does not recognise (a dict that is neither a
+    // ViewDefinition shape nor a Library): the run is planned in full.
+    const deps = composeDependencies(FIXTURE_DOCUMENT);
+    deps[FIXTURE_DOCUMENT.views[0].resource] = { resourceType: "Patient", select: [] };
+
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { deps });
+    expect(env.ok).toBe(true);
+    expect(env.cache).toMatchObject({ mode: "uncacheable", planner_calls: 1, first_run: true });
+    expect(env.steps.generate.reused).toEqual([]);
+    expect(env.steps.create.create_statements).toBe(7);
+    expect(h.cache.size).toBe(0);
+    expect(h.planner.calls).toEqual(["full"]);
+
+    // Its views are recorded with no block key, so they are never reused.
+    expect([...h.cache.engineEntries()].every(([, rec]) => rec.blockKey === null)).toBe(true);
+    const again = await h.run(FIXTURE_DOCUMENT, "execute", { deps });
+    expect(h.planner.calls).toEqual(["full", "full"]);
+    expect(again.steps.create.create_statements).toBe(7);
+    expect(again.steps.create.reused).toEqual([]);
+  });
+});
+
+describe("EXECUTE", () => {
+  it("CR-10 in unit form: SQL the engine rejects fails at Execute only; Generate and Create still show ok", async () => {
+    const h = new Harness();
+    const doc = clone(FIXTURE_DOCUMENT);
+    doc.sql = "SELECT no_such_column FROM summary";
+
+    const env = await h.run(doc);
+    expect(env.steps.generate.status).toBe("ok");
+    expect(env.steps.create.status).toBe("ok");
+    expect(env.steps.execute.status).toBe("failed");
+    expect(env.ok).toBe(false);
+    expect(env.rows).toBeUndefined();
+  });
+
+  it("a query naming a table that is not there is told which one (the engine's own message)", async () => {
+    const h = new Harness();
+    const doc = clone(FIXTURE_DOCUMENT);
+    doc.sql = "SELECT * FROM no_such_view";
+
+    const env = await h.run(doc);
+    expect(env.diagnostics[env.diagnostics.length - 1].message).toContain("no_such_view");
+  });
+});
+
+describe("S-19 — merged order equals Python's", () => {
+  const mutations: Array<[string, (d: ComposeDocument) => void]> = [
+    ["patients where", (d) => void ((view(d, "patients").viewDefinition as { where: unknown }).where = { path: "active", expr: "true" })],
+    ["observations where", (d) => void ((view(d, "observations").viewDefinition as { where: unknown }).where = { path: "status", expr: "'final'" })],
+    ["joined sql", (d) => void ((view(d, "joined") as ComposeSqlView).sql = "SELECT 1 AS one")],
+    ["summary sql", (d) => void ((view(d, "summary") as ComposeSqlView).sql = "SELECT 2 AS two")],
+    ["query", (d) => void (d.sql = `${d.sql}\nWHERE s.n > 0`)],
+  ];
+
+  for (const [name, mutate] of mutations) {
+    it(`after "${name}"`, async () => {
+      const h = new Harness();
+      await warm(h);
+      const doc = clone(FIXTURE_DOCUMENT);
+      mutate(doc);
+
+      const env = await h.run(doc);
+      expect(answer(env)).toEqual(answer(await h.cold(doc)));
+      expect(createStatements(env).map((s) => s.split(" ")[4])).toEqual(createStatements(await h.cold(doc)).map((s) => s.split(" ")[4]));
+    });
+  }
+
+  it("S-18 reordered JSON keys: nothing regenerated and the served SQL equals a cold run's", async () => {
+    const h = new Harness();
+    await warm(h);
+    const doc = clone(FIXTURE_DOCUMENT);
+    for (const v of doc.views) {
+      if (v.kind !== "sqlView") v.viewDefinition = Object.fromEntries(Object.entries(v.viewDefinition).reverse());
+    }
+
+    const env = await h.run(doc);
+    expect(env.cache).toMatchObject({ mode: "all-cached", planner_calls: 0 });
+    expect(answer(env)).toEqual(answer(await h.cold(doc)));
+  });
+});
