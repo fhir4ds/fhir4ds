@@ -34,7 +34,7 @@
  * Nothing here builds SQL: every statement is the planner's own text.
  */
 
-import { computeKeys, type ComposeCache, type LintItem, type PlannedViewJson } from "./composeCache";
+import { computeKeys, type ComposeCache, type EngineMapRecord, type LintItem, type PlannedViewJson } from "./composeCache";
 import type { ComposePlanner, FullPlan, PartsPlan, PlannerFailure } from "./composePython";
 
 export type StopAfter = "generate" | "create" | "execute";
@@ -383,7 +383,10 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   }
 
   create.status = "ok";
-  for (const { view, blockKey } of planViews) {
+  /** This composition's engine record(s) under a label, if any: only those are ever dropped (unit S-23 / probe R3). */
+  const ours = (label: string): Array<[string, EngineMapRecord]> =>
+    [...cache.engineEntries()].filter(([l, record]) => l === label && record.compositionId === composition_id);
+  for (const [position, { view, blockKey }] of planViews.entries()) {
     const held = cache.engineGet(view.label, blockKey);
     // Reuse iff a cacheable plan created this very statement for this block
     // here and the engine still answers for it (identity + presence, INV-5).
@@ -404,37 +407,47 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
       create.created_labels.push(view.label);
       create.create_statements += 1;
     } catch (err) {
-      const failure = await planner.wrapCreateFailure(view.label, view.resource, engineMessage(err));
-      create.status = "failed";
-      create.failed = { label: view.label, resource: view.resource, error_type: failure.error_type };
-      envelope.ok = false;
-      envelope.diagnostics.push(plannerDiag(failure.diagnostic, "the view could not be created"));
-      // A failed `CREATE OR REPLACE` leaves the engine holding the PREVIOUS
-      // definition under that label, and a view run is scoped to ONE block:
-      // a sibling's SQL may read this label without the planner ever
-      // re-checking it (plan §6.8 d, VR-35). So take the stale definition
-      // away — this composition created it — and say so. Nothing stale answers.
-      let createdHere = false;
-      for (const [label, record] of cache.engineEntries()) {
-        if (label === view.label && record.compositionId === composition_id) createdHere = true;
+      // The run stops here. A failed `CREATE OR REPLACE` leaves the engine
+      // holding the PREVIOUS definition under that label, and every view
+      // AFTER this one that was due for a CREATE keeps ITS previous one too
+      // (the loop never reached it). Those definitions differ from what the
+      // CURRENT document plans, and a reader of the engine by name would get
+      // them without the planner re-checking (RV-A3-01). So FIRST — before
+      // anything else can throw (RV-A3-08) — take away every definition this
+      // run was about to replace and did not, this composition's only, and
+      // say so for each. Nothing stale answers.
+      const due = new Set<string>([view.label]);
+      for (const later of planViews.slice(position + 1)) {
+        if (ours(later.view.label).some(([, record]) => record.createSql !== later.view.create_sql)) due.add(later.view.label);
       }
-      if (createdHere) {
+      for (const label of due) {
+        const records = ours(label);
+        if (records.length === 0) continue;
+        const dropSql = view.label === label ? view.drop_sql : records[0][1].dropSql;
         try {
-          await engine.exec(view.drop_sql);
-          cache.engineDelete(view.label);
+          await engine.exec(dropSql);
+          cache.engineDelete(label);
           envelope.diagnostics.push({
             code: "compose_stale_view_removed",
             severity: "warning",
-            message: `The view "${view.label}" could not be re-created; its previous definition was dropped so nothing stale answers under that name.`,
+            message:
+              label === view.label
+                ? `The view "${label}" could not be re-created; its previous definition was dropped so nothing stale answers under that name.`
+                : `The view "${label}" could not be re-created after "${view.label}" failed; its previous definition was dropped so nothing stale answers under that name.`,
           });
         } catch (dropErr) {
           envelope.diagnostics.push({
             code: "compose_stale_view_removed",
             severity: "warning",
-            message: `The view "${view.label}" could not be re-created, and its PREVIOUS definition could not be dropped either (${engineMessage(dropErr)}); it may still answer under that name.`,
+            message: `The view "${label}" could not be re-created, and its PREVIOUS definition could not be dropped either (${engineMessage(dropErr)}); it may still answer under that name.`,
           });
         }
       }
+      const failure = await planner.wrapCreateFailure(view.label, view.resource, engineMessage(err));
+      create.status = "failed";
+      create.failed = { label: view.label, resource: view.resource, error_type: failure.error_type };
+      envelope.ok = false;
+      envelope.diagnostics.push(plannerDiag(failure.diagnostic, "the view could not be created"));
       return envelope;
     }
   }

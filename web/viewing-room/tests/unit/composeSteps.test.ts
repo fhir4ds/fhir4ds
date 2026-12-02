@@ -338,6 +338,91 @@ describe("the CREATE step with a cache (§6.6 d)", () => {
     expect(top.rows).toBeUndefined();
   });
 
+  it("S-24 (RV-A3-01) a run that stops at a failed CREATE leaves NO label holding a definition the current document does not plan — the views after the failing one too", async () => {
+    const h = new Harness();
+    const doc = v2Like({
+      compose: 3,
+      name: "Two changed",
+      sql: "SELECT a.n AS a, b.n AS b FROM a, b",
+      nodes: [
+        { kind: "query", label: "a", resource: "https://example.org/SQLQuery/a", sql: "SELECT 1 AS n", dependsOn: [] },
+        { kind: "query", label: "b", resource: "https://example.org/SQLQuery/b", sql: "SELECT 2 AS n", dependsOn: [] },
+      ],
+    });
+    expect((await h.run(doc)).ok).toBe(true);
+    expect(h.engine.held.get("a")).toBe("SELECT 1 AS n");
+    expect(h.engine.held.get("b")).toBe("SELECT 2 AS n");
+
+    // Both change; the FIRST create fails, so the loop never reaches `b`.
+    h.engine.createFailures.add("a");
+    const broken = clone(doc);
+    (broken.nodes[0] as ComposeQueryNode).sql = "SELECT 10 AS n";
+    (broken.nodes[1] as ComposeQueryNode).sql = "SELECT 20 AS n";
+    const env = await h.run(broken);
+    expect(env.ok).toBe(false);
+    expect(env.steps.create.failed?.label).toBe("a");
+    expect(env.steps.create.create_statements).toBe(0);
+    // Neither the failing label nor the one after it answers with its OLD definition.
+    expect(h.engine.held.has("a")).toBe(false);
+    expect(h.engine.held.has("b")).toBe(false);
+    expect(h.engine.log).toContain('DROP VIEW IF EXISTS "a"');
+    expect(h.engine.log).toContain('DROP VIEW IF EXISTS "b"');
+    expect([...h.cache.engineEntries()].map(([l]) => l)).toEqual([]);
+    const warnings = env.diagnostics.filter((d) => d.code === "compose_stale_view_removed");
+    expect(warnings.map((d) => d.message)).toEqual([
+      expect.stringContaining('"a" could not be re-created; its previous definition was dropped'),
+      expect.stringContaining('"b" could not be re-created after "a" failed; its previous definition was dropped'),
+    ]);
+    expect(env.rows).toBeUndefined();
+
+    // Never stuck: fixed, the next run creates both and the rows are the changed document's.
+    h.engine.createFailures.clear();
+    const fixed = await h.run(broken);
+    expect(fixed.ok).toBe(true);
+    expect(fixed.steps.create.created_labels).toEqual(["a", "b"]);
+    expect(answer(fixed)).toEqual(answer(await h.cold(broken)));
+  });
+
+  it("S-24 a view AFTER the failing one that was due to be REUSED keeps its definition (it matches the current plan)", async () => {
+    const h = new Harness();
+    const doc = v2Like({
+      compose: 3,
+      name: "One changed",
+      sql: "SELECT a.n AS a, b.n AS b FROM a, b",
+      nodes: [
+        { kind: "query", label: "a", resource: "https://example.org/SQLQuery/a", sql: "SELECT 1 AS n", dependsOn: [] },
+        { kind: "query", label: "b", resource: "https://example.org/SQLQuery/b", sql: "SELECT 2 AS n", dependsOn: [] },
+      ],
+    });
+    await h.run(doc);
+    h.engine.createFailures.add("a");
+    const broken = clone(doc);
+    (broken.nodes[0] as ComposeQueryNode).sql = "SELECT 10 AS n";
+    const env = await h.run(broken);
+    expect(env.ok).toBe(false);
+    expect(h.engine.held.has("a")).toBe(false);
+    expect(h.engine.held.get("b")).toBe("SELECT 2 AS n");
+    expect(h.engine.log).not.toContain('DROP VIEW IF EXISTS "b"');
+  });
+
+  it("S-24 (RV-A3-08) the drop runs BEFORE the planner is asked to wrap the failure: a wrapper that throws cannot skip it", async () => {
+    const h = new Harness();
+    const base = { kind: "query", label: "base", resource: "https://example.org/SQLQuery/base", sql: "SELECT 1 AS one", dependsOn: [] } as ComposeQueryNode;
+    const doc = v2Like({ compose: 3, name: "Wrapper throws", sql: "SELECT * FROM base", nodes: [base] });
+    await h.run(doc);
+    h.engine.createFailures.add("base");
+    const broken = clone(doc);
+    (broken.nodes[0] as ComposeQueryNode).sql = "SELECT * FROM no_such_table";
+    const throwing = new (class extends FakePlanner {
+      wrapCreateFailure = async (): Promise<never> => {
+        throw new Error("the wrapper itself failed");
+      };
+    })();
+    await expect(h.run(broken, "execute", { planner: throwing })).rejects.toThrow("the wrapper itself failed");
+    expect(h.engine.held.has("base")).toBe(false);
+    expect(h.engine.log).toContain('DROP VIEW IF EXISTS "base"');
+  });
+
   it("S-23 a dependency unticked while the SQL still names it: the label is in no block of the run, never reported created-or-verified, and the engine's own error names it", async () => {
     const h = new Harness();
     await warm(h);
