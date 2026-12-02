@@ -11,6 +11,81 @@ entry follows the same format: **highlights**, **breaking changes** (always
 listed, even when there are none), topic sections, **conformance** (where
 recorded), **known issues**, and **upgrade** notes.
 
+## Version 0.0.28
+*December 2026*
+
+### Highlights
+
+- **Compose several ViewDefinitions in one SQLQuery, in the browser.** The Viewing
+  Room and the CQL Cleanroom both have a composer now. You author a composition
+  as one document — a few ViewDefinitions, optional SQL views built on top of
+  them, and one SQL body — and run it as three separate, observable steps:
+  **Generate** (one `CREATE VIEW` statement per view plus the query, produced
+  without touching the database), **Create** (the views are created in the
+  browser's DuckDB-WASM engine, named by their labels), and **Execute** (the
+  SQL runs against those views). Each step can be run on its own and shows what
+  it did, so a presenter can walk through them one at a time. A missing
+  dependency, a dependency cycle, an invalid view or invalid SQL is reported as
+  a typed message that names the failing part and the step it failed in.
+- **Cached generation.** Any part whose input did not change is reused instead
+  of regenerated: edit one view's `where` clause and only that view is
+  regenerated; edit the query and no view is. The report line says what was
+  regenerated and what was reused (`planner calls`, `CREATE statements`), and the
+  Create step still guarantees every view exists in the engine before the query
+  runs. The cache key covers the wheel version and the engine, so a new engine
+  or a new wheel can never be served a stale statement.
+- **The Cleanroom composes CQL output with raw data.** In the Cleanroom a view
+  declares its source: the raw dataset, or the MeasureReports the current CQL
+  evaluation produced. A composition can therefore join "who is in the gap"
+  (the measure's output) with "why" (their resources) in one query. A
+  composition that needs reports when none exist fails with an instruction to
+  evaluate first; reports older than the edited CQL are flagged as stale; and
+  the dataset's own table names are refused rather than shadowed.
+- **Export as standards-conformant artifacts.** A composition exports as a FHIR
+  Library (SQLQuery profile, SQL base64-encoded in `content[].data`) together
+  with a Bundle carrying the ViewDefinitions, using the official canonicals.
+  What you export is what a desktop `SQLQueryRunner` consumes.
+- **Three browser demos that shipped broken in 0.0.27 are fixed.** The CQL
+  Clinic, the Viewing Room and the CQL Cleanroom on fhir4ds.com asked for a
+  wheel filename that the deployed snapshot did not contain, so every visit
+  ended in `zipfile.BadZipFile: File is not a zip file`. The apps are now
+  rebuilt together with the wheel, a check reads the committed snapshots and
+  refuses one whose worker references a wheel that is not present, and the
+  snapshots that ship a composer must ship a wheel that actually contains it.
+
+### Python additions
+
+- `fhir4ds.sqlquery.plan_sqlquery_parts(library, dependencies, *, parts,
+  source_table=...)` plans part of a SQLQuery Library — the top-level
+  `relatedArtifact` entries by index and/or the `"query"` — with the same
+  parsing, validation, cycle detection and typed errors as `plan_sqlquery`. It
+  returns `{"views": [...], "sql": ..., "lint": ...}`; each view carries
+  `label`, `resource`, `sql`, `create_sql`, `drop_sql` and `columns_sql`.
+  `plan_sqlquery` now returns the same structured `views[]` beside `ddl`.
+- `SQLQueryMaterializationError.for_view(label, resource, cause)` is the one
+  error format for a failed `CREATE VIEW`; it names the label and the canonical.
+
+### Breaking changes
+
+- **A Library whose `relatedArtifact` entries repeat a `label` is now rejected**
+  with `SQLQueryValidationError` (naming the label and both indexes). Earlier
+  versions accepted it and silently let the last view replace the first.
+  Uniqueness is per Library; a nested SQLView may reuse an outer label. If you
+  relied on the old behaviour, give each view its own label.
+
+### Not in this release
+
+- Parameters are not accepted in browser compositions (a typed rejection);
+  desktop `SQLQueryRunner` parameter binding is unchanged.
+- The manifest-driven OMOP composition path in the Viewing Room is separate from
+  the new composer and is unchanged.
+
+### Conformance
+
+Official conformance **3377/3384** — ViewDefinition 144/144, FHIRPath
+1038/1038, CQL 2036/2043 (the seven documented pre-existing cells), DQM
+qi-core-2025 **47/47**, DQM us-core-2025 **74/74**, OMOP 38/38.
+
 ## Version 0.0.27
 *November 2026*
 
