@@ -728,4 +728,19 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await page.getByTestId("sqlquery-out-tab-table").click();
     await expect(tableRows(page)).toHaveCount(goodRows);
   });
+
+  test("24: a document refused before anything runs names the view tab I am on, not the SQLQuery (CR-24)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runOn(page, "sql")).toBe("ok");
+
+    // Clear the name of the view the tab is on: the document is refused before the planner.
+    await tab(page, "patients").click();
+    expect(await nextRun(page, () => renameView(page, "patients", ""))).toBe("failed");
+    await expect(runLine(page)).toHaveAttribute("data-status", "failed");
+    await expect(runLine(page)).toHaveText("views[1] could not run");
+    await expect(runLine(page)).not.toContainText("SQLQuery");
+    await expect(page.getByTestId("sqlquery-generate-error")).toContainText("ComposeDocumentInvalid");
+    await expect(page.getByTestId("sqlquery-diagnostics")).toContainText("views[1].label must be a non-empty string");
+  });
 });

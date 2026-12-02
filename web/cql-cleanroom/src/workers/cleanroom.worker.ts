@@ -37,7 +37,7 @@ import {
 } from "../../../shared/compose/composeDocument";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
-import { composeFailure, readComposeTarget, runComposeSteps, type ComposeEngine, type ComposeTarget } from "../../../shared/compose/composeSteps";
+import { composeFailure, composeTargetLabel, readComposeTarget, runComposeSteps, type ComposeEngine, type ComposeTarget } from "../../../shared/compose/composeSteps";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -723,7 +723,8 @@ async function composeAndRun(
   target: ComposeTarget,
 ): Promise<ComposeSqlQueryResult> {
   // The failure envelope names the node that could not run, like a successful one does.
-  const targetLabel = target.kind === "view" ? String(doc.views[target.index]?.label) : "SQLQuery";
+  // The view's label, or its position when the label is empty — never a blank run line.
+  const targetLabel = composeTargetLabel(target, (i) => String(doc.views[i]?.label) || `views[${i}]`);
   const failure = (error_type: string, code: string, message: string, reports?: { missing: boolean; stale: boolean }) =>
     composeFailure({ stop_after: stopAfter, wheel: wheelTag(), engine_generation: engineGeneration(), error_type, code, message, reports, target, target_label: targetLabel });
 
