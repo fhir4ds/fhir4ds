@@ -45,7 +45,7 @@ import {
   type ComposeView,
 } from "../../../shared/compose/composeDocument";
 import type { ComposeTarget } from "../../../shared/compose/composeSteps";
-import { HOW_IT_RAN_TITLE, howItRan, NOT_RUN_YET } from "../../../shared/compose/composeReport";
+import { HOW_IT_RAN_TITLE, howItRan, NOT_RUN_YET, staleRowsCaption, thrownRun, type ViewKind, type ViewKinds } from "../../../shared/compose/composeReport";
 import { workerRequest } from "./BootOverlay";
 import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
 
@@ -97,6 +97,10 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
   /** Counts completed runs; lets a reader tell one run's report from the previous run's. */
   const [runSeq, setRunSeq] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  /** The kinds of the views of the document AS RUN ("How this ran" names a view by its kind). */
+  const [viewKinds, setViewKinds] = useState<ViewKinds>([]);
+  /** The node and row count of the last run that produced rows; the table shows them after a later run failed (REV-104). */
+  const [rowsFrom, setRowsFrom] = useState<{ label: string; rowCount: number } | null>(null);
 
   const commit = (mutate: (d: ComposeDocument) => void, resetsDrafts = false) => {
     if (!doc) return;
@@ -143,20 +147,28 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
         composition_id: entry.id,
         measure_reports: { reports: measureReports, provenance: reportsProvenance },
       });
+      // A handler that threw answers { ok: false, error } with no envelope: say that, not "undefined is not valid JSON".
+      if (resp?.ok === false) throw new Error(typeof resp.error === "string" ? resp.error : "the engine worker did not answer this run");
       const env = JSON.parse((resp as { envelope: string }).envelope) as ComposeSqlQueryResult;
       // A failed run never yields an empty table: the last good rows stay (plan §6.7 e);
       // the run line says which node could not run.
       setResult((last) => (env.rows || !last?.rows ? env : { ...env, rows: last.rows, columns: last.columns }));
-      setRunSeq((n) => n + 1);
+      setViewKinds(doc.views.map((v): ViewKind => (isSqlView(v) ? "sqlView" : "viewDefinition")));
+      if (env.rows) setRowsFrom({ label: env.steps.execute.target_label ?? "", rowCount: env.rows.length });
       setOutputTab(env.ok ? "table" : "diagnostics");
       if (!env.ok) {
         setError(env.diagnostics?.map((d) => d.message).join("; ") ?? "composition failed");
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      // The last good rows stay; only this run's detail is cleared.
-      setResult((last) => (last ? { ...last, ok: false, diagnostics: [{ code: "worker_error", severity: "error", message: e instanceof Error ? e.message : String(e) }] } : last));
+      const message = e instanceof Error ? e.message : String(e);
+      setError(message);
+      // The request itself threw: the last good rows stay, and "How this ran"
+      // describes THIS run — the node that could not run, no step of the
+      // previous run left standing as "ok" (REV-103).
+      setResult((last) => (last ? { ...last, ...thrownRun(last, target, targetLabel(target, views), message) } : last));
     } finally {
+      // A thrown request completed too — as a failed run: it counts, so a reader can tell it from the run before.
+      setRunSeq((n) => n + 1);
       busyRef.current = false;
       onBusy?.(false);
     }
@@ -237,7 +249,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
   const errors = diagnostics.filter((d) => d.severity === "error");
   const warnings = diagnostics.filter((d) => d.severity !== "error");
   const generate = result?.steps.generate;
-  const ran = result ? howItRan(result) : null;
+  const ran = result ? howItRan(result, viewKinds) : null;
   // The run line names the node that ACTUALLY ran (from the envelope), never the tab open now.
   const ranStatus = !result ? "not_run" : result.ok ? "ok" : "failed";
   const runLine = !result
@@ -450,6 +462,12 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
           <div hidden={outputTab !== "table"}>
           {result?.rows ? (
             <div className="results-table-wrap">
+              {result.ok === false && rowsFrom ? (
+                // The last run failed and the table keeps the rows of the run before it: say so (REV-104).
+                <div className="sqlquery-stale-rows" role="note" data-testid="compose-stale-rows" data-from={rowsFrom.label}>
+                  {staleRowsCaption(rowsFrom.label, rowsFrom.rowCount)}
+                </div>
+              ) : null}
               <table className="results-table" data-testid="sqlquery-table">
                 <thead>
                   <tr>

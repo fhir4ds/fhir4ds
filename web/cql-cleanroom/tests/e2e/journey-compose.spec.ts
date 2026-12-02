@@ -652,7 +652,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(runLine(page)).toHaveText(`Ran patients · ${count} rows`);
     await expect(runLine(page)).toHaveAttribute("data-target", "patients");
     await reveal(page);
-    await expect(page.getByTestId("compose-step-execute")).toHaveText(`③ Execute — ok · ${count} rows · view patients`);
+    await expect(page.getByTestId("compose-step-execute")).toHaveText(`③ Execute — ok · ${count} rows · ViewDefinition patients`);
     await expect(report(page)).toHaveText("First run · 0 reused · 1 regenerated · planner calls: 1 · CREATE statements: 1 · dropped: 0");
 
     // Back on the SQLQuery tab: the joined report, one row per MeasureReport.
@@ -742,5 +742,76 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(runLine(page)).not.toContainText("SQLQuery");
     await expect(page.getByTestId("sqlquery-generate-error")).toContainText("ComposeDocumentInvalid");
     await expect(page.getByTestId("sqlquery-diagnostics")).toContainText("views[1].label must be a non-empty string");
+  });
+
+  test("25: when a run fails and the table keeps the rows of the run before it, the table says whose rows they are (REV-104)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runOn(page, "sql")).toBe("ok");
+    const reported = (await reportsCount(page)) as number;
+    await expect(tableRows(page)).toHaveCount(reported, { timeout: STEP_TIMEOUT });
+    await expect(page.getByTestId("compose-stale-rows")).toHaveCount(0);
+
+    // Break a VIEW; its run fails, and the table still shows the SQLQuery's rows.
+    await tab(page, "patients").click();
+    const patients = JSON.parse(await page.getByTestId("sqlquery-view-editor").inputValue()) as { select: Array<{ column: Array<Record<string, unknown>> }> };
+    patients.select[0].column.push({ name: "nope", path: "id", type: "not-a-fhir-type" });
+    expect(await nextRun(page, () => page.getByTestId("sqlquery-view-editor").fill(JSON.stringify(patients, null, 2)))).toBe("failed");
+    await expect(runLine(page)).toHaveText("patients could not run");
+    await page.getByTestId("sqlquery-out-tab-table").click();
+    await expect(tableRows(page)).toHaveCount(reported);
+    // The rows are labelled by the node that produced them — not left looking like the failed node's.
+    const caption = page.getByTestId("compose-stale-rows");
+    await expect(caption).toBeVisible();
+    await expect(caption).toHaveText(`Rows from the previous successful run: Ran SQLQuery · ${reported} rows`);
+    await expect(caption).toHaveAttribute("data-from", "SQLQuery");
+
+    // A good run clears it.
+    patients.select[0].column.pop();
+    expect(await nextRun(page, () => page.getByTestId("sqlquery-view-editor").fill(JSON.stringify(patients, null, 2)))).toBe("ok");
+    await expect(page.getByTestId("compose-stale-rows")).toHaveCount(0);
+  });
+
+  test("26: when the request itself throws, How this ran describes the run that could not happen — never the previous run's Execute — ok (REV-103)", async ({ page }) => {
+    // A request the worker cannot answer arrives as { ok: false, error } (a thrown handler). Make the
+    // worker answer that way for ONE run — the one whose SQL body carries a marker — and normally for the rest.
+    await page.addInitScript(() => {
+      const original: (msg: unknown, options?: StructuredSerializeOptions) => void = Worker.prototype.postMessage;
+      // lib.dom types postMessage as four overloads; a replacement is installed as a plain property.
+      Object.defineProperty(Worker.prototype, "postMessage", {
+        configurable: true,
+        value: function (this: Worker, msg: unknown, options?: StructuredSerializeOptions) {
+        const m = msg as { id?: number; type?: string; compose?: { sql?: string } };
+          if (m?.type === "compose_sqlquery" && m.compose?.sql === "SELECT 'throw' AS marker") {
+            setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { id: m.id, type: m.type, ok: false, error: "engine worker stopped on purpose" } })), 0);
+            return;
+          }
+          original.call(this, msg, options);
+        },
+      });
+    });
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runOn(page, "sql")).toBe("ok");
+    const reported = (await reportsCount(page)) as number;
+    await expect(tableRows(page)).toHaveCount(reported, { timeout: STEP_TIMEOUT });
+    await reveal(page);
+    await expect(page.getByTestId("compose-step-execute")).toHaveText(new RegExp(`^③ Execute — ok · ${reported} rows · SQLQuery$`));
+
+    // The run whose request throws: the line says the node could not run, and why.
+    expect(await nextRun(page, () => page.getByTestId("sqlquery-sql-editor").fill("SELECT 'throw' AS marker"))).toBe("failed");
+    await expect(runLine(page)).toHaveText("SQLQuery could not run");
+    await expect(page.getByTestId("sqlquery-error")).toContainText("engine worker stopped on purpose");
+    // How this ran is THIS run's: no step of the previous run is left standing as ok, and the node is named.
+    expect(await status(page, "generate")).toBe("failed");
+    expect(await status(page, "create")).toBe("not_run");
+    expect(await status(page, "execute")).toBe("failed");
+    await expect(page.getByTestId("compose-step-execute")).toHaveText("③ Execute — failed · SQLQuery");
+    await expect(page.getByTestId("compose-how-it-ran")).not.toContainText("Execute — ok");
+    await expect(report(page)).toContainText("planner calls: 0");
+    // The last good rows stay, labelled as the previous run's.
+    await page.getByTestId("sqlquery-out-tab-table").click();
+    await expect(tableRows(page)).toHaveCount(reported);
+    await expect(page.getByTestId("compose-stale-rows")).toHaveText(`Rows from the previous successful run: Ran SQLQuery · ${reported} rows`);
   });
 });

@@ -110,6 +110,14 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   MeasureReports check stays document-wide (B-4). The step logic is the shared reducer
   `web/shared/compose/composeSteps.ts` (`stop_after` stays in the protocol); the worker only
   binds tables, the Pyodide handle and the engine.
+- **A failed run never shows a stale success (REV-103/104):** when the table keeps the
+  previous run's rows after a failure it carries `compose-stale-rows` ("Rows from the
+  previous successful run: Ran <node> · N rows"); when the REQUEST itself throws (`{ ok:
+  false, error }`, or no envelope) the pane reports the worker's own error, counts the run
+  (`data-run-seq` moves) and "How this ran" describes THAT run (`thrownRun` in
+  `composeReport.ts`: Generate failed, Create not_run, Execute failed, planner calls 0) —
+  never the previous run's "Execute — ok". The Cleanroom keeps its Run button (Amendment 3
+  is the viewing room's); its journeys are CR-1…CR-26.
 - **Cache rule (`web/shared/compose/composeCache.ts`, plan §6.6):** generated SQL per
   top-level view block and per query, keyed by the exact canonical JSON of every input
   (Library + dependency map + table mapping), namespaced by wheel hash+version and

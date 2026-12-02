@@ -2413,6 +2413,14 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
 .sqlquery-diagnostics .pane-error {
   margin: 2px 0;
 }
+/* The table keeps the rows of an earlier, successful run after a failed one: it says so (REV-104). */
+.sqlquery-stale-rows {
+  padding: 4px 8px;
+  background: rgba(210, 153, 34, 0.15);
+  border-bottom: 1px solid #d29922;
+  font-size: 12px;
+}
+
 .sqlquery-warning {
   color: #d29922;
 }
