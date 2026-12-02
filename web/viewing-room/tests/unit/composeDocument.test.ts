@@ -180,6 +180,10 @@ describe("validateComposeDocument — shape only", () => {
     expect(validateComposeDocument(doc({ views: [doc().views[0], sqlView(), { ...doc().views[0], label: "others" }] }))).toMatch(/^views\[0\] and views\[2\] share the canonical/);
     // Distinct canonicals stay accepted.
     expect(validateComposeDocument(doc({ views: [first, { ...first, label: "men", resource: "https://example.org/ViewDefinition/men" }] }))).toBeNull();
+    // Equal labels under one canonical are the duplicate-LABEL error, which
+    // stays the Python planner's answer (plan decision 4): the label input
+    // syncs the canonical, so a rename onto an existing label lands here.
+    expect(validateComposeDocument(doc({ views: [first, { ...last, label: first.label }] }))).toBeNull();
   });
 });
 
