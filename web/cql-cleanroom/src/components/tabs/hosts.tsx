@@ -2,6 +2,7 @@ import type { EditorTab } from "../../lib/editorTabs";
 import { MeasurePane } from "../MeasurePane";
 import { ViewPane } from "../ViewPane";
 import { SqlQueryPane } from "../SqlQueryPane";
+import type { ReportsProvenance } from "../../lib/protocol";
 import { isSqlQueryEntry, type WorkspaceViewDefEntry } from "../../state/workspace";
 import type { ComposeDocument } from "../../../../shared/compose/composeDocument";
 import { ValuesetEditor } from "./ValuesetEditor";
@@ -62,6 +63,10 @@ export interface TabHostProps {
   storedView?: WorkspaceViewDefEntry | null;
   /* Persist an edited SQLQuery composition back into its entry. */
   onSqlQueryChange?: (doc: ComposeDocument) => void;
+  /** Where the session's MeasureReports came from (null: the measure was never evaluated). */
+  reportsProvenance?: ReportsProvenance | null;
+  /** Why composition is unavailable on this build, when it is. */
+  composeUnavailable?: string | null;
 }
 
 export function TabHost(p: TabHostProps) {
@@ -112,6 +117,8 @@ export function TabHost(p: TabHostProps) {
           <SqlQueryPane
             entry={storedView}
             measureReports={p.measureReports}
+            reportsProvenance={p.reportsProvenance ?? null}
+            composeUnavailable={p.composeUnavailable ?? null}
             onChange={(doc) => p.onSqlQueryChange?.(doc)}
             recalcMs={p.recalcMs ?? 0}
             connected={p.connected}

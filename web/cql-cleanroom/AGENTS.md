@@ -122,6 +122,9 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
 - `+SQL` is disabled with the reason when the installed wheel lacks the planner (boot probe
   → `capabilities.compose`). `web/cql-cleanroom/vite.config.ts` no longer falls back to a
   hardcoded wheel name: no wheel in `public/` fails the build.
-- Journeys: `tests/e2e/journey-compose.spec.ts` (run with the temporary
-  `playwright.compose.config.ts` when 5176 is held). Shared unit tests live in
+- Journeys: `tests/e2e/journey-compose.spec.ts`. When 5176 is held by another
+  session, copy `playwright.config.ts` to a temporary `playwright.compose.config.ts`
+  with baseURL/port 5181 and `reuseExistingServer: false`, run
+  `npx playwright test -c playwright.compose.config.ts tests/e2e/journey-compose.spec.ts`,
+  then delete the temporary config. Shared unit tests live in
   `web/viewing-room/tests/unit/compose*.test.ts` (one copy for both apps).

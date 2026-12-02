@@ -573,6 +573,26 @@ export default function App() {
   const [lastReports, setLastReports] = useState<
     Array<Record<string, unknown>> | null
   >(null);
+  // Where those reports came from: when they were produced and the inputs
+  // that produced them, so a SQLQuery composition can say its MeasureReports
+  // are older than the CQL (absent → the run fails; stale → a banner).
+  const [reportsProvenance, setReportsProvenance] = useState<{
+    evaluated_at: string;
+    libText: string;
+    dataset: unknown;
+  } | null>(null);
+  const mainTextRef = useRef<string>("");
+  const datasetRef = useRef<unknown>(null);
+  // e2e bridge: what the session's MeasureReports are (journeys of the SQLQuery composition).
+  (window as any).__cleanroomReports = () => ({ count: lastReports?.length ?? null, provenance: reportsProvenance });
+  const setSessionReports = (reports: Array<Record<string, unknown>> | null) => {
+    setLastReports(reports);
+    setReportsProvenance(
+      reports
+        ? { evaluated_at: new Date().toISOString(), libText: mainTextRef.current, dataset: datasetRef.current }
+        : null,
+    );
+  };
   // Editor-column visual-editor drawer (default collapsed).
   const [graphOpen, setGraphOpen] = useState(false);
   // Editor-column FHIRPath scratchpad retired (phase 4): the CQL
@@ -1549,6 +1569,19 @@ export default function App() {
     }),
     [runLib.name, runLib.text],
   );
+  mainTextRef.current = main?.text ?? "";
+  datasetRef.current = dataset;
+  // A wheel without the planner disables composition loudly (INV-8).
+  const composeUnavailable =
+    boot.phase === "ready" && boot.compose && !boot.compose.ok
+      ? boot.compose.reason ?? "the SQLQuery planner is missing"
+      : null;
+  const reportsProvenanceForCompose = reportsProvenance
+    ? {
+        evaluated_at: reportsProvenance.evaluated_at,
+        stale: reportsProvenance.libText !== (main?.text ?? "") || reportsProvenance.dataset !== dataset,
+      }
+    : null;
   const mainLibs = useMemo<LibraryText[]>(() => [main], [main]);
   // S25 parity fix (WASM): the CONNECTED server resolves includes from
   // the workspace disk; the in-browser engine can only resolve them from
@@ -1987,12 +2020,12 @@ export default function App() {
               popRows.rows,
               popRows.columns,
             );
-            setLastReports(repEnv.ok ? repEnv.reports ?? [] : null);
+            setSessionReports(repEnv.ok ? repEnv.reports ?? [] : null);
           } catch {
-            setLastReports(null);
+            setSessionReports(null);
           }
         } else {
-          setLastReports(null);
+          setSessionReports(null);
         }
       } catch (err) {
         if (seq === evalSeqRef.current) {
@@ -2108,15 +2141,15 @@ export default function App() {
               popRows.rows,
               popRows.columns,
             );
-            setLastReports(repEnv.ok ? repEnv.reports ?? [] : null);
+            setSessionReports(repEnv.ok ? repEnv.reports ?? [] : null);
           } catch {
-            setLastReports(null);
+            setSessionReports(null);
           }
         } else {
-          setLastReports(null);
+          setSessionReports(null);
         }
       } else {
-        setLastReports(null);
+        setSessionReports(null);
         // REORG 6g: failures are results too — replayable from the ring
         // (CQL + diagnostics). No artifact, so the diff baseline's
         // patients!=null guard skips them.
@@ -4293,7 +4326,7 @@ export default function App() {
                       resource: buildDerivedView(DEFAULT_MEASURE, null),
                     },
                   ]);
-                  setLastReports(null);
+                  setSessionReports(null);
                   setViewConfig(null);
                   setRunHistory([]);
                   setEvalResult(null);
@@ -4510,7 +4543,8 @@ export default function App() {
           onAddMeasures={addMeasure}
           onAddTests={addNewDatasetResource}
           onAddView={addStoredView}
-          onAddSqlQuery={addSqlQueryComposition}
+          onAddSqlQuery={composeUnavailable ? undefined : addSqlQueryComposition}
+          composeUnavailableReason={composeUnavailable}
           onAddExpected={openExpectedEditor}
           onAddValuesets={addWorkspaceValueset}
           onImportItem={handleNavImport}
@@ -4783,6 +4817,8 @@ export default function App() {
                 setStatusNote(`saved patient ${pid} — restart kernel to reload`)
               }
               measureReports={lastReports}
+              reportsProvenance={reportsProvenanceForCompose}
+              composeUnavailable={composeUnavailable}
               // Joel 2026-10-31 — always-custom ViewPane: the per-column
               // override drilling is gone. App's persisted viewConfig state
               // stays (workspace-state schema compatibility; it is no

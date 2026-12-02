@@ -13,6 +13,7 @@
 // ---------------------------------------------------------------------------
 
 import type { ComposeDocument } from "../../../shared/compose/composeDocument";
+import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
 export const ENVELOPE_SCHEMA = 1;
 
 export type Severity = "error" | "warning" | "info";
@@ -249,13 +250,23 @@ export interface FlattenViewResult extends EnvelopeBase {
   rows: Array<Record<string, unknown>>;
 }
 
-/** Result of a SQLQuery composition (capability twin of `compose_sqlquery`). */
-export interface ComposeSqlQueryResult extends EnvelopeBase {
-  /** The whole composition: each view's CREATE VIEW, then the query. */
-  sql?: string;
-  columns?: string[];
-  rows?: Array<Record<string, unknown>>;
+/**
+ * Result of a SQLQuery composition: the three reported steps (Generate,
+ * Create, Execute) with the cache report. `steps`/`cache` come from the
+ * shared reducer; `reports` says whether the MeasureReports a view needed
+ * were there and whether they are older than the CQL.
+ */
+export interface ComposeSqlQueryResult extends ComposeStepsEnvelope {
+  reports?: { missing: boolean; stale: boolean; evaluated_at?: string };
 }
+
+/** Whether the installed wheel can compose (probed once at boot). */
+export interface ComposeCapability {
+  ok: boolean;
+  reason: string | null;
+}
+
+export type StopAfter = "generate" | "create" | "execute";
 
 /** Default MeasureReport flatten ViewDefinition (capability twin). */
 export const DEFAULT_MEASURE_REPORT_VIEW: Record<string, unknown> = {
@@ -408,17 +419,27 @@ export type WorkerRequest =
       resources: Array<Record<string, unknown>>;
     }
   | {
-      /** SQLQuery composition: several ViewDefinitions + one SQL body.
-       * `measure_reports` are the session's MeasureReports (the CQL output);
+      /** SQLQuery composition run up to `stop_after` (feature plan §6.2).
+       * `measure_reports` are the session's MeasureReports (the CQL output)
+       * with their provenance, or null when the measure was never evaluated;
        * views sourced `dataset` read the loaded dataset table instead. */
       id: number;
       type: "compose_sqlquery";
       compose: ComposeDocument;
-      measure_reports: Array<Record<string, unknown>>;
+      stop_after: StopAfter;
+      composition_id: string;
+      measure_reports: { reports: Array<Record<string, unknown>> | null; provenance: ReportsProvenance | null } | null;
     };
 
+export interface ReportsProvenance {
+  /** When the evaluation that produced these reports ran (ISO). */
+  evaluated_at: string;
+  /** The CQL or the dataset changed since that evaluation. */
+  stale: boolean;
+}
+
 export type WorkerResponse =
-  | { id: number; type: "boot"; ok: boolean; wheelVersion?: string; error?: string; bootMs?: number }
+  | { id: number; type: "boot"; ok: boolean; wheelVersion?: string; error?: string; bootMs?: number; capabilities?: { compose: ComposeCapability } }
   | { id: number; type: string; ok: false; error: string }
   | ({ id: number; type: string; ok: true } & Record<string, unknown>);
 

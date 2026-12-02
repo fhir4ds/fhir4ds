@@ -1,0 +1,397 @@
+/**
+ * JOURNEY tests for composing several views in one SQLQuery — the CQL
+ * Cleanroom's acceptance matrix (feature plan §8.1, CR-1 … CR-15), written
+ * from the plan's promises in a user's words.
+ *
+ * Run on a TEMPORARY preview port (5176 belongs to another session):
+ *   npx playwright test -c playwright.compose.config.ts tests/e2e/journey-compose.spec.ts
+ * The default cms125 example is evaluated first: a composition that reads
+ * MeasureReports needs the CQL's output, and "evaluate first" is the natural
+ * order (plan §5.3). The cache is observed by COUNTERS on the
+ * `compose-cache-report` line, never by a clock.
+ */
+
+import { expect, test, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { bootDemoReady, bootTextReady } from "./bootText";
+import { importBundleResources } from "./dataset";
+
+const STEP_TIMEOUT = 120_000;
+const pane = (page: Page) => page.getByTestId("sqlquery-pane");
+const report = (page: Page) => page.getByTestId("compose-cache-report");
+const status = (page: Page, step: "generate" | "create" | "execute") =>
+  page.getByTestId(`sqlquery-step-${step}`).getAttribute("data-status");
+const tab = (page: Page, label: string) => page.getByTestId(`sqlquery-tab-view-${label}`);
+const tableRows = (page: Page) => page.getByTestId("sqlquery-table").locator("tbody tr");
+
+/**
+ * A workspace whose measure HAS been evaluated, so the session holds
+ * MeasureReports: the demo workspace, auto-evaluated on load (the same
+ * recipe the View-pane journeys use in measure.spec.ts). The cms125 example
+ * is NOT used here: its evaluation errors on the first auto-run in this
+ * harness and the text editor's Run button does not refresh MeasureReports
+ * (pre-existing; see the feature handoff).
+ */
+async function evaluatedWorkspace(page: Page): Promise<void> {
+  test.setTimeout(600_000);
+  await bootDemoReady(page);
+  await expect(page.locator("[data-testid=results-table]")).toBeVisible({ timeout: 300_000 });
+  await expect
+    .poll(async () => page.evaluate(() => (window as any).__cleanroomReports?.().count as number | null), { timeout: 120_000 })
+    .not.toBe(null);
+}
+
+const reportsCount = (page: Page) => page.evaluate(() => (window as any).__cleanroomReports?.().count as number | null);
+
+async function openViewsDrawer(page: Page): Promise<void> {
+  const add = page.getByTestId("nav-add-sqlquery");
+  if (!(await add.isVisible().catch(() => false))) {
+    await page.click("[data-testid=nav-toggle-views]");
+  }
+  await expect(add).toBeVisible({ timeout: 15_000 });
+}
+
+/** "+SQL in Views": a composition built from this workspace. */
+async function addComposition(page: Page): Promise<void> {
+  await openViewsDrawer(page);
+  await page.getByTestId("nav-add-sqlquery").click();
+  await expect(pane(page)).toBeVisible({ timeout: 15_000 });
+}
+
+const runSeq = (page: Page) => page.getByTestId("compose-cache-report").getAttribute("data-run-seq");
+
+/** Wait for the next completed run (a new sequence number) after a trigger. */
+async function nextRun(page: Page, after: "generate" | "create" | "execute", trigger: () => Promise<void>): Promise<string> {
+  const before = await runSeq(page);
+  await trigger();
+  await expect.poll(async () => runSeq(page), { timeout: STEP_TIMEOUT }).not.toBe(before);
+  await expect.poll(async () => status(page, after), { timeout: STEP_TIMEOUT }).toMatch(/^(ok|failed)$/);
+  return (await status(page, after))!;
+}
+
+async function runStep(page: Page, step: "generate" | "create" | "execute"): Promise<string> {
+  return nextRun(page, step, () => page.getByTestId(`sqlquery-step-${step}`).click());
+}
+
+async function setSql(page: Page, sql: string): Promise<void> {
+  await page.getByTestId("sqlquery-tab-sql").click();
+  await page.getByTestId("sqlquery-sql-editor").fill(sql);
+}
+
+async function setViewJson(page: Page, label: string, json: unknown): Promise<void> {
+  await tab(page, label).click();
+  await page.getByTestId("sqlquery-view-editor").fill(JSON.stringify(json, null, 2));
+}
+
+async function renameView(page: Page, label: string, to: string): Promise<void> {
+  await tab(page, label).click();
+  await page.getByTestId("sqlquery-view-label").fill(to);
+}
+
+test.describe("SQLQuery composition — CQL Cleanroom", () => {
+  test("1: +SQL builds the starter from the loaded workspace; 2: each view tab names its source", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+
+    await expect(tab(page, "reports")).toContainText("reports");
+    await expect(tab(page, "reports")).toContainText("MeasureReports");
+    expect(await tab(page, "reports").getAttribute("data-source")).toBe("measureReports");
+    await expect(tab(page, "patients")).toContainText("patients");
+    await expect(tab(page, "patients")).toContainText("Dataset resources");
+    expect(await tab(page, "patients").getAttribute("data-source")).toBe("dataset");
+    await expect(page.getByTestId("sqlquery-doctrine")).toContainText("MeasureReports only");
+    await expect(page.getByTestId("sqlquery-sql-editor")).toHaveValue(/FROM reports r[\s\S]*LEFT JOIN patients p/);
+    await runStep(page, "generate");
+    await page.getByTestId("sqlquery-out-tab-sql").click();
+    const sql = (await page.getByTestId("sqlquery-sql").innerText()).replace(/\s+/g, " ");
+    expect(sql.indexOf('CREATE OR REPLACE VIEW "reports" AS')).toBeGreaterThan(-1);
+    expect(sql.indexOf('CREATE OR REPLACE VIEW "patients" AS')).toBeGreaterThan(-1);
+    expect(sql).toContain("'MeasureReport'");
+    expect(sql).toContain("'Patient'");
+  });
+
+  test("3: the three steps, then one row per reported patient", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+
+    expect(await runStep(page, "generate")).toBe("ok");
+    expect(await status(page, "create")).toBe("not_run");
+    expect(await runStep(page, "create")).toBe("ok");
+    await expect(page.getByTestId("sqlquery-create-summary")).toContainText("2 views");
+    expect(await status(page, "execute")).toBe("not_run");
+    expect(await runStep(page, "execute")).toBe("ok");
+    expect(await status(page, "generate")).toBe("ok");
+    expect(await status(page, "create")).toBe("ok");
+
+    await expect(tableRows(page).first()).toBeVisible({ timeout: STEP_TIMEOUT });
+    const ids = await page.getByTestId("sqlquery-table").locator("tbody tr td:first-child").allInnerTexts();
+    expect(ids.length).toBeGreaterThan(0);
+    expect(new Set(ids).size).toBe(ids.length);
+    const header = await page.getByTestId("sqlquery-table").locator("thead").innerText();
+    // The measure-derived view is wide-format: one count column per population.
+    for (const column of ["patient_id", "initial_population", "numerator", "birth_date", "gender"]) expect(header).toContain(column);
+  });
+
+  test("4: no reports is a failure, not an empty table", async ({ page }) => {
+    test.setTimeout(300_000);
+    // "Before I have evaluated": no evaluation is ever allowed to complete in
+    // this page (the worker's evaluate messages are dropped), so the session
+    // never holds MeasureReports — whatever the example auto-loads.
+    await page.addInitScript(() => {
+      const original = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (msg: unknown, ...rest: unknown[]) {
+        const type = (msg as { type?: string } | null)?.type;
+        if (type === "evaluate_library" || type === "run_tests" || type === "explain_patient" || type === "evaluate_snippet") return;
+        return original.call(this, msg, ...(rest as []));
+      };
+    });
+    await bootTextReady(page);
+    await page.waitForSelector(".version-badge", { timeout: 180000 });
+    await page.waitForTimeout(4000); // any auto-evaluation would have landed by now — none can
+    expect(await reportsCount(page)).toBe(null);
+    await addComposition(page);
+
+    expect(await runStep(page, "generate")).toBe("failed");
+    expect(await status(page, "execute")).toBe("not_run");
+    await expect(page.getByTestId("sqlquery-reports-missing")).toContainText("evaluate the measure first");
+    await expect(page.getByTestId("sqlquery-table")).toHaveCount(0);
+    await expect(report(page)).toContainText("planner calls: 0");
+  });
+
+  test("5: stale reports are called out with the run they came from", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(page.getByTestId("sqlquery-reports-stale")).toHaveCount(0);
+
+    // The dataset changes (a resource is imported) and the measure is NOT
+    // re-evaluated: the reports are now older than the data.
+    await importBundleResources(page, [{ resourceType: "Patient", id: "stale-probe-patient", gender: "female", birthDate: "1970-01-01" }]);
+    await page.getByTestId("sqlquery-pane").scrollIntoViewIfNeeded();
+    await page.getByTestId("sqlquery-tab-sql").click();
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(page.getByTestId("sqlquery-reports-stale")).toBeVisible();
+    await expect(page.getByTestId("sqlquery-reports-stale")).toContainText("Re-evaluate");
+    await expect(tableRows(page).first()).toBeVisible();
+  });
+
+  test("6: the dataset's own table name is refused, loudly", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runStep(page, "execute")).toBe("ok");
+    const rowsBefore = await tableRows(page).count();
+
+    await renameView(page, "patients", "resources");
+    await setSql(page, "SELECT r.* FROM reports r LEFT JOIN resources p ON p.patient_ref = r.patient_id");
+    expect(await runStep(page, "create")).toBe("failed");
+    expect(await status(page, "generate")).toBe("ok");
+    expect(await status(page, "execute")).toBe("not_run");
+    await expect(page.getByTestId("sqlquery-diagnostics").or(page.getByTestId("sqlquery-error"))).toContainText("label='resources'", { timeout: 30_000 });
+    // The dataset is still there: its tree in the Tests drawer is intact.
+    await page.click("[data-testid=nav-toggle-tests]");
+    await expect(page.locator("[data-testid=dataset-tree]")).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("tab", { name: "CQL results with patient demographics" }).click();
+
+    // Put it back: the composition runs again over the dataset's patients.
+    await renameView(page, "resources", "patients");
+    await setSql(page, "SELECT r.*, p.birth_date, p.gender FROM reports r LEFT JOIN patients p ON p.patient_ref = r.patient_id ORDER BY r.patient_id");
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(tableRows(page)).toHaveCount(rowsBefore, { timeout: STEP_TIMEOUT });
+  });
+
+  test("7: persisted and reopened after a reload", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(tableRows(page).first()).toBeVisible({ timeout: STEP_TIMEOUT });
+    // Let the IndexedDB autosave land before the reload.
+    await page.waitForTimeout(8000);
+
+    await page.reload();
+    await page.waitForSelector(".version-badge", { timeout: 180_000 });
+    await openViewsDrawer(page);
+    const item = page.locator("[data-testid^=nav-item-view-]").filter({ hasText: "CQL results with patient demographics" }).first();
+    await expect(item).toBeVisible({ timeout: 60_000 });
+    await item.click();
+    await expect(pane(page)).toBeVisible();
+    await expect(tab(page, "reports")).toBeVisible();
+    await expect(tab(page, "patients")).toBeVisible();
+  });
+
+  test("8: connected mode", async ({ page }) => {
+    await page.route("**/api/mode", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ server: true, version: "test-server", workspace: "ws" }) }),
+    );
+    await page.goto("/");
+    await page.waitForSelector(".version-badge", { timeout: 60_000 }).catch(() => undefined);
+    await openViewsDrawer(page);
+    await page.getByTestId("nav-add-sqlquery").click();
+    await expect(pane(page)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("sqlquery-unsupported")).toContainText("runs in the browser");
+    await expect(page.getByTestId("sqlquery-run")).toBeDisabled();
+  });
+
+  test("10: invalid SQL fails at the execute step only", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    await setSql(page, "SELECT no_such_column FROM reports");
+    expect(await runStep(page, "execute")).toBe("failed");
+    expect(await status(page, "generate")).toBe("ok");
+    expect(await status(page, "create")).toBe("ok");
+    await expect(page.getByTestId("sqlquery-diagnostics")).toContainText("no_such_column");
+    await expect(page.getByTestId("sqlquery-table")).toHaveCount(0);
+  });
+
+  test("11: duplicate labels are refused, naming the name", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    await renameView(page, "patients", "reports");
+    expect(await runStep(page, "generate")).toBe("failed");
+    expect(await status(page, "execute")).toBe("not_run");
+    expect(await status(page, "create")).toBe("not_run");
+    await expect(page.getByTestId("sqlquery-generate-error")).toContainText("SQLQueryValidationError");
+    await expect(page.getByTestId("sqlquery-pane")).toContainText("'reports'");
+    await expect(page.getByTestId("sqlquery-table")).toHaveCount(0);
+  });
+
+  test("12: the step panels report first run vs re-run; an unchanged re-run issues zero planner calls and zero CREATE statements", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(report(page)).toContainText("First run");
+    await expect(report(page)).toContainText("2 regenerated + query");
+    await expect(report(page)).toContainText("planner calls: 1");
+    await expect(report(page)).toContainText("CREATE statements: 2");
+    const before = await page.getByTestId("sqlquery-table").innerText();
+
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(report(page)).toContainText("Re-run");
+    await expect(report(page)).toContainText("2 reused");
+    await expect(report(page)).toContainText("planner calls: 0");
+    await expect(report(page)).toContainText("CREATE statements: 0");
+    expect(await page.getByTestId("sqlquery-table").innerText()).toBe(before);
+  });
+
+  test("14: renamed and removed views leave no stale table behind", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runStep(page, "execute")).toBe("ok");
+
+    await renameView(page, "patients", "people");
+    await setSql(page, "SELECT r.*, p.birth_date FROM reports r LEFT JOIN people p ON p.patient_ref = r.patient_id ORDER BY r.patient_id");
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(report(page)).toContainText("dropped: 1");
+    await expect(page.getByTestId("sqlquery-create-list")).not.toContainText("patients");
+
+    // The old name is refused by the engine afterwards.
+    await setSql(page, "SELECT * FROM patients");
+    expect(await runStep(page, "execute")).toBe("failed");
+    expect(await status(page, "create")).toBe("ok");
+    await expect(page.getByTestId("sqlquery-diagnostics")).toContainText("patients");
+    await expect(page.getByTestId("sqlquery-diagnostics")).toContainText(/does not exist/i);
+
+    // Remove the renamed view: its table is dropped too.
+    await tab(page, "people").click();
+    await page.getByTestId("sqlquery-remove-view").click();
+    await setSql(page, "SELECT * FROM reports");
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(report(page)).toContainText("dropped: 1");
+    await setSql(page, "SELECT * FROM people");
+    expect(await runStep(page, "execute")).toBe("failed");
+    await expect(page.getByTestId("sqlquery-diagnostics")).toContainText(/does not exist/i);
+  });
+
+  test("15: a shared label is re-created by whichever composition runs", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    const patients = JSON.parse(await (async () => {
+      await tab(page, "patients").click();
+      return page.getByTestId("sqlquery-view-editor").inputValue();
+    })()) as Record<string, unknown>;
+
+    // Composition Q: the same table name, a different definition (one column fewer).
+    await addComposition(page);
+    const narrower = JSON.parse(JSON.stringify(patients)) as { select: Array<{ column: Array<Record<string, unknown>> }> };
+    narrower.select[0].column = narrower.select[0].column.filter((c) => c.name !== "birth_date");
+    await setViewJson(page, "patients", narrower);
+    await setSql(page, "SELECT r.*, p.gender FROM reports r LEFT JOIN patients p ON p.patient_ref = r.patient_id ORDER BY r.patient_id");
+    expect(await runStep(page, "execute")).toBe("ok");
+    let header = await page.getByTestId("sqlquery-table").locator("thead").innerText();
+    expect(header).not.toContain("birth_date");
+
+    // Back to composition P, unchanged: it gets ITS patients back.
+    await page.getByTestId("sqlquery-pane").scrollIntoViewIfNeeded();
+    await page.locator("[data-testid^=nav-item-view-]").filter({ hasText: "CQL results with patient demographics" }).first().click();
+    await expect(pane(page)).toBeVisible();
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(report(page)).toContainText("CREATE statements: 1");
+    header = await page.getByTestId("sqlquery-table").locator("thead").innerText();
+    expect(header).toContain("birth_date");
+  });
+
+  test("13: re-evaluated MeasureReports change the rows with zero CREATE statements", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runStep(page, "execute")).toBe("ok");
+    await expect(tableRows(page).first()).toBeVisible({ timeout: STEP_TIMEOUT });
+    const before = await page.getByTestId("sqlquery-table").innerText();
+
+    // A new patient joins the dataset and the measure is RE-EVALUATED (the
+    // CQL text changes by a comment, the auto-recalc runs it): the reports
+    // change; nothing in the composition did.
+    await importBundleResources(page, [{ resourceType: "Patient", id: "p9", gender: "female", birthDate: "1980-01-01" }]);
+    await page.getByRole("tab", { name: "CleanroomDemo" }).click();
+    const editor = page.locator("[data-testid=cql-editor]");
+    await editor.click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("// evaluate again");
+    await page.getByRole("tab", { name: "CQL results with patient demographics" }).click();
+    await pane(page).scrollIntoViewIfNeeded();
+    await expect
+      .poll(async () => page.getByTestId("sqlquery-table").innerText().catch(() => ""), { timeout: 400_000 })
+      .not.toBe(before);
+    await expect(report(page)).toContainText("planner calls: 0");
+    await expect(report(page)).toContainText("CREATE statements: 0");
+    await expect(page.getByTestId("sqlquery-reports-stale")).toHaveCount(0);
+  });
+
+  test("9: a wheel without the planner tells +SQL so", async ({ page }) => {
+    // Build, at test time, a wheel whose sqlquery package no longer exports the planner.
+    const publicDir = fileURLToPath(new URL("../../public", import.meta.url));
+    const wheelName = readdirSync(publicDir).find((f) => /^fhir4ds_v2-.*\.whl$/.test(f));
+    if (!wheelName) throw new Error("no wheel in public/");
+    const outDir = mkdtempSync(path.join(tmpdir(), "cr-noplanner-"));
+    const script = path.join(outDir, "strip.py");
+    const outWheel = path.join(outDir, wheelName);
+    writeFileSync(
+      script,
+      [
+        "import sys, zipfile",
+        "src, dst = sys.argv[1], sys.argv[2]",
+        "with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:",
+        "    for item in zin.infolist():",
+        "        data = zin.read(item.filename)",
+        "        if item.filename == 'fhir4ds/sqlquery/__init__.py':",
+        "            text = data.decode('utf-8')",
+        "            text = __import__('re').sub(r'\\n\\s*plan_sqlquery_parts,', '', text); text = __import__('re').sub(r'\\n\\s*\"plan_sqlquery_parts\",', '', text)",
+        "            data = text.encode('utf-8')",
+        "        zout.writestr(item, data)",
+      ].join("\n"),
+    );
+    execFileSync("python3", [script, path.join(publicDir, wheelName), outWheel]);
+    await page.route(/fhir4ds_v2-.*\.whl/, (route) =>
+      route.fulfill({ status: 200, contentType: "application/x-wheel+zip", body: readFileSync(outWheel), headers: { "Cross-Origin-Resource-Policy": "cross-origin" } }),
+    );
+
+    await page.goto("/");
+    await page.waitForSelector(".version-badge", { timeout: 180_000 });
+    await openViewsDrawer(page);
+    await expect(page.getByTestId("nav-add-sqlquery")).toBeDisabled();
+    await expect(page.getByTestId("nav-add-sqlquery")).toHaveAttribute("title", /plan_sqlquery_parts/);
+  });
+});

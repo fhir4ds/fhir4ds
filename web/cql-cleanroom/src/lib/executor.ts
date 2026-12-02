@@ -28,6 +28,15 @@ let bundle: ConnBundle | null = null;
 // share ONE duckdb-wasm instantiate — a second parallel instantiate in
 // the same worker context crashes the runtime.
 let initPromise: Promise<void> | null = null;
+// Incremented each time a connection is CREATED. A view's existence belongs
+// to one engine instance, so the composition cache namespaces everything it
+// holds by this number (feature plan §6.6 d).
+let generation = 0;
+
+/** The current engine's generation (0 before the first connection exists). */
+export function engineGeneration(): number {
+  return generation;
+}
 
 export async function initDuckDB(): Promise<void> {
   if (bundle) return;
@@ -44,6 +53,7 @@ export async function initDuckDB(): Promise<void> {
         )
       `);
       bundle = { conn };
+      generation += 1;
     })().catch((err) => {
       initPromise = null; // allow retry on genuine failure
       throw err;

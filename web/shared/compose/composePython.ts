@@ -130,13 +130,15 @@ import json
 from fhir4ds.sqlquery import SQLQueryMaterializationError
 from fhir4ds.operations.errors import diagnostic_from_exception
 
+result = None
 try:
     raise SQLQueryMaterializationError.for_view(__label, __resource, __message)
 except Exception as exc:
-    json.dumps({
+    result = {
         "error_type": type(exc).__name__,
         "diagnostic": diagnostic_from_exception(exc, context="sqlquery_compose_create").to_dict(),
-    })
+    }
+json.dumps(result)
 `;
 
 /** One boot-time check that the installed wheel can compose. */

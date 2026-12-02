@@ -104,6 +104,7 @@ export function NavRail({
   onAddTests,
   onAddView,
   onAddSqlQuery,
+  composeUnavailableReason,
   onAddExpected,
   onAddValuesets,
   onImportItem,
@@ -136,6 +137,8 @@ export function NavRail({
   onAddView: () => void;
   /** Views drawer: create a SQLQuery composition (optional; omitted hides it). */
   onAddSqlQuery?: () => void;
+  /** Why "+SQL" is unavailable on this build (shown in its place; never silently hidden). */
+  composeUnavailableReason?: string | null;
   onAddExpected: () => void;
   /** Creates a fresh workspace ValueSet and opens its editor tab. */
   onAddValuesets: () => void;
@@ -236,7 +239,7 @@ export function NavRail({
         >
           +
         </button>
-        {onAddSqlQuery && (
+        {onAddSqlQuery ? (
           <button
             className="nav-add-btn nav-add-btn-wide"
             data-testid="nav-add-sqlquery"
@@ -245,7 +248,16 @@ export function NavRail({
           >
             +SQL
           </button>
-        )}
+        ) : composeUnavailableReason ? (
+          <button
+            className="nav-add-btn nav-add-btn-wide"
+            data-testid="nav-add-sqlquery"
+            title={`SQLQuery composition is unavailable on this build: ${composeUnavailableReason}`}
+            disabled
+          >
+            +SQL
+          </button>
+        ) : null}
       </>
     ) : panelId === "expected" ? (
       <button

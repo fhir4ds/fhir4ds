@@ -2419,3 +2419,107 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
 .sqlquery-warning strong {
   color: #d29922;
 }
+
+/* ---------- SQLQuery composition: the three steps + cache report ---------- */
+.sqlquery-doctrine {
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text-muted, #94a3b8);
+  border-bottom: 1px solid var(--border, #334155);
+}
+
+.sqlquery-steps {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px 2px;
+  flex: none;
+}
+
+button.sqlquery-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  background: var(--bg, #0f172a);
+  border: 1px solid var(--border, #334155);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+button.sqlquery-step:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.sqlquery-step-state {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.2);
+}
+
+button.sqlquery-step[data-status="ok"] .sqlquery-step-state {
+  background: rgba(22, 163, 74, 0.28);
+  color: #86efac;
+}
+
+button.sqlquery-step[data-status="failed"] {
+  border-color: var(--err, #ef4444);
+}
+
+button.sqlquery-step[data-status="failed"] .sqlquery-step-state {
+  background: rgba(220, 38, 38, 0.3);
+  color: #fca5a5;
+}
+
+.sqlquery-cache-report,
+.sqlquery-create-summary {
+  display: block;
+  flex: none;
+  padding: 3px 10px;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  color: var(--text-muted, #94a3b8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sqlquery-cache-report[data-first-run="true"] {
+  color: var(--accent, #60a5fa);
+}
+
+.sqlquery-create-list {
+  flex: none;
+  padding: 0 10px 4px;
+  font-size: 11px;
+  color: var(--text-muted, #94a3b8);
+}
+
+.sqlquery-create-list summary {
+  font-family: var(--mono, monospace);
+  cursor: pointer;
+}
+
+.sqlquery-create-list ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  max-height: 8em;
+  overflow: auto;
+}
+
+.sqlquery-create-list li {
+  font-family: var(--mono, monospace);
+  white-space: nowrap;
+}
+
+.sqlquery-tab-source {
+  font-size: 10px;
+  opacity: 0.75;
+  margin-left: 4px;
+}
