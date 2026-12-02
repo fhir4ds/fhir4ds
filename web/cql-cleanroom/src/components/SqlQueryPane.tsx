@@ -141,26 +141,13 @@ function useAnchoredMenu(
     if (!open) return;
     place();
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-
+  // Every opening starts off-stage and hidden, so the first item is focused exactly once per opening.
   useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: PointerEvent) => {
-      const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest(`[data-testid="${testId}"]`) || (target && anchor.current?.contains(target))) return;
-      close();
-    };
-    const onScroll = () => place();
-    window.addEventListener("pointerdown", onPointer);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onScroll);
-    return () => {
-      window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onScroll);
-    };
-  }, [open, testId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!open) setStyle({ position: "fixed", left: -10_000, top: -10_000, visibility: "hidden" });
+  }, [open]);
 
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+  // The menu's keys, as a plain function: React's onKeyDown and the document listener below both call it.
+  const onKey = (e: { key: string; preventDefault(): void }) => {
     const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="option"]') ?? []);
     const at = items.findIndex((el) => el === document.activeElement);
     if (e.key === "Escape") {
@@ -177,6 +164,38 @@ function useAnchoredMenu(
     }
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest(`[data-testid="${testId}"]`) || (target && anchor.current?.contains(target))) return;
+      close();
+    };
+    // Any scroll (the page, a pane, an editor) can move the anchor: follow it; close only when it left the viewport.
+    const onScroll = () => place();
+    // On the document, capturing: the Cleanroom's own Escape/arrow shortcuts cannot swallow the menu's keys.
+    const onDocKey = (e: KeyboardEvent) => {
+      // Only while focus is in the menu (or on its anchor, for Escape); any other key target is left alone.
+      const inMenu = ref.current !== null && ref.current.contains(document.activeElement);
+      const onAnchor = document.activeElement === anchor.current;
+      if (!inMenu && !(onAnchor && e.key === "Escape")) return;
+      onKey(e);
+      // Handled here once: React's onKeyDown must not handle it a second time.
+      e.stopPropagation();
+    };
+    document.addEventListener("keydown", onDocKey, true);
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      document.removeEventListener("keydown", onDocKey, true);
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [open, testId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => onKey(e);
   return { ref, style, firstItem, onKeyDown };
 }
 
@@ -248,7 +267,8 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
     const t = setTimeout(() => void run(), delay);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docJson, measureReportsJson, reportsProvenance, canRun, activeIndex]);
+    // `stale` is a dependency in its own right: when the data outgrows the reports, the node re-runs and the banner shows.
+  }, [docJson, measureReportsJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex]);
 
   async function run(): Promise<void> {
     if (!doc || !activeNode || connected || composeUnavailable) return;
@@ -356,9 +376,12 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
     if (nodes[index].label !== label) {
       commit((d) => {
         const node = d.nodes[index];
+        const before = node.label;
         node.label = label;
         // The canonical identifies the node; it follows the table name.
         node.resource = resourceForLabel(node, label);
+        // A dependency names a node by its label: every node that depends on this one follows the rename.
+        for (const other of d.nodes) if (isQueryNode(other)) other.dependsOn = other.dependsOn.map((l) => (l === before ? label : l));
       });
       if (index === activeIndex) setActiveLabel(label);
     }

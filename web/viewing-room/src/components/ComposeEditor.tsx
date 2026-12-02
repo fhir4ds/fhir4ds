@@ -216,8 +216,11 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
     commit((d) => {
       const node = d.nodes[index];
       if (!node) return;
+      const before = node.label;
       node.label = label;
       node.resource = resourceForLabel(node, label);
+      // A dependency names a node by its label: every node that depends on this one follows the rename.
+      for (const other of d.nodes) if (isQueryNode(other)) other.dependsOn = other.dependsOn.map((l) => (l === before ? label : l));
     });
     // The open tab follows the node it was on, under its new name.
     if (index === activeIndex) setActive(label);
@@ -599,6 +602,7 @@ function useAnchoredMenu(
       close();
       return;
     }
+    const firstTime = menu.style.visibility !== "visible";
     const w = menu.offsetWidth;
     const h = menu.offsetHeight;
     const left = Math.max(4, Math.min(r.right - w, window.innerWidth - 4 - w));
@@ -607,36 +611,21 @@ function useAnchoredMenu(
     // Shown by the DOM write (immediate), and by React's (the source of truth for the next render).
     menu.style.visibility = "visible";
     setStyle({ position: "fixed", left, top, visibility: "visible" });
+    // Focus lands on the first item the moment the menu is on stage.
+    if (firstTime) firstItem.current?.focus({ preventScroll: true });
   };
 
   useLayoutEffect(() => {
     if (!open) return;
     place();
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-
+  // Every opening starts off-stage and hidden, so the first item is focused exactly once per opening.
   useEffect(() => {
-    if (!open) return;
-    // The first item takes focus once the menu is on stage (`preventScroll`: focusing must not scroll anything).
-    firstItem.current?.focus({ preventScroll: true });
-    const onPointer = (e: PointerEvent) => {
-      const target = e.target instanceof Node ? e.target : null;
-      const inside = (el: Element | null) => !!el?.closest(`[data-testid="${testId}"]`);
-      if (inside(target as Element | null) || (target && anchor.current?.contains(target))) return;
-      close();
-    };
-    // Any scroll (the page, a pane, an editor) can move the anchor: follow it; close only when it left the viewport.
-    const onScroll = () => place();
-    window.addEventListener("pointerdown", onPointer);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", place);
-    return () => {
-      window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", place);
-    };
-  }, [open, testId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!open) setStyle({ position: "fixed", left: -10_000, top: -10_000, visibility: "hidden" });
+  }, [open]);
 
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+  // The menu's keys, as a plain function: React's onKeyDown and the document listener below both call it.
+  const onKey = (e: { key: string; preventDefault(): void }) => {
     const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="option"]') ?? []);
     const at = items.findIndex((el) => el === document.activeElement);
     if (e.key === "Escape") {
@@ -653,6 +642,39 @@ function useAnchoredMenu(
     }
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target instanceof Node ? e.target : null;
+      const inside = (el: Element | null) => !!el?.closest(`[data-testid="${testId}"]`);
+      if (inside(target as Element | null) || (target && anchor.current?.contains(target))) return;
+      close();
+    };
+    // Any scroll (the page, a pane, an editor) can move the anchor: follow it; close only when it left the viewport.
+    const onScroll = () => place();
+    // On the document, capturing: an app's own Escape/arrow handlers cannot swallow the menu's keys.
+    const onDocKey = (e: KeyboardEvent) => {
+      // Only while focus is in the menu (or on its anchor, for Escape); any other key target is left alone.
+      const inMenu = ref.current !== null && ref.current.contains(document.activeElement);
+      const onAnchor = document.activeElement === anchor.current;
+      if (!inMenu && !(onAnchor && e.key === "Escape")) return;
+      onKey(e);
+      // Handled here once: React's onKeyDown must not handle it a second time.
+      e.stopPropagation();
+    };
+    document.addEventListener("keydown", onDocKey, true);
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", place);
+    return () => {
+      document.removeEventListener("keydown", onDocKey, true);
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open, testId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => onKey(e);
   return { ref, style, firstItem, onKeyDown };
 }
 

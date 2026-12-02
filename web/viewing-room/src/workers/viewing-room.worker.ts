@@ -55,19 +55,28 @@ async function waitForBoot(): Promise<void> {
   await new Promise<void>((resolve) => bootWaiters.push(resolve));
 }
 
-self.onmessage = async (e: MessageEvent) => {
+/**
+ * Requests are served ONE AT A TIME, in arrival order: `route` awaits the
+ * engine between statements, so two overlapping runs would interleave their
+ * staging (a `CREATE OR REPLACE` landing between another run's INSERTs
+ * doubles its rows). Nothing is cancelled — a request waits its turn.
+ */
+let serving: Promise<unknown> = Promise.resolve();
+self.onmessage = (e: MessageEvent) => {
   const msg = e.data as WorkerRequest;
-  try {
-    const resp = await route(msg);
-    self.postMessage(resp);
-  } catch (err) {
-    self.postMessage({
-      id: msg.id,
-      type: msg.type,
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    } satisfies WorkerResponse);
-  }
+  serving = serving.then(async () => {
+    try {
+      const resp = await route(msg);
+      self.postMessage(resp);
+    } catch (err) {
+      self.postMessage({
+        id: msg.id,
+        type: msg.type,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      } satisfies WorkerResponse);
+    }
+  });
 };
 
 async function route(msg: WorkerRequest): Promise<WorkerResponse> {

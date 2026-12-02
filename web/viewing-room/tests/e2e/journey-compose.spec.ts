@@ -1229,26 +1229,17 @@ test.describe("Composition canvas — viewing room", () => {
     await reveal(page);
     await expect(report(page)).toContainText("dropped: 1");
     expect((await currentDocument(page)).nodes.find((n: any) => n.label === "grownups").resource).toBe("https://example.org/SQLQuery/grownups");
-    // `top` still depends on the OLD label: the planner names it.
+    // What depends on it follows: `top` now depends on `grownups`.
+    expect((await currentDocument(page)).nodes.find((n: any) => n.label === "top").dependsOn).toEqual(["grownups"]);
+    // Its SQL still says adults: the engine says that table is not there — nothing answers under the old name.
     expect(await runOn(page, "top")).toBe("failed");
     await expect(runText(page)).toContainText("Query top could not run — see Diagnostics");
-    await expect(page.getByTestId("diagnostics-list")).toContainText("adults");
-    // Point `top` at the renamed node. Its SQL still says adults: the old table is GONE (retired by
-    // this run) and nothing answers under that name — the engine's own error names it.
-    await depends(page).click();
-    await expect(page.getByTestId("compose-depends-on-adults")).toHaveAttribute("data-kind", "missing");
-    await page.getByTestId("compose-depends-on-adults").click();
-    await page.getByTestId("compose-depends-on-grownups").click();
-    await page.keyboard.press("Escape");
-    await waitForRun(page);
-    await expect(runText(page)).toContainText("Query top could not run — see Diagnostics");
     await reveal(page);
-    await expect(report(page)).toContainText("dropped: 0");
-    await expect(page.getByTestId("compose-step-create")).toHaveAttribute("data-status", "ok");
-    await expect(page.getByTestId("compose-create-list")).toContainText("grownups");
-    await expect(page.getByTestId("compose-create-list")).not.toContainText("adults");
+    await expect(page.getByTestId("compose-step-execute")).toHaveAttribute("data-status", "failed");
     await expect(page.getByTestId("diagnostics-list")).toContainText(/adults/);
     await expect(page.getByTestId("diagnostics-list")).not.toContainText("Resolver failed");
+    await expect(page.getByTestId("compose-create-list")).toContainText("grownups");
+    await expect(page.getByTestId("compose-create-list")).not.toContainText("adults");
   });
 
   test("44: I export the node I am on and get files a desktop engine runs (VR-44)", async ({ page }) => {
