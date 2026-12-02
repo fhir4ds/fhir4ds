@@ -47,6 +47,24 @@ async function evaluatedWorkspace(page: Page): Promise<void> {
 }
 
 const reportsCount = (page: Page) => page.evaluate(() => (window as any).__cleanroomReports?.().count as number | null);
+/** Entries in the console's run switcher: one per run, plus its fixed "latest" entry. */
+const runCount = (page: Page) => page.locator("[data-testid=console-run-select] option").count();
+
+/** After boot: the TEXT editor, not the cells view (the same switch bootTextReady makes). */
+async function ensureTextView(page: Page): Promise<void> {
+  const toggle = page.locator('[data-testid="cell-view-toggle"]');
+  for (let i = 0; i < 30; i++) {
+    const checked = await toggle.getAttribute("aria-checked").catch(() => null);
+    if (checked === "true") {
+      await toggle.click();
+      await page.waitForTimeout(800);
+      break;
+    }
+    if ((await page.locator("[data-testid=cql-editor]").count()) > 0) break;
+    await page.waitForTimeout(500);
+  }
+  await page.waitForSelector("[data-testid=cql-editor]", { timeout: 30_000 });
+}
 
 async function openViewsDrawer(page: Page): Promise<void> {
   const add = page.getByTestId("nav-add-sqlquery");
@@ -429,5 +447,103 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(report(page)).toContainText("planner calls: 0");
     await expect(report(page)).toContainText("CREATE statements: 0");
     await expect(tableRows(page)).toHaveCount(66);
+  });
+
+  test("17: with auto-recalc off, the Run button publishes the measure's MeasureReports — +SQL runs instead of saying none exist", async ({ page }) => {
+    test.setTimeout(600_000);
+    await page.goto("/");
+    // Auto-recalc OFF before the engine boots (the nav sits under the boot
+    // overlay): nothing may evaluate before the Run button is pressed.
+    await page.getByTestId("settings-menu").dispatchEvent("click");
+    await page.getByTestId("settings-recalc-seconds").selectOption("0", { force: true });
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".version-badge", { timeout: 180_000 });
+    await ensureTextView(page);
+    await page
+      .waitForFunction(() => (document.querySelector(".status-note")?.textContent ?? "").includes("loaded example"), undefined, { timeout: 30_000 })
+      .catch(() => undefined);
+    await page.waitForTimeout(4000);
+    // Nothing has evaluated: the run switcher holds only its "latest" entry,
+    // and the session holds no MeasureReports.
+    const runsBefore = await runCount(page);
+    expect(runsBefore).toBe(1);
+    expect(await reportsCount(page)).toBe(null);
+
+    // "I press Run": the whole library evaluates — and ITS reports become the session's.
+    await page.click("[data-testid=editor-run]");
+    await page.waitForFunction((n) => document.querySelectorAll("[data-testid=console-run-select] option").length >= n, runsBefore + 1, { timeout: 60_000 });
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__cleanroomReports?.().count as number | null), { timeout: 120_000 })
+      .toBe(66);
+
+    // "+SQL": a composition over those reports runs; it does not refuse.
+    await addComposition(page);
+    expect(await status(page, "execute")).toBe("not_run");
+    expect(await runStep(page, "execute")).toBe("ok");
+    expect(await status(page, "generate")).toBe("ok");
+    expect(await status(page, "create")).toBe("ok");
+    await expect(page.getByTestId("sqlquery-reports-missing")).toHaveCount(0);
+    await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+  });
+
+  test("18: with auto-recalc on, the MeasureReports are the Run button's — edit CQL, Run, +SQL shows no stale banner", async ({ page }) => {
+    test.setTimeout(600_000);
+    // A fresh standalone boot auto-loads the cms125 example; the text view is
+    // where the whole library evaluates.
+    await bootTextReady(page);
+    await expect(page.locator("[data-testid=results-table]")).toBeVisible({ timeout: 300_000 });
+    await expect
+      .poll(async () => page.evaluate(() => (window as any).__cleanroomReports?.().count as number | null), { timeout: 120_000 })
+      .toBe(66);
+    const firstEvaluatedAt = await page.evaluate(() => (window as any).__cleanroomReports?.().provenance?.evaluated_at as string | null | undefined);
+
+    // The heartbeat is HELD BACK from here: the first whole-library
+    // evaluation after this point is the Run button's; any later one (the
+    // auto-recalc heartbeat) never reaches the worker. What the session holds
+    // after Run is therefore Run's alone — the heartbeat cannot heal it.
+    // (Hover evaluations carry `emit_sql: false` and are not whole-library runs.)
+    await page.evaluate(() => {
+      const original = Worker.prototype.postMessage;
+      const gate = { evaluateLibrary: 0 };
+      (window as any).__heartbeatGate = gate;
+      Worker.prototype.postMessage = function (msg: unknown, ...rest: unknown[]) {
+        const m = msg as { type?: string; emit_sql?: boolean } | null;
+        if (m?.type === "evaluate_library" && m.emit_sql !== false) {
+          gate.evaluateLibrary += 1;
+          if (gate.evaluateLibrary > 1) return;
+        }
+        return original.call(this, msg, ...(rest as []));
+      };
+    });
+
+    // "I edit the CQL and press Run".
+    const marker = "// published by the Run button";
+    const editor = page.locator("[data-testid=cql-editor]");
+    await editor.click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(marker);
+    const runsBefore = await runCount(page);
+    await page.click("[data-testid=editor-run]");
+    await page.waitForFunction((n) => document.querySelectorAll("[data-testid=console-run-select] option").length >= n, runsBefore + 1, { timeout: 60_000 });
+
+    // The session's reports are the Run's: produced from the edited CQL, after
+    // the first evaluation.
+    await expect
+      .poll(async () => page.evaluate(() => (window as any).__cleanroomReports?.().provenance?.libText as string | null | undefined), { timeout: 120_000 })
+      .toContain(marker);
+    const afterRun = await page.evaluate(() => (window as any).__cleanroomReports?.() as { count: number; provenance: { evaluated_at: string } });
+    expect(afterRun.count).toBe(66);
+    expect(afterRun.provenance.evaluated_at).not.toBe(firstEvaluatedAt);
+
+    // "I open the composition": it runs on Run's reports; nothing says "Re-evaluate".
+    await addComposition(page);
+    await expect.poll(async () => status(page, "execute"), { timeout: STEP_TIMEOUT }).toBe("ok");
+    await expect(page.getByTestId("sqlquery-reports-stale")).toHaveCount(0);
+    await expect(page.getByTestId("sqlquery-reports-missing")).toHaveCount(0);
+    await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+    // The heartbeat DID ask to re-evaluate after the edit (recalc is on); it
+    // was held back, so nothing but Run could have produced these reports.
+    expect(await page.evaluate(() => (window as any).__heartbeatGate.evaluateLibrary as number)).toBeGreaterThanOrEqual(2);
   });
 });

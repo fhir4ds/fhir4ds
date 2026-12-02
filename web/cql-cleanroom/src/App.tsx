@@ -1554,7 +1554,6 @@ export default function App() {
   // editor column into hosting-tab).
   const runLib =
     activeTabIsLibrary && libraries.length > 0 ? (active ?? mainLib) : mainLib;
-  const runIsEntrypoint = runLib === mainLib;
   // Stable identity across re-renders (same name+text → same object):
   // the auto-eval effect keys on [main, [main]] — a fresh object per
   // render would re-trigger the 2s debounce forever.
@@ -1936,6 +1935,43 @@ export default function App() {
     [main, runLib.text, libraries, serverMode.kind, evalDataset, runtimeParameters],
   );
 
+  // ONE publisher for the session's MeasureReports. Every evaluation entry
+  // point — the auto-recalc heartbeat, a server run, the editor's Run button
+  // / Ctrl+Enter (appendManualRun) — publishes exactly what ITS evaluation
+  // produced; a run that cannot carry population shape (a selection, a
+  // failed run, a non-entrypoint library, no measure) leaves the session
+  // with none. Before this existed only the heartbeat published, so with
+  // auto-recalc off Run never produced MeasureReports and a SQLQuery
+  // composition over them refused after a successful Run.
+  const publishReports = async (run: {
+    mode: "library" | "selection";
+    library: string;
+    ok: boolean;
+    rows?: Array<Record<string, unknown>>;
+    columns?: string[];
+  }) => {
+    // 6j: only a successful whole-library run of the entrypoint carries
+    // population shape.
+    if (run.mode !== "library" || !run.ok || !measure || run.library !== mainLib?.name) {
+      setSessionReports(null);
+      return;
+    }
+    try {
+      // Define-keyed rows → population columns from the measure's own
+      // mapping (the MR helper reads snake_case codes).
+      const popRows = populationRows(run.rows ?? [], run.columns ?? [], outputColumnsFromMeasure(measure));
+      const repEnv = await materializeMeasureReports(
+        serverMode.kind === "connected",
+        measure,
+        popRows.rows,
+        popRows.columns,
+      );
+      setSessionReports(repEnv.ok ? repEnv.reports ?? [] : null);
+    } catch {
+      setSessionReports(null);
+    }
+  };
+
   const runEvaluation = async (manualServer = false) => {
     if (!manualServer && !canAutoEval) return;
     const seq = ++evalSeqRef.current;
@@ -2002,31 +2038,10 @@ export default function App() {
         };
         setRunHistory((h) => appendRun(h, serverEntry, RUN_HISTORY_CAP));
         setSelectedRunId(serverEntry.id);
-        // S26a: server runs also materialize per-patient MeasureReports
-        // (the MR pane renders from any origin's rows — the worker
-        // helper is a pure row transformation, engine-independent).
-        if (measure && runIsEntrypoint) {
-          try {
-            // Define-keyed heartbeat rows → population columns from the
-            // measure's own mapping (the MR helper reads snake_case codes).
-            const popRows = populationRows(
-              b.rows ?? [],
-              b.columns ?? [],
-              outputColumnsFromMeasure(measure),
-            );
-            const repEnv = await materializeMeasureReports(
-              serverMode.kind === "connected",
-              measure,
-              popRows.rows,
-              popRows.columns,
-            );
-            setSessionReports(repEnv.ok ? repEnv.reports ?? [] : null);
-          } catch {
-            setSessionReports(null);
-          }
-        } else {
-          setSessionReports(null);
-        }
+        // S26a: server runs also publish per-patient MeasureReports (the
+        // MR pane renders from any origin's rows — the worker helper is a
+        // pure row transformation, engine-independent).
+        await publishReports({ mode: "library", library: main.name, ok: true, rows: b.rows ?? [], columns: b.columns ?? [] });
       } catch (err) {
         if (seq === evalSeqRef.current) {
           setStatusNote(
@@ -2125,31 +2140,7 @@ export default function App() {
             c ? { ...c, libraryHash: libHash, datasetHash: dsHash } : c,
           );
         });
-        // Materialize per-patient MeasureReports from the evaluation
-        // rows — the MR pane's render source and the view's default.
-        // 6j: only entrypoint runs carry population shape.
-        if (measure && runIsEntrypoint) {
-          try {
-            const popRows = populationRows(
-              env.rows,
-              env.columns,
-              outputColumnsFromMeasure(measure),
-            );
-            const repEnv = await materializeMeasureReports(
-              false,
-              measure,
-              popRows.rows,
-              popRows.columns,
-            );
-            setSessionReports(repEnv.ok ? repEnv.reports ?? [] : null);
-          } catch {
-            setSessionReports(null);
-          }
-        } else {
-          setSessionReports(null);
-        }
       } else {
-        setSessionReports(null);
         // REORG 6g: failures are results too — replayable from the ring
         // (CQL + diagnostics). No artifact, so the diff baseline's
         // patients!=null guard skips them.
@@ -2175,6 +2166,10 @@ export default function App() {
           ),
         );
       }
+      // The session's MeasureReports are this evaluation's (rows → per-patient
+      // reports — the MR pane's render source and a composition's default);
+      // a failed evaluation leaves none.
+      await publishReports({ mode: "library", library: runLib.name, ok: env.ok, rows: env.rows, columns: env.columns });
     } finally {
       evalBusyRef.current = false;
       setEvaluating(false);
@@ -3351,6 +3346,9 @@ export default function App() {
     };
     setRunHistory((h) => appendRun(h, entry, RUN_HISTORY_CAP));
     setSelectedRunId(entry.id);
+    // Same publisher as the heartbeat: a successful whole-library run of the
+    // entrypoint replaces the session's MeasureReports with ITS reports.
+    void publishReports(p);
     const dsRes = dataset?.resources?.length
       ? { resources: dataset.resources as unknown[] }
       : null;
