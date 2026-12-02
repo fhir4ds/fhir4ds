@@ -3,10 +3,12 @@
  * room's acceptance matrix (feature plan §8.1, VR-1 … VR-17), written from
  * the plan's promises in a user's words.
  *
- * The three steps are separately observable (Generate · Create · Execute),
- * and the cache is observable by COUNTERS on the `compose-cache-report`
- * line — "First run" vs "Re-run", planner calls, CREATE statements — never
- * by a clock.
+ * Amendment 2 (owner feedback 2026-12-02): ONE Run button, and the tab I
+ * am on is what runs — the SQLQuery's rows or a view's. The three steps and
+ * the cache counters are DETAIL: they live in the Diagnostics tab ("How this
+ * ran", always in the DOM, hidden by the tab). The cache is observable by
+ * COUNTERS on the `compose-cache-report` line — "First run" vs "Re-run",
+ * planner calls, CREATE statements — never by a clock.
  */
 
 import { expect, test, type Page } from "@playwright/test";
@@ -35,8 +37,12 @@ function rows(page: Page) {
 }
 
 const report = (page: Page) => page.getByTestId("compose-cache-report");
+/** A step's status row lives in the Diagnostics tab (always rendered; the tab only hides it). */
 const stepStatus = (page: Page, step: "generate" | "create" | "execute") =>
   page.getByTestId(`compose-step-${step}`).getAttribute("data-status");
+const runLine = (page: Page) => page.getByTestId("compose-output-target");
+/** Open the Diagnostics tab (the steps and the counters live there). */
+const reveal = (page: Page) => page.getByRole("tab", { name: /Diagnostics/ }).click();
 /** A tab is selected when it says so (role=tab has no "selected" state Playwright knows). */
 const tabSelected = (page: Page, name: string | RegExp) =>
   expect(page.getByRole("tab", { name })).toHaveJSProperty("ariaSelected", "true");
@@ -60,30 +66,32 @@ async function currentDocument(page: Page): Promise<any> {
 }
 
 /** Wait until a run triggered by an edit has completed: the report line changes or the table settles. */
-/** Wait for the auto-run an edit triggers to complete. */
-async function waitForRun(page: Page, after: "execute" | "generate" = "execute"): Promise<void> {
+/** Wait for the auto-run an edit triggers to complete (it targets the tab that is active). */
+async function waitForRun(page: Page): Promise<void> {
   await expect(page.getByTestId("recalc-status")).toHaveCount(0, { timeout: ROW_TIMEOUT });
   await expect
-    .poll(async () => stepStatus(page, after), { timeout: ROW_TIMEOUT })
+    .poll(async () => runLine(page).getAttribute("data-status"), { timeout: ROW_TIMEOUT })
     .toMatch(/^(ok|failed)$/);
-  await expect(page.getByTestId("compose-step-execute")).toBeEnabled({ timeout: ROW_TIMEOUT });
+  await expect(page.getByTestId("compose-run")).toBeEnabled({ timeout: ROW_TIMEOUT });
 }
 
-const runSeq = (page: Page) => page.getByTestId("compose-cache-report").getAttribute("data-run-seq");
+/** The run line carries the run's sequence number: the signal a run completed, whatever tab is open. */
+const runSeq = (page: Page) => runLine(page).getAttribute("data-run-seq");
 
-/** Wait for the next completed run (a new sequence number) after a click or an edit. */
-async function nextRun(page: Page, after: "generate" | "create" | "execute", trigger: () => Promise<void>): Promise<void> {
+/** Wait for the next completed run (a new sequence number) after a trigger. */
+async function nextRun(page: Page, trigger: () => Promise<void>): Promise<"ok" | "failed"> {
   const before = await runSeq(page);
   await trigger();
   await expect.poll(async () => runSeq(page), { timeout: ROW_TIMEOUT }).not.toBe(before);
-  await expect
-    .poll(async () => stepStatus(page, after), { timeout: ROW_TIMEOUT })
-    .toMatch(/^(ok|failed)$/);
+  await expect.poll(async () => runLine(page).getAttribute("data-status"), { timeout: ROW_TIMEOUT }).toMatch(/^(ok|failed)$/);
+  return (await runLine(page).getAttribute("data-status")) as "ok" | "failed";
 }
 
-/** Click a step's "run to here" and wait for that step to answer. */
-async function runStep(page: Page, step: "generate" | "create" | "execute"): Promise<void> {
-  await nextRun(page, step, () => page.getByTestId(`compose-step-${step}`).click());
+/** "The tab I am on is what runs": open a tab, press Run, wait for the answer. */
+async function runOn(page: Page, tab: "sql" | string): Promise<"ok" | "failed"> {
+  await page.getByTestId(tab === "sql" ? "compose-tab-sql" : `compose-tab-view-${tab}`).click();
+  await expect(page.getByTestId("compose-run")).toHaveText(`Run · ${tab === "sql" ? "SQLQuery" : tab}`);
+  return nextRun(page, () => page.getByTestId("compose-run").click());
 }
 
 async function firstRun(page: Page): Promise<void> {
@@ -91,6 +99,9 @@ async function firstRun(page: Page): Promise<void> {
   await expect(rows(page)).toHaveCount(66, { timeout: ROW_TIMEOUT });
   await expect(report(page)).toContainText("First run", { timeout: ROW_TIMEOUT });
   await expect(report(page)).toContainText("CREATE statements: 5");
+  // The default run is the SQLQuery's, because the SQLQuery tab is the one that opens.
+  await expect(runLine(page)).toHaveText("Ran SQLQuery · 66 rows");
+  await expect(page.getByTestId("compose-run")).toHaveText("Run · SQLQuery");
 }
 
 test.describe("SQLQuery composition — viewing room", () => {
@@ -113,13 +124,18 @@ test.describe("SQLQuery composition — viewing room", () => {
     await expect(page.getByTestId("diagnostics-list")).toHaveCount(0);
   });
 
-  test("8: generate alone shows each CREATE VIEW and the query; create and execute read not run", async ({ page }) => {
+  test("8: after I run, Diagnostics shows step ① Generate with each CREATE VIEW and the query (VR-2)", async ({ page }) => {
     await firstRun(page);
 
-    await runStep(page, "generate");
-    expect(await stepStatus(page, "generate")).toBe("ok");
-    expect(await stepStatus(page, "create")).toBe("not_run");
-    expect(await stepStatus(page, "execute")).toBe("not_run");
+    // Nothing mechanical on the surface; it is all behind the Diagnostics tab.
+    await expect(page.getByTestId("compose-how-it-ran")).toBeHidden();
+    await reveal(page);
+    await expect(page.getByTestId("compose-how-it-ran")).toBeVisible();
+    await expect(page.getByTestId("compose-step-generate")).toHaveAttribute("data-status", "ok");
+    await expect(page.getByTestId("compose-step-generate")).toContainText("5 regenerated + query · planner calls: 1");
+    for (const label of VIEW_LABELS) {
+      await expect(page.getByTestId(`compose-create-sql-${label}`)).toContainText(`CREATE OR REPLACE VIEW "${label}" AS`);
+    }
 
     await page.getByRole("tab", { name: "SQL", exact: true }).click();
     const sql = (await page.getByTestId("sql-view").innerText()).replace(/\s+/g, " ");
@@ -132,16 +148,14 @@ test.describe("SQLQuery composition — viewing room", () => {
     expect(sql.indexOf("right(p.patient_id, 6)")).toBeGreaterThan(last);
     expect(sql).toContain("'Patient'");
     expect(sql).toContain("FROM patients p");
-    // Nothing has touched the engine yet: no view is claimed to exist.
-    await expect(page.getByTestId("compose-create-summary")).toHaveText(/not run/i);
   });
 
-  test("9: create reports the views the engine holds, with columns", async ({ page }) => {
+  test("9: step ② Create in Diagnostics tells me which views the engine holds and their columns (VR-3)", async ({ page }) => {
     await firstRun(page);
 
-    await runStep(page, "create");
+    await reveal(page);
     expect(await stepStatus(page, "create")).toBe("ok");
-    expect(await stepStatus(page, "execute")).toBe("not_run");
+    await expect(page.getByTestId("compose-step-create")).toHaveText(/② Create — ok · DuckDB-WASM holds 5 views · 5 created · dropped: 0/);
     await expect(page.getByTestId("compose-create-summary")).toContainText("5 views");
     const list = page.getByTestId("compose-create-list");
     await list.locator("summary").click();
@@ -153,16 +167,16 @@ test.describe("SQLQuery composition — viewing room", () => {
     await expect(list).toContainText("performed");
   });
 
-  test("10: execute returns the rows and every step is green", async ({ page }) => {
+  test("10: I press Run for the SQLQuery and the query runs over exactly those views; all three steps read ok in Diagnostics (VR-4)", async ({ page }) => {
     await firstRun(page);
-    await runStep(page, "generate");
-    expect(await stepStatus(page, "create")).toBe("not_run");
 
-    await runStep(page, "execute");
-    expect(await stepStatus(page, "execute")).toBe("ok");
-    expect(await stepStatus(page, "generate")).toBe("ok");
-    expect(await stepStatus(page, "create")).toBe("ok");
+    expect(await runOn(page, "sql")).toBe("ok");
     await expect(rows(page)).toHaveCount(66);
+    await reveal(page);
+    for (const step of ["generate", "create", "execute"] as const) expect(await stepStatus(page, step)).toBe("ok");
+    await expect(page.getByTestId("compose-step-execute")).toHaveText("③ Execute — ok · 66 rows · SQLQuery");
+    await expect(report(page)).toHaveText("Re-run · 5 reused · 0 regenerated · planner calls: 0 · CREATE statements: 0 · dropped: 0");
+    await expect(page.getByTestId("diagnostics-list")).toHaveCount(0);
   });
 
   test("3: the SQL drives the table, and an unknown table fails at the execute step, named", async ({ page }) => {
@@ -249,8 +263,7 @@ test.describe("SQLQuery composition — viewing room", () => {
     await waitForRun(page);
     await expect(rows(page)).toHaveCount(66, { timeout: ROW_TIMEOUT });
 
-    await runStep(page, "generate");
-    expect(await stepStatus(page, "generate")).toBe("ok");
+    expect(await runOn(page, "sql")).toBe("ok");
     await page.getByRole("tab", { name: "SQL", exact: true }).click();
     const sql = (await page.getByTestId("sql-view").innerText()).replace(/\s+/g, " ");
     expect(sql.indexOf('CREATE OR REPLACE VIEW "patients" AS')).toBeGreaterThan(-1);
@@ -270,15 +283,18 @@ test.describe("SQLQuery composition — viewing room", () => {
         { kind: "sqlView", label: "b", resource: "https://example.org/SQLView/b", sql: "SELECT * FROM a", dependsOn: ["a"] },
       ],
     });
-    await waitForRun(page, "generate");
+    await waitForRun(page);
 
     expect(await stepStatus(page, "generate")).toBe("failed");
     expect(await stepStatus(page, "create")).toBe("not_run");
     expect(await stepStatus(page, "execute")).toBe("not_run");
+    await expect(runLine(page)).toHaveAttribute("data-status", "failed");
+    await expect(runLine(page)).toHaveText("SQLQuery could not run");
     await expect(page.getByTestId("compose-generate-error")).toContainText("SQLQueryCycleError");
     await expect(page.getByTestId("diagnostics-list")).toContainText("Cycle detected");
     await expect(page.getByTestId("diagnostics-list")).toContainText(/label '(a|b)'/);
-    await expect(rows(page)).toHaveCount(0);
+    // Nothing empty appears: the last good table stays.
+    await expect(rows(page)).toHaveCount(66);
   });
 
   test("13: a missing dependency names its label and canonical", async ({ page }) => {
@@ -291,13 +307,14 @@ test.describe("SQLQuery composition — viewing room", () => {
         { kind: "sqlView", label: "adults", resource: "https://example.org/SQLView/adults", sql: "SELECT * from nowhere", dependsOn: ["nowhere"] },
       ],
     });
-    await waitForRun(page, "generate");
+    await waitForRun(page);
 
     expect(await stepStatus(page, "generate")).toBe("failed");
+    await expect(runLine(page)).toHaveText("SQLQuery could not run");
     await expect(page.getByTestId("compose-generate-error")).toContainText("SQLQueryMaterializationError");
     await expect(page.getByTestId("diagnostics-list")).toContainText("label='nowhere'");
     await expect(page.getByTestId("diagnostics-list")).toContainText("nowhere");
-    await expect(rows(page)).toHaveCount(0);
+    await expect(rows(page)).toHaveCount(66);
   });
 
   test("6: downloads as a FHIR Bundle holding the Library and every ViewDefinition", async ({ page }) => {
@@ -346,7 +363,7 @@ test.describe("SQLQuery composition — viewing room", () => {
     await expect(report(page)).toContainText("5 regenerated");
     const before = await page.getByTestId("output-table").innerText();
 
-    await runStep(page, "execute");
+    expect(await runOn(page, "sql")).toBe("ok");
     await expect(report(page)).toContainText("Re-run");
     await expect(report(page)).toContainText("5 reused");
     await expect(report(page)).toContainText("planner calls: 0");
@@ -378,10 +395,16 @@ test.describe("SQLQuery composition — viewing room", () => {
     parsed.select[0].column.push({ name: "abatement", path: "abatementDateTime", type: "dateTime" });
     await page.evaluate((next) => (window as any).__vrComposeEditors["view:2"].setValue(next), JSON.stringify(parsed, null, 2));
     await waitForRun(page);
-    await expect(report(page)).toContainText("1 regenerated");
-    await expect(report(page)).toContainText("4 reused");
-    await expect(report(page)).toContainText("planner calls: 1");
-    await expect(report(page)).toContainText("CREATE statements: 1");
+    // The tab I am on is `conditions`, so THAT is what re-ran: only it was regenerated.
+    await expect(report(page)).toHaveText("First run · 0 reused · 1 regenerated · planner calls: 1 · CREATE statements: 1 · dropped: 0");
+    await expect(runLine(page)).toHaveAttribute("data-target", "conditions");
+    // Back on the SQLQuery: its siblings were reused, only `conditions` was regenerated.
+    expect(await runOn(page, "sql")).toBe("ok");
+    // (The conditions block it needed was already regenerated by that view's run.)
+    await expect(report(page)).toContainText("5 reused");
+    await expect(report(page)).toContainText("0 regenerated");
+    await expect(report(page)).toContainText("planner calls: 0");
+    await expect(report(page)).toContainText("CREATE statements: 0");
     await expect(rows(page)).toHaveCount(66);
   });
 
@@ -404,7 +427,7 @@ test.describe("SQLQuery composition — viewing room", () => {
     // Edit the view BELOW: add one more column; the one above follows.
     const edited = await currentDocument(page);
     edited.views[0].viewDefinition.select[0].column.push({ name: "multiple_birth", path: "multipleBirthBoolean", type: "boolean" });
-    await nextRun(page, "execute", () => setDocument(page, edited));
+    await nextRun(page, () => setDocument(page, edited));
     await expect(report(page)).toContainText("2 regenerated");
     await expect(report(page)).toContainText("0 reused");
     await expect(report(page)).toContainText("planner calls: 1");
@@ -487,7 +510,138 @@ test.describe("SQLQuery composition — viewing room", () => {
     await expect(page.getByTestId("compose-unavailable")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("compose-unavailable")).toContainText("plan_sqlquery_parts");
     await expect(page.getByTestId("output-table")).toHaveCount(0);
-    await expect(report(page)).toHaveText("Not run yet.");
-    await expect(page.getByTestId("compose-step-execute")).toBeDisabled();
+    await expect(page.getByTestId("compose-how-it-ran")).toHaveText(/Not run yet\./);
+    await expect(runLine(page)).toHaveText("Not run yet.");
+    await expect(page.getByTestId("compose-run")).toBeDisabled();
+  });
+
+  // ---- Amendment 2: the tab I am on is what runs --------------------------
+  const PATIENTS_COLUMNS = ["patient_id", "patient_ref", "family", "given", "birth_date", "gender"];
+
+  test("20: the tab I am on is what runs — a view tab runs and the table shows THAT view's rows (VR-20)", async ({ page }) => {
+    await firstRun(page);
+
+    await page.getByTestId("compose-tab-view-patients").click();
+    await expect(page.getByTestId("compose-run")).toHaveText("Run · patients");
+    expect(await nextRun(page, () => page.getByTestId("compose-run").click())).toBe("ok");
+
+    // Its columns, its row count — not the query's.
+    const header = (await page.getByTestId("output-table").locator("thead").innerText()).split(/\s+/);
+    for (const column of PATIENTS_COLUMNS) expect(header).toContain(column);
+    expect(header).not.toContain("visits");
+    expect(header).not.toContain("patient");
+    const count = await rows(page).count();
+    expect(count).toBeGreaterThan(0);
+    await expect(runLine(page)).toHaveText(`Ran patients · ${count} rows`);
+    await expect(runLine(page)).toHaveAttribute("data-target", "patients");
+    await expect(runLine(page)).toHaveAttribute("data-status", "ok");
+    await reveal(page);
+    await expect(page.getByTestId("compose-step-execute")).toHaveText(`③ Execute — ok · ${count} rows · view patients`);
+    // The query was never asked for.
+    await expect(report(page)).toHaveText("Re-run · 1 reused · 0 regenerated · planner calls: 0 · CREATE statements: 0 · dropped: 0");
+    await expect(page.getByTestId("compose-step-create")).toHaveText(/② Create — ok · DuckDB-WASM holds 1 views · 1 verified present · dropped: 0/);
+  });
+
+  test("21: back on the SQLQuery tab, Run gives the joined rows back, and the line names the SQLQuery (VR-21)", async ({ page }) => {
+    await firstRun(page);
+    await page.getByTestId("compose-tab-view-patients").click();
+    expect(await nextRun(page, () => page.getByTestId("compose-run").click())).toBe("ok");
+    await expect(runLine(page)).toHaveAttribute("data-target", "patients");
+
+    expect(await runOn(page, "sql")).toBe("ok");
+    await expect(rows(page)).toHaveCount(66);
+    const header = await page.getByTestId("output-table").locator("thead").innerText();
+    for (const column of ["patient", "visits", "conditions"]) expect(header).toContain(column);
+    // The run line always names the node that ACTUALLY ran.
+    await expect(runLine(page)).toHaveText("Ran SQLQuery · 66 rows");
+    await reveal(page);
+    await expect(page.getByTestId("compose-step-execute")).toHaveText("③ Execute — ok · 66 rows · SQLQuery");
+  });
+
+  test("22: nothing mechanical on the surface; Diagnostics holds How this ran, and a clean run counts zero diagnostics (VR-22)", async ({ page }) => {
+    await firstRun(page);
+
+    // The surface: the parts, Run, and the rows — no steps, no counters.
+    await expect(page.getByTestId("compose-step-generate")).toBeHidden();
+    await expect(page.getByTestId("compose-step-create")).toBeHidden();
+    await expect(page.getByTestId("compose-cache-report")).toBeHidden();
+    await expect(page.getByTestId("compose-create-list")).toBeHidden();
+    await expect(page.locator("button.compose-step")).toHaveCount(0);
+    await expect(page.getByTestId("compose-run")).toBeVisible();
+    await expect(runLine(page)).toBeVisible();
+    await expect(page.getByTestId("diagnostics-list")).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Diagnostics", exact: true })).toHaveCount(1);
+
+    // In Diagnostics: the three steps in order, and what was regenerated and reused — not counted as a diagnostic.
+    await reveal(page);
+    const how = page.getByTestId("compose-how-it-ran");
+    await expect(how).toBeVisible();
+    await expect(how).toHaveAttribute("class", "compose-how-it-ran");
+    const y = async (id: string) => (await page.getByTestId(id).boundingBox())!.y;
+    expect(await y("compose-step-generate")).toBeLessThan(await y("compose-step-create"));
+    expect(await y("compose-step-create")).toBeLessThan(await y("compose-step-execute"));
+    await expect(page.getByTestId("compose-step-generate")).toContainText("0 reused · 5 regenerated + query · planner calls: 1");
+    await expect(report(page)).toContainText("First run · 0 reused · 5 regenerated + query · planner calls: 1 · CREATE statements: 5 · dropped: 0");
+    await expect(page.getByTestId("diagnostics-list")).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Diagnostics", exact: true })).toHaveCount(1);
+    await expect(page.locator(".diagnostic-card")).toHaveCount(0);
+  });
+
+  test("23: a view built on another one, run from its tab, is refreshed when the one below it changes (VR-23)", async ({ page }) => {
+    await firstRun(page);
+    const doc = await currentDocument(page);
+    const patients = doc.views.find((v: any) => v.label === "patients");
+    await setDocument(page, {
+      ...doc,
+      sql: "SELECT * FROM adults ORDER BY family",
+      views: [
+        patients,
+        { kind: "sqlView", label: "adults", resource: "https://example.org/SQLView/adults", sql: "SELECT * FROM patients WHERE birth_date < '2008-01-01'", dependsOn: ["patients"] },
+      ],
+    });
+    await waitForRun(page);
+    expect(await runOn(page, "adults")).toBe("ok");
+    await expect(runLine(page)).toHaveAttribute("data-target", "adults");
+    const before = await rows(page).count();
+    expect(before).toBeGreaterThan(0);
+    await reveal(page);
+    // Its dependencies are created first, then itself.
+    await expect(report(page)).toHaveText("Re-run · 1 reused · 0 regenerated · planner calls: 0 · CREATE statements: 0 · dropped: 0");
+
+    // Edit the view BELOW (the tab I am on is still `adults`, so that is what runs).
+    const edited = await currentDocument(page);
+    edited.views[0].viewDefinition.select[0].column.push({ name: "multiple_birth", path: "multipleBirthBoolean", type: "boolean" });
+    await page.getByTestId("compose-tab-view-adults").click();
+    expect(await nextRun(page, () => setDocument(page, edited))).toBe("ok");
+    await expect(page.getByTestId("compose-run")).toHaveText("Run · adults");
+    await expect(report(page)).toHaveText("First run · 0 reused · 1 regenerated · planner calls: 1 · CREATE statements: 2 · dropped: 0");
+    expect((await page.getByTestId("output-table").locator("thead").innerText()).split(/\s+/)).toContain("multiple_birth");
+    await expect(rows(page)).toHaveCount(before);
+    await expect(runLine(page)).toHaveText(`Ran adults · ${before} rows`);
+  });
+
+  test("24: when the view I am on is broken I am told which view and why; the last good table stays and nothing empty appears (VR-24)", async ({ page }) => {
+    await firstRun(page);
+    await page.getByTestId("compose-tab-view-patients").click();
+    expect(await nextRun(page, () => page.getByTestId("compose-run").click())).toBe("ok");
+
+    // Break the view the tab is on: a column type FHIR does not have.
+    const broken = await currentDocument(page);
+    broken.views[0].viewDefinition.select[0].column.push({ name: "nope", path: "id", type: "not-a-fhir-type" });
+    expect(await nextRun(page, () => setDocument(page, broken))).toBe("failed");
+
+    await expect(runLine(page)).toHaveAttribute("data-status", "failed");
+    await expect(runLine(page)).toHaveAttribute("data-target", "patients");
+    await expect(runLine(page)).toHaveText("patients could not run");
+    await tabSelected(page, /Diagnostics/);
+    await expect(page.getByTestId("diagnostics-list")).toContainText("patients");
+    await expect(page.getByTestId("diagnostics-list")).toContainText(/not-a-fhir-type/);
+    expect(await stepStatus(page, "generate")).toBe("failed");
+    expect(await stepStatus(page, "execute")).toBe("not_run");
+    // The Diagnostics tab opened on the failure; the table is where it was, with its last good rows.
+    await page.getByRole("tab", { name: "Output table" }).click();
+    const count = await rows(page).count();
+    expect(count).toBeGreaterThan(0);
+    await expect(rows(page).first()).toBeVisible();
   });
 });

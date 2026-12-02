@@ -3,8 +3,9 @@
  * Auto-boots on first flatten call; boot status observable for the UI.
  */
 
-import type { CapabilityResponse, ComposeCapability, ComposeStepsEnvelope, FlattenEnvelope, StopAfter, WorkerResponse } from "./protocol";
+import type { CapabilityResponse, ComposeCapability, ComposeStepsEnvelope, FlattenEnvelope, WorkerResponse } from "./protocol";
 import type { ComposeDocument } from "../../../shared/compose/composeDocument";
+import type { ComposeTarget } from "../../../shared/compose/composeSteps";
 
 export interface BootStatus {
   phase: "idle" | "booting" | "ready" | "error";
@@ -111,14 +112,14 @@ export async function flattenView(
 }
 
 /**
- * Run a SQLQuery composition up to `stop_after`. Every call is a full, correct
+ * Run a SQLQuery composition for `target` (the node the user is on). Every call is a full, correct
  * run up to that step; unchanged parts are served from the worker's cache and
  * the envelope's `cache` / `steps.*.reused` fields say what was reused.
  */
 export async function composeSqlquery(
   compose: ComposeDocument,
   resources: Array<Record<string, unknown>>,
-  stopAfter: StopAfter,
+  target: ComposeTarget,
   compositionId: string,
 ): Promise<ComposeStepsEnvelope> {
   const w = ensureWorker();
@@ -128,18 +129,18 @@ export async function composeSqlquery(
   const id = nextId++;
   const resp = await new Promise<WorkerResponse>((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    w.postMessage({ id, type: "compose_sqlquery", compose, stop_after: stopAfter, composition_id: compositionId, resources });
+    w.postMessage({ id, type: "compose_sqlquery", compose, stop_after: "execute", target, composition_id: compositionId, resources });
   });
   const cap = resp as { ok: boolean; envelope?: string; error?: string };
   if (!cap.ok || !cap.envelope) {
     return {
       schema: 1,
       ok: false,
-      stop_after: stopAfter,
+      stop_after: "execute",
       steps: {
         generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: "WorkerError" } },
         create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
-        execute: { status: "not_run" },
+        execute: { status: "not_run", target, target_label: target.kind === "view" ? `views[${target.index}]` : "SQLQuery" },
       },
       cache: { first_run: true, mode: "uncacheable", planner_calls: 0, wheel: "", engine_generation: 0 },
       diagnostics: [{ code: "worker_error", message: cap.error ?? "no envelope" }],

@@ -10,8 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { BootStatus, composeSqlquery, flattenView, onBootStatus } from "./lib/engineClient";
 import { boot as bootEngine } from "./lib/engineClient";
-import type { ComposeStepsEnvelope } from "../../shared/compose/composeSteps";
-import type { StopAfter } from "./lib/protocol";
+import { SQLQUERY_TARGET, type ComposeStepsEnvelope, type ComposeTarget } from "../../shared/compose/composeSteps";
 import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, resourceStats, sampleResourcesUrl, sampleUrl } from "./lib/samples";
 import { ResultsTable } from "./components/ResultsTable";
 import { DiagnosticsList } from "./components/DiagnosticsList";
@@ -147,7 +146,13 @@ export default function App() {
   // see the idle state forever).
   const bootRef = useRef(bootStatus);
   bootRef.current = bootStatus;
-  const doRun = useCallback(async (vdOverride?: string, resOverride?: string, setupOverride?: string[], stopAfter: StopAfter = "execute") => {
+  // The node a run targets is the composer's ACTIVE TAB (owner, 2026-12-02:
+  // "it just follows whichever tab is active"); nothing is stored beside the
+  // document. The ref is what the auto-recalc and the Run button read.
+  const [runTarget, setRunTarget] = useState<ComposeTarget>(SQLQUERY_TARGET);
+  const runTargetRef = useRef<ComposeTarget>(SQLQUERY_TARGET);
+  runTargetRef.current = runTarget;
+  const doRun = useCallback(async (vdOverride?: string, resOverride?: string, setupOverride?: string[]) => {
     const vdTextNow = vdOverride ?? vdRef.current;
     const resTextNow = resOverride ?? resRef.current;
     setRun((r) => ({ ...r, running: true }));
@@ -172,8 +177,9 @@ export default function App() {
       setOutputTab("diagnostics");
       return;
     }
-    // A SQLQuery composition runs as three reported steps (Generate · Create
-    // · Execute) up to `stopAfter`; everything else is one flatten.
+    // A SQLQuery composition runs as three steps (Generate · Create ·
+    // Execute) for the active tab's node — the steps are reported in
+    // Diagnostics; everything else is one flatten.
     if (isComposeDocument(vd)) {
       // A build that cannot compose says so once, up front — it never shows
       // an empty table (INV-4). The capability is UNKNOWN until boot
@@ -185,13 +191,13 @@ export default function App() {
         setRun((r) => ({ ...r, running: false }));
         return;
       }
-      const steps = await composeSqlquery(vd, parsed.resources, stopAfter, sample?.slug ?? "adhoc");
+      const steps = await composeSqlquery(vd, parsed.resources, runTargetRef.current, sample?.slug ?? "adhoc");
+      // A failed run never yields an empty table: the last good rows stay (§6.7 e).
       const executed = steps.steps.execute.status === "ok";
-      const rowsSoFar = executed ? (steps.rows ?? []) : stopAfter === "execute" ? [] : run.rows;
       setRun((r) => ({
         running: false,
-        columns: executed ? (steps.columns ?? []) : stopAfter === "execute" ? [] : r.columns,
-        rows: stopAfter === "execute" ? rowsSoFar : r.rows,
+        columns: executed ? (steps.columns ?? []) : r.columns,
+        rows: executed ? (steps.rows ?? []) : r.rows,
         sql: steps.ok ? (steps.sql ?? null) : r.sql,
         // A successful run carries diagnostics only when there is something to
         // say (lint notes, a retired view that could not be dropped).
@@ -202,9 +208,7 @@ export default function App() {
         ranWith,
         seq: r.seq + 1,
       }));
-      // A Generate- or Create-only run leaves the output tab where it is:
-      // the table keeps the last Execute's rows (the last good result).
-      if (stopAfter === "execute") setOutputTab(steps.ok ? "table" : "diagnostics");
+      setOutputTab(steps.ok ? "table" : "diagnostics");
       return;
     }
     const env = await flattenView(vd, parsed.resources, setupOverride ?? sampleSetup);
@@ -448,7 +452,8 @@ export default function App() {
                 text={vdText}
                 onChange={setVdText}
                 steps={run.steps}
-                onRunStep={(stopAfter) => void doRun(undefined, undefined, undefined, stopAfter)}
+                onRun={() => void doRun()}
+                onTargetChange={setRunTarget}
                 running={run.running}
                 unavailable={bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null}
                 runSeq={run.seq}
@@ -505,7 +510,7 @@ export default function App() {
                   <SqlView sql={run.sql} />
                 </div>
                 <div className="tab-panel" id="vr-panel-diagnostics" role="tabpanel" aria-labelledby="vr-tab-diagnostics" hidden={outputTab !== "diagnostics"}>
-                  <DiagnosticsList diagnostics={run.diagnostics ?? []} />
+                  <DiagnosticsList diagnostics={run.diagnostics ?? []} steps={run.steps} runSeq={run.seq} />
                 </div>
               </div>
             </div>

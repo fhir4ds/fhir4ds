@@ -23,7 +23,7 @@ import {
 import { engineGeneration, queryTable, runRaw, srcStagingStatements, stageAndRunFlat } from "../lib/executor";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
-import { runComposeSteps, type ComposeEngine, type ComposeStepsEnvelope, type Diagnostic as StepDiagnostic } from "../../../shared/compose/composeSteps";
+import { composeFailure, readComposeTarget, runComposeSteps, SQLQUERY_TARGET, type ComposeEngine, type ComposeStepsEnvelope, type ComposeTarget, type Diagnostic as StepDiagnostic } from "../../../shared/compose/composeSteps";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -75,7 +75,17 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
   // SQLQuery composition (explicit operation): GENERATE in Pyodide (text
   // only), CREATE on DuckDB-WASM, EXECUTE the body — each a reported step.
   if (msg.type === "compose_sqlquery") {
-    const envelope = await composeAndRun(msg.compose, msg.resources, msg.stop_after, msg.composition_id);
+    // The target is checked here, at the worker boundary, against the document it runs.
+    const target = readComposeTarget(msg.target, msg.compose.views.length);
+    if (typeof target === "string") {
+      return {
+        id: msg.id,
+        type: msg.type,
+        ok: true,
+        envelope: JSON.stringify(composeFailure({ stop_after: msg.stop_after, wheel: wheelTag(), engine_generation: engineGeneration(), error_type: "ComposeRequestInvalid", code: "compose_request_invalid", message: target })),
+      } as WorkerResponse;
+    }
+    const envelope = await composeAndRun(msg.compose, msg.resources, msg.stop_after, msg.composition_id, target);
     return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
   }
   // A compose document sent through the legacy path runs as a full compose.
@@ -174,7 +184,7 @@ function composeShapeFailure(problem: string, stopAfter: StopAfter): ComposeStep
     steps: {
       generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: "ComposeDocumentInvalid" } },
       create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
-      execute: { status: "not_run" },
+      execute: { status: "not_run", target: SQLQUERY_TARGET, target_label: "SQLQuery" },
     },
     cache: { first_run: true, mode: "uncacheable", planner_calls: 0, wheel: wheelTag(), engine_generation: engineGeneration() },
     diagnostics: [{ code: "compose_invalid", severity: "error", message: problem }],
@@ -204,6 +214,7 @@ async function composeAndRun(
   resources: Array<Record<string, unknown>>,
   stopAfter: StopAfter,
   compositionId: string,
+  target: ComposeTarget = SQLQUERY_TARGET,
 ): Promise<ComposeStepsEnvelope> {
   await waitForBoot();
   const problem = validateComposeDocument(doc);
@@ -215,6 +226,7 @@ async function composeAndRun(
   return runComposeSteps({
     stop_after: stopAfter,
     composition_id: compositionId,
+    target,
     library,
     deps,
     tables,
