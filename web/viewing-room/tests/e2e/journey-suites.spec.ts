@@ -1,6 +1,6 @@
 /**
  * JOURNEY test: sample suites — the ?suite= query param filters the
- * gallery to one optgroup (General / US Core / OMOP), the default
+ * gallery to one optgroup (General / US Core / OMOP / SQLQuery composition), the default
  * sample becomes the first of the active suite, and a clear-filter
  * affordance restores the full gallery.
  */
@@ -35,7 +35,7 @@ test("journey: ?suite=omop filters the gallery and defaults to omop-patient", as
   await page.waitForURL((url) => !url.searchParams.has("suite"));
   await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 120_000 });
   const allOptions = await page.locator("header select option").allTextContents();
-  expect(allOptions).toHaveLength(11);
+  expect(allOptions).toHaveLength(12);
 });
 
 test("journey: unfiltered gallery is grouped by suite", async ({ page }) => {
@@ -44,7 +44,7 @@ test("journey: unfiltered gallery is grouped by suite", async ({ page }) => {
   const groups = await page.locator("header select optgroup").evaluateAll((els) =>
     els.map((e) => (e as HTMLOptGroupElement).label),
   );
-  expect(groups).toEqual(["General", "US Core", "OMOP"]);
+  expect(groups).toEqual(["General", "US Core", "OMOP", "SQLQuery composition"]);
   // No filter pill without the param.
   await expect(page.getByTestId("suite-filter")).toHaveCount(0);
 });

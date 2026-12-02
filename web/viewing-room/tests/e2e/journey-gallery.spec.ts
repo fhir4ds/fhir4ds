@@ -21,6 +21,8 @@ const SAMPLE_ROWS: Record<string, number> = {
   "omop-encounters": 464,
   "omop-drug-exposure": 418,
   "omop-drug-exposure-sqlquery": 524,
+  // A composition (five views + one SQLQuery) renders through the composer.
+  "compose-cms125": 66,
 };
 
 test("journey: every gallery sample loads and renders its rows", async ({ page }) => {
@@ -30,7 +32,7 @@ test("journey: every gallery sample loads and renders its rows", async ({ page }
 
   const gallery = page.locator("header select");
   const options = await gallery.locator("option").all();
-  expect(options.length).toBe(11);
+  expect(options.length).toBe(12);
 
   // Auto-accept dirty-guard prompts (auto-recalc marks editors dirty after
   // the first run; sample switching is this journey's subject).
