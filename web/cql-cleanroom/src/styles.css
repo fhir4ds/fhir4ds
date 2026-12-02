@@ -2437,50 +2437,179 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   border-bottom: 1px solid var(--border, #334155);
 }
 
-.compose-run-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
+/* ---------- The composition canvas (Amendment 4): one + menu, Depends on, the footer status ---------- */
+.sqlquery-tab-kind {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
 }
 
-button.compose-run {
+.sqlquery-tab-kind-query {
+  color: #58a6ff;
+  background: rgba(88, 166, 255, 0.16);
+}
+
+.sqlquery-tab-kind-view {
+  color: #3fb950;
+  background: rgba(63, 185, 80, 0.16);
+}
+
+.sqlquery-tab-kind-missing {
+  color: var(--err, #f85149);
+  background: rgba(248, 81, 73, 0.2);
+}
+
+.sqlquery-add-root {
+  display: inline-flex;
   flex: none;
-  padding: 3px 12px;
-  background: var(--accent);
-  border: 1px solid var(--accent);
-  color: var(--bg);
+  margin-left: auto;
+}
+
+button.sqlquery-add {
+  color: #58a6ff;
+  font-weight: 700;
+}
+
+/* Both menus render through a portal, fixed to the viewport: nothing above them in the DOM clips them. */
+.sqlquery-add-menu,
+.sqlquery-depends-menu {
+  position: fixed;
+  z-index: 110;
+  min-width: 22ch;
+  max-width: min(60vw, 420px);
+  max-height: 50vh;
+  overflow: auto;
+  padding: 4px;
+  background: var(--bg-elevated, #161b22);
+  border: 1px solid var(--border, #334155);
+  border-radius: 4px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+button.sqlquery-add-item,
+button.sqlquery-depends-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  color: var(--text, #e6edf3);
   font: inherit;
   font-size: 12px;
-  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.sqlquery-add-item:hover,
+button.sqlquery-add-item:focus-visible,
+button.sqlquery-depends-item:hover,
+button.sqlquery-depends-item:focus-visible {
+  background: var(--accent-soft, rgba(88, 166, 255, 0.16));
+  outline: none;
+}
+
+button.sqlquery-depends-item[aria-selected="true"] {
+  background: rgba(88, 166, 255, 0.1);
+}
+
+.sqlquery-add-hint {
+  display: block;
+  color: var(--text-muted, #94a3b8);
+  font-size: 10px;
+}
+
+.sqlquery-depends-search {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 4px;
+  padding: 4px 6px;
+  background: var(--bg, #0d1117);
+  color: var(--text, #e6edf3);
+  border: 1px solid var(--border, #334155);
+  font: inherit;
+  font-size: 12px;
+}
+
+.sqlquery-depends-none {
+  padding: 4px 8px;
+  color: var(--text-muted, #94a3b8);
+}
+
+button.sqlquery-depends {
+  background: none;
+  border: 1px solid var(--border, #334155);
+  border-radius: 4px;
+  color: var(--text, #e6edf3);
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.sqlquery-depends[aria-expanded="true"] {
+  border-color: #58a6ff;
+}
+
+.sqlquery-mode {
+  display: inline-flex;
+  border: 1px solid var(--border, #334155);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.sqlquery-mode button {
+  background: none;
+  border: none;
+  color: var(--text-muted, #94a3b8);
+  font: inherit;
+  font-size: 10px;
+  padding: 3px 8px;
   cursor: pointer;
 }
 
-button.compose-run:disabled {
-  cursor: default;
-  opacity: 0.6;
+.sqlquery-mode button.active {
+  background: var(--accent-soft, rgba(88, 166, 255, 0.16));
+  color: var(--text, #e6edf3);
 }
 
-.compose-output-target {
-  flex: 1;
-  min-width: 0;
+.sqlquery-label-problem {
+  color: var(--err, #f85149);
+  font-size: 11px;
+}
+
+.sqlquery-view-bar input[aria-invalid="true"] {
+  border-color: var(--err, #f85149);
+  outline: 1px solid var(--err, #f85149);
+}
+
+/* The run status: one quiet line in the results footer (plan §6.9 c). */
+.sqlquery-status {
+  flex: none;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border, #334155);
   font-family: var(--mono, monospace);
   font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--text-muted, #94a3b8);
 }
 
-.compose-output-target[data-status="ok"] {
-  color: var(--text);
+.sqlquery-status[data-status="ok"] {
+  color: var(--text, #e6edf3);
 }
 
-.compose-output-target[data-status="failed"] {
-  color: var(--err);
+.sqlquery-status[data-status="failed"] {
+  color: var(--err, #f85149);
+}
+
+.sqlquery-rerun-hint {
+  color: var(--text-muted, #94a3b8);
 }
 
 .sqlquery-cache-report,
