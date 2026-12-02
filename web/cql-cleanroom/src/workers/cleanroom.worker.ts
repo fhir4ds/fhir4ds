@@ -26,6 +26,7 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from "../lib/protocol";
+import { readMeasureReportsRequest, type MeasureReportsRequest } from "../lib/protocol";
 import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
 import {
   composeDependencies,
@@ -704,7 +705,7 @@ function wheelTag(): string {
  */
 async function composeAndRun(
   doc: ComposeDocument,
-  measureReports: { reports: Array<Record<string, unknown>> | null; provenance: { evaluated_at: string; stale: boolean } | null } | null,
+  measureReports: MeasureReportsRequest,
   stopAfter: StopAfter,
   compositionId: string,
 ): Promise<ComposeSqlQueryResult> {
@@ -713,6 +714,11 @@ async function composeAndRun(
 
   const problem = validateComposeDocument(doc);
   if (problem) return failure("ComposeDocumentInvalid", "compose_invalid", problem);
+  // The request's own shape is checked here, at the worker boundary: a
+  // malformed `measure_reports` is a typed diagnostic of the run, not a
+  // TypeError in the worker and never an empty reports table.
+  const requested = readMeasureReportsRequest(measureReports);
+  if (typeof requested === "string") return failure("ComposeRequestInvalid", "compose_request_invalid", requested);
   const tables: Record<string, string> = {};
   for (const [i, view] of doc.views.entries()) {
     if (!isSqlView(view) && view.source === undefined) {
@@ -725,7 +731,7 @@ async function composeAndRun(
     tables[view.resource] = view.source === "measureReports" ? COMPOSE_REPORTS_TABLE : DATASET_TABLE;
   }
   const needsReports = doc.views.some((v) => v.source === "measureReports");
-  if (needsReports && !measureReports?.provenance) {
+  if (needsReports && !requested.provenance) {
     return failure(
       "MeasureReportsMissing",
       "measure_reports_missing",
@@ -735,8 +741,10 @@ async function composeAndRun(
   }
 
   await waitForBoot();
-  const provenance = measureReports!.provenance;
-  const reports = measureReports!.reports ?? [];
+  const provenance = requested.provenance;
+  // An evaluation's provenance means its reports are the array it produced
+  // (readMeasureReportsRequest); nothing is staged when none is needed.
+  const reports = provenance ? requested.reports : [];
   const envelope: ComposeSqlQueryResult = await runComposeSteps({
     stop_after: stopAfter,
     composition_id: compositionId,

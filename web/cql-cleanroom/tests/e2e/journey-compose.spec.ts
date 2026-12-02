@@ -546,4 +546,67 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     // was held back, so nothing but Run could have produced these reports.
     expect(await page.evaluate(() => (window as any).__heartbeatGate.evaluateLibrary as number)).toBeGreaterThanOrEqual(2);
   });
+
+  test("19: a composition request that carries no measure_reports object is answered with a typed diagnostic — never a crash, never an empty table", async ({ page }) => {
+    test.setTimeout(600_000);
+    // The pane always sends the object; this journey speaks to the engine
+    // worker directly, the way any other caller of the protocol would.
+    await page.addInitScript(() => {
+      const OriginalWorker = Worker;
+      (window as any).__cleanroomWorkers = [];
+      window.Worker = class extends OriginalWorker {
+        constructor(...args: ConstructorParameters<typeof Worker>) {
+          super(...args);
+          (window as any).__cleanroomWorkers.push(this);
+        }
+      };
+    });
+    await bootTextReady(page);
+
+    const answer = await page.evaluate(async () => {
+      const id = 9_000_019;
+      const doc = {
+        compose: 1,
+        name: "Patients only",
+        sql: "SELECT count(*) AS n FROM patients",
+        views: [
+          {
+            label: "patients",
+            resource: "https://example.org/ViewDefinition/patients",
+            source: "dataset",
+            viewDefinition: { resource: "Patient", select: [{ column: [{ name: "id", path: "id", type: "string" }] }] },
+          },
+        ],
+      };
+      const workers = (window as any).__cleanroomWorkers as Worker[];
+      return await new Promise<unknown>((resolve) => {
+        const onMessage = (e: MessageEvent) => {
+          if (e.data?.id !== id) return;
+          workers.forEach((w) => w.removeEventListener("message", onMessage));
+          resolve(e.data);
+        };
+        workers.forEach((w) => w.addEventListener("message", onMessage));
+        workers.forEach((w) => w.postMessage({ id, type: "compose_sqlquery", compose: doc, stop_after: "execute", composition_id: "probe-without-measure-reports", measure_reports: null }));
+        setTimeout(() => {
+          workers.forEach((w) => w.removeEventListener("message", onMessage));
+          resolve({ timeout: true });
+        }, 120_000);
+      });
+    });
+
+    // The worker ANSWERS (its own failure envelope), it does not throw.
+    // (A thrown TypeError surfaces as `{ ok: false, error }` — the crash this journey forbids.)
+    expect(answer).toEqual({ id: 9_000_019, type: "compose_sqlquery", ok: true, envelope: expect.any(String) });
+    const env = JSON.parse((answer as { envelope: string }).envelope);
+    expect(env.ok).toBe(false);
+    expect(env.steps.generate.status).toBe("failed");
+    expect(env.steps.create.status).toBe("not_run");
+    expect(env.steps.execute.status).toBe("not_run");
+    expect(env.cache.planner_calls).toBe(0);
+    expect(env.reports).toBeUndefined();
+    expect(env.diagnostics).toHaveLength(1);
+    expect(env.diagnostics[0]).toMatchObject({ code: "compose_request_invalid", severity: "error" });
+    expect(env.diagnostics[0].message).toContain("measure_reports");
+    expect(env.diagnostics[0].message).toContain("never evaluated");
+  });
 });
