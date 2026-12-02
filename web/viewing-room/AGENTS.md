@@ -23,6 +23,10 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   so an "unknown = allowed" guard let a planner-less wheel mount a failed-run envelope and
   an empty output-table (journey 14 was red until 2026-12-01). The "run once when ready"
   effect re-fires the run after boot.
-- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-17). Until the v0.0.28 release
-  commit they are red on a clean checkout by construction (the committed wheel is 0.0.27);
-  run them on a working-tree wheel that is never committed (see the feature handoff).
+- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-17). They run on the COMMITTED
+  wheel in `public/` (0.0.28 carries the planner); no local-wheel swap is needed.
+- The compose sample is a gallery entry like any other: `journey-gallery.spec.ts`
+  (`SAMPLE_ROWS`, option count) and `journey-suites.spec.ts` (option count, optgroup list)
+  pin the whole gallery, so adding or removing a sample means updating those counts in the
+  same change — otherwise three unrelated journeys go red on a clean checkout (seen at the
+  0.0.28 release).
