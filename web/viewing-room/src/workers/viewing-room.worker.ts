@@ -23,7 +23,7 @@ import {
 import { engineGeneration, queryTable, runRaw, srcStagingStatements, stageAndRunFlat } from "../lib/executor";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
-import { composeFailure, readComposeTarget, runComposeSteps, SQLQUERY_TARGET, type ComposeEngine, type ComposeStepsEnvelope, type ComposeTarget, type Diagnostic as StepDiagnostic } from "../../../shared/compose/composeSteps";
+import { composeFailure, composeTargetLabel, readComposeTarget, runComposeSteps, SQLQUERY_TARGET, type ComposeEngine, type ComposeStepsEnvelope, type ComposeTarget, type Diagnostic as StepDiagnostic } from "../../../shared/compose/composeSteps";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -176,7 +176,7 @@ const composeEngine: ComposeEngine = {
 };
 
 /** A compose document that is not even well-shaped: said before anything runs. */
-function composeShapeFailure(problem: string, stopAfter: StopAfter): ComposeStepsEnvelope {
+function composeShapeFailure(problem: string, stopAfter: StopAfter, target: ComposeTarget, views: ComposeDocument["views"]): ComposeStepsEnvelope {
   return {
     schema: 1,
     ok: false,
@@ -184,7 +184,7 @@ function composeShapeFailure(problem: string, stopAfter: StopAfter): ComposeStep
     steps: {
       generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: "ComposeDocumentInvalid" } },
       create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
-      execute: { status: "not_run", target: SQLQUERY_TARGET, target_label: "SQLQuery" },
+      execute: { status: "not_run", target, target_label: composeTargetLabel(target, (i) => String(views[i]?.label) || `views[${i}]`) },
     },
     cache: { first_run: true, mode: "uncacheable", planner_calls: 0, wheel: wheelTag(), engine_generation: engineGeneration() },
     diagnostics: [{ code: "compose_invalid", severity: "error", message: problem }],
@@ -218,7 +218,7 @@ async function composeAndRun(
 ): Promise<ComposeStepsEnvelope> {
   await waitForBoot();
   const problem = validateComposeDocument(doc);
-  if (problem) return composeShapeFailure(problem, stopAfter);
+  if (problem) return composeShapeFailure(problem, stopAfter, target, doc.views);
   const library = composeToLibrary(doc);
   const deps = composeDependencies(doc);
   const tables: Record<string, string> = {};

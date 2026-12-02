@@ -644,4 +644,18 @@ test.describe("SQLQuery composition — viewing room", () => {
     expect(count).toBeGreaterThan(0);
     await expect(rows(page).first()).toBeVisible();
   });
+
+  test("25: a document refused before anything runs names the node I am on, not the SQLQuery (VR-25)", async ({ page }) => {
+    await firstRun(page);
+    await page.getByTestId("compose-tab-view-patients").click();
+    expect(await nextRun(page, () => page.getByTestId("compose-run").click())).toBe("ok");
+
+    // Clear the name of the view the tab is on: the document is refused before the planner.
+    expect(await nextRun(page, () => page.getByTestId("compose-view-label").fill(""))).toBe("failed");
+    await expect(runLine(page)).toHaveAttribute("data-status", "failed");
+    await expect(runLine(page)).toHaveText("views[0] could not run");
+    await expect(runLine(page)).not.toContainText("SQLQuery");
+    await expect(page.getByTestId("compose-generate-error")).toContainText("ComposeDocumentInvalid");
+    await expect(page.getByTestId("diagnostics-list")).toContainText("views[0].label must be a non-empty string");
+  });
 });

@@ -5,7 +5,7 @@
 
 import type { CapabilityResponse, ComposeCapability, ComposeStepsEnvelope, FlattenEnvelope, WorkerResponse } from "./protocol";
 import type { ComposeDocument } from "../../../shared/compose/composeDocument";
-import type { ComposeTarget } from "../../../shared/compose/composeSteps";
+import { composeTargetLabel, type ComposeTarget } from "../../../shared/compose/composeSteps";
 
 export interface BootStatus {
   phase: "idle" | "booting" | "ready" | "error";
@@ -140,7 +140,7 @@ export async function composeSqlquery(
       steps: {
         generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: "WorkerError" } },
         create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
-        execute: { status: "not_run", target, target_label: target.kind === "view" ? `views[${target.index}]` : "SQLQuery" },
+        execute: { status: "not_run", target, target_label: composeTargetLabel(target, (i) => String(compose.views[i]?.label) || `views[${i}]`) },
       },
       cache: { first_run: true, mode: "uncacheable", planner_calls: 0, wheel: "", engine_generation: 0 },
       diagnostics: [{ code: "worker_error", message: cap.error ?? "no envelope" }],
