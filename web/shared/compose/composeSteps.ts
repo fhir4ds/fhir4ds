@@ -409,6 +409,32 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
       create.failed = { label: view.label, resource: view.resource, error_type: failure.error_type };
       envelope.ok = false;
       envelope.diagnostics.push(plannerDiag(failure.diagnostic, "the view could not be created"));
+      // A failed `CREATE OR REPLACE` leaves the engine holding the PREVIOUS
+      // definition under that label, and a view run is scoped to ONE block:
+      // a sibling's SQL may read this label without the planner ever
+      // re-checking it (plan §6.8 d, VR-35). So take the stale definition
+      // away — this composition created it — and say so. Nothing stale answers.
+      let createdHere = false;
+      for (const [label, record] of cache.engineEntries()) {
+        if (label === view.label && record.compositionId === composition_id) createdHere = true;
+      }
+      if (createdHere) {
+        try {
+          await engine.exec(view.drop_sql);
+          cache.engineDelete(view.label);
+          envelope.diagnostics.push({
+            code: "compose_stale_view_removed",
+            severity: "warning",
+            message: `The view "${view.label}" could not be re-created; its previous definition was dropped so nothing stale answers under that name.`,
+          });
+        } catch (dropErr) {
+          envelope.diagnostics.push({
+            code: "compose_stale_view_removed",
+            severity: "warning",
+            message: `The view "${view.label}" could not be re-created, and its PREVIOUS definition could not be dropped either (${engineMessage(dropErr)}); it may still answer under that name.`,
+          });
+        }
+      }
       return envelope;
     }
   }

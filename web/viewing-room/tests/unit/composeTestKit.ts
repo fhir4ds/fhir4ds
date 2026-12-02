@@ -164,12 +164,17 @@ export class FakeEngine implements ComposeEngine {
   dataRows: Array<Record<string, unknown>> = [];
   /** Labels whose DROP should fail (to exercise the retry path). */
   dropFailures = new Set<string>();
+  /** Labels whose CREATE should fail (a view whose new SQL the engine rejects). */
+  createFailures = new Set<string>();
 
   private async apply(sql: string): Promise<void> {
     this.log.push(sql);
     const create = /^CREATE OR REPLACE VIEW "([^"]+)" AS ([\s\S]*)$/.exec(sql);
     if (create) {
       const [, label, body] = create;
+      if (this.createFailures.has(label)) {
+        throw new Error(`Catalog Error: Table with name ${label} does not exist`);
+      }
       if (label === "resources") {
         throw new Error("Catalog Error: Existing object resources is of type Table, trying to replace with type View");
       }

@@ -294,6 +294,65 @@ describe("the CREATE step with a cache (§6.6 d)", () => {
     expect(answer(back)).toEqual(answer(await h.cold(FIXTURE_DOCUMENT)));
   });
 
+  it("S-22 (VR-35) a view run whose CREATE fails drops the label's PREVIOUS definition: a sibling's SQL can read the label without the planner re-checking it, so nothing stale may answer", async () => {
+    const h = new Harness();
+    const patients = view(FIXTURE_DOCUMENT, "patients");
+    const doc: ComposeDocument = {
+      compose: 1,
+      name: "Base and top",
+      sql: "SELECT * FROM top",
+      views: [
+        patients,
+        { kind: "sqlView", label: "base", resource: "https://example.org/SQLView/base", sql: "SELECT 1 AS one", dependsOn: [] },
+        { kind: "sqlView", label: "top", resource: "https://example.org/SQLView/top", sql: "SELECT * FROM base", dependsOn: [] },
+      ],
+    };
+    expect((await h.run(doc)).ok).toBe(true);
+    expect(h.engine.held.get("base")).toBe("SELECT 1 AS one");
+
+    // Edit `base` so its new SQL cannot be created, and run IT: the engine keeps the old definition after a failed CREATE OR REPLACE.
+    h.engine.createFailures.add("base");
+    const broken = clone(doc);
+    (broken.views[1] as ComposeSqlView).sql = "SELECT * FROM no_such_table";
+    const env = await h.run(broken, "execute", { target: { kind: "view", index: 1 } });
+    expect(env.ok).toBe(false);
+    expect(env.steps.create.status).toBe("failed");
+    expect(env.steps.create.failed?.label).toBe("base");
+    // The previous definition is gone — from the engine and from the map — and the run says so.
+    expect(h.engine.held.has("base")).toBe(false);
+    expect([...h.cache.engineEntries()].map(([l]) => l)).not.toContain("base");
+    expect(env.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "compose_stale_view_removed", severity: "warning", message: expect.stringContaining('"base"') }),
+    );
+    expect(h.engine.log).toContain('DROP VIEW IF EXISTS "base"');
+
+    // So the sibling that still reads `base` by name cannot answer with the old rows: it fails, naming it.
+    const top = await h.run(doc, "execute", { target: { kind: "view", index: 2 } });
+    expect(top.ok).toBe(false);
+    expect(top.steps.execute.status).not.toBe("ok");
+    expect(top.diagnostics.some((d) => /base/.test(d.message))).toBe(true);
+    expect(top.rows).toBeUndefined();
+  });
+
+  it("S-23 (VR-35) a failed CREATE never drops a label this composition did not create", async () => {
+    const h = new Harness();
+    // Another composition holds `base`; this one tries to create a `base` the engine refuses.
+    h.engine.held.set("base", "SELECT 1 AS one");
+    h.engine.createFailures.add("base");
+    const doc: ComposeDocument = {
+      compose: 1,
+      name: "Foreign base",
+      sql: "SELECT * FROM base",
+      views: [{ kind: "sqlView", label: "base", resource: "https://example.org/SQLView/base", sql: "SELECT * FROM no_such_table", dependsOn: [] }],
+    };
+    const env = await h.run(doc);
+    expect(env.ok).toBe(false);
+    expect(env.steps.create.status).toBe("failed");
+    expect(h.engine.held.get("base")).toBe("SELECT 1 AS one");
+    expect(h.engine.log).not.toContain('DROP VIEW IF EXISTS "base"');
+    expect(env.diagnostics.some((d) => d.code === "compose_stale_view_removed")).toBe(false);
+  });
+
   it("a failing DROP of a retired label is a warning that names the label; the entry stays and is retried", async () => {
     const h = new Harness();
     const doc = clone(FIXTURE_DOCUMENT);
