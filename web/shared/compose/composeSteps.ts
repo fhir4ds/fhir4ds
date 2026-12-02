@@ -66,6 +66,38 @@ export function readComposeTarget(value: unknown, viewCount: number): ComposeTar
   return { kind: "view", index };
 }
 
+/**
+ * The node a compose request runs, in a model-v3 document (Amendment 4: any
+ * node is a target — there is no primary): its index in `doc.nodes`. Checked
+ * at each app's worker boundary, before anything runs.
+ */
+export interface NodeTarget {
+  kind: "node";
+  index: number;
+}
+
+/** `target` of a compose request, checked against the document it runs (the `readMeasureReportsRequest` pattern): a sentence names the problem. */
+export function readNodeTarget(value: unknown, nodeCount: number): NodeTarget | string {
+  const problem = (detail: string) =>
+    `target must be {kind: "node", index} with index an integer in 0..${nodeCount - 1} (the document has ${nodeCount} node(s)) — ${detail}.`;
+  const shown = JSON.stringify(value) ?? String(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return problem(`got ${shown}`);
+  const { kind, index } = value as { kind?: unknown; index?: unknown };
+  if (kind !== "node") return problem(`kind must be "node"; got ${JSON.stringify(kind) ?? String(kind)}`);
+  if (typeof index !== "number" || !Number.isInteger(index)) return problem(`index must be an integer; got ${JSON.stringify(index) ?? String(index)}`);
+  if (index < 0 || index >= nodeCount) return problem(`index ${index} is outside 0..${nodeCount - 1}`);
+  return { kind: "node", index };
+}
+
+/**
+ * The step runner's target for ONE node's own Library (plan §6.9 f): a Query
+ * is the Library's SQLQuery; a View is the single `relatedArtifact` (index
+ * 0) of its run-only Library.
+ */
+export function composeTargetOfNode(node: { kind: string }): ComposeTarget {
+  return node.kind === "view" ? { kind: "view", index: 0 } : { kind: "sqlquery" };
+}
+
 /** Display name of a target: "SQLQuery" or the view's label. */
 export function composeTargetLabel(target: ComposeTarget, viewLabel: (index: number) => string): string {
   return target.kind === "sqlquery" ? "SQLQuery" : viewLabel(target.index);
