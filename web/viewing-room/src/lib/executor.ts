@@ -16,6 +16,16 @@ let bundle: { conn: any } | null = null;
 // instantiate — a second parallel instantiate in the same worker context
 // crashes the runtime.
 let initPromise: Promise<void> | null = null;
+// Incremented each time a connection is CREATED. A view's existence belongs
+// to one engine instance, so the composition cache namespaces everything it
+// holds by this number: a new engine is a new namespace, emptied by
+// construction rather than by discipline (feature plan §6.6 d).
+let generation = 0;
+
+/** The current engine's generation (0 before the first connection exists). */
+export function engineGeneration(): number {
+  return generation;
+}
 
 export async function initDuckDB(wasmAppUrl?: string): Promise<void> {
   if (bundle) return;
@@ -24,6 +34,7 @@ export async function initDuckDB(wasmAppUrl?: string): Promise<void> {
       const { createDuckDBConnection } = await import("./duckdb-wasm");
       const { conn } = await createDuckDBConnection(wasmAppUrl);
       bundle = { conn };
+      generation += 1;
     })().catch((err) => {
       initPromise = null; // allow retry on genuine failure
       throw err;
@@ -86,20 +97,27 @@ interface ArrowTable {
   toArray?(): Array<Record<string, unknown>>;
 }
 
-/** Execute VD SQL verbatim against the staged __vd_src temp table.
- *
- * ``setupStatements`` replays pre-computed DDL (legacy samples).
- * ``setupFactory`` derives DDL LIVE after resources are staged — the
- * SQLQuery samples re-derive their composition from the library views on
- * every run instead of replaying a build-time snapshot.
- */
-export async function stageAndRunFlat(
-  sql: string,
-  resources: Array<Record<string, unknown>>,
-  setupStatements: string[] = [],
-  setupFactory?: () => Promise<string[]>,
-): Promise<FlattenEnvelope> {
-  await initDuckDB();
+/** Run a query and materialize its rows as JSON-safe objects (BIGINT kept exact past 2^53). */
+export async function queryTable(sql: string): Promise<{ columns: string[]; rows: Array<Record<string, unknown>> }> {
+  const result = (await runRaw(sql)) as ArrowTable;
+  const columns = result.schema.fields.map((f) => f.name);
+  const scales: Record<string, number | undefined> = {};
+  for (const f of result.schema.fields) {
+    scales[f.name] = f.type?.typeId === 7 ? (f.scale ?? f.type?.scale) : undefined;
+  }
+  const rowsRaw = await (result as Required<ArrowTable>).toArray();
+  const rows = rowsRaw.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const c of columns) {
+      out[c] = jsonSafe(row[c] === undefined ? null : row[c], scales[c]);
+    }
+    return out;
+  });
+  return { columns, rows };
+}
+
+/** The statements that (re)stage resources into the `__vd_src` temp table. */
+export function srcStagingStatements(resources: Array<Record<string, unknown>>): string[] {
   // Batch the INSERTs: a single VALUES statement over thousands of
   // resources (the full RxNorm ConceptMap is ~8k chunked resources) spikes
   // DuckDB-WASM parse memory and can crash the tab.
@@ -116,31 +134,35 @@ export async function stageAndRunFlat(
       staged.push(`INSERT INTO __vd_src VALUES ${values}`);
     }
   }
+  return staged;
+}
+
+/** Execute VD SQL verbatim against the staged __vd_src temp table.
+ *
+ * ``setupStatements`` replays pre-computed DDL (legacy samples).
+ * ``setupFactory`` derives DDL LIVE after resources are staged — the
+ * SQLQuery samples re-derive their composition from the library views on
+ * every run instead of replaying a build-time snapshot.
+ */
+export async function stageAndRunFlat(
+  sql: string,
+  resources: Array<Record<string, unknown>>,
+  setupStatements: string[] = [],
+  setupFactory?: () => Promise<string[]>,
+): Promise<FlattenEnvelope> {
+  await initDuckDB();
   const envelope: FlattenEnvelope = { schema: 1, ok: true };
   try {
-    for (const stmt of staged) await runRaw(stmt);
+    for (const stmt of srcStagingStatements(resources)) await runRaw(stmt);
     for (const stmt of setupStatements) await runRaw(stmt);
     if (setupFactory) {
       const derived = await setupFactory();
       for (const stmt of derived) await runRaw(stmt);
     }
-    const result = (await runRaw(sql)) as ArrowTable;
-    const columns = result.schema.fields.map((f) => f.name);
-    const scales: Record<string, number | undefined> = {};
-    for (const f of result.schema.fields) {
-      scales[f.name] = f.type?.typeId === 7 ? (f.scale ?? f.type?.scale) : undefined;
-    }
-    const rowsRaw = await (result as Required<ArrowTable>).toArray();
-    const rows = rowsRaw.map((row) => {
-      const out: Record<string, unknown> = {};
-      for (const c of columns) {
-        out[c] = jsonSafe(row[c] === undefined ? null : row[c], scales[c]);
-      }
-      return out;
-    });
+    const { columns, rows } = await queryTable(sql);
     envelope.sql = sql;
     envelope.columns = columns;
-    envelope.rows = JSON.parse(JSON.stringify(rows));
+    envelope.rows = rows;
   } catch (err) {
     envelope.ok = false;
     envelope.diagnostics = [

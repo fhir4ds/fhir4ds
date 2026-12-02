@@ -8,8 +8,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
-import { BootStatus, flattenView, onBootStatus } from "./lib/engineClient";
+import { BootStatus, composeSqlquery, flattenView, onBootStatus } from "./lib/engineClient";
 import { boot as bootEngine } from "./lib/engineClient";
+import type { ComposeStepsEnvelope } from "../../shared/compose/composeSteps";
+import type { StopAfter } from "./lib/protocol";
 import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, resourceStats, sampleResourcesUrl, sampleUrl } from "./lib/samples";
 import { ResultsTable } from "./components/ResultsTable";
 import { DiagnosticsList } from "./components/DiagnosticsList";
@@ -29,6 +31,12 @@ interface RunState {
   diagnostics: Array<{ code: string; severity?: string; message: string }> | null;
   ranAt: number | null;
   parsedResources: Array<Record<string, unknown>> | null;
+  /** The composition's three steps, as the last run reported them (non-compose runs: null). */
+  steps: ComposeStepsEnvelope | null;
+  /** The editor texts this run was computed from (drives the "recalculating" badge). */
+  ranWith: { vd: string; res: string } | null;
+  /** Counts completed runs (the composition report line carries it as data-run-seq). */
+  seq: number;
 }
 
 const EMPTY_RUN: RunState = {
@@ -39,6 +47,9 @@ const EMPTY_RUN: RunState = {
   diagnostics: null,
   ranAt: null,
   parsedResources: null,
+  steps: null,
+  ranWith: null,
+  seq: 0,
 };
 
 export default function App() {
@@ -132,10 +143,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const doRun = useCallback(async (vdOverride?: string, resOverride?: string, setupOverride?: string[]) => {
+  // Live boot status for callbacks created once (their closure would otherwise
+  // see the idle state forever).
+  const bootRef = useRef(bootStatus);
+  bootRef.current = bootStatus;
+  const doRun = useCallback(async (vdOverride?: string, resOverride?: string, setupOverride?: string[], stopAfter: StopAfter = "execute") => {
     const vdTextNow = vdOverride ?? vdRef.current;
     const resTextNow = resOverride ?? resRef.current;
     setRun((r) => ({ ...r, running: true }));
+    const ranWith = { vd: vdTextNow, res: resTextNow };
     let vd: Record<string, unknown>;
     try {
       vd = JSON.parse(vdTextNow);
@@ -156,18 +172,50 @@ export default function App() {
       setOutputTab("diagnostics");
       return;
     }
+    // A SQLQuery composition runs as three reported steps (Generate · Create
+    // · Execute) up to `stopAfter`; everything else is one flatten.
+    if (isComposeDocument(vd)) {
+      // A build that cannot compose says so once, up front — it never shows
+      // an empty table (INV-4).
+      if (bootRef.current.compose && !bootRef.current.compose.ok) {
+        setRun((r) => ({ ...r, running: false }));
+        return;
+      }
+      const steps = await composeSqlquery(vd, parsed.resources, stopAfter, sample?.slug ?? "adhoc");
+      const executed = steps.steps.execute.status === "ok";
+      const rowsSoFar = executed ? (steps.rows ?? []) : stopAfter === "execute" ? [] : run.rows;
+      setRun((r) => ({
+        running: false,
+        columns: executed ? (steps.columns ?? []) : stopAfter === "execute" ? [] : r.columns,
+        rows: stopAfter === "execute" ? rowsSoFar : r.rows,
+        sql: steps.ok ? (steps.sql ?? null) : r.sql,
+        // A successful run carries diagnostics only when there is something to
+        // say (lint notes, a retired view that could not be dropped).
+        diagnostics: steps.diagnostics.length ? steps.diagnostics : steps.ok ? null : [],
+        ranAt: Date.now(),
+        parsedResources: parsed.resources,
+        steps,
+        ranWith,
+        seq: r.seq + 1,
+      }));
+      // A Generate- or Create-only run leaves the output tab where it is:
+      // the table keeps the last Execute's rows (the last good result).
+      if (stopAfter === "execute") setOutputTab(steps.ok ? "table" : "diagnostics");
+      return;
+    }
     const env = await flattenView(vd, parsed.resources, setupOverride ?? sampleSetup);
-    setRun({
+    setRun((r) => ({
       running: false,
       columns: env.ok ? (env.columns ?? []) : [],
       rows: env.ok ? (env.rows ?? []) : [],
       sql: env.sql ?? null,
-      // A successful run carries diagnostics only when there is something to
-      // say (lint notes on a composition).
-      diagnostics: env.diagnostics?.length ? env.diagnostics : env.ok ? null : [],
+      diagnostics: env.diagnostics?.length ? env.diagnostics : null,
       ranAt: Date.now(),
       parsedResources: parsed.resources,
-    });
+      steps: null,
+      ranWith,
+      seq: r.seq + 1,
+    }));
     setOutputTab(env.ok ? "table" : "diagnostics");
   }, []);
 
@@ -219,14 +267,13 @@ export default function App() {
 
   const engineReady = bootStatus.phase === "ready";
 
-  // Stale badge (S5): editors changed since the last completed run.
-  const lastRunText = useRef<{ vd: string; res: string }>({ vd: "", res: "" });
-  useEffect(() => {
-    if (run.ranAt) lastRunText.current = { vd: vdText, res: resourcesText };
-  }, [run.ranAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Stale badge (S5): editors changed since the last completed run. The texts
+  // the run was computed from travel WITH the run state, so the badge clears
+  // in the same render that shows the result (a ref updated in an effect
+  // left it stuck until some unrelated re-render).
   const autoStale =
-    autoRunArmed.current && run.ranAt !== null &&
-    (vdText !== lastRunText.current.vd || resourcesText !== lastRunText.current.res);
+    autoRunArmed.current && run.ranAt !== null && run.ranWith !== null &&
+    (vdText !== run.ranWith.vd || resourcesText !== run.ranWith.res);
 
   // Loaded-type summary feeding the 0-row hint (the Browse tab's summary
   // covers the pane-header role; the header itself was removed).
@@ -393,7 +440,15 @@ export default function App() {
           <div className="pane-header">{composeMode ? "SQLQuery composition" : "ViewDefinition"}</div>
           <div className="pane-body">
             {composeMode ? (
-              <ComposeEditor text={vdText} onChange={setVdText} />
+              <ComposeEditor
+                text={vdText}
+                onChange={setVdText}
+                steps={run.steps}
+                onRunStep={(stopAfter) => void doRun(undefined, undefined, undefined, stopAfter)}
+                running={run.running}
+                unavailable={bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null}
+                runSeq={run.seq}
+              />
             ) : (
             <div className="editor-container" style={{ flex: "0 0 38%" }} data-testid="vd-editor">
               <Editor

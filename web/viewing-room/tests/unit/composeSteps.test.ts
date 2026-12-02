@@ -14,11 +14,11 @@
 import { describe, expect, it } from "vitest";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { runComposeSteps } from "../../../shared/compose/composeSteps";
-import type { ComposeDocument, ComposeSqlView } from "../../../shared/compose/composeDocument";
+import type { ComposeDocument, ComposeSqlView, ComposeView } from "../../../shared/compose/composeDocument";
 import { composeDependencies, composeToLibrary } from "../../../shared/compose/composeDocument";
 import { answer, clone, createStatements, FakeEngine, FIXTURE_DOCUMENT, fixtureTables, Harness } from "./composeTestKit";
 
-const view = (doc: ComposeDocument, label: string) => doc.views.find((v) => v.label === label)!;
+const view = (doc: ComposeDocument, label: string) => doc.views.find((v) => v.label === label)! as ComposeView & { viewDefinition: Record<string, unknown> };
 
 async function warm(h: Harness, doc: ComposeDocument = FIXTURE_DOCUMENT) {
   const first = await h.run(doc);
@@ -170,8 +170,8 @@ describe("the CREATE step with a cache (§6.6 d)", () => {
     expect(env.steps.create.dropped).toEqual(["patients"]);
     expect(h.engine.held.has("patients")).toBe(false);
     expect(h.engine.held.has("people")).toBe(true);
-    expect(h.cache.engineGet("patients")).toBeUndefined();
-    expect(h.cache.engineGet("people")?.blockKey).not.toBeNull();
+    expect([...h.cache.engineEntries()].some(([l]) => l === "patients")).toBe(false);
+    expect([...h.cache.engineEntries()].filter(([l]) => l === "people").every(([, r]) => r.blockKey !== null)).toBe(true);
     expect(answer(env)).toEqual(answer(await h.cold(doc)));
   });
 

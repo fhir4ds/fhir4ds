@@ -2,6 +2,9 @@
  * Worker protocol messages (schema:1 envelopes as JSON strings).
  */
 
+import type { ComposeDocument, ComposeSource } from "../../../shared/compose/composeDocument";
+import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
+
 export interface Diagnostic {
   code: string;
   severity?: string;
@@ -18,6 +21,8 @@ export interface FlattenEnvelope {
   diagnostics?: Diagnostic[];
 }
 
+export type StopAfter = "generate" | "create" | "execute";
+
 export type WorkerRequest =
   | { id: number; type: "boot" }
   | {
@@ -26,7 +31,22 @@ export type WorkerRequest =
       view_definition: Record<string, unknown>;
       resources: Array<Record<string, unknown>>;
       setup_sql?: string[];
+    }
+  | {
+      /** Run a SQLQuery composition up to `stop_after` (feature plan §6.2). */
+      id: number;
+      type: "compose_sqlquery";
+      compose: ComposeDocument;
+      stop_after: StopAfter;
+      composition_id: string;
+      resources: Array<Record<string, unknown>>;
     };
+
+export interface ComposeCapability {
+  ok: boolean;
+  /** Why composition is unavailable, when it is (names the missing capability). */
+  reason: string | null;
+}
 
 export interface BootOkResponse {
   id: number;
@@ -34,7 +54,12 @@ export interface BootOkResponse {
   ok: true;
   wheelVersion?: string;
   bootMs?: number;
+  capabilities?: { compose: ComposeCapability };
 }
+
+/** The viewing room stages ONE table, so every view's source maps to it. */
+export const VIEWING_ROOM_SOURCE_TABLE = "__vd_src";
+export type { ComposeSource, ComposeStepsEnvelope };
 
 export interface BootErrResponse {
   id: number;

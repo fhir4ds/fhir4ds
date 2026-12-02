@@ -720,3 +720,115 @@ button.compose-download:hover {
   color: var(--text);
   font-size: 12px;
 }
+
+/* ---------- Composition steps: Generate · Create · Execute ---------- */
+.compose-steps {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px 2px;
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+button.compose-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+button.compose-step:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button.compose-step:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.compose-step-state {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.2);
+  color: var(--text-muted);
+}
+
+button.compose-step[data-status="ok"] .compose-step-state {
+  background: rgba(22, 163, 74, 0.28);
+  color: #86efac;
+}
+
+button.compose-step[data-status="failed"] {
+  border-color: var(--err);
+}
+
+button.compose-step[data-status="failed"] .compose-step-state {
+  background: rgba(220, 38, 38, 0.3);
+  color: #fca5a5;
+}
+
+.compose-cache-report,
+.compose-create-summary {
+  display: block;
+  flex: none;
+  padding: 3px 10px;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compose-cache-report[data-first-run="true"] {
+  color: var(--accent);
+}
+
+.compose-create-list {
+  flex: none;
+  padding: 0 10px 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.compose-create-list summary {
+  font-family: var(--mono, monospace);
+  cursor: pointer;
+}
+
+.compose-create-list ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  max-height: 8em;
+  overflow: auto;
+}
+
+.compose-create-list li {
+  font-family: var(--mono, monospace);
+  white-space: nowrap;
+}
+
+.compose-unavailable,
+.compose-generate-error {
+  flex: none;
+  margin: 4px 8px;
+  padding: 5px 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--err);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.editor-container[data-testid="compose-editor"] .compose-editor-host {
+  min-height: 80px;
+}

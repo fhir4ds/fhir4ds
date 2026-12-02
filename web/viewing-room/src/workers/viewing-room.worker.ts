@@ -11,7 +11,8 @@ declare const self: any;
 declare const __FHIR4DS_WHEEL_NAME__: string;
 declare const __FHIR4DS_WHEEL_HASH__: string;
 
-import type { Diagnostic, FlattenEnvelope, WorkerRequest, WorkerResponse } from "../lib/protocol";
+import type { StopAfter, WorkerRequest, WorkerResponse } from "../lib/protocol";
+import { VIEWING_ROOM_SOURCE_TABLE } from "../lib/protocol";
 import {
   composeDependencies,
   composeToLibrary,
@@ -19,12 +20,24 @@ import {
   validateComposeDocument,
   type ComposeDocument,
 } from "../lib/compose";
-import { runRaw, stageAndRunFlat } from "../lib/executor";
+import { engineGeneration, queryTable, runRaw, srcStagingStatements, stageAndRunFlat } from "../lib/executor";
+import { ComposeCache } from "../../../shared/compose/composeCache";
+import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
+import { runComposeSteps, type ComposeEngine, type ComposeStepsEnvelope, type Diagnostic as StepDiagnostic } from "../../../shared/compose/composeSteps";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
 let pyodide: any = null;
 let booted = false;
+/** fhir4ds.__version__ of the installed wheel, read once at boot. */
+let wheelVersion = "";
+/**
+ * The composition cache: the generated SQL of every view block and query,
+ * per wheel + engine generation. Owned by THIS worker; dies with it; never
+ * persisted (feature plan §6.6 f).
+ */
+const composeCache = new ComposeCache();
+
 // Early capability calls WAIT for boot instead of racing it: pyodide sync
 // runPython during an in-flight runPythonAsync crashes natively.
 const bootWaiters: Array<() => void> = [];
@@ -59,18 +72,16 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
   if (msg.type === "boot") return boot();
   await waitForBoot();
 
-  // SQLQuery composition: several ViewDefinitions + one SQL body, authored
-  // as one document. Pyodide PLANS (each view rendered to its CREATE VIEW
-  // statement, the body selected); DuckDB-WASM stages the resources, applies
-  // the DDL and runs the body — the same split the OMOP samples use.
+  // SQLQuery composition (explicit operation): GENERATE in Pyodide (text
+  // only), CREATE on DuckDB-WASM, EXECUTE the body — each a reported step.
+  if (msg.type === "compose_sqlquery") {
+    const envelope = await composeAndRun(msg.compose, msg.resources, msg.stop_after, msg.composition_id);
+    return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
+  }
+  // A compose document sent through the legacy path runs as a full compose.
   if (isComposeDocument(msg.view_definition)) {
-    const envelope = await composeAndRun(msg.view_definition, msg.resources);
-    return {
-      id: msg.id,
-      type: msg.type,
-      ok: true,
-      envelope: JSON.stringify(envelope),
-    } as WorkerResponse;
+    const envelope = await composeAndRun(msg.view_definition, msg.resources, "execute", "adhoc");
+    return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
   }
 
   // SQLQuery Library resource: execute its SQL over the composed OMOP views
@@ -136,79 +147,92 @@ interface ViewSqlResult {
   diagnostics: Array<Record<string, unknown>> | null;
 }
 
-/** Table names of the views in the last composition that ran (see composeAndRun). */
-let lastComposeLabels: string[] = [];
+/** Hand a Python snippet plus its globals to Pyodide; returns its last expression. */
+const runPython: RunPython = (code, globals) => {
+  for (const [key, value] of Object.entries(globals)) pyodide.globals.set(key, value);
+  return pyodide.runPython(code) as string;
+};
 
-interface ComposePlan {
-  ok: true;
-  ddl: string[];
-  sql: string;
-  lint: Array<{ code: string; message: string; line: number; excerpt: string }>;
+/** DuckDB-WASM as the composition engine sees it: apply, probe, query — each throws on failure. */
+const composeEngine: ComposeEngine = {
+  async exec(sql: string): Promise<void> {
+    await runRaw(sql);
+  },
+  async probeColumns(sql: string): Promise<string[]> {
+    const probe = (await runRaw(sql)) as { schema: { fields: Array<{ name: string }> } };
+    return probe.schema.fields.map((f) => f.name);
+  },
+  query: (sql: string) => queryTable(sql),
+};
+
+/** A compose document that is not even well-shaped: said before anything runs. */
+function composeShapeFailure(problem: string, stopAfter: StopAfter): ComposeStepsEnvelope {
+  return {
+    schema: 1,
+    ok: false,
+    stop_after: stopAfter,
+    steps: {
+      generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: "ComposeDocumentInvalid" } },
+      create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
+      execute: { status: "not_run" },
+    },
+    cache: { first_run: true, mode: "uncacheable", planner_calls: 0, wheel: wheelTag(), engine_generation: engineGeneration() },
+    diagnostics: [{ code: "compose_invalid", severity: "error", message: problem }],
+  };
+}
+
+function wheelTag(): string {
+  return `${__FHIR4DS_WHEEL_HASH__}‖${wheelVersion}`;
 }
 
 /**
- * Plan a composition in Pyodide (text only) and run it on DuckDB-WASM.
+ * Run a composition up to `stop_after` as three reported steps
+ * (`runComposeSteps`, shared with the Cleanroom): GENERATE asks Pyodide only
+ * for the blocks whose key it does not hold; CREATE drops this composition's
+ * retired labels, then per view reuses it iff the engine map holds it with
+ * the plan's own statement AND the engine answers its column probe, else
+ * applies the planner's `create_sql` verbatim; EXECUTE runs the body, always.
  *
  * The Library handed to the planner is the standards artifact
- * (`composeToLibrary`), not the authoring document, so what the browser runs
- * is exactly what `fhir4ds.run_sql` runs on the desktop. The SQL tab shows
- * the whole composition — the view DDL followed by the query — because the
- * DDL IS the answer to "what SQL did my ViewDefinitions become".
+ * (`composeToLibrary`), never the authoring document, so what the browser
+ * runs is what a desktop would run (INV-6). The viewing room stages ONE
+ * table (`__vd_src`), so every view's source maps to it; it is re-staged on
+ * every Create/Execute (data is never cached).
  */
 async function composeAndRun(
   doc: ComposeDocument,
   resources: Array<Record<string, unknown>>,
-): Promise<FlattenEnvelope> {
+  stopAfter: StopAfter,
+  compositionId: string,
+): Promise<ComposeStepsEnvelope> {
   await waitForBoot();
   const problem = validateComposeDocument(doc);
-  if (problem) {
-    return { schema: 1, ok: false, diagnostics: [{ code: "compose_invalid", message: problem }] };
-  }
-  pyodide.globals.set("__lib_json", JSON.stringify(composeToLibrary(doc)));
-  pyodide.globals.set("__deps_json", JSON.stringify(composeDependencies(doc)));
-  const labels = doc.views.map((v) => v.label);
-  const out: string = pyodide.runPython(`
-import json
-
-try:
-    from fhir4ds.sqlquery import plan_sqlquery
-
-    plan = plan_sqlquery(
-        json.loads(__lib_json),
-        json.loads(__deps_json),
-        source_table="__vd_src",
-    )
-    result = {"ok": True, **plan}
-except Exception as exc:
-    from fhir4ds.operations.errors import diagnostic_from_exception
-    diag = diagnostic_from_exception(exc, context="sqlquery_compose")
-    result = {"ok": False, "diagnostics": [diag.to_dict()]}
-json.dumps(result)
-`);
-  const plan = JSON.parse(out) as ComposePlan | { ok: false; diagnostics: Diagnostic[] };
-  if (!plan.ok) {
-    return { schema: 1, ok: false, diagnostics: plan.diagnostics };
-  }
-  // Views outlive a run on the worker's connection. A view that LEFT the
-  // composition must go too, or SQL still naming it would be answered by a
-  // stale definition instead of failing with "table does not exist".
-  const retired = lastComposeLabels.filter((label) => !labels.includes(label));
-  lastComposeLabels = labels;
-  const drops = retired.map((label) => `DROP VIEW IF EXISTS "${label.replace(/"/g, '""')}"`);
-  const envelope = await stageAndRunFlat(plan.sql, resources, [...drops, ...plan.ddl]);
-  const lint: Diagnostic[] = plan.lint.map((w) => ({
-    code: w.code,
-    severity: "warning",
-    message: `${w.message} (line ${w.line}: ${w.excerpt})`,
-    location: { start_line: w.line, end_line: w.line },
-  }));
-  if (envelope.ok) {
-    envelope.sql = [...plan.ddl, plan.sql].join(";\n\n");
-    envelope.diagnostics = lint;
-  } else {
-    envelope.diagnostics = [...lint, ...(envelope.diagnostics ?? [])];
-  }
-  return envelope;
+  if (problem) return composeShapeFailure(problem, stopAfter);
+  const library = composeToLibrary(doc);
+  const deps = composeDependencies(doc);
+  const tables: Record<string, string> = {};
+  for (const v of doc.views) tables[v.resource] = VIEWING_ROOM_SOURCE_TABLE;
+  return runComposeSteps({
+    stop_after: stopAfter,
+    composition_id: compositionId,
+    library,
+    deps,
+    tables,
+    cache: composeCache,
+    wheelTag: wheelTag(),
+    engine_generation: engineGeneration(),
+    planner: createPlanner(runPython),
+    engine: composeEngine,
+    stage: async () => {
+      for (const stmt of srcStagingStatements(resources)) await runRaw(stmt);
+    },
+    lintToDiagnostic: (w): StepDiagnostic => ({
+      code: "unsupported_feature",
+      severity: "warning",
+      message: `${w.message} (line ${w.line}: ${w.excerpt})`,
+      location: { start_line: w.line, end_line: w.line },
+    }),
+  });
 }
 
 async function generateLibrarySql(
@@ -226,10 +250,11 @@ import fhir4ds.viewdef as _v
 try:
     from fhir4ds.sqlquery.parser import parse_library
     lib = parse_library(json.loads(__lib_json))
-    contents = [c for c in lib.content if c.content_type.startswith("application/sql")]
-    if not contents:
-        raise ValueError("Library carries no application/sql content")
-    sql = contents[0].data
+    # Content selection is the planner's (desktop prefers
+    # application/sql;dialect=duckdb) — never the adapter's (INV-1).
+    from fhir4ds.sqlquery import select_best_content
+
+    sql = select_best_content(lib.content).data
 
     # Setup DDL ships WITH the sample (setup.sql, generated at build time
     # via the composition runner) — no Pyodide-side composition at runtime
@@ -395,14 +420,17 @@ import fhir4ds
 __wheel_version__ = fhir4ds.__version__
 `);
 
-    const wheelVersion: string = pyodide.runPython("__wheel_version__");
+    wheelVersion = pyodide.runPython("__wheel_version__") as string;
+    // One import per boot: can the INSTALLED wheel compose? (The snapshot
+    // guard checks what is committed; this checks what the browser got.)
+    const compose = probeComposeCapability(runPython);
 
     // duckdb-wasm on the same worker (execution runtime, fhirpath ext only)
     const { initDuckDB } = await import("../lib/executor");
     await initDuckDB();
 
     markBootDone();
-    return { id: 0, type: "boot", ok: true, wheelVersion, bootMs: Date.now() - t0 };
+    return { id: 0, type: "boot", ok: true, wheelVersion, bootMs: Date.now() - t0, capabilities: { compose } };
   } catch (err) {
     // Do NOT mark booted on failure — a retry boot message must re-attempt.
     // Release current waiters (their capability calls fail loudly).

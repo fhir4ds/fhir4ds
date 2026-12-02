@@ -3,13 +3,16 @@
  * Auto-boots on first flatten call; boot status observable for the UI.
  */
 
-import type { CapabilityResponse, FlattenEnvelope, WorkerResponse } from "./protocol";
+import type { CapabilityResponse, ComposeCapability, ComposeStepsEnvelope, FlattenEnvelope, StopAfter, WorkerResponse } from "./protocol";
+import type { ComposeDocument } from "../../../shared/compose/composeDocument";
 
 export interface BootStatus {
   phase: "idle" | "booting" | "ready" | "error";
   wheelVersion?: string;
   error?: string;
   bootMs?: number;
+  /** Whether the installed wheel can compose (probed once at boot). */
+  compose?: ComposeCapability;
 }
 
 type BootListener = (status: BootStatus) => void;
@@ -43,12 +46,13 @@ function ensureWorker(): Worker {
   worker.onmessage = (e: MessageEvent) => {
     const resp = e.data as WorkerResponse;
     if (resp.type === "boot") {
-      const boot = resp as { id: number; type: "boot"; ok: boolean; wheelVersion?: string; bootMs?: number; error?: string };
+      const boot = resp as { id: number; type: "boot"; ok: boolean; wheelVersion?: string; bootMs?: number; error?: string; capabilities?: { compose: ComposeCapability } };
       if (boot.ok) {
         emitBoot({
           phase: "ready",
           wheelVersion: boot.wheelVersion,
           bootMs: boot.bootMs,
+          compose: boot.capabilities?.compose ?? { ok: false, reason: "the boot response carried no compose capability" },
         });
       } else {
         emitBoot({ phase: "error", error: boot.error });
@@ -104,4 +108,42 @@ export async function flattenView(
     };
   }
   return JSON.parse(cap.envelope) as FlattenEnvelope;
+}
+
+/**
+ * Run a SQLQuery composition up to `stop_after`. Every call is a full, correct
+ * run up to that step; unchanged parts are served from the worker's cache and
+ * the envelope's `cache` / `steps.*.reused` fields say what was reused.
+ */
+export async function composeSqlquery(
+  compose: ComposeDocument,
+  resources: Array<Record<string, unknown>>,
+  stopAfter: StopAfter,
+  compositionId: string,
+): Promise<ComposeStepsEnvelope> {
+  const w = ensureWorker();
+  if (bootStatus.phase === "idle") {
+    void boot(); // start boot; the op waits for it in the worker
+  }
+  const id = nextId++;
+  const resp = await new Promise<WorkerResponse>((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    w.postMessage({ id, type: "compose_sqlquery", compose, stop_after: stopAfter, composition_id: compositionId, resources });
+  });
+  const cap = resp as { ok: boolean; envelope?: string; error?: string };
+  if (!cap.ok || !cap.envelope) {
+    return {
+      schema: 1,
+      ok: false,
+      stop_after: stopAfter,
+      steps: {
+        generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: "WorkerError" } },
+        create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
+        execute: { status: "not_run" },
+      },
+      cache: { first_run: true, mode: "uncacheable", planner_calls: 0, wheel: "", engine_generation: 0 },
+      diagnostics: [{ code: "worker_error", message: cap.error ?? "no envelope" }],
+    };
+  }
+  return JSON.parse(cap.envelope) as ComposeStepsEnvelope;
 }

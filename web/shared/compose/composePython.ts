@@ -11,7 +11,6 @@
  */
 
 import type { LintItem, PlannedViewJson } from "./composeCache";
-import type { ComposePlanner } from "./composeSteps";
 
 export interface PlannerDiagnostic {
   code: string;
@@ -20,6 +19,24 @@ export interface PlannerDiagnostic {
   detail?: string | null;
   location?: unknown;
   data?: unknown;
+}
+
+/** The artifacts Python plans from — the same bytes on every call of a run. */
+export interface PlannerArtifacts {
+  library: Record<string, unknown>;
+  deps: Record<string, unknown>;
+  /** canonical → physical table. */
+  tables: Record<string, string>;
+}
+
+/** What the step runner needs from the planner: the three calls, nothing else. */
+export interface ComposePlanner {
+  /** Plan only the requested top-level relatedArtifact indexes and/or "query"; rejects with PlannerFailure. */
+  parts(parts: Array<number | "query">, artifacts: PlannerArtifacts): Promise<PartsPlan>;
+  /** Plan the whole Library (a first run, or any run the cache declined). */
+  full(artifacts: PlannerArtifacts): Promise<FullPlan>;
+  /** Wrap a CREATE failure in the desktop's typed error (label + canonical named). */
+  wrapCreateFailure(label: string, resource: string, engineMessage: string): Promise<PlannerFailure>;
 }
 
 /** A planner failure: the Python class name plus its diagnostic. */
@@ -140,14 +157,6 @@ json.dumps(result)
 
 /** How a worker hands Python a snippet plus its globals; returns the snippet's last expression. */
 export type RunPython = (code: string, globals: Record<string, unknown>) => string;
-
-/** The artifacts Python plans from — the same bytes on every call of a run. */
-export interface PlannerArtifacts {
-  library: Record<string, unknown>;
-  deps: Record<string, unknown>;
-  /** canonical → physical table. */
-  tables: Record<string, string>;
-}
 
 function artifactsGlobals(artifacts: PlannerArtifacts): Record<string, unknown> {
   return {

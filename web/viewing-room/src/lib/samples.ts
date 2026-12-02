@@ -182,7 +182,7 @@ export function requestedSample(samples: Sample[]): Sample | undefined {
 export function activeSamples(): { samples: Sample[]; suite: SampleSuite | null } {
   const raw = new URLSearchParams(window.location.search).get("suite");
   const suite: SampleSuite | null =
-    raw === "general" || raw === "uscore" || raw === "omop" ? raw : suiteOverride;
+    raw === "general" || raw === "uscore" || raw === "omop" || raw === "compose" ? raw : suiteOverride;
   if (suite) return { samples: SAMPLES.filter((s) => s.suite === suite), suite };
   return { samples: SAMPLES, suite: null };
 }

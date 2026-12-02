@@ -16,7 +16,7 @@ import {
   isViewDefinitionDict,
   namespaceFor,
 } from "../../../shared/compose/composeCache";
-import { composeDependencies, composeToLibrary, type ComposeDocument, type ComposeSqlView } from "../../../shared/compose/composeDocument";
+import { composeDependencies, composeToLibrary, type ComposeDocument, type ComposeSqlView, type ComposeView } from "../../../shared/compose/composeDocument";
 import { FIXTURE_DOCUMENT, fixtureTables } from "./composeTestKit";
 
 const NS = namespaceFor("wheelhash‖0.0.28", 1);
@@ -27,7 +27,7 @@ function keys(doc: ComposeDocument, tables = fixtureTables(doc)) {
   return r;
 }
 
-const view = (doc: ComposeDocument, label: string) => doc.views.find((v) => v.label === label)!;
+const view = (doc: ComposeDocument, label: string) => doc.views.find((v) => v.label === label)! as ComposeView & { viewDefinition: Record<string, unknown> };
 const setWhere = (doc: ComposeDocument, label: string, where: Record<string, unknown>) => {
   (view(doc, label).viewDefinition as { where?: unknown }).where = where;
 };
@@ -47,7 +47,7 @@ describe("the key covers every input that changes the output (S-1 … S-8)", () 
   it("S-1 a view's own content: editing a top-level ViewDefinition's where changes that block only", () => {
     const before = keys(FIXTURE_DOCUMENT);
     const doc = structuredClone(FIXTURE_DOCUMENT);
-    (view(doc, "observations").viewDefinition as { where: unknown }).where = { path: "status", expr: "'final'" };
+    ((view(doc, "observations").viewDefinition as { where: unknown })).where = { path: "status", expr: "'final'" };
 
     const after = keys(doc);
     expect(after.blockKeys[1]).not.toBe(before.blockKeys[1]);
@@ -250,7 +250,7 @@ describe("the cache declines before it guesses (S-15, S-16, INV-11)", () => {
 
   it("a dependency shape TS does not recognise", () => {
     const deps = composeDependencies(FIXTURE_DOCUMENT);
-    deps[FIXTURE_DOCUMENT.views[0].resource] = { resourceType: "Patient" } as Record<string, Record<string, unknown>>;
+    deps[FIXTURE_DOCUMENT.views[0].resource] = { resourceType: "Patient" } as unknown as Record<string, Record<string, unknown>>;
     expect(computeKeys(library(FIXTURE_DOCUMENT), deps, fixtureTables(FIXTURE_DOCUMENT), NS)).toEqual({
       ok: false,
       reason: "unrecognised dependency shape for https://example.org/ViewDefinition/patients",

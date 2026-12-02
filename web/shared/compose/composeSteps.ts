@@ -108,6 +108,8 @@ export interface ComposeStepsEnvelope {
   diagnostics: Diagnostic[];
 }
 
+export type { ComposePlanner };
+
 export interface StepInput {
   stop_after: StopAfter;
   composition_id: string;
@@ -189,7 +191,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     if (keys.ok) {
       const cachedBlocks = keys.blockKeys.map((key) => cache.getBlock(key));
       const cachedQuery = cache.getQuery(keys.queryKey);
-      const stale = keys.blockKeys.map((_, i) => i).filter((i) => cachedBlocks[i] === undefined);
+      const stale = cachedBlocks.map((hit, i) => (hit === undefined ? i : -1)).filter((i) => i >= 0);
       let planned: PartsPlan | null = null;
       if (stale.length > 0 || !cachedQuery) {
         const parts: Array<number | "query"> = [...stale];
@@ -197,7 +199,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         planned = await planner.parts(parts, artifacts);
         envelope.cache.planner_calls += 1;
         // Group the fresh views per block (they arrive contiguous, in request order).
-        const fresh: BlockAccumulator[] = stale.map((i) => ({ key: keys.blockKeys[i], views: [] }));
+        const fresh = stale.map((i) => ({ key: keys.blockKeys[i], views: [] as PlannedViewJson[] }));
         const byIndex = new Map(stale.map((i, position) => [i, fresh[position]] as const));
         for (const view of planned.views) byIndex.get(view.root_index)!.views.push(view);
         for (const block of fresh) cache.putBlock(block.key, block.views);
@@ -205,10 +207,9 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
           cache.putQuery({ key: keys.queryKey, sql: planned.sql, lint: planned.lint ?? [] });
         }
       }
-      planViews = keys.blockKeys.flatMap((key, i) => {
-        const block = cache.getBlock(key);
-        return (block?.views ?? []).map((view) => ({ view, blockKey: key }));
-      });
+      planViews = keys.blockKeys.flatMap((key) =>
+        (cache.getBlock(key)?.views ?? []).map((view) => ({ view, blockKey: key })),
+      );
       const query = cache.getQuery(keys.queryKey);
       querySql = query!.sql;
       queryLint = query!.lint;
@@ -329,7 +330,48 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   return envelope;
 }
 
-interface BlockAccumulator {
-  key: string;
-  views: PlannedViewJson[];
+/** A run that failed BEFORE the planner ran (shape, source, data prerequisites): no step ran. */
+export function composeFailure(input: {
+  stop_after: StopAfter;
+  wheel: string;
+  engine_generation: number;
+  error_type: string;
+  code: string;
+  message: string;
+  reports?: { missing: boolean; stale: boolean; evaluated_at?: string };
+}): ComposeStepsEnvelope {
+  return {
+    schema: 1,
+    ok: false,
+    stop_after: input.stop_after,
+    steps: {
+      generate: { status: "failed", views: [], sql: null, lint: [], reused: [], regenerated: [], query_reused: false, failed: { error_type: input.error_type } },
+      create: { status: "not_run", created: [], reused: [], created_labels: [], dropped: [], create_statements: 0, failed: null },
+      execute: { status: "not_run" },
+    },
+    cache: { first_run: true, mode: "uncacheable", planner_calls: 0, wheel: input.wheel, engine_generation: input.engine_generation },
+    ...(input.reports ? { reports: input.reports } : {}),
+    diagnostics: [{ code: input.code, severity: "error", message: input.message }],
+  };
+}
+
+/**
+ * One line from the envelope's report fields — what was reused, what was
+ * regenerated, how many planner calls and CREATE statements (counters only,
+ * never a clock). The same text in every app, so the journeys assert one shape.
+ */
+export function composeReportLine(steps: ComposeStepsEnvelope | null): string {
+  if (!steps) return "Not run yet.";
+  const g = steps.steps.generate;
+  const c = steps.steps.create;
+  const parts = [
+    steps.cache.first_run ? "First run" : "Re-run",
+    `${g.reused.length} reused`,
+    `${g.regenerated.length} regenerated${g.query_reused ? "" : " + query"}`,
+    `planner calls: ${steps.cache.planner_calls}`,
+    `CREATE statements: ${c.create_statements}`,
+    `dropped: ${c.dropped.length}`,
+  ];
+  if (steps.cache.mode === "uncacheable") parts.push("(not cacheable: Python planned it in full)");
+  return parts.join(" · ");
 }

@@ -27,6 +27,7 @@ import {
   type ComposeDocument,
   type ComposeSqlView,
   type ComposeView,
+  type ComposeViewDefinitionView,
 } from "../../../shared/compose/composeDocument";
 import { FIXTURE_DOCUMENT } from "./composeTestKit";
 
@@ -224,7 +225,7 @@ describe("composeToBundle", () => {
     expect(bundle.resourceType).toBe("Bundle");
     expect(bundle.type).toBe("collection");
     expect(bundle.entry.map((e) => e.resourceType ?? "ViewDefinition")).toEqual(["Library", "Library", "ViewDefinition"]);
-    expect(bundle.entry[2]).toEqual({ ...d.views[0].viewDefinition, url: "https://example.org/ViewDefinition/patients" });
+    expect(bundle.entry[2]).toEqual({ ...(d.views[0] as ComposeViewDefinitionView).viewDefinition, url: "https://example.org/ViewDefinition/patients" });
   });
 });
 
@@ -235,7 +236,7 @@ describe("composeDependencies", () => {
 
     expect(composeDependencies(d)).toEqual(Object.fromEntries(bundle.entry.slice(1).map((e) => [e.url, e])));
     expect(composeDependencies(doc())).toEqual({
-      "https://example.org/ViewDefinition/patients": stampedViewDefinition(doc().views[0] as never),
+      "https://example.org/ViewDefinition/patients": stampedViewDefinition(doc().views[0] as ComposeViewDefinitionView),
     });
   });
 });
