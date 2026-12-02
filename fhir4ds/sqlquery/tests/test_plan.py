@@ -22,6 +22,7 @@ from fhir4ds.sqlquery import (
     SQLQueryRunner,
     UnsupportedDialectError,
     plan_sqlquery,
+    plan_sqlquery_parts,
 )
 from fhir4ds.sqlquery.types import (
     SQLQUERY_PROFILE_CANONICAL,
@@ -244,7 +245,7 @@ class TestPlanSqlqueryJson:
     def test_returns_json_data_with_ddl_sql_and_lint(self):
         result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS)
 
-        assert set(result) == {"ddl", "sql", "lint"}
+        assert set(result) == {"ddl", "sql", "lint", "views"}
         assert len(result["ddl"]) == 2
         assert result["sql"].startswith("SELECT p.pid, o.loinc")
         assert result["lint"] == []
@@ -276,6 +277,144 @@ class TestPlanSqlqueryJson:
         result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS, source_table="__staged")
 
         assert all('"__staged"' in ddl for ddl in result["ddl"])
+
+    def test_plan_json_carries_structured_views(self):
+        """Each view travels with the statements an adapter replays it with.
+
+        ``create_sql`` is what the Create step applies, ``drop_sql`` retires
+        the label, and ``columns_sql`` reads the view's columns back from the
+        engine (which doubles as the presence probe). ``ddl`` stays the
+        ``create_sql`` list, unchanged.
+        """
+        result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS)
+
+        assert result["ddl"] == [view["create_sql"] for view in result["views"]]
+        assert [view["label"] for view in result["views"]] == ["pt", "obs"]
+        assert [view["resource"] for view in result["views"]] == [
+            "https://example.org/vd/patient",
+            "https://example.org/vd/observation",
+        ]
+        for view in result["views"]:
+            assert set(view) == {
+                "label", "resource", "sql", "create_sql", "drop_sql", "columns_sql",
+            }
+            assert view["create_sql"] == f'CREATE OR REPLACE VIEW "{view["label"]}" AS {view["sql"]}'
+            assert view["drop_sql"] == f'DROP VIEW IF EXISTS "{view["label"]}"'
+            assert view["columns_sql"] == f'SELECT * FROM "{view["label"]}" LIMIT 0'
+        # Everything crosses to JS as JSON.
+        json.dumps(result)
+
+
+class TestMaterializationErrorFormat:
+    def test_materialization_error_has_one_format(self):
+        """``for_view`` is the one place a CREATE failure's text is built.
+
+        Pins today's literal text so the browser (which wraps engine errors
+        itself through the classmethod) and desktop stay indistinguishable.
+        """
+        from fhir4ds.sqlquery.errors import SQLQueryMaterializationError
+
+        err = SQLQueryMaterializationError.for_view(
+            "pt", "https://example.org/vd/patient", ValueError("boom")
+        )
+
+        assert str(err) == (
+            "Failed to materialize relatedArtifact.label='pt' "
+            "resource='https://example.org/vd/patient': boom"
+        )
+        assert isinstance(err.__cause__, ValueError)
+
+    def test_execute_and_plan_name_the_view_through_the_same_format(self, duckdb_con):
+        from fhir4ds.sqlquery.errors import SQLQueryMaterializationError
+
+        # A view whose body the engine rejects: the CREATE fails on desktop.
+        bad_dep = {
+            "resource": "Patient",
+            "select": [{"column": [{"name": "x", "path": "id", "type": "string"}]}],
+        }
+        con = duckdb_con
+        runner = SQLQueryRunner(con, lambda c: bad_dep, source_table="no_such_table")
+
+        with pytest.raises(SQLQueryMaterializationError) as excinfo:
+            runner.execute(_library("SELECT 1", related=[_related("pt", "https://example.org/x")]))
+
+        assert str(excinfo.value).startswith(
+            "Failed to materialize relatedArtifact.label='pt' "
+            "resource='https://example.org/x': "
+        )
+
+
+class TestDuplicateLabels:
+    def test_duplicate_labels_are_rejected_before_any_view_is_created(self, duckdb_con):
+        """Two views with one label silently replaced each other (plan M-4)."""
+        from fhir4ds.sqlquery import SQLQueryValidationError
+
+        created: list[str] = []
+
+        class RecordingConnection:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args, **kwargs):
+                if isinstance(sql, str) and sql.startswith("CREATE OR REPLACE VIEW"):
+                    created.append(sql)
+                return self._inner.execute(sql, *args, **kwargs)
+
+        query = _library(
+            "SELECT 1 FROM pt",
+            related=[
+                _related("pt", "https://example.org/vd/patient"),
+                _related("obs", "https://example.org/vd/observation"),
+                _related("pt", "https://example.org/vd/observation"),
+            ],
+        )
+
+        with pytest.raises(SQLQueryValidationError) as excinfo:
+            SQLQueryRunner(RecordingConnection(duckdb_con), lambda c: _DEPS[c]).execute(query)
+
+        message = str(excinfo.value)
+        assert "'pt'" in message
+        assert "relatedArtifact[0]" in message and "relatedArtifact[2]" in message
+        assert created == []
+
+    def test_duplicate_labels_are_rejected_by_the_plan_and_plan_sqlquery(self):
+        from fhir4ds.sqlquery import SQLQueryValidationError
+
+        query = _library(
+            "SELECT 1 FROM pt",
+            related=[
+                _related("pt", "https://example.org/vd/patient"),
+                _related("pt", "https://example.org/vd/observation"),
+            ],
+        )
+
+        with pytest.raises(SQLQueryValidationError, match="unique"):
+            _runner().plan(query)
+        with pytest.raises(SQLQueryValidationError, match="'pt'"):
+            plan_sqlquery(query, _DEPS)
+
+    def test_the_same_label_in_a_nested_sqlview_is_a_separate_library(self):
+        """Uniqueness is per Library: an inner SQLView may reuse an outer label."""
+        inner = _library(
+            "SELECT pid FROM pt",
+            related=[_related("pt", "https://example.org/vd/patient")],
+            profile=SQLVIEW_PROFILE_CANONICAL,
+        )
+        outer = _library(
+            "SELECT 1 FROM base JOIN pt ON true",
+            related=[
+                _related("base", "https://example.org/sql/inner"),
+                _related("pt", "https://example.org/vd/observation"),
+            ],
+        )
+
+        plan = _runner({**_DEPS, "https://example.org/sql/inner": inner}).plan(outer)
+
+        assert [(v.label, v.resource) for v in plan.views] == [
+            ("pt", "https://example.org/vd/patient"),
+            ("base", "https://example.org/sql/inner"),
+            ("pt", "https://example.org/vd/observation"),
+        ]
 
 
 class TestPerViewSourceTable:
@@ -327,3 +466,163 @@ class TestParsedLibraryTypesStillAccepted:
 
         assert isinstance(plan.library, SQLView)
         assert plan.views == ()
+
+
+# A composition whose top-level entries are both kinds: a ViewDefinition on
+# its own, an SQLView pulling in a nested SQLView and a ViewDefinition, and a
+# further ViewDefinition. Blocks are contiguous, so this is the shape the
+# TypeScript merge (feature plan §6.6 c) relies on.
+_NESTED_INNER = _library(
+    "SELECT pid FROM base",
+    related=[_related("base", "https://example.org/vd/patient")],
+    profile=SQLVIEW_PROFILE_CANONICAL,
+)
+_NESTED_OUTER = _library(
+    "SELECT b.pid AS pid FROM b",
+    related=[_related("b", "https://example.org/sql/inner")],
+    profile=SQLVIEW_PROFILE_CANONICAL,
+)
+_NESTED_DEPS = {**_DEPS, "https://example.org/sql/inner": _NESTED_INNER, "https://example.org/sql/outer": _NESTED_OUTER}
+_NESTED_QUERY = _library(
+    "SELECT s.pid, o.loinc FROM summary s JOIN obs o ON true",
+    related=[
+        _related("obs", "https://example.org/vd/observation"),
+        _related("summary", "https://example.org/sql/outer"),
+        _related("pt", "https://example.org/vd/patient"),
+    ],
+)
+
+
+def _block_labels(library):
+    """What ``plan_sqlquery_parts`` returns for each single entry, by label."""
+    n = len(library["relatedArtifact"])
+    return [
+        [v["label"] for v in plan_sqlquery_parts(library, _NESTED_DEPS, parts=[i])["views"]]
+        for i in range(n)
+    ]
+
+
+class TestPlanSqlqueryParts:
+    """``plan_sqlquery_parts``: the per-block entry point a cache needs."""
+
+    def test_parts_concatenate_to_the_full_plan(self):
+        full = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS)
+        parts = plan_sqlquery_parts(_TWO_VIEW_QUERY, _DEPS, parts=[0, 1, "query"])
+
+        assert [v["create_sql"] for v in parts["views"]] == full["ddl"]
+        assert parts["sql"] == full["sql"] and parts["lint"] == full["lint"]
+        assert [v["root_index"] for v in parts["views"]] == [0, 1]
+        json.dumps(parts)
+
+    def test_parts_concatenate_to_the_full_plan_for_nested_sqlviews(self):
+        full = plan_sqlquery(_NESTED_QUERY, _NESTED_DEPS)
+
+        # One call per entry, in declaration order, concatenated.
+        per_entry = [
+            view
+            for i in range(3)
+            for view in plan_sqlquery_parts(_NESTED_QUERY, _NESTED_DEPS, parts=[i])["views"]
+        ]
+
+        assert [v["create_sql"] for v in per_entry] == full["ddl"]
+        assert [v["root_index"] for v in per_entry] == [0, 1, 1, 1, 2]
+        # The SQLView's block carries its nested dependencies, contiguous,
+        # dependencies first — Python's own order inside the block.
+        assert _block_labels(_NESTED_QUERY) == [["obs"], ["base", "b", "summary"], ["pt"]]
+
+    def test_a_subset_returns_only_that_subset_and_may_repeat(self):
+        result = plan_sqlquery_parts(_TWO_VIEW_QUERY, _DEPS, parts=[1])
+
+        assert [v["label"] for v in result["views"]] == ["obs"]
+        assert "sql" not in result and "lint" not in result
+
+        reordered = plan_sqlquery_parts(_TWO_VIEW_QUERY, _DEPS, parts=[1, 0, 1])
+        assert [v["label"] for v in reordered["views"]] == ["obs", "pt", "obs"]
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            pytest.param(lambda: _cycle(), id="cycle"),
+            pytest.param(
+                lambda: (_library("SELECT 1", related=[_related("x", "https://example.org/vd/none")]), {}),
+                id="missing-dependency",
+            ),
+            pytest.param(
+                lambda: (_library("SELECT 1", related=[{"type": "depends-on", "label": "1bad", "resource": "https://example.org/vd/patient"}]), _DEPS),
+                id="bad-label",
+            ),
+            pytest.param(lambda: _parameterised(), id="parameterised"),
+        ],
+    )
+    def test_parts_errors_match_the_full_plan(self, make):
+        library, deps = make()
+
+        with pytest.raises(Exception) as full_exc:
+            plan_sqlquery(library, deps)
+        with pytest.raises(Exception) as parts_exc:
+            plan_sqlquery_parts(library, deps, parts=list(range(len(library["relatedArtifact"]))) + ["query"])
+
+        assert type(parts_exc.value) is type(full_exc.value)
+        assert str(parts_exc.value) == str(full_exc.value)
+
+    def test_parts_never_return_a_partial_result(self):
+        """The first failing part raises; nothing from the call is usable."""
+        query = _library(
+            "SELECT 1",
+            related=[
+                _related("pt", "https://example.org/vd/patient"),
+                _related("x", "https://example.org/vd/none"),
+            ],
+        )
+
+        with pytest.raises(SQLQueryMaterializationError, match="Resolver failed"):
+            plan_sqlquery_parts(query, _DEPS, parts=[0, 1, "query"])
+
+    def test_parts_query_only(self):
+        result = plan_sqlquery_parts(_TWO_VIEW_QUERY, _DEPS, parts=["query"])
+
+        assert result == {
+            "views": [],
+            "sql": "SELECT p.pid, o.loinc FROM pt p JOIN obs o ON o.obs_pid = 'Patient/' || p.pid",
+            "lint": [],
+        }
+
+    def test_parts_accept_a_parsed_library_and_a_callable_source_table(self):
+        from fhir4ds.sqlquery import parse_sqlquery
+
+        result = plan_sqlquery_parts(
+            parse_sqlquery(_TWO_VIEW_QUERY), _DEPS, parts=[0], source_table=lambda c: "__staged"
+        )
+
+        assert '"__staged"' in result["views"][0]["sql"]
+
+    @pytest.mark.parametrize("parts", [[-1], [2], ["views"], [True], ["0"]])
+    def test_parts_rejects_anything_but_indexes_and_query(self, parts):
+        from fhir4ds.sqlquery import SQLQueryValidationError
+
+        with pytest.raises(SQLQueryValidationError, match="parts"):
+            plan_sqlquery_parts(_TWO_VIEW_QUERY, _DEPS, parts=parts)
+
+    def test_plan_is_deterministic(self):
+        """Same inputs, same plan — the property an all-cached run relies on."""
+        first = json.dumps(plan_sqlquery_parts(_NESTED_QUERY, _NESTED_DEPS, parts=[0, 1, 2, "query"]), sort_keys=True)
+        second = json.dumps(plan_sqlquery_parts(_NESTED_QUERY, _NESTED_DEPS, parts=[0, 1, 2, "query"]), sort_keys=True)
+        full = plan_sqlquery(_NESTED_QUERY, _NESTED_DEPS)
+
+        assert first == second
+        assert json.loads(first)["sql"] == full["sql"]
+
+
+def _cycle():
+    a = _library("SELECT 1", related=[_related("b", "https://example.org/sql/b")], profile=SQLVIEW_PROFILE_CANONICAL)
+    b = _library("SELECT 2", related=[_related("a", "https://example.org/sql/a")], profile=SQLVIEW_PROFILE_CANONICAL)
+    return (
+        _library("SELECT 1 FROM b", related=[_related("b", "https://example.org/sql/b")]),
+        {"https://example.org/sql/a": a, "https://example.org/sql/b": b},
+    )
+
+
+def _parameterised():
+    query = _library("SELECT pid FROM pt WHERE pid = :pid", related=[_related("pt", "https://example.org/vd/patient")])
+    query["parameter"] = [{"name": "pid", "type": "string", "use": "in"}]
+    return query, _DEPS

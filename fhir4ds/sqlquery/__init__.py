@@ -56,6 +56,7 @@ from .runner import (
     SQLQueryPlan,
     PlannedView,
     plan_sqlquery,
+    plan_sqlquery_parts,
 )
 from .dispatch import run_sql, SQLDispatchError
 from .lint import lint_sql_body, LintWarning
@@ -76,6 +77,7 @@ __all__ = [
     "SQLQueryPlan",
     "PlannedView",
     "plan_sqlquery",
+    "plan_sqlquery_parts",
     # Single-dispatch entry point + static lint
     "run_sql",
     "SQLDispatchError",

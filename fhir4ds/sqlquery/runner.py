@@ -47,6 +47,7 @@ from .errors import (
     SQLQueryCycleError,
     SQLQueryMaterializationError,
     SQLQueryTypeError,
+    SQLQueryValidationError,
 )
 from .types import SQLQuery, SQLParameter, SQLView, _SQLLibraryBase
 from .validator import select_best_content
@@ -67,7 +68,8 @@ class PlannedView:
     ``relatedArtifact.label``), ``resource`` the canonical it resolved from,
     and ``sql`` the generated body. :attr:`create_sql` is the exact statement
     :meth:`SQLQueryRunner.execute` runs, so another engine can run the same
-    one.
+    one; :attr:`drop_sql` retires the label; :attr:`columns_sql` reads the
+    view's columns back from the engine (and so doubles as its presence probe).
     """
 
     label: str
@@ -77,6 +79,14 @@ class PlannedView:
     @property
     def create_sql(self) -> str:
         return f"CREATE OR REPLACE VIEW {quote_identifier(self.label)} AS {self.sql}"
+
+    @property
+    def drop_sql(self) -> str:
+        return f"DROP VIEW IF EXISTS {quote_identifier(self.label)}"
+
+    @property
+    def columns_sql(self) -> str:
+        return f"SELECT * FROM {quote_identifier(self.label)} LIMIT 0"
 
 
 @dataclass(frozen=True)
@@ -101,6 +111,57 @@ class SQLQueryPlan:
         return select_best_content(self.library.content).data
 
 
+def _planned_view_json(view: PlannedView, **extra: Any) -> Dict[str, Any]:
+    """One planned view as the JSON an adapter (a browser worker) replays it with."""
+    result: Dict[str, Any] = {
+        "label": view.label,
+        "resource": view.resource,
+        "sql": view.sql,
+        "create_sql": view.create_sql,
+        "drop_sql": view.drop_sql,
+        "columns_sql": view.columns_sql,
+    }
+    result.update(extra)
+    return result
+
+
+def _lint_json(sql: str) -> List[Dict[str, Any]]:
+    from .lint import lint_sql_body
+
+    return [
+        {"code": w.code, "message": w.message, "line": w.line, "excerpt": w.excerpt}
+        for w in lint_sql_body(sql)
+    ]
+
+
+def _parse_for_planning(library: Any) -> Union[SQLQuery, SQLView]:
+    from .parser import parse_library
+
+    if isinstance(library, dict):
+        library = parse_library(library)
+    if not isinstance(library, (SQLQuery, SQLView)):
+        raise SQLQueryMaterializationError(
+            f"Expected SQLQuery or SQLView, got {type(library).__name__}"
+        )
+    return library
+
+
+def _dependency_resolver(dependencies: Mapping[str, Any]) -> DependencyResolver:
+    def resolve(canonical: str) -> Any:
+        try:
+            return dependencies[canonical]
+        except KeyError:
+            raise LookupError(f"no dependency was supplied for {canonical!r}") from None
+
+    return resolve
+
+
+_NO_PARAMETERS_MESSAGE = (
+    "plan_sqlquery does not bind parameters; use SQLQueryRunner.execute "
+    "with a connection for a parameterised SQLQuery"
+)
+
+
 def plan_sqlquery(
     library: Union[SQLQuery, SQLView, Dict[str, Any]],
     dependencies: Mapping[str, Any],
@@ -114,9 +175,13 @@ def plan_sqlquery(
     resolver is a plain lookup in ``dependencies`` keyed by the
     ``relatedArtifact.resource`` canonical, and no connection is needed.
 
-    Returns ``{"ddl": [...], "sql": "...", "lint": [...]}`` where ``lint`` is
-    :func:`lint_sql_body` applied to the SQL body (advisory, never raises).
-    Parameterised queries are rejected: binding parameters needs a connection.
+    Returns ``{"ddl": [...], "sql": "...", "lint": [...], "views": [...]}``
+    where ``lint`` is :func:`lint_sql_body` applied to the SQL body (advisory,
+    never raises) and each entry of ``views`` is
+    ``{label, resource, sql, create_sql, drop_sql, columns_sql}`` — the
+    structured form of ``ddl`` that lets an adapter attribute a failure and
+    retire a view without parsing SQL. Parameterised queries are rejected:
+    binding parameters needs a connection.
 
     Raises:
         SQLQueryMaterializationError: when a relatedArtifact cannot be
@@ -125,28 +190,88 @@ def plan_sqlquery(
         UnsupportedDialectError: when no supported DuckDB content type is
             present.
     """
-    from .lint import lint_sql_body
-
-    def resolve(canonical: str) -> Any:
-        try:
-            return dependencies[canonical]
-        except KeyError:
-            raise LookupError(f"no dependency was supplied for {canonical!r}") from None
-
-    plan = SQLQueryRunner(None, resolve, source_table=source_table).plan(library)
+    plan = SQLQueryRunner(None, _dependency_resolver(dependencies), source_table=source_table).plan(library)
     if getattr(plan.library, "parameter", None):
-        raise SQLQueryMaterializationError(
-            "plan_sqlquery does not bind parameters; use SQLQueryRunner.execute "
-            "with a connection for a parameterised SQLQuery"
-        )
+        raise SQLQueryMaterializationError(_NO_PARAMETERS_MESSAGE)
     return {
         "ddl": plan.ddl,
         "sql": plan.sql,
-        "lint": [
-            {"code": w.code, "message": w.message, "line": w.line, "excerpt": w.excerpt}
-            for w in lint_sql_body(plan.sql)
-        ],
+        "lint": _lint_json(plan.sql),
+        "views": [_planned_view_json(view) for view in plan.views],
     }
+
+
+def plan_sqlquery_parts(
+    library: Union[SQLQuery, SQLView, Dict[str, Any]],
+    dependencies: Mapping[str, Any],
+    *,
+    parts: Sequence[Union[int, str]],
+    source_table: Union[str, Callable[[str], str]] = "resources",
+) -> Dict[str, Any]:
+    """Plan PART of a SQLQuery: some top-level ``relatedArtifact`` entries
+    and/or its query body, with the same errors as :func:`plan_sqlquery`.
+
+    The entry point for a caller that already holds the generated SQL of the
+    unchanged entries and asks only for the stale ones.
+    ``parts`` is a sequence of top-level ``relatedArtifact`` indexes (in
+    declaration order, ``0..n-1``) and/or the string ``"query"``. Each
+    requested entry is resolved exactly as :func:`plan_sqlquery` resolves it
+    — the same parse, validation, cycle detection and recursion over nested
+    SQLViews — so the views of ``parts=[0, 1, ..., n-1]`` concatenated equal
+    ``plan_sqlquery(...)["views"]``: Python's plan IS the top-level entries
+    in declaration order, each entry's block contiguous.
+
+    Returns ``{"views": [...], "sql"?, "lint"?}``: one entry per planned view
+    in request order, each ``{root_index, label, resource, sql, create_sql,
+    drop_sql, columns_sql}`` (``root_index`` is the top-level index it came
+    from); ``sql`` and ``lint`` are present iff ``"query"`` was requested.
+
+    Never returns a partial result: the first failing part raises the same
+    typed error the full call raises, and nothing from the call is usable.
+    This function keeps no state between calls; what is kept is the caller's.
+
+    Raises:
+        SQLQueryValidationError: when ``parts`` names something other than a
+            ``relatedArtifact`` index or ``"query"``.
+        SQLQueryMaterializationError: when a relatedArtifact cannot be
+            resolved, or the library declares parameters.
+        SQLQueryCycleError: when dependency resolution detects a cycle.
+        UnsupportedDialectError: when no supported DuckDB content type is
+            present.
+    """
+    parsed = _parse_for_planning(library)
+    entries = parsed.related_artifact
+    requested_query = False
+    indexes: List[int] = []
+    for part in parts:
+        if part == "query":
+            requested_query = True
+            continue
+        if isinstance(part, bool) or not isinstance(part, int) or not 0 <= part < len(entries):
+            raise SQLQueryValidationError(
+                f"parts must contain relatedArtifact indexes (0..{len(entries) - 1}) "
+                f"and/or 'query'; got {part!r}"
+            )
+        indexes.append(part)
+
+    runner = SQLQueryRunner(None, _dependency_resolver(dependencies), source_table=source_table)
+    views: List[Dict[str, Any]] = []
+    for index in indexes:
+        for view in runner._iter_views([entries[index]], set()):
+            views.append(_planned_view_json(view, root_index=index))
+
+    # Same order as plan_sqlquery: dependencies first, then the parameter
+    # rule, then content selection — so every combination of faults reports
+    # the same error the full call reports.
+    if getattr(parsed, "parameter", None):
+        raise SQLQueryMaterializationError(_NO_PARAMETERS_MESSAGE)
+
+    result: Dict[str, Any] = {"views": views}
+    if requested_query:
+        sql = select_best_content(parsed.content).data
+        result["sql"] = sql
+        result["lint"] = _lint_json(sql)
+    return result
 
 
 class SQLQueryRunner:
@@ -233,10 +358,7 @@ class SQLQueryRunner:
             try:
                 self._con.execute(view.create_sql)
             except Exception as exc:
-                raise SQLQueryMaterializationError(
-                    f"Failed to materialize relatedArtifact.label={view.label!r} "
-                    f"resource={view.resource!r}: {exc}"
-                ) from exc
+                raise SQLQueryMaterializationError.for_view(view.label, view.resource, exc) from exc
 
         # Select best-supported content.
         content = select_best_content(library.content)
@@ -387,10 +509,7 @@ class SQLQueryRunner:
             except (SQLQueryCycleError, SQLQueryMaterializationError):
                 raise
             except Exception as exc:
-                raise SQLQueryMaterializationError(
-                    f"Failed to materialize relatedArtifact.label={label!r} "
-                    f"resource={resource!r}: {exc}"
-                ) from exc
+                raise SQLQueryMaterializationError.for_view(label, resource, exc) from exc
             yield PlannedView(label=label, resource=resource, sql=sql)
 
     def _resolve_view_sql(
