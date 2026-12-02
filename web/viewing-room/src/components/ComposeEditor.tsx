@@ -12,7 +12,8 @@
  *
  * Every node's bar: its label (the table name the SQL references — a
  * sql-name, or an inline invalid state that blocks the commit), and for a
- * Query a "Depends on" multi-select. ONE "+" offers Add View… / Add Query….
+ * Query a "Depends on" multi-select and a SQL | JSON switch: the SQL editor
+ * holds its body; the JSON editor holds `{kind, sql, dependsOn}`. ONE "+" offers Add View… / Add Query….
  * Both menus render through a portal to the app's portal host with
  * `position: fixed`, so no scroll container or the composer's own Monaco
  * containment can clip them. Export gives the Bundle of the ACTIVE node.
@@ -87,6 +88,13 @@ function labelProblem(label: string, nodes: ReadonlyArray<ComposeNode>, index: n
     : null;
 }
 
+/** What this component needs of a Monaco editor instance (the hooks, the model). */
+interface MonacoLike {
+  getModel(): { dispose(): void } | null;
+  getValue(): string;
+  setValue(next: string): void;
+}
+
 export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: Props) {
   const doc = useMemo(() => parseComposeLeniently(text), [text]);
   const nodes = doc?.nodes ?? [];
@@ -109,6 +117,8 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
   const [jsonErrors, setJsonErrors] = useState<Record<number, string>>({});
   /** A label that is not a sql-name (or is taken) stays here, uncommitted, until it is fixed. */
   const [labelDrafts, setLabelDrafts] = useState<Record<number, string>>({});
+  /** Query nodes whose tab shows the JSON editor rather than the SQL one. */
+  const [jsonMode, setJsonMode] = useState<Record<number, boolean>>({});
   const editors = useRef<Record<string, unknown>>({});
   const addButton = useRef<HTMLButtonElement | null>(null);
 
@@ -124,6 +134,16 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
     onChange(serializeComposeDocument(current));
   };
 
+  // Monaco models are global by path: when this editor goes (a sample load remounts it), its
+  // models go too — the next composition's nodes start from their own text, never a stale model.
+  useEffect(
+    () => () => {
+      for (const editor of Object.values(editors.current) as MonacoLike[]) editor.getModel()?.dispose();
+      editors.current = {};
+    },
+    [],
+  );
+
   const expose = (key: string, editor: unknown) => {
     editors.current[key] = editor;
     (window as any).__vrComposeEditors = editors.current;
@@ -133,7 +153,8 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
   // the document hook replaces the whole composition the way an edit would.
   useEffect(() => {
     (window as any).__vrComposeEditors = editors.current;
-    (window as any).__vrVdEditor = activeIndex >= 0 ? editors.current[`node:${activeIndex}`] : undefined;
+    (window as any).__vrVdEditor =
+      activeIndex >= 0 ? editors.current[jsonMode[activeIndex] ? `node:${activeIndex}:json` : `node:${activeIndex}`] : undefined;
     (window as any).__vrComposeSetDocument = (next: string) => onChange(next);
     (window as any).__vrComposeDocument = () => text;
   });
@@ -179,6 +200,15 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
       } else {
         node.viewDefinition = parsed;
       }
+    });
+  };
+
+  /** A Query's SQL body: every change is the document's (as the SQLQuery tab's always was). */
+  const setNodeSql = (index: number, next: string | undefined) => {
+    if (next === undefined) return;
+    commit((d) => {
+      const node = d.nodes[index];
+      if (isQueryNode(node)) node.sql = next;
     });
   };
 
@@ -277,7 +307,11 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
   }, [dependsOpen]);
   // The picker belongs to the node whose bar shows it.
   useEffect(() => setDependsOpen(false), [activeIndex]);
-  const visibleOthers = dependsSearch === "" ? others : others.filter((o) => o.label.toLowerCase().includes(dependsSearch.toLowerCase()));
+  const matches = (label: string) => dependsSearch === "" || label.toLowerCase().includes(dependsSearch.toLowerCase());
+  const visibleOthers = others.filter((o) => matches(String(o.label)));
+  // A dependency that names no node any more (the node was removed or renamed): still ticked, so it
+  // can be unticked here — the JSON view is not the only way out of a dangling label.
+  const missing = activeQuery ? activeQuery.dependsOn.filter((label) => !nodes.some((n) => n.label === label) && matches(label)) : [];
 
   return (
     <div className="editor-container" style={{ flex: "0 0 38%" }} data-testid="compose-editor">
@@ -350,7 +384,7 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
               </button>
               <button type="button" role="menuitem" className="compose-add-item" onClick={() => addNode(newComposeQuery)} data-testid="compose-add-query">
                 Add Query…
-                <span className="compose-add-hint">SQL over the Views and Queries it depends on</span>
+                <span className="compose-add-hint">over the Views and Queries it depends on</span>
               </button>
             </div>,
             getPortalHost(),
@@ -378,6 +412,34 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
           ) : null}
           {activeQuery ? (
             <>
+              <span className="compose-mode" role="group" aria-label="Edit as">
+                <button
+                  type="button"
+                  className="compose-mode-button"
+                  aria-pressed={!jsonMode[activeIndex]}
+                  onClick={() => {
+                    // The JSON editor unmounts with its view: its hook goes with it.
+                    delete editors.current[`node:${activeIndex}:json`];
+                    setJsonMode((m) => ({ ...m, [activeIndex]: false }));
+                  }}
+                  data-testid="compose-mode-sql"
+                >
+                  SQL
+                </button>
+                <button
+                  type="button"
+                  className="compose-mode-button"
+                  aria-pressed={!!jsonMode[activeIndex]}
+                  onClick={() => {
+                    // The JSON editor re-reads the document when it opens.
+                    dropDraft(activeIndex);
+                    setJsonMode((m) => ({ ...m, [activeIndex]: true }));
+                  }}
+                  data-testid="compose-mode-json"
+                >
+                  JSON
+                </button>
+              </span>
               <button
                 type="button"
                 className="compose-depends"
@@ -414,6 +476,20 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
                         />
                       ) : null}
                       {visibleOthers.length === 0 ? <div className="compose-depends-none">no other node yet — add one with +</div> : null}
+                      {missing.map((label) => (
+                        <button
+                          key={label}
+                          type="button"
+                          role="option"
+                          className="compose-depends-item compose-depends-missing"
+                          aria-selected="true"
+                          data-kind="missing"
+                          data-testid={`compose-depends-on-${label}`}
+                          onClick={() => setDependsOn(activeIndex, label, false)}
+                        >
+                          <span className="compose-tab-kind compose-tab-kind-missing">Gone</span> {label} ✓
+                        </button>
+                      ))}
                       {visibleOthers.map((other) => {
                         const kind = kindOf(other);
                         const selected = activeQuery.dependsOn.includes(String(other.label));
@@ -460,13 +536,28 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
           <div key={String(node.label)} hidden={i !== activeIndex} className="compose-editor-pane" data-testid={`compose-pane-${String(node.label)}`}>
             <Editor
               language={isQueryNode(node) ? "sql" : "json"}
-              value={drafts[i] ?? nodeTabJson(node)}
-              onChange={(next) => setNodeJson(i, next ?? "")}
+              value={isQueryNode(node) ? node.sql : (drafts[i] ?? nodeTabJson(node))}
+              onChange={(next) => (isQueryNode(node) ? setNodeSql(i, next) : setNodeJson(i, next ?? ""))}
               onMount={(editor) => expose(`node:${i}`, editor)}
-              path={`compose-node-${i}`}
+              // Monaco keeps one model per path: a node's model follows its LABEL (stable under
+              // removals, new after a rename), and every model dies with this editor (below).
+              path={`compose-node-${String(node.label)}`}
               theme="vs-dark"
               options={monacoOptions}
             />
+            {isQueryNode(node) && jsonMode[i] ? (
+              <div className="compose-json-pane">
+                {/* Mounts on demand each time the JSON view opens (no path, no kept model): its text is the node's. */}
+                <Editor
+                  language="json"
+                  defaultValue={drafts[i] ?? nodeTabJson(node)}
+                  onChange={(next) => setNodeJson(i, next ?? "")}
+                  onMount={(editor) => expose(`node:${i}:json`, editor)}
+                  theme="vs-dark"
+                  options={monacoOptions}
+                />
+              </div>
+            ) : null}
             {jsonErrors[i] ? (
               <div className="compose-json-error" role="alert" data-testid="compose-json-error">
                 Not valid JSON yet: {jsonErrors[i]}
@@ -483,7 +574,8 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
  * A menu that renders through a portal and floats `position: fixed` beside
  * its anchor button (below, right-aligned; flipped above when there is no
  * room below). Nothing in the DOM clips it. It closes on Escape, on Tab, on
- * a pointer press outside, and on scroll; focus returns to the anchor. The
+ * a pointer press outside, and when a scroll takes its anchor out of view;
+ * any other scroll or resize re-places it. The
  * arrow keys move between its items; Enter/Space activate the focused one.
  */
 function useAnchoredMenu(
@@ -494,19 +586,27 @@ function useAnchoredMenu(
 ): { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; firstItem: RefObject<HTMLButtonElement | null>; onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => void } {
   const ref = useRef<HTMLDivElement | null>(null);
   const firstItem = useRef<HTMLButtonElement | null>(null);
-  const [style, setStyle] = useState<CSSProperties>({ position: "fixed", left: -10_000, top: -10_000 });
+  // Off-stage and hidden until placed (a layout effect, before first paint), so nothing ever flashes.
+  const [style, setStyle] = useState<CSSProperties>({ position: "fixed", left: -10_000, top: -10_000, visibility: "hidden" });
 
   const place = () => {
     const button = anchor.current;
     const menu = ref.current;
     if (!button || !menu) return;
     const r = button.getBoundingClientRect();
+    // The anchor scrolled out of view: there is nothing left to hang the menu from.
+    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) {
+      close();
+      return;
+    }
     const w = menu.offsetWidth;
     const h = menu.offsetHeight;
     const left = Math.max(4, Math.min(r.right - w, window.innerWidth - 4 - w));
     const below = r.bottom + 4;
     const top = below + h <= window.innerHeight - 4 ? below : Math.max(4, r.top - 4 - h);
-    setStyle({ position: "fixed", left, top });
+    // Shown by the DOM write (immediate), and by React's (the source of truth for the next render).
+    menu.style.visibility = "visible";
+    setStyle({ position: "fixed", left, top, visibility: "visible" });
   };
 
   useLayoutEffect(() => {
@@ -516,14 +616,16 @@ function useAnchoredMenu(
 
   useEffect(() => {
     if (!open) return;
-    firstItem.current?.focus();
+    // The first item takes focus once the menu is on stage (`preventScroll`: focusing must not scroll anything).
+    firstItem.current?.focus({ preventScroll: true });
     const onPointer = (e: PointerEvent) => {
       const target = e.target instanceof Node ? e.target : null;
       const inside = (el: Element | null) => !!el?.closest(`[data-testid="${testId}"]`);
       if (inside(target as Element | null) || (target && anchor.current?.contains(target))) return;
       close();
     };
-    const onScroll = () => close();
+    // Any scroll (the page, a pane, an editor) can move the anchor: follow it; close only when it left the viewport.
+    const onScroll = () => place();
     window.addEventListener("pointerdown", onPointer);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", place);

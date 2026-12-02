@@ -753,6 +753,16 @@ button.compose-depends-item[aria-selected="true"] {
   font-size: 12px;
 }
 
+.compose-tab-kind.compose-tab-kind-missing {
+  background: rgba(248, 81, 73, 0.3);
+  color: var(--err);
+}
+
+.compose-tab-kind.compose-tab-kind-missing {
+  background: rgba(248, 81, 73, 0.3);
+  color: var(--err);
+}
+
 .compose-depends-none {
   padding: 4px 8px;
   color: var(--text-muted);
@@ -773,6 +783,42 @@ button.compose-depends {
 button.compose-depends:hover,
 button.compose-depends[aria-expanded="true"] {
   border-color: var(--accent);
+}
+
+.compose-mode {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+button.compose-mode-button {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 10px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+button.compose-mode-button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+/* A Query's JSON editor opens under its SQL editor: the same node, two views of it. */
+.compose-editor-pane:has(> .compose-json-pane) > section {
+  height: 50%;
+}
+
+.compose-json-pane {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 50%;
+  border-top: 1px solid var(--border);
 }
 
 .compose-label-problem {
