@@ -44,7 +44,7 @@ export const SUITE_LABELS: Record<SampleSuite, string> = {
   general: "General",
   uscore: "US Core",
   omop: "OMOP",
-  compose: "SQLQuery composition",
+  compose: "Composition",
 };
 
 export const SAMPLES: Sample[] = [

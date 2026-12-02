@@ -417,7 +417,7 @@ test.describe("Composition canvas — viewing room", () => {
   test("6: is listed in the gallery under its own group (VR-11)", async ({ page }) => {
     await page.goto("/?data=local");
     const picker = page.locator("select").first();
-    const group = picker.locator("optgroup[label='SQLQuery composition']");
+    const group = picker.locator("optgroup[label='Composition']");
     await expect(group).toHaveCount(1);
     await expect(group.locator("option")).toHaveCount(1);
     await expect(group.locator("option")).toHaveText(/Screening evidence, five views/);

@@ -4,54 +4,63 @@ Browser SQL-on-FHIR viewer: Pyodide (fhir4ds wheel) generates SQL text; DuckDB-W
 executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :5177
 (`npm run build && npm run preview`); vitest runs `tests/unit`.
 
-## SQLQuery composition (2026-12-01, FEATURE_SQLQUERY_COMPOSITION_BROWSER)
+## Composition canvas (2026-12-01 → Amendment 4 "one canvas", FEATURE_SQLQUERY_COMPOSITION_BROWSER)
 
-- A `compose: 1` sample (`public/samples/compose-cms125`) is several views (ViewDefinitions
-  and SQLViews) plus one SQL body. `ComposeEditor.tsx` edits it. NO Run button
-  (Amendment 3, owner 2026-12-02: "automatically calc based upon the selected tab"): the
-  ACTIVE TAB is the node that runs, by itself — a tab change and an edit both go through the
-  app's 800 ms debounce (`App.tsx`; rapid tab clicks collapse to the last one). Runs are
-  never cancelled: the worker serves them in order, `running` stays true from the first
-  SCHEDULED run to the last completed one (the "recalculating…" badge), and
-  `compose-output-target` ("Ran <node> · N rows" / "<node> could not run", `data-run-seq`,
-  `data-running`) always names the node that ACTUALLY ran — the journeys' only run signal.
-  Cmd/Ctrl+Enter is the explicit re-run; only THAT (or a sample load) moves the output tab
-  (rows on success, Diagnostics on failure) — an automatic run never pulls the user off the
-  tab they are reading; its failure is the line, `compose-generate-error` and the
-  Diagnostics count. The three steps (① Generate ② Create ③ Execute) and the counters
-  (`compose-cache-report`, `compose-create-list`) are DETAIL in the Diagnostics tab ("How
-  this ran", always rendered, tab-hidden; never a diagnostic — the tab count reads the
-  diagnostics list only). A failed run keeps the last good rows, and the table then carries
-  `compose-stale-rows` ("Rows from the previous successful run: Ran <node> · N rows",
-  REV-104). A view run is scoped to its block: `plan_sqlquery_parts([i])` only when stale,
-  no DROP, the view's own `sql` executes (`composeSteps.ts`, plan §6.7).
-- Tabs say their KIND in text and in the accessible name — `SQLQuery`, `VD <label>`,
-  `SQLView <label>` (`aria-label`; colour is a redundant cue) — and "How this ran" names the
-  kind (`ViewDefinition patients` / `SQLView adults`; the kind comes from the document AS
-  RUN, recorded beside the run — the envelope is not extended). ONE `compose-add` button
-  opens a `role="menu"` (`compose-add-view` "ViewDefinition…", `compose-add-sqlview"
-  "SQLView…"; Enter/Space, ↑/↓, Enter, Esc; focus returns to the button); choosing adds the
-  view, opens its tab and it runs. An SQLView tab has a "Built on" checklist
-  (`compose-depends-on-<label>`, `data-kind`) — the SAME `dependsOn` its JSON shows; a new
-  SQLView starts built on NOTHING (`newComposeSqlView`, SQL `SELECT 1 AS one`). The SQL tab's
-  hint says views are tables named by their label (`FROM "adults"`).
-- **A failed re-create leaves nothing stale (VR-35).** DuckDB keeps the PREVIOUS definition
-  of a view whose `CREATE OR REPLACE` failed, and a view run is scoped to ONE block, so a
-  sibling's SQL could read that label without the planner re-checking it. `composeSteps.ts`
-  therefore DROPS the label (this composition's record only) after a failed CREATE and adds
-  a `compose_stale_view_removed` warning (S-22/S-23 in `composeSteps.test.ts`).
-- All planner semantics are Python's (`fhir4ds.sqlquery`); the shared TS lives in
-  `web/shared/compose/` (document model + builders, cache keys/store, step reducer, Pyodide
-  snippets). This app's worker only binds ONE table (`__vd_src`), the Pyodide handle and the
-  engine. Unit tests for the shared modules: `tests/unit/compose*.test.ts`.
-- A wheel without the planner disables the composer with the reason (boot probe,
-  `capabilities.compose`); the composition is shown read-only and never shows an empty table.
-  The guard in `App.tsx` `doRun` refuses unless `compose.ok` is AFFIRMATIVELY true: the
-  initial sample auto-run fires milliseconds after mount while boot takes tens of seconds,
-  so an "unknown = allowed" guard let a planner-less wheel mount a failed-run envelope and
-  an empty output-table (journey 14 was red until 2026-12-01). The "run once when ready"
-  effect re-fires the run after boot.
-- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-36; no journey presses a
-  Run button — `nextRun(page, trigger)` waits on `data-run-seq`). Until the v0.0.28 release
-  commit they are red on a clean checkout by construction (the committed wheel is 0.0.27);
-  run them on a working-tree wheel that is never committed (see the feature handoff).
+- A composition is a flat list of nodes (`compose: 3`, `web/shared/compose/composeDocument.ts`); every node
+  is a **View** or a **Query** and nothing else — the UI never says SQLQuery / SQLView / ViewDefinition
+  (those are the exported files' words). There is no primary: the ACTIVE TAB is the node that runs, by
+  itself — a tab change and an edit both go through the app's 800 ms debounce (`App.tsx`); Cmd/Ctrl+Enter
+  is the explicit re-run (a failure then opens Diagnostics). Runs are never cancelled: the worker serves
+  them in order, `running` stays true from the first SCHEDULED run to the last completed one (the
+  "recalculating…" badge).
+- **Every non-Library document opens on the canvas**: `loadSample`/`doRun` lift a single ViewDefinition
+  (or a persisted `compose: 1` document) through `migrateComposeDocument`; a lifted sample's one node is
+  labelled `view` (or the ViewDefinition's `name` when it is a sql-name) and the rows are the flattened
+  path's (gallery counts unchanged). Only the 3 OMOP SQLQuery Libraries keep the single JSON editor
+  (their views come from the wheel's manifest; bridged after v0.0.28). The last node is the one a
+  document opens on (a migrated composition's former SQLQuery is its last node).
+- **The run status is ONE line in the results footer** (`compose-status`, `role=status`, inside
+  `#vr-panel-table`, grammar in `web/shared/compose/composeStatus.ts`): `View patients · 66 rows · ran
+  0.8 s` ("1 row"), `<Kind> <label> could not run — see Diagnostics`, and after a failure with rows on
+  screen `… see Diagnostics. The table shows N rows from the last successful run of View patients.` It
+  carries `data-run-seq` / `data-status` / `data-target` / `data-kind` / `data-running` — the journeys'
+  only run signal. Nothing mechanical is on the editor surface (`compose-output-target`,
+  `compose-stale-rows`, `compose-hint`, the run bar are gone); a failed run adds "Press Ctrl+Enter to
+  run again". The three steps and the counters are DETAIL in the Diagnostics tab ("How this ran"; a
+  failed Generate names the planner's error type there).
+- The worker builds the ACTIVE node's artifacts (`composeNodeLibrary` / `composeNodeDependencies`,
+  `tables` for every View in the map) and hands the reducer `{kind:"view", index:0}` of a View's
+  run-only Library or the SQLQuery target of a Query's. `composeSteps.ts` is unchanged except
+  `document_labels`: a Query-target run plans ONE node's reachable set, so a label is retired only when
+  NO node of the document plans it (a sibling node's view is not retired). A View run never DROPs retired
+  labels; a run that stops at a failed CREATE drops the failing label AND every later planned label this
+  composition holds with a definition that differs from the current plan — BEFORE the planner is asked
+  to wrap the failure (RV-A3-01/08); each drop is a `compose_stale_view_removed` warning; only this
+  composition's records are ever dropped (unit S-22/S-23/S-24, journey 45).
+- Tabs: `compose-tab-<label>`, badge text `View`/`Query`, `aria-label="<Kind> <label>"`. ONE `compose-add`
+  ("Add a View or a Query") opens `compose-add-menu` through a PORTAL to the app's portal host
+  (`lib/portalHost.ts`: `document.body`, or the web component's shadow root container) with
+  `position: fixed; z-index: 110` — nothing clips it; it follows its anchor on scroll/resize and closes
+  when the anchor leaves the viewport, on Escape/Tab/outside press/a second click on + (journeys 33b,
+  36). A Query's bar: label input (sql-name; an invalid or taken label stays in the input with
+  `compose-label-problem` and is NOT committed), `compose-depends` multi-select listbox (portal; search
+  above 6 other nodes; a `dependsOn` label that names no node any more is listed as `Gone`, ticked, so
+  it can be unticked), SQL | JSON (`compose-mode-sql/json`; the JSON view is `{kind, sql, dependsOn}`
+  of the same node). `compose-export` "Export <label>" downloads `composeNodeBundle(active, doc)` as
+  `composeBundleFileName`. Monaco models are per label and disposed with the editor (a sample load
+  remounts it), so no node ever shows a stale model.
+- All planner semantics are Python's (`fhir4ds.sqlquery`); the shared TS lives in `web/shared/compose/`.
+  This app's worker only binds ONE table (`__vd_src`), the Pyodide handle and the engine. Unit tests for
+  the shared modules: `tests/unit/compose*.test.ts`.
+- A wheel without the planner disables the composer with the reason (boot probe, `capabilities.compose`);
+  the composition is shown read-only and never shows an empty table. The guard in `App.tsx` `doRun`
+  refuses unless `compose.ok` is AFFIRMATIVELY true (the initial sample auto-run fires before boot; the
+  "run once when ready" effect re-fires it).
+- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-44 + 33b + 45; no journey presses a Run
+  button — `nextRun(page, trigger)` waits on `data-run-seq`). Until the v0.0.28 release commit they are
+  red on a clean checkout by construction (the committed wheel is 0.0.27); run them on a working-tree
+  wheel that is never committed.
+- Running tools from a git worktree whose `node_modules` is a symlink: vite/vitest default loaders write
+  `.vite-temp` THROUGH the symlink. Use a temporary config with a private `cacheDir`, vitest with
+  `--configLoader native`, vite with `--configLoader runner` (the native loader cannot import
+  `vite.config.ts`: it imports the `Plugin` type without `type`); delete the temp configs before committing.
