@@ -12,8 +12,9 @@ import type { Diagnostic } from "../lib/protocol";
 import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
 import { HOW_IT_RAN_TITLE, howItRan, NOT_RUN_YET, type ViewKinds } from "../../../shared/compose/composeReport";
 
-export function DiagnosticsList({ diagnostics, steps, runSeq, viewKinds }: { diagnostics: Diagnostic[]; steps: ComposeStepsEnvelope | null; runSeq: number; viewKinds: ViewKinds }) {
-  const ran = steps ? howItRan(steps, viewKinds) : null;
+/** `queryLabel`: the label of the Query node that ran — the envelope carries none for its SQLQuery target. */
+export function DiagnosticsList({ diagnostics, steps, runSeq, viewKinds, queryLabel }: { diagnostics: Diagnostic[]; steps: ComposeStepsEnvelope | null; runSeq: number; viewKinds: ViewKinds; queryLabel?: string }) {
+  const ran = steps ? howItRan(steps, viewKinds, queryLabel) : null;
   return (
     <>
       {diagnostics.length ? (

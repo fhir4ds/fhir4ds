@@ -3,23 +3,29 @@
  *
  * Two-pane layout (design §4): left = FHIR RESOURCES (Editor|Browse tabs),
  * right = VIEWDEFINITION editor + output tabs (OUTPUT TABLE / SQL /
- * DIAGNOSTICS). No Run button for a composition (plan §6.8 a, Amendment 3):
- * the ACTIVE TAB runs by itself — when it changes, and after an edit's
+ * DIAGNOSTICS). Every document that is not an OMOP Library opens on the
+ * composition canvas (plan §6.9 g, Amendment 4): a single-ViewDefinition
+ * sample is lifted to a one-node composition, so every non-OMOP sample is
+ * the same screen. No Run button for a composition (plan §6.8 a, Amendment
+ * 3): the ACTIVE TAB runs by itself — when it changes, and after an edit's
  * debounce; Cmd/Ctrl+Enter is the explicit re-run. Auto-run on sample load.
+ * The run's status is one quiet line in the results footer (`compose-status`).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { BootStatus, composeSqlquery, flattenView, onBootStatus } from "./lib/engineClient";
 import { boot as bootEngine } from "./lib/engineClient";
-import { SQLQUERY_TARGET, type ComposeStepsEnvelope, type ComposeTarget } from "../../shared/compose/composeSteps";
-import { staleRowsCaption, type ViewKind, type ViewKinds } from "../../shared/compose/composeReport";
+import type { ComposeStepsEnvelope } from "../../shared/compose/composeSteps";
+import type { ViewKinds } from "../../shared/compose/composeReport";
+import { statusLine, type NodeKind, type NodeRef, type RowsFrom, type RunStatus } from "../../shared/compose/composeStatus";
 import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, resourceStats, sampleResourcesUrl, sampleUrl } from "./lib/samples";
 import { ResultsTable } from "./components/ResultsTable";
 import { DiagnosticsList } from "./components/DiagnosticsList";
 import { SqlView } from "./components/SqlView";
 import { ComposeEditor } from "./components/ComposeEditor";
-import { isComposeDocument, type ComposeDocument } from "./lib/compose";
+import { isQueryNode, migrateComposeDocument, serializeComposeDocument, type ComposeDocument } from "./lib/compose";
+import type { NodeTarget } from "./lib/protocol";
 import { ResourceDataViewer } from "./components/ResourceDataViewer";
 
 type OutputTab = "table" | "sql" | "diagnostics";
@@ -40,10 +46,12 @@ interface RunState {
   ranWith: { vd: string; res: string } | null;
   /** Counts completed runs (the composition report line carries it as data-run-seq). */
   seq: number;
-  /** The kinds of the views of the document AS RUN, in document order ("How this ran" names a view by kind). */
+  /** The kinds of the document's nodes AS RUN, in document order ("How this ran" names a node by kind). */
   viewKinds: ViewKinds;
-  /** The node and row count of the last run that produced rows; the table shows them after a later run failed. */
-  rowsFrom: { label: string; rowCount: number } | null;
+  /** The node whose rows the table shows — the last run that produced them; after a later run failed the footer says whose they are. */
+  rowsFrom: RowsFrom | null;
+  /** The last run of a composition node: what the footer's status line says (null: no composition run yet). */
+  status: RunStatus | null;
 }
 
 const EMPTY_RUN: RunState = {
@@ -59,14 +67,35 @@ const EMPTY_RUN: RunState = {
   seq: 0,
   viewKinds: [],
   rowsFrom: null,
+  status: null,
 };
 
-const kindsOf = (doc: ComposeDocument): ViewKind[] => doc.views.map((v) => ("sql" in v && v.kind === "sqlView" ? "sqlView" : "viewDefinition"));
+const kindsOf = (doc: ComposeDocument): NodeKind[] => doc.nodes.map((n) => (isQueryNode(n) ? "query" : "view"));
+
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+/** An OMOP SQLQuery Library: the one document that does NOT open on the canvas (its views come from the wheel's manifest; bridged after v0.0.28). */
+const isOmopLibrary = (value: unknown): boolean => typeof value === "object" && value !== null && (value as { resourceType?: unknown }).resourceType === "Library";
+
+type DocShape = { mode: "library" } | { mode: "compose"; doc: ComposeDocument } | { mode: "unreadable" };
+
+/** What the right-hand editor shows: read from the text alone. */
+function shapeOf(text: string): DocShape {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { mode: "unreadable" };
+  }
+  if (isOmopLibrary(parsed)) return { mode: "library" };
+  const doc = migrateComposeDocument(parsed);
+  return doc ? { mode: "compose", doc } : { mode: "unreadable" };
+}
 
 /** What started a run: the tab or the text (automatic), or Cmd/Ctrl+Enter (explicit). */
 type RunCause = "auto" | "explicit";
 
-const sameTarget = (a: ComposeTarget, b: ComposeTarget) => a.kind === b.kind && (a.kind === "sqlquery" || b.kind === "sqlquery" || a.index === b.index);
+const sameTarget = (a: NodeTarget | null, b: NodeTarget | null) => a === b || (a !== null && b !== null && a.index === b.index);
 
 export default function App() {
   const [bootStatus, setBootStatus] = useState<BootStatus>({ phase: "idle" });
@@ -77,20 +106,13 @@ export default function App() {
   const [outputTab, setOutputTab] = useState<OutputTab>("table");
   const [sampleSetup, setSampleSetup] = useState<string[]>([]);
   const [resourcesTab, setResourcesTab] = useState<ResourcesTab>("browse");
-  // A composition (several ViewDefinitions + one SQLQuery) is edited with
-  // the tabbed ComposeEditor; everything else keeps the single JSON editor.
-  // Unknown = the text is not JSON right now: keep the last known mode so a
-  // half-typed edit never swaps the editor out from under the cursor.
-  const composeShape = useMemo<ComposeDocument | "single" | "unknown">(() => {
-    try {
-      const parsed: unknown = JSON.parse(vdText);
-      return isComposeDocument(parsed) ? parsed : "single";
-    } catch {
-      return "unknown";
-    }
-  }, [vdText]);
-  const lastComposeRef = useRef(false);
-  if (composeShape !== "unknown") lastComposeRef.current = composeShape !== "single";
+  // A composition (any number of Views and Queries) is edited on the canvas;
+  // only an OMOP Library keeps the single JSON editor. Unreadable = the text
+  // is not a document right now: keep the last known mode so a half-typed
+  // edit never swaps the editor out from under the cursor.
+  const shape = useMemo(() => shapeOf(vdText), [vdText]);
+  const lastComposeRef = useRef(true);
+  if (shape.mode !== "unreadable") lastComposeRef.current = shape.mode === "compose";
   const composeMode = lastComposeRef.current;
 
   const vdRef = useRef<string>("");
@@ -129,7 +151,7 @@ export default function App() {
           })
         : Promise.resolve(null),
     ]);
-    const vdText = vd.trimEnd() + "\n";
+    const vdText = liftSample(vd);
     const resText = res.trimEnd() + "\n";
     // setup.sql: build-time composition DDL; split on statement boundaries
     // (';' line-terminated) for statement-wise wasm replay.
@@ -165,11 +187,12 @@ export default function App() {
   bootRef.current = bootStatus;
   // The node a run targets is the composer's ACTIVE TAB (owner, 2026-12-02:
   // "it just follows whichever tab is active"); nothing is stored beside the
-  // document. The ref is what the auto-recalc and the Run button read.
-  const [runTarget, setRunTargetState] = useState<ComposeTarget>(SQLQUERY_TARGET);
+  // document. null = the composer has not reported yet: the document's LAST
+  // node (a composition's entry — the node the first run opens on).
+  const [runTarget, setRunTargetState] = useState<NodeTarget | null>(null);
   // A tab change reports a fresh object every time; only a DIFFERENT node is a change.
-  const setRunTarget = useCallback((next: ComposeTarget) => setRunTargetState((prev) => (sameTarget(prev, next) ? prev : next)), []);
-  const runTargetRef = useRef<ComposeTarget>(SQLQUERY_TARGET);
+  const setRunTarget = useCallback((next: NodeTarget) => setRunTargetState((prev) => (sameTarget(prev, next) ? prev : next)), []);
+  const runTargetRef = useRef<NodeTarget | null>(null);
   runTargetRef.current = runTarget;
   // Runs are never cancelled: the worker serves them in order. `running`
   // ("recalculating…") is true from the moment a run is SCHEDULED behind the
@@ -195,32 +218,43 @@ export default function App() {
     };
     try {
     const ranWith = { vd: vdTextNow, res: resTextNow };
-    let vd: Record<string, unknown>;
+    // A request refused before anything runs (the document is not JSON, the
+    // resources are not resources) is a FAILED run: it is reported, and the
+    // last good rows stay on screen, named by the footer (RV-A3-07).
+    const refused = (code: string, message: string) => {
+      setRun((r) => ({
+        ...r,
+        running: true,
+        steps: null,
+        status: { node: r.status?.node ?? null, ok: false, elapsedMs: null },
+        diagnostics: [{ code, message }],
+        ranAt: r.ranAt,
+        ranWith,
+        seq: r.seq + 1,
+      }));
+      land(false);
+    };
+    let vd: unknown;
     try {
       vd = JSON.parse(vdTextNow);
     } catch (e) {
-      setRun({
-        ...EMPTY_RUN,
-        running: true,
-        diagnostics: [{ code: "vd_json_error", message: `ViewDefinition is not valid JSON: ${(e as Error).message}` }],
-      });
-      land(false);
+      refused("vd_json_error", `The composition is not valid JSON: ${(e as Error).message}`);
       return;
     }
     const parsed = parseResourcesInput(resTextNow);
     if (parsed.error) {
-      setRun({
-        ...EMPTY_RUN,
-        running: true,
-        diagnostics: [{ code: "resources_parse_error", message: parsed.error }],
-      });
-      land(false);
+      refused("resources_parse_error", parsed.error);
       return;
     }
-    // A SQLQuery composition runs as three steps (Generate · Create ·
-    // Execute) for the active tab's node — the steps are reported in
-    // Diagnostics; everything else is one flatten.
-    if (isComposeDocument(vd)) {
+    // A composition runs as three steps (Generate · Create · Execute) for
+    // the active tab's node — the steps are reported in Diagnostics.
+    // Everything else (an OMOP Library, or text that is no document) is one flatten.
+    const compose = isOmopLibrary(vd) ? null : migrateComposeDocument(vd);
+    if (!compose && !isOmopLibrary(vd)) {
+      refused("vd_not_a_document", "The text is neither an OMOP Library nor a composition (a ViewDefinition or a compose document).");
+      return;
+    }
+    if (compose) {
       // A build that cannot compose says so once, up front — it never shows
       // an empty table (INV-4). The capability is UNKNOWN until boot
       // answers, and the initial sample auto-run fires long before that
@@ -230,16 +264,29 @@ export default function App() {
       if (!bootRef.current.compose?.ok) {
         return;
       }
-      const steps = await composeSqlquery(vd, parsed.resources, runTargetRef.current, sample?.slug ?? "adhoc");
+      const target = runTargetRef.current ?? { kind: "node", index: compose.nodes.length - 1 };
+      const node = compose.nodes[target.index];
+      if (!node) {
+        // Well-shaped with no node: nothing there is to run (plan §6.9 a).
+        setRun((r) => ({ ...r, running: true, status: { node: null, ok: false, elapsedMs: null }, seq: r.seq + 1, ranWith }));
+        land(false);
+        return;
+      }
+      const nodeRef: NodeRef = { kind: isQueryNode(node) ? "query" : "view", label: node.label };
+      const started = performance.now();
+      const steps = await composeSqlquery(compose, parsed.resources, target, sample?.slug ?? "adhoc");
+      const elapsedMs = performance.now() - started;
       // A failed run never yields an empty table: the last good rows stay (§6.7 e).
       const executed = steps.steps.execute.status === "ok";
+      const rowCount = (steps.rows ?? []).length;
       setRun((r) => ({
         running: true,
         columns: executed ? (steps.columns ?? []) : r.columns,
         rows: executed ? (steps.rows ?? []) : r.rows,
-        rowsFrom: executed ? { label: steps.steps.execute.target_label ?? "", rowCount: (steps.rows ?? []).length } : r.rowsFrom,
-        viewKinds: kindsOf(vd as ComposeDocument),
+        rowsFrom: executed ? { ...nodeRef, rowCount } : r.rowsFrom,
+        viewKinds: kindsOf(compose),
         sql: steps.ok ? (steps.sql ?? null) : r.sql,
+        status: steps.ok ? { node: nodeRef, ok: true, rowCount, elapsedMs } : { node: nodeRef, ok: false, elapsedMs },
         // A successful run carries diagnostics only when there is something to
         // say (lint notes, a retired view that could not be dropped).
         diagnostics: steps.diagnostics.length ? steps.diagnostics : steps.ok ? null : [],
@@ -252,13 +299,14 @@ export default function App() {
       land(steps.ok);
       return;
     }
-    const env = await flattenView(vd, parsed.resources, setupOverride ?? sampleSetup);
+    const env = await flattenView(vd as Record<string, unknown>, parsed.resources, setupOverride ?? sampleSetup);
     setRun((r) => ({
       running: true,
       columns: env.ok ? (env.columns ?? []) : [],
       rows: env.ok ? (env.rows ?? []) : [],
-      rowsFrom: env.ok ? { label: "ViewDefinition", rowCount: (env.rows ?? []).length } : r.rowsFrom,
+      rowsFrom: env.ok ? { kind: "view", label: String((vd as { name?: unknown }).name ?? "ViewDefinition"), rowCount: (env.rows ?? []).length } : r.rowsFrom,
       viewKinds: [],
+      status: null,
       sql: env.sql ?? null,
       diagnostics: env.diagnostics?.length ? env.diagnostics : null,
       ranAt: Date.now(),
@@ -348,6 +396,8 @@ export default function App() {
   // Loaded-type summary feeding the 0-row hint (the Browse tab's summary
   // covers the pane-header role; the header itself was removed).
   const stats = resourceStats(run.parsedResources ?? []);
+
+  const activeResource = activeResourceOf(vdText, runTarget);
 
   // Dirty guard (Muse rec): switching samples with edited content asks first.
   const dirty = resourcesText !== loadedRef.current.res || vdText !== loadedRef.current.vd;
@@ -491,7 +541,7 @@ export default function App() {
             ) : (
               <ResourceDataViewer
                 resources={run.parsedResources ?? []}
-                highlightTypes={vdResourceOf(vdText) ? [vdResourceOf(vdText)!] : null}
+                highlightTypes={activeResource ? [activeResource] : null}
               />
             )}
           </div>
@@ -506,18 +556,17 @@ export default function App() {
           onKeyDown={onSplitterKeyDown}
           onPointerDown={onSplitterPointerDown}
         />
-        <section className="pane pane-viewdef" aria-label={composeMode ? "SQLQuery composition" : "ViewDefinition"} style={{ flex: `${100 - splitPct} 1 0%` }}>
-          <div className="pane-header">{composeMode ? "SQLQuery composition" : "ViewDefinition"}</div>
+        <section className="pane pane-viewdef" aria-label={composeMode ? "Composition" : "ViewDefinition"} style={{ flex: `${100 - splitPct} 1 0%` }}>
+          <div className="pane-header">{composeMode ? "Composition" : "ViewDefinition"}</div>
           <div className="pane-body">
             {composeMode ? (
+              // Keyed by the loaded sample: a sample load is a new composition, and opens on its last node.
               <ComposeEditor
+                key={sample?.slug ?? "adhoc"}
                 text={vdText}
                 onChange={setVdText}
-                steps={run.steps}
                 onTargetChange={setRunTarget}
-                running={run.running}
                 unavailable={bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null}
-                runSeq={run.seq}
               />
             ) : (
             <div className="editor-container" style={{ flex: "0 0 38%" }} data-testid="vd-editor">
@@ -565,19 +614,33 @@ export default function App() {
               </div>
               <div className="output-body">
                 <div className="tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"}>
-                  {run.steps && !run.steps.ok && run.rowsFrom ? (
-                    // The last run failed and the table keeps the rows of the run before it: say so (REV-104).
-                    <div className="compose-stale-rows" role="note" data-testid="compose-stale-rows" data-from={run.rowsFrom.label}>
-                      {staleRowsCaption(run.rowsFrom.label, run.rowsFrom.rowCount)}
+                  <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={activeResource} loadedTypes={stats.byType.map((t) => t.type).join(", ")} />
+                  {composeMode ? (
+                    // The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`).
+                    <div
+                      className="compose-status"
+                      role="status"
+                      data-testid="compose-status"
+                      data-run-seq={run.seq}
+                      data-status={run.status ? (run.status.ok ? "ok" : "failed") : "not_run"}
+                      data-target={run.status?.node?.label ?? ""}
+                      data-kind={run.status?.node?.kind ?? ""}
+                      data-running={String(run.running)}
+                    >
+                      <span data-testid="compose-status-line">{statusLine(run.status, run.rowsFrom)}</span>
+                      {run.status && !run.status.ok ? (
+                        <span className="compose-rerun-hint" data-testid="compose-rerun-hint">
+                          {" "}· Press {isMac ? "⌘" : "Ctrl"}+Enter to run again
+                        </span>
+                      ) : null}
                     </div>
                   ) : null}
-                  <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={vdResourceOf(vdText)} loadedTypes={stats.byType.map((t) => t.type).join(", ")} />
                 </div>
                 <div className="tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"}>
                   <SqlView sql={run.sql} />
                 </div>
                 <div className="tab-panel" id="vr-panel-diagnostics" role="tabpanel" aria-labelledby="vr-tab-diagnostics" hidden={outputTab !== "diagnostics"}>
-                  <DiagnosticsList diagnostics={run.diagnostics ?? []} steps={run.steps} runSeq={run.seq} viewKinds={run.viewKinds} />
+                  <DiagnosticsList diagnostics={run.diagnostics ?? []} steps={run.steps} runSeq={run.seq} viewKinds={run.viewKinds} queryLabel={run.status?.node?.kind === "query" ? run.status.node.label : undefined} />
                 </div>
               </div>
             </div>
@@ -607,11 +670,33 @@ export default function App() {
   );
 }
 
-function vdResourceOf(vdText: string): string | null {
+/**
+ * The resource the view on screen reads (the 0-row hint and the Browse
+ * highlight name it): an OMOP Library has none; a composition names its
+ * ACTIVE node's — or its last node, before the composer has reported.
+ */
+function activeResourceOf(text: string, target: NodeTarget | null): string | null {
+  const shape = shapeOf(text);
+  if (shape.mode !== "compose") return null;
+  const node = shape.doc.nodes[target?.index ?? shape.doc.nodes.length - 1];
+  return node && !isQueryNode(node) && typeof node.viewDefinition.resource === "string" ? node.viewDefinition.resource : null;
+}
+
+/**
+ * Every non-Library sample opens on the canvas (plan §6.9 g): a composition
+ * is read through the migration (a persisted v2 document becomes v3), a
+ * single ViewDefinition becomes a one-node composition. A Library keeps its
+ * own text; text that is not JSON is passed through for the run to report.
+ */
+function liftSample(text: string): string {
+  let parsed: unknown;
   try {
-    const vd = JSON.parse(vdText);
-    return typeof vd?.resource === "string" ? vd.resource : null;
+    parsed = JSON.parse(text);
   } catch {
-    return null;
+    return text.trimEnd() + "\n";
   }
+  if (isOmopLibrary(parsed)) return text.trimEnd() + "\n";
+  const doc = migrateComposeDocument(parsed);
+  if (!doc) throw new Error(`the sample is neither an OMOP Library nor a composition (a ViewDefinition or a compose document): ${text.slice(0, 80)}`);
+  return serializeComposeDocument(doc);
 }
