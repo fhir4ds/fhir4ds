@@ -264,7 +264,10 @@ export default function App() {
       if (!bootRef.current.compose?.ok) {
         return;
       }
-      const target = runTargetRef.current ?? { kind: "node", index: compose.nodes.length - 1 };
+      // A LOADED sample opens on its last node (the tab the composer opens on), whatever tab the
+      // PREVIOUS sample was on: `runTarget` still names that tab until the new composer reports.
+      const target: NodeTarget =
+        vdOverride !== undefined ? { kind: "node", index: compose.nodes.length - 1 } : (runTargetRef.current ?? { kind: "node", index: compose.nodes.length - 1 });
       const node = compose.nodes[target.index];
       if (!node) {
         // Well-shaped with no node: nothing there is to run (plan §6.9 a).

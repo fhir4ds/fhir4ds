@@ -1360,6 +1360,59 @@ test.describe("Composition canvas — viewing room", () => {
     expect(await runOn(page, "reader")).toBe("ok");
     expect(await page.getByTestId("output-table").locator("tbody td").allInnerTexts()).toEqual(["20"]);
   });
+
+  /** What the worker is asked from here on: the node index, the composition id and the labels of every run. */
+  async function recordRuns(page: Page): Promise<void> {
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage;
+      (window as any).__runs = [];
+      Worker.prototype.postMessage = function (this: Worker, msg: any, ...rest: unknown[]) {
+        if (msg?.type === "compose_sqlquery") (window as any).__runs.push({ index: msg.target.index, composition: msg.composition_id, nodes: msg.compose.nodes.map((n: any) => n.label) });
+        return post.call(this, msg, ...rest);
+      };
+    });
+  }
+  const runs = (page: Page): Promise<Array<{ index: number; composition: string; nodes: string[] }>> =>
+    page.evaluate(() => (window as any).__runs);
+
+  test("46: I switch samples while on another tab — the NEW sample's own node runs at once, and nothing says it could not run with nothing to see (RV-A4-01)", async ({ page }) => {
+    await recordRuns(page);
+    page.on("dialog", (d) => d.accept());
+    await page.goto("/?data=local&sample=compose-cms125");
+    await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
+    await expect(runText(page)).toHaveText(/^Query breastCancerScreeningEvidence · 66 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
+
+    // I move to the FIRST tab, then pick a one-view sample from the gallery.
+    await tab(page, "patients").click();
+    await expect(runLine(page)).toHaveAttribute("data-target", "patients", { timeout: ROW_TIMEOUT });
+    await expect(runLine(page)).toHaveAttribute("data-running", "false", { timeout: ROW_TIMEOUT });
+    // The footer's every state from here on is recorded, so a failure that un-does itself is still seen.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__statuses = [];
+      const record = () => {
+        const el = document.querySelector('[data-testid="compose-status"]');
+        const row = `${el?.getAttribute("data-run-seq")}|${el?.getAttribute("data-status")}|${el?.getAttribute("data-target")}`;
+        if (w.__statuses.at(-1) !== row) w.__statuses.push(row);
+      };
+      record();
+      new MutationObserver(record).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    await page.locator("header select").selectOption("patient-addresses");
+    await expect(runText(page)).toHaveText(/^View patient_addresses · 3 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
+    await expect(runLine(page)).toHaveAttribute("data-running", "false", { timeout: ROW_TIMEOUT });
+    // Not one run of the new sample failed, and every run of it was its own (last) node — not the tab
+    // the previous sample was on, which does not exist in a one-node document.
+    const statuses: string[] = await page.evaluate(() => (window as any).__statuses);
+    expect(statuses.filter((s) => s.split("|")[1] === "failed")).toEqual([]);
+    for (const r of (await runs(page)).filter((r) => r.nodes[0] === "patient_addresses")) {
+      expect(r.index).toBe(0);
+      expect(r.nodes).toEqual(["patient_addresses"]);
+    }
+    // A loaded sample shows its rows: the switch never left me on an empty Diagnostics tab.
+    await expect(page.locator("#vr-tab-table")).toHaveJSProperty("ariaSelected", "true");
+    await expect(rows(page)).toHaveCount(3);
+  });
 });
 
 /** The composition's slug as the export file names it (`composeLibraryId`). */
