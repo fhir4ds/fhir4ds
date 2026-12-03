@@ -150,12 +150,13 @@ export function decodeQueryLibrary(library: unknown, doc: ComposeDocument, self:
 export function applyQueryLibrary(doc: ComposeDocument, node: ComposeQueryNode, value: DecodedQueryLibrary): void {
   node.sql = value.sql;
   node.dependsOn = [...value.dependsOn];
-  if (value.label !== null && value.label !== node.label) {
+  const next = value.label;
+  if (next !== null && next !== node.label) {
     const before = node.label;
-    node.label = value.label;
-    node.resource = resourceForLabel(node, value.label);
+    node.label = next;
+    node.resource = resourceForLabel(node, next);
     for (const other of doc.nodes) {
-      if (other !== node && other.kind === "query") other.dependsOn = other.dependsOn.map((l) => (l === before ? value.label : l));
+      if (other !== node && other.kind === "query") other.dependsOn = other.dependsOn.map((l) => (l === before ? next : l));
     }
   }
 }
