@@ -95,9 +95,23 @@ interface ArrowTable {
   toArray?(): Array<Record<string, unknown>>;
 }
 
+/**
+ * The most rows one run materializes (R23). A node that reads a remote file can answer
+ * millions of rows (`omop_conceptmap`: 3.3 million); pulling them all into the tab is not a
+ * table, it is a hang. Every shipped sample answers fewer than 1,500 rows (the full Hugging
+ * Face medications cohort: 1,461), so the cap is well above them and nothing real is cut.
+ * It is applied BY THE ENGINE as a `LIMIT` around the statement (column names and types
+ * survive a subquery), and reported — `truncated` — never silent.
+ */
+export const RESULT_ROW_CAP = 5000;
+
 /** Run a query and materialize its rows as JSON-safe objects (BIGINT kept exact past 2^53). */
-export async function queryTable(sql: string): Promise<{ columns: string[]; rows: Array<Record<string, unknown>> }> {
-  const result = (await runRaw(sql)) as ArrowTable;
+export async function queryTable(
+  sql: string,
+  maxRows?: number,
+): Promise<{ columns: string[]; rows: Array<Record<string, unknown>>; truncated?: boolean }> {
+  // One row past the cap tells "exactly the cap" from "more than the cap" without a second query.
+  const result = (await runRaw(maxRows === undefined ? sql : `SELECT * FROM (\n${sql}\n) LIMIT ${maxRows + 1}`)) as ArrowTable;
   const columns = result.schema.fields.map((f) => f.name);
   const scales: Record<string, number | undefined> = {};
   for (const f of result.schema.fields) {
@@ -111,7 +125,8 @@ export async function queryTable(sql: string): Promise<{ columns: string[]; rows
     }
     return out;
   });
-  return { columns, rows };
+  if (maxRows === undefined || rows.length <= maxRows) return { columns, rows };
+  return { columns, rows: rows.slice(0, maxRows), truncated: true };
 }
 
 /** The statements that (re)stage resources into the `__vd_src` temp table. */

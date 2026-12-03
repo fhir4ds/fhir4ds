@@ -80,12 +80,69 @@ export interface ComposeQueryNode extends ComposeNodeBase {
 
 export type ComposeNode = ComposeViewNode | ComposeQueryNode;
 
+/**
+ * A file a composition reads beyond its resources (R23): the terminology demo
+ * server's pinned concept-map Parquet. PROVENANCE ONLY — the browser never
+ * fetches a source's descriptor; a node's SQL reads `url` with `read_parquet`.
+ */
+export interface ComposeRemoteSource {
+  /** An HTTPS URL. */
+  url: string;
+  /** The server's release the file was pinned at, at generation time. */
+  release: string;
+  /** The file's md5 (the server's ETag). */
+  md5: string;
+  row_count: number;
+  size_bytes: number;
+  /** Labels of the Query nodes whose SQL reads the file. */
+  used_by: string[];
+}
+
 export interface ComposeDocument {
   /** Format discriminator; the only non-FHIR key in the document. */
   compose: 3;
   name: string;
   description?: string;
   nodes: ComposeNode[];
+  /** Files read beyond the resources (R23). Absent when the composition reads none. */
+  sources?: ComposeRemoteSource[];
+}
+
+const REMOTE_URL = /^https:\/\/[^\s'"]+$/;
+const REMOTE_MD5 = /^[0-9a-f]{32}$/;
+
+/** `sources[i]`'s problem, or null when the block is well-shaped. */
+function remoteSourceProblem(source: unknown, at: string, doc: ComposeDocument): string | null {
+  if (!isPlainObject(source)) return `${at} must be an object.`;
+  if (typeof source.url !== "string" || !REMOTE_URL.test(source.url)) return `${at}.url must be an HTTPS file URL.`;
+  if (typeof source.release !== "string" || source.release.trim() === "") return `${at}.release must be a non-empty string.`;
+  if (typeof source.md5 !== "string" || !REMOTE_MD5.test(source.md5)) return `${at}.md5 must be 32 lowercase hex digits.`;
+  for (const key of ["row_count", "size_bytes"] as const) {
+    const value = source[key];
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) return `${at}.${key} must be a positive integer.`;
+  }
+  if (!Array.isArray(source.used_by) || source.used_by.length === 0) {
+    return `${at}.used_by must list the labels of the nodes that read the file.`;
+  }
+  const labels = new Set(doc.nodes.map((n) => n.label));
+  for (const label of source.used_by) {
+    if (typeof label !== "string" || !labels.has(label)) return `${at}.used_by names "${String(label)}", which is not a node of this composition.`;
+  }
+  return null;
+}
+
+/**
+ * For each Query label, the remote files its plan reads (R23): `used_by`, as a
+ * lookup — never a scan of SQL text. What a run reports when the read fails.
+ */
+export function composeRemoteReads(doc: ComposeDocument): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const source of doc.sources ?? []) {
+    for (const label of source.used_by) {
+      (out[label] ??= []).push(source.url);
+    }
+  }
+  return out;
 }
 
 /** A model-v2 document as it was persisted (`compose: 1`). Read only through `migrateComposeDocument`. */
@@ -207,6 +264,13 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
     }
     if (node.source !== undefined && node.source !== "dataset" && node.source !== "measureReports") {
       return `${at}.source must be "dataset" or "measureReports" (got ${JSON.stringify(node.source)}).`;
+    }
+  }
+  if (doc.sources !== undefined) {
+    if (!Array.isArray(doc.sources)) return "sources must be an array of the files this composition reads beyond its resources.";
+    for (const [i, source] of doc.sources.entries()) {
+      const problem = remoteSourceProblem(source, `sources[${i}]`, doc);
+      if (problem) return problem;
     }
   }
   return null;

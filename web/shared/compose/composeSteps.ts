@@ -122,8 +122,11 @@ export interface ComposeEngine {
   exec(sql: string): Promise<void>;
   /** The presence probe: the view's columns, or a throw when it is not there. */
   probeColumns(sql: string): Promise<string[]>;
-  /** Run the query body. */
-  query(sql: string): Promise<{ columns: string[]; rows: Array<Record<string, unknown>> }>;
+  /**
+   * Run the query body. `truncated` is true when the engine kept back rows of a
+   * larger result (an app's row cap); the run says so, it never shows fewer silently.
+   */
+  query(sql: string): Promise<{ columns: string[]; rows: Array<Record<string, unknown>>; truncated?: boolean }>;
 }
 
 export interface CacheReport {
@@ -167,6 +170,8 @@ export interface ExecuteStep {
   target: ComposeTarget;
   /** "SQLQuery", or the target view's label as the document had it when the run started. */
   target_label: string;
+  /** True when rows were kept back by the engine's row cap (see the run's diagnostic). */
+  truncated?: boolean;
 }
 
 export interface ComposeStepsEnvelope {
@@ -210,6 +215,11 @@ export interface StepInput {
   lintToDiagnostic: (item: LintItem) => Diagnostic;
   /** What the run executes; the SQLQuery when omitted (plan §6.7 a). */
   target?: ComposeTarget;
+  /**
+   * For each label of the plan, the remote files its SQL reads (R23,
+   * `composeRemoteReads`). When Execute fails, the failure names them.
+   */
+  remote_reads?: Record<string, string[]>;
 }
 
 function plannerDiag(d: PlannerFailure["diagnostic"] | undefined, fallback: string): Diagnostic {
@@ -501,14 +511,44 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     execute.target_label = targetLabel;
     execute.columns = result.columns;
     execute.row_count = result.rows.length;
+    if (result.truncated) {
+      execute.truncated = true;
+      envelope.diagnostics.push({
+        code: "compose_result_truncated",
+        severity: "warning",
+        message: `Showing the first ${result.rows.length} rows; the result is larger.`,
+      });
+    }
     envelope.columns = result.columns;
     envelope.rows = result.rows;
   } catch (err) {
     execute.status = "failed";
     envelope.ok = false;
-    envelope.diagnostics.push({ code: "evaluation_error", severity: "error", message: engineMessage(err) });
+    // A failure inside a lazy view surfaces HERE, under the node the user ran — not under the
+    // node whose SQL failed. So the run says which nodes of this plan read a remote file, and
+    // which: a lookup by label (`remote_reads`), never a scan of the error text.
+    const readers = remoteReaders(input.remote_reads ?? {}, [...labels, targetLabel]);
+    envelope.diagnostics.push({
+      code: readers.length > 0 ? "compose_remote_read_failed" : "evaluation_error",
+      severity: "error",
+      message:
+        (readers.length > 0
+          ? `${readers.map((r) => `node "${r.label}" reads ${r.urls.join(", ")}`).join("; ")} — that file could not be read (is the server reachable, and is this page's origin allowed?). `
+          : "") + engineMessage(err),
+    });
   }
   return envelope;
+}
+
+/** The distinct (label, urls) among `labels` that read a remote file, in plan order. */
+function remoteReaders(remoteReads: Record<string, string[]>, labels: string[]): Array<{ label: string; urls: string[] }> {
+  const out: Array<{ label: string; urls: string[] }> = [];
+  for (const label of labels) {
+    const urls = remoteReads[label];
+    if (!urls || urls.length === 0 || out.some((r) => r.label === label)) continue;
+    out.push({ label, urls });
+  }
+  return out;
 }
 
 /** A run that failed BEFORE the planner ran (shape, source, data prerequisites): no step ran. */

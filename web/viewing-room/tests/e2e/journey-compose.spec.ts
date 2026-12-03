@@ -21,6 +21,7 @@
  */
 
 import { expect, test, type Page } from "@playwright/test";
+import { relayTerminologyMap, TERMINOLOGY_DESCRIPTOR_URL, TERMINOLOGY_MAP_URL } from "./terminologyServer";
 import { execFileSync } from "node:child_process";
 import { readFileSync, mkdtempSync, writeFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,6 +29,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const COMPOSE = "/?data=local&sample=compose-cms125";
+// R23: on a port the terminology server allows (5177, the committed config) this installs nothing.
+test.beforeEach(async ({ page }) => {
+  await relayTerminologyMap(page);
+});
 const ROW_TIMEOUT = 90_000;
 const VIEW_LABELS = ["patients", "encounters", "conditions", "procedures", "observations"];
 
@@ -1546,9 +1551,9 @@ test.describe("Composition canvas — viewing room", () => {
     await page.goto("/?data=local&sample=omop-person-sqlquery");
     await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
     await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
-    // Tabs: View omop_conceptmap, View person_source, Query person_omop — and nothing else (no single Library editor).
+    // Tabs: View person_source, View dataset_conceptmap, Query omop_conceptmap (R23), Query person_omop — and nothing else.
     const tabs = page.getByTestId("compose-tabs").locator('[role="tab"]');
-    await expect(tabs).toHaveText(["View person_source", "View omop_conceptmap", "Query person_omop"]);
+    await expect(tabs).toHaveText(["View person_source", "View dataset_conceptmap", "Query omop_conceptmap", "Query person_omop"]);
     await expect(page.getByTestId("vd-editor")).toHaveCount(0);
     await expect(page.getByRole("tab", { name: "Query person_omop", exact: true })).toHaveAttribute("aria-selected", "true");
     // The Query's SQL names its views by label; the schema-qualified name is nowhere.
@@ -1569,12 +1574,79 @@ test.describe("Composition canvas — viewing room", () => {
     const header = (await page.getByTestId("output-table").locator("thead").innerText()).split(/\s+/);
     for (const column of ["person_source_value", "year_of_birth"]) expect(header).toContain(column);
     expect(header).not.toContain("person_id");
-    // The View over the loaded ConceptMap resources is an ordinary View too.
+    // The View over the loaded ConceptMap resources is an ordinary View too: the dataset's own small map.
+    await tab(page, "dataset_conceptmap").click();
+    await expect(runLine(page)).toHaveAttribute("data-target", "dataset_conceptmap", { timeout: ROW_TIMEOUT });
+    await expect(runLine(page)).toHaveAttribute("data-status", "ok");
+    await expect(runText(page)).toHaveText(/^View dataset_conceptmap · 7 rows · ran [\d.]+ s$/);
+  });
+
+  test("58: the OMOP concept map comes from the terminology demo server — the tab is a Query over the pinned file, the dataset keeps only what the server lacks, and the run says where it read (R23)", async ({ page }) => {
+    const descriptorCalls: string[] = [];
+    const fileCalls: string[] = [];
+    page.on("request", (r) => {
+      if (r.url() === TERMINOLOGY_DESCRIPTOR_URL) descriptorCalls.push(r.url());
+      if (r.url() === TERMINOLOGY_MAP_URL) fileCalls.push(r.url());
+    });
+    await page.goto("/?data=local&sample=omop-encounters");
+    await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
+    await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
+    // The example still answers 464 rows — the gallery's pin — reading the server's map.
+    await expect(runText(page)).toHaveText(/^Query visit_occurrence_omop · 464 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
+    await expect(rows(page)).toHaveCount(464);
+    expect(fileCalls.length, "the engine read the pinned file").toBeGreaterThan(0);
+    expect(descriptorCalls, "the browser never calls the descriptor").toEqual([]);
+    // "How this ran" records the read: step ① holds the CREATE statement of omop_conceptmap, and it names the pinned file.
+    await reveal(page);
+    await page.getByTestId("compose-step-generate").locator("> summary").click();
+    await expect(page.getByTestId("compose-create-sql-omop_conceptmap").locator("> summary")).toHaveText("CREATE VIEW omop_conceptmap");
+    await expect(page.getByTestId("compose-create-sql-omop_conceptmap")).toContainText(`read_parquet('${TERMINOLOGY_MAP_URL}')`);
+    // The concept-map tab is a QUERY on the dataset View, with the pinned file in its SQL — never a copy of the map.
     await tab(page, "omop_conceptmap").click();
     await expect(runLine(page)).toHaveAttribute("data-target", "omop_conceptmap", { timeout: ROW_TIMEOUT });
-    await expect(runLine(page)).toHaveAttribute("data-status", "ok");
-    expect(await rows(page).count()).toBeGreaterThan(0);
+    await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: ROW_TIMEOUT });
+    await expect(depends(page)).toHaveText("Depends on: dataset_conceptmap ▾");
+    const sql = await sqlOf(page, "omop_conceptmap");
+    expect(sql).toContain(`read_parquet('${TERMINOLOGY_MAP_URL}')`);
+    expect(sql).toContain("ANTI JOIN server_map ON");
+    expect(sql).toContain('"dataset_conceptmap"');
+    // The whole server map is 3.3 million rows: the tab shows the first five thousand AND says so (never a silent cut).
+    await expect(runText(page)).toHaveText(/^Query omop_conceptmap · 5000 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
+    await expect(page.getByTestId("compose-notice")).toContainText("Showing the first 5000 rows; the result is larger.");
+    await expect(rows(page)).toHaveCount(5000);
+    // "How this ran" records the read: step ① lists the CREATE statement, and it names the pinned file.
+    // (Checked on the ENTRY run above, where the plan creates the omop_conceptmap view; a tab run executes the node's own SQL,
+    // which the editor shows — asserted above.)
+    // The composition's provenance: the pinned file and its release, in the document the page loaded.
+    const document = await (await page.request.get("/samples/omop-encounters/compose.json")).json();
+    expect(document.sources).toEqual([
+      { url: TERMINOLOGY_MAP_URL, release: "2026.11.16.1", md5: "be0e4f71defd4840575c0a7f58c3e516", row_count: 3345294, size_bytes: 26997271, used_by: ["omop_conceptmap"] },
+    ]);
   });
+
+  for (const [refusal, what] of [
+    [{ status: 403, body: JSON.stringify({ detail: "Origin 'http://localhost:5194' is not allowed to call this demo API." }) }, "this page's origin is not on the server's allow-list (403, the server's own answer)"],
+    [null, "the server is unreachable"],
+  ] as const) {
+    test(`59: with the terminology server refusing the file — ${what} — the OMOP example FAILS and names the node and the file; no empty table, no fallback to the dataset's map (R23)`, async ({ page }) => {
+      let refused = 0;
+      await page.route(TERMINOLOGY_MAP_URL, async (route) => {
+        refused += 1;
+        if (refusal === null) await route.abort("namenotresolved");
+        else await route.fulfill(refusal);
+      });
+      await page.goto("/?data=local&sample=omop-person-sqlquery");
+      await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
+      await expect(runLine(page)).toHaveAttribute("data-status", "failed", { timeout: ROW_TIMEOUT });
+      expect(refused, "the refusal was actually applied to the engine's read").toBeGreaterThan(0);
+      await expect(runText(page)).toHaveText("Query person_omop could not run");
+      const notice = page.getByTestId("compose-notice");
+      await expect(notice).toContainText("omop_conceptmap");
+      await expect(notice).toContainText(TERMINOLOGY_MAP_URL);
+      // It is a FAILED run, not a table that happens to be empty.
+      await expect(page.getByTestId("compose-status-line")).not.toContainText("0 rows · ran");
+    });
+  }
 
   test("52: switching to JSON hides the SQL editor completely — exactly one editor, of the mode I chose (VR-52, R13)", async ({ page }) => {
     await page.goto("/?data=local&sample=compose-cms125");
@@ -1675,7 +1747,13 @@ async function codeShare(page: Page): Promise<number> {
 }
 const codeOutputBoundary = (page: Page) => page.getByRole("separator", { name: "Resize code and output (arrow keys)" });
 const DRUGS = "/?data=local&sample=omop-drug-exposure-sqlquery";
-const DRUG_VIEWS = ["drug_exposure__medication_request", "drug_exposure__medication_statement", "drug_exposure__medication_administration", "drug_exposure__medication_dispense", "drug_exposure__immunization", "omop_conceptmap"];
+/** The entry Query's dependencies, in the bar's order (R23: the concept-map pair — the dataset View and the server-map Query). */
+const DRUG_DEPENDENCIES = ["drug_exposure__medication_request", "drug_exposure__medication_statement", "drug_exposure__medication_administration", "drug_exposure__medication_dispense", "drug_exposure__immunization", "omop_conceptmap"];
+const DRUG_TABS = [
+  ...DRUG_DEPENDENCIES.filter((l) => l !== "omop_conceptmap").map((v) => `View ${v}`),
+  "View dataset_conceptmap",
+  "Query omop_conceptmap",
+];
 
 async function openDrugs(page: Page): Promise<void> {
   await page.goto(DRUGS);
@@ -1721,14 +1799,11 @@ test("53: I can resize the code versus the output — drag the boundary, or pres
   expect((await page.locator('[data-testid="compose-editor"] .compose-editor-pane:not([hidden]) .monaco-editor').boundingBox())!.height).toBeGreaterThanOrEqual(60);
 });
 
-test("54: OMOP medications has seven tabs — they all show at once, on as many rows as it takes; nothing scrolls sideways, and + still opens its menu right there (R15)", async ({ page }) => {
+test("54: OMOP medications has eight tabs — they all show at once, on as many rows as it takes; nothing scrolls sideways, and + still opens its menu right there (R15)", async ({ page }) => {
   await openDrugs(page);
   const strip = page.getByTestId("compose-tabs");
   const tabs = strip.locator('[role="tab"]');
-  await expect(tabs).toHaveText([
-    ...DRUG_VIEWS.map((v) => `View ${v}`),
-    "Query drug_exposure_omop",
-  ]);
+  await expect(tabs).toHaveText([...DRUG_TABS, "Query drug_exposure_omop"]);
   // Every tab is whole inside the strip, without scrolling it.
   const layout = await page.evaluate(() => {
     const strip = document.querySelector('[data-testid="compose-tabs"]')!;
@@ -1745,7 +1820,7 @@ test("54: OMOP medications has seven tabs — they all show at once, on as many 
   });
   expect(layout.scroll, "the strip does not scroll sideways").toBe(true);
   expect(layout.inside, "every tab lies inside the strip").toBe(true);
-  expect(layout.rows, "seven tabs take more than one row").toBeGreaterThan(1);
+  expect(layout.rows, "eight tabs take more than one row").toBeGreaterThan(1);
   // The open tab reads as the open tab on whichever row it is: filled, bordered, and joined to the bar below.
   for (const label of ["omop_conceptmap", "drug_exposure_omop"]) {
     await tab(page, label).click();
@@ -1778,14 +1853,14 @@ test("54: OMOP medications has seven tabs — they all show at once, on as many 
 
 test("55: a Query with many dependencies caps its Depends-on list and offers '+N more'; every name is still there once I expand it (R15)", async ({ page }) => {
   await openDrugs(page);
-  // Nine other nodes: the sample's six Views and three I add.
+  // Ten other nodes: the sample's seven (five Views, the dataset View, the server-map Query) and three I add.
   for (let i = 0; i < 3; i++) {
     await page.getByTestId("compose-add").click();
     await page.getByTestId("compose-add-view").click();
   }
   await tab(page, "drug_exposure_omop").click();
   await expect(runLine(page)).toHaveAttribute("data-target", "drug_exposure_omop", { timeout: ROW_TIMEOUT });
-  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(10);
+  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(11);
   await page.getByTestId("compose-depends").click();
   const picker = page.getByTestId("compose-depends-menu");
   await expect(picker).toBeVisible();
@@ -1793,16 +1868,16 @@ test("55: a Query with many dependencies caps its Depends-on list and offers '+N
   await expect(picker.getByRole("option")).toHaveCount(9);
   await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(8);
   const more = page.getByTestId("compose-depends-more");
-  await expect(more).toHaveText("+1 more");
+  await expect(more).toHaveText("+2 more");
   // The list fits the window.
   const box = (await picker.boundingBox())!;
   expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height);
   // Enter expands it; every node is there under its own name, and the row is gone.
   await more.focus();
   await page.keyboard.press("Enter");
-  await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(9);
+  await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(10);
   await expect(more).toHaveCount(0);
-  for (const v of DRUG_VIEWS) await expect(page.getByTestId(`compose-depends-on-${v}`)).toBeVisible();
+  for (const v of [...DRUG_DEPENDENCIES, "dataset_conceptmap"]) await expect(page.getByTestId(`compose-depends-on-${v}`)).toBeVisible();
   await expect(page.getByRole("option", { name: "View view1" })).toBeVisible();
   // Tick one: the bar says so, and the names stay intact.
   await page.getByTestId("compose-depends-on-omop_conceptmap").click();

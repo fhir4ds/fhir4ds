@@ -21,6 +21,7 @@ import {
   composeNodeLibrary,
   composeQueryLibrary,
   composeReachable,
+  composeRemoteReads,
   composeLabelProblem,
   isComposeDocument,
   isLiftableToCompose,
@@ -489,41 +490,80 @@ describe("node stubs and renames", () => {
   });
 });
 
-describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 — real compositions, no Library)", () => {
+describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R23 — real compositions, no Library)", () => {
   const samplesDir = fileURLToPath(new URL("../../public/samples/", import.meta.url));
+  /** slug -> [View labels the entry Query reads, the entry Query's label]; the concept-map pair sits between them. */
   const OMOP_SAMPLES: Array<[slug: string, views: string[], query: string]> = [
-    ["omop-person-sqlquery", ["person_source", "omop_conceptmap"], "person_omop"],
-    ["omop-encounters", ["visit_occurrence_source", "omop_conceptmap"], "visit_occurrence_omop"],
+    ["omop-person-sqlquery", ["person_source"], "person_omop"],
+    ["omop-encounters", ["visit_occurrence_source"], "visit_occurrence_omop"],
     [
       "omop-drug-exposure-sqlquery",
-      ["drug_exposure__medication_request", "drug_exposure__medication_statement", "drug_exposure__medication_administration", "drug_exposure__medication_dispense", "drug_exposure__immunization", "omop_conceptmap"],
+      ["drug_exposure__medication_request", "drug_exposure__medication_statement", "drug_exposure__medication_administration", "drug_exposure__medication_dispense", "drug_exposure__immunization"],
       "drug_exposure_omop",
     ],
   ];
+  const SERVER_FILE = "https://fhir4ds-terminology-demo-server.hf.space/athena/concept-map/2026.11.16.1.parquet";
 
   for (const [slug, views, query] of OMOP_SAMPLES) {
-    it(`${slug}: every label is a sql-name and unique, the Query is last and depends on exactly the View labels its SQL names`, () => {
+    it(`${slug}: every label is a sql-name and unique, the Query is last and depends on exactly the nodes its SQL names`, () => {
       const document = JSON.parse(readFileSync(path.join(samplesDir, slug, "compose.json"), "utf8")) as unknown;
       expect(isComposeDocument(document)).toBe(true);
       const doc = document as ComposeDocument;
       expect(doc.compose).toBe(3);
       expect(validateComposeDocument(doc)).toBeNull();
-      expect(doc.nodes.map((n) => n.label)).toEqual([...views, query]);
+      expect(doc.nodes.map((n) => n.label)).toEqual([...views, "dataset_conceptmap", "omop_conceptmap", query]);
       for (const node of doc.nodes) expect(node.label, node.label).toMatch(SQL_NAME);
       const last = doc.nodes.at(-1)!;
       if (!isQueryNode(last)) throw new Error(`${slug}: the last node is not a Query`);
       const entry: ComposeQueryNode = last;
-      expect(entry.dependsOn).toEqual(views);
+      expect(entry.dependsOn).toEqual([...views, "omop_conceptmap"]);
       // The SQL names its views by LABEL — the schema-qualified form is gone.
       expect(entry.sql).not.toMatch(/\bomop\s*\./i);
       for (const label of views) expect(entry.sql, label).toContain(`"${label}"`);
       for (const node of doc.nodes.slice(0, -1)) {
+        if (node.label === "omop_conceptmap") {
+          // R23: a QUERY under the former View's label, reading the pinned server file, built on the dataset View.
+          if (!isQueryNode(node)) throw new Error(`${slug}: omop_conceptmap is not a Query`);
+          expect(node.dependsOn).toEqual(["dataset_conceptmap"]);
+          expect(node.resource).toBe("https://example.org/SQLQuery/omop_conceptmap");
+          expect(node.sql).toContain(`read_parquet('${SERVER_FILE}')`);
+          expect(node.sql).toContain("ANTI JOIN server_map ON");
+          expect(node.sql.split("read_parquet(").length - 1, "exactly one remote read").toBe(1);
+          continue;
+        }
         if (!isViewNode(node)) throw new Error(`${slug}: ${node.label} is not a View`);
         expect((node.viewDefinition.select as unknown[]).length).toBeGreaterThan(0);
         expect(node.resource).toBe(`https://example.org/ViewDefinition/${node.label}`);
       }
+      // The provenance block: the pinned file, and the ONE node that reads it (composeRemoteReads is a lookup, not a scan).
+      expect(doc.sources).toEqual([
+        { url: SERVER_FILE, release: "2026.11.16.1", md5: "be0e4f71defd4840575c0a7f58c3e516", row_count: 3345294, size_bytes: 26997271, used_by: ["omop_conceptmap"] },
+      ]);
+      expect(composeRemoteReads(doc)).toEqual({ omop_conceptmap: [SERVER_FILE] });
     });
   }
+
+  it("a sources block is validated: a bad URL, a bad md5, or a label that is not a node is refused, naming the place", () => {
+    const good = { url: "https://example.org/map.parquet", release: "1", md5: "0123456789abcdef0123456789abcdef", row_count: 1, size_bytes: 1, used_by: ["patients"] };
+    expect(validateComposeDocument(doc({ sources: [good] }))).toBeNull();
+    expect(validateComposeDocument(doc({ sources: [{ ...good, url: "http://example.org/a.parquet" }] }))).toBe(
+      "sources[0].url must be an HTTPS file URL.",
+    );
+    expect(validateComposeDocument(doc({ sources: [{ ...good, md5: "abc" }] }))).toBe("sources[0].md5 must be 32 lowercase hex digits.");
+    expect(validateComposeDocument(doc({ sources: [{ ...good, used_by: ["nope"] }] }))).toBe(
+      'sources[0].used_by names "nope", which is not a node of this composition.',
+    );
+    expect(validateComposeDocument(doc({ sources: [{ ...good, row_count: 1.5 }] }))).toBe("sources[0].row_count must be a positive integer.");
+    expect(validateComposeDocument(doc({ sources: "nope" } as unknown as Partial<ComposeDocument>))).toBe(
+      "sources must be an array of the files this composition reads beyond its resources.",
+    );
+    expect(composeRemoteReads(doc({ sources: [good] }))).toEqual({ patients: ["https://example.org/map.parquet"] });
+    expect(composeRemoteReads(doc())).toEqual({});
+    // A v3 document round-trips with its sources: the migration hands it back as it is.
+    const migrated = migrateComposeDocument(JSON.parse(JSON.stringify(doc({ sources: [good] }))));
+    if (!migrated) throw new Error("a v3 document did not migrate to itself");
+    expect(migrated.sources).toEqual([good]);
+  });
 
   it("no gallery sample is an OMOP Library: every vdUrl is a compose.json or a ViewDefinition", () => {
     for (const sample of SAMPLES) {
