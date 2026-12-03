@@ -1096,4 +1096,52 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(page.getByTestId("sqlquery-add-menu")).toHaveCount(0);
     expect(await focused()).toBe("sqlquery-add");
   });
+
+  test("32: a document I make invalid in the JSON view is refused BEFORE anything runs, and the refusal names MY node (CR-32, RV-A4-07)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await firstRun(page)).toBe("ok");
+    await expect(tableRows(page).first()).toBeVisible({ timeout: STEP_TIMEOUT });
+
+    // The entry Query's JSON view is the one way left to author a shape the rules refuse.
+    const refuseThroughJson = async (bad: Record<string, unknown>, expected: RegExp) => {
+      await entryTab(page).click();
+      await page.getByTestId("sqlquery-mode-json").click();
+      const json = page.getByTestId("sqlquery-view-editor");
+      const current = JSON.parse(await json.inputValue()) as Record<string, unknown>;
+      const before = Number(await runSeq(page));
+      await json.fill(JSON.stringify({ ...current, ...bad }, null, 2));
+      // The run lands as FAILED and names the node the tab is on — not another one.
+      await expect.poll(async () => Number(await runSeq(page)), { timeout: STEP_TIMEOUT }).toBe(before + 1);
+      await expect(runLine(page)).toHaveAttribute("data-status", "failed");
+      await expect(runLine(page)).toHaveAttribute("data-target", ENTRY);
+      await expect(line(page)).toHaveText(new RegExp(`^Query ${ENTRY} could not run — see Diagnostics\\. The table shows \\d+ rows? from the last successful run of Query ${ENTRY}\\.$`));
+      await expect(page.getByTestId("sqlquery-generate-error")).toContainText("ComposeDocumentInvalid");
+      await expect(page.getByTestId("sqlquery-generate-error")).toContainText(expected);
+      // Refused before anything ran: no planner call, no CREATE, nothing executed — and the footer says whose
+      // rows the table still shows (the last successful run of the same node).
+      await reveal(page);
+      expect(await status(page, "generate")).toBe("failed");
+      expect(await status(page, "create")).toBe("not_run");
+      expect(await status(page, "execute")).toBe("not_run");
+      await expect(report(page)).toContainText("planner calls: 0");
+      // The node keeps its name and the refused text stays where I wrote it.
+      await expect(entryTab(page)).toHaveCount(1);
+      expect(JSON.parse(await json.inputValue())).toMatchObject(bad);
+      await page.getByTestId("sqlquery-out-tab-table").click();
+      expect(await tableRows(page).count()).toBeGreaterThan(0);
+      await entryTab(page).click();
+    };
+
+    await refuseThroughJson({ sql: "" }, new RegExp(`nodes\\[2\\] \\("${ENTRY}"\\)\\.sql must be a non-empty SQL body`));
+    // Repaired in the same view: the node runs again, and what it answers is its own.
+    const json = page.getByTestId("sqlquery-view-editor");
+    const repaired = JSON.parse(await json.inputValue()) as Record<string, unknown>;
+    await json.fill(JSON.stringify({ ...repaired, sql: "SELECT count(*) AS n FROM reports" }, null, 2));
+    await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: STEP_TIMEOUT });
+    await expect(line(page)).toHaveText(/^Query reports_with_demographics · 1 row · ran [\d.]+ s$/);
+
+    // A dependency label that is not a label: the same refusal, the same node.
+    await refuseThroughJson({ sql: "SELECT count(*) AS n FROM reports", dependsOn: [""] }, new RegExp(`nodes\\[2\\] \\("${ENTRY}"\\)\\.dependsOn must be an array of labels`));
+  });
 });
