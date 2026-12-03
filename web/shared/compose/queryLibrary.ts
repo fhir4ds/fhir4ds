@@ -23,7 +23,7 @@
  * real Python parser accepts what `queryLibraryJson` writes.
  */
 
-import { SQL_NAME, SQLQUERY_PROFILE, composeName, composeQueryLibrary, resourceForLabel, sqlNameFrom, type ComposeDocument, type ComposeQueryNode } from "./composeDocument";
+import { SQL_NAME, SQLQUERY_PROFILE, composeName, composeQueryLibrary, renameComposeNode, sqlNameFrom, type ComposeDocument, type ComposeQueryNode } from "./composeDocument";
 
 /** The JSON text a Query's JSON tab shows: its `sql-query` entry Library, pretty-printed. */
 export function queryLibraryJson(node: ComposeQueryNode, doc: ComposeDocument): string {
@@ -151,14 +151,7 @@ export function applyQueryLibrary(doc: ComposeDocument, node: ComposeQueryNode, 
   node.sql = value.sql;
   node.dependsOn = [...value.dependsOn];
   const next = value.label;
-  if (next !== null && next !== node.label) {
-    const before = node.label;
-    node.label = next;
-    node.resource = resourceForLabel(node, next);
-    for (const other of doc.nodes) {
-      if (other !== node && other.kind === "query") other.dependsOn = other.dependsOn.map((l) => (l === before ? next : l));
-    }
-  }
+  if (next !== null && next !== node.label) renameComposeNode(doc, node, next);
 }
 
 /**

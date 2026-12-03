@@ -1,0 +1,134 @@
+/**
+ * runComposerNode — the Cleanroom's transport from a composition node to the
+ * engine (release 0.0.28, R21/R24). The node surface (today the Cleanroom's
+ * own `SqlQueryPane`; next the shared pane of `@fhir4ds/compose-ui`) hands it
+ * the document, the node to run and the session's MeasureReports, and gets
+ * back ONE envelope: the shared three steps, plus every diagnostic of the run.
+ * It never touches React and never builds SQL: the worker does the staging.
+ *
+ * What the Cleanroom adds to a composition run, in one place:
+ *
+ *  - **The per-View source rule** (`composeSourcePlan`). The Cleanroom has two
+ *    tables, so every View of the document STATES which one it reads
+ *    (`source`: `dataset` = the persistent `resources` table, `measureReports`
+ *    = the table staged from the session's MeasureReports). A View without a
+ *    source is refused before anything runs — never defaulted. The SAME
+ *    function is applied at the worker boundary (`compose_sqlquery`), so the
+ *    rule has one definition.
+ *  - **Absent MeasureReports are a failure, never an empty table** (plan
+ *    §5.3, INV-4): a run that reads them fails with a diagnostic naming the
+ *    cause (`measure_reports_missing`).
+ *  - **Stale MeasureReports are a warning**: the run succeeds and the envelope
+ *    carries a `warning` diagnostic naming the evaluation's time
+ *    (`measure_reports_stale`), with `reports.stale` for a banner.
+ *  - **A request that throws, or answers something that is not an envelope, is
+ *    a typed failure** of THIS run (`worker_error`) — never a silent empty
+ *    result and never the previous run's steps (REV-103).
+ */
+
+import { composeNodeDependencies, isViewNode, type ComposeDocument, type ComposeNode } from "../../../shared/compose/composeDocument";
+import { composeFailure, composeTargetOfNode } from "../../../shared/compose/composeSteps";
+import { thrownRun } from "../../../shared/compose/composeReport";
+import type { NodeTarget } from "../../../shared/compose/composeSteps";
+import { readMeasureReportsRequest, type ComposeSqlQueryResult, type MeasureReportsRequest, type ReportsProvenance } from "./protocol";
+
+/** The Cleanroom's two tables, as a composition's Views name them. */
+export const DATASET_TABLE = "resources";
+export const COMPOSE_REPORTS_TABLE = "__cleanroom_compose_reports";
+
+export type ComposeSourcePlan =
+  | { ok: true; /** canonical → the table that View is created over (the Views the node reaches). */ tables: Record<string, string>; /** Some View of the document reads the session's MeasureReports. */ readsReports: boolean }
+  | { ok: false; message: string };
+
+/**
+ * Which table each View of a run reads, and whether the run needs the
+ * session's MeasureReports — the Cleanroom's source rule, for the node
+ * `node` (undefined: the document is checked alone).
+ */
+export function composeSourcePlan(doc: ComposeDocument, node: ComposeNode | undefined): ComposeSourcePlan {
+  const tables: Record<string, string> = {};
+  for (const [i, other] of doc.nodes.entries()) {
+    if (isViewNode(other) && other.source === undefined) {
+      return { ok: false, message: `nodes[${i}] ("${other.label}") must say which table it reads: source "dataset" (the loaded resources) or "measureReports" (the CQL output).` };
+    }
+  }
+  const deps = node ? composeNodeDependencies(node, doc) : {};
+  for (const canonical of Object.keys(deps)) {
+    const owner = doc.nodes.find((n) => n.resource === canonical);
+    if (owner && isViewNode(owner)) tables[canonical] = owner.source === "measureReports" ? COMPOSE_REPORTS_TABLE : DATASET_TABLE;
+  }
+  return { ok: true, tables, readsReports: doc.nodes.some((v) => isViewNode(v) && v.source === "measureReports") };
+}
+
+/** What a run says about the session's MeasureReports. */
+export interface ComposerNodeInput {
+  /** The session's MeasureReports — what `measureReports` views read; null when the measure was never evaluated. */
+  measureReports: Array<Record<string, unknown>> | null;
+  /** Where those reports came from; null when the measure was never evaluated. */
+  reportsProvenance: ReportsProvenance | null;
+}
+
+/** The worker request function (`workerRequest`): resolves with the worker's answer for one message. */
+export type ComposerRequest = (msg: Record<string, unknown>) => Promise<unknown>;
+
+export const STALE_REPORTS_CODE = "measure_reports_stale";
+export const MISSING_REPORTS_CODE = "measure_reports_missing";
+export const WORKER_ERROR_CODE = "worker_error";
+
+/** The sentence of the stale-reports warning: the run it came from, by its evaluation time. */
+export function staleReportsMessage(evaluatedAt: string | undefined): string {
+  const at = evaluatedAt ? new Date(evaluatedAt).toLocaleTimeString() : "an earlier evaluation";
+  return `MeasureReports are from the evaluation at ${at} — the CQL or the dataset changed since. Re-evaluate the measure to refresh them.`;
+}
+
+/**
+ * Run ONE node of a composition through the worker's `compose_sqlquery` and
+ * normalize the answer into the envelope the node surface shows.
+ */
+export async function runComposerNode(
+  document: ComposeDocument,
+  target: NodeTarget,
+  input: ComposerNodeInput,
+  request: ComposerRequest,
+  compositionId: string,
+): Promise<ComposeSqlQueryResult> {
+  const node = document.nodes[target.index];
+  const nodeLabel = node ? node.label : `nodes[${target.index}]`;
+  const composeTarget = composeTargetOfNode(node ?? { kind: "view" });
+  const failure = (code: string, message: string, reports?: { missing: boolean; stale: boolean; evaluated_at?: string }) =>
+    composeFailure({ stop_after: "execute", wheel: "", engine_generation: 0, error_type: "ComposeRequestInvalid", code, message, reports, target: composeTarget, target_label: nodeLabel });
+
+  const measureReports: MeasureReportsRequest = { reports: input.measureReports, provenance: input.reportsProvenance };
+  const checked = readMeasureReportsRequest(measureReports);
+  if (typeof checked === "string") return failure("compose_request_invalid", checked);
+
+  let answer: unknown;
+  try {
+    answer = await request({ type: "compose_sqlquery", compose: document, stop_after: "execute", target, composition_id: compositionId, measure_reports: measureReports });
+  } catch (e) {
+    return thrownRun(null, composeTarget, nodeLabel, e instanceof Error ? e.message : String(e)) as ComposeSqlQueryResult;
+  }
+  // A handler that threw answers { ok: false, error } with no envelope: say that, not "undefined is not valid JSON".
+  if (typeof answer !== "object" || answer === null || (answer as { ok?: unknown }).ok !== true || typeof (answer as { envelope?: unknown }).envelope !== "string") {
+    const detail = typeof answer === "object" && answer !== null && typeof (answer as { error?: unknown }).error === "string" ? (answer as { error: string }).error : "the engine worker did not answer this run";
+    return thrownRun(null, composeTarget, nodeLabel, detail) as ComposeSqlQueryResult;
+  }
+  let env: ComposeSqlQueryResult;
+  try {
+    env = JSON.parse((answer as { envelope: string }).envelope) as ComposeSqlQueryResult;
+  } catch (e) {
+    return thrownRun(null, composeTarget, nodeLabel, `the engine worker's answer is not JSON: ${e instanceof Error ? e.message : String(e)}`) as ComposeSqlQueryResult;
+  }
+  if (typeof env !== "object" || env === null || !env.steps || !Array.isArray(env.diagnostics)) {
+    return thrownRun(null, composeTarget, nodeLabel, "the engine worker's answer is not a run envelope") as ComposeSqlQueryResult;
+  }
+  // Stale reports are a warning OF THE RUN: the node surface shows diagnostics, so the banner's sentence is one.
+  if (env.reports?.stale && !env.reports.missing && !env.diagnostics.some((d) => d.code === STALE_REPORTS_CODE)) {
+    env = { ...env, diagnostics: [...env.diagnostics, { code: STALE_REPORTS_CODE, severity: "warning", message: staleReportsMessage(env.reports?.evaluated_at) }] };
+  }
+  // Absent reports are a failure WITH a diagnostic naming the cause — whatever the worker said.
+  if (env.reports?.missing && !env.diagnostics.some((d) => d.code === MISSING_REPORTS_CODE)) {
+    env = { ...env, ok: false, diagnostics: [...env.diagnostics, { code: MISSING_REPORTS_CODE, severity: "error", message: "No MeasureReports in this session — evaluate the measure first." }] };
+  }
+  return env;
+}

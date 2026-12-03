@@ -28,18 +28,13 @@ import type {
 } from "../lib/protocol";
 import { readMeasureReportsRequest, type MeasureReportsRequest } from "../lib/protocol";
 import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
-import {
-  composeNodeDependencies,
-  composeNodeLibrary,
-  isViewNode,
-  validateComposeDocument,
-  type ComposeDocument,
-} from "../../../shared/compose/composeDocument";
+import { composeNodeDependencies, composeNodeLibrary, validateComposeDocument, type ComposeDocument } from "../../../shared/compose/composeDocument";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
 import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget } from "../../../shared/compose/composeSteps";
 import { readNodeTarget } from "../lib/protocol";
+import { COMPOSE_REPORTS_TABLE, MISSING_REPORTS_CODE, composeSourcePlan } from "../lib/composeRun";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -683,10 +678,6 @@ json.dumps(result)
   return JSON.parse(out) as ViewSqlResult;
 }
 
-/** Temp table holding the session MeasureReports for a composition run (re-staged on every run that needs it). */
-const COMPOSE_REPORTS_TABLE = "__cleanroom_compose_reports";
-/** The session's persistent dataset table (created at engine init). */
-const DATASET_TABLE = "resources";
 
 /** Hand a Python snippet plus its globals to Pyodide; returns its last expression. */
 const runPython: RunPython = (code, globals) => {
@@ -763,29 +754,18 @@ async function composeAndRun(
   // TypeError in the worker and never an empty reports table.
   const requested = readMeasureReportsRequest(measureReports);
   if (typeof requested === "string") return failure("ComposeRequestInvalid", "compose_request_invalid", requested);
-  // Every View of the DOCUMENT must SAY which table it reads (`source`); a view without one is
-  // refused before anything runs — never defaulted. The tables map covers the Views the ACTIVE
-  // node reaches (its dependency map); each reads the dataset table or the session's reports.
-  const tables: Record<string, string> = {};
-  for (const [i, other] of doc.nodes.entries()) {
-    if (isViewNode(other) && other.source === undefined) {
-      return failure(
-        "ComposeSourceMissing",
-        "compose_invalid",
-        `nodes[${i}] ("${other.label}") must say which table it reads: source "dataset" (the loaded resources) or "measureReports" (the CQL output).`,
-      );
-    }
-  }
+  // Every View of the DOCUMENT must SAY which table it reads (`source`) — the Cleanroom's
+  // source rule, defined once in `composeSourcePlan` (lib/composeRun.ts) and applied here, at the
+  // worker boundary, exactly as the transport that feeds a node to this handler does.
+  const plan = composeSourcePlan(doc, node);
+  if (!plan.ok) return failure("ComposeSourceMissing", "compose_invalid", plan.message);
+  const tables = plan.tables;
   const deps = composeNodeDependencies(node, doc);
-  for (const canonical of Object.keys(deps)) {
-    const owner = doc.nodes.find((n) => n.resource === canonical);
-    if (owner && isViewNode(owner)) tables[canonical] = owner.source === "measureReports" ? COMPOSE_REPORTS_TABLE : DATASET_TABLE;
-  }
-  const needsReports = doc.nodes.some((v) => isViewNode(v) && v.source === "measureReports");
+  const needsReports = plan.readsReports;
   if (needsReports && !requested.provenance) {
     return failure(
       "MeasureReportsMissing",
-      "measure_reports_missing",
+      MISSING_REPORTS_CODE,
       "No MeasureReports in this session — evaluate the measure first. (A view of this composition reads them; an empty table is never staged in their place.)",
       { missing: true, stale: false },
     );
