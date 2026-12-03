@@ -1,14 +1,14 @@
 /**
  * "How this ran" — the three steps of a composition run as INFORMATION
  * (feature plan §6.7 d, Amendment 2): the lines and statuses each app
- * renders inside its Diagnostics tab. ONE copy of the wording and of the
- * rule, so both apps say the same thing for the same envelope.
+ * renders under its SQL tab. ONE copy of the wording and of the rule, so
+ * both apps say the same thing for the same envelope.
  *
  * This is NOT a diagnostic list: nothing here is an error or a warning, and
- * nothing here enters `envelope.diagnostics` (the Diagnostics tab's count
- * reads that list only). A warning that IS a diagnostic — a retired view
- * that could not be dropped — stays in the diagnostics list above this
- * section; here it is only counted in `dropped:`.
+ * nothing here enters `envelope.diagnostics` (the notice block in the
+ * results reads that list only). A warning that IS a diagnostic — a retired
+ * view that could not be dropped — stays in the notice block above the
+ * table; here it is only counted in `dropped:`.
  *
  * Vocabulary (plan §6.9 b): a node is a View or a Query — never SQLQuery,
  * SQLView or ViewDefinition as a label the UI writes.

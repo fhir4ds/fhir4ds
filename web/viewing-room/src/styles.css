@@ -1109,7 +1109,7 @@ button.compose-export:hover {
   overflow: hidden;
 }
 
-/* "How this ran" (Diagnostics tab, feature plan §6.7 d): information, not a diagnostic. */
+/* "How this ran" (under the SQL tab, feature plan §6.7 d): information, not a diagnostic. */
 .compose-how-it-ran {
   margin-top: 12px;
   padding-top: 8px;

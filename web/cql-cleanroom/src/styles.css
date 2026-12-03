@@ -2305,29 +2305,46 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
 }
 
 /* ---------- SQLQuery composition pane (SqlQueryPane) ---------- */
+/* Bordered tabs joined to the panel (Amendment 6, R17 — the viewing room's
+   R10). The composer strip and the node bar below it are one bordered box:
+   the strip's bottom edge is the bar's top edge. The strip WRAPS onto
+   further rows (R15: no tab hidden, nothing scrolls sideways), so every tab
+   carries the joining line under itself; the ACTIVE tab covers its line with
+   its own opaque background and one extra pixel of padding, on any row. */
 .sqlquery-tabs {
   display: flex;
-  gap: 2px;
+  flex-wrap: wrap;
+  gap: 0 2px;
   flex: none;
-  overflow-x: auto;
-  border-bottom: 1px solid #1c2534;
-  margin-bottom: 6px;
+  overflow: visible;
+  border: 1px solid #232a35;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  padding: 6px 6px 0;
+  box-shadow: inset 0 -1px 0 #232a35;
 }
 .sqlquery-tabs button,
 .sqlquery-output-tabs button {
   background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
   color: #8fa3bf;
   font-size: 12px;
   padding: 5px 9px;
   cursor: pointer;
   white-space: nowrap;
 }
+.sqlquery-tabs button {
+  position: relative;
+  box-shadow: inset 0 -1px 0 #232a35;
+}
 .sqlquery-tabs button.active,
 .sqlquery-output-tabs button.active {
   color: #e6edf3;
-  border-bottom-color: #58a6ff;
+  background: #151a22;
+  border-color: #232a35;
+  padding-bottom: 6px;
 }
 .sqlquery-tabs button:focus-visible,
 .sqlquery-output-tabs button:focus-visible,
@@ -2335,15 +2352,23 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   outline: 2px solid #58a6ff;
   outline-offset: 2px;
 }
+.sqlquery-tabs button:focus-visible,
+.sqlquery-output-tabs button:focus-visible {
+  outline-offset: -2px;
+  z-index: 1;
+}
+/* The node bar completes the composer box the tab strip started (R10). */
 .sqlquery-view-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 6px 12px;
   flex: none;
   font-size: 12px;
   color: #8fa3bf;
-  margin-bottom: 6px;
+  border: 1px solid #232a35;
+  border-radius: 0 0 6px 6px;
+  padding: 6px 8px;
 }
 .sqlquery-view-bar label {
   display: flex;
@@ -2380,18 +2405,24 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   white-space: pre;
   overflow-x: auto;
 }
+/* The results: a bordered box whose strip is joined to its body (R10). */
+/* The canvas fills the editor area (`.editor-area > .pane`); the code and the
+   results share it by the Splitter's ratio (R14), each with a floor: the
+   results keep a header and a few rows, the code a few lines. */
 .sqlquery-output {
   display: flex;
   flex-direction: column;
   flex: 1 1 200px;
-  min-height: 160px;
-  margin-top: 8px;
+  min-height: 120px;
+  border: 1px solid #232a35;
+  border-radius: 6px;
 }
 .sqlquery-output-tabs {
   display: flex;
   gap: 2px;
   flex: none;
-  border-bottom: 1px solid #1c2534;
+  padding: 6px 6px 0;
+  box-shadow: inset 0 -1px 0 #232a35;
 }
 .sqlquery-output-body {
   flex: 1;
@@ -2404,14 +2435,32 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   font-size: 11px;
   white-space: pre;
 }
-.sqlquery-diagnostics {
+/* The notice block in the results (R17): every error and warning of the last
+   run, above the table — one row per diagnostic, severity · code — message,
+   the card's left edge in the severity's colour. A clean run shows no block. */
+.sqlquery-notice {
   list-style: none;
-  margin: 4px 0;
-  padding-left: 6px;
+  margin: 0 0 6px;
+  padding: 0;
   font-size: 12px;
 }
-.sqlquery-diagnostics .pane-error {
-  margin: 2px 0;
+.sqlquery-notice[data-testid][role="status"] {
+  border-left: 3px solid #d29922;
+}
+.sqlquery-notice[data-testid][role="alert"] {
+  border-left: 3px solid #f85149;
+}
+.sqlquery-notice li {
+  padding: 5px 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sqlquery-notice .pane-error {
+  margin: 0;
+}
+.sqlquery-notice .sqlquery-warning {
+  color: #d29922;
+  padding: 6px 12px;
 }
 /* The table keeps the rows of an earlier, successful run after a failed one: it says so (REV-104). */
 .sqlquery-stale-rows {
@@ -2516,6 +2565,20 @@ button.sqlquery-depends-item:focus-visible {
 
 button.sqlquery-depends-item[aria-selected="true"] {
   background: rgba(88, 166, 255, 0.1);
+}
+
+/* The "+N more" row (R15): an option of the list, styled as the offer it is. */
+.sqlquery-pane button.sqlquery-depends-item.sqlquery-depends-more {
+  color: #58a6ff;
+  font-weight: 600;
+}
+
+/* Many dependencies name a long row: it gives its line back and keeps its own (R15). */
+.sqlquery-pane button.sqlquery-depends {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sqlquery-add-hint {
@@ -2659,7 +2722,7 @@ button.sqlquery-depends[aria-expanded="true"] {
   margin-left: 4px;
 }
 
-/* "How this ran" (Diagnostics tab, feature plan §6.7 d): information, not a diagnostic. */
+/* "How this ran" (under the SQL tab, feature plan §6.7 d): information, not a diagnostic. */
 .compose-how-it-ran {
   margin-top: 12px;
   padding-top: 8px;

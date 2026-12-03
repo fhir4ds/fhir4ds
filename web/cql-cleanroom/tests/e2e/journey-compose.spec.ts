@@ -14,9 +14,17 @@
  * Amendment 4 ("one canvas", ported from the viewing room): every tab is a
  * View or a Query; NO Run button — a tab change or an edit runs the active
  * node by itself; the run's status is one line in the results FOOTER
- * (`compose-status`, `data-run-seq`). The steps and the counters live in the
- * Diagnostics tab ("How this ran", always rendered, hidden by the tab):
- * every read of them is preceded by `reveal(page)`.
+ * (`compose-status`, `data-run-seq`). The steps and the counters live under the
+ * SQL tab ("How this ran", always rendered, hidden by the tab): every read
+ * of them is preceded by `reveal(page)`.
+ *
+ * Amendment 6 (owner feedback 2026-12-03 — the viewing room's canvas, ported):
+ * there is NO Diagnostics tab and no composition header; every error and
+ * warning of the last run is the notice block above the table. The boundary
+ * between the code and the results is resizable (drag or arrow keys); the
+ * tab strip wraps instead of scrolling sideways; the Depends-on picker caps
+ * its list with a "+N more" row; SQL | JSON is one editor and never shows
+ * nothing.
  */
 
 import { expect, test, type Page } from "@playwright/test";
@@ -31,7 +39,7 @@ import { importBundleResources } from "./dataset";
 const STEP_TIMEOUT = 120_000;
 const pane = (page: Page) => page.getByTestId("sqlquery-pane");
 const report = (page: Page) => page.getByTestId("compose-cache-report");
-/** A step's status row lives in the Diagnostics tab (always rendered; the tab only hides it). */
+/** A step's status row lives under the SQL tab (always rendered; the tab only hides it). */
 const status = (page: Page, step: "generate" | "create" | "execute") =>
   page.getByTestId(`compose-step-${step}`).getAttribute("data-status");
 const runLine = (page: Page) => page.getByTestId("compose-status");
@@ -39,8 +47,16 @@ const line = (page: Page) => page.getByTestId("compose-status-line");
 /** The starter's Query — the composition's entry (its last node). */
 const ENTRY = "reports_with_demographics";
 const entryTab = (page: Page) => page.getByTestId(`sqlquery-tab-query-${ENTRY}`);
-/** Open the Diagnostics tab, where the steps and the counters live. */
-const reveal = (page: Page) => page.getByTestId("sqlquery-out-tab-diagnostics").click();
+/** Open the SQL tab, where the steps and the counters live. */
+const reveal = (page: Page) => page.getByTestId("sqlquery-out-tab-sql").click();
+/** The notice block above the table: every error or warning of the last run (never rendered on a clean run). */
+const notice = (page: Page) => page.getByTestId("sqlquery-diagnostics");
+/** No Diagnostics tab exists any more (Amendment 6): neither by test id, nor by name. */
+const noDiagnosticsTab = (page: Page) =>
+  Promise.all([
+    expect(page.getByTestId("sqlquery-out-tab-diagnostics")).toHaveCount(0),
+    expect(pane(page).getByRole("tab", { name: /Diagnostics/i })).toHaveCount(0),
+  ]);
 const tab = (page: Page, label: string) => page.getByTestId(`sqlquery-tab-view-${label}`);
 const tableRows = (page: Page) => page.getByTestId("sqlquery-table").locator("tbody tr");
 
@@ -202,14 +218,16 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     expect(sql).toContain("'Patient'");
   });
 
-  test("3: after I run, the Diagnostics tab shows each step's own result; the table has one row per reported patient (CR-3)", async ({ page }) => {
+  test("3: after I run, the SQL tab shows each step's own result; the table has one row per reported patient (CR-3, reworded: no Diagnostics tab)", async ({ page }) => {
     await evaluatedWorkspace(page);
     await addComposition(page);
 
     // The canvas runs the entry Query by itself when it opens: that is the first run.
     expect(await firstRun(page)).toBe("ok");
     expect(await status(page, "generate")).toBe("ok");
-    const chrome = (await page.locator('[data-testid="sqlquery-tabs"], [data-testid="sqlquery-view-bar"], .sqlquery-pane .pane-header').allInnerTexts()).join(" ");
+    const chrome = (await page.locator('[data-testid="sqlquery-tabs"], [data-testid="sqlquery-view-bar"]').allInnerTexts()).join(" ");
+    await noDiagnosticsTab(page);
+    await expect(pane(page).getByRole("heading", { name: "Composition" })).toHaveCount(0);
     expect(chrome).not.toMatch(/SQLView|SQLQuery|ViewDefinition|\bVD\b/);
     expect(await status(page, "create")).toBe("ok");
     expect(await status(page, "execute")).toBe("ok");
@@ -220,7 +238,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(page.getByTestId("compose-step-execute")).toHaveText(`③ Execute — ok · ${(await reportsCount(page))!} rows · Query ${ENTRY}`);
     await expect(line(page)).toHaveText(new RegExp(`^Query ${ENTRY} · ${(await reportsCount(page))!} rows · ran [\\d.]+ s$`));
 
-    // A run never moves me off the tab I am reading (Diagnostics, above): the table is one click away.
+    // A run never moves me off the tab I am reading (SQL, above): the table is one click away.
     await page.getByTestId("sqlquery-out-tab-table").click();
     await expect(tableRows(page).first()).toBeVisible({ timeout: STEP_TIMEOUT });
     const ids = await page.getByTestId("sqlquery-table").locator("tbody tr td:first-child").allInnerTexts();
@@ -254,7 +272,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     expect(await status(page, "execute")).toBe("not_run");
     await expect(page.getByTestId("sqlquery-reports-missing")).toContainText("evaluate the measure first");
     await expect(page.getByTestId("sqlquery-table")).toHaveCount(0);
-    await expect(line(page)).toHaveText(`Query ${ENTRY} could not run — see Diagnostics`);
+    await expect(line(page)).toHaveText(`Query ${ENTRY} could not run`);
     await reveal(page);
     await expect(report(page)).toContainText("planner calls: 0");
   });
@@ -286,7 +304,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await setSql(page, "SELECT r.* FROM reports r LEFT JOIN resources p ON p.patient_ref = r.patient_id");
     expect(await runStep(page, "create")).toBe("failed");
     expect(await status(page, "execute")).toBe("not_run");
-    await expect(line(page)).toContainText("could not run — see Diagnostics");
+    await expect(line(page)).toContainText("could not run");
     await expect(page.getByTestId("sqlquery-diagnostics")).toContainText("label='resources'", { timeout: 30_000 });
     // The dataset is still there: its tree in the Tests drawer is intact.
     await page.click("[data-testid=nav-toggle-tests]");
@@ -343,7 +361,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(page.getByTestId("sqlquery-diagnostics")).toContainText("no_such_column");
     expect(await status(page, "generate")).toBe("ok");
     expect(await status(page, "create")).toBe("ok");
-    await expect(line(page)).toHaveText(/^Query reports_with_demographics could not run — see Diagnostics(\.|$)/);
+    await expect(line(page)).toHaveText(/^Query reports_with_demographics could not run(\.|$)/);
   });
 
   test("11: duplicate labels are refused, naming the name — at the input, so no run ever carries one", async ({ page }) => {
@@ -749,7 +767,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(runLine(page)).toHaveAttribute("data-target", "reports");
   });
 
-  test("22: the steps are hidden until I open Diagnostics; a clean run counts zero diagnostics (CR-22)", async ({ page }) => {
+  test("22: there is no Diagnostics tab; the steps are hidden until I open SQL; a clean run shows no notice block at all (CR-22, reworded)", async ({ page }) => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     expect(await firstRun(page)).toBe("ok");
@@ -765,18 +783,18 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(page.getByTestId("sqlquery-create-list")).toBeHidden();
     await expect(page.locator("button.sqlquery-step")).toHaveCount(0);
     await expect(runLine(page)).toBeVisible();
-    await expect(page.getByTestId("sqlquery-diagnostics")).toHaveCount(0);
-    await expect(page.getByTestId("sqlquery-out-tab-diagnostics")).toHaveText("Diagnostics");
+    await expect(notice(page)).toHaveCount(0);
+    await noDiagnosticsTab(page);
 
-    // In Diagnostics: the three steps in order; nothing of it is a diagnostic.
+    // Under SQL: the three steps in order; nothing of it is a diagnostic.
     await reveal(page);
     await expect(page.getByTestId("compose-how-it-ran")).toBeVisible();
     const y = async (id: string) => (await page.getByTestId(id).boundingBox())!.y;
     expect(await y("compose-step-generate")).toBeLessThan(await y("compose-step-create"));
     expect(await y("compose-step-create")).toBeLessThan(await y("compose-step-execute"));
     await expect(report(page)).toContainText("First run · 0 reused · 2 regenerated + query · planner calls: 1 · CREATE statements: 2 · dropped: 0");
-    await expect(page.getByTestId("sqlquery-diagnostics")).toHaveCount(0);
-    await expect(page.getByTestId("sqlquery-out-tab-diagnostics")).toHaveText("Diagnostics");
+    await expect(notice(page)).toHaveCount(0);
+    expect(await page.locator("body").innerText()).not.toMatch(/No diagnostics/);
   });
 
   test("23: a view that cannot run tells me which view and why; the last good table stays (CR-23)", async ({ page }) => {
@@ -794,7 +812,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(runLine(page)).toHaveAttribute("data-status", "failed");
     await expect(runLine(page)).toHaveAttribute("data-target", "patients");
     await expect(line(page)).toHaveText(
-      `View patients could not run — see Diagnostics. The table shows ${goodRows} rows from the last successful run of Query ${ENTRY}.`,
+      `View patients could not run. The table shows ${goodRows} rows from the last successful run of Query ${ENTRY}.`,
     );
     await expect(page.getByTestId("sqlquery-generate-error")).toContainText("label='patients'");
     await expect(page.getByTestId("sqlquery-diagnostics")).toContainText(/not-a-fhir-type/);
@@ -845,7 +863,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(tableRows(page)).toHaveCount(reported);
     // One place, the footer: the failure, then whose the rows are.
     await expect(page.getByTestId("compose-stale-rows")).toHaveCount(0);
-    await expect(line(page)).toHaveText(`View patients could not run — see Diagnostics. The table shows ${reported} rows from the last successful run of Query ${ENTRY}.`);
+    await expect(line(page)).toHaveText(`View patients could not run. The table shows ${reported} rows from the last successful run of Query ${ENTRY}.`);
     await expect(runLine(page)).toHaveAttribute("data-target", "patients");
 
     // A good run clears it.
@@ -883,7 +901,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     // The run whose request throws: the line says the node could not run, and why.
     expect(await nextRun(page, () => page.getByTestId("sqlquery-sql-editor").fill("SELECT 'throw' AS marker"))).toBe("failed");
     await expect(line(page)).toHaveText(
-      `Query ${ENTRY} could not run — see Diagnostics. The table shows ${reported} rows from the last successful run of Query ${ENTRY}.`,
+      `Query ${ENTRY} could not run. The table shows ${reported} rows from the last successful run of Query ${ENTRY}.`,
     );
     await expect(page.getByTestId("sqlquery-error")).toContainText("engine worker stopped on purpose");
     // How this ran is THIS run's: no step of the previous run is left standing as ok, and the node is named.
@@ -1047,7 +1065,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     });
     await evaluatedWorkspace(page);
     await addComposition(page);
-    await expect(line(page)).toHaveText(`Query ${ENTRY} could not run — see Diagnostics`, { timeout: STEP_TIMEOUT });
+    await expect(line(page)).toHaveText(`Query ${ENTRY} could not run`, { timeout: STEP_TIMEOUT });
     await expect(page.getByTestId("sqlquery-error")).toContainText("engine worker stopped on purpose");
     await reveal(page);
     await expect(page.getByTestId("compose-how-it-ran")).not.toContainText("Not run yet");
@@ -1117,7 +1135,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
       await expect.poll(async () => Number(await runSeq(page)), { timeout: STEP_TIMEOUT }).toBe(before + 1);
       await expect(runLine(page)).toHaveAttribute("data-status", "failed");
       await expect(runLine(page)).toHaveAttribute("data-target", ENTRY);
-      await expect(line(page)).toHaveText(new RegExp(`^Query ${ENTRY} could not run — see Diagnostics\\. The table shows \\d+ rows? from the last successful run of Query ${ENTRY}\\.$`));
+      await expect(line(page)).toHaveText(new RegExp(`^Query ${ENTRY} could not run\\. The table shows \\d+ rows? from the last successful run of Query ${ENTRY}\\.$`));
       await expect(page.getByTestId("sqlquery-generate-error")).toContainText("ComposeDocumentInvalid");
       await expect(page.getByTestId("sqlquery-generate-error")).toContainText(expected);
       // Refused before anything ran: no planner call, no CREATE, nothing executed — and the footer says whose
@@ -1145,5 +1163,199 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
 
     // A dependency label that is not a label: the same refusal, the same node.
     await refuseThroughJson({ sql: "SELECT count(*) AS n FROM reports", dependsOn: [""] }, new RegExp(`nodes\\[2\\] \\("${ENTRY}"\\)\\.dependsOn must be an array of labels`));
+  });
+});
+
+/* ---------- Amendment 6 (owner feedback 2026-12-03): the viewing room's canvas, ported (R14–R17) ---------- */
+
+test.describe("SQLQuery composition — the viewing room's canvas, ported (Amendment 6)", () => {
+  /** Add `n` Views with the + menu; the composition grows by `n` tabs. */
+  async function addViews(page: Page, n: number): Promise<void> {
+    for (let i = 0; i < n; i++) {
+      await page.getByTestId("sqlquery-add").click();
+      await page.getByTestId("sqlquery-add-view").click();
+      await expect(page.getByTestId("sqlquery-add-menu")).toHaveCount(0);
+    }
+  }
+  const box = (locator: ReturnType<Page["getByTestId"]>) => locator.evaluate((e) => e.getBoundingClientRect().height);
+  const boundary = (page: Page) => page.getByRole("separator", { name: "Resize code and output (arrow keys)" });
+  const strip = (page: Page) => page.getByTestId("sqlquery-tabs");
+  const tabs = (page: Page) => strip(page).locator('[role="tab"]');
+
+  test("33: when a run fails I read why in the results, above the table — there is no Diagnostics tab and no header over the tabs; the steps are under SQL (R17)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await firstRun(page)).toBe("ok");
+    // The canvas has no composition header, and no Diagnostics tab anywhere in it.
+    await expect(pane(page).getByRole("heading", { name: "Composition" })).toHaveCount(0);
+    await noDiagnosticsTab(page);
+    await expect(page.getByTestId("sqlquery-out-tab-table")).toBeVisible();
+    await expect(page.getByTestId("sqlquery-out-tab-sql")).toBeVisible();
+    // A clean run shows no notice block and never the words "No diagnostics".
+    await expect(notice(page)).toHaveCount(0);
+    expect(await pane(page).innerText()).not.toMatch(/No diagnostics/);
+
+    // Break the SQL: the reason is in the results, above the table, with its severity.
+    await setSql(page, "SELECT no_such_column FROM reports r");
+    expect(await runOn(page, "sql")).toBe("failed");
+    await expect(notice(page)).toBeVisible();
+    await expect(notice(page)).toHaveJSProperty("role", "alert");
+    await expect(notice(page).getByTestId("sqlquery-notice-row").first()).toHaveAttribute("data-severity", "error");
+    await expect(notice(page)).toContainText(/error/i);
+    await expect(notice(page)).toContainText("no_such_column");
+    // It sits above the table, in the results box; the last good rows are still there.
+    expect((await notice(page).boundingBox())!.y).toBeLessThan((await page.getByTestId("sqlquery-table").boundingBox())!.y);
+    expect((await notice(page).boundingBox())!.y).toBeGreaterThan((await page.getByTestId("sqlquery-output").boundingBox())!.y);
+    await expect(tableRows(page).first()).toBeVisible();
+    await expect(line(page)).toHaveText(new RegExp(`^Query ${ENTRY} could not run\\. The table shows \\d+ rows from the last successful run of (Query|View) [a-z_]+\\.$`));
+    await noDiagnosticsTab(page);
+    // The steps are under SQL: execute failed there, and nothing is styled as a diagnostic.
+    await reveal(page);
+    expect(await status(page, "execute")).toBe("failed");
+    await expect(page.getByTestId("compose-how-it-ran")).toBeVisible();
+  });
+
+  test("34: I can resize the code versus the results — drag the boundary, or press the arrow keys on it (R14)", async ({ page }) => {
+    // A window with room: the canvas has the editor area to itself, above the console.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await firstRun(page)).toBe("ok");
+    const handle = boundary(page);
+    await expect(handle).toBeVisible();
+    const code = page.getByTestId("sqlquery-sql-editor");
+    const output = page.getByTestId("sqlquery-output");
+    const before = await box(code);
+    // Drag the boundary down: the code grows, the results shrink.
+    const hb = (await handle.boundingBox())!;
+    await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(hb.x + hb.width / 2, hb.y + 120, { steps: 6 });
+    await page.mouse.up();
+    const dragged = await box(code);
+    expect(dragged).toBeGreaterThan(before + 40);
+    expect(await box(output)).toBeLessThan(400);
+    // The keys: Up gives the code less room, Down more.
+    await handle.focus();
+    await page.keyboard.press("ArrowUp");
+    expect(await box(code)).toBeLessThan(dragged - 5);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    expect(await box(code)).toBeGreaterThan(dragged + 5);
+    // Sane limits: the results never vanish.
+    for (let i = 0; i < 60; i++) await page.keyboard.press("ArrowDown");
+    expect(await box(output)).toBeGreaterThanOrEqual(100);
+    await expect(page.getByTestId("sqlquery-table")).toBeVisible();
+  });
+
+  test("35: with ten tabs they wrap onto further rows — nothing scrolls sideways, the open tab still reads as open, and + opens its menu right there (R15)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    await addViews(page, 7);
+    await expect(tabs(page)).toHaveCount(10);
+    const layout = await strip(page).evaluate((el) => {
+      const s = el.getBoundingClientRect();
+      const list = Array.from(el.querySelectorAll('[role="tab"]'));
+      return {
+        scroll: el.scrollWidth <= el.clientWidth + 1,
+        rows: new Set(list.map((t) => Math.round(t.getBoundingClientRect().top))).size,
+        inside: list.every((t) => {
+          const r = t.getBoundingClientRect();
+          return r.left >= s.left - 1 && r.right <= s.right + 1 && r.top >= s.top - 1 && r.bottom <= s.bottom + 1;
+        }),
+      };
+    });
+    expect(layout.scroll, "the strip does not scroll sideways").toBe(true);
+    expect(layout.inside, "every tab lies inside the strip").toBe(true);
+    expect(layout.rows, "ten tabs take more than one row").toBeGreaterThan(1);
+    // The open tab reads as the open tab on whichever row it is: filled and bordered.
+    for (const label of ["view6", ENTRY]) {
+      await page.getByTestId(`sqlquery-tab-${label === ENTRY ? "query" : "view"}-${label}`).click();
+      await expect(runLine(page)).toHaveAttribute("data-target", label, { timeout: STEP_TIMEOUT });
+      const open = await page.getByTestId(`sqlquery-tab-${label === ENTRY ? "query" : "view"}-${label}`).evaluate((t) => {
+        const cs = getComputedStyle(t);
+        return { selected: t.getAttribute("aria-selected"), border: cs.borderTopColor, bg: cs.backgroundColor };
+      });
+      expect(open.selected).toBe("true");
+      expect(open.border).not.toBe("rgba(0, 0, 0, 0)");
+      expect(open.bg).not.toBe("rgba(0, 0, 0, 0)");
+    }
+    // + still opens its menu beside it, whole on screen; the keys add what they name.
+    const add = page.getByTestId("sqlquery-add");
+    const ab = (await add.boundingBox())!;
+    await add.click();
+    const menu = page.getByTestId("sqlquery-add-menu");
+    await expect(menu).toBeVisible();
+    const mb = (await menu.boundingBox())!;
+    expect(mb.y).toBeGreaterThanOrEqual(ab.y + ab.height - 1);
+    expect(mb.x + mb.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    await expect(page.getByTestId("sqlquery-add-view")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("sqlquery-add-query")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(tabs(page)).toHaveCount(11);
+    await expect(page.getByTestId("sqlquery-tab-query-query1")).toBeVisible();
+  });
+
+  test("36: a Query with nine other nodes caps its Depends-on list at eight and offers '+1 more'; every name is there once I expand it (R15)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    await addViews(page, 7);
+    await entryTab(page).click();
+    await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: STEP_TIMEOUT });
+    await page.getByTestId("sqlquery-depends").click();
+    const picker = page.getByTestId("sqlquery-depends-menu");
+    await expect(picker).toBeVisible();
+    await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(8);
+    const more = page.getByTestId("sqlquery-depends-more");
+    await expect(more).toHaveText("+1 more");
+    await expect(more).toHaveAccessibleName("+1 more");
+    // The list fits the window.
+    const pb = (await picker.boundingBox())!;
+    expect(pb.y + pb.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+    // Enter expands it: nine options, the row is gone, and the names I know are intact.
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(9);
+    await expect(more).toHaveCount(0);
+    for (const label of ["reports", "patients", "view1", "view6", "view7"]) await expect(page.getByTestId(`sqlquery-depends-on-${label}`)).toBeVisible();
+    await expect(page.getByTestId("sqlquery-depends-on-patients")).toContainText("View patients");
+    // Tick one: the bar says so, under the same name.
+    await page.getByTestId("sqlquery-depends-on-view6").click();
+    await expect(page.getByTestId("sqlquery-depends")).toContainText("view6");
+  });
+
+  test("37: SQL | JSON is one editor, and JSON always shows the Query's definition; my JSON edit and my unfinished JSON both survive the switch (R16, R17)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await firstRun(page)).toBe("ok");
+    const editors = pane(page).locator("textarea.sqlquery-editor");
+    await expect(editors).toHaveCount(1);
+    await expect(page.getByTestId("sqlquery-sql-editor")).toBeVisible();
+    // JSON: still exactly one editor, visible, and holding `{kind, sql, dependsOn}`.
+    await page.getByTestId("sqlquery-mode-json").click();
+    await expect(editors).toHaveCount(1);
+    const json = page.getByTestId("sqlquery-view-editor");
+    await expect(json).toBeVisible();
+    expect((await json.boundingBox())!.height).toBeGreaterThan(100);
+    await expect(json).toHaveValue(/"kind": "query"/);
+    await expect(json).toHaveValue(/"dependsOn"/);
+    // An edit in JSON is in the SQL when I switch back, and still in the JSON after that.
+    const doc = JSON.parse(await json.inputValue()) as { sql: string };
+    await json.fill(JSON.stringify({ ...doc, sql: `${doc.sql}\n-- edited in JSON\n` }, null, 2));
+    await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: STEP_TIMEOUT });
+    await page.getByTestId("sqlquery-mode-sql").click();
+    await expect(editors).toHaveCount(1);
+    await expect(page.getByTestId("sqlquery-sql-editor")).toHaveValue(/-- edited in JSON/);
+    await page.getByTestId("sqlquery-mode-json").click();
+    await expect(page.getByTestId("sqlquery-view-editor")).toHaveValue(/-- edited in JSON/);
+    // JSON I have not finished is not thrown away by the switch: it waits, with the reason.
+    await page.getByTestId("sqlquery-view-editor").fill('{\n  "kind": "query",\n  "sql": "SELECT 1');
+    await expect(page.getByTestId("sqlquery-json-error")).toBeVisible();
+    await page.getByTestId("sqlquery-mode-sql").click();
+    await expect(page.getByTestId("sqlquery-sql-editor")).toHaveValue(/-- edited in JSON/);
+    await page.getByTestId("sqlquery-mode-json").click();
+    await expect(page.getByTestId("sqlquery-view-editor")).toHaveValue(/"sql": "SELECT 1$/);
+    await expect(page.getByTestId("sqlquery-json-error")).toBeVisible();
   });
 });

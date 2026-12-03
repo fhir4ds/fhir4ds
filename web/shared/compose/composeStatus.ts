@@ -4,9 +4,9 @@
  * fixed here so both apps say the same thing for the same run:
  *
  *   ok:        `<Kind> <label> · <N> row|rows · ran <X s>`
- *   failed:    `<Kind> <label> could not run`
- *              + `pointer` when the app passes one (a tab that holds the
- *              detail — the Cleanroom's Diagnostics tab; Amendment 5)
+ *   failed:    `<Kind> <label> could not run` (the reason is the notice
+ *              block above the table in both apps — neither has a
+ *              Diagnostics tab; Amendment 5 / 6)
  *   failed, earlier rows on screen (REV-104):
  *              `<Kind> <label> could not run. The table shows <N> rows from
  *               the last successful run of <Kind> <label′>.`
@@ -70,15 +70,14 @@ export function elapsed(seconds: number | null): string {
 /**
  * The footer line. `ran` is the app's last run (null before the first);
  * `rowsFrom` is the run whose rows the table shows now (null when it shows
- * none). A failed run never claims the rows on screen: they are named.
- * `pointer` is appended to a failure by an app whose detail lives in a tab
- * (" — see Diagnostics"); the viewing room passes nothing, because its
- * errors are in the results.
+ * none). A failed run never claims the rows on screen: they are named. The
+ * reason for a failure is never in this line: it is the notice block above
+ * the table (both apps).
  */
-export function statusLine(ran: RunStatus | null, rowsFrom: RowsFrom | null, pointer: string = ""): string {
+export function statusLine(ran: RunStatus | null, rowsFrom: RowsFrom | null): string {
   if (!ran) return NOT_RUN_YET;
   if (!ran.node) return NO_NODES;
   if (ran.ok) return `${nodeName(ran.node)} · ${rows(ran.rowCount)} · ran ${elapsed(ran.elapsedMs === null ? null : ran.elapsedMs / 1000)}`;
-  const failed = `${nodeName(ran.node)} ${COULD_NOT_RUN}${pointer}`;
+  const failed = `${nodeName(ran.node)} ${COULD_NOT_RUN}`;
   return rowsFrom ? `${failed}. ${staleRowsSentence(rowsFrom)}` : failed;
 }

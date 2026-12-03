@@ -7,8 +7,14 @@
  * pane never says SQLQuery / SQLView / ViewDefinition (the exported files'
  * words). The active tab is the node that runs, by itself: a tab change, an
  * edit, a new set of MeasureReports — no Run button. The run's status is one
- * quiet line in the results footer (`compose-status`); the steps and the
- * counters are detail in Diagnostics ("How this ran").
+ * quiet line in the results footer (`compose-status`). There is NO
+ * Diagnostics tab and no composition header (Amendment 6, R17 — the viewing
+ * room's canvas): every error and warning of the last run is the notice block
+ * ABOVE the table (`sqlquery-diagnostics`, with its severity); the three
+ * steps and the counters are detail under the SQL tab ("How this ran"). The
+ * boundary between the code and the results is resizable (R14: drag, or the
+ * arrow keys on it; not persisted); the tab strip wraps (R15); the picker
+ * lists a few nodes and a "+N more" row (R15).
  *
  * DOCTRINE (web/cql-cleanroom/AGENTS.md, ViewPane.tsx): Views-drawer
  * ViewDefinitions run over MeasureReports ONLY — unchanged. A composition is
@@ -47,8 +53,10 @@ import { focusedElementOf } from "../../../shared/compose/focusedElement";
 import { getPortalHost } from "../../../shared/compose/portalHost";
 import { composeTargetOfNode, type NodeTarget } from "../../../shared/compose/composeSteps";
 import { HOW_IT_RAN_TITLE, howItRan, thrownRun, type ViewKinds } from "../../../shared/compose/composeReport";
+import { moreLabel, windowPicker } from "../../../shared/compose/pickerWindow";
 import { statusLine, type NodeKind, type NodeRef, type RowsFrom, type RunStatus } from "../../../shared/compose/composeStatus";
 import { workerRequest } from "./BootOverlay";
+import { Splitter } from "./Splitter";
 import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
 
 export interface SqlQueryPaneProps {
@@ -69,7 +77,12 @@ export interface SqlQueryPaneProps {
   onBusy?: (busy: boolean) => void;
 }
 
-type OutputTab = "table" | "sql" | "diagnostics";
+/** Two output tabs: there is no Diagnostics tab (R17) — errors and warnings are the notice block in the results. */
+type OutputTab = "table" | "sql";
+const OUTPUT_TABS: Array<[OutputTab, string]> = [
+  ["table", "Output table"],
+  ["sql", "SQL"],
+];
 /** The canvas's own debounce when the CQL recalc is off. */
 const DEFAULT_RECALC_MS = 800;
 
@@ -219,6 +232,8 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
   const [labelDrafts, setLabelDrafts] = useState<Record<number, string>>({});
   const [jsonMode, setJsonMode] = useState<Record<number, boolean>>({});
   const [outputTab, setOutputTab] = useState<OutputTab>("table");
+  /** The code's share of the pane against the results (a flex-grow ratio, R14): 1.1 opens as the fixed layout did (220 px against 200 px). */
+  const [codeRatio, setCodeRatio] = useState(1.1);
   const [result, setResult] = useState<ComposeSqlQueryResult | null>(null);
   /** What the footer says about the last run (null: no run yet). */
   const [ran, setRan] = useState<RunStatus | null>(null);
@@ -439,14 +454,21 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
   const dependsButton = useRef<HTMLButtonElement | null>(null);
   const [dependsOpen, setDependsOpen] = useState(false);
   const [dependsSearch, setDependsSearch] = useState("");
+  /** The picker lists a few nodes and a "+N more" row (R15); the row expands the rest, until the picker closes or the search changes. */
+  const [dependsExpanded, setDependsExpanded] = useState(false);
   const dependsMenu = useAnchoredMenu(dependsOpen, dependsButton, "sqlquery-depends-menu", () => setDependsOpen(false));
   useEffect(() => {
-    if (!dependsOpen) setDependsSearch("");
+    if (!dependsOpen) {
+      setDependsSearch("");
+      setDependsExpanded(false);
+    }
   }, [dependsOpen]);
   // The picker belongs to the node whose bar shows it.
   useEffect(() => setDependsOpen(false), [activeIndex]);
   const matches = (label: string) => dependsSearch === "" || label.toLowerCase().includes(dependsSearch.toLowerCase());
-  const visibleOthers = others.filter((o) => matches(String(o.label)));
+  const candidates = others.filter((o) => matches(String(o.label)));
+  const pickerWindow = windowPicker(candidates, dependsExpanded);
+  const visibleOthers = [...pickerWindow.shown];
   // A dependency that names no node any more (the node was removed or renamed): still ticked, so it can be unticked here.
   const missing = activeQuery ? activeQuery.dependsOn.filter((label) => !nodes.some((n) => n.label === label) && matches(label)) : [];
   const labelProblemNow = activeNode ? labelProblem(activeIndex in labelDrafts ? labelDrafts[activeIndex] : activeNode.label, nodes, activeIndex) : null;
@@ -461,17 +483,13 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
 
   const diagnostics = result?.diagnostics ?? [];
   const errors = diagnostics.filter((d) => d.severity === "error");
-  const warnings = diagnostics.filter((d) => d.severity !== "error");
   const generate = result?.steps.generate;
   const ranReport = result ? howItRan(result, viewKinds, ran?.node?.kind === "query" ? ran.node.label : undefined) : null;
-  const line = statusLine(ran, rowsFrom, " — see Diagnostics"); // the Cleanroom keeps its Diagnostics tab until the Amendment 5 port
+  const line = statusLine(ran, rowsFrom);
 
   return (
     <section className="pane view-pane sqlquery-pane" data-testid="sqlquery-pane">
-      <header className="pane-header">
-        <h2>Composition</h2>
-        <div className="pane-actions" />
-      </header>
+
       <p className="sqlquery-doctrine" data-testid="sqlquery-doctrine">
         Views in the Views drawer run over <strong>MeasureReports only</strong>. A composition is a separate kind: every View states what it reads — the
         dataset&apos;s raw resources, or the CQL&apos;s MeasureReports — and says so on its tab.
@@ -591,7 +609,18 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
           {activeQuery ? (
             <>
               <span className="sqlquery-mode" role="group" aria-label="Edit as">
-                <button type="button" className={jsonMode[activeIndex] ? "" : "active"} aria-pressed={!jsonMode[activeIndex]} onClick={() => setJsonMode((m) => ({ ...m, [activeIndex]: false }))} data-testid="sqlquery-mode-sql">
+                <button
+                  type="button"
+                  className={jsonMode[activeIndex] ? "" : "active"}
+                  aria-pressed={!jsonMode[activeIndex]}
+                  onClick={() => {
+                    // A VALID draft is already the document's (it committed as I typed) and is dropped with the view, so
+                    // the JSON I see next is the node's — SQL edits included. An invalid one stays (R16/R17).
+                    if (!(activeIndex in jsonErrors)) dropDraft(activeIndex);
+                    setJsonMode((m) => ({ ...m, [activeIndex]: false }));
+                  }}
+                  data-testid="sqlquery-mode-sql"
+                >
                   SQL
                 </button>
                 <button
@@ -599,8 +628,8 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
                   className={jsonMode[activeIndex] ? "active" : ""}
                   aria-pressed={!!jsonMode[activeIndex]}
                   onClick={() => {
-                    // The JSON view re-reads the document when it opens.
-                    dropDraft(activeIndex);
+                    // The JSON view opens on the node's definition — or on the JSON I was still writing: a draft (valid
+                    // or not) is never thrown away by the switch (R16/R17).
                     setJsonMode((m) => ({ ...m, [activeIndex]: true }));
                   }}
                   data-testid="sqlquery-mode-json"
@@ -624,9 +653,21 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
                 ? createPortal(
                     <div className="sqlquery-depends-menu" role="listbox" aria-multiselectable="true" aria-label="Depends on" data-testid="sqlquery-depends-menu" ref={dependsMenu.ref} style={dependsMenu.style} onKeyDown={(e) => dependsMenu.onKeyDown(e)}>
                       {others.length > 6 ? (
-                        <input className="sqlquery-depends-search" type="search" placeholder="Find a node…" aria-label="Find a node" value={dependsSearch} onChange={(e) => setDependsSearch(e.target.value)} data-testid="sqlquery-depends-search" />
+                        <input
+                                                    className="sqlquery-depends-search"
+                                                    type="search"
+                                                    placeholder="Find a node…"
+                                                    aria-label="Find a node"
+                                                    value={dependsSearch}
+                                                    onChange={(e) => {
+                                                      setDependsSearch(e.target.value);
+                                                      setDependsExpanded(false);
+                                                    }}
+                                                    data-testid="sqlquery-depends-search"
+                                                  />
                       ) : null}
-                      {visibleOthers.length === 0 && missing.length === 0 ? <div className="sqlquery-depends-none">no other node yet — add one with +</div> : null}
+                      {others.length === 0 ? <div className="sqlquery-depends-none">no other node yet — add one with +</div> : null}
+                                            {others.length > 0 && candidates.length === 0 ? <div className="sqlquery-depends-none">no node matches</div> : null}
                       {missing.map((label) => (
                         <button key={label} type="button" role="option" className="sqlquery-depends-item sqlquery-depends-missing" aria-selected="true" data-kind="missing" data-testid={`sqlquery-depends-on-${label}`} onClick={() => setDependsOn(activeIndex, label, false)}>
                           <span className="sqlquery-tab-kind sqlquery-tab-kind-missing">Gone</span> {label} ✓
@@ -649,10 +690,15 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
                           >
                             <span className={`sqlquery-tab-kind sqlquery-tab-kind-${kind}`}>{BADGE[kind]}</span> {String(other.label)}
                             {selected ? " ✓" : ""}
-                          </button>
-                        );
-                      })}
-                    </div>,
+                            </button>
+                            );
+                            })}
+                            {pickerWindow.hiddenCount > 0 ? (
+                            <button key=":more" type="button" role="option" className="sqlquery-depends-item sqlquery-depends-more" aria-label={moreLabel(pickerWindow.hiddenCount)} data-testid="sqlquery-depends-more" onClick={() => setDependsExpanded(true)}>
+                            {moreLabel(pickerWindow.hiddenCount)}
+                            </button>
+                            ) : null}
+                            </div>,
                     getPortalHost(),
                   )
                 : null}
@@ -682,6 +728,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
       {activeQuery && jsonMode[activeIndex] ? (
         <textarea
           className="vd-editor sqlquery-editor"
+          style={{ flex: `${codeRatio} 1 0%` }}
           data-testid="sqlquery-view-editor"
           value={drafts[activeIndex] ?? queryTabJson(activeQuery)}
           onChange={(e) => setNodeJson(activeIndex, e.target.value)}
@@ -693,6 +740,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
       ) : activeQuery ? (
         <textarea
           className="vd-editor sqlquery-editor"
+          style={{ flex: `${codeRatio} 1 0%` }}
           data-testid="sqlquery-sql-editor"
           value={activeQuery.sql}
           onChange={(e) => setNodeSql(activeIndex, e.target.value)}
@@ -704,6 +752,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
       ) : activeNode && isViewNode(activeNode) ? (
         <textarea
           className="vd-editor sqlquery-editor"
+          style={{ flex: `${codeRatio} 1 0%` }}
           data-testid="sqlquery-view-editor"
           value={drafts[activeIndex] ?? JSON.stringify(activeNode.viewDefinition, null, 2)}
           onChange={(e) => setNodeJson(activeIndex, e.target.value)}
@@ -718,15 +767,11 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
           Not valid JSON yet: {jsonErrors[activeIndex]}
         </div>
       ) : null}
-      <div className="sqlquery-output" data-testid="sqlquery-output">
+      {/* The code | results boundary (R14): the app's Splitter, laid out flat; its ratio is the code's share. */}
+      <Splitter value={codeRatio} onChange={setCodeRatio} orientation="horizontal" min={0.3} max={3} testid="sqlquery-splitter" label="Resize code and output (arrow keys)" />
+      <div className="sqlquery-output" data-testid="sqlquery-output" style={{ flex: "1 1 0%", marginTop: 0 }}>
         <div className="sqlquery-output-tabs" role="tablist" aria-label="Composition output">
-          {(
-            [
-              ["table", "Output table"],
-              ["sql", "SQL"],
-              ["diagnostics", `Diagnostics${diagnostics.length ? ` (${diagnostics.length})` : ""}`],
-            ] as Array<[OutputTab, string]>
-          ).map(([tab, label]) => (
+          {OUTPUT_TABS.map(([tab, label]) => (
             <button type="button" role="tab" key={tab} id={`sq-${entry.id}-out-${tab}`} aria-selected={outputTab === tab} className={outputTab === tab ? "active" : ""} onClick={() => setOutputTab(tab)} data-testid={`sqlquery-out-tab-${tab}`}>
               {label}
             </button>
@@ -735,6 +780,17 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
         <div className="sqlquery-output-body" data-testid={`sqlquery-out-${outputTab}`}>
           {/* Every tab's body is always rendered and hidden by the tab, so the run detail stays assertable. */}
           <div hidden={outputTab !== "table"}>
+            {/* Every error and warning of the last run, ABOVE the table (R17): severity · code — message. A clean run shows no block. */}
+            {diagnostics.length ? (
+              <ul className="sqlquery-notice" data-testid="sqlquery-diagnostics" role={errors.length ? "alert" : "status"} data-node={ran?.node ? `${ran.node.kind === "query" ? "Query" : "View"} ${ran.node.label}` : ""}>
+                {diagnostics.map((d, i) => (
+                  <li key={i} className={d.severity === "error" ? "pane-error" : "sqlquery-warning"} data-testid="sqlquery-notice-row" data-severity={d.severity === "error" ? "error" : "warning"}>
+                    <strong>{d.severity === "error" ? "error" : "warning"}</strong>
+                    {d.code ? ` · ${d.code}` : ""} — {d.message}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {result?.rows ? (
               <div className="results-table-wrap">
                 <table className="results-table" data-testid="sqlquery-table">
@@ -757,7 +813,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
                 </table>
               </div>
             ) : (
-              <div className="pane-empty">{errors.length ? "The composition did not run — see Diagnostics." : "Not run yet."}</div>
+              <div className="pane-empty">              {errors.length ? "The composition did not run." : "Not run yet."}</div>
             )}
             {/* The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`). */}
             <div
@@ -782,20 +838,8 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
             ) : (
               <div className="pane-empty">The SQL shows once the composition has generated.</div>
             )}
-          </div>
-          <div hidden={outputTab !== "diagnostics"}>
-            {diagnostics.length ? (
-              <ul className="sqlquery-diagnostics" data-testid="sqlquery-diagnostics">
-                {diagnostics.map((d, i) => (
-                  <li key={i} className={d.severity === "error" ? "pane-error" : "sqlquery-warning"}>
-                    <strong>{d.severity}</strong> {d.message}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className="pane-empty">{warnings.length === 0 && result?.ok ? "No diagnostics." : "No diagnostics yet."}</div>
-            )}
-            <section className="compose-how-it-ran" data-testid="compose-how-it-ran" aria-label={HOW_IT_RAN_TITLE}>
+            {/* The three steps and the counters, under the SQL (R17): information, not a diagnostic. */}
+          <section className="compose-how-it-ran" data-testid="compose-how-it-ran" aria-label={HOW_IT_RAN_TITLE}>
               <h3>{HOW_IT_RAN_TITLE}</h3>
               {!ranReport ? (
                 <p className="compose-run-note">Not run yet.</p>
