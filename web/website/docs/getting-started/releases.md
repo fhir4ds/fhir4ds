@@ -47,6 +47,14 @@ recorded), **known issues**, and **upgrade** notes.
   samples open as several generated View nodes and the sample's own Query,
   with the same rows as before; the app no longer reads the OMOP manifest
   from the wheel.
+- **Room for the code or the rows, in both apps.** The boundary between the
+  code editor and the output is draggable, and the arrow keys move it when it
+  has focus. A composition with many nodes wraps its tabs onto further rows
+  instead of scrolling sideways, and a Query's dependency list shows the
+  first eight nodes and then **+N more**, which expands the rest. The CQL
+  Cleanroom reports a run the same way as the Viewing Room: errors and
+  warnings are the notice above the table, and **How this ran** is in its
+  SQL tab.
 - **The CQL Cleanroom has the same composer.** Views and Queries over the
   dataset, and a View may instead read the MeasureReports the current CQL
   evaluation produced, so one Query joins "who is in the gap" (the measure's
@@ -95,10 +103,9 @@ recorded), **known issues**, and **upgrade** notes.
 - An exported Bundle is not accepted directly by the desktop one-liner
   `fhir4ds.run_sql(conn, bundle)`: load the entry Library and pass it with a
   resolver for its dependencies, which works today.
-- The two apps report a run differently. In the CQL Cleanroom every node has
-  a **Diagnostics** tab (next to *Output table* and *SQL*) that lists
-  diagnostics and folds **How this ran** into its steps; the Viewing Room has
-  no Diagnostics tab and puts **How this ran** in its SQL tab.
+- At a window height of about 720 px the CQL Cleanroom's composer is tight:
+  its code editor and results sit at their minimum sizes until you drag the
+  console away or make the window taller.
 
 ### Known issues
 
@@ -108,7 +115,6 @@ recorded), **known issues**, and **upgrade** notes.
 - The composer's tab strip does not move with the arrow keys; use Tab.
 - After *Add Query…*, keyboard focus returns to the `+` button rather than to
   the new tab.
-- An invalid JSON draft is discarded when you switch back to SQL.
 
 ### Conformance
 

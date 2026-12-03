@@ -41,7 +41,10 @@ auto-recalc (~0.8 s) — the output table and the SQL update without
 pressing anything. Rapid typing collapses to the latest state. On the
 canvas, opening a View or Query tab runs that node; the `+` button adds a
 View or a Query, and *Export* on a tab downloads the node and what it
-depends on as FHIR Library and Bundle files.
+depends on as FHIR Library and Bundle files. The tabs wrap rather than
+scroll sideways; the boundary between the code and the output is draggable
+(the arrow keys move it when it has focus); a long dependency list shows
+eight nodes and then *+N more*.
 
 ### 3. Inspect the exact SQL
 

@@ -44,8 +44,8 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   heading names the node). A clean run shows no block, and the words "No diagnostics" appear nowhere.
   The three steps and the counters are three COLLAPSED steps in the SQL tab (`HowItRan.tsx`, "How this
   ran"; a failed Generate names the planner's error type there). Tabs are bordered tabs joined to the
-  panel (R10); SQL | JSON mounts exactly ONE editor per Query tab (R13). The Cleanroom keeps its
-  Diagnostics tab until the port (owner's sequencing).
+  panel (R10); SQL | JSON mounts exactly ONE editor per Query tab (R13). The Cleanroom has the
+  same canvas since Amendment 6 (R17).
 - The worker builds the ACTIVE node's artifacts (`composeNodeLibrary` / `composeNodeDependencies`,
   `tables` for every View in the map) and hands the reducer `{kind:"view", index:0}` of a View's
   run-only Library or the SQLQuery target of a Query's. `composeSteps.ts` is unchanged except
@@ -67,6 +67,19 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   of the same node). `compose-export` "Export <label>" downloads `composeNodeBundle(active, doc)` as
   `composeBundleFileName`. Monaco models are per label and disposed with the editor (a sample load
   remounts it), so no node ever shows a stale model.
+- **Amendment 6 (owner feedback 2026-12-03), journeys 53–57:** (R14) the code | output boundary is
+  `compose-splitter` (`role=separator`, horizontal; drag, or ArrowUp/ArrowDown = 15 %–85 % of the
+  Composition pane's body; `App.tsx` `codePct`, passed to the composer as `editorFlex`; not persisted).
+  (R15) `compose-tabs` WRAPS (`flex-wrap`, `overflow: visible`) — every tab carries the joining line
+  under itself and the active tab covers its own, on any row; the `+` menu is still placed from its
+  anchor's box. The `compose-depends` picker lists at most 8 nodes and then `compose-depends-more`
+  ("+N more", `role=option`; Enter/click expands; reset when the picker closes or the search
+  changes) via `web/shared/compose/pickerWindow.ts` (one copy, both apps). (R16) the Query's JSON
+  editor sits in `.compose-json-pane`, which MUST be a full-size box (`position: absolute; inset: 0`)
+  — Monaco lays itself out absolutely, and a wrapper with no height gave a 5 px editor ("when i
+  toggle from sql to json, i don't see anything"; journey 52 only counted editors). An INVALID
+  JSON draft survives SQL | JSON with `compose-json-error`; a valid one is the document's already
+  and is dropped with the view.
 - All planner semantics are Python's (`fhir4ds.sqlquery`); the shared TS lives in `web/shared/compose/`.
   This app's worker only binds ONE table (`__vd_src`), the Pyodide handle and the engine. Unit tests for
   the shared modules: `tests/unit/compose*.test.ts`.
@@ -74,7 +87,7 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   the composition is shown read-only and never shows an empty table. The guard in `App.tsx` `doRun`
   refuses unless `compose.ok` is AFFIRMATIVELY true (the initial sample auto-run fires before boot; the
   "run once when ready" effect re-fires it).
-- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-52 + 33b + 47b; no journey presses a Run
+- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-57 + 33b + 47b; no journey presses a Run
   button — `nextRun(page, trigger)` waits on `data-run-seq`). They run on the COMMITTED wheel in
   `public/` (0.0.28 carries the planner); no local-wheel swap is needed. Before a release commit the
   committed wheel may lack the planner, and they are then red on a clean checkout by construction.

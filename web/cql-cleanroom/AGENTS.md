@@ -119,9 +119,14 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   notwithstanding. A change during a run is queued, never dropped. The footer `compose-status`
   (`data-run-seq` / `data-status` / `data-target`, grammar from `web/shared/compose/composeStatus.ts`)
   always names the node that ACTUALLY ran; a failed run keeps the last good rows and says to edit the
-  node or switch tabs and back to run again. The three steps (① Generate ② Create ③ Execute) and the
-  counters are DETAIL in the Diagnostics tab
-  ("How this ran", always rendered, tab-hidden; never a diagnostic). The request carries
+  node or switch tabs and back to run again. **No Diagnostics tab and no composition header
+  (Amendment 6, R17 — the viewing room's canvas):** every error and warning of the last run is the
+  notice block ABOVE the table (`sqlquery-diagnostics`, `role=alert` with an error, `role=status`
+  with warnings only; one row per diagnostic: severity · code — message; a clean run shows no block
+  and "No diagnostics" appears nowhere); the footer never says "see Diagnostics" (`statusLine` has
+  no pointer any more). The three steps (① Generate ② Create ③ Execute) and the counters are DETAIL
+  under the SQL tab ("How this ran" `compose-how-it-ran`, always rendered, tab-hidden; never a
+  diagnostic). The request carries
   `target` (`readComposeTarget`, typed `ComposeRequestInvalid` at the worker boundary); the
   MeasureReports check stays document-wide (B-4). The step logic is the shared reducer
   `web/shared/compose/composeSteps.ts` (`stop_after` stays in the protocol); the worker only
@@ -133,7 +138,23 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   (`data-run-seq` moves) and "How this ran" describes THAT run (`thrownRun` in
   `composeReport.ts`: Generate failed, Create not_run, Execute failed, planner calls 0) —
   never the previous run's "Execute — ok". Its journeys are CR-1…CR-30 (+ the web-component
-  journey) in `tests/e2e/journey-compose.spec.ts`.
+  journey) in `tests/e2e/journey-compose.spec.ts`, plus the Amendment 6 journeys 33–37 (no
+  Diagnostics tab, resizable split, wrapping tabs, capped picker, one editor SQL | JSON).
+- **The canvas lays out like the viewing room's (Amendment 6, 2026-12-03):** (R14) the code | results
+  boundary is the app's `Splitter` (`sqlquery-splitter`, `orientation="horizontal"`; `Splitter` gained
+  the keyboard: Up/Left give the pane BEFORE it less room, Down/Right more, 0.15 of the ratio per
+  press — this applies to the editor | console splitter too); the code textarea and the results box
+  share the editor area by that ratio (1.1 : 1 at first; floors 180 px / 120 px). At a 720 px window
+  the editor area is ~395 px, so both sit at their floors until the console is dragged away or the
+  window is taller. Nothing is persisted. (R15) `sqlquery-tabs` WRAPS (`flex-wrap`; every tab carries
+  the joining line under itself, the active tab covers its own); the `sqlquery-depends` picker lists
+  at most 8 nodes and a final `sqlquery-depends-more` row ("+N more", `role=option`; Enter/click
+  expands; reset when the picker closes or the search changes) through
+  `web/shared/compose/pickerWindow.ts` (one copy, both apps). (R16) an INVALID JSON draft survives
+  SQL | JSON with `sqlquery-json-error`; a valid one is the document's already and is dropped with
+  the view. Tabs are bordered and joined to the node bar and to the results box (R10). The CQL
+  console's own *Diagnostics* sub-tab (CQL evaluation) is a different surface and is unchanged.
+  Journeys 33–37.
 - **Web component (RV-A4-04):** `<cql-cleanroom>` mounts the app in a shadow root and sets its own
   container as the portal host (`web/shared/compose/portalHost.ts`, shared with the viewing room), so
   the "+" and "Depends on" menus render INSIDE the shadow tree where the app's CSS reaches them. Both
