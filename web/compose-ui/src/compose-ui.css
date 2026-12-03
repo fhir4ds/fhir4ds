@@ -1,0 +1,44 @@
+/* ---------- @fhir4ds/compose-ui: the shared composer pane ---------- */
+/* Styles of the components in web/compose-ui/src. Each consuming app's
+   styles.css `@import`s this file, so Vite inlines it into that app's ONE
+   stylesheet: linked by the standalone build, and fetched/inlined into the
+   shadow root by the web-component build. No runtime fetch of its own.
+   Rules use only the class names the package renders and the colour
+   variables every app defines on :root. */
+.compose-notice {
+  flex: none;
+  margin-bottom: 8px;
+}
+
+.compose-notice-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--err);
+  margin-bottom: 6px;
+}
+
+.compose-notice[data-testid][role="status"] .compose-notice-heading {
+  color: var(--warn);
+}
+
+.compose-notice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.diagnostic-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--err);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  background: var(--bg-elevated);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diagnostic-card.compose-notice-warning {
+  border-left-color: var(--warn);
+}

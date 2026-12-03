@@ -1,3 +1,5 @@
+@import "../../compose-ui/src/compose-ui.css";
+
 :root {
   color-scheme: dark;
   --bg: #0d1117;
@@ -320,49 +322,6 @@ pre.sql-view {
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text);
-}
-
-/* ---------- diagnostics ---------- */
-/* ---------- The notice block in the results (Amendment 5, R11) ---------- */
-/* Errors and warnings of the last run, above the table. Each row is the
-   Cleanroom's shape — severity, then the message — in a card whose left
-   border is the severity's colour (red: error; amber: warning). */
-.compose-notice {
-  flex: none;
-  margin-bottom: 8px;
-}
-
-.compose-notice-heading {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--err);
-  margin-bottom: 6px;
-}
-
-.compose-notice[data-testid][role="status"] .compose-notice-heading {
-  color: var(--warn);
-}
-
-.compose-notice-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.diagnostic-card {
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--err);
-  border-radius: 6px;
-  padding: 6px 10px;
-  margin-bottom: 6px;
-  background: var(--bg-elevated);
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.diagnostic-card.compose-notice-warning {
-  border-left-color: var(--warn);
 }
 
 /* ---------- boot overlay ---------- */

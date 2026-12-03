@@ -23,7 +23,7 @@ import type { ViewKinds } from "../../shared/compose/composeReport";
 import { statusLine, type NodeKind, type NodeRef, type RowsFrom, type RunStatus } from "../../shared/compose/composeStatus";
 import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, sampleResourcesUrl, sampleUrl } from "./lib/samples";
 import { ResultsTable } from "./components/ResultsTable";
-import { ComposeNotice } from "./components/ComposeNotice";
+import { ComposeNotice } from "@fhir4ds/compose-ui";
 import { HowItRan } from "./components/HowItRan";
 import { SqlView } from "./components/SqlView";
 import { ComposeEditor } from "./components/ComposeEditor";

@@ -153,6 +153,15 @@ function copyAssetsToDist(): Plugin {
   };
 }
 
+// @fhir4ds/compose-ui (web/compose-ui) is the ONE shared composer pane
+// (R21/R24). The apps have no workspaces and the package is never
+// installed: the alias points its bare specifier at the TS/TSX source, which
+// Vite then compiles from source in dev AND in the build. `dedupe` makes
+// every `react` / `monaco-editor` import inside that source resolve to THIS
+// app's node_modules copy — one React and one Monaco per page, whichever
+// versions the app installed.
+const COMPOSE_UI_SRC = path.resolve(__dirname, "..", "compose-ui", "src");
+
 export default defineConfig({
   base: "",
   define: {
@@ -162,6 +171,10 @@ export default defineConfig({
     __FHIR4DS_CQL_EXT_HASH__: JSON.stringify(CQL_EXT_HASH),
   },
   plugins: [react(), assetMiddleware(), copyAssetsToDist()],
+  resolve: {
+    alias: { "@fhir4ds/compose-ui": COMPOSE_UI_SRC },
+    dedupe: ["react", "react-dom", "monaco-editor", "@monaco-editor/react"],
+  },
   build: {
     rollupOptions: {
       // Web-component entry (mirrors cql-clinic): stable filename so the
