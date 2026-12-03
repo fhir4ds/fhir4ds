@@ -12,8 +12,13 @@
  *
  * Every node's bar: its label (the table name the SQL references — a
  * sql-name, or an inline invalid state that blocks the commit), and for a
- * Query a "Depends on" multi-select and a SQL | JSON switch: the SQL editor
- * holds its body; the JSON editor holds `{kind, sql, dependsOn}`. ONE "+" offers Add View… / Add Query….
+ * Query its dependencies as BADGES (`<Kind> <label>`, each with its own
+ * remove control — R22), a "Depends on" multi-select that writes the same
+ * `dependsOn`, and a SQL | JSON switch: the SQL editor holds its body; the
+ * JSON editor holds the REAL Library (R19, `web/shared/compose/queryLibrary.ts`):
+ * the SQL base64 in `content.data`, one `depends-on` entry per dependency,
+ * and an edit decodes back into the node. ONE "+" offers Add View… / Add
+ * Query… / Add Query from Library… (a new Query opened on its JSON view).
  * Both menus render through a portal to the app's portal host with
  * `position: fixed`, so no scroll container or the composer's own Monaco
  * containment can clip them. Export gives the Bundle of the ACTIVE node.
@@ -50,6 +55,7 @@ import type { NodeTarget } from "../lib/protocol";
 import { getPortalHost } from "../../../shared/compose/portalHost";
 import { focusedElementOf } from "../../../shared/compose/focusedElement";
 import { moreLabel, windowPicker } from "../../../shared/compose/pickerWindow";
+import { applyQueryLibrary, badgeFocusTarget, decodeQueryLibrary, queryLibraryJson } from "../../../shared/compose/queryLibrary";
 
 interface Props {
   /** The full composition document as text (the app's source of truth). */
@@ -72,16 +78,20 @@ export function parseComposeLeniently(text: string): ComposeDocument | null {
   }
 }
 
-/** The JSON a node's editor tab shows: a View is its plain ViewDefinition; a Query is `{kind, sql, dependsOn}`. */
-export function nodeTabJson(node: ComposeNode): string {
-  return isQueryNode(node)
-    ? JSON.stringify({ kind: node.kind, sql: node.sql, dependsOn: node.dependsOn }, null, 2)
-    : JSON.stringify(node.viewDefinition, null, 2);
+/** The JSON a node's editor tab shows: a View is its plain ViewDefinition; a Query is its `sql-query` Library (R19). */
+export function nodeTabJson(node: ComposeNode, doc: ComposeDocument): string {
+  return isQueryNode(node) ? queryLibraryJson(node, doc) : JSON.stringify(node.viewDefinition, null, 2);
 }
 
 const kindOf = (node: ComposeNode): NodeKind => (isQueryNode(node) ? "query" : "view");
 const BADGE: Record<NodeKind, string> = { view: "View", query: "Query" };
 const isJsonObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A dependency badge's kind word: the node's kind, or `Gone` for a label that names no node any more (it can still be removed). */
+function badgeKind(label: string, nodes: ReadonlyArray<ComposeNode>): string {
+  const node = nodes.find((n) => n.label === label);
+  return node ? BADGE[kindOf(node)] : "Gone";
+}
 
 /** The label's problem for THIS document: the sql-name rule, and no two nodes under one label (two editors would write one table). */
 function labelProblem(label: string, nodes: ReadonlyArray<ComposeNode>, index: number): string | null {
@@ -123,6 +133,11 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
   const [labelDrafts, setLabelDrafts] = useState<Record<number, string>>({});
   /** Query nodes whose tab shows the JSON editor rather than the SQL one. */
   const [jsonMode, setJsonMode] = useState<Record<number, boolean>>({});
+  /** Bumped to re-mount a node's JSON editor (uncontrolled) when the picker or a badge wrote `dependsOn` under it (RV-A6-05). */
+  const [jsonMount, setJsonMount] = useState<Record<number, number>>({});
+  /** The badge remove control that takes focus after a removal (R22): `[index, position]`, or `[index, null]` for the picker trigger. */
+  const pendingBadgeFocus = useRef<[number, number | null] | null>(null);
+  const badgeRemoveButtons = useRef<Array<HTMLButtonElement | null>>([]);
   const editors = useRef<Record<string, unknown>>({});
   const addButton = useRef<HTMLButtonElement | null>(null);
 
@@ -183,12 +198,23 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
     try {
       parsed = JSON.parse(next);
     } catch (e) {
-      setJsonErrors((prev) => ({ ...prev, [index]: (e as Error).message }));
+      setJsonErrors((prev) => ({ ...prev, [index]: `Not valid JSON yet: ${(e as Error).message}` }));
       return;
     }
     if (!isJsonObject(parsed)) {
-      setJsonErrors((prev) => ({ ...prev, [index]: "a node definition is a JSON object" }));
+      setJsonErrors((prev) => ({ ...prev, [index]: "Not a Library yet: a node definition is a JSON object." }));
       return;
+    }
+    if (doc) {
+      const node = doc.nodes[index];
+      if (node && isQueryNode(node)) {
+        // A Query's JSON is its Library (R19): decode it, or say why it cannot be — the draft stays either way.
+        const decoded = decodeQueryLibrary(parsed, doc, node.label);
+        if (!decoded.ok) {
+          setJsonErrors((prev) => ({ ...prev, [index]: `Not a Library this composer can read: ${decoded.problem}` }));
+          return;
+        }
+      }
     }
     setJsonErrors((prev) => {
       const rest = { ...prev };
@@ -199,8 +225,12 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
       const node = d.nodes[index];
       if (!node) return;
       if (isQueryNode(node)) {
-        if (typeof parsed.sql === "string") node.sql = parsed.sql;
-        if (Array.isArray(parsed.dependsOn)) node.dependsOn = parsed.dependsOn.filter((x): x is string => typeof x === "string");
+        // Re-decoded against the CURRENT document (the labels it names must exist now).
+        const decoded = decodeQueryLibrary(parsed, d, node.label);
+        if (!decoded.ok) return;
+        applyQueryLibrary(d, node, decoded.value);
+        // The open tab follows the node it was on, under a name the Library gave it.
+        if (index === activeIndex) setActive(node.label);
       } else {
         node.viewDefinition = parsed;
       }
@@ -245,17 +275,37 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
     if (nodes[index].label !== label) renameNode(index, label);
   };
 
-  /** "Depends on": tick or untick one dependency of a Query. The JSON tab shows the same array. */
-  const setDependsOn = (index: number, base: string, on: boolean) => {
+  /**
+   * "Depends on": tick or untick one dependency of a Query — from the picker or from a badge (R22).
+   * The badges, the picker and the JSON tab are ONE field: all write `dependsOn` here.
+   */
+  const setDependsOn = (index: number, label: string, on: boolean, removedIndex: number | null = null) => {
     commit((d) => {
       const node = d.nodes[index];
       if (!isQueryNode(node)) return;
-      const has = node.dependsOn.includes(base);
-      if (on && !has) node.dependsOn = [...node.dependsOn, base];
-      if (!on && has) node.dependsOn = node.dependsOn.filter((l) => l !== base);
+      const has = node.dependsOn.includes(label);
+      if (on && !has) node.dependsOn = [...node.dependsOn, label];
+      if (!on && has) node.dependsOn = node.dependsOn.filter((l) => l !== label);
     });
-    dropDraft(index);
+    const query = nodes[index];
+    if (removedIndex !== null) pendingBadgeFocus.current = [index, badgeFocusTarget(isQueryNode(query) ? query.dependsOn.length : 0, removedIndex)];
+    // The JSON view under the edit shows the node's Library again. An INVALID draft is never thrown
+    // away by the picker (the Amendment 6 draft rule): it stays, with its error.
+    if (!(index in jsonErrors)) dropDraft(index);
+    setJsonMount((m) => ({ ...m, [index]: (m[index] ?? 0) + 1 }));
   };
+
+  // After a badge removal (R22): focus the next badge's remove control, else the previous one, else the picker.
+  const activeDependsNode = activeIndex >= 0 ? nodes[activeIndex] : undefined;
+  const activeDependsKey = activeDependsNode && isQueryNode(activeDependsNode) ? activeDependsNode.dependsOn.join("\n") : "";
+  useEffect(() => {
+    const pending = pendingBadgeFocus.current;
+    if (!pending) return;
+    pendingBadgeFocus.current = null;
+    if (pending[0] !== activeIndex) return;
+    if (pending[1] === null) dependsButton.current?.focus({ preventScroll: true });
+    else badgeRemoveButtons.current[pending[1]]?.focus({ preventScroll: true });
+  }, [activeDependsKey, activeIndex]);
 
   const removeNode = (index: number) => {
     commit((d) => {
@@ -267,14 +317,17 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
 
   // Choosing from the "+" menu adds the node, opens its tab (the app then
   // runs it) and closes the menu.
-  const addNode = (make: (existing: ReadonlyArray<ComposeNode>) => ComposeNode) => {
+  const addNode = (make: (existing: ReadonlyArray<ComposeNode>) => ComposeNode, onJsonView = false) => {
     const node = make(nodes);
+    const index = nodes.length;
     commit((d) => {
       d.nodes.push(node);
     }, true);
     setAddOpen(false);
     addButton.current?.focus();
     setActive(node.label);
+    // "Add Query from Library…" opens the new Query on its JSON view: a Library pasted there becomes the Query.
+    if (onJsonView) setJsonMode((m) => ({ ...m, [index]: true }));
   };
 
   const onAddKeyDown = (e: ReactKeyboardEvent) => {
@@ -400,6 +453,10 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
                 Add Query…
                 <span className="compose-add-hint">over the Views and Queries it depends on</span>
               </button>
+              <button type="button" role="menuitem" className="compose-add-item" onClick={() => addNode(newComposeQuery, true)} data-testid="compose-add-query-from-library">
+                Add Query from Library…
+                <span className="compose-add-hint">a new Query, opened on its JSON — paste the Library there</span>
+              </button>
             </div>,
             getPortalHost(),
           )
@@ -467,8 +524,37 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
                 data-testid="compose-depends"
                 disabled={disabled}
               >
-                Depends on: {activeQuery.dependsOn.length ? activeQuery.dependsOn.join(", ") : "nothing"} ▾
+                Depends on ▾
               </button>
+              {/* The selected dependencies, DERIVED from the node's `dependsOn` (the one source of truth): a badge
+                  per dependency, `<Kind> <label>` in text (the colour is a second signal only), each with its own
+                  remove control. They wrap; the row never scrolls (R22). */}
+              <span className="compose-dep-badges" role="group" aria-label={`Depends on: ${activeQuery.dependsOn.map((l) => `${badgeKind(l, nodes)} ${l}`).join(", ") || "nothing"}`} data-testid="compose-dep-badges">
+                {activeQuery.dependsOn.length === 0 ? <span className="compose-dep-none">nothing yet</span> : null}
+                {activeQuery.dependsOn.map((label, at) => {
+                  const kind = badgeKind(label, nodes);
+                  const name = `${kind} ${label}`;
+                  return (
+                    <span key={label} className="compose-dep-badge" data-kind={kind === "Gone" ? "missing" : kind.toLowerCase()} data-testid="compose-dep-badge">
+                      <span className={`compose-tab-kind compose-tab-kind-${kind === "Gone" ? "missing" : kind.toLowerCase()}`}>{kind}</span> {label}
+                      <button
+                        type="button"
+                        className="compose-dep-badge-remove"
+                        aria-label={`Remove dependency ${name}`}
+                        title={`Remove the dependency on ${name}`}
+                        disabled={disabled}
+                        data-testid="compose-dep-badge-remove"
+                        ref={(el) => {
+                          badgeRemoveButtons.current[at] = el;
+                        }}
+                        onClick={() => setDependsOn(activeIndex, label, false, at)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  );
+                })}
+              </span>
               {dependsOpen
                 ? createPortal(
                     <div
@@ -574,8 +660,9 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
                     node's definition, or the draft I left. The box is `.compose-json-pane`: full size of the
                     pane (styles.css) — Monaco lays itself out absolutely inside it (R16). */}
                 <Editor
+                  key={jsonMount[i] ?? 0}
                   language="json"
-                  defaultValue={drafts[i] ?? nodeTabJson(node)}
+                  defaultValue={drafts[i] ?? nodeTabJson(node, doc!)}
                   onChange={(next) => setNodeJson(i, next ?? "")}
                   onMount={(editor) => expose(`node:${i}:json`, editor)}
                   theme="vs-dark"
@@ -585,7 +672,7 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
             ) : (
               <Editor
                 language={isQueryNode(node) ? "sql" : "json"}
-                value={isQueryNode(node) ? node.sql : (drafts[i] ?? nodeTabJson(node))}
+                value={isQueryNode(node) ? node.sql : (drafts[i] ?? nodeTabJson(node, doc!))}
                 onChange={(next) => (isQueryNode(node) ? setNodeSql(i, next) : setNodeJson(i, next ?? ""))}
                 onMount={(editor) => expose(`node:${i}`, editor)}
                 // Monaco keeps one model per path: a node's model follows its LABEL (stable under
@@ -595,9 +682,22 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
                 options={monacoOptions}
               />
             )}
+            {isQueryNode(node) && jsonMode[i] ? (
+              <div className="compose-json-hint" data-testid="compose-json-hint">
+                This is the Query&apos;s Library: its SQL is base64 in <code>content[0].data</code>; each <code>depends-on</code> entry names a View or a Query of this composition by
+                its table name. Edits to <code>id</code>, <code>url</code>, <code>title</code>, <code>description</code> and <code>status</code> are not kept.
+              </div>
+            ) : null}
             {jsonErrors[i] ? (
               <div className="compose-json-error" role="alert" data-testid="compose-json-error">
-                Not valid JSON yet: {jsonErrors[i]}
+                {jsonErrors[i]}
+                <button type="button" className="compose-json-discard" onClick={() => {
+                  // An explicit discard is the one other way a draft goes (Amendment 6 draft rule).
+                  dropDraft(i);
+                  setJsonMount((m) => ({ ...m, [i]: (m[i] ?? 0) + 1 }));
+                }} data-testid="compose-json-discard">
+                  Discard this edit
+                </button>
               </div>
             ) : null}
           </div>
