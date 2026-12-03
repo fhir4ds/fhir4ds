@@ -1413,6 +1413,16 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(page.locator("#vr-tab-table")).toHaveJSProperty("ariaSelected", "true");
     await expect(rows(page)).toHaveCount(3);
   });
+
+  test("46b: each sample is its OWN composition — its runs carry its slug, so no sample retires another's views (RV-A4-03)", async ({ page }) => {
+    await recordRuns(page);
+    await page.goto("/?data=local&sample=compose-cms125");
+    await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
+    await expect(runText(page)).toHaveText(/^Query breastCancerScreeningEvidence · 66 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
+    await tab(page, "patients").click();
+    await expect(runLine(page)).toHaveAttribute("data-target", "patients", { timeout: ROW_TIMEOUT });
+    expect(new Set((await runs(page)).map((r) => r.composition))).toEqual(new Set(["compose-cms125"]));
+  });
 });
 
 /** The composition's slug as the export file names it (`composeLibraryId`). */

@@ -102,6 +102,10 @@ export default function App() {
   const [resourcesText, setResourcesText] = useState("// loading sample…");
   const [vdText, setVdText] = useState("");
   const [sample, setSample] = useState<Sample | null>(null);
+  // `doRun` is created once (its closure would otherwise see the first render's `sample` forever):
+  // the composition id of a run is the LOADED sample's slug, read through this ref.
+  const sampleRef = useRef<Sample | null>(null);
+  sampleRef.current = sample;
   const [run, setRun] = useState<RunState>(EMPTY_RUN);
   const [outputTab, setOutputTab] = useState<OutputTab>("table");
   const [sampleSetup, setSampleSetup] = useState<string[]>([]);
@@ -277,7 +281,7 @@ export default function App() {
       }
       const nodeRef: NodeRef = { kind: isQueryNode(node) ? "query" : "view", label: node.label };
       const started = performance.now();
-      const steps = await composeSqlquery(compose, parsed.resources, target, sample?.slug ?? "adhoc");
+      const steps = await composeSqlquery(compose, parsed.resources, target, sampleRef.current?.slug ?? "adhoc");
       const elapsedMs = performance.now() - started;
       // A failed run never yields an empty table: the last good rows stay (§6.7 e).
       const executed = steps.steps.execute.status === "ok";
