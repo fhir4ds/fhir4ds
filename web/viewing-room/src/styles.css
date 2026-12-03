@@ -207,11 +207,48 @@ body,
   min-height: 0;
 }
 
+.output-tabs {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+
+/* The output strip: the same four rules as the composer strip (R10); the panel it joins is .output-body. */
+.output-tabs .tab-strip {
+  border: none;
+  padding: 6px 6px 0;
+  gap: 2px;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.output-tabs .tab-strip button {
+  position: relative;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: none;
+  padding: 5px 10px;
+}
+
+.output-tabs .tab-strip button.active {
+  background: var(--bg-panel);
+  border-color: var(--border);
+  color: var(--text);
+  padding-bottom: 6px;
+}
+
+.output-tabs .tab-strip button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  z-index: 1;
+}
+
 .output-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
   padding: 8px;
+  background: var(--bg-panel);
 }
 
 .table-wrap {
@@ -609,10 +646,20 @@ details[open] > summary > .tree-caret::before {
   background: rgba(30, 64, 175, 0.32);
 }
 
-/* ---------- SQLQuery composition editor ---------- */
+/* ---------- Composition editor ---------- */
+/* The composer is a bordered box (Amendment 5, R10): its tab strip's bottom
+   edge is the panel's top edge. The join is painted INSIDE the strip — an
+   inset shadow, above the background and below the content — because the
+   strip clips its own overflow (`overflow-x: auto`, §6.9 d), so anything
+   painted outside it would be cut. The ACTIVE tab covers that line with its
+   own opaque background and one extra pixel of padding: it reads as joined
+   to the node bar below (the same `--bg-panel`). */
 .editor-container[data-testid="compose-editor"] {
   display: flex;
   flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
 }
 
 .compose-toolbar {
@@ -621,15 +668,40 @@ details[open] > summary > .tree-caret::before {
   justify-content: space-between;
   gap: 8px;
   flex: none;
-  border-bottom: 1px solid var(--border);
+  border-bottom: none;
   background: var(--bg-panel);
 }
 
 .compose-toolbar .tab-strip {
-  border-bottom: none;
+  border: none;
   flex: 1;
   min-width: 0;
   overflow-x: auto;
+  padding: 6px 6px 0;
+  gap: 2px;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.compose-toolbar .tab-strip button {
+  position: relative;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: none;
+  padding: 5px 10px;
+}
+
+.compose-toolbar .tab-strip button.active {
+  background: var(--bg-panel);
+  border-color: var(--border);
+  color: var(--text);
+  padding-bottom: 6px; /* +1px over the strip's line: the tab's own background covers it */
+}
+
+.compose-toolbar .tab-strip button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px; /* inset: the strip's clip box cannot cut it */
+  z-index: 1;
 }
 
 /* ---------- Tab kinds, the "+" menu, "Depends on" (plan §6.8 b–d, §6.9 d–e) ---------- */

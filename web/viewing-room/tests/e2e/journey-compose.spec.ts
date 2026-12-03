@@ -1402,6 +1402,49 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(hint).not.toContainText("(loaded:");
   });
 
+  test("46 (VR-46): tabs look like tabs — a bordered strip on a bordered panel, the active tab joined to it, the badge inside, a focus ring (R10)", async ({ page }) => {
+    await firstRun(page);
+    const strip = page.getByTestId("compose-tabs");
+    const style = (locator: ReturnType<Page["locator"]>, prop: string) => locator.evaluate((el, p) => getComputedStyle(el)[p], prop);
+    const rgba = (c: string) => c.replace(/\s+/g, "");
+
+    // The strip's bottom edge is a 1px inset line in the border colour (painted INSIDE the strip: it clips its overflow).
+    /** A box-shadow as tokens: "rgb(48, 54, 61) 0px -1px 0px 0px inset" -> ["rgb(48,54,61)", "0", "-1", "0", "0", "inset"]. */
+    const shadowTokens = async (locator: ReturnType<Page["locator"]>) =>
+      (await style(locator, "boxShadow")).replace(/rgb\(([^)]*)\)/g, (m: string) => m.replace(/\s+/g, "")).replace(/px\b/g, "").split(/\s+/);
+    // The composer is a bordered box; its strip's bottom edge is a 1px inset line in ITS border colour.
+    expect(await style(page.getByTestId("compose-editor"), "borderTopWidth")).toBe("1px");
+    const border = (await style(page.getByTestId("compose-editor"), "borderTopColor")).replace(/\s+/g, "");
+    expect(await shadowTokens(strip)).toEqual([border, "0", "-1", "0", "0", "inset"]);
+    // The ACTIVE tab is joined to the panel below: the same background as the node bar, across the seam.
+    const active = strip.locator('[role="tab"][aria-selected="true"]');
+    expect(await active.count()).toBe(1);
+    const activeBg = await style(active, "backgroundColor");
+    expect(activeBg).not.toBe("rgba(0, 0, 0, 0)");
+    expect(rgba(activeBg)).toBe(rgba(await style(page.getByTestId("compose-view-bar"), "backgroundColor")));
+    // An INACTIVE tab is see-through; the line shows through it.
+    const inactive = strip.locator('[role="tab"][aria-selected="false"]').first();
+    expect(await style(inactive, "backgroundColor")).toBe("rgba(0, 0, 0, 0)");
+    // The active tab covers the strip's line at its own foot.
+    expect(parseFloat(await style(active, "paddingBottom"))).toBeGreaterThan(parseFloat(await style(inactive, "paddingBottom")));
+    // The badge is INSIDE each tab.
+    for (const t of await strip.locator('[role="tab"]').all()) expect(await t.locator(".compose-tab-kind").count()).toBe(1);
+    // The keyboard focus ring is visible, and inset (the clip box cannot cut it).
+    await active.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    const outline = await style(active, "outlineStyle");
+    expect(outline).not.toBe("none");
+    expect(await style(active, "outlineWidth")).toBe("2px");
+    // The output strip gets the same treatment.
+    const outStrip = page.locator('[role="tablist"][aria-label="Output views"]');
+    expect(await shadowTokens(outStrip)).toEqual([border, "0", "-1", "0", "0", "inset"]);
+    const outActive = outStrip.locator('[role="tab"][aria-selected="true"]');
+    expect(rgba(await style(outActive, "backgroundColor"))).not.toBe("rgba(0,0,0,0)");
+    expect(await style(outStrip.locator('[role="tab"][aria-selected="false"]').first(), "backgroundColor")).toBe("rgba(0, 0, 0, 0)");
+    await page.screenshot({ path: test.info().outputPath("vr-46-tabs.png") });
+  });
+
   test("46: I switch samples while on another tab — the NEW sample's own node runs at once, and nothing says it could not run with nothing to see (RV-A4-01)", async ({ page }) => {
     await recordRuns(page);
     page.on("dialog", (d) => d.accept());
