@@ -9,6 +9,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { DrawerSection, DrawerRow } from "./nav/DrawerSection";
+import { ComposeNodeRow } from "./nav/ComposeNodeRow";
 import { Spinner } from "./Spinner";
 import { DropdownMenu } from "./DropdownMenu";
 import type { NavItem, NavSectionId } from "../lib/navSections";
@@ -115,6 +116,12 @@ export function NavRail({
   onDetailWidth,
   detailSlot,
   testsSlot,
+  composeAdd,
+  composeNotice,
+  composeDisabled = false,
+  onItemRename,
+  onItemRemove,
+  renameProblem = null,
 }: {
   sections: Record<NavSectionId, NavRailSectionModel>;
   /** The single open section (null = collapsed rail). */
@@ -158,6 +165,18 @@ export function NavRail({
   /** REORG 6e: L3 detail panel, rendered over the section panel. */
   detailSlot?: ReactNode;
   testsSlot?: ReactNode;
+  /** R24: the composer's "+ Node" menu, in the Views drawer's toolbar (the Cleanroom's node tabs live here). */
+  composeAdd?: ReactNode;
+  /** R24: a refusal of the drawer's own (a node another node depends on cannot be removed), shown in the Views drawer. */
+  composeNotice?: ReactNode;
+  /** R24: compositions are read-only (connected server, or a build that cannot compose). */
+  composeDisabled?: boolean;
+  /** R24: start renaming a composition node row (double-click). */
+  onItemRename?: (item: NavItem) => void;
+  /** R24: remove a composition node row (its ×). */
+  onItemRemove?: (item: NavItem) => void;
+  /** R24: why the name being typed for a node is refused (null: allowed). */
+  renameProblem?: string | null;
 }) {
   const panelId = navPanel;
   const sec = panelId ? sections[panelId] : null;
@@ -239,6 +258,7 @@ export function NavRail({
         >
           +
         </button>
+        {composeAdd}
         {onAddSqlQuery ? (
           <button
             className="nav-add-btn nav-add-btn-wide"
@@ -365,6 +385,7 @@ export function NavRail({
                     <Spinner label="loading workspace files" />
                   </div>
                 )}
+            {composeNotice}
             {sec.items.map((item, i) => (
               <Fragment key={item.id}>
                 {item.group && item.group !== sec.items[i - 1]?.group && (
@@ -375,19 +396,36 @@ export function NavRail({
                     {item.group}
                   </div>
                 )}
-                <DrawerRow
-                item={item}
-                active={item.entry}
-                testId={rowTestId(item, i)}
-                onClick={() => onItemSelect(item)}
-                onDoubleClick={() => onItemDoubleClick(item)}
-                onContextMenu={(e) => onItemContextMenu(item, e.clientX, e.clientY)}
-                renaming={renaming === item.id}
-                renameValue={renameValue}
-                onRenameChange={onRenameChange}
-                onRenameCommit={onRenameCommit}
-                onRenameCancel={onRenameCancel}
-              />
+                {item.meta?.composeNode ? (
+                  <ComposeNodeRow
+                    item={item}
+                    renaming={renaming === item.id}
+                    renameValue={renameValue}
+                    renameProblem={renameProblem}
+                    disabled={composeDisabled}
+                    onSelect={() => onItemSelect(item)}
+                    onStartRename={() => onItemRename?.(item)}
+                    onContextMenu={(e) => onItemContextMenu(item, e.clientX, e.clientY)}
+                    onRenameChange={onRenameChange}
+                    onRenameCommit={onRenameCommit}
+                    onRenameCancel={onRenameCancel}
+                    onRemove={() => onItemRemove?.(item)}
+                  />
+                ) : (
+                  <DrawerRow
+                  item={item}
+                  active={item.entry}
+                  testId={rowTestId(item, i)}
+                  onClick={() => onItemSelect(item)}
+                  onDoubleClick={() => onItemDoubleClick(item)}
+                  onContextMenu={(e) => onItemContextMenu(item, e.clientX, e.clientY)}
+                  renaming={renaming === item.id}
+                  renameValue={renameValue}
+                  onRenameChange={onRenameChange}
+                  onRenameCommit={onRenameCommit}
+                  onRenameCancel={onRenameCancel}
+                />
+                )}
               </Fragment>
             ))}
             {panelId === "tests" && testsSlot}

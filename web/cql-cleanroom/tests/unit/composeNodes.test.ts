@@ -19,7 +19,9 @@ const doc: ComposeDocument = {
     { kind: "query", label: "joined", resource: "https://example.org/SQLQuery/joined", sql: "SELECT * FROM reports r LEFT JOIN patients p ON true", dependsOn: ["reports", "patients"] },
   ],
 };
-const entry = (over: Partial<WorkspaceViewDefEntry> = {}): WorkspaceViewDefEntry => ({ id: "vd_1", name: "Demo", kind: "sqlquery", resource: structuredClone(doc), ...over });
+/** A stored composition entry (its `resource` is the document; stored as plain JSON, as the workspace stores it). */
+const entry = (over: Partial<WorkspaceViewDefEntry> = {}): WorkspaceViewDefEntry => ({ id: "vd_1", name: "Demo", kind: "sqlquery", resource: structuredClone(doc) as unknown as Record<string, unknown>, ...over });
+const nodesOf = (e: { resource: Record<string, unknown> }): ComposeDocument["nodes"] => (e.resource as unknown as ComposeDocument).nodes;
 
 describe("shared model: rename carries dependsOn; removal names the dependent", () => {
   it("composeRenameProblem: sql-name rule and uniqueness, by node", () => {
@@ -32,7 +34,7 @@ describe("shared model: rename carries dependsOn; removal names the dependent", 
     const d = structuredClone(doc);
     renameComposeNode(d, d.nodes[1], "people");
     expect(d.nodes[1]).toMatchObject({ label: "people", resource: "https://example.org/ViewDefinition/people" });
-    expect(d.nodes[2].dependsOn).toEqual(["reports", "people"]);
+    expect(d.nodes[2]).toMatchObject({ dependsOn: ["reports", "people"] });
   });
   it("composeRemoveProblem names the Queries built on the node; null when none", () => {
     expect(composeRemoveProblem(doc, 1)).toBe('Cannot remove View "patients": Query "joined" depends on it. Untick the dependency first (its Depends-on picker), then remove it.');
@@ -66,18 +68,18 @@ describe("the drawer's edits (stored on the entry)", () => {
     const a = addNode(entry(), "view");
     expect(a.problem).toBeNull();
     expect(a.entry.activeNode).toBe("view1");
-    expect(a.entry.resource.nodes?.[3]).toMatchObject({ kind: "view", label: "view1", source: "dataset" });
-    expect(a.entry.resource.nodes?.[3].resource).toBe("https://example.org/ViewDefinition/view1");
+    expect(nodesOf(a.entry)[3]).toMatchObject({ kind: "view", label: "view1", source: "dataset" });
+    expect(nodesOf(a.entry)[3].resource).toBe("https://example.org/ViewDefinition/view1");
     const q = addNode(a.entry, "query");
     expect(q.label).toBe("query1");
     expect(q.entry.activeNode).toBe("query1");
-    expect(q.entry.resource.nodes?.[4]).toMatchObject({ kind: "query", sql: "SELECT 1 AS one", dependsOn: [] });
+    expect(nodesOf(q.entry)[4]).toMatchObject({ kind: "query", sql: "SELECT 1 AS one", dependsOn: [] });
     // The input entry is never mutated.
-    expect(entry().resource.nodes).toHaveLength(3);
+    expect(nodesOf(entry())).toHaveLength(3);
   });
   it("withActiveNode / activeNodeIndex", () => {
     const e = withActiveNode(entry(), "reports");
-    expect(activeNodeIndex(e.resource as ComposeDocument, e.activeNode)).toBe(0);
+    expect(activeNodeIndex(e.resource as unknown as ComposeDocument, e.activeNode)).toBe(0);
     expect(activeNodeIndex(doc, undefined)).toBe(2);
     expect(activeNodeIndex({ compose: 3, name: "", nodes: [] }, undefined)).toBe(-1);
   });
@@ -85,19 +87,19 @@ describe("the drawer's edits (stored on the entry)", () => {
     const r = renameNode(entry({ activeNode: "patients" }), 1, "people");
     expect(r.problem).toBeNull();
     expect(r.entry.activeNode).toBe("people");
-    expect((r.entry.resource.nodes as never[])[2]).toMatchObject({ dependsOn: ["reports", "people"] });
+    expect(nodesOf(r.entry)[2]).toMatchObject({ dependsOn: ["reports", "people"] });
     const refused = renameNode(entry({ activeNode: "patients" }), 1, "reports");
     expect(refused.problem).toContain('already called "reports"');
-    expect(refused.entry.resource).toEqual(doc);
+    expect(nodesOf(refused.entry)).toEqual(doc.nodes);
     expect(nodeRenameProblem(entry(), 1, "people")).toBeNull();
   });
   it("removeNode: refused while a Query depends on it (the sentence names the Query); allowed → gone, the active node cleared when it was the removed one", () => {
     const refused = removeNode(entry({ activeNode: "patients" }), 1);
     expect(refused.problem).toContain('Query "joined"');
-    expect(refused.entry.resource.nodes).toHaveLength(3);
+    expect(nodesOf(refused.entry)).toHaveLength(3);
     const ok = removeNode(entry({ activeNode: "joined" }), 2);
     expect(ok.problem).toBeNull();
-    expect(ok.entry.resource.nodes).toHaveLength(2);
+    expect(nodesOf(ok.entry)).toHaveLength(2);
     expect(ok.entry.activeNode).toBeUndefined();
     const kept = removeNode(entry({ activeNode: "patients" }), 2);
     expect(kept.entry.activeNode).toBe("patients");

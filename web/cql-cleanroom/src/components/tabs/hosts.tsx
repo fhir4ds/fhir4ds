@@ -63,6 +63,11 @@ export interface TabHostProps {
   storedView?: WorkspaceViewDefEntry | null;
   /* Persist an edited SQLQuery composition back into its entry. */
   onSqlQueryChange?: (doc: ComposeDocument) => void;
+  /* R24: the composition's active node changed from inside the pane (a pasted Library renamed it). */
+  onSqlQueryActiveNode?: (label: string) => void;
+  /* R24: open this node's (by label) JSON view once — "Add Query from Library…". */
+  sqlQueryOpenJsonFor?: string | null;
+  onSqlQueryJsonOpened?: () => void;
   /** Where the session's MeasureReports came from (null: the measure was never evaluated). */
   reportsProvenance?: ReportsProvenance | null;
   /** Why composition is unavailable on this build, when it is. */
@@ -123,6 +128,9 @@ export function TabHost(p: TabHostProps) {
             recalcMs={p.recalcMs ?? 0}
             connected={p.connected}
             onBusy={p.onViewBusy}
+            onActiveNodeChange={p.onSqlQueryActiveNode}
+            openJsonFor={p.sqlQueryOpenJsonFor ?? null}
+            onJsonOpened={p.onSqlQueryJsonOpened}
           />
         );
       }

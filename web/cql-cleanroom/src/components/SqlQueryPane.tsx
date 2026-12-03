@@ -30,38 +30,44 @@
  * The document (`entry.resource`) is the single source of truth; edits
  * persist through `onChange` (a persisted `compose: 1` document is read
  * through the migration, written back only when the user edits).
+ *
+ * R24 (0.0.28): the pane has NO tab strip, no "+" menu, no rename input and
+ * no Remove button — the composition's nodes are rows of the Views drawer
+ * (LEFT pane), which adds, renames and removes them; this pane shows the
+ * composition's ACTIVE node (`entry.activeNode`) and its run. It is replaced
+ * by the shared node surface (`@fhir4ds/compose-ui`) in the same release;
+ * nothing here is polished further.
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   composeBundleFileName,
-  composeLabelProblem,
   composeNodeBundle,
   isQueryNode,
   isViewNode,
   migrateComposeDocument,
-  newComposeQuery,
-  newComposeView,
-  resourceForLabel,
   serializeComposeDocument,
   type ComposeDocument,
   type ComposeNode,
   type ComposeSource,
 } from "../../../shared/compose/composeDocument";
-import { focusedElementOf } from "../../../shared/compose/focusedElement";
+import { applyQueryLibrary, decodeQueryLibrary, isLibraryResource } from "../../../shared/compose/queryLibrary";
 import { getPortalHost } from "../../../shared/compose/portalHost";
 import { composeTargetOfNode, type NodeTarget } from "../../../shared/compose/composeSteps";
 import { HOW_IT_RAN_TITLE, howItRan, thrownRun, type ViewKinds } from "../../../shared/compose/composeReport";
 import { moreLabel, windowPicker } from "../../../shared/compose/pickerWindow";
 import { statusLine, type NodeKind, type NodeRef, type RowsFrom, type RunStatus } from "../../../shared/compose/composeStatus";
+import { runComposerNode } from "../lib/composeRun";
+import { composeActiveLabel } from "../lib/navSections";
 import { workerRequest } from "./BootOverlay";
 import { Splitter } from "./Splitter";
+import { useAnchoredMenu } from "./useAnchoredMenu";
 import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
 
 export interface SqlQueryPaneProps {
   /** The stored composition (`entry.resource` is the ComposeDocument). */
-  entry: { id: string; resource: Record<string, unknown> };
+  entry: { id: string; resource: Record<string, unknown>; activeNode?: string };
   /** The session's MeasureReports — what `measureReports` views read. */
   measureReports: Array<Record<string, unknown>> | null;
   /** Where those reports came from; null when the measure was never evaluated. */
@@ -75,6 +81,11 @@ export interface SqlQueryPaneProps {
   /** True when the Cleanroom runs against a connected server (no in-browser engine). */
   connected?: boolean;
   onBusy?: (busy: boolean) => void;
+  /** R24: the drawer chose another node (by label); the App stores it as the composition's active node. */
+  onActiveNodeChange?: (label: string) => void;
+  /** R24: "Add Query from Library…" asks for this node's JSON view (by label); null once served. */
+  openJsonFor?: string | null;
+  onJsonOpened?: () => void;
 }
 
 /** Two output tabs: there is no Diagnostics tab (R17) — errors and warnings are the notice block in the results. */
@@ -97,6 +108,7 @@ export function parseComposeLeniently(resource: Record<string, unknown> | null):
 }
 
 const BADGE: Record<NodeKind, string> = { view: "View", query: "Query" };
+/** The label the rename rules allow for a node: the shared model's one rule (the drawer's rename asks the same). */
 const kindOf = (node: ComposeNode): NodeKind => (isQueryNode(node) ? "query" : "view");
 const isJsonObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -104,124 +116,12 @@ const isJsonObject = (value: unknown): value is Record<string, unknown> => typeo
 const queryTabJson = (node: ComposeNode): string =>
   isQueryNode(node) ? JSON.stringify({ kind: node.kind, sql: node.sql, dependsOn: node.dependsOn }, null, 2) : "";
 
-/** The label's problem for THIS document: the sql-name rule, and no two nodes under one label. */
-function labelProblem(label: string, nodes: ReadonlyArray<ComposeNode>, index: number): string | null {
-  const own = composeLabelProblem(label);
-  if (own) return own;
-  return nodes.some((other, j) => j !== index && other.label === label)
-    ? `Another node is already called "${label}" — each node needs its own label (it is a table name).`
-    : null;
-}
-
-/**
- * A menu that renders through a portal and floats `position: fixed` beside
- * its anchor button (below, right-aligned; flipped above when there is no
- * room below) — nothing in the DOM clips it. It closes on Escape, on Tab, on
- * a pointer press outside, and when a scroll takes its anchor out of view;
- * any other scroll or resize re-places it.
- */
-function useAnchoredMenu(
-  open: boolean,
-  anchor: RefObject<HTMLElement | null>,
-  testId: string,
-  close: () => void,
-): { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; firstItem: RefObject<HTMLButtonElement | null>; onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => void } {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const firstItem = useRef<HTMLButtonElement | null>(null);
-  // Off-stage and hidden until placed (a layout effect, before first paint), so nothing ever flashes.
-  const [style, setStyle] = useState<CSSProperties>({ position: "fixed", left: -10_000, top: -10_000, visibility: "hidden" });
-
-  const place = () => {
-    const button = anchor.current;
-    const menu = ref.current;
-    if (!button || !menu) return;
-    const r = button.getBoundingClientRect();
-    // The anchor scrolled out of view: there is nothing left to hang the menu from.
-    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) {
-      close();
-      return;
-    }
-    const firstTime = menu.style.visibility !== "visible";
-    const w = menu.offsetWidth;
-    const h = menu.offsetHeight;
-    const left = Math.max(4, Math.min(r.right - w, window.innerWidth - 4 - w));
-    const below = r.bottom + 4;
-    const top = below + h <= window.innerHeight - 4 ? below : Math.max(4, r.top - 4 - h);
-    menu.style.visibility = "visible";
-    setStyle({ position: "fixed", left, top, visibility: "visible" });
-    if (firstTime) firstItem.current?.focus({ preventScroll: true });
-  };
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    place();
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Every opening starts off-stage and hidden, so the first item is focused exactly once per opening.
-  useEffect(() => {
-    if (!open) setStyle({ position: "fixed", left: -10_000, top: -10_000, visibility: "hidden" });
-  }, [open]);
-
-  // The menu's keys, as a plain function: React's onKeyDown and the document listener below both call it.
-  const onKey = (e: { key: string; preventDefault(): void }) => {
-    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="option"]') ?? []);
-    // The focused item WHERE the menu lives: inside a shadow root `document.activeElement` is the HOST.
-    const at = items.findIndex((el) => el === focusedElementOf(ref.current));
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-      anchor.current?.focus();
-    } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
-      e.preventDefault();
-      const step = e.key === "ArrowDown" || e.key === "End" ? 1 : -1;
-      const next = e.key === "Home" ? items[0] : e.key === "End" ? items.at(-1) : items[(at + step + items.length) % items.length];
-      next?.focus();
-    } else if (e.key === "Tab") {
-      close();
-    }
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: PointerEvent) => {
-      const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest(`[data-testid="${testId}"]`) || (target && anchor.current?.contains(target))) return;
-      close();
-    };
-    // Any scroll (the page, a pane, an editor) can move the anchor: follow it; close only when it left the viewport.
-    const onScroll = () => place();
-    // On the document, capturing: the Cleanroom's own Escape/arrow shortcuts cannot swallow the menu's keys.
-    const onDocKey = (e: KeyboardEvent) => {
-      // Only while focus is in the menu (or on its anchor, for Escape); any other key target is left alone.
-      const inMenu = ref.current !== null && ref.current.contains(focusedElementOf(ref.current));
-      const onAnchor = anchor.current !== null && focusedElementOf(anchor.current) === anchor.current;
-      if (!inMenu && !(onAnchor && e.key === "Escape")) return;
-      onKey(e);
-      // Handled here once: React's onKeyDown must not handle it a second time.
-      e.stopPropagation();
-    };
-    document.addEventListener("keydown", onDocKey, true);
-    window.addEventListener("pointerdown", onPointer);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onScroll);
-    return () => {
-      document.removeEventListener("keydown", onDocKey, true);
-      window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onScroll);
-    };
-  }, [open, testId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => onKey(e);
-  return { ref, style, firstItem, onKeyDown };
-}
-
-export function SqlQueryPane({ entry, measureReports, reportsProvenance, composeUnavailable, onChange, recalcMs, connected = false, onBusy }: SqlQueryPaneProps) {
+export function SqlQueryPane({ entry, measureReports, reportsProvenance, composeUnavailable, onChange, recalcMs, connected = false, onBusy, onActiveNodeChange, openJsonFor = null, onJsonOpened }: SqlQueryPaneProps) {
   const doc = useMemo(() => parseComposeLeniently(entry.resource), [entry.resource]);
   const nodes = doc?.nodes ?? [];
-  /** The open tab, by label. `null` opens the LAST node — a composition's entry. */
-  const [activeLabel, setActiveLabel] = useState<string | null>(null);
-  const wanted = activeLabel === null ? -1 : nodes.findIndex((n) => n.label === activeLabel);
-  const activeIndex = nodes.length === 0 ? -1 : wanted >= 0 ? wanted : nodes.length - 1;
+  /** The open node is the composition's stored active node (the drawer's open row); a document without it opens its LAST node — the entry. */
+  const activeLabel = doc ? composeActiveLabel(doc, entry.activeNode) : null;
+  const activeIndex = activeLabel === null ? -1 : nodes.findIndex((n) => n.label === activeLabel);
   const activeNode = activeIndex >= 0 ? nodes[activeIndex] : undefined;
   const activeQuery = activeNode && isQueryNode(activeNode) ? activeNode : null;
   const target: NodeTarget = { kind: "node", index: activeIndex };
@@ -229,7 +129,6 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
 
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [jsonErrors, setJsonErrors] = useState<Record<number, string>>({});
-  const [labelDrafts, setLabelDrafts] = useState<Record<number, string>>({});
   const [jsonMode, setJsonMode] = useState<Record<number, boolean>>({});
   const [outputTab, setOutputTab] = useState<OutputTab>("table");
   /** The code's share of the pane against the results (a flex-grow ratio, R14): 1.1 opens as the fixed layout did (220 px against 200 px). */
@@ -256,7 +155,6 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
     if (resetsDrafts) {
       setDrafts({});
       setJsonErrors({});
-      setLabelDrafts({});
     }
     onChange(JSON.parse(serializeComposeDocument(next)) as ComposeDocument);
   };
@@ -299,37 +197,27 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
     onBusy?.(true);
     setPhase("running");
     setError(null);
+    let env: ComposeSqlQueryResult;
     const node = activeNode;
     const nodeRef: NodeRef = { kind: kindOf(node), label: node.label };
     const started = performance.now();
     try {
-      const resp = await workerRequest({
-        type: "compose_sqlquery",
-        compose: doc,
-        stop_after: "execute",
-        target,
-        composition_id: entry.id,
-        measure_reports: { reports: measureReports, provenance: reportsProvenance },
-      });
-      // A handler that threw answers { ok: false, error } with no envelope: say that, not "undefined is not valid JSON".
-      if (resp?.ok === false) throw new Error(typeof resp.error === "string" ? resp.error : "the engine worker did not answer this run");
-      const env = JSON.parse((resp as { envelope: string }).envelope) as ComposeSqlQueryResult;
-      // A failed run never yields an empty table: the last good rows stay (plan §6.7 e).
-      setResult((last) => (env.rows || !last?.rows ? env : { ...env, rows: last.rows, columns: last.columns }));
-      if (env.rows) setRowsFrom({ ...nodeRef, rowCount: env.rows.length });
-      setRan(env.ok ? { node: nodeRef, ok: true, rowCount: (env.rows ?? []).length, elapsedMs: performance.now() - started } : { node: nodeRef, ok: false, elapsedMs: performance.now() - started });
-      setViewKinds(doc.nodes.map(kindOf));
-      if (!env.ok) setError(env.diagnostics?.map((d) => d.message).join("; ") ?? "composition failed");
+      // ONE transport to the engine (lib/composeRun.ts): the source rule, the MeasureReports
+      // checks and a thrown request all come back as this run's envelope — never a silent empty result.
+      env = await runComposerNode(doc, target, { measureReports, reportsProvenance }, workerRequest, entry.id);
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      setError(message);
-      // The request itself threw: THIS run is reported as the run that could not happen — on a first
-      // run too (RV-A3-06), never the previous run's "Execute — ok" (REV-103).
-      const failed = thrownRun(result, composeTargetOfNode(node), node.label, message) as unknown as ComposeSqlQueryResult;
-      setResult((last) => (last ? { ...last, ...failed } : failed));
-      setRan({ node: nodeRef, ok: false, elapsedMs: performance.now() - started });
+      // The transport answers failures; anything that still escapes is reported as THIS run's, by name.
+      env = thrownRun(result, composeTargetOfNode(node), node.label, e instanceof Error ? e.message : String(e)) as unknown as ComposeSqlQueryResult;
+    }
+    try {
+    // A failed run never yields an empty table: the last good rows stay (plan §6.7 e)
+    setResult((last) => (env.rows || !last?.rows ? env : { ...env, rows: last.rows, columns: last.columns }));
+    if (env.rows) setRowsFrom({ ...nodeRef, rowCount: env.rows.length });
+    setRan(env.ok ? { node: nodeRef, ok: true, rowCount: (env.rows ?? []).length, elapsedMs: performance.now() - started } : { node: nodeRef, ok: false, elapsedMs: performance.now() - started });
+    setViewKinds(doc.nodes.map(kindOf));
+    if (!env.ok) setError(env.diagnostics?.map((d) => d.message).join("; ") ?? "composition failed");
     } finally {
-      setRunSeq((n) => n + 1);
+    setRunSeq((n) => n + 1);
       busyRef.current = false;
       onBusy?.(false);
       if (pendingRef.current) {
@@ -341,6 +229,26 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
       }
     }
   }
+
+  const setDependsOn = (index: number, base: string, on: boolean) => {
+    commit((d) => {
+      const node = d.nodes[index];
+      if (!isQueryNode(node)) return;
+      const has = node.dependsOn.includes(base);
+      if (on && !has) node.dependsOn = [...node.dependsOn, base];
+      if (!on && has) node.dependsOn = node.dependsOn.filter((l) => l !== base);
+    });
+    dropDraft(index);
+  };
+
+  // "Add Query from Library…" (the drawer's + menu) asks for the new node's JSON view: serve it once.
+  const activeLabelNow = activeNode ? activeNode.label : null;
+  useEffect(() => {
+    if (!openJsonFor || openJsonFor !== activeLabelNow) return;
+    setJsonMode((m) => ({ ...m, [activeIndex]: true }));
+    onJsonOpened?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openJsonFor, activeLabelNow, activeIndex]);
 
   // ---- edits ---------------------------------------------------------------
   const setNodeSql = (index: number, sql: string) =>
@@ -358,6 +266,11 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
       setJsonErrors((prev) => ({ ...prev, [index]: (e as Error).message }));
       return;
     }
+    // A refusal found while applying the parsed value (set after `commit`, which must not interleave state writes).
+    let refused: string | undefined;
+    const queueJsonError = (_index: number, problem: string) => {
+      refused = problem;
+    };
     if (!isJsonObject(parsed)) {
       setJsonErrors((prev) => ({ ...prev, [index]: "a node definition is a JSON object" }));
       return;
@@ -367,9 +280,27 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
       delete rest[index];
       return rest;
     });
+    // A Library pasted here IS the Query (R19's codec, shared — not re-implemented): its `data` is the SQL, its
+    // `depends-on` entries the dependencies; refused with the reason, never half-applied.
     commit((d) => {
       const node = d.nodes[index];
       if (!node) return;
+      if (isLibraryResource(parsed)) {
+        if (!isQueryNode(node)) {
+          queueJsonError(index, "a Library is a Query — paste it into a Query's JSON, not a View's");
+          return;
+        }
+        const decoded = decodeQueryLibrary(parsed, d, node.label);
+        if (!decoded.ok) {
+          queueJsonError(index, `Not a Library this composer can read: ${decoded.problem}`);
+          return;
+        }
+        const before = node.label;
+        applyQueryLibrary(d, node, decoded.value);
+        // The Library may have renamed the node: the drawer's open row follows.
+        if (node.label !== before) onActiveNodeChange?.(node.label);
+        return;
+      }
       if (isQueryNode(node)) {
         if (typeof parsed.sql === "string") node.sql = parsed.sql;
         if (Array.isArray(parsed.dependsOn)) node.dependsOn = parsed.dependsOn.filter((x): x is string => typeof x === "string");
@@ -377,62 +308,11 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
         node.viewDefinition = parsed;
       }
     });
-  };
-
-  const onLabelInput = (index: number, label: string) => {
-    const problem = labelProblem(label, nodes, index);
-    if (problem) {
-      setLabelDrafts((prev) => ({ ...prev, [index]: label }));
+    if (refused) {
+      const problem: string = refused;
+      setJsonErrors((prev) => ({ ...prev, [index]: problem }));
       return;
     }
-    setLabelDrafts((prev) => {
-      if (!(index in prev)) return prev;
-      const rest = { ...prev };
-      delete rest[index];
-      return rest;
-    });
-    if (nodes[index].label !== label) {
-      commit((d) => {
-        const node = d.nodes[index];
-        const before = node.label;
-        node.label = label;
-        // The canonical identifies the node; it follows the table name.
-        node.resource = resourceForLabel(node, label);
-        // A dependency names a node by its label: every node that depends on this one follows the rename.
-        for (const other of d.nodes) if (isQueryNode(other)) other.dependsOn = other.dependsOn.map((l) => (l === before ? label : l));
-      });
-      if (index === activeIndex) setActiveLabel(label);
-    }
-  };
-
-  const setDependsOn = (index: number, base: string, on: boolean) => {
-    commit((d) => {
-      const node = d.nodes[index];
-      if (!isQueryNode(node)) return;
-      const has = node.dependsOn.includes(base);
-      if (on && !has) node.dependsOn = [...node.dependsOn, base];
-      if (!on && has) node.dependsOn = node.dependsOn.filter((l) => l !== base);
-    });
-    dropDraft(index);
-  };
-
-  const removeNode = (index: number) => {
-    commit((d) => {
-      d.nodes.splice(index, 1);
-    }, true);
-    setActiveLabel(null);
-  };
-
-  const addNode = (make: (existing: ReadonlyArray<ComposeNode>) => ComposeNode) => {
-    const node = make(nodes);
-    commit((d) => {
-      // In the Cleanroom a View states its table from the start; the bar's "Reads" selector shows (and can change) that choice.
-      if (isViewNode(node) && node.source === undefined) node.source = "dataset";
-      d.nodes.push(node);
-    }, true);
-    setAddOpen(false);
-    addButton.current?.focus();
-    setActiveLabel(node.label);
   };
 
   const exportNode = () => {
@@ -447,9 +327,6 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
     URL.revokeObjectURL(url);
   };
 
-  const addButton = useRef<HTMLButtonElement | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
-  const addMenu = useAnchoredMenu(addOpen, addButton, "sqlquery-add-menu", () => setAddOpen(false));
   const others = activeIndex >= 0 ? nodes.filter((_, j) => j !== activeIndex) : [];
   const dependsButton = useRef<HTMLButtonElement | null>(null);
   const [dependsOpen, setDependsOpen] = useState(false);
@@ -471,7 +348,6 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
   const visibleOthers = [...pickerWindow.shown];
   // A dependency that names no node any more (the node was removed or renamed): still ticked, so it can be unticked here.
   const missing = activeQuery ? activeQuery.dependsOn.filter((label) => !nodes.some((n) => n.label === label) && matches(label)) : [];
-  const labelProblemNow = activeNode ? labelProblem(activeIndex in labelDrafts ? labelDrafts[activeIndex] : activeNode.label, nodes, activeIndex) : null;
 
   if (!doc) {
     return (
@@ -488,7 +364,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
   const line = statusLine(ran, rowsFrom);
 
   return (
-    <section className="pane view-pane sqlquery-pane" data-testid="sqlquery-pane">
+    <section className="pane view-pane sqlquery-pane" data-testid="sqlquery-pane" data-composition={entry.id}>
 
       <p className="sqlquery-doctrine" data-testid="sqlquery-doctrine">
         Views in the Views drawer run over <strong>MeasureReports only</strong>. A composition is a separate kind: every View states what it reads — the
@@ -525,87 +401,8 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
           {generate.failed?.error_type ?? "Error"}: {result?.diagnostics[0]?.message}
         </div>
       ) : null}
-      <div className="sqlquery-tabs" role="tablist" aria-label="Composition nodes" data-testid="sqlquery-tabs">
-        {nodes.map((node, i) => {
-          const kind = kindOf(node);
-          const label = String(node.label);
-          const isActive = i === activeIndex;
-          return (
-            <button
-              type="button"
-              role="tab"
-              key={label}
-              id={`sq-${entry.id}-tab-${i}`}
-              aria-selected={isActive}
-              aria-label={`${BADGE[kind]} ${label}`}
-              className={`${isActive ? "active" : ""} sqlquery-tab-kind-${kind}`}
-              onClick={() => setActiveLabel(label)}
-              data-testid={kind === "view" ? `sqlquery-tab-view-${label}` : `sqlquery-tab-query-${label}`}
-              data-kind={kind}
-              data-source={isViewNode(node) ? (node.source ?? "") : undefined}
-              title={isViewNode(node) ? `View — ${SOURCE_LABELS[node.source ?? "dataset"]}` : `Query — depends on ${node.dependsOn.join(", ") || "nothing"}`}
-            >
-              <span className="sqlquery-tab-kind">{BADGE[kind]}</span> {label}
-              {isViewNode(node) ? <span className="sqlquery-tab-source">{node.source ? SOURCE_LABELS[node.source] : "source unset"}</span> : null}
-            </button>
-          );
-        })}
-        <span className="sqlquery-add-root" data-testid="sqlquery-add-root">
-          <button
-            type="button"
-            className="sqlquery-add"
-            ref={addButton}
-            aria-haspopup="menu"
-            aria-expanded={addOpen}
-            aria-label="Add a View or a Query"
-            onClick={() => setAddOpen((open) => !open)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
-                e.preventDefault();
-                setAddOpen(true);
-              }
-            }}
-            data-testid="sqlquery-add"
-            title="Add a View or a Query to the composition"
-            disabled={disabled}
-          >
-            +
-          </button>
-        </span>
-      </div>
-      {addOpen
-        ? createPortal(
-            <div className="sqlquery-add-menu" role="menu" aria-label="Add a View or a Query" data-testid="sqlquery-add-menu" ref={addMenu.ref} style={addMenu.style} onKeyDown={(e) => addMenu.onKeyDown(e)}>
-              <button type="button" role="menuitem" className="sqlquery-add-item" onClick={() => addNode(newComposeView)} data-testid="sqlquery-add-view" ref={addMenu.firstItem}>
-                Add View…
-              </button>
-              <button type="button" role="menuitem" className="sqlquery-add-item" onClick={() => addNode(newComposeQuery)} data-testid="sqlquery-add-query">
-                Add Query… <span className="sqlquery-add-hint">over the Views and Queries it depends on</span>
-              </button>
-            </div>,
-            getPortalHost(),
-          )
-        : null}
       {activeNode ? (
         <div className="sqlquery-view-bar" data-testid="sqlquery-view-bar">
-          <label>
-            Table name{" "}
-            <input
-              value={activeIndex in labelDrafts ? labelDrafts[activeIndex] : String(activeNode.label)}
-              onChange={(e) => onLabelInput(activeIndex, e.target.value)}
-              aria-label="Table name the SQL references"
-              aria-invalid={labelProblemNow !== null}
-              aria-describedby={labelProblemNow ? "sq-label-problem" : undefined}
-              data-testid="sqlquery-view-label"
-              disabled={disabled}
-              spellCheck={false}
-            />
-          </label>
-          {labelProblemNow ? (
-            <span className="sqlquery-label-problem" id="sq-label-problem" role="alert" data-testid="sqlquery-label-problem">
-              {labelProblemNow}
-            </span>
-          ) : null}
           {activeQuery ? (
             <>
               <span className="sqlquery-mode" role="group" aria-label="Edit as">
@@ -716,15 +513,12 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
             </label>
           ) : null}
           {activeNode && isViewNode(activeNode) ? <span className="pane-meta">{String(activeNode.viewDefinition.resource)}</span> : null}
-          <button type="button" data-testid="sqlquery-remove-view" onClick={() => removeNode(activeIndex)} disabled={disabled}>
-            Remove
-          </button>
           <button type="button" data-testid="sqlquery-export" onClick={exportNode} title={`Export ${String(activeNode.label)} as a FHIR Bundle`}>
             Export {String(activeNode.label)}
           </button>
         </div>
       ) : null}
-      {nodes.length === 0 ? <div className="pane-empty">Add a View or a Query</div> : null}
+      {nodes.length === 0 ? <div className="pane-empty">This composition has no nodes yet — add a View or a Query from the Views drawer&apos;s + Node menu.</div> : null}
       {activeQuery && jsonMode[activeIndex] ? (
         <textarea
           className="vd-editor sqlquery-editor"
