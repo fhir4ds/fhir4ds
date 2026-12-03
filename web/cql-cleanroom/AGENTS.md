@@ -110,7 +110,8 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   the viewing room's (`ComposeEditor` ported): a flat `compose: 3` document read through
   `migrateComposeDocument` (a persisted `compose: 1` document and the v3 starter `reports`,
   `patients`, Query `reports_with_demographics`), tabs `sqlquery-tab-view-<label>` /
-  `sqlquery-tab-query-<label>`, one "+" menu (`sqlquery-add-view` / `sqlquery-add-query`), a
+  `sqlquery-tab-query-<label>` (R24: these are rows of the Views drawer now, see below), one "+" menu
+  (`sqlquery-add-view` / `sqlquery-add-query`, in that drawer's toolbar), a
   `sqlquery-depends` multi-select, per-node `sqlquery-export`. A tab change, an edit, a new reports
   table or a `stale` flip runs the ACTIVE node through the app's recalculation delay — **800 ms when
   CQL recalculation is OFF** ("recalc off" is about the cost of CQL evaluation; a compose run is
@@ -140,14 +141,29 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   never the previous run's "Execute — ok". Its journeys are CR-1…CR-30 (+ the web-component
   journey) in `tests/e2e/journey-compose.spec.ts`, plus the Amendment 6 journeys 33–37 (no
   Diagnostics tab, resizable split, wrapping tabs, capped picker, one editor SQL | JSON).
+- **R24 (0.0.28): the composer's NODE TABS are rows of the Views drawer** (owner 2026-12-03: "the tabs
+  in the viewing room should be in the left pane in the cleanroom"). The composition OPEN in the main area
+  lists its Views and Queries as drawer rows (`compose-node-row`, `lib/navSections.ts::composeNodeItems`;
+  View/Query badge, the View's source, an × remove; ids stay `sqlquery-tab-{view,query}-<label>`), and
+  picking one stores `entry.activeNode` (`state/workspace.ts`, schemaVersion 8 — the v7→v8 migration is a
+  no-op: a record without `activeNode` opens its LAST node) and opens the composition on that node. The
+  MAIN area shows the active node only: no tab strip, no "+", no name input. The drawer's `sqlquery-add`
+  menu (`Add View… / Add Query… / Add Query from Library…`) adds to the OPEN composition. Rename happens
+  where the name is shown (the drawer row; right-click → Rename or double-click) with the shared rules
+  (`composeRenameProblem`/`renameComposeNode`: sql-name, unique per composition, carries `dependsOn`);
+  removal is refused naming the dependent (`composeRemoveProblem`). Only the OPEN composition's nodes are
+  listed — two compositions may carry the same labels, and a drawer row must name exactly one node.
+  **A rename does NOT rewrite the author's SQL text** (the old table name stays until its author edits the
+  SQL; the run then fails naming it — the same rule as the viewing room). One transport, ready for the
+  shared pane: `src/lib/composeRun.ts` (`runComposerNode`, the pane's `runNode`). Journeys 38–41.
 - **The canvas lays out like the viewing room's (Amendment 6, 2026-12-03):** (R14) the code | results
   boundary is the app's `Splitter` (`sqlquery-splitter`, `orientation="horizontal"`; `Splitter` gained
   the keyboard: Up/Left give the pane BEFORE it less room, Down/Right more, 0.15 of the ratio per
   press — this applies to the editor | console splitter too); the code textarea and the results box
   share the editor area by that ratio (1.1 : 1 at first; floors 180 px / 120 px). At a 720 px window
   the editor area is ~395 px, so both sit at their floors until the console is dragged away or the
-  window is taller. Nothing is persisted. (R15) `sqlquery-tabs` WRAPS (`flex-wrap`; every tab carries
-  the joining line under itself, the active tab covers its own); the `sqlquery-depends` picker lists
+  window is taller. Nothing is persisted. (R15) `sqlquery-tabs` WRAPS; since R24 that strip is the Views
+  drawer's node rows (no horizontal scrolling there either); the `sqlquery-depends` picker lists
   at most 8 nodes and a final `sqlquery-depends-more` row ("+N more", `role=option`; Enter/click
   expands; reset when the picker closes or the search changes) through
   `web/shared/compose/pickerWindow.ts` (one copy, both apps). (R16) an INVALID JSON draft survives

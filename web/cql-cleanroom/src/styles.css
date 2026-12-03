@@ -2307,25 +2307,9 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
 }
 
 /* ---------- SQLQuery composition pane (SqlQueryPane) ---------- */
-/* Bordered tabs joined to the panel (Amendment 6, R17 — the viewing room's
-   R10). The composer strip and the node bar below it are one bordered box:
-   the strip's bottom edge is the bar's top edge. The strip WRAPS onto
-   further rows (R15: no tab hidden, nothing scrolls sideways), so every tab
-   carries the joining line under itself; the ACTIVE tab covers its line with
-   its own opaque background and one extra pixel of padding, on any row. */
-.sqlquery-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 2px;
-  flex: none;
-  overflow: visible;
-  border: 1px solid #232a35;
-  border-bottom: none;
-  border-radius: 6px 6px 0 0;
-  padding: 6px 6px 0;
-  box-shadow: inset 0 -1px 0 #232a35;
-}
-.sqlquery-tabs button,
+/* The output tabs (Output table | SQL), joined to the results box (Amendment 6, R17).
+   The composer's NODE tabs are not here: in the Cleanroom they are rows of the Views
+   drawer (R24; see `.compose-node-row`), and the main area repeats no tab strip. */
 .sqlquery-output-tabs button {
   background: none;
   border: 1px solid transparent;
@@ -2337,29 +2321,22 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   cursor: pointer;
   white-space: nowrap;
 }
-.sqlquery-tabs button {
-  position: relative;
-  box-shadow: inset 0 -1px 0 #232a35;
-}
-.sqlquery-tabs button.active,
 .sqlquery-output-tabs button.active {
   color: #e6edf3;
   background: #151a22;
   border-color: #232a35;
   padding-bottom: 6px;
 }
-.sqlquery-tabs button:focus-visible,
 .sqlquery-output-tabs button:focus-visible,
 .sqlquery-view-bar button:focus-visible {
   outline: 2px solid #58a6ff;
   outline-offset: 2px;
 }
-.sqlquery-tabs button:focus-visible,
 .sqlquery-output-tabs button:focus-visible {
   outline-offset: -2px;
   z-index: 1;
 }
-/* The node bar completes the composer box the tab strip started (R10). */
+/* The node bar completes the composer box (R10). */
 .sqlquery-view-bar {
   display: flex;
   align-items: center;
@@ -2515,15 +2492,10 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   background: rgba(248, 81, 73, 0.2);
 }
 
+/* The "+" menu's anchor (the Views drawer's toolbar, R24). */
 .sqlquery-add-root {
   display: inline-flex;
   flex: none;
-  margin-left: auto;
-}
-
-button.sqlquery-add {
-  color: #58a6ff;
-  font-weight: 700;
 }
 
 /* Both menus render through a portal, fixed to the viewport: nothing above them in the DOM clips them. */
@@ -2656,6 +2628,85 @@ button.sqlquery-depends[aria-expanded="true"] {
 }
 
 /* The run status: one quiet line in the results footer (plan §6.9 c). */
+/* ---------- R24 (0.0.28): the composer's nodes are rows of the Views drawer (the LEFT pane) ---------- */
+/* The Views toolbar wraps: the filter takes its own row, the add buttons (+ , +SQL, + Node, ▾) the next. */
+.nav-drawer-toolbar:has(.sqlquery-add-root) {
+  flex-wrap: wrap;
+}
+.nav-drawer-toolbar:has(.sqlquery-add-root) .nav-filter {
+  flex: 1 1 100%;
+}
+.nav-drawer-toolbar .sqlquery-add-root {
+  margin-left: 0;
+}
+.nav-drawer-toolbar button.sqlquery-add {
+  color: #58a6ff;
+  font-weight: 700;
+}
+.nav-drawer-toolbar button.sqlquery-add:disabled {
+  color: #5d6f8a;
+  cursor: not-allowed;
+}
+/* One node: its tab (badge, name, what a View reads) and its × remove; indented under the composition's row. */
+.compose-node-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 10px;
+}
+.compose-node-row .compose-node-tab {
+  flex: 1;
+  min-width: 0;
+}
+.compose-node-tab .nav-item-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+.compose-node-tab .sqlquery-tab-source {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #5d6f8a;
+  font-size: 10px;
+}
+.compose-node-tab.active .sqlquery-tab-source {
+  color: #8fa3bf;
+}
+.compose-node-row .compose-node-remove {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: #5d6f8a;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+.compose-node-row .compose-node-remove:hover:not(:disabled) {
+  color: var(--err, #f85149);
+  border-color: var(--err, #f85149);
+}
+.compose-node-row .compose-node-remove:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.compose-node-row .compose-node-rename {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.compose-node-rename .sqlquery-label-problem {
+  flex: 1 1 100%;
+}
+.compose-node-row .compose-node-rename input[aria-invalid="true"] {
+  border-color: var(--err, #f85149);
+}
+
 .sqlquery-status {
   flex: none;
   padding: 5px 10px;

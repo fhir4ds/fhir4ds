@@ -263,6 +263,49 @@ export function viewItems(viewDefs: WorkspaceViewDefEntry[]): NavItem[] {
   }));
 }
 
+/** "Dataset resources" | "MeasureReports (CQL output)" — the words a View's row says it reads (the canvas's vocabulary). */
+export const COMPOSE_SOURCE_LABELS = { dataset: "Dataset resources", measureReports: "MeasureReports (CQL output)" } as const;
+
+/**
+ * R24 (0.0.28): a composition's nodes as the Views drawer's rows under the
+ * composition's own row — the composer's "tabs" live in the LEFT pane in the
+ * Cleanroom; the main area does not repeat them. Each row is a View or a
+ * Query (never the exported files' words), says what a View reads, and marks
+ * the composition's active node. `meta.composeNode` tells the rail this is a
+ * node row (its own row, not a DrawerRow) and carries what its handlers need.
+ */
+export function composeNodeItems(v: WorkspaceViewDefEntry, activeNode: string | undefined): NavItem[] {
+  if (!isSqlQueryEntry(v)) return [];
+  const doc = migrateComposeDocument(v.resource);
+  if (!doc) return [];
+  const active = composeActiveLabel(doc, activeNode);
+  return doc.nodes.map((n, index) => {
+    const source = n.kind === "view" ? n.source : undefined;
+    return {
+      id: `view:${v.id}@${n.label}`,
+      kind: "view" as const,
+      label: n.label,
+      entry: n.label === active,
+      meta: {
+        viewDefId: v.id,
+        composeNode: true,
+        nodeLabel: n.label,
+        nodeIndex: index,
+        nodeKind: n.kind,
+        ...(n.kind === "view" ? { nodeSource: source ?? null } : {}),
+      },
+      // Not shown by the node row itself (it renders the source as a badge); kept for the drawer's filter.
+      sublabel: source ? COMPOSE_SOURCE_LABELS[source] : undefined,
+    };
+  });
+}
+
+/** The node a composition opens on: its stored active node when the document still has it, else its LAST node (the entry). `null` for no nodes. */
+export function composeActiveLabel(doc: { nodes: Array<{ label: string }> }, activeNode: string | undefined): string | null {
+  if (activeNode !== undefined && doc.nodes.some((n) => n.label === activeNode)) return activeNode;
+  return doc.nodes.length ? doc.nodes[doc.nodes.length - 1].label : null;
+}
+
 /**
  * S6 disk-provenance merge — /api/fs/list file entries flow into the TYPE
  * drawers. NavItem gains `onDisk?: boolean` (renders an "on disk" chip)

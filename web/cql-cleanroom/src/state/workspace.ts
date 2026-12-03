@@ -32,7 +32,7 @@ import { toParametersResource } from "../lib/params";
 
 const DB_NAME = "cql-cleanroom";
 const STORE = "workspace";
-export const WORKSPACE_SCHEMA_VERSION = 7;
+export const WORKSPACE_SCHEMA_VERSION = 8;
 
 /** WORKBENCH_REORG §3.3/§3.5 — a saved evaluation run. Local-only
  * (IndexedDB document; NEVER in zip or share links — INV-4). */
@@ -112,6 +112,13 @@ export interface WorkspaceViewDefEntry {
   name: string;
   resource: Record<string, unknown>;
   kind?: "sqlquery";
+  /**
+   * R24 (0.0.28): the composition's ACTIVE node, by label — the node the
+   * Views drawer shows as open and the main area runs. Absent (or a label
+   * the document no longer has): the composition opens on its LAST node
+   * (its entry). Follows a rename; cleared when the node is removed.
+   */
+  activeNode?: string;
 }
 
 /** Type guard: the entry is a SQLQuery composition rather than one ViewDefinition. */
@@ -268,6 +275,10 @@ const MIGRATIONS: Record<number, (s: Record<string, unknown>) => Record<string, 
     for (const values of Object.values(perMeasure)) Object.assign(merged, values);
     return { ...s, paramValues: merged };
   },
+  // v7 -> v8 (0.0.28, R24): a composition entry may carry `activeNode` (the
+  // node the Views drawer shows as open). Optional and per entry, so an
+  // older record needs no transform — it opens on its last node, as before.
+  7: (s) => ({ ...s }),
 };
 
 export function migrate(state: Record<string, unknown>): WorkspaceState {

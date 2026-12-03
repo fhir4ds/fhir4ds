@@ -39,12 +39,12 @@ const MEASURE = {
 
 describe("workspace schemaVersion (WORKBENCH_V6/V7 collections)", () => {
   it("version constant is 7", () => {
-    expect(WORKSPACE_SCHEMA_VERSION).toBe(7);
+    expect(WORKSPACE_SCHEMA_VERSION).toBe(8);
   });
 
   it("v3 state chains all migrations and lands on v7 defaults", () => {
     const out = migrate({ ...BASE_V5, schemaVersion: 3 });
-    expect(out.schemaVersion).toBe(7);
+    expect(out.schemaVersion).toBe(8);
     expect(out.terminology).toEqual({ valuesets: [] });
     expect(out.measures).toEqual([]);
     expect(out.activeMeasureId).toBeNull();
@@ -81,7 +81,7 @@ describe("workspace schemaVersion (WORKBENCH_V6/V7 collections)", () => {
         msr_1: { A: "2", B: "3" },
       },
     });
-    expect(out.schemaVersion).toBe(7);
+    expect(out.schemaVersion).toBe(8);
     // Later measures win conflicts; the union survives.
     expect(out.paramValues).toEqual({ A: "2", B: "3", "Measurement Period": "2026" });
   });

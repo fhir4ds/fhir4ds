@@ -276,6 +276,53 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
   return null;
 }
 
+/**
+ * Why the node at `index` cannot be RENAMED to `label` in `doc`: the
+ * sql-name rule, or another node already carrying the label. `null` when
+ * the rename is allowed. One rule for every app — the label input of a
+ * tab (the viewing room) and the rename in a drawer (the Cleanroom) both
+ * ask here (R24).
+ */
+export function composeRenameProblem(doc: ComposeDocument, index: number, label: unknown): string | null {
+  const own = composeLabelProblem(label);
+  if (own) return own;
+  return doc.nodes.some((other, j) => j !== index && other.label === label)
+    ? `Another node is already called "${String(label)}" — each node needs its own label (it is a table name).`
+    : null;
+}
+
+/**
+ * Rename `node` (a node OF `doc`) to `label` — MUTATES `doc`; the caller
+ * works on its copy. The canonical follows the table name, and a
+ * dependency names a node by its label, so every Query that depends on
+ * this one follows the rename (R24: "the rename-carries-`dependsOn`
+ * behaviour", the same wherever the rename is typed). `label` is not
+ * re-validated here: `composeRenameProblem` is the gate.
+ */
+export function renameComposeNode(doc: ComposeDocument, node: ComposeNode, label: string): void {
+  const before = node.label;
+  node.label = label;
+  node.resource = resourceForLabel(node, label);
+  for (const other of doc.nodes) {
+    if (other !== node && isQueryNode(other)) other.dependsOn = other.dependsOn.map((l) => (l === before ? label : l));
+  }
+}
+
+/**
+ * Why the node at `index` cannot be REMOVED from `doc`: the nodes whose SQL
+ * is built on it, by name — removing the table they read would break their
+ * next run. `null` when nothing depends on it.
+ */
+export function composeRemoveProblem(doc: ComposeDocument, index: number): string | null {
+  const node = doc.nodes[index];
+  if (!node) return `nodes[${index}] does not exist`;
+  const dependents = doc.nodes.filter((other): other is ComposeQueryNode => isQueryNode(other) && other.dependsOn.includes(node.label));
+  if (dependents.length === 0) return null;
+  const names = dependents.map((d) => `Query "${d.label}"`).join(", ");
+  const verb = dependents.length === 1 ? "depends on" : "depend on";
+  return `Cannot remove ${node.kind === "query" ? "Query" : "View"} "${node.label}": ${names} ${verb} it. Untick the dependency first (its Depends-on picker), then remove it.`;
+}
+
 /** A FHIR `name` (sql-name): letters/digits/underscore, starting with a letter, from any text. */
 export function sqlNameFrom(text: string, fallback: string): string {
   const parts = text.split(/[^A-Za-z0-9]+/).filter(Boolean);

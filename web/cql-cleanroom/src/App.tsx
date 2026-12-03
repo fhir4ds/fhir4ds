@@ -18,6 +18,7 @@ import {
 } from "./lib/monaco-cql-language";
 import { EvidencePopover } from "./components/EvidencePopover";
 import { NavRail } from "./components/NavRail";
+import { ComposeAddMenu, type ComposeAddKind } from "./components/nav/ComposeAddMenu";
 import { StatusBar } from "./components/StatusBar";
 import { switchWorkspace as switchWorkspaceByName } from "./components/WorkspacePicker";
 import { WorkspaceFolderModal } from "./components/WorkspaceFolderModal";
@@ -76,7 +77,9 @@ import {
   valuesetItems,
   valuesetLabel,
   viewItems,
+  composeNodeItems,
 } from "./lib/navSections";
+import { addNode as addComposeNode, composeEntryDoc, nodeRenameProblem, removeNode as removeComposeNode, renameNode as renameComposeNode, withActiveNode } from "./lib/composeNodes";
 import type { NavItem, NavSectionId } from "./lib/navSections";
 import { buildDerivedView } from "./lib/viewDerivation";
 import { buildStarterComposition } from "./lib/composeStarter";
@@ -133,6 +136,7 @@ import {
   newMeasureId,
   saveWorkspace,
   withLibraryIds,
+  isSqlQueryEntry,
   type WorkspaceLibrary,
   type WorkspaceMeasureEntry,
 } from "./state/workspace";
@@ -432,6 +436,10 @@ export default function App() {
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(
     null,
   );
+  /** R24: the Views drawer's own refusal (a node another node depends on cannot be removed). Cleared by the next accepted action. */
+  const [composeRefusal, setComposeRefusal] = useState<string | null>(null);
+  /** R24: "Add Query from Library…" asks the main area to open this node's JSON view (served once). */
+  const [composeJsonRequest, setComposeJsonRequest] = useState<{ entryId: string; label: string } | null>(null);
   // WORKBENCH_REORG phase 3 — editor tabs: one open resource per tab;
   // the tab's host replaces the library editor while it is active.
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>([]);
@@ -3174,11 +3182,27 @@ export default function App() {
     diskValuesetIds,
     diskVsVersions,
   );
-  const navViewDiskItems = mergeDiskViews(
+  const navViewMerged = mergeDiskViews(
     navViewItems,
     diskRefs("views"),
     diskViewMeta,
   );
+  // R24: under the composition OPEN in the main area, its nodes (View/Query rows — the composer's
+  // tabs live in this drawer). Only the open composition's nodes are listed: two compositions may
+  // carry the same node labels, and a drawer row must name exactly one node (its row is what the
+  // main area shows; the other compositions are one click away and reveal their nodes when opened).
+  // After the disk merge, so a node label never passes for a session View file.
+  const openCompositionId =
+    activeEditorTabId && parseTabId(activeEditorTabId).kind === "view"
+      ? parseTabId(activeEditorTabId).resourceId
+      : null;
+  const navViewDiskItems = navViewMerged.flatMap((it) => {
+    const entry =
+      typeof it.meta?.viewDefId === "string" && it.meta.viewDefId === openCompositionId
+        ? viewDefs.find((v) => v.id === it.meta?.viewDefId)
+        : undefined;
+    return entry ? [it, ...composeNodeItems(entry, entry.activeNode)] : [it];
+  });
 
   const navSectionModels: Record<
     NavSectionId,
@@ -3220,7 +3244,7 @@ export default function App() {
     views: {
       title: "Views",
       items: filterItems(navViewDiskItems, navFilters.views),
-      count: navViewDiskItems.length,
+      count: navViewMerged.length,
     },
   };
 
@@ -3580,10 +3604,71 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restored, editorTabs.length, libraries, activeMeasureEntry]);
 
+  /** R24 helpers: the composition entry + node a drawer node row names (`view:<entryId>@<label>`), or null. */
+  const composeRowOf = (id: string): { entry: WorkspaceViewDefEntry; index: number } | null => {
+    // A node row's id is the composition's nav id (`view:<entryId>`) plus `@<label>`: strip the
+    // kind prefix the nav adds, or no entry is ever found and every edit silently does nothing.
+    if (!id.startsWith("view:")) return null;
+    const sep = id.indexOf("@");
+    if (sep < 0) return null;
+    const entry = viewDefs.find((v) => v.id === id.slice("view:".length, sep));
+    if (!entry || !isSqlQueryEntry(entry)) return null;
+    const doc = composeEntryDoc(entry);
+    const at = doc ? doc.nodes.findIndex((n) => n.label === id.slice(sep + 1)) : -1;
+    return at >= 0 ? { entry, index: at } : null;
+  };
+  /** R24: the name being typed for a node row, refused or allowed (the shared sql-name + uniqueness rule). */
+  const composeRenameProblemNow = (): string | null => {
+    if (!renaming) return null;
+    const row = composeRowOf(renaming.id);
+    return row ? nodeRenameProblem(row.entry, row.index, renaming.value) : null;
+  };
+  /** R24: remove a node from its drawer row; refused — naming the dependent — while another node depends on it. */
+  const removeComposeNodeRow = (item: NavItem) => {
+    const row = composeRowOf(item.id);
+    if (!row) return;
+    const change = removeComposeNode(row.entry, row.index);
+    if (change.problem) {
+      setComposeRefusal(change.problem);
+      return;
+    }
+    setComposeRefusal(null);
+    const entryId = row.entry.id;
+    setViewDefs((vs) => vs.map((v) => (v.id === entryId ? change.entry : v)));
+  };
+  /** R24: the drawer's "+ Node" adds to the OPEN composition and makes the new node the active one. */
+  const addComposeNodeRow = (kind: ComposeAddKind) => {
+    if (!openComposeEntry) {
+      setComposeRefusal("Open a composition first — its row in this drawer — then add a node to it.");
+      return;
+    }
+    const change = addComposeNode(openComposeEntry, kind === "view" ? "view" : "query");
+    if (change.problem) {
+      setComposeRefusal(change.problem);
+      return;
+    }
+    setComposeRefusal(null);
+    const entryId = openComposeEntry.id;
+    setViewDefs((vs) => vs.map((v) => (v.id === entryId ? change.entry : v)));
+    if (kind === "library" && change.label) setComposeJsonRequest({ entryId, label: change.label });
+  };
+
   const commitRename = () => {
     if (!renaming) return;
     const { id, value } = renaming;
     const name = value.trim();
+    // R24: a composition node row — the shared rename (sql-name rule, carries `dependsOn`). A refused
+    // name is not committed: the input keeps it and shows the reason.
+    const nodeRow = composeRowOf(id);
+    if (nodeRow) {
+      const change = renameComposeNode(nodeRow.entry, nodeRow.index, name);
+      if (change.problem) return;
+      setRenaming(null);
+      setComposeRefusal(null);
+      const entryId = nodeRow.entry.id;
+      setViewDefs((vs) => vs.map((v) => (v.id === entryId ? change.entry : v)));
+      return;
+    }
     setRenaming(null);
     if (!name) return;
     const sep = id.indexOf(":");
@@ -3626,6 +3711,15 @@ export default function App() {
   };
 
   const selectNavItem = (item: NavItem) => {
+    // R24: a composition's node row — make it the composition's active node and open the
+    // composition in the main area on that node (the drawer is where a node is chosen).
+    if (item.kind === "view" && item.meta?.composeNode) {
+      const id = String(item.meta.viewDefId);
+      setComposeRefusal(null);
+      setViewDefs((vs) => vs.map((v) => (v.id === id ? withActiveNode(v, String(item.meta?.nodeLabel)) : v)));
+      openEditorTab("view", id);
+      return;
+    }
     // S6 disk rows: fetch + open through the workspace loaders (same
     // behavior as the dissolved Workspace panel).
     const src = item.meta?.source as string | undefined;
@@ -3845,6 +3939,16 @@ export default function App() {
           onSelect: () => clearExpectedReports(msrId),
         });
       }
+    } else if (item.kind === "view" && item.meta?.composeNode) {
+      items.push({
+        label: "Rename",
+        onSelect: () => setRenaming({ id: item.id, value: String(item.meta?.nodeLabel ?? item.label) }),
+      });
+      items.push({
+        label: `Remove ${item.meta?.nodeKind === "query" ? "Query" : "View"} ${String(item.meta?.nodeLabel ?? "")}`,
+        danger: true,
+        onSelect: () => removeComposeNodeRow(item),
+      });
     } else if (item.kind === "view") {
       items.push({
         label: "Rename",
@@ -3968,6 +4072,9 @@ export default function App() {
           return { id: activeEditorTabId, kind, resourceId };
         })()
       : null;
+  /** R24: the composition OPEN in the main area (its editor tab is the active one) — what the Views drawer's "+ Node" adds to; null when none is open. */
+  const openComposeEntry: WorkspaceViewDefEntry | null =
+    hostTab?.kind === "view" ? (viewDefs.find((v) => v.id === hostTab.resourceId && isSqlQueryEntry(v)) ?? null) : null;
   // S27: leaving the view tab drops the one-shot VD — reopening the tab
   // shows the "From Measure" default.
   useEffect(() => {
@@ -4007,6 +4114,7 @@ export default function App() {
   /** "+SQL" on Views — a SQLQuery composition that starts from THIS
    *  workspace: the measure's reports joined to the dataset's patients. */
   const addSqlQueryComposition = () => {
+    setComposeRefusal(null);
     const id = `vd_${Date.now().toString(36)}`;
     const measureName =
       (measure?.name as string | undefined) ??
@@ -4543,6 +4651,32 @@ export default function App() {
           onAddTests={addNewDatasetResource}
           onAddView={addStoredView}
           onAddSqlQuery={composeUnavailable ? undefined : addSqlQueryComposition}
+          composeAdd={
+            <ComposeAddMenu
+              disabled={!openComposeEntry || serverMode.kind === "connected" || !!composeUnavailable}
+              reason={
+                composeUnavailable
+                  ? `Composition is unavailable on this build: ${composeUnavailable}`
+                  : serverMode.kind === "connected"
+                    ? "Composition runs in the browser — not available while the Cleanroom is connected to a server"
+                    : "Open a composition first (its row in this drawer), then add a node to it"
+              }
+              onAdd={addComposeNodeRow}
+            />
+          }
+          composeNotice={
+            composeRefusal ? (
+              <div className="pane-error" role="alert" data-testid="sqlquery-remove-refused">
+                {composeRefusal}
+              </div>
+            ) : null
+          }
+          composeDisabled={serverMode.kind === "connected" || !!composeUnavailable}
+          onItemRename={(item) => {
+            setRenaming({ id: item.id, value: String(item.meta?.nodeLabel ?? item.label) });
+          }}
+          onItemRemove={removeComposeNodeRow}
+          renameProblem={composeRenameProblemNow()}
           composeUnavailableReason={composeUnavailable}
           onAddExpected={openExpectedEditor}
           onAddValuesets={addWorkspaceValueset}
@@ -4846,6 +4980,14 @@ export default function App() {
                   vs.map((v) => (v.id === id ? { ...v, resource: { ...doc } } : v)),
                 );
               }}
+              // R24: the composition's active node lives on its entry (the Views drawer's open row).
+              onSqlQueryActiveNode={(label) => {
+                if (hostTab?.kind !== "view") return;
+                const id = hostTab.resourceId;
+                setViewDefs((vs) => vs.map((v) => (v.id === id ? withActiveNode(v, label) : v)));
+              }}
+              sqlQueryOpenJsonFor={composeJsonRequest && composeJsonRequest.entryId === hostTab?.resourceId ? composeJsonRequest.label : null}
+              onSqlQueryJsonOpened={() => setComposeJsonRequest(null)}
             />
           )}
           </div>
