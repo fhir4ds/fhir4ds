@@ -68,6 +68,8 @@ test("journey: wrong-resourceType input yields the 0-rows hint", async ({ page }
   // Replace the resources with Observations (VD targets Patient).
   // Browse is the default tab — switch to Editor to edit the resources.
   await page.getByRole("tab", { name: "Editor" }).click();
+  // Monaco mounts asynchronously: the editor hook exists before there is anything to set.
+  await page.waitForFunction(() => !!(window as any).__vrResourcesEditor);
   await page.evaluate(() => {
     (window as any).__vrResourcesEditor.setValue(
       JSON.stringify({ resourceType: "Observation", id: "o1", status: "final", code: { text: "BP" } }) + "\n",
