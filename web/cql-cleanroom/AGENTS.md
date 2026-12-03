@@ -134,6 +134,18 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   `composeReport.ts`: Generate failed, Create not_run, Execute failed, planner calls 0) —
   never the previous run's "Execute — ok". Its journeys are CR-1…CR-30 (+ the web-component
   journey) in `tests/e2e/journey-compose.spec.ts`.
+- **Web component (RV-A4-04):** `<cql-cleanroom>` mounts the app in a shadow root and sets its own
+  container as the portal host (`web/shared/compose/portalHost.ts`, shared with the viewing room), so
+  the "+" and "Depends on" menus render INSIDE the shadow tree where the app's CSS reaches them. Both
+  apps' `useAnchoredMenu` ask `focusedElementOf` (`web/shared/compose/focusedElement.ts`, React-free)
+  who is focused — inside a shadow root `document.activeElement` is the host. Journey CR-31 mounts the
+  component (it writes its harness page into the previewed `dist/`) and drives + with the keyboard.
+- **Export (RV-A4-06):** a View's Bundle entry carries `resourceType` = the canonical
+  `https://sql-on-fhir.org/ig/StructureDefinition/ViewDefinition` — the form `fhir4ds.viewdef.
+  parse_view_definition` accepts (it REFUSES the literal `ViewDefinition`). Export only.
+- **Refused before anything runs (CR-32):** a shape the rules refuse can still be authored in a
+  Query's JSON view (`sql: ""`, a `dependsOn` of `""`): `ComposeDocumentInvalid`, the footer names the
+  node, Create/Execute `not_run`, planner calls 0, the table keeps the last good rows.
 - **Serialised compose requests (RV-A4-05):** the worker serves `compose_sqlquery` requests one at a
   time through `web/shared/compose/serialQueue.ts` (`stage()` replaces the reports table; an
   interleaved run could double rows). Other request types keep their turn.
