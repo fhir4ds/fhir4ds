@@ -38,7 +38,7 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, loadedTypes }: 
       </div>
       {rows.length === 0 ? (
         <div className="empty-hint" data-testid="empty-hint">
-          0 rows — resources filtered by ViewDefinition.resource
+          0 rows — resources filtered by the View's resource
           {vdResource ? `="${vdResource}"` : ""}
           {shownTypes ? ` (loaded: ${shownTypes})` : " or empty collections"}.
         </div>

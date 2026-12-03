@@ -7,8 +7,13 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
 ## Composition canvas (2026-12-01 → Amendment 4 "one canvas", FEATURE_SQLQUERY_COMPOSITION_BROWSER)
 
 - A composition is a flat list of nodes (`compose: 3`, `web/shared/compose/composeDocument.ts`); every node
-  is a **View** or a **Query** and nothing else — the UI never says SQLQuery / SQLView / ViewDefinition
-  (those are the exported files' words). There is no primary: the ACTIVE TAB is the node that runs, by
+  is a **View** or a **Query** and nothing else. **UI vocabulary (owner ruling, Amendment 4):** no user-visible
+  string of this app says SQLQuery / SQLView / ViewDefinition — not the composer, the gallery names and
+  descriptions (`lib/samples.ts`: "OMOP Person (Query)", "Screening evidence: five Views and a Query"), the
+  0-rows hint, the pane header or a refusal reason. Those words remain only where they are DATA or the
+  spec's own names: exported files (`composeNodeBundle`), canonical/profile URLs, identifiers, the planner's
+  error TYPE in Diagnostics (`SQLQueryCycleError`), and developer docs/comments. Checked by grep on
+  2026-12-02; `journey-compose` pins the composer chrome. There is no primary: the ACTIVE TAB is the node that runs, by
   itself — a tab change and an edit both go through the app's 800 ms debounce (`App.tsx`); Cmd/Ctrl+Enter
   is the explicit re-run (a failure then opens Diagnostics). Runs are never cancelled: the worker serves
   them in order, `running` stays true from the first SCHEDULED run to the last completed one (the

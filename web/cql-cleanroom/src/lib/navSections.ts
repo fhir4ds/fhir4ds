@@ -3,6 +3,7 @@ import type {
   WorkspaceMeasureEntry,
   WorkspaceViewDefEntry,
 } from "../state/workspace";
+import { migrateComposeDocument } from "../../../shared/compose/composeDocument";
 import { isSqlQueryEntry } from "../state/workspace";
 
 /**
@@ -236,14 +237,25 @@ export function expectedItems(
   });
 }
 
+/** "Composition · 2 Views · 1 Query" — the canvas's vocabulary for a composition (v3, or a v2 lifted first). */
+export function compositionSublabel(resource: unknown): string {
+  const doc = migrateComposeDocument(resource);
+  if (!doc) return "Composition";
+  const views = doc.nodes.filter((n) => n.kind === "view").length;
+  const queries = doc.nodes.length - views;
+  const count = (n: number, singular: string, plural: string) => (n === 0 ? [] : [`${n} ${n === 1 ? singular : plural}`]);
+  const parts = [...count(views, "View", "Views"), ...count(queries, "Query", "Queries")];
+  return parts.length > 0 ? ["Composition", ...parts].join(" · ") : "Composition · no nodes yet";
+}
+
 export function viewItems(viewDefs: WorkspaceViewDefEntry[]): NavItem[] {
   return viewDefs.map((v, i) => ({
     id: `view:${v.id}`,
     kind: "view" as const,
     label: v.name || v.id,
-    // A composition spans several resource types; say what it is instead.
-    sublabel: isSqlQueryEntry(v)
-      ? `SQLQuery · ${(v.resource as { views?: unknown[] }).views?.length ?? 0} views`
+    // A composition spans several resource types; say what it is instead —
+    // in the UI's words (a node is a View or a Query), never the spec's.
+    sublabel: isSqlQueryEntry(v) ? compositionSublabel(v.resource)
       : String(
           (v.resource as { resource?: string } | undefined)?.resource ?? "",
         ),

@@ -77,6 +77,6 @@ test("journey: wrong-resourceType input yields the 0-rows hint", async ({ page }
   });
   const hint = page.getByTestId("empty-hint");
   await expect(hint).toBeVisible({ timeout: 15_000 });
-  await expect(hint).toContainText('ViewDefinition.resource="Patient"');
+  await expect(hint).toContainText('the View\'s resource="Patient');
   await expect(hint).toContainText("Observation");
 });

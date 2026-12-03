@@ -420,7 +420,7 @@ test.describe("Composition canvas — viewing room", () => {
     const group = picker.locator("optgroup[label='Composition']");
     await expect(group).toHaveCount(1);
     await expect(group.locator("option")).toHaveCount(1);
-    await expect(group.locator("option")).toHaveText(/Screening evidence, five views/);
+    await expect(group.locator("option")).toHaveText(/Screening evidence: five Views and a Query/);
 
     await page.goto("/?data=local&suite=compose");
     await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
