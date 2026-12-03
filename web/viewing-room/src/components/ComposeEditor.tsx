@@ -589,6 +589,12 @@ function useAnchoredMenu(
 ): { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; firstItem: RefObject<HTMLButtonElement | null>; onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => void } {
   const ref = useRef<HTMLDivElement | null>(null);
   const firstItem = useRef<HTMLButtonElement | null>(null);
+  // The focused element WHERE `el` lives: inside a shadow root (the embedded web component)
+  // `document.activeElement` is the HOST, so it cannot say which menu item has the focus.
+  const focusedIn = (el: Node | null): Element | null => {
+    const root = el?.getRootNode() as Document | ShadowRoot | undefined;
+    return root?.activeElement ?? null;
+  };
   // Off-stage and hidden until placed (a layout effect, before first paint), so nothing ever flashes.
   const [style, setStyle] = useState<CSSProperties>({ position: "fixed", left: -10_000, top: -10_000, visibility: "hidden" });
 
@@ -627,7 +633,7 @@ function useAnchoredMenu(
   // The menu's keys, as a plain function: React's onKeyDown and the document listener below both call it.
   const onKey = (e: { key: string; preventDefault(): void }) => {
     const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="option"]') ?? []);
-    const at = items.findIndex((el) => el === document.activeElement);
+    const at = items.findIndex((el) => el === focusedIn(ref.current));
     if (e.key === "Escape") {
       e.preventDefault();
       close();
@@ -655,8 +661,8 @@ function useAnchoredMenu(
     // On the document, capturing: an app's own Escape/arrow handlers cannot swallow the menu's keys.
     const onDocKey = (e: KeyboardEvent) => {
       // Only while focus is in the menu (or on its anchor, for Escape); any other key target is left alone.
-      const inMenu = ref.current !== null && ref.current.contains(document.activeElement);
-      const onAnchor = document.activeElement === anchor.current;
+      const inMenu = ref.current !== null && ref.current.contains(focusedIn(ref.current));
+      const onAnchor = anchor.current !== null && focusedIn(anchor.current) === anchor.current;
       if (!inMenu && !(onAnchor && e.key === "Escape")) return;
       onKey(e);
       // Handled here once: React's onKeyDown must not handle it a second time.
