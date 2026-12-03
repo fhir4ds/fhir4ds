@@ -9,11 +9,11 @@ describe("pickerWindow (Amendment 6, R15): the dependency picker lists a few nod
     expect(windowPicker([], false).hiddenCount).toBe(0);
   });
 
-  it("a long list is cut to the cap and the row counts the rest — in order, names untouched", () => {
+  it("the cap is the owner's 5 (R18 superseded), and a long list is cut to it and the row counts the rest — in order, names untouched", () => {
     const w = windowPicker(labels(9), false);
-    expect(w.shown).toEqual(labels(8));
-    expect(w.hiddenCount).toBe(1);
-    expect(moreLabel(w.hiddenCount)).toBe("+1 more");
+    expect(w.shown).toEqual(labels(5));
+    expect(w.hiddenCount).toBe(4);
+    expect(moreLabel(w.hiddenCount)).toBe("+4 more");
   });
 
   it("expanded, the same list is whole and the row is gone", () => {

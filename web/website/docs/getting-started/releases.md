@@ -40,8 +40,18 @@ recorded), **known issues**, and **upgrade** notes.
   standards-conformant files for that node: a FHIR Library (SQLQuery profile,
   SQL base64-encoded in `content[].data`) for the Query, one for each Query it
   depends on, and their ViewDefinitions in a Bundle, using the official
-  canonicals. The SQL can also be edited as JSON; the two views are the same
-  node, and switching shows exactly one editor.
+  canonicals. In the Viewing Room, a Query's JSON tab shows that same Library
+  — the SQL base64-encoded in `content[0].data`, one `depends-on` entry per
+  dependency — and an edit there goes back into the Query. An edit that is not
+  a readable Library stays in the editor with the reason shown until it is
+  fixed or explicitly discarded. The two views are the same node, and
+  switching shows exactly one editor.
+- **Dependencies stand out as badges (Viewing Room).** Every node a Query
+  depends on is a badge on its bar — *View patients*, *Query adults* — with
+  its own remove button, wrapping onto further rows rather than scrolling.
+  The badges and the "Depends on" list always show the same selection. The
+  `+` menu also offers *Add Query from Library…*, which opens a new Query on
+  its JSON so a Library can be pasted in.
 - **Every sample opens on the canvas**, including the OMOP ones. A sample that
   is a single view is a canvas with one View node. The three OMOP Query
   samples open as several generated View nodes and the sample's own Query,
@@ -51,7 +61,7 @@ recorded), **known issues**, and **upgrade** notes.
   code editor and the output is draggable, and the arrow keys move it when it
   has focus. A composition with many nodes wraps its tabs onto further rows
   instead of scrolling sideways, and a Query's dependency list shows the
-  first eight nodes and then **+N more**, which expands the rest. The CQL
+  first five nodes and then **+N more**, which expands the rest. The CQL
   Cleanroom reports a run the same way as the Viewing Room: errors and
   warnings are the notice above the table, and **How this ran** is in its
   SQL tab.

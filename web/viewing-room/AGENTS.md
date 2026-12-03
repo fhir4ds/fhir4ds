@@ -63,8 +63,8 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   36). A Query's bar: label input (sql-name; an invalid or taken label stays in the input with
   `compose-label-problem` and is NOT committed), `compose-depends` multi-select listbox (portal; search
   above 6 other nodes; a `dependsOn` label that names no node any more is listed as `Gone`, ticked, so
-  it can be unticked), SQL | JSON (`compose-mode-sql/json`; the JSON view is `{kind, sql, dependsOn}`
-  of the same node). `compose-export` "Export <label>" downloads `composeNodeBundle(active, doc)` as
+  it can be unticked), the selected dependencies as badges (R22, below), SQL | JSON
+  (`compose-mode-sql/json`; a Query's JSON view is its Library, R19 below). `compose-export` "Export <label>" downloads `composeNodeBundle(active, doc)` as
   `composeBundleFileName`. Monaco models are per label and disposed with the editor (a sample load
   remounts it), so no node ever shows a stale model.
 - **Amendment 6 (owner feedback 2026-12-03), journeys 53–58):** (R14) the code | output boundary is
@@ -78,7 +78,8 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   zero table rows (journey 58; review 2026-12-03).
   (R15) `compose-tabs` WRAPS (`flex-wrap`, `overflow: visible`) — every tab carries the joining line
   under itself and the active tab covers its own, on any row; the `+` menu is still placed from its
-  anchor's box. The `compose-depends` picker lists at most 8 nodes and then `compose-depends-more`
+  anchor's box. The `compose-depends` picker lists at most 5 nodes (the owner's cap,
+  2026-12-03 — it supersedes R18's 8; ONE constant, `PICKER_CAP`) and then `compose-depends-more`
   ("+N more", `role=option`; Enter/click expands; reset when the picker closes or the search
   changes) via `web/shared/compose/pickerWindow.ts` (one copy, both apps). (R16) the Query's JSON
   editor sits in `.compose-json-pane`, which MUST be a full-size box (`position: absolute; inset: 0`)
@@ -86,6 +87,34 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   toggle from sql to json, i don't see anything"; journey 52 only counted editors). An INVALID
   JSON draft survives SQL | JSON with `compose-json-error`; a valid one is the document's already
   and is dropped with the view.
+- **Owner feedback 2026-12-03 (later), journeys 55 (reworded), 59–63):** (R22) a Query's selected
+  dependencies are BADGES on its bar (`compose-dep-badges`, `role=group`, accessible name
+  "Depends on: View patients, Query adults"; one `compose-dep-badge` per label of the node's
+  `dependsOn` — the ONE source of truth, the same array the picker and the JSON write; text
+  `<Kind> <label>` via the tab's kind chip, so the colour is a second signal only; a label that
+  names no node is `Gone`). Each badge has `compose-dep-badge-remove` (`aria-label="Remove
+  dependency <Kind> <label>"`); after a removal focus goes to the next badge's control, else the
+  previous one, else the picker trigger (`badgeFocusTarget`, shared). Badges wrap
+  (`flex-wrap`); the trigger reads just "Depends on". (R19) a Query's JSON view IS its Library:
+  `nodeTabJson(node, doc)` → `queryLibraryJson` (`web/shared/compose/queryLibrary.ts`, pure) —
+  the `sql-query` entry Library `composeQueryLibrary(node, doc, "entry")` writes: SQL base64 in
+  `content[0].data`, one `depends-on` per dependency. An edit goes through `decodeQueryLibrary`:
+  strict base64 → UTF-8, every depends-on label must name a node of THIS composition (never the
+  node itself), `resource` must be that node's canonical or absent, the profile must be the
+  SQLQuery one, `status` required; the Library `name` is a NEW label only when it is a sql-name
+  other than the one the builder writes for the node (a rename carries dependents' `dependsOn`).
+  `id`, `url`, `title`, `description` and the `status` VALUE are not kept — the hint under the
+  editor says so (`compose-json-hint`). A refused edit is a DRAFT with `compose-json-error`
+  ("Not a Library this composer can read: …" / "Not valid JSON yet: …"); it leaves only through a
+  valid edit or `compose-json-discard`. The picker and the badges write `dependsOn` under the
+  JSON view without dropping an invalid draft (the JSON editor re-mounts on a write). "+" offers
+  `compose-add-query-from-library` (a new Query opened on its JSON view — a Library pasted there
+  becomes the Query; `queryNodeFromLibrary` is the shared builder for an import path). Cross-language
+  proof: `web/shared/compose/__fixtures__/compose-fixture-library.json` (vitest
+  `tests/unit/composeQueryLibrary.test.ts` writes/reads it; pytest
+  `fhir4ds/sqlquery/tests/test_compose_fixture_library.py` hands the same texts to `parse_library`
+  and `plan_sqlquery`). The Cleanroom's `SqlQueryPane` has the cap (shared constant) but not yet
+  the badges or the Library view — it gets them from the shared pane (R21/R24).
 - All planner semantics are Python's (`fhir4ds.sqlquery`); the shared TS lives in `web/shared/compose/`.
   This app's worker only binds ONE table (`__vd_src`), the Pyodide handle and the engine. Unit tests for
   the shared modules: `tests/unit/compose*.test.ts`.
@@ -93,7 +122,7 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   the composition is shown read-only and never shows an empty table. The guard in `App.tsx` `doRun`
   refuses unless `compose.ok` is AFFIRMATIVELY true (the initial sample auto-run fires before boot; the
   "run once when ready" effect re-fires it).
-- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-58 + 33b + 47b; no journey presses a Run
+- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-63 + 33b + 47b; no journey presses a Run
   button — `nextRun(page, trigger)` waits on `data-run-seq`). They run on the COMMITTED wheel in
   `public/` (0.0.28 carries the planner); no local-wheel swap is needed. Before a release commit the
   committed wheel may lack the planner, and they are then red on a clean checkout by construction.

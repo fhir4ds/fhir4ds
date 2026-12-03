@@ -866,6 +866,93 @@ button.compose-depends[aria-expanded="true"] {
   overflow: hidden;
 }
 
+/* Selected dependencies are badges (R22): `<Kind> <label>` in text, the kind chip's colour a second
+   signal only. They wrap with the bar — the row never scrolls; each carries its own remove control. */
+.compose-dep-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.compose-dep-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 2px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.compose-dep-badge[data-kind="query"] {
+  border-color: rgba(88, 166, 255, 0.55);
+}
+
+.compose-dep-badge[data-kind="view"] {
+  border-color: rgba(63, 185, 80, 0.55);
+}
+
+.compose-dep-badge[data-kind="missing"] {
+  border-color: var(--err);
+}
+
+button.compose-dep-badge-remove {
+  background: none;
+  border: none;
+  padding: 0 5px;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+button.compose-dep-badge-remove:hover,
+button.compose-dep-badge-remove:focus-visible {
+  color: var(--accent);
+}
+
+.compose-dep-none {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* What the Query's JSON view is (R19), and the way out of an edit that does not parse. */
+.compose-json-hint {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  padding: 4px 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.compose-editor-pane:has(.compose-json-error) .compose-json-hint {
+  display: none;
+}
+
+button.compose-json-discard {
+  margin-left: 8px;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
 button.compose-mode-button {
   background: none;
   border: none;

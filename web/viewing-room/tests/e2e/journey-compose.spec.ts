@@ -99,7 +99,12 @@ async function sqlOf(page: Page, label: string): Promise<string> {
   const index = await nodeIndex(page, label);
   return (await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}`].getValue(), index)) as string;
 }
-/** Set a node's definition through its JSON editor hook (a Query: `{kind, sql, dependsOn}` — on its JSON view; a View: its ViewDefinition). */
+/**
+ * Set a node's definition through its JSON editor hook. A Query's JSON view is its `sql-query` Library
+ * (R19): `edit` gives the SQL and/or the depends-on labels, written INTO the Library the view shows
+ * (the SQL base64 in `content.data`; one depends-on entry per label, naming the node's canonical).
+ * A View: its ViewDefinition.
+ */
 async function setNodeJson(page: Page, label: string, json: unknown): Promise<void> {
   const index = await nodeIndex(page, label);
   const isQuery = (await currentDocument(page)).nodes[index].kind === "query";
@@ -109,27 +114,51 @@ async function setNodeJson(page: Page, label: string, json: unknown): Promise<vo
   }
   const key = isQuery ? `node:${index}:json` : `node:${index}`;
   await editorReady(page, key);
-  await page.evaluate(([k, next]) => (window as any).__vrComposeEditors[k].setValue(next), [key, JSON.stringify(json, null, 2)] as const);
+  if (!isQuery) {
+    await page.evaluate(([k, next]) => (window as any).__vrComposeEditors[k].setValue(next), [key, JSON.stringify(json, null, 2)] as const);
+    return;
+  }
+  const edit = json as { sql?: string; dependsOn?: string[] };
+  const nodes = (await currentDocument(page)).nodes as Array<{ label: string; resource: string }>;
+  const next = await page.evaluate(
+    ([k, e, all]) => {
+      const library = JSON.parse((window as any).__vrComposeEditors[k].getValue());
+      if (e.sql !== undefined) library.content[0].data = btoa(String.fromCharCode(...new TextEncoder().encode(e.sql)));
+      if (e.dependsOn !== undefined) library.relatedArtifact = e.dependsOn.map((l: string) => ({ type: "depends-on", label: l, resource: (all.find((n) => n.label === l) ?? { resource: l }).resource }));
+      return JSON.stringify(library, null, 2);
+    },
+    [key, edit, nodes] as const,
+  );
+  await page.evaluate(([k, text]) => (window as any).__vrComposeEditors[k].setValue(text), [key, next] as const);
   if (isQuery) await page.getByTestId("compose-mode-sql").click();
 }
 /** Monaco mounts asynchronously: wait for an editor's hook. */
 const editorReady = (page: Page, key: string) => page.waitForFunction((k) => Boolean((window as any).__vrComposeEditors[k]), key, { timeout: 30_000 });
-/** What a Query's JSON view shows (`{kind, sql, dependsOn}`) — the same field the picker writes. */
-async function queryJson(page: Page, label: string): Promise<{ kind: string; sql: string; dependsOn: string[] }> {
+/** The Library a Query's JSON view shows (R19), read through the editor hook. */
+async function queryLibraryText(page: Page, label: string): Promise<string> {
   const index = await nodeIndex(page, label);
   await page.getByTestId("compose-mode-json").click();
   await expect(page.locator(".compose-json-pane")).toHaveCount(1);
   await editorReady(page, `node:${index}:json`);
   let text = (await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue(), index)) as string;
-  await page.getByTestId("compose-mode-sql").click();
   // Monaco fills the model a tick after it mounts: wait for the text.
   for (let i = 0; i < 50 && text.trim() === ""; i++) {
     await page.waitForTimeout(100);
     text = (await page.evaluate((k) => (window as any).__vrComposeEditors[k].getValue(), `node:${index}:json`)) as string;
   }
+  await page.getByTestId("compose-mode-sql").click();
   const keys = await page.evaluate(() => Object.keys((window as any).__vrComposeEditors));
   expect(text, `the JSON view of ${label} (editors: ${keys.join(",")})`).not.toBe("");
-  return JSON.parse(text);
+  return text;
+}
+/** The Library text as the node's fields: SQL decoded from `content.data`, `dependsOn` from `relatedArtifact`. */
+function libraryFields(text: string): { kind: string; sql: string; dependsOn: string[] } {
+  const library = JSON.parse(text);
+  return { kind: "query", sql: Buffer.from(library.content[0].data, "base64").toString("utf-8"), dependsOn: (library.relatedArtifact ?? []).map((ra: { label: string }) => ra.label) };
+}
+/** What a Query's JSON view holds — the same fields the picker and the badges write. */
+async function queryJson(page: Page, label: string): Promise<{ kind: string; sql: string; dependsOn: string[] }> {
+  return libraryFields(await queryLibraryText(page, label));
 }
 
 /**
@@ -979,6 +1008,9 @@ test.describe("Composition canvas — viewing room", () => {
       // The picker's list is a portal too: nothing covers it.
       await depends(page).click();
       await expect(page.getByTestId("compose-depends-menu")).toBeVisible();
+      // Six other nodes: five on stage and "+1 more" (the cap is 5); expand, then every name is a portal row too.
+      await expect(page.getByTestId("compose-depends-more")).toHaveText("+1 more");
+      await page.getByTestId("compose-depends-more").click();
       for (const label of [...VIEW_LABELS, ENTRY]) expect(await hitAtCentre(page, `compose-depends-on-${label}`), `${label} at ${width}px`).toBe("itself");
       await page.keyboard.press("Escape");
     }
@@ -1044,7 +1076,8 @@ test.describe("Composition canvas — viewing room", () => {
     await page.keyboard.press("Escape");
     await tab(page, ENTRY).click();
     await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: ROW_TIMEOUT });
-    await expect(depends(page)).toHaveText(/Depends on: patients, encounters, conditions, procedures, observations ▾/);
+    await expect(depends(page)).toHaveText("Depends on ▾");
+    await expect(page.getByTestId("compose-dep-badge")).toHaveText([/View patients/, /View encounters/, /View conditions/, /View procedures/, /View observations/]);
     await expect(composer).not.toContainText("Built on");
     await expect(composer).not.toContainText("Download");
   });
@@ -1096,7 +1129,9 @@ test.describe("Composition canvas — viewing room", () => {
     before = await runSeq(page);
     await expect(runText(page)).toHaveText(/^Query query1 · 1 row · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
     await expect(rows(page)).toHaveCount(1);
-    await expect(depends(page)).toHaveText("Depends on: nothing ▾");
+    await expect(depends(page)).toHaveText("Depends on ▾");
+    await expect(page.getByTestId("compose-dep-badge")).toHaveCount(0);
+    await expect(page.getByTestId("compose-dep-badges")).toHaveText(/nothing/);
     await expect(depends(page)).toHaveAttribute("aria-haspopup", "listbox");
   });
 
@@ -1137,6 +1172,10 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(menu).toHaveAttribute("role", "listbox");
     await expect(menu).toHaveAttribute("aria-multiselectable", "true");
     const options = menu.locator('[role="option"]');
+    // Six other nodes: five options and the "+1 more" row (the cap is the owner's 5).
+    expect(await options.count()).toBe(6);
+    await expect(page.getByTestId("compose-depends-more")).toHaveText("+1 more");
+    await page.getByTestId("compose-depends-more").click();
     expect(await options.count()).toBe(6);
     await expect(page.getByTestId("compose-depends-on-patients")).toHaveText("View patients");
     await expect(page.getByTestId("compose-depends-on-patients")).toHaveAttribute("data-kind", "view");
@@ -1150,7 +1189,7 @@ test.describe("Composition canvas — viewing room", () => {
     await page.getByTestId(`compose-depends-on-${ENTRY}`).click();
     await expect(page.getByTestId("compose-depends-on-patients")).toHaveAttribute("aria-selected", "true");
     await expect(page.getByTestId(`compose-depends-on-${ENTRY}`)).toHaveAttribute("aria-selected", "true");
-    await expect(depends(page)).toHaveText(`Depends on: patients, ${ENTRY} ▾`);
+    await expect(depends(page)).toHaveText("Depends on ▾");
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(depends(page)).toBeFocused();
@@ -1159,14 +1198,15 @@ test.describe("Composition canvas — viewing room", () => {
     expect((await queryJson(page, "query1")).dependsOn).toEqual(["patients", ENTRY]);
     // Untick one: it leaves — the JSON tab and the picker are one field.
     await depends(page).click();
+    await page.getByTestId("compose-depends-more").click();
     await page.getByTestId(`compose-depends-on-${ENTRY}`).click();
     await page.keyboard.press("Escape");
     expect((await currentDocument(page)).nodes[index].dependsOn).toEqual(["patients"]);
     expect((await queryJson(page, "query1")).dependsOn).toEqual(["patients"]);
-    await expect(depends(page)).toHaveText("Depends on: patients ▾");
+    await expect(depends(page)).toHaveText("Depends on ▾");
     // And the other way round: the JSON tab writes what the picker shows.
     await setNodeJson(page, "query1", { kind: "query", sql: "SELECT 1 AS one", dependsOn: ["encounters"] });
-    await expect(depends(page)).toHaveText("Depends on: encounters ▾");
+    await expect(page.getByTestId("compose-dep-badge")).toHaveText([/View encounters/]);
   });
 
   test("40: the status line sits in the results footer and says 1 row, not 1 rows (VR-40)", async ({ page }) => {
@@ -1556,7 +1596,7 @@ test.describe("Composition canvas — viewing room", () => {
     expect(sql).toContain('"person_source"');
     expect(sql).toContain('"omop_conceptmap"');
     expect(sql).not.toMatch(/omop\s*\./);
-    await expect(depends(page)).toHaveText('Depends on: person_source, omop_conceptmap ▾');
+    await expect(page.getByTestId("compose-dep-badge")).toHaveText([/View person_source/, /View omop_conceptmap/]);
     // Same rows as the Library gave (the gallery's pin): 8, with the integer person_id.
     await expect(runText(page)).toHaveText(/^Query person_omop · 8 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
     await expect(rows(page)).toHaveCount(8);
@@ -1597,7 +1637,8 @@ test.describe("Composition canvas — viewing room", () => {
     await editorReady(page, `node:${await nodeIndex(page, label)}:json`);
     const index = await nodeIndex(page, label);
     const json = (await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue(), index)) as string;
-    expect(json).toMatch(/"kind"\s*:\s*"query"/);
+    expect(json).toMatch(/"resourceType"\s*:\s*"Library"/);
+    expect(libraryFields(json).sql).toMatch(/SELECT/i);
     // Back to SQL: still exactly one editor, and the SQL I had is back.
     await page.getByTestId("compose-mode-sql").click();
     await expect(pane.locator(".monaco-editor")).toHaveCount(1);
@@ -1785,7 +1826,7 @@ test("54: OMOP medications has seven tabs — they all show at once, on as many 
   await expect(page.getByRole("tab", { name: "Query query" })).toHaveCount(1);
 });
 
-test("55: a Query with many dependencies caps its Depends-on list and offers '+N more'; every name is still there once I expand it (R15)", async ({ page }) => {
+test("55: the dropdown shows five options and then '+N more'; every name is still there once I expand it (R15; the cap is the owner's 5)", async ({ page }) => {
   await openDrugs(page);
   // Nine other nodes: the sample's six Views and three I add.
   for (let i = 0; i < 3; i++) {
@@ -1798,11 +1839,11 @@ test("55: a Query with many dependencies caps its Depends-on list and offers '+N
   await page.getByTestId("compose-depends").click();
   const picker = page.getByTestId("compose-depends-menu");
   await expect(picker).toBeVisible();
-  // Capped: eight options, then one row that says how many are held back.
-  await expect(picker.getByRole("option")).toHaveCount(9);
-  await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(8);
+  // Capped: five options, then one row that says how many are held back.
+  await expect(picker.getByRole("option")).toHaveCount(6);
+  await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(5);
   const more = page.getByTestId("compose-depends-more");
-  await expect(more).toHaveText("+1 more");
+  await expect(more).toHaveText("+4 more");
   // The list fits the window.
   const box = (await picker.boundingBox())!;
   expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height);
@@ -1815,7 +1856,10 @@ test("55: a Query with many dependencies caps its Depends-on list and offers '+N
   await expect(page.getByRole("option", { name: "View view1" })).toBeVisible();
   // Tick one: the bar says so, and the names stay intact.
   await page.getByTestId("compose-depends-on-omop_conceptmap").click();
-  await expect(page.getByTestId("compose-depends")).not.toContainText("omop_conceptmap");
+  // (The sample's Query depends on all six Views; the click unticks it.)
+  await expect(page.getByTestId("compose-dep-badge")).toHaveCount(5);
+  await expect(page.getByTestId("compose-dep-badge")).not.toHaveText([/omop_conceptmap/]);
+  await expect(page.getByTestId("compose-depends-on-omop_conceptmap")).toHaveAttribute("aria-selected", "false");
 });
 
 test("56: I switch a Query from SQL to JSON and SEE its definition — the editor is a real editor, not a slit; my JSON edit is still there when I switch back (R16)", async ({ page }) => {
@@ -1828,22 +1872,23 @@ test("56: I switch a Query from SQL to JSON and SEE its definition — the edito
   // words of the definition are painted inside it.
   await expect.poll(() => pane.locator(".monaco-editor").evaluate((e) => e.getBoundingClientRect().height)).toBeGreaterThan(60);
   await expect(pane.locator(".monaco-editor .view-lines")).toBeVisible();
-  await expect(pane.locator(".monaco-editor .view-lines")).toContainText("\"kind\"");
-  expect(await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue(), await nodeIndex(page, "drug_exposure_omop"))).toContain("\"dependsOn\"");
+  await expect(pane.locator(".monaco-editor .view-lines")).toContainText("\"resourceType\"");
+  expect(await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue(), await nodeIndex(page, "drug_exposure_omop"))).toContain("\"relatedArtifact\"");
   const painted = await pane.locator(".monaco-editor .view-lines").evaluate((e) => {
     const r = e.getBoundingClientRect();
     const line = e.querySelector(".view-line")!;
-    return { lines: Math.round(r.height / line.getBoundingClientRect().height), kind: e.textContent!.includes("\"kind\"") };
+    return { lines: Math.round(r.height / line.getBoundingClientRect().height), kind: e.textContent!.includes("\"resourceType\"") };
   });
   expect(painted.lines).toBeGreaterThanOrEqual(4);
   expect(painted.kind).toBe(true);
-  // An edit in JSON: add a comment-free marker to the SQL body.
+  // An edit in JSON: add a marker to the SQL body — inside the Library's base64 `content.data`.
   const index = await nodeIndex(page, "drug_exposure_omop");
   await page.evaluate((i) => {
     const ed = (window as any).__vrComposeEditors[`node:${i}:json`];
-    const text: string = ed.getValue();
-    const next = JSON.stringify({ ...JSON.parse(text), sql: `${JSON.parse(text).sql}\n-- edited in JSON\n` }, null, 2);
-    ed.setValue(next);
+    const library = JSON.parse(ed.getValue());
+    const sql = new TextDecoder().decode(Uint8Array.from(atob(library.content[0].data), (c) => c.charCodeAt(0)));
+    library.content[0].data = btoa(String.fromCharCode(...new TextEncoder().encode(`${sql}\n-- edited in JSON\n`)));
+    ed.setValue(JSON.stringify(library, null, 2));
   }, index);
   await expect.poll(() => currentDocument(page).then((d) => d.nodes[index].sql)).toContain("-- edited in JSON");
   // Back to SQL: the edit is in the SQL editor; back to JSON: it is in the JSON editor.
@@ -1851,7 +1896,7 @@ test("56: I switch a Query from SQL to JSON and SEE its definition — the edito
   await expect.poll(() => sqlOf(page, "drug_exposure_omop")).toContain("-- edited in JSON");
   await page.getByTestId("compose-mode-json").click();
   await editorReady(page, `node:${index}:json`);
-  expect(await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue(), index)).toContain("edited in JSON");
+  expect(libraryFields(await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue(), index)).sql).toContain("edited in JSON");
   await expect(pane.locator(".monaco-editor")).toHaveCount(1);
 });
 
@@ -1860,13 +1905,13 @@ test("57: JSON I have not finished is not thrown away when I switch SQL | JSON �
   const index = await nodeIndex(page, "drug_exposure_omop");
   await page.getByTestId("compose-mode-json").click();
   await editorReady(page, `node:${index}:json`);
-  await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].setValue('{\n  "kind": "query",\n  "sql": "SELECT 1', i), index);
+  await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].setValue('{\n  "resourceType": "Library",\n  "status": "active', i), index);
   await expect(page.getByTestId("compose-json-error")).toBeVisible();
   await page.getByTestId("compose-mode-sql").click();
   await expect(page.getByTestId("compose-mode-json")).toHaveJSProperty("ariaPressed", "false");
   await page.getByTestId("compose-mode-json").click();
   await editorReady(page, `node:${index}:json`);
-  await expect(page.getByTestId(`compose-pane-drug_exposure_omop`).locator(".monaco-editor .view-lines")).toContainText("SELECT 1");
+  await expect(page.getByTestId(`compose-pane-drug_exposure_omop`).locator(".monaco-editor .view-lines")).toContainText("active");
   await expect(page.getByTestId("compose-json-error")).toBeVisible();
 });
 
@@ -1910,4 +1955,177 @@ test("58: with ten tabs on several rows I push the boundary to either end — th
   const ceiling = Number(await boundary.getAttribute("aria-valuemax"));
   await expect(boundary).toHaveAttribute("aria-valuenow", String(ceiling));
 await expect.poll(() => page.locator(".output-tabs").evaluate((out) => Array.from(out.querySelectorAll('[data-testid="output-table"] tbody tr')).filter((r) => { const b = r.getBoundingClientRect(); const o = out.getBoundingClientRect(); return b.top >= o.top && b.bottom <= Math.min(o.bottom, window.innerHeight); }).length)).toBeGreaterThanOrEqual(3);
+});
+
+/* ---------- Owner feedback 2026-12-03 (later): R22 selected dependencies are badges; R19 a Query's JSON tab is the real Library ---------- */
+
+const depends = (page: Page) => page.getByTestId("compose-depends");
+const badges = (page: Page) => page.getByTestId("compose-dep-badge");
+const badgeGroup = (page: Page) => page.getByTestId("compose-dep-badges");
+const removeOf = (page: Page, name: string) => page.getByRole("button", { name: `Remove dependency ${name}`, exact: true });
+/** Every badge lies whole inside the bar, and the badge row does not scroll: badges wrap. */
+async function badgeLayout(page: Page): Promise<{ inside: boolean; noScroll: boolean }> {
+  return page.evaluate(() => {
+    const group = document.querySelector('[data-testid="compose-dep-badges"]')!;
+    const bar = document.querySelector('[data-testid="compose-view-bar"]')!;
+    const b = bar.getBoundingClientRect();
+    const items = Array.from(group.querySelectorAll('[data-testid="compose-dep-badge"]'));
+    return {
+      inside: items.every((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left >= b.left - 1 && r.right <= b.right + 1 && r.top >= b.top - 1 && r.bottom <= b.bottom + 1;
+      }),
+      noScroll: group.scrollWidth <= group.clientWidth + 1,
+    };
+  });
+}
+
+test("59: each dependency I pick appears as a badge on the Query — its kind in the text — and I can remove it from the badge; the picker and the badges never disagree (R22)", async ({ page }) => {
+  await openComposition(page);
+  ENTRY = (await currentDocument(page)).nodes.at(-1).label;
+  await tab(page, ENTRY).click();
+  await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: ROW_TIMEOUT });
+  // Five Views are selected: five badges, each saying View and the table name; the group is named for assistive technology.
+  await expect(badges(page)).toHaveText([/View patients/, /View encounters/, /View conditions/, /View procedures/, /View observations/]);
+  await expect(badgeGroup(page)).toHaveAccessibleName("Depends on: View patients, View encounters, View conditions, View procedures, View observations");
+  await expect(depends(page)).toHaveText("Depends on ▾");
+  const layout = await badgeLayout(page);
+  expect(layout, JSON.stringify(layout)).toEqual({ inside: true, noScroll: true });
+  // The text carries the meaning; the colour is a second signal only, and it differs by kind.
+  await page.getByTestId("compose-add").click();
+  await page.getByTestId("compose-add-query").click();
+  await expect(page.getByRole("tab", { name: "Query query1", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(badges(page)).toHaveCount(0);
+  await expect(badgeGroup(page)).toHaveText(/nothing/);
+  await page.getByTestId("compose-depends").click();
+  await page.getByTestId("compose-depends-on-patients").click();
+  // Six other nodes: the picker shows five and "+1 more"; the entry Query is the one held back.
+  await page.getByTestId("compose-depends-more").click();
+  await page.getByTestId(`compose-depends-on-${ENTRY}`).click();
+  await page.keyboard.press("Escape");
+  await expect(badges(page)).toHaveText([/View patients/, /Query breastCancerScreeningEvidence/]);
+  const chipColours = await page.evaluate(() =>
+    ["view", "query"].map((kind) => getComputedStyle(document.querySelector(`[data-testid="compose-dep-badge"][data-kind="${kind}"] .compose-tab-kind`)!).backgroundColor),
+  );
+  expect(chipColours[0]).not.toBe(chipColours[1]);
+  // Remove from the badge, with the keyboard: it goes, the picker agrees, and focus moves to the next badge.
+  const removePatients = removeOf(page, "View patients");
+  await removePatients.focus();
+  await expect(removePatients).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(badges(page)).toHaveText([/Query breastCancerScreeningEvidence/]);
+  expect((await currentDocument(page)).nodes[await nodeIndex(page, "query1")].dependsOn).toEqual([ENTRY]);
+  await expect(removeOf(page, "Query breastCancerScreeningEvidence")).toBeFocused();
+  // The picker opens capped again; expand it, and it shows the same selection as the badges.
+  await page.getByTestId("compose-depends").click();
+  await expect(page.getByTestId("compose-depends-on-patients")).toHaveAttribute("aria-selected", "false");
+  await page.getByTestId("compose-depends-more").click();
+  await expect(page.getByTestId(`compose-depends-on-${ENTRY}`)).toHaveAttribute("aria-selected", "true");
+  // Pick it again in the dropdown: the badge is back, in the order of dependsOn.
+  await page.getByTestId("compose-depends-on-patients").click();
+  await page.keyboard.press("Escape");
+  await expect(badges(page)).toHaveText([/Query breastCancerScreeningEvidence/, /View patients/]);
+  // The last badge: removing it sends focus to the picker trigger.
+  await removeOf(page, "View patients").click();
+  await removeOf(page, "Query breastCancerScreeningEvidence").focus();
+  await page.keyboard.press("Enter");
+  await expect(badges(page)).toHaveCount(0);
+  await expect(depends(page)).toBeFocused();
+});
+
+test("60: the JSON of a Query is a Library: its SQL is base64 in content.data and its dependencies are depends-on entries (R19)", async ({ page }) => {
+  await openComposition(page);
+  ENTRY = (await currentDocument(page)).nodes.at(-1).label;
+  await tab(page, ENTRY).click();
+  const text = await queryLibraryText(page, ENTRY);
+  const library = JSON.parse(text);
+  const node = (await currentDocument(page)).nodes[await nodeIndex(page, ENTRY)];
+  const nodes = (await currentDocument(page)).nodes as Array<{ label: string; resource: string }>;
+  expect(library.resourceType).toBe("Library");
+  expect(library.type).toEqual({ coding: [{ system: "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes", code: "sql-query" }] });
+  expect(library.meta).toEqual({ profile: ["http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"] });
+  expect(library.status).toBe("active");
+  expect(library.content).toHaveLength(1);
+  expect(library.content[0].contentType).toMatch(/^application\/sql/);
+  expect(Buffer.from(library.content[0].data, "base64").toString("utf-8")).toBe(node.sql);
+  expect(library.relatedArtifact).toEqual(node.dependsOn.map((l: string) => ({ type: "depends-on", label: l, resource: nodes.find((n) => n.label === l)!.resource })));
+  // No plain-text SQL anywhere in the view: the SQL is inside the base64.
+  expect(text).not.toContain("SELECT");
+  // A View's JSON is still its ViewDefinition.
+  await page.getByTestId("compose-tab-patients").click();
+  await editorReady(page, `node:${await nodeIndex(page, "patients")}`);
+  expect(await nodeText(page, "patients")).toMatch(/"resource": "Patient"/);
+});
+
+test("61: I edit the JSON's depends-on list and the badges follow; a depends-on name that is not a node is refused with its name (R19, R22)", async ({ page }) => {
+  await openComposition(page);
+  ENTRY = (await currentDocument(page)).nodes.at(-1).label;
+  await tab(page, ENTRY).click();
+  await expect(badges(page)).toHaveText([/View patients/, /View encounters/, /View conditions/, /View procedures/, /View observations/]);
+  await setNodeJson(page, ENTRY, { dependsOn: ["encounters", "patients"] });
+  await expect(badges(page)).toHaveText([/View encounters/, /View patients/]);
+  await page.getByTestId("compose-depends").click();
+  await expect(page.getByTestId("compose-depends-on-observations")).toHaveAttribute("aria-selected", "false");
+  await page.keyboard.press("Escape");
+  expect((await queryJson(page, ENTRY)).dependsOn).toEqual(["encounters", "patients"]);
+});
+
+test("62: a JSON edit that is not a valid Library stays in the editor with its error; nothing is lost until I discard it (R19)", async ({ page }) => {
+  await openComposition(page);
+  ENTRY = (await currentDocument(page)).nodes.at(-1).label;
+  await tab(page, ENTRY).click();
+  const index = await nodeIndex(page, ENTRY);
+  const before = (await currentDocument(page)).nodes[index];
+  await page.getByTestId("compose-mode-json").click();
+  await editorReady(page, `node:${index}:json`);
+  const read = () => page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue() as string, index);
+  const write = async (mutate: (library: Record<string, any>) => void) => {
+    const library = JSON.parse(await read());
+    mutate(library);
+    await page.evaluate(([i, text]) => (window as any).__vrComposeEditors[`node:${i}:json`].setValue(text), [index, JSON.stringify(library, null, 2)] as const);
+  };
+  // A depends-on entry naming no node.
+  await write((library) => void (library.relatedArtifact = [...library.relatedArtifact, { type: "depends-on", label: "nowhere", resource: "nowhere" }]));
+  const error = page.getByTestId("compose-json-error");
+  await expect(error).toBeVisible();
+  await expect(error).toContainText("nowhere");
+  // The edit is still in the editor, and the document is unchanged.
+  expect(await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue() as string, index)).toContain("nowhere");
+  expect((await currentDocument(page)).nodes[index]).toEqual(before);
+  await expect(badges(page)).toHaveCount(5);
+  // SQL | JSON: the unfinished edit waits for me, with its error.
+  await page.getByTestId("compose-mode-sql").click();
+  await page.getByTestId("compose-mode-json").click();
+  await editorReady(page, `node:${index}:json`);
+  expect(await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue() as string, index)).toContain("nowhere");
+  await expect(error).toContainText("nowhere");
+  // Not base64.
+  await write((library) => void (library.content[0].data = "not base64 at all"));
+  await expect(error).toContainText("base64");
+  expect((await currentDocument(page)).nodes[index].sql).toBe(before.sql);
+  // Wrong profile.
+  await write((library) => {
+    library.content[0].data = Buffer.from("SELECT 1").toString("base64");
+    library.meta.profile = ["http://example.org/other"];
+  });
+  await expect(error).toContainText("SQLQuery");
+  // An explicit discard: the editor shows the node's Library again, and the error is gone.
+  await page.getByTestId("compose-json-discard").click();
+  await editorReady(page, `node:${index}:json`);
+  expect(await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue() as string, index)).not.toContain("nowhere");
+  await expect(error).toHaveCount(0);
+});
+
+test("63: switching SQL → JSON shows my latest SQL inside the Library (R19)", async ({ page }) => {
+  await openComposition(page);
+  ENTRY = (await currentDocument(page)).nodes.at(-1).label;
+  await tab(page, ENTRY).click();
+  await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: ROW_TIMEOUT });
+  const marker = "-- typed in the SQL tab";
+  await setSql(page, ENTRY, `${await sqlOf(page, ENTRY)}\n${marker}\n`);
+  const index = await nodeIndex(page, ENTRY);
+  await expect.poll(() => currentDocument(page).then((d) => d.nodes[index].sql)).toContain(marker);
+  const fields = await queryJson(page, ENTRY);
+  expect(fields.sql).toContain(marker);
+  expect(fields.dependsOn).toEqual(["patients", "encounters", "conditions", "procedures", "observations"]);
 });
