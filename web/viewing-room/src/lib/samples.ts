@@ -18,9 +18,8 @@ export interface Sample {
 }
 
 /**
- * `compose` samples are SQLQuery compositions: several ViewDefinitions plus
- * one SQL body authored together (see lib/compose.ts), rather than a single
- * ViewDefinition or Library.
+ * `compose` samples are compositions: Views and Queries authored together
+ * (see lib/compose.ts), rather than a single ViewDefinition.
  */
 export type SampleSuite = "general" | "uscore" | "omop" | "compose";
 
@@ -248,22 +247,4 @@ export function parseResourcesInput(text: string): {
     }
   }
   return { resources, error: null };
-}
-
-/** Count resources by resourceType for the resources-pane stats. */
-export function resourceStats(resources: Array<Record<string, unknown>>): {
-  total: number;
-  byType: Array<{ type: string; count: number }>;
-} {
-  const counts = new Map<string, number>();
-  for (const r of resources) {
-    const rt = typeof r.resourceType === "string" ? r.resourceType : "Unknown";
-    counts.set(rt, (counts.get(rt) ?? 0) + 1);
-  }
-  return {
-    total: resources.length,
-    byType: [...counts.entries()]
-      .map(([type, count]) => ({ type, count }))
-      .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type)),
-  };
 }

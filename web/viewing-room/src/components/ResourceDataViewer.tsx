@@ -82,11 +82,6 @@ export function ResourceDataViewer({ resources, highlightTypes = null }: Resourc
         )}
         {resources.length > 0 && (
           <>
-            <div className="resource-viewer-summary">
-              {filteredResources.length} of {resources.length} resource{resources.length !== 1 ? "s" : ""}
-              {" · "}
-              {resourceGroups.map(([type, items]) => `${type} (${items.length})`).join(", ")}
-            </div>
             <div className="resource-viewer-tree">
               {resourceGroups.map(([type, items]) => (
                 <ResourceGroup

@@ -2,8 +2,7 @@
  * App: SQL-on-FHIR Viewing Room.
  *
  * Two-pane layout (design §4): left = FHIR RESOURCES (Editor|Browse tabs),
- * right = VIEWDEFINITION editor + output tabs (OUTPUT TABLE / SQL /
- * DIAGNOSTICS). Every document that is not an OMOP Library opens on the
+ * right = the composition canvas + output tabs (OUTPUT TABLE / SQL). Every document that is not an OMOP Library opens on the
  * composition canvas (plan §6.9 g, Amendment 4): a single-ViewDefinition
  * sample is lifted to a one-node composition, so every non-OMOP sample is
  * the same screen. No Run button for a composition (plan §6.8 a, Amendment
@@ -19,7 +18,7 @@ import { boot as bootEngine } from "./lib/engineClient";
 import type { ComposeStepsEnvelope } from "../../shared/compose/composeSteps";
 import type { ViewKinds } from "../../shared/compose/composeReport";
 import { statusLine, type NodeKind, type NodeRef, type RowsFrom, type RunStatus } from "../../shared/compose/composeStatus";
-import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, resourceStats, sampleResourcesUrl, sampleUrl } from "./lib/samples";
+import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, sampleResourcesUrl, sampleUrl } from "./lib/samples";
 import { ResultsTable } from "./components/ResultsTable";
 import { DiagnosticsList } from "./components/DiagnosticsList";
 import { SqlView } from "./components/SqlView";
@@ -400,10 +399,6 @@ export default function App() {
     (autoRunArmed.current && run.ranAt !== null && run.ranWith !== null &&
       (vdText !== run.ranWith.vd || resourcesText !== run.ranWith.res));
 
-  // Loaded-type summary feeding the 0-row hint (the Browse tab's summary
-  // covers the pane-header role; the header itself was removed).
-  const stats = resourceStats(run.parsedResources ?? []);
-
   const activeResource = activeResourceOf(vdText, runTarget);
 
   // Dirty guard (Muse rec): switching samples with edited content asks first.
@@ -564,7 +559,6 @@ export default function App() {
           onPointerDown={onSplitterPointerDown}
         />
         <section className="pane pane-viewdef" aria-label={composeMode ? "Composition" : "View"} style={{ flex: `${100 - splitPct} 1 0%` }}>
-          <div className="pane-header">{composeMode ? "Composition" : "View"}</div>
           <div className="pane-body">
             {composeMode ? (
               // Keyed by the loaded sample: a sample load is a new composition, and opens on its last node.
@@ -621,7 +615,7 @@ export default function App() {
               </div>
               <div className="output-body">
                 <div className="tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"}>
-                  <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={activeResource} loadedTypes={stats.byType.map((t) => t.type).join(", ")} />
+                  <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={activeResource} />
                   {composeMode ? (
                     // The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`).
                     <div

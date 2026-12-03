@@ -1016,9 +1016,8 @@ test.describe("Composition canvas — viewing room", () => {
       expect(badge).toBe(kind === "view" ? "View" : "Query");
     }
     // The chrome the composer WRITES (the editors show the user's own text).
-    const chrome = (await page.locator('[data-testid="compose-tabs"], [data-testid="compose-view-bar"], .pane-viewdef .pane-header').allInnerTexts()).join(" ");
+    const chrome = (await page.locator('[data-testid="compose-tabs"], [data-testid="compose-view-bar"]').allInnerTexts()).join(" ");
     expect(chrome).not.toMatch(/SQLView|SQLQuery|ViewDefinition|\bVD\b/);
-    await expect(page.locator(".pane-viewdef .pane-header")).toHaveText("Composition");
     await page.getByTestId("compose-add").click();
     await expect(addMenu(page)).not.toContainText(/SQLView|SQLQuery|ViewDefinition|\bVD\b/);
     await expect(page.getByTestId("compose-add-view")).toHaveText("Add View…");
@@ -1376,6 +1375,32 @@ test.describe("Composition canvas — viewing room", () => {
   }
   const runs = (page: Page): Promise<Array<{ index: number; composition: string; nodes: string[] }>> =>
     page.evaluate(() => (window as any).__runs);
+
+  // ---- Amendment 5: the final UI round --------------------------------------
+  test("45: the results area shows no resource summary line, and there is no composition header (VR-45, R8 + R9)", async ({ page }) => {
+    await firstRun(page);
+    // The row count says "66 rows" and nothing about loaded types.
+    await expect(page.getByTestId("output-table").locator(".row-count")).toHaveText(/^66 rows$/);
+    await expect(page.getByTestId("output-table")).not.toContainText(/types:/);
+    // The section is still named for a screen reader; its header text is gone (the tabs are the navigation).
+    await expect(page.locator('section[aria-label="Composition"]')).toHaveCount(1);
+    await expect(page.locator(".pane-viewdef .pane-header")).toHaveCount(0);
+    // The Browse tab no longer carries the per-type summary either (ruling A5-1).
+    await page.locator("#vr-res-tab-browse").click();
+    await expect(page.locator(".resource-viewer-tree")).toBeVisible();
+    await expect(page.locator(".resource-viewer-summary")).toHaveCount(0);
+    // The 0-rows hint has no "(loaded: …)" tail.
+    await page.goto("/?data=local&sample=patient-demographics");
+    await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
+    await expect(rows(page)).toHaveCount(35, { timeout: ROW_TIMEOUT });
+    await page.getByRole("tab", { name: "Editor" }).click();
+    await page.waitForFunction(() => Boolean((window as any).__vrResourcesEditor), null, { timeout: 30_000 });
+    await page.evaluate(() => (window as any).__vrResourcesEditor.setValue('{"resourceType":"Observation","id":"o1","status":"final","code":{"text":"BP"}}\n'));
+    const hint = page.getByTestId("empty-hint");
+    await expect(hint).toBeVisible({ timeout: 15_000 });
+    await expect(hint).toContainText('the View\'s resource="Patient"');
+    await expect(hint).not.toContainText("(loaded:");
+  });
 
   test("46: I switch samples while on another tab — the NEW sample's own node runs at once, and nothing says it could not run with nothing to see (RV-A4-01)", async ({ page }) => {
     await recordRuns(page);

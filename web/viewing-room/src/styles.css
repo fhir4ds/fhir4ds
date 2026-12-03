@@ -449,12 +449,6 @@ select:focus-visible,
   font-size: 12px;
 }
 
-.resource-viewer-summary {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-bottom: 8px;
-}
-
 .resource-viewer-tree {
   display: flex;
   flex-direction: column;
