@@ -94,8 +94,8 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
 ## Composition canvas (2026-12-01 → Amendment 4 "one canvas", FEATURE_SQLQUERY_COMPOSITION_BROWSER)
 
 - **UI vocabulary (owner ruling, Amendment 4):** the user-visible strings say **View** and **Query** only —
-  the nav sublabel (`lib/navSections.ts` `compositionSublabel`: "Composition · 2 Views · 1 Query"), the
-  pane header, status notes, default names, the View pane's form messages, the nav buttons' titles. The
+  the nav sublabel (`lib/navSections.ts` `compositionSublabel`: "Composition · 2 Views · 1 Query"), status
+  notes, default names, the View pane's form messages, the nav buttons' titles. The
   words SQLQuery / SQLView / ViewDefinition stay in exported files, canonical/profile URLs, identifiers and
   these notes. `journey-compose` CR-1 pins the composer chrome. (Below, "SQLQuery" names the spec artifact
   and the code identifiers, not a label.)
@@ -103,7 +103,7 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   (`ViewPane.tsx`) — unchanged. A *composition* (`SqlQueryPane.tsx`, entry `kind: "sqlquery"`) is a SEPARATE
   kind in the same drawer. Every view STATES its source
   (`dataset` = the loaded `resources` table, `measureReports` = the CQL's output); the tab
-  and bar say which; the pane header states the rule. Nothing in the composition path is
+  and bar say which; the doctrine line above the tabs states the rule. Nothing in the composition path is
   shared with the View pane. The worker REFUSES a ViewDefinition view without `source`
   before anything runs — it is never defaulted.
 - **NO Run button — the active tab is what runs (Amendment 4, one canvas, 2026-12-02):** the canvas is
