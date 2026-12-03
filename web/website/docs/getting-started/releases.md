@@ -56,7 +56,15 @@ recorded), **known issues**, and **upgrade** notes.
   is a single view is a canvas with one View node. The three OMOP Query
   samples open as several generated View nodes and the sample's own Query,
   with the same rows as before; the app no longer reads the OMOP manifest
-  from the wheel.
+  from the wheel. Their concept map comes from the terminology demo
+  server: a `Query omop_conceptmap` node reads the Athena concept map
+  pinned in the example (release 2026.11.16.1) straight from
+  `https://fhir4ds-terminology-demo-server.hf.space`, and keeps a small
+  supplement from the dataset's own ConceptMap for the few codes the
+  server does not map. The OMOP examples therefore need that server to be
+  reachable from the page; when it is not, the node fails and the notice
+  names the node and the file. The medications example gains concept ids
+  for the immunization codes the dataset map did not hold.
 - **Room for the code or the rows, in both apps.** The boundary between the
   code editor and the output is draggable, and the arrow keys move it when it
   has focus. A composition with many nodes wraps its tabs onto further rows

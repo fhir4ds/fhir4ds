@@ -72,7 +72,19 @@ pressures (deep `forEach` + `where` on component coding), questionnaire
 responses (`repeat`), observation values (`collection: true` typed
 columns rendered as JSON arrays), a five-View screening composition, and
 three OMOP Query samples that open as generated View nodes plus the
-sample's own Query, returning the same rows as before.
+sample's own Query.
+
+The OMOP Query samples read their concept map from the terminology demo
+server: a `Query omop_conceptmap` node reads the Athena concept map
+pinned in the example (release 2026.11.16.1, about 3.3 million codes)
+straight from `https://fhir4ds-terminology-demo-server.hf.space`, and
+adds a small supplement from the dataset's own ConceptMap for the few
+codes the server does not map (administrative gender, encounter
+diagnosis categories and the v3-ActCode visit types). The example
+therefore needs that server to be reachable from the page; when it is
+not, the node fails and the notice names the node and the file rather
+than showing an empty table. The medications sample gains concept ids
+for the immunization codes the dataset map did not hold.
 
 ## Capabilities
 

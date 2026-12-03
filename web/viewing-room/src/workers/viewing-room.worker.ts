@@ -18,11 +18,12 @@ import {
   composeNodeDependencies,
   composeNodeLibrary,
   isViewDefinitionResource,
+  composeRemoteReads,
   validateComposeDocument,
   type ComposeDocument,
   type ComposeNode,
 } from "../lib/compose";
-import { engineGeneration, queryTable, runRaw, srcStagingStatements } from "../lib/executor";
+import { engineGeneration, queryTable, RESULT_ROW_CAP, runRaw, srcStagingStatements } from "../lib/executor";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
@@ -117,7 +118,7 @@ const composeEngine: ComposeEngine = {
     const probe = (await runRaw(sql)) as { schema: { fields: Array<{ name: string }> } };
     return probe.schema.fields.map((f) => f.name);
   },
-  query: (sql: string) => queryTable(sql),
+  query: (sql: string) => queryTable(sql, RESULT_ROW_CAP),
 };
 
 /**
@@ -183,6 +184,8 @@ async function composeAndRun(
     composition_id: compositionId,
     target: composeTargetOfNode(node),
     document_labels: doc.nodes.map((n) => n.label),
+    // R23: which nodes read the terminology server's file, so a failed read names them.
+    remote_reads: composeRemoteReads(doc),
     library,
     deps,
     tables,

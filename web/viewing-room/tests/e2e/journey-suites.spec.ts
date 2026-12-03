@@ -6,6 +6,11 @@
  */
 
 import { test, expect } from "@playwright/test";
+// R23: relays the pinned concept-map file ONLY when R23_RELAY_PARQUET=1 (a dev port the server does not allow).
+import { relayTerminologyMap } from "./terminologyServer";
+test.beforeEach(async ({ page }) => {
+  await relayTerminologyMap(page);
+});
 
 test("journey: ?suite=omop filters the gallery and defaults to omop-patient", async ({ page }) => {
   await page.goto("/?suite=omop&data=local");

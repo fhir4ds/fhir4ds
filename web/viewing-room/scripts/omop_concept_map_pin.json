@@ -1,0 +1,22 @@
+{
+  "descriptor_url": "https://fhir4ds-terminology-demo-server.hf.space/athena/concept-map",
+  "release": "2026.11.16.1",
+  "file_url": "https://fhir4ds-terminology-demo-server.hf.space/athena/concept-map/2026.11.16.1.parquet",
+  "md5": "be0e4f71defd4840575c0a7f58c3e516",
+  "row_count": 3345294,
+  "size_bytes": 26997271,
+  "vocabularies": {
+    "ATC": "http://www.whocc.no/atc",
+    "CVX": "http://hl7.org/fhir/sid/cvx",
+    "HCPCS": "http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets",
+    "ICD10": "http://hl7.org/fhir/sid/icd-10",
+    "ICD10CM": "http://hl7.org/fhir/sid/icd-10-cm",
+    "ICD10PCS": "http://hl7.org/fhir/sid/icd-10-pcs",
+    "ICD9CM": "http://hl7.org/fhir/sid/icd-9-cm",
+    "ICD9Proc": "http://hl7.org/fhir/sid/icd-9-cm",
+    "LOINC": "http://loinc.org",
+    "NDC": "http://hl7.org/fhir/sid/ndc",
+    "RxNorm": "http://www.nlm.nih.gov/research/umls/rxnorm",
+    "SNOMED": "http://snomed.info/sct"
+  }
+}

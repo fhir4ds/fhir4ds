@@ -143,3 +143,29 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   is missing (the 0.0.27 class). After any rebuild run
   `python3 web/website/scripts/check_snapshot_wheels.py` and boot the COMMITTED snapshot with
   `/tmp`-style probes — never a `dist/` build.
+- The OMOP Query samples read their concept map from the terminology demo server (R23, 2026-12-03).
+  `scripts/build_omop_compose_samples.py` writes, per sample, a View `dataset_conceptmap` (the dataset's
+  own ConceptMap) and a QUERY `omop_conceptmap` with the SAME label the View had, so the dependent SQL is
+  untouched: `read_parquet('<pinned file>')` aliased/cast to the former View's columns, `UNION ALL` the
+  dataset rows the server lacks by `ANTI JOIN`. The release is pinned in `scripts/omop_concept_map_pin.json`
+  (written by `--update-pin`, which reads the descriptor and verifies the file's ETag/length); the sample
+  carries it as a top-level `sources` block (`ComposeRemoteSource`, validated by `validateComposeDocument`;
+  the browser never calls the descriptor) and the map file is never committed, shipped or put under
+  `public/`. `--check` (exit 1 on drift OR a new server release; `--offline` compares with the pin alone;
+  exit 3 when the server cannot be reached). `duckdb-wasm.ts` loads `httpfs` at boot; a failed read fails
+  the run with `compose_remote_read_failed` naming the node and the URL (`remote_reads`, a lookup by label —
+  never a scan of the error text); there is NO fallback to the dataset map. `executor.queryTable` caps a
+  result at `RESULT_ROW_CAP` (5000; the server map alone is 3.3 million rows) and the run reports
+  `compose_result_truncated`. MEASURED 2026-12-03 (harness relay, see below): first run 8.5–9.3 s engine
+  time, exactly one pass over the file (3 HEAD + 28 range requests, 26,997,267 bytes; the CTE's second use
+  is served from the httpfs cache), unchanged re-run 2.6–2.9 s with no bytes, renderer RSS +370–470 MB on
+  the first run — so the node stays a lazy `CREATE VIEW`; no materialisation step. Gotchas: (1) DuckDB
+  1.5.6 cannot bind `server_map AS s` (an ALIASED CTE) inside a correlated subquery of a UNION branch whose
+  CTE reads Parquet ("Referenced table s not found") — `ANTI JOIN server_map ON …` binds; (2) the server's
+  GET allow-list is fhir4ds.com, localhost:3000 and dev ports 5177/5190/5191 only (its preflight reflects
+  ANY origin, so a 200 to OPTIONS proves nothing — curl the GET with an `Origin` header); on another port
+  run Playwright with `R23_RELAY_PARQUET=1` (`tests/e2e/terminologyServer.ts` relays the pinned file and
+  says so — it does NOT exercise the server's origin policy); (3) the server map is a SUPERSET of the
+  dataset map: the medications sample's `drug_concept_id` changes from 0 to a real id on 106 rows (CVX,
+  ICD-9-CM); the pytest names them (`SERVER_MAPS_BEYOND_DATASET`).
+
