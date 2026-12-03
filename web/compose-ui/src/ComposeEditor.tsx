@@ -498,17 +498,27 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
               >
                 Depends on ▾
               </button>
-              {/* The selected dependencies, DERIVED from the node's `dependsOn` (the one source of truth): a badge
-                  per dependency, `<Kind> <label>` in text (the colour is a second signal only), each with its own
-                  remove control. They wrap; the row never scrolls (R22). */}
+              {/* The selected dependencies, DERIVED from the node's `dependsOn` (the one source of truth): a CHIP
+                  per dependency showing its LABEL (R25: no kind in the text, no kind-coloured fill — the kind
+                  lives in the chip's accessible name and its tooltip, and as a thin kind-coloured left edge),
+                  each with its own remove control. They wrap; the row never scrolls (R22). */}
               <span className="compose-dep-badges" role="group" aria-label={`Depends on: ${activeQuery.dependsOn.map((l) => `${badgeKind(l, nodes)} ${l}`).join(", ") || "nothing"}`} data-testid="compose-dep-badges">
                 {activeQuery.dependsOn.length === 0 ? <span className="compose-dep-none">nothing yet</span> : null}
                 {activeQuery.dependsOn.map((label, at) => {
                   const kind = badgeKind(label, nodes);
                   const name = `${kind} ${label}`;
                   return (
-                    <span key={label} className="compose-dep-badge" data-kind={kind === "Gone" ? "missing" : kind.toLowerCase()} data-testid="compose-dep-badge">
-                      <span className={`compose-tab-kind compose-tab-kind-${kind === "Gone" ? "missing" : kind.toLowerCase()}`}>{kind}</span> {label}
+                    <span
+                      key={label}
+                      className="compose-dep-badge"
+                      role="group"
+                      aria-label={name}
+                      title={name}
+                      data-name={name}
+                      data-kind={kind === "Gone" ? "missing" : kind.toLowerCase()}
+                      data-testid="compose-dep-badge"
+                    >
+                      <span className="compose-dep-badge-label">{label}</span>
                       <button
                         type="button"
                         className="compose-dep-badge-remove"

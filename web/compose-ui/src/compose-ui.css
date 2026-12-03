@@ -497,8 +497,10 @@ button.compose-depends[aria-expanded="true"] {
   overflow: hidden;
 }
 
-/* Selected dependencies are badges (R22): `<Kind> <label>` in text, the kind chip's colour a second
-   signal only. They wrap with the bar — the row never scrolls; each carries its own remove control. */
+/* Selected dependencies are CHIPS (R22, simplified by R25): the chip shows the node's LABEL only —
+   the kind is its accessible name and its tooltip, plus a thin kind-coloured left edge; there is no
+   kind-coloured fill and no kind word in the text. Chips wrap with the bar (the row never scrolls)
+   and each carries its own remove control. */
 .compose-dep-badges {
   display: inline-flex;
   flex-wrap: wrap;
@@ -514,6 +516,7 @@ button.compose-depends[aria-expanded="true"] {
   gap: 1px;
   padding: 0 2px 0 6px;
   border: 1px solid var(--cui-border);
+  border-left-width: 2px;
   border-radius: 10px;
   color: var(--cui-text);
   font-size: 11px;
@@ -522,15 +525,15 @@ button.compose-depends[aria-expanded="true"] {
 }
 
 .compose-dep-badge[data-kind="query"] {
-  border-color: rgba(88, 166, 255, 0.55);
+  border-left-color: rgba(88, 166, 255, 0.95);
 }
 
 .compose-dep-badge[data-kind="view"] {
-  border-color: rgba(63, 185, 80, 0.55);
+  border-left-color: rgba(63, 185, 80, 0.95);
 }
 
 .compose-dep-badge[data-kind="missing"] {
-  border-color: var(--cui-err);
+  border-left-color: var(--cui-err);
 }
 
 button.compose-dep-badge-remove {

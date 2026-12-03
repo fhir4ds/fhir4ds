@@ -1079,7 +1079,9 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(menu).toHaveCount(0);
     await expect(page.getByTestId("compose-depends")).toBeFocused();
     // R22: the badges are the selection, in order, each naming its kind.
-    await expect(page.getByTestId("compose-dep-badge")).toHaveText([/View reports/, new RegExp(`Query ${ENTRY}`)]);
+    // R25: a chip shows the LABEL only; the kind is its accessible name.
+    await expect(page.getByTestId("compose-dep-badge")).toHaveText(["reports", ENTRY]);
+    await expect(page.getByTestId("compose-dep-badge").nth(1)).toHaveAttribute("aria-label", `Query ${ENTRY}`);
     // The JSON view of the same node agrees — and since R19 it is the node's LIBRARY: the
     // dependencies are its `relatedArtifact` entries (one `depends-on` per label), not a `dependsOn` array.
     await page.getByTestId("compose-mode-json").click();
@@ -1087,7 +1089,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await page.getByTestId("compose-mode-sql").click();
     // Untick one: it leaves both.
     await pick(page, ENTRY);
-    await expect(page.getByTestId("compose-dep-badge")).toHaveText([/View reports/]);
+    await expect(page.getByTestId("compose-dep-badge")).toHaveText(["reports"]);
     await page.getByTestId("compose-mode-json").click();
     expect(libraryLabels(await activeJson(page))).toEqual(["reports"]);
     await page.getByTestId("compose-mode-sql").click();
@@ -1538,7 +1540,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     // The SQL view shows the pasted SQL; the bar names the dependency.
     await page.getByTestId("compose-mode-sql").click();
     await expectActiveEditor(page, /FROM patients p/);
-    await expect(page.getByTestId("compose-dep-badges")).toHaveText(/View patients/);
+    await expect(page.getByTestId("compose-dep-badges")).toHaveText(/patients/);
     // A Library that names a node this composition does not have is refused with the reason and kept as my draft.
     await page.getByTestId("compose-mode-json").click();
     const unknown = library("grown_patients", "SELECT p.patient_id FROM patients p", [{ label: "nope" }]);
@@ -1566,7 +1568,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     // carries `dependsOn` (R24: the same rename rule as the viewing room); it does NOT rewrite the
     // author's SQL text, which names the old table until its author updates it — and the run then
     // says so, loudly, instead of a table quietly disappearing.
-    await expect(page.getByTestId("compose-dep-badge")).toHaveText([/View reports/, /View people/]);
+    await expect(page.getByTestId("compose-dep-badge")).toHaveText(["reports", "people"]);
     await page.getByTestId("compose-mode-json").click();
     // R19: the JSON is the node's Library — the rename carried its `depends-on` labels with it.
     expect(libraryLabels(await activeJson(page))).toEqual(["reports", "people"]);
@@ -1602,7 +1604,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     // Untick the dependency, then remove: the node is gone, the refusal with it.
     await pick(page, "patients");
     // R22: the trigger just says "Depends on" — the selection is the badges on the bar.
-    await expect(page.getByTestId("compose-dep-badges")).toHaveText(/View reports/);
+    await expect(page.getByTestId("compose-dep-badges")).toHaveText(/reports/);
     await expect(page.getByTestId("compose-dep-badge")).toHaveCount(1);
     await page.getByTestId("sqlquery-remove-patients").click();
     await expect(tab(page, "patients")).toHaveCount(0);
