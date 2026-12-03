@@ -137,7 +137,7 @@ def test_the_generator_would_write_exactly_the_committed_samples():
 
 
 @pytest.mark.parametrize("slug", list(TARGETS))
-def test_every_omop_sample_is_a_composition(slug: str):
+def test_every_omop_sample_is_a_composition_and_no_library_file_remains(slug: str):
     document = json.loads((SAMPLES / slug / "compose.json").read_text(encoding="utf-8"))
     assert document["compose"] == 3
     labels = [node["label"] for node in document["nodes"]]
@@ -146,6 +146,7 @@ def test_every_omop_sample_is_a_composition(slug: str):
     assert query["kind"] == "query"
     assert [node["label"] for node in document["nodes"][:-1]] == query["dependsOn"]
     assert "omop." not in query["sql"], "the Query refers to views by label, never omop.<name>"
+    assert not (SAMPLES / slug / "viewdefinition.json").exists(), "the old Library file is gone (plan A5-3)"
 
 
 @pytest.mark.parametrize("slug", list(TARGETS))

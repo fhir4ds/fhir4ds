@@ -519,7 +519,7 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 — 
       for (const label of views) expect(entry.sql, label).toContain(`"${label}"`);
       for (const node of doc.nodes.slice(0, -1)) {
         if (!isViewNode(node)) throw new Error(`${slug}: ${node.label} is not a View`);
-        expect(node.viewDefinition.select.length).toBeGreaterThan(0);
+        expect((node.viewDefinition.select as unknown[]).length).toBeGreaterThan(0);
         expect(node.resource).toBe(`https://example.org/ViewDefinition/${node.label}`);
       }
     });

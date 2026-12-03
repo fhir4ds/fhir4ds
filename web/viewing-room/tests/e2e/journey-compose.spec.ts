@@ -1542,6 +1542,40 @@ test.describe("Composition canvas — viewing room", () => {
     for (const id of ids) await expect(page.getByTestId(id).getByTestId("compose-cache-report")).toHaveCount(0);
   });
 
+  test("50: OMOP Person opens as tabs — Views and a Query, like Screening evidence — and returns the same rows as before (VR-50, VR-51, R12)", async ({ page }) => {
+    await page.goto("/?data=local&sample=omop-person-sqlquery");
+    await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
+    await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
+    // Tabs: View omop_conceptmap, View person_source, Query person_omop — and nothing else (no single Library editor).
+    const tabs = page.getByTestId("compose-tabs").locator('[role="tab"]');
+    await expect(tabs).toHaveText(["View person_source", "View omop_conceptmap", "Query person_omop"]);
+    await expect(page.getByTestId("vd-editor")).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Query person_omop", exact: true })).toHaveAttribute("aria-selected", "true");
+    // The Query's SQL names its views by label; the schema-qualified name is nowhere.
+    const sql = await sqlOf(page, "person_omop");
+    expect(sql).toContain('"person_source"');
+    expect(sql).toContain('"omop_conceptmap"');
+    expect(sql).not.toMatch(/omop\s*\./);
+    await expect(depends(page)).toHaveText('Depends on: person_source, omop_conceptmap ▾');
+    // Same rows as the Library gave (the gallery's pin): 8, with the integer person_id.
+    await expect(runText(page)).toHaveText(/^Query person_omop · 8 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
+    await expect(rows(page)).toHaveCount(8);
+    await expect(page.getByTestId("output-table").locator("thead")).toContainText("person_id");
+    await expect(page.getByTestId("output-table").locator("thead")).toContainText("person_source_value");
+    // The View tab runs and shows ITS rows (the reshape alone: no concept columns).
+    await tab(page, "person_source").click();
+    await expect(runLine(page)).toHaveAttribute("data-target", "person_source", { timeout: ROW_TIMEOUT });
+    await expect(runText(page)).toHaveText(/^View person_source · 8 rows · ran [\d.]+ s$/);
+    const header = (await page.getByTestId("output-table").locator("thead").innerText()).split(/\s+/);
+    for (const column of ["person_source_value", "year_of_birth"]) expect(header).toContain(column);
+    expect(header).not.toContain("person_id");
+    // The View over the loaded ConceptMap resources is an ordinary View too.
+    await tab(page, "omop_conceptmap").click();
+    await expect(runLine(page)).toHaveAttribute("data-target", "omop_conceptmap", { timeout: ROW_TIMEOUT });
+    await expect(runLine(page)).toHaveAttribute("data-status", "ok");
+    expect(await rows(page).count()).toBeGreaterThan(0);
+  });
+
   test("46: I switch samples while on another tab — the NEW sample's own node runs at once, and nothing says it could not run with nothing to see (RV-A4-01)", async ({ page }) => {
     await recordRuns(page);
     page.on("dialog", (d) => d.accept());
