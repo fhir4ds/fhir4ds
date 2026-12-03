@@ -24,6 +24,7 @@ import {
 } from "../lib/compose";
 import { engineGeneration, queryTable, runRaw, srcStagingStatements, stageAndRunFlat } from "../lib/executor";
 import { ComposeCache } from "../../../shared/compose/composeCache";
+import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
 import { composeFailure, runComposeSteps, type ComposeEngine, type ComposeStepsEnvelope, type ComposeTarget, type Diagnostic as StepDiagnostic } from "../../../shared/compose/composeSteps";
 
@@ -61,10 +62,10 @@ async function waitForBoot(): Promise<void> {
  * staging (a `CREATE OR REPLACE` landing between another run's INSERTs
  * doubles its rows). Nothing is cancelled — a request waits its turn.
  */
-let serving: Promise<unknown> = Promise.resolve();
+const serving = serialQueue();
 self.onmessage = (e: MessageEvent) => {
   const msg = e.data as WorkerRequest;
-  serving = serving.then(async () => {
+  void serving(async () => {
     try {
       const resp = await route(msg);
       self.postMessage(resp);

@@ -36,6 +36,7 @@ import {
   type ComposeDocument,
 } from "../../../shared/compose/composeDocument";
 import { ComposeCache } from "../../../shared/compose/composeCache";
+import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
 import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget } from "../../../shared/compose/composeSteps";
 import { readNodeTarget } from "../lib/protocol";
@@ -68,8 +69,15 @@ async function waitForBoot(): Promise<void> {
   await new Promise<void>((resolve) => bootWaiters.push(resolve));
 }
 
-self.onmessage = async (e: MessageEvent) => {
-  const msg = e.data as WorkerRequest;
+// COMPOSE requests are served one at a time, in arrival order (the viewing room's
+// rule, `web/shared/compose/serialQueue.ts`): a compose run awaits the engine between
+// statements, so two overlapping runs would interleave their staging — a
+// `CREATE OR REPLACE` of the reports table landing between another run's INSERTs
+// doubles its rows. Nothing is cancelled; a request that throws releases the queue.
+// Every OTHER request keeps its own turn (a long CQL evaluation must not hold
+// a schema lookup or a parse behind it).
+const composeServing = serialQueue();
+const serve = async (msg: WorkerRequest): Promise<void> => {
   try {
     const resp = await route(msg);
     self.postMessage(resp);
@@ -81,6 +89,14 @@ self.onmessage = async (e: MessageEvent) => {
       error: err instanceof Error ? err.message : String(err),
     } satisfies WorkerResponse);
   }
+};
+self.onmessage = (e: MessageEvent) => {
+  const msg = e.data as WorkerRequest;
+  if (msg.type === "compose_sqlquery") {
+    void composeServing(() => serve(msg));
+    return;
+  }
+  void serve(msg);
 };
 
 async function route(msg: WorkerRequest): Promise<WorkerResponse> {
