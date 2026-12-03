@@ -2,7 +2,7 @@
 id: viewing-room
 title: SQL-on-FHIR Viewing Room
 sidebar_label: Viewing Room
-description: A ViewDefinition playground — load FHIR resources, author a ViewDefinition, and see the flattened SQL view recalculate live, entirely in your browser via FHIR4DS-WASM.
+description: A ViewDefinition playground — load FHIR resources, author Views and Queries on one canvas, and see the flattened SQL view recalculate live, entirely in your browser via FHIR4DS-WASM.
 hide_table_of_contents: true
 ---
 
@@ -12,7 +12,8 @@ The Viewing Room is a browser-native playground for
 [SQL-on-FHIR v2 ViewDefinitions](https://build.fhir.org/ig/HL7/sql-on-fhir/index.html) —
 the radiology reading room where you examine what a view really produces.
 Load or edit FHIR resources, author or edit a ViewDefinition, and the
-flattened SQL output recalculates live as you type. No Run button, no
+flattened SQL output recalculates live as you type. Several Views and the
+Queries built on them live on one canvas, as tabs. No Run button, no
 server: the FHIR4DS viewdef engine runs in Pyodide, the generated SQL
 executes on DuckDB-WASM, and nothing leaves the browser.
 
@@ -36,32 +37,39 @@ to edit the raw NDJSON (one resource per line, or a JSON array).
 ### 2. Edit and watch it recalc
 
 Every edit to the ViewDefinition or the resources triggers a debounced
-auto-recalc (~0.8 s) — the output table, SQL, and diagnostics update
-without pressing anything. Rapid typing collapses to the latest state.
+auto-recalc (~0.8 s) — the output table and the SQL update without
+pressing anything. Rapid typing collapses to the latest state. On the
+canvas, opening a View or Query tab runs that node; the `+` button adds a
+View or a Query, and *Export* on a tab downloads the node and what it
+depends on as FHIR Library and Bundle files.
 
 ### 3. Inspect the exact SQL
 
 The **SQL** tab shows the verbatim SQL the FHIR4DS generator emitted —
 the exact-SQL doctrine made visible: what you see is exactly what ran on
-DuckDB, never rewritten or prettified.
+DuckDB, never rewritten or prettified. The tab's **How this ran** section
+folds the last run into three steps — Generate, Create, Execute — each
+opening to the SQL it produced or ran.
 
-### 4. Read typed diagnostics
+### 4. Read errors in the results
 
 An invalid ViewDefinition (missing `select`, unknown column type,
-malformed JSON) surfaces a typed diagnostics list — code, severity, and
-the engine's message — never a blank screen. Wrong-resourceType input
-yields a 0-rows hint that names both the view's target and what you
-actually loaded.
+malformed JSON) or a Query that cannot run shows a notice above the
+table — severity, code, and the engine's message — never a blank screen.
+There is no Diagnostics tab. Wrong-resourceType input yields a 0-rows
+hint that names both the view's target and what you actually loaded.
 
 ### 5. Load a sample
 
-The gallery ships six engine-verified samples: the sql-on-fhir.org
-reference demographics set (the default — same patients and VD as the
-reference playground), patient addresses (`forEach`), a patient + contact
-address union (`unionAll`), US Core blood pressures (deep `forEach` +
-`where` on component coding), questionnaire responses (`repeat`), and
-observation values (`collection: true` typed columns rendered as JSON
-arrays).
+Every sample in the gallery opens on the canvas, the OMOP ones included:
+the sql-on-fhir.org reference demographics set (the default — same
+patients and VD as the reference playground), patient addresses
+(`forEach`), a patient + contact address union (`unionAll`), US Core blood
+pressures (deep `forEach` + `where` on component coding), questionnaire
+responses (`repeat`), observation values (`collection: true` typed
+columns rendered as JSON arrays), a five-View screening composition, and
+three OMOP Query samples that open as generated View nodes plus the
+sample's own Query, returning the same rows as before.
 
 ## Capabilities
 
@@ -71,8 +79,12 @@ arrays).
     Clinic data viewer) with the VD target highlighted, plus the raw
     NDJSON editor.
 *   **Exact-SQL doctrine** — the SQL tab shows the generated SQL verbatim.
-*   **Typed diagnostics** — parse/validation/evaluation errors as coded
-    diagnostics, not stack traces.
+*   **Errors in the results** — parse/validation/evaluation errors and
+    warnings as a notice above the table (severity, code, message), not a
+    stack trace and not a separate tab.
+*   **Composer** — Views and Queries as tabs on one canvas; a Query
+    chooses the nodes it depends on; export as FHIR Library / Bundle
+    files.
 *   **Collection columns** — `collection: true` columns render as JSON
     arrays with NULL chips for empty cells.
 *   **Web component** — the same app ships as

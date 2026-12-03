@@ -87,3 +87,11 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   `.vite-temp` THROUGH the symlink. Use a temporary config with a private `cacheDir`, vitest with
   `--configLoader native`, vite with `--configLoader runner` (the native loader cannot import
   `vite.config.ts`: it imports the `Plugin` type without `type`); delete the temp configs before committing.
+- The committed snapshot (`web/website/static/viewing-room-app`) is rebuilt ONLY with
+  `scripts/deploy_viewing_room_app.sh`, and the chunk that spawns the worker is NOT a fixed
+  filename (`main-*.js` in 0.0.27, `App-*.js` since the composer): Vite hashes every chunk, so
+  the script's verification greps ALL of `assets/*.js` for the worker reference. A verifier that
+  asks only `main`/`index` exits with an empty reference and would pass a snapshot whose worker
+  is missing (the 0.0.27 class). After any rebuild run
+  `python3 web/website/scripts/check_snapshot_wheels.py` and boot the COMMITTED snapshot with
+  `/tmp`-style probes — never a `dist/` build.

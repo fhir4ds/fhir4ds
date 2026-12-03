@@ -16,42 +16,57 @@ recorded), **known issues**, and **upgrade** notes.
 
 ### Highlights
 
-- **Compose several ViewDefinitions in one SQLQuery, in the browser.** The Viewing
-  Room and the CQL Cleanroom both have a composer now. You author a composition
-  as one document — a few ViewDefinitions, optional SQL views built on top of
-  them, and one SQL body — and run it as three separate, observable steps:
-  **Generate** (one `CREATE VIEW` statement per view plus the query, produced
-  without touching the database), **Create** (the views are created in the
-  browser's DuckDB-WASM engine, named by their labels), and **Execute** (the
-  SQL runs against those views). Each step can be run on its own and shows what
-  it did, so a presenter can walk through them one at a time. A missing
-  dependency, a dependency cycle, an invalid view or invalid SQL is reported as
-  a typed message that names the failing part and the step it failed in.
-- **Cached generation.** Any part whose input did not change is reused instead
-  of regenerated: edit one view's `where` clause and only that view is
-  regenerated; edit the query and no view is. The report line says what was
-  regenerated and what was reused (`planner calls`, `CREATE statements`), and the
-  Create step still guarantees every view exists in the engine before the query
-  runs. The cache key covers the wheel version and the engine, so a new engine
-  or a new wheel can never be served a stale statement.
-- **The Cleanroom composes CQL output with raw data.** In the Cleanroom a view
-  declares its source: the raw dataset, or the MeasureReports the current CQL
-  evaluation produced. A composition can therefore join "who is in the gap"
-  (the measure's output) with "why" (their resources) in one query. A
-  composition that needs reports when none exist fails with an instruction to
-  evaluate first; reports older than the edited CQL are flagged as stale; and
-  the dataset's own table names are refused rather than shadowed.
-- **Export as standards-conformant artifacts.** A composition exports as a FHIR
-  Library (SQLQuery profile, SQL base64-encoded in `content[].data`) together
-  with a Bundle carrying the ViewDefinitions, using the official canonicals.
-  What you export is what a desktop `SQLQueryRunner` consumes.
+- **The Viewing Room is one canvas of Views and Queries.** A composition has
+  two kinds of node: a **View** (a FHIR view of the loaded records, defined by
+  its ViewDefinition) and a **Query** (SQL over Views and other Queries). They
+  sit side by side as tabs — there is no header, no composition summary and no
+  Diagnostics tab. Opening a node's tab runs it; editing it runs it again.
+- **Adding and connecting nodes.** The `+` button offers *Add View…* and
+  *Add Query…*. A Query has a name, its SQL and the nodes it depends on,
+  chosen from a list rather than typed. A dependency cycle, a missing
+  dependency or a name that is not a valid table name is refused with a
+  message that names the node.
+- **Errors and warnings appear in the results.** A node that cannot run shows
+  a notice above the table — severity, code and the engine's message — instead
+  of a stack trace or a blank screen. The status line under the table names
+  the node that could not run and says when the rows shown are from an
+  earlier successful run.
+- **"How this ran" is in the SQL tab.** Three collapsed steps — **Generate**
+  (one `CREATE VIEW` statement per View plus the Query, produced without
+  touching the database), **Create** (the Views are created in the browser's
+  DuckDB-WASM engine), **Execute** (the Query runs against them) — each opens
+  to the exact SQL that was produced or run, with one line per View.
+- **Export the node you are on.** *Export <name>* on a node's tab downloads
+  standards-conformant files for that node: a FHIR Library (SQLQuery profile,
+  SQL base64-encoded in `content[].data`) for the Query, one for each Query it
+  depends on, and their ViewDefinitions in a Bundle, using the official
+  canonicals. The SQL can also be edited as JSON; the two views are the same
+  node, and switching shows exactly one editor.
+- **Every sample opens on the canvas**, including the OMOP ones. A sample that
+  is a single view is a canvas with one View node. The three OMOP Query
+  samples open as several generated View nodes and the sample's own Query,
+  with the same rows as before; the app no longer reads the OMOP manifest
+  from the wheel.
+- **The CQL Cleanroom has the same composer.** Views and Queries over the
+  dataset, and a View may instead read the MeasureReports the current CQL
+  evaluation produced, so one Query joins "who is in the gap" (the measure's
+  output) with "why" (their resources). A composition that needs reports when
+  none exist fails with an instruction to evaluate first; reports older than
+  the edited CQL are flagged as stale; the dataset's own table names are
+  refused rather than shadowed.
+- **Cached generation.** A part whose input did not change is not regenerated:
+  edit one View's `where` clause and only that View is generated again. The
+  run report says what was reused and what was regenerated, and every View is
+  still confirmed present in the engine before a Query runs. The cache key
+  covers the wheel version and the engine, so a new engine or a new wheel can
+  never be served a stale statement.
 - **Three browser demos that shipped broken in 0.0.27 are fixed.** The CQL
   Clinic, the Viewing Room and the CQL Cleanroom on fhir4ds.com asked for a
   wheel filename that the deployed snapshot did not contain, so every visit
   ended in `zipfile.BadZipFile: File is not a zip file`. The apps are now
-  rebuilt together with the wheel, a check reads the committed snapshots and
-  refuses one whose worker references a wheel that is not present, and the
-  snapshots that ship a composer must ship a wheel that actually contains it.
+  rebuilt together with the wheel, and a check reads the committed snapshots
+  and refuses one whose worker references a wheel that is not present, or a
+  composer snapshot whose wheel lacks the composer.
 
 ### Python additions
 
@@ -77,8 +92,22 @@ recorded), **known issues**, and **upgrade** notes.
 
 - Parameters are not accepted in browser compositions (a typed rejection);
   desktop `SQLQueryRunner` parameter binding is unchanged.
-- The manifest-driven OMOP composition path in the Viewing Room is separate from
-  the new composer and is unchanged.
+- An exported Bundle is not accepted directly by the desktop one-liner
+  `fhir4ds.run_sql(conn, bundle)`: load the entry Library and pass it with a
+  resolver for its dependencies, which works today.
+- The CQL Cleanroom keeps its own Diagnostics tab (in its Run console) and its
+  own tab styling and header. The viewing room's layout is ported to the
+  Cleanroom in a later release.
+
+### Known issues
+
+- When the whole document is not a composition (for example, pasted text that
+  is neither a View nor a compose document), the notice above the table names
+  the node of the previous run in its heading. The message itself is correct.
+- The composer's tab strip does not move with the arrow keys; use Tab.
+- After *Add Query…*, keyboard focus returns to the `+` button rather than to
+  the new tab.
+- An invalid JSON draft is discarded when you switch back to SQL.
 
 ### Conformance
 
