@@ -1,0 +1,625 @@
+{
+  "compose": 3,
+  "name": "drug-exposure-omop",
+  "description": "OMOP drug_exposure: five FHIR medication resource types unioned, then joined to the ConceptMap with the integer keys.",
+  "nodes": [
+    {
+      "kind": "view",
+      "label": "drug_exposure__medication_request",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_request",
+      "viewDefinition": {
+        "name": "drug_exposure_medication_request_source",
+        "status": "draft",
+        "resource": "MedicationRequest",
+        "constant": [
+          {
+            "name": "rxnorm_uri",
+            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
+          },
+          {
+            "name": "ndc_uri",
+            "valueString": "http://hl7.org/fhir/sid/ndc"
+          },
+          {
+            "name": "rx_prescription_written",
+            "valueString": "38000177"
+          }
+        ],
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "authoredOn.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "authoredOn",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "iif(dosageInstruction.timing.boundsPeriod.end.exists(), dosageInstruction.timing.boundsPeriod.end.substring(0, 10), iif(dosageInstruction[0].asNeededBoolean.exists(), authoredOn.substring(0, 10), authoredOn.substring(0, 10)))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "authoredOn",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_type_concept_id",
+                "path": "%rx_prescription_written",
+                "type": "string"
+              },
+              {
+                "name": "sig",
+                "path": "dosageInstruction.text.first()",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "dispenseRequest.quantity.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "dispenseRequest.expectedSupplyDays",
+                "type": "integer"
+              },
+              {
+                "name": "drug_source_value",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "type": "code"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'MedicationRequest'",
+                "type": "string"
+              },
+              {
+                "name": "source_code",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "drug_exposure__medication_statement",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_statement",
+      "viewDefinition": {
+        "name": "drug_exposure_medication_statement_source",
+        "status": "draft",
+        "resource": "MedicationStatement",
+        "constant": [
+          {
+            "name": "rxnorm_uri",
+            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
+          },
+          {
+            "name": "rx_dispensed",
+            "valueString": "38000175"
+          }
+        ],
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime).substring(0, 10), effective.ofType(Period).start.substring(0, 10))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime), effective.ofType(Period).start)",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "iif(effective.ofType(Period).end.exists(), effective.ofType(Period).end.substring(0, 10), iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime).substring(0, 10), null))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "iif(effective.ofType(Period).end.exists(), effective.ofType(Period).end, effective.ofType(dateTime))",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_type_concept_id",
+                "path": "%rx_dispensed",
+                "type": "string"
+              },
+              {
+                "name": "sig",
+                "path": "iif(dosage[0].text.exists(), dosage[0].text, null)",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "dosage[0].doseAndRate[0].doseQuantity.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "iif(0 = 1, 0, null)",
+                "type": "integer"
+              },
+              {
+                "name": "drug_source_value",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "type": "code"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'MedicationStatement'",
+                "type": "string"
+              },
+              {
+                "name": "source_code",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "drug_exposure__medication_administration",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_administration",
+      "viewDefinition": {
+        "name": "drug_exposure_medication_administration_source",
+        "status": "draft",
+        "resource": "MedicationAdministration",
+        "constant": [
+          {
+            "name": "rxnorm_uri",
+            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
+          },
+          {
+            "name": "rx_administered",
+            "valueString": "38000180"
+          }
+        ],
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "effectiveDateTime.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "effectiveDateTime",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "effectiveDateTime.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "effectiveDateTime",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_type_concept_id",
+                "path": "%rx_administered",
+                "type": "string"
+              },
+              {
+                "name": "sig",
+                "path": "iif(dosage[0].text.exists(), dosage[0].text, iif(dosageText.exists(), dosageText, iif(dosageInstruction[0].text.exists(), dosageInstruction[0].text, null)))",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "dosage.dose.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "iif(0 = 1, 0, null)",
+                "type": "integer"
+              },
+              {
+                "name": "drug_source_value",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "type": "code"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'MedicationAdministration'",
+                "type": "string"
+              },
+              {
+                "name": "source_code",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "drug_exposure__medication_dispense",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_dispense",
+      "viewDefinition": {
+        "name": "drug_exposure_medication_dispense_source",
+        "status": "draft",
+        "resource": "MedicationDispense",
+        "constant": [
+          {
+            "name": "rxnorm_uri",
+            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
+          },
+          {
+            "name": "rx_dispensed",
+            "valueString": "38000175"
+          }
+        ],
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "iif(whenHandedOver.exists(), whenHandedOver.substring(0, 10), whenPrepared.substring(0, 10))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "iif(whenHandedOver.exists(), whenHandedOver, whenPrepared)",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "iif(whenHandedOver.exists(), whenHandedOver.substring(0, 10), whenPrepared.substring(0, 10))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "iif(whenHandedOver.exists(), whenHandedOver, whenPrepared)",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_type_concept_id",
+                "path": "%rx_dispensed",
+                "type": "string"
+              },
+              {
+                "name": "sig",
+                "path": "dosageInstruction.text.first()",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "quantity.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "daysSupply.value",
+                "type": "integer"
+              },
+              {
+                "name": "drug_source_value",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "type": "code"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'MedicationDispense'",
+                "type": "string"
+              },
+              {
+                "name": "source_code",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "drug_exposure__immunization",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__immunization",
+      "viewDefinition": {
+        "name": "drug_exposure_immunization_source",
+        "status": "draft",
+        "resource": "Immunization",
+        "constant": [
+          {
+            "name": "cvx_uri",
+            "valueString": "http://hl7.org/fhir/sid/cvx"
+          },
+          {
+            "name": "rx_administered",
+            "valueString": "38000180"
+          }
+        ],
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "patient.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "occurrenceDateTime.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "occurrenceDateTime",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "occurrenceDateTime.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "occurrenceDateTime",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_type_concept_id",
+                "path": "%rx_administered",
+                "type": "string"
+              },
+              {
+                "name": "sig",
+                "path": "iif(dosage[0].text.exists(), dosage[0].text, null)",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "doseQuantity.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "iif(0 = 1, 0, null)",
+                "type": "integer"
+              },
+              {
+                "name": "drug_source_value",
+                "path": "vaccineCode.coding.code.first()",
+                "type": "code"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'Immunization'",
+                "type": "string"
+              },
+              {
+                "name": "source_code",
+                "path": "vaccineCode.coding.code.first()",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "vaccineCode.coding.system.first()",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "omop_conceptmap",
+      "resource": "https://example.org/ViewDefinition/omop_conceptmap",
+      "viewDefinition": {
+        "name": "omop_conceptmap",
+        "status": "draft",
+        "resource": "ConceptMap",
+        "constant": [
+          {
+            "name": "loinc_uri",
+            "valueString": "http://loinc.org"
+          },
+          {
+            "name": "snomed_uri",
+            "valueString": "http://snomed.info/sct"
+          },
+          {
+            "name": "rxnorm_uri",
+            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
+          },
+          {
+            "name": "icd10cm_uri",
+            "valueString": "http://hl7.org/fhir/sid/icd-10-cm"
+          },
+          {
+            "name": "icd10_uri",
+            "valueString": "http://hl7.org/fhir/sid/icd-10"
+          },
+          {
+            "name": "cpt4_uri",
+            "valueString": "http://www.ama-assn.org/go/cpt"
+          },
+          {
+            "name": "hcpcs_uri",
+            "valueString": "urn:oid:2.16.840.1.113883.6.14"
+          },
+          {
+            "name": "ndc_uri",
+            "valueString": "http://hl7.org/fhir/sid/ndc"
+          }
+        ],
+        "select": [
+          {
+            "forEach": "group",
+            "select": [
+              {
+                "forEach": "element",
+                "select": [
+                  {
+                    "forEach": "target.where(equivalence = 'equivalent' or equivalence = 'equal' or equivalence = 'wider' or equivalence = 'subsumes').first()",
+                    "column": [
+                      {
+                        "name": "concept_id",
+                        "path": "code",
+                        "type": "string"
+                      },
+                      {
+                        "name": "concept_name",
+                        "path": "display",
+                        "type": "string"
+                      },
+                      {
+                        "name": "equivalence",
+                        "path": "equivalence",
+                        "type": "code"
+                      }
+                    ]
+                  }
+                ],
+                "column": [
+                  {
+                    "name": "concept_code",
+                    "path": "code",
+                    "type": "string"
+                  }
+                ]
+              }
+            ],
+            "column": [
+              {
+                "name": "vocabulary_id",
+                "path": "iif(source = %loinc_uri, 'LOINC', iif(source = %snomed_uri, 'SNOMED', iif(source = %rxnorm_uri, 'RxNorm', iif(source = %icd10cm_uri, 'ICD10CM', iif(source = %icd10_uri, 'ICD10', iif(source = %cpt4_uri, 'CPT4', iif(source = %hcpcs_uri, 'HCPCS', iif(source = %ndc_uri, 'NDC', source))))))))",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "source",
+                "type": "uri"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "query",
+      "label": "drug_exposure_omop",
+      "resource": "https://example.org/SQLQuery/drug_exposure_omop",
+      "sql": "WITH source AS (\n    SELECT * FROM \"drug_exposure__medication_request\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_statement\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_administration\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_dispense\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__immunization\"\n)\nSELECT\n    CASE WHEN u.\"drug_exposure_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"drug_exposure_id\") & 9223372036854775807 AS BIGINT) END AS \"drug_exposure_id\",\n    CASE WHEN u.\"person_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"person_id\") & 9223372036854775807 AS BIGINT) END AS \"person_id\",\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0) AS \"drug_concept_id\",\n    u.\"drug_exposure_start_date\",\n    u.\"drug_exposure_start_datetime\",\n    u.\"drug_exposure_end_date\",\n    u.\"drug_exposure_end_datetime\",\n    COALESCE(TRY_CAST(u.\"drug_type_concept_id\" AS BIGINT), 0) AS \"drug_type_concept_id\",\n    u.\"sig\",\n    u.\"quantity_num\",\n    u.\"days_supply\",\n    u.\"drug_source_value\",\n    CASE WHEN u.\"visit_occurrence_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"visit_occurrence_id\") & 9223372036854775807 AS BIGINT) END AS \"visit_occurrence_id\",\n    u.\"src\"\nFROM source AS u\nLEFT JOIN \"omop_conceptmap\" AS cm\n       ON u.source_code = cm.concept_code\n      AND u.source_system = cm.source_system\n",
+      "dependsOn": [
+        "drug_exposure__medication_request",
+        "drug_exposure__medication_statement",
+        "drug_exposure__medication_administration",
+        "drug_exposure__medication_dispense",
+        "drug_exposure__immunization",
+        "omop_conceptmap"
+      ]
+    }
+  ]
+}
