@@ -266,7 +266,8 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(tab(page, "patients")).toContainText("patients");
     await expect(tab(page, "patients")).toContainText("Dataset resources");
     expect(await tab(page, "patients").getAttribute("data-source")).toBe("dataset");
-    await expect(page.getByTestId("sqlquery-doctrine")).toContainText("MeasureReports only");
+    // R27/R28: a View says which table it reads (the row carries it); the old "MeasureReports only" doctrine is gone.
+    await expect(page.getByTestId("sqlquery-doctrine")).toContainText("says which on its row");
     await expectActiveEditor(page, /FROM reports r[\s\S]*LEFT JOIN patients p/);
     // Every tab is a View or a Query, and the entry Query's tab is the one that opens.
     await expect(entryTab(page)).toHaveAttribute("aria-selected", "true");
@@ -1254,7 +1255,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     const libraryJson = await activeJson(page);
     (libraryJson.relatedArtifact as Array<Record<string, unknown>>) = [{ type: "depends-on", label: "nowhere" }];
     await setActiveEditorText(page, JSON.stringify(libraryJson, null, 2));
-    await expect(page.getByTestId("compose-json-error")).toContainText('no View or Query in this composition is called "nowhere"');
+    await expect(page.getByTestId("compose-json-error")).toContainText('no View or Query here is called "nowhere"');
   });
 });
 
@@ -1495,8 +1496,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(entryTab(page)).toContainText(ENTRY);
     // The main area repeats no node tab strip: no strip, no node tabs, no "+" of its own.
     await expect(page.getByTestId("compose-tabs")).toHaveCount(0);
-    await expect(pane(page).getByRole("tablist", { name: /composition nodes/i })).toHaveCount(0);
-    await expect(pane(page).getByRole("tablist", { name: "Composition nodes" })).toHaveCount(0);
+    await expect(pane(page).getByRole("tablist", { name: /views and queries/i })).toHaveCount(0);
     await expect(pane(page).locator('[data-testid^="sqlquery-tab-view-"], [data-testid^="sqlquery-tab-query-"]')).toHaveCount(0);
     await expect(pane(page).getByTestId("sqlquery-add")).toHaveCount(0);
     await expect(page.getByTestId("nav-rail").getByTestId("sqlquery-add")).toHaveCount(1);
@@ -1545,7 +1545,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await page.getByTestId("compose-mode-json").click();
     const unknown = library("grown_patients", "SELECT p.patient_id FROM patients p", [{ label: "nope" }]);
     await setActiveEditorText(page, JSON.stringify(unknown, null, 2));
-    await expect(page.getByTestId("compose-json-error")).toContainText('no View or Query in this composition is called "nope"');
+    await expect(page.getByTestId("compose-json-error")).toContainText('no View or Query here is called "nope"');
     await expect(page.getByTestId("sqlquery-tab-query-adult_patients")).toHaveCount(1);
     await expect(page.getByTestId("sqlquery-tab-query-grown_patients")).toHaveCount(0);
     // Refused, the draft stays where I wrote it (nothing is half-applied).
@@ -1622,7 +1622,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await addComposition(page);
     expect(await firstRun(page)).toBe("ok");
     // The rows are options of a list named for what it is: this composition's nodes.
-    const list = page.getByRole("listbox", { name: "Nodes of this composition" });
+    const list = page.getByRole("listbox", { name: "Views and Queries" });
     await expect(list).toBeVisible();
     await expect(list.getByRole("option")).toHaveCount(3);
     // The open node is the SELECTED option (one at a time), and it is the one the main area shows.

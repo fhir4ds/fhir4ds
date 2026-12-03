@@ -199,7 +199,7 @@ export function ComposerPane({
   /** A change that arrived while a run was in flight: one more run follows, never a dropped edit. */
   const pending = useRef(false);
 
-  const unavailable = composeUnavailable ?? (connected ? "Composition runs in the browser. It is not available while the Cleanroom is connected to a server." : null);
+  const unavailable = composeUnavailable ?? (connected ? "Views and Queries run in the browser. They are not available while the Cleanroom is connected to a server." : null);
   const canRun = doc !== null && doc.nodes.length > 0 && unavailable === null;
   const delay = recalcMs > 0 ? recalcMs : DEFAULT_RECALC_MS;
   const measureReportsJson = useMemo(() => JSON.stringify(measureReports ?? []), [measureReports]);
@@ -312,8 +312,8 @@ export function ComposerPane({
   return (
     <section className="pane view-pane sqlquery-pane" data-testid="sqlquery-pane" data-composition={entry.id}>
       <p className="sqlquery-doctrine" data-testid="sqlquery-doctrine">
-        Views in the Views drawer run over <strong>MeasureReports only</strong>. A composition is a separate kind: every View states what it reads — the
-        dataset&apos;s raw resources, or the CQL&apos;s MeasureReports — and says so on its row.
+        A View reads either the <strong>dataset&apos;s resources</strong> or the <strong>CQL&apos;s MeasureReports</strong>, and says which on its row. A Query
+        is SQL over the Views and Queries it depends on.
       </p>
       <div className="sqlquery-composer">
         <ComposePane

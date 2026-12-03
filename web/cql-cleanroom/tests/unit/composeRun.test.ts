@@ -11,6 +11,7 @@ import type { ComposeDocument } from "../../../shared/compose/composeDocument";
 import {
   COMPOSE_REPORTS_TABLE,
   MISSING_REPORTS_CODE,
+  MISSING_REPORTS_SENTENCE,
   STALE_REPORTS_CODE,
   WORKER_ERROR_CODE,
   composeSourcePlan,
@@ -120,14 +121,16 @@ describe("runComposerNode — MeasureReports state × outcome", () => {
   it("absent reports: a FAILED envelope with an error diagnostic naming the cause — the worker's own words kept", async () => {
     const failure = composeFailure({
       stop_after: "execute", wheel: "w", engine_generation: 1, error_type: "MeasureReportsMissing", code: MISSING_REPORTS_CODE,
-      message: "No MeasureReports in this session — evaluate the measure first.", reports: { missing: true, stale: false }, target: { kind: "sqlquery" }, target_label: "joined",
+      message: MISSING_REPORTS_SENTENCE, reports: { missing: true, stale: false }, target: { kind: "sqlquery" }, target_label: "joined",
     });
     const w = fakeWorker(() => answered(failure));
     const env = await runComposerNode(doc, { kind: "node", index: 2 }, { measureReports: null, reportsProvenance: null }, w.request, "vd_1");
     expect(w.calls[0]).toMatchObject({ measure_reports: { reports: null, provenance: null } });
     expect(env.ok).toBe(false);
     expect(env.reports).toEqual({ missing: true, stale: false });
-    expect(env.diagnostics).toEqual([{ code: MISSING_REPORTS_CODE, severity: "error", message: "No MeasureReports in this session — evaluate the measure first." }]);
+    // R28: as helpful as the View pane's old "waiting for the measure evaluation" —
+    // it names what the View reads, why it cannot run, and what the user should do.
+    expect(env.diagnostics).toEqual([{ code: MISSING_REPORTS_CODE, severity: "error", message: MISSING_REPORTS_SENTENCE }]);
     expect(env.rows).toBeUndefined();
   });
 

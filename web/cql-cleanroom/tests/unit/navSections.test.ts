@@ -6,7 +6,8 @@ import {
   measureItems,
   parameterItems,
   valuesetItems,
-  viewItems,
+  canvasItems,
+  resourceItems,
 } from "../../src/lib/navSections";
 
 describe("navSections adapters", () => {
@@ -128,14 +129,6 @@ describe("navSections adapters", () => {
     expect(items[1].sublabel).toBe("0 patients");
   });
 
-  it("viewItems fall back to the id when name is empty", () => {
-    const items = viewItems([
-      { id: "vd_0", name: "", resource: { resource: "MeasureReport" } },
-    ]);
-    expect(items[0].label).toBe("vd_0");
-    expect(items[0].sublabel).toBe("MeasureReport");
-  });
-
   it("filterItems match label, id, and sublabel case-insensitively", () => {
     const items = libraryItems(
       [
@@ -151,58 +144,82 @@ describe("navSections adapters", () => {
   });
 });
 
-/** Owner ruling (Amendment 4): a node is a View or a Query; the nav never says the spec's words. */
-describe("viewItems — a composition's sublabel counts Views and Queries", () => {
-  const entry = (resource: unknown) =>
-    viewItems([{ id: "vd_1", name: "Demo", resource, kind: "sqlquery" } as never])[0].sublabel;
+/**
+ * R29 (0.0.28): the Views drawer lists the workspace's Views and Queries as TWO
+ * FLAT LISTS — no row per saved document, no parent, and the open one is marked.
+ */
+describe("canvasItems — the workspace's Views and Queries, flat", () => {
+  const canvas = (resource: unknown, activeNode?: string) =>
+    ({ id: "vd_1", name: "Views and Queries", resource, kind: "sqlquery", activeNode } as never);
+  const doc = {
+    compose: 3,
+    name: "Demo",
+    nodes: [
+      { kind: "view", label: "a", resource: "https://example.org/ViewDefinition/a", source: "measureReports", viewDefinition: { resource: "MeasureReport" } },
+      { kind: "query", label: "b", resource: "https://example.org/SQLQuery/b", sql: "SELECT 1", dependsOn: ["a"] },
+      { kind: "view", label: "c", resource: "https://example.org/ViewDefinition/c", source: "dataset", viewDefinition: { resource: "Patient" } },
+    ],
+  };
 
-  it("a v3 document: one count per kind", () => {
-    expect(
-      entry({
-        compose: 3,
-        name: "Demo",
-        nodes: [
-          { kind: "view", label: "a", resource: "https://example.org/ViewDefinition/a", viewDefinition: {} },
-          { kind: "query", label: "b", resource: "https://example.org/SQLQuery/b", sql: "SELECT 1", dependsOn: ["a"] },
-          { kind: "view", label: "c", resource: "https://example.org/ViewDefinition/c", viewDefinition: {} },
-        ],
-      }),
-    ).toBe("Composition · 2 Views · 1 Query");
+  it("splits them into Views then Queries, each row a View or a Query with its ids kept", () => {
+    const { views, queries } = canvasItems(canvas(doc, "b"));
+    expect(views.map((v) => v.label)).toEqual(["a", "c"]);
+    expect(queries.map((q) => q.label)).toEqual(["b"]);
+    expect(views[0].id).toBe("view:vd_1@a");
+    expect(views[0].meta?.composeNode).toBe(true);
+    expect(views[0].meta?.nodeKind).toBe("view");
+    expect(views[0].group).toBe("Views");
+    expect(queries[0].group).toBe("Queries");
+    // The stored active one is marked open; nothing else is.
+    expect(queries[0].entry).toBe(true);
+    expect(views[0].entry).toBe(false);
+    // A View says what it reads, in the source badge and for the drawer's filter.
+    expect(views[0].sublabel).toBe("MeasureReports (CQL output)");
+    expect(views[1].sublabel).toBe("Dataset resources");
   });
 
-  it("a persisted v2 document counts its former top-level SQL as the Query it becomes", () => {
-    expect(
-      entry({
+  it("names the resource type each View reads (R31's marker)", () => {
+    const { views } = canvasItems(canvas(doc));
+    expect(views.map((v) => v.meta?.readType)).toEqual(["MeasureReport", "Patient"]);
+  });
+
+  it("no canvas, or a document that does not parse: two empty lists (never a crash)", () => {
+    expect(canvasItems(null)).toEqual({ views: [], queries: [] });
+    expect(canvasItems(canvas("nonsense"))).toEqual({ views: [], queries: [] });
+  });
+
+  it("a persisted v2 document is read through the migration", () => {
+    const { views, queries } = canvasItems(
+      canvas({
         compose: 1,
         name: "Demo",
-        views: [
-          { kind: "view", label: "a", resource: "https://example.org/ViewDefinition/a", viewDefinition: {} },
-          { kind: "sqlView", label: "b", resource: "https://example.org/SQLView/b", sql: "SELECT 1", dependsOn: ["a"] },
-        ],
-        sql: "SELECT * FROM b",
+        views: [{ kind: "view", label: "a", resource: "https://example.org/ViewDefinition/a", viewDefinition: {} }],
+        sql: "SELECT 1",
       }),
-    ).toBe("Composition · 1 View · 2 Queries");
+    );
+    expect(views.map((v) => v.label)).toEqual(["a"]);
+    expect(queries).toHaveLength(1);
   });
+});
 
-  it("singular grammar, and a resource that is no composition says only what it is", () => {
-    expect(
-      entry({ compose: 3, name: "Demo", nodes: [{ kind: "query", label: "b", resource: "https://example.org/SQLQuery/b", sql: "SELECT 1", dependsOn: [] }] }),
-    ).toBe("Composition · 1 Query");
-    expect(entry({ compose: 3, name: "Demo", nodes: [] })).toBe("Composition · no nodes yet");
-    expect(entry("nonsense")).toBe("Composition");
-  });
-
-  it("plural grammar and never the spec's words", () => {
-    const label = entry({
-      compose: 3,
-      name: "x",
-      nodes: [
-        { kind: "view", label: "v0", resource: "https://example.org/ViewDefinition/v0", viewDefinition: {} },
-        { kind: "view", label: "v1", resource: "https://example.org/ViewDefinition/v1", viewDefinition: {} },
-        { kind: "query", label: "q0", resource: "https://example.org/SQLQuery/q0", sql: "SELECT 1", dependsOn: [] },
+describe("resourceItems — R31: the loaded resource types and their counts", () => {
+  it("one row per type, counts in the sublabel, read types marked", () => {
+    const items = resourceItems(
+      [
+        { type: "Condition", count: 24 },
+        { type: "Patient", count: 66 },
       ],
-    });
-    expect(label).toBe("Composition · 2 Views · 1 Query");
-    expect(label).not.toMatch(/SQLQuery|SQLView|ViewDefinition/);
+      new Set(["Patient"]),
+    );
+    expect(items.map((i) => i.label)).toEqual(["Condition", "Patient"]);
+    expect(items[0].sublabel).toBe("24 resources");
+    expect(items[1].sublabel).toBe("66 resources");
+    expect(items[0].meta?.read).toBe(false);
+    expect(items[1].meta?.read).toBe(true);
+    expect(items[0].id).toBe("resource:Condition");
+  });
+
+  it("singular grammar", () => {
+    expect(resourceItems([{ type: "Patient", count: 1 }], new Set())[0].sublabel).toBe("1 resource");
   });
 });
