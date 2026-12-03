@@ -435,6 +435,16 @@ select:focus-visible,
   outline: none;
 }
 
+/* The code | output boundary (R14): the same handle, laid out flat between the
+   composer and the results. */
+.splitter.splitter-horizontal {
+  width: auto;
+  height: 6px;
+  cursor: row-resize;
+  margin: 4px 0;
+  border-radius: 3px;
+}
+
 /* ---------- resources pane tabs ---------- */
 .resources-tabs {
   display: flex;
@@ -669,11 +679,13 @@ details[open] > summary > .tree-caret::before {
 /* ---------- Composition editor ---------- */
 /* The composer is a bordered box (Amendment 5, R10): its tab strip's bottom
    edge is the panel's top edge. The join is painted INSIDE the strip — an
-   inset shadow, above the background and below the content — because the
-   strip clips its own overflow (`overflow-x: auto`, §6.9 d), so anything
-   painted outside it would be cut. The ACTIVE tab covers that line with its
-   own opaque background and one extra pixel of padding: it reads as joined
-   to the node bar below (the same `--bg-panel`). */
+   inset shadow, above the background and below the content. The strip WRAPS
+   onto further rows (R15: no tab is hidden, nothing scrolls sideways), so
+   every tab carries that same line under itself: a row of tabs sits on a
+   line whether or not it is the last row. The ACTIVE tab covers its line
+   with its own opaque background and one extra pixel of padding: on any row
+   it reads as the open tab, joined to what lies below it (the same
+   `--bg-panel`). */
 .editor-container[data-testid="compose-editor"] {
   display: flex;
   flex-direction: column;
@@ -696,9 +708,10 @@ details[open] > summary > .tree-caret::before {
   border: none;
   flex: 1;
   min-width: 0;
-  overflow-x: auto;
+  flex-wrap: wrap;
+  overflow: visible;
   padding: 6px 6px 0;
-  gap: 2px;
+  gap: 0 2px;
   box-shadow: inset 0 -1px 0 var(--border);
 }
 
@@ -709,6 +722,8 @@ details[open] > summary > .tree-caret::before {
   border-radius: 6px 6px 0 0;
   background: none;
   padding: 5px 10px;
+  white-space: nowrap;
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 
 .compose-toolbar .tab-strip button.active {
@@ -820,6 +835,12 @@ button.compose-depends-item[aria-selected="true"] {
   background: rgba(88, 166, 255, 0.14);
 }
 
+/* The "+N more" row (R15): an option of the list, styled as the offer it is. */
+button.compose-depends-item.compose-depends-more {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .compose-add-hint {
   display: block;
   color: var(--text-muted);
@@ -863,6 +884,14 @@ button.compose-depends {
   font-size: 11px;
   padding: 3px 8px;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+/* Many dependencies name a long row: it gives its line back and keeps its own (R15). */
+button.compose-depends {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -961,6 +990,15 @@ button.compose-export:hover {
 
 .compose-editor-pane[hidden] {
   display: none !important;
+}
+
+/* The Query's JSON view (R16): a full-size box INSIDE the pane. Monaco lays
+   itself out absolutely, so a wrapper with no height of its own gave the
+   editor nothing to fill (a 5 px strip: "when I toggle from sql to json, I
+   don't see anything"). */
+.compose-json-pane {
+  position: absolute;
+  inset: 0;
 }
 
 .compose-json-error,

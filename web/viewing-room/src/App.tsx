@@ -10,6 +10,8 @@
  * 3): the ACTIVE TAB runs by itself — when it changes, and after an edit's
  * debounce; Cmd/Ctrl+Enter is the explicit re-run. Auto-run on sample load.
  * The run's status is one quiet line in the results footer (`compose-status`).
+ * The boundary between the code and the output is resizable (R14): drag it, or
+ * ArrowUp/ArrowDown on it (15 %–85 % of the Composition pane; not persisted).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -387,6 +389,7 @@ export default function App() {
     else return;
     e.preventDefault();
   };
+  const codeBodyRef = useRef<HTMLDivElement | null>(null);
   const onSplitterPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
     const el = mainRef.current;
@@ -395,6 +398,37 @@ export default function App() {
       const rect = el.getBoundingClientRect();
       const pct = ((ev.clientX - rect.left) / rect.width) * 100;
       setSplitPct(Math.min(85, Math.max(15, pct)));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  // The boundary between the code and the output (R14): the code's share of the Composition
+  // pane's body, in percent. Draggable, and ArrowUp/ArrowDown on it (not persisted — the app
+  // persists no pane size).
+  const [codePct, setCodePct] = useState(38);
+  const composeBody = useCallback((el: HTMLDivElement | null) => {
+    codeBodyRef.current = el;
+  }, []);
+  const onCodeSplitKeyDown = (e: React.KeyboardEvent) => {
+    // The keys move the BOUNDARY (ARIA separator): Up gives the code less room, Down more.
+    if (e.key === "ArrowUp") setCodePct((p) => Math.max(15, p - 3));
+    else if (e.key === "ArrowDown") setCodePct((p) => Math.min(85, p + 3));
+    else return;
+    e.preventDefault();
+  };
+  const onCodeSplitPointerDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const el = codeBodyRef.current;
+    if (!el) return;
+    const move = (ev: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+      setCodePct(Math.min(85, Math.max(15, pct)));
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
@@ -525,7 +559,7 @@ export default function App() {
           onPointerDown={onSplitterPointerDown}
         />
         <section className="pane pane-viewdef" aria-label="Composition" style={{ flex: `${100 - splitPct} 1 0%` }}>
-          <div className="pane-body">
+          <div className="pane-body" ref={composeBody}>
             <>
               {/* Keyed by the loaded sample: a sample load is a new composition, and opens on its last node. */}
               <ComposeEditor
@@ -534,9 +568,24 @@ export default function App() {
                 onChange={setVdText}
                 onTargetChange={setRunTarget}
                 unavailable={bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null}
+                editorFlex={`0 0 ${codePct}%`}
               />
             </>
-            <div className="output-tabs" style={{ flex: "1 1 62%" }}>
+            {/* The code | output boundary (R14): same handle as the left | right one, laid out flat. */}
+            <div
+              className="splitter splitter-horizontal"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize code and output (arrow keys)"
+              aria-valuemin={15}
+              aria-valuemax={85}
+              aria-valuenow={Math.round(codePct)}
+              tabIndex={0}
+              onKeyDown={onCodeSplitKeyDown}
+              onPointerDown={onCodeSplitPointerDown}
+              data-testid="compose-splitter"
+            />
+            <div className="output-tabs" style={{ flex: "1 1 0%" }}>
               <div
                 className="tab-strip"
                 role="tablist"

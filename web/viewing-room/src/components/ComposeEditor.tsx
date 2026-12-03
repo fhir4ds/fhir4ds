@@ -8,7 +8,7 @@
  * its tab is active; there is no primary and no Run button (Amendment 3):
  * the app re-runs when the tab changes or the text is edited, and reports
  * the run in the results footer. Nothing mechanical lives here — no run
- * line, no steps, no counters; they are in Diagnostics.
+ * line, no steps, no counters; they are in the SQL tab ("How this ran").
  *
  * Every node's bar: its label (the table name the SQL references — a
  * sql-name, or an inline invalid state that blocks the commit), and for a
@@ -49,6 +49,7 @@ import type { NodeKind } from "../../../shared/compose/composeStatus";
 import type { NodeTarget } from "../lib/protocol";
 import { getPortalHost } from "../../../shared/compose/portalHost";
 import { focusedElementOf } from "../../../shared/compose/focusedElement";
+import { moreLabel, windowPicker } from "../../../shared/compose/pickerWindow";
 
 interface Props {
   /** The full composition document as text (the app's source of truth). */
@@ -58,6 +59,8 @@ interface Props {
   onTargetChange: (target: NodeTarget) => void;
   /** Why composition is unavailable on this build, when it is (the composer is disabled and says so). */
   unavailable: string | null;
+  /** How much of the Composition pane the code takes (`flex` shorthand, a share its boundary with the output sets — R14). */
+  editorFlex: string;
 }
 
 /** The document as far as its SHAPE goes, ignoring validation problems; a persisted v2 document is read through the migration. */
@@ -96,7 +99,7 @@ interface MonacoLike {
   setValue(next: string): void;
 }
 
-export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: Props) {
+export function ComposeEditor({ text, onChange, onTargetChange, unavailable, editorFlex }: Props) {
   const doc = useMemo(() => parseComposeLeniently(text), [text]);
   const nodes = doc?.nodes ?? [];
   /** The open tab, by label. `null` opens the LAST node — a migrated composition's former SQLQuery, a lifted sample's one View. */
@@ -305,20 +308,27 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
   const dependsButton = useRef<HTMLButtonElement | null>(null);
   const [dependsOpen, setDependsOpen] = useState(false);
   const [dependsSearch, setDependsSearch] = useState("");
+  /** The picker lists a few nodes and a "+N more" row (R15); the row expands the rest, until the picker closes or the search changes. */
+  const [dependsExpanded, setDependsExpanded] = useState(false);
   const dependsMenu = useAnchoredMenu(dependsOpen, dependsButton, "compose-depends-menu", () => setDependsOpen(false));
   useEffect(() => {
-    if (!dependsOpen) setDependsSearch("");
+    if (!dependsOpen) {
+      setDependsSearch("");
+      setDependsExpanded(false);
+    }
   }, [dependsOpen]);
   // The picker belongs to the node whose bar shows it.
   useEffect(() => setDependsOpen(false), [activeIndex]);
   const matches = (label: string) => dependsSearch === "" || label.toLowerCase().includes(dependsSearch.toLowerCase());
-  const visibleOthers = others.filter((o) => matches(String(o.label)));
+  const candidates = others.filter((o) => matches(String(o.label)));
+  const pickerWindow = windowPicker(candidates, dependsExpanded);
+  const visibleOthers = [...pickerWindow.shown];
   // A dependency that names no node any more (the node was removed or renamed): still ticked, so it
   // can be unticked here — the JSON view is not the only way out of a dangling label.
   const missing = activeQuery ? activeQuery.dependsOn.filter((label) => !nodes.some((n) => n.label === label) && matches(label)) : [];
 
   return (
-    <div className="editor-container" style={{ flex: "0 0 38%" }} data-testid="compose-editor">
+    <div className="editor-container" style={{ flex: editorFlex }} data-testid="compose-editor">
       {unavailable ? (
         <div className="compose-unavailable" role="alert" data-testid="compose-unavailable">
           This build cannot compose: {unavailable}. The composition is shown read-only — it never shows an empty table.
@@ -422,7 +432,10 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
                   className="compose-mode-button"
                   aria-pressed={!jsonMode[activeIndex]}
                   onClick={() => {
-                    // The JSON editor unmounts with its view: its hook goes with it.
+                    // The JSON editor unmounts with its view: its hook goes with it. A VALID draft is
+                    // already the document's (it committed as I typed) and is dropped with the view, so
+                    // the JSON I see next is the node's — SQL edits included. An invalid one stays (R16).
+                    if (!(activeIndex in jsonErrors)) dropDraft(activeIndex);
                     delete editors.current[`node:${activeIndex}:json`];
                     setJsonMode((m) => ({ ...m, [activeIndex]: false }));
                   }}
@@ -435,8 +448,8 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
                   className="compose-mode-button"
                   aria-pressed={!!jsonMode[activeIndex]}
                   onClick={() => {
-                    // The JSON editor re-reads the document when it opens.
-                    dropDraft(activeIndex);
+                    // The JSON view opens on the node's definition — or on the JSON I was still
+                    // writing: a draft (valid or not) is never thrown away by the switch (R16).
                     setJsonMode((m) => ({ ...m, [activeIndex]: true }));
                   }}
                   data-testid="compose-mode-json"
@@ -475,11 +488,15 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
                           placeholder="Find a node…"
                           aria-label="Find a node"
                           value={dependsSearch}
-                          onChange={(e) => setDependsSearch(e.target.value)}
+                          onChange={(e) => {
+                            setDependsSearch(e.target.value);
+                            setDependsExpanded(false);
+                          }}
                           data-testid="compose-depends-search"
                         />
                       ) : null}
-                      {visibleOthers.length === 0 ? <div className="compose-depends-none">no other node yet — add one with +</div> : null}
+                      {others.length === 0 ? <div className="compose-depends-none">no other node yet — add one with +</div> : null}
+                      {others.length > 0 && candidates.length === 0 ? <div className="compose-depends-none">no node matches</div> : null}
                       {missing.map((label) => (
                         <button
                           key={label}
@@ -514,6 +531,18 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
                           </button>
                         );
                       })}
+                      {pickerWindow.hiddenCount > 0 ? (
+                        <button
+                          type="button"
+                          role="option"
+                          className="compose-depends-item compose-depends-more"
+                          aria-label={moreLabel(pickerWindow.hiddenCount)}
+                          data-testid="compose-depends-more"
+                          onClick={() => setDependsExpanded(true)}
+                        >
+                          {moreLabel(pickerWindow.hiddenCount)}
+                        </button>
+                      ) : null}
                     </div>,
                     getPortalHost(),
                   )
@@ -541,7 +570,9 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
             {/* Exactly ONE editor per pane (R13): the SQL editor or its JSON view, never both. */}
             {isQueryNode(node) && jsonMode[i] ? (
               <div className="compose-json-pane">
-                {/* Mounts on demand each time the JSON view opens (no path, no kept model): its text is the node's. */}
+                {/* Mounts on demand each time the JSON view opens (no path, no kept model): its text is the
+                    node's definition, or the draft I left. The box is `.compose-json-pane`: full size of the
+                    pane (styles.css) — Monaco lays itself out absolutely inside it (R16). */}
                 <Editor
                   language="json"
                   defaultValue={drafts[i] ?? nodeTabJson(node)}

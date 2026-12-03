@@ -1663,3 +1663,200 @@ async function compositionSlug(page: Page): Promise<string> {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 }
+
+/* ---------- Amendment 6 (owner feedback 2026-12-03): R14 resizable code/output split, R15 overflow, R16 SQL | JSON ---------- */
+
+/** The composer's height as a share of the Composition pane's body (code above the boundary, output below). */
+async function codeShare(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const body = document.querySelector('[data-testid="compose-editor"]')!.parentElement!;
+    return (document.querySelector('[data-testid="compose-editor"]')!.getBoundingClientRect().height / body.getBoundingClientRect().height) * 100;
+  });
+}
+const codeOutputBoundary = (page: Page) => page.getByRole("separator", { name: "Resize code and output (arrow keys)" });
+const DRUGS = "/?data=local&sample=omop-drug-exposure-sqlquery";
+const DRUG_VIEWS = ["drug_exposure__medication_request", "drug_exposure__medication_statement", "drug_exposure__medication_administration", "drug_exposure__medication_dispense", "drug_exposure__immunization", "omop_conceptmap"];
+
+async function openDrugs(page: Page): Promise<void> {
+  await page.goto(DRUGS);
+  await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
+  await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
+  await expect(runText(page)).toHaveText(/^Query drug_exposure_omop · 524 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
+}
+
+test("53: I can resize the code versus the output — drag the boundary, or press the arrow keys on it; it stops at a sane size (R14)", async ({ page }) => {
+  await page.goto("/?data=local&sample=compose-cms125");
+  await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
+  await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
+  const boundary = codeOutputBoundary(page);
+  await expect(boundary).toBeVisible();
+  const before = await codeShare(page);
+  // Drag the boundary down: the code grows, the output shrinks.
+  const outputBox = () => page.locator(".output-tabs").evaluate((e) => e.getBoundingClientRect().height);
+  const outputBefore = await outputBox();
+  const box = (await boundary.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + 120, { steps: 6 });
+  await page.mouse.up();
+  const dragged = await codeShare(page);
+  expect(dragged).toBeGreaterThan(before + 10);
+  expect(await outputBox()).toBeLessThan(outputBefore - 50);
+  // The keyboard moves the boundary: ↑ gives the code less room, ↓ more.
+  await boundary.focus();
+  await page.keyboard.press("ArrowUp");
+  expect(await codeShare(page)).toBeLessThan(dragged - 1);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  expect(await codeShare(page)).toBeGreaterThan(dragged);
+  // Sane limits: the code never crowds the output out, and never vanishes itself.
+  for (let i = 0; i < 40; i++) await page.keyboard.press("ArrowDown");
+  expect(await codeShare(page)).toBeLessThanOrEqual(86); // 85 % + the 6 px boundary and its margins
+  await expect(page.getByTestId("output-table")).toBeVisible();
+  expect(await outputBox()).toBeGreaterThan(60);
+  for (let i = 0; i < 80; i++) await page.keyboard.press("ArrowUp");
+  expect(await codeShare(page)).toBeGreaterThanOrEqual(15);
+  await expect(boundary).toHaveJSProperty("ariaValueNow", "15");
+  await expect(page.locator('[data-testid="compose-editor"] .compose-editor-pane:not([hidden]) .monaco-editor')).toBeVisible();
+  expect((await page.locator('[data-testid="compose-editor"] .compose-editor-pane:not([hidden]) .monaco-editor').boundingBox())!.height).toBeGreaterThanOrEqual(60);
+});
+
+test("54: OMOP medications has seven tabs — they all show at once, on as many rows as it takes; nothing scrolls sideways, and + still opens its menu right there (R15)", async ({ page }) => {
+  await openDrugs(page);
+  const strip = page.getByTestId("compose-tabs");
+  const tabs = strip.locator('[role="tab"]');
+  await expect(tabs).toHaveText([
+    ...DRUG_VIEWS.map((v) => `View ${v}`),
+    "Query drug_exposure_omop",
+  ]);
+  // Every tab is whole inside the strip, without scrolling it.
+  const layout = await page.evaluate(() => {
+    const strip = document.querySelector('[data-testid="compose-tabs"]')!;
+    const s = strip.getBoundingClientRect();
+    const tabs = Array.from(strip.querySelectorAll('[role="tab"]'));
+    return {
+      scroll: strip.scrollWidth <= strip.clientWidth + 1,
+      rows: new Set(tabs.map((t) => Math.round(t.getBoundingClientRect().top))).size,
+      inside: tabs.every((t) => {
+        const r = t.getBoundingClientRect();
+        return r.left >= s.left - 1 && r.right <= s.right + 1 && r.top >= s.top - 1 && r.bottom <= s.bottom + 1;
+      }),
+    };
+  });
+  expect(layout.scroll, "the strip does not scroll sideways").toBe(true);
+  expect(layout.inside, "every tab lies inside the strip").toBe(true);
+  expect(layout.rows, "seven tabs take more than one row").toBeGreaterThan(1);
+  // The open tab reads as the open tab on whichever row it is: filled, bordered, and joined to the bar below.
+  for (const label of ["omop_conceptmap", "drug_exposure_omop"]) {
+    await tab(page, label).click();
+    await expect(runLine(page)).toHaveAttribute("data-target", label, { timeout: ROW_TIMEOUT });
+    const open = await page.evaluate((l) => {
+      const t = document.querySelector(`[data-testid="compose-tab-${l}"]`)!;
+      const cs = getComputedStyle(t);
+      return { selected: t.getAttribute("aria-selected"), border: cs.borderTopColor, bg: cs.backgroundColor, radius: cs.borderTopLeftRadius };
+    }, label);
+    expect(open.selected).toBe("true");
+    expect(open.border).not.toBe("rgba(0, 0, 0, 0)");
+    expect(open.bg).not.toBe("rgba(0, 0, 0, 0)");
+    expect(open.radius).toBe("6px");
+  }
+  // + still opens its menu beside it, whole on screen; Enter on "Add Query…" adds the tab.
+  await tab(page, "drug_exposure_omop").click();
+  await expect(runLine(page)).toHaveAttribute("data-target", "drug_exposure_omop", { timeout: ROW_TIMEOUT });
+  const add = page.getByTestId("compose-add");
+  const addBox = (await add.boundingBox())!;
+  await add.click();
+  const menu = page.getByTestId("compose-add-menu");
+  await expect(menu).toBeVisible();
+  const menuBox = (await menu.boundingBox())!;
+  expect(menuBox.y).toBeGreaterThanOrEqual(addBox.y + addBox.height - 1);
+  expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "Query query" })).toHaveCount(1);
+});
+
+test("55: a Query with many dependencies caps its Depends-on list and offers '+N more'; every name is still there once I expand it (R15)", async ({ page }) => {
+  await openDrugs(page);
+  // Nine other nodes: the sample's six Views and three I add.
+  for (let i = 0; i < 3; i++) {
+    await page.getByTestId("compose-add").click();
+    await page.getByTestId("compose-add-view").click();
+  }
+  await tab(page, "drug_exposure_omop").click();
+  await expect(runLine(page)).toHaveAttribute("data-target", "drug_exposure_omop", { timeout: ROW_TIMEOUT });
+  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(10);
+  await page.getByTestId("compose-depends").click();
+  const picker = page.getByTestId("compose-depends-menu");
+  await expect(picker).toBeVisible();
+  // Capped: eight options, then one row that says how many are held back.
+  await expect(picker.getByRole("option")).toHaveCount(9);
+  await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(8);
+  const more = page.getByTestId("compose-depends-more");
+  await expect(more).toHaveText("+1 more");
+  // The list fits the window.
+  const box = (await picker.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+  // Enter expands it; every node is there under its own name, and the row is gone.
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(9);
+  await expect(more).toHaveCount(0);
+  for (const v of DRUG_VIEWS) await expect(page.getByTestId(`compose-depends-on-${v}`)).toBeVisible();
+  await expect(page.getByRole("option", { name: "View view1" })).toBeVisible();
+  // Tick one: the bar says so, and the names stay intact.
+  await page.getByTestId("compose-depends-on-omop_conceptmap").click();
+  await expect(page.getByTestId("compose-depends")).not.toContainText("omop_conceptmap");
+});
+
+test("56: I switch a Query from SQL to JSON and SEE its definition — the editor is a real editor, not a slit; my JSON edit is still there when I switch back (R16)", async ({ page }) => {
+  await openDrugs(page);
+  const pane = page.getByTestId("compose-pane-drug_exposure_omop");
+  await page.getByTestId("compose-mode-json").click();
+  await editorReady(page, `node:${await nodeIndex(page, "drug_exposure_omop")}:json`);
+  await expect(pane.locator(".monaco-editor")).toHaveCount(1);
+  // Visible text, on screen: the editor is a real box (several lines tall, not a slit), and the
+  // words of the definition are painted inside it.
+  await expect.poll(() => pane.locator(".monaco-editor").evaluate((e) => e.getBoundingClientRect().height)).toBeGreaterThan(60);
+  await expect(pane.locator(".monaco-editor .view-lines")).toBeVisible();
+  await expect(pane.locator(".monaco-editor .view-lines")).toContainText("\"kind\"");
+  expect(await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue(), await nodeIndex(page, "drug_exposure_omop"))).toContain("\"dependsOn\"");
+  const painted = await pane.locator(".monaco-editor .view-lines").evaluate((e) => {
+    const r = e.getBoundingClientRect();
+    const line = e.querySelector(".view-line")!;
+    return { lines: Math.round(r.height / line.getBoundingClientRect().height), kind: e.textContent!.includes("\"kind\"") };
+  });
+  expect(painted.lines).toBeGreaterThanOrEqual(4);
+  expect(painted.kind).toBe(true);
+  // An edit in JSON: add a comment-free marker to the SQL body.
+  const index = await nodeIndex(page, "drug_exposure_omop");
+  await page.evaluate((i) => {
+    const ed = (window as any).__vrComposeEditors[`node:${i}:json`];
+    const text: string = ed.getValue();
+    const next = JSON.stringify({ ...JSON.parse(text), sql: `${JSON.parse(text).sql}\n-- edited in JSON\n` }, null, 2);
+    ed.setValue(next);
+  }, index);
+  await expect.poll(() => currentDocument(page).then((d) => d.nodes[index].sql)).toContain("-- edited in JSON");
+  // Back to SQL: the edit is in the SQL editor; back to JSON: it is in the JSON editor.
+  await page.getByTestId("compose-mode-sql").click();
+  await expect.poll(() => sqlOf(page, "drug_exposure_omop")).toContain("-- edited in JSON");
+  await page.getByTestId("compose-mode-json").click();
+  await editorReady(page, `node:${index}:json`);
+  expect(await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue(), index)).toContain("edited in JSON");
+  await expect(pane.locator(".monaco-editor")).toHaveCount(1);
+});
+
+test("57: JSON I have not finished is not thrown away when I switch SQL | JSON — it waits for me, with the reason it does not parse (R16)", async ({ page }) => {
+  await openDrugs(page);
+  const index = await nodeIndex(page, "drug_exposure_omop");
+  await page.getByTestId("compose-mode-json").click();
+  await editorReady(page, `node:${index}:json`);
+  await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].setValue('{\n  "kind": "query",\n  "sql": "SELECT 1', i), index);
+  await expect(page.getByTestId("compose-json-error")).toBeVisible();
+  await page.getByTestId("compose-mode-sql").click();
+  await expect(page.getByTestId("compose-mode-json")).toHaveJSProperty("ariaPressed", "false");
+  await page.getByTestId("compose-mode-json").click();
+  await editorReady(page, `node:${index}:json`);
+  await expect(page.getByTestId(`compose-pane-drug_exposure_omop`).locator(".monaco-editor .view-lines")).toContainText("SELECT 1");
+  await expect(page.getByTestId("compose-json-error")).toBeVisible();
+});
