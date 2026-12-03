@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Deploy the built CQL Cleanroom SPA to the two static targets.
+# Deploy the built CQL Cleanroom SPA to the two static targets (or to the
+# scratch directories in CLEANROOM_DEPLOY_TARGETS to rehearse, like
+# scripts/deploy_viewing_room_app.sh).
 #
 # WHY A FULL MIRROR: the app is a Vite build with CONTENT-HASHED chunks
 # (App-*, main-*, monaco-setup-*, cleanroom.worker-*, editor.worker-*,
@@ -17,7 +19,8 @@ echo "== build =="
 
 WHEEL=$(basename "$(ls web/cql-cleanroom/dist/fhir4ds_v2-*.whl | head -1)")
 echo "== deploy $WHEEL =="
-for T in fhir4ds/devserver/static-cleanroom web/website/static/cql-cleanroom; do
+TARGETS="${CLEANROOM_DEPLOY_TARGETS:-fhir4ds/devserver/static-cleanroom web/website/static/cql-cleanroom}"
+for T in $TARGETS; do
   rm -rf "$T"
   mkdir -p "$T"
   cp -a web/cql-cleanroom/dist/. "$T"/
@@ -36,7 +39,5 @@ for T in fhir4ds/devserver/static-cleanroom web/website/static/cql-cleanroom; do
 done
 
 echo "== md5 parity =="
-md5sum web/cql-cleanroom/dist/fhir4ds_v2-*.whl \
-       fhir4ds/devserver/static-cleanroom/assets/fhir4ds_v2-*.whl \
-       web/website/static/cql-cleanroom/assets/fhir4ds_v2-*.whl
+md5sum web/cql-cleanroom/dist/fhir4ds_v2-*.whl $(for T in $TARGETS; do echo "$T/assets/fhir4ds_v2-*.whl"; done)
 echo "OK"
