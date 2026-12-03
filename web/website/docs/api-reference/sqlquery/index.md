@@ -95,7 +95,8 @@ the same query is idempotent.
 - **`plan(library) -> SQLQueryPlan`**: Resolve the query to SQL text
   **without executing it and without touching the connection**. The plan's
   `ddl` is the list of `CREATE OR REPLACE VIEW` statements in dependency
-  order, one per `relatedArtifact` label; `sql` is the query's own body.
+  order, one per view (each `relatedArtifact` label, plus the views a
+  `SQLView` dependency declares); `sql` is the query's own body.
   Apply `ddl` on another engine (DuckDB-WASM in a browser, for example),
   then run `sql` there. Raises the same typed errors as `execute`.
 

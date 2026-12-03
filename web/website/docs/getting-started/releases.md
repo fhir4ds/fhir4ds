@@ -95,9 +95,10 @@ recorded), **known issues**, and **upgrade** notes.
 - An exported Bundle is not accepted directly by the desktop one-liner
   `fhir4ds.run_sql(conn, bundle)`: load the entry Library and pass it with a
   resolver for its dependencies, which works today.
-- The CQL Cleanroom keeps its own Diagnostics tab (in its Run console) and its
-  own tab styling and header. The viewing room's layout is ported to the
-  Cleanroom in a later release.
+- The two apps report a run differently. In the CQL Cleanroom every node has
+  a **Diagnostics** tab (next to *Output table* and *SQL*) that lists
+  diagnostics and folds **How this ran** into its steps; the Viewing Room has
+  no Diagnostics tab and puts **How this ran** in its SQL tab.
 
 ### Known issues
 
