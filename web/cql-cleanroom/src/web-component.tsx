@@ -23,6 +23,7 @@ import "./lib/monaco-setup";
 import App from "./App";
 import { startMonacoStylePorting } from "./lib/monaco-shadow-fix";
 import { setPendingDefaultExample } from "./lib/defaultExample";
+import { setPortalHost } from "../../shared/compose/portalHost";
 
 // Import full app CSS as a string for Shadow DOM injection.
 import appStyles from "./styles.css?inline";
@@ -145,6 +146,10 @@ class CqlCleanroomElement extends HTMLElement {
     shadow.appendChild(style);
     shadow.appendChild(this.container);
 
+    // The composer's floating menus portal into the component's own container, like the
+    // viewing room's web component: inside the shadow tree the app's CSS reaches them, and
+    // their keys work there (the hook asks its own root who is focused).
+    setPortalHost(this.container);
     this.root = createRoot(this.container);
     this.root.render(<App />);
   }
@@ -165,6 +170,7 @@ class CqlCleanroomElement extends HTMLElement {
     this.stopStylePorting = null;
     this.root?.unmount();
     this.root = null;
+    setPortalHost(null);
     this.container = null;
   }
 }

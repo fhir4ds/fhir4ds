@@ -43,6 +43,8 @@ import {
   type ComposeNode,
   type ComposeSource,
 } from "../../../shared/compose/composeDocument";
+import { focusedElementOf } from "../../../shared/compose/focusedElement";
+import { getPortalHost } from "../../../shared/compose/portalHost";
 import { composeTargetOfNode, type NodeTarget } from "../../../shared/compose/composeSteps";
 import { HOW_IT_RAN_TITLE, howItRan, thrownRun, type ViewKinds } from "../../../shared/compose/composeReport";
 import { statusLine, type NodeKind, type NodeRef, type RowsFrom, type RunStatus } from "../../../shared/compose/composeStatus";
@@ -149,7 +151,8 @@ function useAnchoredMenu(
   // The menu's keys, as a plain function: React's onKeyDown and the document listener below both call it.
   const onKey = (e: { key: string; preventDefault(): void }) => {
     const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="option"]') ?? []);
-    const at = items.findIndex((el) => el === document.activeElement);
+    // The focused item WHERE the menu lives: inside a shadow root `document.activeElement` is the HOST.
+    const at = items.findIndex((el) => el === focusedElementOf(ref.current));
     if (e.key === "Escape") {
       e.preventDefault();
       close();
@@ -176,8 +179,8 @@ function useAnchoredMenu(
     // On the document, capturing: the Cleanroom's own Escape/arrow shortcuts cannot swallow the menu's keys.
     const onDocKey = (e: KeyboardEvent) => {
       // Only while focus is in the menu (or on its anchor, for Escape); any other key target is left alone.
-      const inMenu = ref.current !== null && ref.current.contains(document.activeElement);
-      const onAnchor = document.activeElement === anchor.current;
+      const inMenu = ref.current !== null && ref.current.contains(focusedElementOf(ref.current));
+      const onAnchor = anchor.current !== null && focusedElementOf(anchor.current) === anchor.current;
       if (!inMenu && !(onAnchor && e.key === "Escape")) return;
       onKey(e);
       // Handled here once: React's onKeyDown must not handle it a second time.
@@ -562,7 +565,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
                 Add Query… <span className="sqlquery-add-hint">over the Views and Queries it depends on</span>
               </button>
             </div>,
-            document.body,
+            getPortalHost(),
           )
         : null}
       {activeNode ? (
@@ -650,7 +653,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
                         );
                       })}
                     </div>,
-                    document.body,
+                    getPortalHost(),
                   )
                 : null}
             </>

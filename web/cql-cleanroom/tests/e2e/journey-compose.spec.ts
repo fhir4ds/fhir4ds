@@ -53,9 +53,9 @@ const tableRows = (page: Page) => page.getByTestId("sqlquery-table").locator("tb
  * in the CELL view, where nothing evaluates, so that journey switches to the
  * text view first.
  */
-async function evaluatedWorkspace(page: Page): Promise<void> {
+async function evaluatedWorkspace(page: Page, url = "/"): Promise<void> {
   test.setTimeout(600_000);
-  await bootDemoReady(page);
+  await bootDemoReady(page, url);
   await expect(page.locator("[data-testid=results-table]")).toBeVisible({ timeout: 300_000 });
   await expect
     .poll(async () => page.evaluate(() => (window as any).__cleanroomReports?.().count as number | null), { timeout: 120_000 })
@@ -1051,5 +1051,49 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(page.getByTestId("compose-how-it-ran")).not.toContainText("Not run yet");
     expect(await status(page, "execute")).toBe("failed");
     await expect(page.getByTestId("sqlquery-table")).toHaveCount(0);
+  });
+
+  test("31: inside the web component the + menu takes its keys in the shadow root and Enter adds what it names (CR-31, RV-A4-04)", async ({ page }) => {
+    // The Cleanroom ships no static web-component page, so this journey writes one into the
+    // previewed build output (gitignored): the same <cql-cleanroom> element the site embeds,
+    // mounting the app in a shadow root. (A page.route() stand-in does not survive the COI
+    // service worker's self-reload.)
+    const harness = fileURLToPath(new URL("../../dist/wc-probe.html", import.meta.url));
+    writeFileSync(
+      harness,
+      `<!doctype html><html><head><meta charset="UTF-8"><script src="/coi-serviceworker.js"></script>
+</head><body style="margin:0"><cql-cleanroom height="90vh"></cql-cleanroom>
+<script type="module" src="/cql-cleanroom.js"></script></body></html>`,
+    );
+    await evaluatedWorkspace(page, "/wc-probe.html");
+    const el = page.locator("cql-cleanroom");
+    expect(await el.evaluate((h) => h.shadowRoot !== null)).toBe(true);
+    await addComposition(page);
+    await expect(page.getByTestId("sqlquery-add")).toBeVisible({ timeout: 30_000 });
+    // The menu lives INSIDE the shadow tree (the component's portal host), so the app's CSS reaches it.
+    await page.getByTestId("sqlquery-add").scrollIntoViewIfNeeded();
+    await page.getByTestId("sqlquery-add").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("sqlquery-add-menu")).toBeVisible();
+    const menuRoot = await page.getByTestId("sqlquery-add-menu").evaluate((m) => m.getRootNode() instanceof ShadowRoot);
+    expect(menuRoot).toBe(true);
+    const focused = () => el.evaluate((h) => (h.shadowRoot as ShadowRoot).activeElement?.getAttribute("data-testid") ?? null);
+    await expect.poll(focused).toBe("sqlquery-add-view");
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(focused).toBe("sqlquery-add-query");
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(focused).toBe("sqlquery-add-view");
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(focused).toBe("sqlquery-add-query");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("sqlquery-add-menu")).toHaveCount(0);
+    await expect(page.getByTestId("sqlquery-tab-query-query1")).toHaveAttribute("aria-selected", "true");
+    // Escape from + closes an open menu and hands the focus back.
+    await page.getByTestId("sqlquery-add").focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("sqlquery-add-menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("sqlquery-add-menu")).toHaveCount(0);
+    expect(await focused()).toBe("sqlquery-add");
   });
 });

@@ -18,7 +18,7 @@ import "./lib/monaco-setup";
 import App from "./App";
 import { startMonacoStylePorting } from "./lib/monaco-shadow-fix";
 import { SampleSuite, setSampleBase, setSuiteOverride } from "./lib/samples";
-import { setPortalHost } from "./lib/portalHost";
+import { setPortalHost } from "../../shared/compose/portalHost";
 
 // Import full app CSS as a string for Shadow DOM injection.
 import appStyles from "./styles.css?inline";
