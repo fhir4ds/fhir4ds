@@ -1576,6 +1576,35 @@ test.describe("Composition canvas — viewing room", () => {
     expect(await rows(page).count()).toBeGreaterThan(0);
   });
 
+  test("52: switching to JSON hides the SQL editor completely — exactly one editor, of the mode I chose (VR-52, R13)", async ({ page }) => {
+    await page.goto("/?data=local&sample=compose-cms125");
+    await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
+    await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
+    const entry = entryTab(page);
+    const label = (await entry.innerText()).replace(/^(View|Query)\s+/, "").trim();
+    await entry.click();
+    await editorReady(page, `node:${await nodeIndex(page, label)}`);
+    const pane = page.getByTestId(`compose-pane-${label}`);
+    // SQL mode: one editor, and it holds SQL.
+    await expect(pane.locator(".monaco-editor")).toHaveCount(1);
+    const sql = await sqlOf(page, label);
+    expect(sql).toMatch(/SELECT/i);
+    // JSON: exactly one Monaco block in the active pane, and no SQL text is left in it.
+    await page.getByTestId("compose-mode-json").click();
+    await expect(pane.locator(".monaco-editor")).toHaveCount(1);
+    // (The other tabs keep their own editors in hidden panes; what matters is the active pane.)
+    await expect(pane).not.toContainText("SELECT");
+    await editorReady(page, `node:${await nodeIndex(page, label)}:json`);
+    const index = await nodeIndex(page, label);
+    const json = (await page.evaluate((i) => (window as any).__vrComposeEditors[`node:${i}:json`].getValue(), index)) as string;
+    expect(json).toMatch(/"kind"\s*:\s*"query"/);
+    // Back to SQL: still exactly one editor, and the SQL I had is back.
+    await page.getByTestId("compose-mode-sql").click();
+    await expect(pane.locator(".monaco-editor")).toHaveCount(1);
+    // (The other tabs keep their own editors in hidden panes; what matters is the active pane.)
+    await expect.poll(() => sqlOf(page, label)).toBe(sql);
+  });
+
   test("46: I switch samples while on another tab — the NEW sample's own node runs at once, and nothing says it could not run with nothing to see (RV-A4-01)", async ({ page }) => {
     await recordRuns(page);
     page.on("dialog", (d) => d.accept());

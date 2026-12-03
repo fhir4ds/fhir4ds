@@ -893,20 +893,6 @@ button.compose-mode-button[aria-pressed="true"] {
   color: var(--text);
 }
 
-/* A Query's JSON editor opens under its SQL editor: the same node, two views of it. */
-.compose-editor-pane:has(> .compose-json-pane) > section {
-  height: 50%;
-}
-
-.compose-json-pane {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 50%;
-  border-top: 1px solid var(--border);
-}
-
 .compose-label-problem {
   color: var(--err);
   font-size: 11px;
