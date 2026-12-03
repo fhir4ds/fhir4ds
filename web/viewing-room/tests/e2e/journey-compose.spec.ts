@@ -1711,12 +1711,21 @@ test("53: I can resize the code versus the output — drag the boundary, or pres
   expect(await codeShare(page)).toBeGreaterThan(dragged);
   // Sane limits: the code never crowds the output out, and never vanishes itself.
   for (let i = 0; i < 40; i++) await page.keyboard.press("ArrowDown");
-  expect(await codeShare(page)).toBeLessThanOrEqual(86); // 85 % + the 6 px boundary and its margins
+  const ceiling = Number(await boundary.getAttribute("aria-valuemax"));
+  expect(ceiling).toBeLessThanOrEqual(85);
+  expect(ceiling).toBeGreaterThanOrEqual(50);
+  await expect(boundary).toHaveAttribute("aria-valuenow", String(ceiling));
+  // At the very bottom the output still shows its rows: the header and about three rows stay on screen.
   await expect(page.getByTestId("output-table")).toBeVisible();
-  expect(await outputBox()).toBeGreaterThan(60);
+  expect(await outputBox()).toBeGreaterThanOrEqual(160);
+await expect.poll(() => page.locator(".output-tabs").evaluate((out) => Array.from(out.querySelectorAll('[data-testid="output-table"] tbody tr')).filter((r) => { const b = r.getBoundingClientRect(); const o = out.getBoundingClientRect(); return b.top >= o.top && b.bottom <= Math.min(o.bottom, window.innerHeight); }).length)).toBeGreaterThanOrEqual(3);
   for (let i = 0; i < 80; i++) await page.keyboard.press("ArrowUp");
   expect(await codeShare(page)).toBeGreaterThanOrEqual(15);
-  await expect(boundary).toHaveJSProperty("ariaValueNow", "15");
+  // It stops at the limit it announces: the composer keeps its tabs, its node bar and a few lines.
+  const floor = Number(await boundary.getAttribute("aria-valuemin"));
+  expect(floor).toBeGreaterThanOrEqual(15);
+  await expect(boundary).toHaveAttribute("aria-valuenow", String(floor));
+  await expect(page.getByTestId("compose-view-bar")).toBeInViewport();
   await expect(page.locator('[data-testid="compose-editor"] .compose-editor-pane:not([hidden]) .monaco-editor')).toBeVisible();
   expect((await page.locator('[data-testid="compose-editor"] .compose-editor-pane:not([hidden]) .monaco-editor').boundingBox())!.height).toBeGreaterThanOrEqual(60);
 });
@@ -1859,4 +1868,46 @@ test("57: JSON I have not finished is not thrown away when I switch SQL | JSON �
   await editorReady(page, `node:${index}:json`);
   await expect(page.getByTestId(`compose-pane-drug_exposure_omop`).locator(".monaco-editor .view-lines")).toContainText("SELECT 1");
   await expect(page.getByTestId("compose-json-error")).toBeVisible();
+});
+
+test("58: with ten tabs on several rows I push the boundary to either end — the node bar stays visible with a few lines of code, and at the other end the table keeps its rows (R14)", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openDrugs(page);
+  for (let i = 0; i < 3; i++) {
+    await page.getByTestId("compose-add").click();
+    await page.getByTestId("compose-add-view").click();
+  }
+  await tab(page, "drug_exposure_omop").click();
+  await expect(runLine(page)).toHaveAttribute("data-target", "drug_exposure_omop", { timeout: ROW_TIMEOUT });
+  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(10);
+  const rows = await page.getByTestId("compose-tabs").evaluate((el) => new Set(Array.from(el.querySelectorAll('[role="tab"]')).map((t) => Math.round(t.getBoundingClientRect().top))).size);
+  expect(rows).toBeGreaterThan(2);
+  const boundary = codeOutputBoundary(page);
+  // To the very top.
+  let box = (await boundary.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, 0, { steps: 6 });
+  await page.mouse.up();
+  const floor = Number(await boundary.getAttribute("aria-valuemin"));
+  await expect(boundary).toHaveAttribute("aria-valuenow", String(floor));
+  // Nothing of the composer is cut off: its node bar lies inside its box, and the editor has lines.
+  const fits = await page.evaluate(() => {
+    const composer = document.querySelector('[data-testid="compose-editor"]')!.getBoundingClientRect();
+    const bar = document.querySelector('[data-testid="compose-view-bar"]')!.getBoundingClientRect();
+    const monaco = document.querySelector('[data-testid="compose-editor"] .compose-editor-pane:not([hidden]) .monaco-editor')!.getBoundingClientRect();
+    return { barInside: bar.bottom <= composer.bottom + 1, monacoInside: monaco.bottom <= composer.bottom + 1, monacoHeight: Math.round(monaco.height) };
+  });
+  expect(fits.barInside, JSON.stringify(fits)).toBe(true);
+  expect(fits.monacoInside, JSON.stringify(fits)).toBe(true);
+  expect(fits.monacoHeight).toBeGreaterThanOrEqual(80);
+  // To the very bottom: the output keeps its header and rows.
+  box = (await boundary.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, 720, { steps: 6 });
+  await page.mouse.up();
+  const ceiling = Number(await boundary.getAttribute("aria-valuemax"));
+  await expect(boundary).toHaveAttribute("aria-valuenow", String(ceiling));
+await expect.poll(() => page.locator(".output-tabs").evaluate((out) => Array.from(out.querySelectorAll('[data-testid="output-table"] tbody tr')).filter((r) => { const b = r.getBoundingClientRect(); const o = out.getBoundingClientRect(); return b.top >= o.top && b.bottom <= Math.min(o.bottom, window.innerHeight); }).length)).toBeGreaterThanOrEqual(3);
 });

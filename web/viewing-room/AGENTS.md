@@ -67,9 +67,15 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   of the same node). `compose-export` "Export <label>" downloads `composeNodeBundle(active, doc)` as
   `composeBundleFileName`. Monaco models are per label and disposed with the editor (a sample load
   remounts it), so no node ever shows a stale model.
-- **Amendment 6 (owner feedback 2026-12-03), journeys 53–57:** (R14) the code | output boundary is
-  `compose-splitter` (`role=separator`, horizontal; drag, or ArrowUp/ArrowDown = 15 %–85 % of the
-  Composition pane's body; `App.tsx` `codePct`, passed to the composer as `editorFlex`; not persisted).
+- **Amendment 6 (owner feedback 2026-12-03), journeys 53–58):** (R14) the code | output boundary is
+  `compose-splitter` (`role=separator`, horizontal; drag, or ArrowUp/ArrowDown = 3 % per press;
+  `App.tsx` `codePct`, passed to the composer as `editorFlex`; not persisted). Its limits are
+  MEASURED at each drag/press, not fixed (`codeLimitValues`): the floor keeps the composer's
+  chrome (tab rows + node bar; taller when the tabs wrap) plus ~90 px of editor, within 15–50 %;
+  the ceiling leaves the output 180 px (tab strip, status line, three rows), within 50–85 %.
+  `aria-valuemin`/`aria-valuemax`/`aria-valuenow` carry them — tests read them, never 15/85.
+  Before that, a drag to the top with ten tabs cut the node bar off and a drag to the bottom left
+  zero table rows (journey 58; review 2026-12-03).
   (R15) `compose-tabs` WRAPS (`flex-wrap`, `overflow: visible`) — every tab carries the joining line
   under itself and the active tab covers its own, on any row; the `+` menu is still placed from its
   anchor's box. The `compose-depends` picker lists at most 8 nodes and then `compose-depends-more`
@@ -87,7 +93,7 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   the composition is shown read-only and never shows an empty table. The guard in `App.tsx` `doRun`
   refuses unless `compose.ok` is AFFIRMATIVELY true (the initial sample auto-run fires before boot; the
   "run once when ready" effect re-fires it).
-- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-57 + 33b + 47b; no journey presses a Run
+- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-58 + 33b + 47b; no journey presses a Run
   button — `nextRun(page, trigger)` waits on `data-run-seq`). They run on the COMMITTED wheel in
   `public/` (0.0.28 carries the planner); no local-wheel swap is needed. Before a release commit the
   committed wheel may lack the planner, and they are then red on a clean checkout by construction.

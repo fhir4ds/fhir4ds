@@ -411,31 +411,54 @@ export default function App() {
   // pane's body, in percent. Draggable, and ArrowUp/ArrowDown on it (not persisted — the app
   // persists no pane size).
   const [codePct, setCodePct] = useState(38);
+  /** The boundary's limits now, in percent of the pane's body (kept in state so the handle's aria values match the clamp). */
+  const [codeLimits, setCodeLimits] = useState({ min: 15, max: 85 });
   const composeBody = useCallback((el: HTMLDivElement | null) => {
     codeBodyRef.current = el;
   }, []);
+  /** The composer keeps its chrome (the tab rows and the node bar) plus about five code lines; the output keeps its tab strip, a status line and about three rows. With many tabs the chrome is taller, so the floor is measured, not fixed. */
+  const codeLimitValues = () => {
+    const body = codeBodyRef.current;
+    const fallback = { min: 15, max: 85 };
+    if (!body) return fallback;
+    const height = body.getBoundingClientRect().height;
+    if (height <= 0) return fallback;
+    const bars = body.querySelector('[data-testid="compose-editor"]');
+    if (!bars) return fallback;
+    const chrome = Array.from(bars.children).filter((el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains("compose-toolbar")).reduce((sum, el) => sum + el.getBoundingClientRect().height, 0);
+    const min = Math.min(50, Math.max(15, ((chrome + 90) / height) * 100));
+    // 180 px: the output's tab strip and status line (about 55 px), the boundary (14 px), and three rows.
+    const max = Math.max(50, Math.min(85, ((height - 180) / height) * 100));
+    return { min, max };
+  };
+  const clampCodePct = (pct: number, limits: { min: number; max: number }) => Math.min(limits.max, Math.max(limits.min, pct));
   const onCodeSplitKeyDown = (e: React.KeyboardEvent) => {
     // The keys move the BOUNDARY (ARIA separator): Up gives the code less room, Down more.
-    if (e.key === "ArrowUp") setCodePct((p) => Math.max(15, p - 3));
-    else if (e.key === "ArrowDown") setCodePct((p) => Math.min(85, p + 3));
-    else return;
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
     e.preventDefault();
+    const limits = codeLimitValues();
+    setCodeLimits(limits);
+    setCodePct((p) => clampCodePct(p + (e.key === "ArrowUp" ? -3 : 3), limits));
   };
   const onCodeSplitPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
     const el = codeBodyRef.current;
     if (!el) return;
+    const limits = codeLimitValues();
+    setCodeLimits(limits);
     const move = (ev: PointerEvent) => {
       const rect = el.getBoundingClientRect();
       const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-      setCodePct(Math.min(85, Math.max(15, pct)));
+      setCodePct(clampCodePct(pct, limits));
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
 
   return (
@@ -577,8 +600,8 @@ export default function App() {
               role="separator"
               aria-orientation="horizontal"
               aria-label="Resize code and output (arrow keys)"
-              aria-valuemin={15}
-              aria-valuemax={85}
+              aria-valuemin={Math.round(codeLimits.min)}
+              aria-valuemax={Math.round(codeLimits.max)}
               aria-valuenow={Math.round(codePct)}
               tabIndex={0}
               onKeyDown={onCodeSplitKeyDown}
