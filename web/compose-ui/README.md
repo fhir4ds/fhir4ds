@@ -30,10 +30,15 @@ stylesheet — nothing is fetched at runtime by the package:
 - dev: Vite injects the stylesheet; an edit to `compose-ui.css` or to a
   component hot-reloads in the consuming app.
 
-Rules use only class names the package renders (`compose-*`) and the colour
+Rules use only the class names the package renders (`compose-*`) and the colour
 variables both apps define on `:root` (`--err`, `--warn`, `--border`,
 `--bg-elevated`, …). Keep it that way: a new variable must be defined by both
-apps' `:root`, and a selector must not collide with an app's own class.
+apps' `:root`, and a selector must not collide with an app's own class. The
+results-table and notice rules kept the viewing room's pre-existing generic
+names (`.table-wrap`, `table.results`, `.row-count`, `.empty-hint`,
+`.null-chip`, `.json-cell`, `pre.sql-view`, `.diagnostic-card`): neither app
+uses any of those names today, but they are the one place a future app class
+could collide — rename them `compose-*` when the table is next touched.
 
 ## Rules
 

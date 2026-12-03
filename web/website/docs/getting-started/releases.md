@@ -40,13 +40,13 @@ recorded), **known issues**, and **upgrade** notes.
   standards-conformant files for that node: a FHIR Library (SQLQuery profile,
   SQL base64-encoded in `content[].data`) for the Query, one for each Query it
   depends on, and their ViewDefinitions in a Bundle, using the official
-  canonicals. In the Viewing Room, a Query's JSON tab shows that same Library
+  canonicals. In both apps, a Query's JSON tab shows that same Library
   — the SQL base64-encoded in `content[0].data`, one `depends-on` entry per
   dependency — and an edit there goes back into the Query. An edit that is not
   a readable Library stays in the editor with the reason shown until it is
   fixed or explicitly discarded. The two views are the same node, and
   switching shows exactly one editor.
-- **Dependencies stand out as badges (Viewing Room).** Every node a Query
+- **Dependencies stand out as badges (both apps).** Every node a Query
   depends on is a badge on its bar — *View patients*, *Query adults* — with
   its own remove button, wrapping onto further rows rather than scrolling.
   The badges and the "Depends on" list always show the same selection. The
@@ -79,7 +79,9 @@ recorded), **known issues**, and **upgrade** notes.
   output) with "why" (their resources). A composition that needs reports when
   none exist fails with an instruction to evaluate first; reports older than
   the edited CQL are flagged as stale; the dataset's own table names are
-  refused rather than shadowed.
+  refused rather than shadowed. Its composition's nodes are rows of the Views
+  drawer — pick one to open it in the main area, and rename or remove it
+  there — so the main area shows the node and never a second tab strip.
 - **Cached generation.** A part whose input did not change is not regenerated:
   edit one View's `where` clause and only that View is generated again. The
   run report says what was reused and what was regenerated, and every View is
@@ -130,9 +132,11 @@ recorded), **known issues**, and **upgrade** notes.
 - When the whole document is not a composition (for example, pasted text that
   is neither a View nor a compose document), the notice above the table names
   the node of the previous run in its heading. The message itself is correct.
-- The composer's tab strip does not move with the arrow keys; use Tab.
+- The composer's tab strip does not move with the arrow keys; use Tab (the
+  viewing room's strip — in the CQL Cleanroom the nodes are rows of the Views
+  drawer, and the arrow keys do walk them).
 - After *Add Query…*, keyboard focus returns to the `+` button rather than to
-  the new tab.
+  the new node.
 
 ### Conformance
 
