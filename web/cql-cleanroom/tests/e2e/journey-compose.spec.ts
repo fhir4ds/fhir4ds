@@ -1297,7 +1297,7 @@ test.describe("SQLQuery composition — the viewing room's canvas, ported (Amend
     await expect(page.getByTestId("sqlquery-tab-query-query1")).toBeVisible();
   });
 
-  test("36: a Query with nine other nodes caps its Depends-on list at eight and offers '+1 more'; every name is there once I expand it (R15)", async ({ page }) => {
+  test("36: a Query with nine other nodes caps its Depends-on list at five and offers '+4 more'; every name is there once I expand it (R15; the cap is the owner's 5, 2026-12-03)", async ({ page }) => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     await addViews(page, 7);
@@ -1306,10 +1306,10 @@ test.describe("SQLQuery composition — the viewing room's canvas, ported (Amend
     await page.getByTestId("sqlquery-depends").click();
     const picker = page.getByTestId("sqlquery-depends-menu");
     await expect(picker).toBeVisible();
-    await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(8);
+    await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(5);
     const more = page.getByTestId("sqlquery-depends-more");
-    await expect(more).toHaveText("+1 more");
-    await expect(more).toHaveAccessibleName("+1 more");
+    await expect(more).toHaveText("+4 more");
+    await expect(more).toHaveAccessibleName("+4 more");
     // The list fits the window.
     const pb = (await picker.boundingBox())!;
     expect(pb.y + pb.height).toBeLessThanOrEqual(page.viewportSize()!.height);

@@ -1,5 +1,6 @@
 /**
- * The dependency picker's window (Amendment 6, R15): a Query with many
+ * The dependency picker's window (Amendment 6, R15; the cap itself is the
+ * owner's ruling of 2026-12-03, which superseded R18's 8): a Query with many
  * dependencies lists at most PICKER_CAP nodes and one final row that says
  * how many more there are ("+N more"). The row expands the rest on click or
  * Enter; nothing is ever dropped or renamed, so every option keeps its
@@ -7,7 +8,12 @@
  * filtered candidate list.
  */
 
-export const PICKER_CAP = 8;
+/**
+ * How many options the dependency multi-select shows before its "+N more" row.
+ * ONE constant for both apps (the viewing room and the CQL Cleanroom) — the
+ * only place the number lives. Change it here and nowhere else.
+ */
+export const PICKER_CAP = 5;
 
 export interface PickerWindow<T> {
   /** The options on stage now (at most PICKER_CAP unless expanded). */
