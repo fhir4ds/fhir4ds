@@ -50,5 +50,41 @@ apps' `:root`, and a selector must not collide with an app's own class.
   (it type-checks against the viewing room's installed peers); the binding
   check is each app's `npx tsc -b --noEmit`.
 
-Layout, the public surface and how the next components move in:
-`fhir4ds-private/docs/prompts/.ai_loop/compose_ui_plumbing_handoff.md`.
+## The pane (R21 as corrected by R24)
+
+`ComposePane` owns everything about the SELECTED node: the optional tab strip
+slot, the node bar (label, the app's `nodeBarExtra`, SQL | JSON, "Depends on"
+picker + badges), the node's editor, the code | output boundary (measured
+limits), the output (`ResultsTable` with `ComposeNotice` above it, or `SqlView`
++ `HowItRan`) and the results-footer status line. `ComposeTabStrip` is a
+standalone controlled component so an app can mount it above the pane — or,
+like the Cleanroom, not at all.
+
+```ts
+interface ComposePaneProps {
+  text: string; onChange(next: string): void;              // the app's document is the source of truth
+  activeLabel: string | null; onActiveLabelChange(l: string | null): void;
+  onTargetChange(t: NodeTarget): void;                     // the node the next run targets
+  run: RunEnvelope | null;                                 // whatever transport produced it
+  outputTab: OutputTab; onOutputTabChange(t: OutputTab): void;
+  unavailable: string | null;                              // why composition is disabled, if it is
+  vdResource: string | null;                               // the 0-row hint names it
+  tabs?: ReactNode;                                        // the app's tab strip (none in the Cleanroom)
+  nodeBarExtra?(node: ComposeNode): ReactNode;             // the Cleanroom's per-View source selector
+  editorState?(s: ComposeEditorState): void;               // editors for the app's hooks/tests
+  resetKey?: string;                                       // remount the editing state (a loaded composition)
+}
+```
+
+`RunEnvelope` (`./types`) is structural: seq, running, ranAt, columns, rows,
+sql, diagnostics, steps, viewKinds, rowsFrom, status. The APP runs — the pane
+never imports a worker, engine client or executor:
+
+```ts
+const runNode = async (target: NodeTarget, doc: ComposeDocument): Promise<RunEnvelope> => { /* the app's transport */ };
+```
+
+Adoption is the same in both apps: `ComposePane` inside a flex column with a
+height, `text`/`onChange` wired to the app's document, `run` set from a
+`runNode(target, document)` call the app owns, and `tabs` passed only by the
+viewing room.

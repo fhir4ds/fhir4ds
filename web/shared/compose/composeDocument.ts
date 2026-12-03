@@ -533,3 +533,22 @@ export function resourceForLabel(node: ComposeNode, label: string): string {
 export function serializeComposeDocument(doc: ComposeDocument): string {
   return JSON.stringify(doc, null, 2) + "\n";
 }
+
+/**
+ * The label's problem for THIS document (shared by the viewing room's node
+ * bar and any app that renames a node where its name is shown): the sql-name
+ * rule, and no two nodes under one label (two editors would write one table).
+ */
+export function nodeLabelProblem(label: string, nodes: ReadonlyArray<ComposeNode>, index: number): string | null {
+  const own = composeLabelProblem(label);
+  if (own) return own;
+  return nodes.some((other, j) => j !== index && other.label === label)
+    ? `Another node is already called "${label}" — each node needs its own label (it is a table name).`
+    : null;
+}
+
+/** A dependency badge's kind word: the node's kind, or `Gone` for a label that names no node any more (it can still be removed). */
+export function dependencyBadgeKind(label: string, nodes: ReadonlyArray<ComposeNode>, kindLabel: Record<"view" | "query", string>): string {
+  const node = nodes.find((n) => n.label === label);
+  return node ? kindLabel[isQueryNode(node) ? "query" : "view"] : "Gone";
+}

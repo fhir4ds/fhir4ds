@@ -1,0 +1,227 @@
+/**
+ * ComposePane: the shared composer right pane (R21 as corrected by R24) —
+ * ONE implementation of everything about the SELECTED node:
+ *
+ *   the composer box: [the `tabs` slot: the viewing room's tab strip] +
+ *   the node bar (label, the app's `nodeBarExtra`, SQL | JSON, "Depends on"
+ *   picker and badges) + the node's editor;
+ *   the code | output boundary (R14): draggable, ArrowUp/ArrowDown, with
+ *   MEASURED limits (the composer keeps its chrome plus about five code
+ *   lines; the output keeps its tab strip, a status line and three rows);
+ *   the output: OUTPUT TABLE (errors and warnings ABOVE the table — the
+ *   notice block; there is no Diagnostics tab anywhere) | SQL with "How
+ *   this ran"; and the run's status: ONE quiet line in the results footer.
+ *
+ * The pane renders; the app decides. It takes the document as text and
+ * commits every edit through `onChange` (the app's one source of truth,
+ * dirty guard and auto-recalculation keep working), reports the active node
+ * (`onActiveLabelChange`, `onTargetChange`) and receives the last run's
+ * result as `run` — whatever transport produced it (a worker, an engine
+ * client, staged MeasureReports). It imports no app module.
+ *
+ * Mount it inside a flex column (`display: flex; flex-direction: column`)
+ * that has a height: the box takes `codePct` of it, the output the rest.
+ */
+
+import { forwardRef, useImperativeHandle, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from "react";
+import { ComposeEditor, type ComposeEditorHandle, type ComposeEditorProps } from "./ComposeEditor";
+import { ComposeNotice } from "./ComposeNotice";
+import { HowItRan } from "./HowItRan";
+import { ResultsTable } from "./ResultsTable";
+import { SqlView } from "./SqlView";
+import type { ComposeNode } from "../../shared/compose/composeDocument";
+import { statusLine } from "../../shared/compose/composeStatus";
+import type { ComposeEditorState, OutputTab, RunEnvelope } from "./types";
+
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+export interface ComposePaneProps {
+  /** The full composition document as text (the app's source of truth). */
+  text: string;
+  onChange: (nextText: string) => void;
+  /** The open node, by label. `null` opens the LAST node (a composition's entry). Controlled: the pane reports every change. */
+  activeLabel: string | null;
+  onActiveLabelChange: (label: string | null) => void;
+  /** The active node changed: this is the node the next run targets (`{kind: "node", index}`). */
+  onTargetChange: ComposeEditorProps["onTargetChange"];
+  /** The last run, as the app's transport reported it (null: nothing has run). */
+  run: RunEnvelope | null;
+  /** The open output tab and its change (an explicit run lands on the table, where its error shows). */
+  outputTab: OutputTab;
+  onOutputTabChange: (tab: OutputTab) => void;
+  /** Why composition is unavailable on this build, when it is: the composer is disabled and says so; the composition stays readable. */
+  unavailable: string | null;
+  /** The resource type of the node on screen — the 0-row hint names it (`resource="Patient"`). Null for a Query. */
+  vdResource: string | null;
+  /** The tab strip slot (the viewing room's `ComposeTabStrip`). An app that lists its nodes elsewhere (R24) mounts none. */
+  tabs?: ReactNode;
+  /** The app's own control(s) on the node bar, after the label (the Cleanroom's per-View source selector). */
+  nodeBarExtra?: (node: ComposeNode) => ReactNode;
+  /** Called after every render with the pane's editors (an app's test and focus hooks). */
+  editorState?: (state: ComposeEditorState) => void;
+  /** Change it to remount the pane's editing state (drafts, open views, split) — a newly LOADED composition is a new pane. */
+  resetKey?: string;
+}
+
+export interface ComposePaneHandle extends ComposeEditorHandle {}
+
+/** The code's share of the pane at mount, in percent (not persisted — the apps persist no pane size). */
+const INITIAL_CODE_PCT = 38;
+const FALLBACK_LIMITS = { min: 15, max: 85 };
+
+export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(function ComposePane(
+  { text, onChange, activeLabel, onActiveLabelChange, onTargetChange, run, outputTab, onOutputTabChange, unavailable, vdResource, tabs, nodeBarExtra, editorState, resetKey },
+  ref: Ref<ComposePaneHandle>,
+) {
+  const editor = useRef<ComposeEditorHandle | null>(null);
+  useImperativeHandle(ref, () => ({
+    addView: () => editor.current?.addView(),
+    addQuery: () => editor.current?.addQuery(),
+    addQueryFromLibrary: () => editor.current?.addQueryFromLibrary(),
+  }));
+
+  // The boundary between the code and the output (R14): the code's share of the pane's
+  // height, in percent. Draggable, and ArrowUp/ArrowDown on it (not persisted).
+  const [codePct, setCodePct] = useState(INITIAL_CODE_PCT);
+  /** The boundary's limits now, in percent of the pane (kept in state so the handle's aria values match the clamp). */
+  const [codeLimits, setCodeLimits] = useState(FALLBACK_LIMITS);
+  /** The pane's own container (the flex column the app mounts it in): read from the boundary's parent, so the pane adds no wrapper element. */
+  const splitter = useRef<HTMLDivElement | null>(null);
+  const paneOf = () => splitter.current?.parentElement ?? null;
+  /** The composer keeps its chrome (the tab strip and the node bar) plus about five code lines; the output keeps its tab strip, a status line and about three rows. With many tabs the chrome is taller, so the floor is measured, not fixed. */
+  const codeLimitValues = () => {
+    const body = paneOf();
+    if (!body) return FALLBACK_LIMITS;
+    const height = body.getBoundingClientRect().height;
+    if (height <= 0) return FALLBACK_LIMITS;
+    const bars = body.querySelector('[data-testid="compose-editor"]');
+    if (!bars) return FALLBACK_LIMITS;
+    const chrome = Array.from(bars.children).filter((el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains("compose-toolbar")).reduce((sum, el) => sum + el.getBoundingClientRect().height, 0);
+    const min = Math.min(50, Math.max(15, ((chrome + 90) / height) * 100));
+    // 180 px: the output's tab strip and status line (about 55 px), the boundary (14 px), and three rows.
+    const max = Math.max(50, Math.min(85, ((height - 180) / height) * 100));
+    return { min, max };
+  };
+  const clampCodePct = (pct: number, limits: { min: number; max: number }) => Math.min(limits.max, Math.max(limits.min, pct));
+  const onCodeSplitKeyDown = (e: ReactKeyboardEvent) => {
+    // The keys move the BOUNDARY (ARIA separator): Up gives the code less room, Down more.
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    const limits = codeLimitValues();
+    setCodeLimits(limits);
+    setCodePct((p) => clampCodePct(p + (e.key === "ArrowUp" ? -3 : 3), limits));
+  };
+  const onCodeSplitPointerDown = (e: ReactPointerEvent) => {
+    e.preventDefault();
+    const el = paneOf();
+    if (!el) return;
+    const limits = codeLimitValues();
+    setCodeLimits(limits);
+    const move = (ev: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+      setCodePct(clampCodePct(pct, limits));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  const status = run?.status ?? null;
+  const rows = run?.rows ?? [];
+  const diagnostics = run?.diagnostics ?? [];
+  const seq = run?.seq ?? 0;
+  const ranAt = run?.ranAt ?? null;
+
+  return (
+    <>
+      {/* Keyed by the loaded composition: a sample load is a new composition, and opens on its last node. */}
+      <ComposeEditor
+        key={resetKey}
+        editorFlex={`0 0 ${codePct}%`}
+        ref={editor}
+        text={text}
+        onChange={onChange}
+        activeLabel={activeLabel}
+        onActiveLabelChange={onActiveLabelChange}
+        onTargetChange={onTargetChange}
+        unavailable={unavailable}
+        tabs={tabs}
+        nodeBarExtra={nodeBarExtra}
+        editorState={editorState}
+      />
+      {/* The code | output boundary (R14): the same handle as a left | right one, laid out flat. */}
+      <div
+        className="compose-splitter splitter splitter-horizontal"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize code and output (arrow keys)"
+        aria-valuemin={Math.round(codeLimits.min)}
+        aria-valuemax={Math.round(codeLimits.max)}
+        aria-valuenow={Math.round(codePct)}
+        tabIndex={0}
+        onKeyDown={onCodeSplitKeyDown}
+        onPointerDown={onCodeSplitPointerDown}
+        ref={splitter}
+        data-testid="compose-splitter"
+      />
+      <div className="compose-output-tabs output-tabs" style={{ flex: "1 1 0%" }}>
+        <div
+          className="compose-tab-strip tab-strip"
+          role="tablist"
+          aria-label="Output views"
+          onKeyDown={(e) => {
+            const tabs: OutputTab[] = ["table", "sql"];
+            const i = tabs.indexOf(outputTab);
+            if (e.key === "ArrowRight") onOutputTabChange(tabs[(i + 1) % tabs.length]);
+            else if (e.key === "ArrowLeft") onOutputTabChange(tabs[(i + tabs.length - 1) % tabs.length]);
+            else return;
+            e.preventDefault();
+          }}
+        >
+          <button id="vr-tab-table" role="tab" aria-controls="vr-panel-table" aria-selected={outputTab === "table"} className={outputTab === "table" ? "active" : ""} onClick={() => onOutputTabChange("table")}>
+            Output table
+          </button>
+          <button id="vr-tab-sql" role="tab" aria-controls="vr-panel-sql" aria-selected={outputTab === "sql"} className={outputTab === "sql" ? "active" : ""} onClick={() => onOutputTabChange("sql")}>
+            SQL
+          </button>
+        </div>
+        <div className="compose-output-body output-body">
+          <div className="compose-tab-panel tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"}>
+            {/* Errors and warnings of the last run, ABOVE the table — the cause is where the user is (R11). */}
+            <ComposeNotice diagnostics={diagnostics} node={status?.node ?? null} />
+            <ResultsTable columns={run?.columns ?? []} rows={rows} ranAt={ranAt} vdResource={vdResource} />
+            {/* The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`). */}
+            <div
+              className="compose-status"
+              role="status"
+              data-testid="compose-status"
+              data-run-seq={seq}
+              data-status={status ? (status.ok ? "ok" : "failed") : "not_run"}
+              data-target={status?.node?.label ?? ""}
+              data-kind={status?.node?.kind ?? ""}
+              data-running={String(run?.running ?? false)}
+            >
+              <span data-testid="compose-status-line">{statusLine(status, run?.rowsFrom ?? null)}</span>
+              {status && !status.ok ? (
+                <span className="compose-rerun-hint" data-testid="compose-rerun-hint">
+                  {" "}· Press {isMac ? "⌘" : "Ctrl"}+Enter to run again
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <div className="compose-tab-panel tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"}>
+            <SqlView sql={run?.sql ?? null} />
+            {/* The three steps and the cache counters, as three collapsed steps under the SQL (R11). */}
+            <HowItRan steps={run?.steps ?? null} runSeq={seq} viewKinds={run?.viewKinds ?? []} queryLabel={status?.node?.kind === "query" ? status.node.label : undefined} />
+          </div>
+        </div>
+      </div>
+    </>
+  );
+});

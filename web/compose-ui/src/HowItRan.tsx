@@ -16,8 +16,8 @@
  * diagnostic list — errors and warnings are the notice block in the results.
  */
 
-import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
-import { HOW_IT_RAN_TITLE, howItRan, NOT_RUN_YET, type ViewKinds } from "../../../shared/compose/composeReport";
+import type { ComposeStepsEnvelope } from "../../shared/compose/composeSteps";
+import { HOW_IT_RAN_TITLE, howItRan, NOT_RUN_YET, type ViewKinds } from "../../shared/compose/composeReport";
 
 /** `queryLabel`: the label of the Query node that ran — the envelope carries none for its SQLQuery target. */
 export function HowItRan({ steps, runSeq, viewKinds, queryLabel }: { steps: ComposeStepsEnvelope | null; runSeq: number; viewKinds: ViewKinds; queryLabel?: string }) {

@@ -1,27 +1,27 @@
 /**
- * ComposeEditor: the canvas — ONE surface for every composition (plan §6.9,
- * Amendment 4 "one canvas").
+ * ComposeEditor: the composer box (plan §6.9, Amendment 4 "one canvas") —
+ * the shared node surface of `@fhir4ds/compose-ui` (R21 as corrected by
+ * R24). Internal: apps mount `ComposePane`, which renders this box.
  *
  * A composition is a flat list of nodes; every node is a View or a Query
- * and nothing else. One tab per node, badged with its kind in text and in
- * its accessible name (`View patients`, `Query adults`). Any node runs when
- * its tab is active; there is no primary and no Run button (Amendment 3):
- * the app re-runs when the tab changes or the text is edited, and reports
- * the run in the results footer. Nothing mechanical lives here — no run
- * line, no steps, no counters; they are in the SQL tab ("How this ran").
+ * and nothing else. The `tabs` slot (the viewing room's `ComposeTabStrip`)
+ * sits at the top of the box; an app that lists its nodes elsewhere (the
+ * Cleanroom's Views drawer) mounts none, and the box starts at the node
+ * bar. Any node runs when it is active; there is no primary and no Run
+ * button (Amendment 3): the app re-runs when the active node changes or the
+ * text is edited, and reports the run in the results footer. Nothing
+ * mechanical lives here — no run line, no steps, no counters; they are in
+ * the SQL tab ("How this ran").
  *
- * Every node's bar: its label (the table name the SQL references — a
- * sql-name, or an inline invalid state that blocks the commit), and for a
- * Query its dependencies as BADGES (`<Kind> <label>`, each with its own
- * remove control — R22), a "Depends on" multi-select that writes the same
- * `dependsOn`, and a SQL | JSON switch: the SQL editor holds its body; the
- * JSON editor holds the REAL Library (R19, `web/shared/compose/queryLibrary.ts`):
- * the SQL base64 in `content.data`, one `depends-on` entry per dependency,
- * and an edit decodes back into the node. ONE "+" offers Add View… / Add
- * Query… / Add Query from Library… (a new Query opened on its JSON view).
- * Both menus render through a portal to the app's portal host with
- * `position: fixed`, so no scroll container or the composer's own Monaco
- * containment can clip them. Export gives the Bundle of the ACTIVE node.
+ * The active node's bar: its label (the table name the SQL references — a
+ * sql-name, or an inline invalid state that blocks the commit), the app's
+ * own addition (`nodeBarExtra`: the Cleanroom's per-View source selector),
+ * and for a Query its dependencies as BADGES (`<Kind> <label>`, each with
+ * its own remove control — R22), a "Depends on" multi-select that writes
+ * the same `dependsOn`, and a SQL | JSON switch: the SQL editor holds its
+ * body; the JSON editor holds the REAL Library (R19,
+ * `web/shared/compose/queryLibrary.ts`). Export gives the Bundle of the
+ * ACTIVE node.
  *
  * Every edit is committed by re-serialising the WHOLE document through
  * `onChange`, so the app's one source of truth, its dirty guard and its
@@ -30,43 +30,67 @@
  *
  * Editing is LENIENT: a label that is mid-word, or a node whose JSON is not
  * valid yet, stays editable. Validation happens when the composition runs
- * (in the worker), where problems are reported as diagnostics.
+ * (in the app's transport), where problems are reported as diagnostics.
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { forwardRef, useEffect, useMemo, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import Editor from "@monaco-editor/react";
 import {
   composeBundleFileName,
-  composeLabelProblem,
   composeNodeBundle,
+  dependencyBadgeKind,
   isQueryNode,
   isViewNode,
   migrateComposeDocument,
   newComposeQuery,
   newComposeView,
+  nodeLabelProblem,
   resourceForLabel,
   serializeComposeDocument,
   type ComposeDocument,
   type ComposeNode,
-} from "../lib/compose";
-import type { NodeKind } from "../../../shared/compose/composeStatus";
-import type { NodeTarget } from "../lib/protocol";
-import { getPortalHost } from "../../../shared/compose/portalHost";
-import { focusedElementOf } from "../../../shared/compose/focusedElement";
-import { moreLabel, windowPicker } from "../../../shared/compose/pickerWindow";
-import { applyQueryLibrary, badgeFocusTarget, decodeQueryLibrary, queryLibraryJson } from "../../../shared/compose/queryLibrary";
+} from "../../shared/compose/composeDocument";
+import { NODE_KIND_LABEL, type NodeKind } from "../../shared/compose/composeStatus";
+import type { NodeTarget } from "../../shared/compose/composeSteps";
+import { getPortalHost } from "../../shared/compose/portalHost";
+import { moreLabel, windowPicker } from "../../shared/compose/pickerWindow";
+import { applyQueryLibrary, badgeFocusTarget, decodeQueryLibrary, queryLibraryJson } from "../../shared/compose/queryLibrary";
+import { useAnchoredMenu } from "./useAnchoredMenu";
+import type { ComposeEditorState } from "./types";
 
-interface Props {
+export interface ComposeEditorProps {
   /** The full composition document as text (the app's source of truth). */
   text: string;
   onChange: (nextText: string) => void;
-  /** The active tab changed: this is the node the next run targets. */
+  /** The open node, by label. `null` opens the LAST node — a migrated composition's former SQLQuery, a lifted sample's one View. */
+  activeLabel: string | null;
+  onActiveLabelChange: (label: string | null) => void;
+  /** The active node changed: this is the node the next run targets. */
   onTargetChange: (target: NodeTarget) => void;
   /** Why composition is unavailable on this build, when it is (the composer is disabled and says so). */
   unavailable: string | null;
-  /** How much of the Composition pane the code takes (`flex` shorthand, a share its boundary with the output sets — R14). */
+  /** The box's `flex` shorthand: its share of the pane, which the code | output boundary sets (R14). */
   editorFlex: string;
+  /** The tab strip slot (the viewing room's `ComposeTabStrip`); an app that lists its nodes elsewhere mounts none. */
+  tabs?: ReactNode;
+  /** The app's own control(s) on the node bar, after the label (the Cleanroom's per-View source selector). */
+  nodeBarExtra?: (node: ComposeNode) => ReactNode;
+  /** Called after every render with the pane's editors (the app's test and focus hooks). */
+  editorState?: (state: ComposeEditorState) => void;
+}
+
+/** What an app's "+" (a tab strip, a drawer's add buttons) calls to add a node. Each adds the node and opens it. */
+export interface ComposeEditorHandle {
+  addView(): void;
+  addQuery(): void;
+  /** A new Query opened on its JSON view: a Library pasted there becomes the Query. */
+  addQueryFromLibrary(): void;
+}
+
+/** The JSON a node's editor tab shows: a View is its plain ViewDefinition; a Query is its `sql-query` Library (R19). */
+export function nodeTabJson(node: ComposeNode, doc: ComposeDocument): string {
+  return isQueryNode(node) ? queryLibraryJson(node, doc) : JSON.stringify(node.viewDefinition, null, 2);
 }
 
 /** The document as far as its SHAPE goes, ignoring validation problems; a persisted v2 document is read through the migration. */
@@ -78,29 +102,11 @@ export function parseComposeLeniently(text: string): ComposeDocument | null {
   }
 }
 
-/** The JSON a node's editor tab shows: a View is its plain ViewDefinition; a Query is its `sql-query` Library (R19). */
-export function nodeTabJson(node: ComposeNode, doc: ComposeDocument): string {
-  return isQueryNode(node) ? queryLibraryJson(node, doc) : JSON.stringify(node.viewDefinition, null, 2);
-}
-
 const kindOf = (node: ComposeNode): NodeKind => (isQueryNode(node) ? "query" : "view");
-const BADGE: Record<NodeKind, string> = { view: "View", query: "Query" };
 const isJsonObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** A dependency badge's kind word: the node's kind, or `Gone` for a label that names no node any more (it can still be removed). */
-function badgeKind(label: string, nodes: ReadonlyArray<ComposeNode>): string {
-  const node = nodes.find((n) => n.label === label);
-  return node ? BADGE[kindOf(node)] : "Gone";
-}
-
-/** The label's problem for THIS document: the sql-name rule, and no two nodes under one label (two editors would write one table). */
-function labelProblem(label: string, nodes: ReadonlyArray<ComposeNode>, index: number): string | null {
-  const own = composeLabelProblem(label);
-  if (own) return own;
-  return nodes.some((other, j) => j !== index && other.label === label)
-    ? `Another node is already called "${label}" — each node needs its own label (it is a table name).`
-    : null;
-}
+const badgeKind = (label: string, nodes: ReadonlyArray<ComposeNode>) => dependencyBadgeKind(label, nodes, NODE_KIND_LABEL);
+const labelProblem = nodeLabelProblem;
+const BADGE = NODE_KIND_LABEL;
 
 /** What this component needs of a Monaco editor instance (the hooks, the model). */
 interface MonacoLike {
@@ -109,11 +115,12 @@ interface MonacoLike {
   setValue(next: string): void;
 }
 
-export function ComposeEditor({ text, onChange, onTargetChange, unavailable, editorFlex }: Props) {
+export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>(function ComposeEditor(
+  { text, onChange, activeLabel, onActiveLabelChange: setActive, onTargetChange, unavailable, editorFlex, tabs, nodeBarExtra, editorState },
+  ref: Ref<ComposeEditorHandle>,
+) {
   const doc = useMemo(() => parseComposeLeniently(text), [text]);
   const nodes = doc?.nodes ?? [];
-  /** The open tab, by label. `null` opens the LAST node — a migrated composition's former SQLQuery, a lifted sample's one View. */
-  const [activeLabel, setActive] = useState<string | null>(null);
   const wanted = activeLabel === null ? -1 : nodes.findIndex((n) => n.label === activeLabel);
   const activeIndex = nodes.length === 0 ? -1 : wanted >= 0 ? wanted : nodes.length - 1;
   const activeNode = activeIndex >= 0 ? nodes[activeIndex] : undefined;
@@ -139,7 +146,6 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
   const pendingBadgeFocus = useRef<[number, number | null] | null>(null);
   const badgeRemoveButtons = useRef<Array<HTMLButtonElement | null>>([]);
   const editors = useRef<Record<string, unknown>>({});
-  const addButton = useRef<HTMLButtonElement | null>(null);
 
   const commit = (mutate: (d: ComposeDocument) => void, resetsDrafts = false) => {
     const current = parseComposeLeniently(text);
@@ -165,17 +171,17 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
 
   const expose = (key: string, editor: unknown) => {
     editors.current[key] = editor;
-    (window as any).__vrComposeEditors = editors.current;
   };
 
-  // The app-wide editor hook (tests, focus handling) is the ACTIVE editor;
-  // the document hook replaces the whole composition the way an edit would.
+  // The app's editor hook (its tests, its focus handling) gets the ACTIVE editor after every render;
+  // its document hook replaces the whole composition the way an edit would. The package writes no global.
   useEffect(() => {
-    (window as any).__vrComposeEditors = editors.current;
-    (window as any).__vrVdEditor =
-      activeIndex >= 0 ? editors.current[jsonMode[activeIndex] ? `node:${activeIndex}:json` : `node:${activeIndex}`] : undefined;
-    (window as any).__vrComposeSetDocument = (next: string) => onChange(next);
-    (window as any).__vrComposeDocument = () => text;
+    editorState?.({
+      editors: editors.current,
+      activeEditor: activeIndex >= 0 ? editors.current[jsonMode[activeIndex] ? `node:${activeIndex}:json` : `node:${activeIndex}`] : undefined,
+      setDocument: (next: string) => onChange(next),
+      getDocument: () => text,
+    });
   });
 
   const dropDraft = (index: number) => {
@@ -315,30 +321,22 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
     setActive(null);
   };
 
-  // Choosing from the "+" menu adds the node, opens its tab (the app then
-  // runs it) and closes the menu.
+  // Adding a node (the tab strip's "+", or an app's drawer calling the handle) adds it, opens its tab (the app
+  // then runs it); "from Library" opens the new Query on its JSON view: a Library pasted there becomes the Query.
   const addNode = (make: (existing: ReadonlyArray<ComposeNode>) => ComposeNode, onJsonView = false) => {
     const node = make(nodes);
     const index = nodes.length;
     commit((d) => {
       d.nodes.push(node);
     }, true);
-    setAddOpen(false);
-    addButton.current?.focus();
     setActive(node.label);
-    // "Add Query from Library…" opens the new Query on its JSON view: a Library pasted there becomes the Query.
     if (onJsonView) setJsonMode((m) => ({ ...m, [index]: true }));
   };
-
-  const onAddKeyDown = (e: ReactKeyboardEvent) => {
-    if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
-      e.preventDefault();
-      setAddOpen(true);
-    }
-  };
-
-  const [addOpen, setAddOpen] = useState(false);
-  const addMenu = useAnchoredMenu(addOpen, addButton, "compose-add-menu", () => setAddOpen(false));
+  useImperativeHandle(ref, () => ({
+    addView: () => addNode(newComposeView),
+    addQuery: () => addNode(newComposeQuery),
+    addQueryFromLibrary: () => addNode(newComposeQuery, true),
+  }));
 
   const exportNode = () => {
     if (!doc || !activeNode) return;
@@ -381,86 +379,18 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
   const missing = activeQuery ? activeQuery.dependsOn.filter((label) => !nodes.some((n) => n.label === label) && matches(label)) : [];
 
   return (
-    <div className="editor-container" style={{ flex: editorFlex }} data-testid="compose-editor">
+    <div className="compose-editor-container editor-container" style={{ flex: editorFlex }} data-testid="compose-editor">
       {unavailable ? (
         <div className="compose-unavailable" role="alert" data-testid="compose-unavailable">
           This build cannot compose: {unavailable}. The composition is shown read-only — it never shows an empty table.
         </div>
       ) : null}
       {!doc ? (
-        <div className="editor-container compose-unparsable" role="alert" data-testid="compose-unparsable">
+        <div className="compose-editor-container editor-container compose-unparsable" role="alert" data-testid="compose-unparsable">
           The composition is not a document with nodes yet.
         </div>
       ) : null}
-      <div className="compose-toolbar">
-        <div className="tab-strip" role="tablist" aria-label="Composition nodes" data-testid="compose-tabs">
-          {nodes.map((node, i) => {
-            const kind = kindOf(node);
-            const label = String(node.label);
-            const isActive = i === activeIndex;
-            return (
-              <button
-                key={label}
-                id={`vr-compose-tab-${i}`}
-                role="tab"
-                aria-controls="vr-compose-panel"
-                aria-selected={isActive}
-                aria-label={`${BADGE[kind]} ${label}`}
-                className={`compose-tab-kind-${kind}${isActive ? " active" : ""}`}
-                onClick={() => setActive(label)}
-                data-testid={`compose-tab-${label}`}
-                data-kind={kind}
-                title={isViewNode(node) ? `View — ${String(node.viewDefinition.resource)}` : `Query — depends on ${node.dependsOn.join(", ") || "nothing"}`}
-              >
-                <span className="compose-tab-kind">{BADGE[kind]}</span> {label}
-              </button>
-            );
-          })}
-          <span className="compose-add-root" data-testid="compose-add-root">
-            <button
-              type="button"
-              className="compose-add"
-              ref={addButton}
-              aria-haspopup="menu"
-              aria-expanded={addOpen}
-              aria-label="Add a View or a Query"
-              onClick={() => setAddOpen((open) => !open)}
-              onKeyDown={onAddKeyDown}
-              data-testid="compose-add"
-              title="Add a View or a Query to the composition"
-              disabled={disabled}
-            >
-              +
-            </button>
-          </span>
-        </div>
-      </div>
-      {addOpen
-        ? createPortal(
-            <div
-              className="compose-add-menu"
-              role="menu"
-              aria-label="Add a View or a Query"
-              data-testid="compose-add-menu"
-              ref={addMenu.ref}
-              style={addMenu.style}
-              onKeyDown={(e) => addMenu.onKeyDown(e)}
-            >
-              <button type="button" role="menuitem" className="compose-add-item" onClick={() => addNode(newComposeView)} data-testid="compose-add-view" ref={addMenu.firstItem}>
-                Add View…
-              </button>
-              <button type="button" role="menuitem" className="compose-add-item" onClick={() => addNode(newComposeQuery)} data-testid="compose-add-query">
-                Add Query…
-                <span className="compose-add-hint">over the Views and Queries it depends on</span>
-              </button>
-              <button type="button" role="menuitem" className="compose-add-item" onClick={() => addNode(newComposeQuery, true)} data-testid="compose-add-query-from-library">
-                Add Query from Library…
-                <span className="compose-add-hint">a new Query, opened on its JSON — paste the Library there</span>
-              </button>
-            </div>,
-            getPortalHost(),
-          )
-        : null}
+      {tabs}
       {activeNode ? (
         <div className="compose-toolbar compose-view-bar" data-testid="compose-view-bar">
           <label>
@@ -481,6 +411,7 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
               {labelProblemNow}
             </span>
           ) : null}
+          {nodeBarExtra && activeNode ? nodeBarExtra(activeNode) : null}
           {activeQuery ? (
             <>
               <span className="compose-mode" role="group" aria-label="Edit as">
@@ -705,114 +636,7 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable, edi
       </div>
     </div>
   );
-}
-
-/**
- * A menu that renders through a portal and floats `position: fixed` beside
- * its anchor button (below, right-aligned; flipped above when there is no
- * room below). Nothing in the DOM clips it. It closes on Escape, on Tab, on
- * a pointer press outside, and when a scroll takes its anchor out of view;
- * any other scroll or resize re-places it. The
- * arrow keys move between its items; Enter/Space activate the focused one.
- */
-function useAnchoredMenu(
-  open: boolean,
-  anchor: RefObject<HTMLElement | null>,
-  testId: string,
-  close: () => void,
-): { ref: RefObject<HTMLDivElement | null>; style: CSSProperties; firstItem: RefObject<HTMLButtonElement | null>; onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => void } {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const firstItem = useRef<HTMLButtonElement | null>(null);
-  // The focused element WHERE the menu lives (a shadow root's `document.activeElement` is the HOST).
-  const focusedIn = focusedElementOf;
-  // Off-stage and hidden until placed (a layout effect, before first paint), so nothing ever flashes.
-  const [style, setStyle] = useState<CSSProperties>({ position: "fixed", left: -10_000, top: -10_000, visibility: "hidden" });
-
-  const place = () => {
-    const button = anchor.current;
-    const menu = ref.current;
-    if (!button || !menu) return;
-    const r = button.getBoundingClientRect();
-    // The anchor scrolled out of view: there is nothing left to hang the menu from.
-    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) {
-      close();
-      return;
-    }
-    const firstTime = menu.style.visibility !== "visible";
-    const w = menu.offsetWidth;
-    const h = menu.offsetHeight;
-    const left = Math.max(4, Math.min(r.right - w, window.innerWidth - 4 - w));
-    const below = r.bottom + 4;
-    const top = below + h <= window.innerHeight - 4 ? below : Math.max(4, r.top - 4 - h);
-    // Shown by the DOM write (immediate), and by React's (the source of truth for the next render).
-    menu.style.visibility = "visible";
-    setStyle({ position: "fixed", left, top, visibility: "visible" });
-    // Focus lands on the first item the moment the menu is on stage.
-    if (firstTime) firstItem.current?.focus({ preventScroll: true });
-  };
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    place();
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Every opening starts off-stage and hidden, so the first item is focused exactly once per opening.
-  useEffect(() => {
-    if (!open) setStyle({ position: "fixed", left: -10_000, top: -10_000, visibility: "hidden" });
-  }, [open]);
-
-  // The menu's keys, as a plain function: React's onKeyDown and the document listener below both call it.
-  const onKey = (e: { key: string; preventDefault(): void }) => {
-    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="option"]') ?? []);
-    const at = items.findIndex((el) => el === focusedIn(ref.current));
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-      anchor.current?.focus();
-    } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
-      e.preventDefault();
-      const step = e.key === "ArrowDown" || e.key === "End" ? 1 : -1;
-      const next = e.key === "Home" ? items[0] : e.key === "End" ? items.at(-1) : items[(at + step + items.length) % items.length];
-      next?.focus();
-    } else if (e.key === "Tab") {
-      close();
-    }
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: PointerEvent) => {
-      const target = e.target instanceof Node ? e.target : null;
-      const inside = (el: Element | null) => !!el?.closest(`[data-testid="${testId}"]`);
-      if (inside(target as Element | null) || (target && anchor.current?.contains(target))) return;
-      close();
-    };
-    // Any scroll (the page, a pane, an editor) can move the anchor: follow it; close only when it left the viewport.
-    const onScroll = () => place();
-    // On the document, capturing: an app's own Escape/arrow handlers cannot swallow the menu's keys.
-    const onDocKey = (e: KeyboardEvent) => {
-      // Only while focus is in the menu (or on its anchor, for Escape); any other key target is left alone.
-      const inMenu = ref.current !== null && ref.current.contains(focusedIn(ref.current));
-      const onAnchor = anchor.current !== null && focusedIn(anchor.current) === anchor.current;
-      if (!inMenu && !(onAnchor && e.key === "Escape")) return;
-      onKey(e);
-      // Handled here once: React's onKeyDown must not handle it a second time.
-      e.stopPropagation();
-    };
-    document.addEventListener("keydown", onDocKey, true);
-    window.addEventListener("pointerdown", onPointer);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", place);
-    return () => {
-      document.removeEventListener("keydown", onDocKey, true);
-      window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", place);
-    };
-  }, [open, testId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => onKey(e);
-  return { ref, style, firstItem, onKeyDown };
-}
+});
 
 const monacoOptions = {
   minimap: { enabled: false },
