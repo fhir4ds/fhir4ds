@@ -12,13 +12,28 @@ export function ViewOutputPanel({
   viewResult,
   runDiff,
   busy = false,
+  reportsPending = false,
 }: {
   viewResult: FlattenViewResult | null;
   runDiff: ReturnType<typeof diffRuns>;
   /** S32: a flatten is in flight — show the shared spinner instead of
    *  the empty-state text (no loading-text flash). */
   busy?: boolean;
+  /** R20 (owner, 2026-12-03): the session holds no MeasureReports yet — the
+   *  CQL evaluation has not produced any. A View over MeasureReports has
+   *  nothing to run on until it does, and runs by itself when they arrive. */
+  reportsPending?: boolean;
 }) {
+  if (reportsPending && !busy && !viewResult) {
+    // Nothing is in flight and nothing CAN run yet: say so in plain words. A
+    // bare spinner here read as a hang ("still don't see anything").
+    return (
+      <p className="pane-hint" data-testid="view-output-waiting" role="status">
+        Waiting for the measure evaluation — this View reads its
+        MeasureReports. The table appears here when the evaluation finishes.
+      </p>
+    );
+  }
   if (busy && (!viewResult || !viewResult.ok)) {
     return (
       <p className="pane-hint" data-testid="view-output-loading">

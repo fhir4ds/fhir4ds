@@ -153,8 +153,15 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   `web/shared/compose/pickerWindow.ts` (one copy, both apps). (R16) an INVALID JSON draft survives
   SQL | JSON with `sqlquery-json-error`; a valid one is the document's already and is dropped with
   the view. Tabs are bordered and joined to the node bar and to the results box (R10). The CQL
-  console's own *Diagnostics* sub-tab (CQL evaluation) is a different surface and is unchanged.
-  Journeys 33–37.
+  console's own diagnostics (`console-diags`, the list inside the console's Results panel; the console's
+  sub-tabs are Results | CQL | SQL | AST | Measure Report | Funnel) are a different surface and are
+  unchanged. Journeys 33–37.
+- **The CLASSIC ViewPane (Views drawer, `ViewPane.tsx` + `ViewOutput.tsx`) is not the composer** — it
+  runs one ViewDefinition over the session's MeasureReports and auto-runs when the reports or the text
+  change (`canAutoRun`, `ViewPane.tsx`). Until the CQL evaluation has produced reports the Results
+  area says so: `view-output-waiting`, `role=status`, "Waiting for the measure evaluation…" (R20,
+  owner 2026-12-03: a bare spinner read as a hang). With reports present, no result and a flatten in
+  flight (or about to start) it is still the spinner. Journey in `tests/e2e/vd-form-editor.spec.ts`.
 - **Web component (RV-A4-04):** `<cql-cleanroom>` mounts the app in a shadow root and sets its own
   container as the portal host (`web/shared/compose/portalHost.ts`, shared with the viewing room), so
   the "+" and "Depends on" menus render INSIDE the shadow tree where the app's CSS reaches them. Both

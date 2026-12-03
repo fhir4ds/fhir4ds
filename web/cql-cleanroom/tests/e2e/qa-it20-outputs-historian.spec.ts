@@ -61,11 +61,11 @@ test("U4: results table carries patient rows and population columns", async ({ p
 
 test("U5: view output states are named surfaces (no fabricated output)", async ({ page }) => {
   await bootReady(page);
-  // ViewOutput declares explicit loading/error/empty states (ViewOutput.tsx
-  // testids view-output-{loading,error,empty}) — with no view active the
+  // ViewOutput declares explicit loading/error/empty/waiting states (ViewOutput.tsx
+  // testids view-output-{loading,error,empty,waiting}; waiting = no MeasureReports yet, R20) — with no view active the
   // honest surface is one of those three, never fabricated rows.
   const out = page.locator(
-    '[data-testid="output-view"], [data-testid="view-output-empty"], ' +
+    '[data-testid="output-view"], [data-testid="view-output-empty"], [data-testid="view-output-waiting"], ' +
     '[data-testid="view-output-error"], [data-testid="view-output-loading"]');
   // If a view definition exists in the showcase, activating it must yield
   // one of the named surfaces; if none exists, absence of output-view rows

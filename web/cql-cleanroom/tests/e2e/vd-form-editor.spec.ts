@@ -308,3 +308,66 @@ test("journey: Copy from Measure seeds an empty draft once, then text is authori
   };
   expect(after.resource).toBe("Patient");
 });
+
+/**
+ * R20 (owner, 2026-12-03: "still don't see anything in the cql cleanroom when i
+ * click on the view for MeasureReportPopulations"). The classic ViewPane's
+ * Results area must SAY it is waiting for the measure evaluation — a bare
+ * spinner is not an explanation — and the table must appear by itself when the
+ * evaluation finishes.
+ */
+test("journey: I open a View before the measure has evaluated: the results say they are waiting for it, and the table appears when the evaluation finishes (R20)", async ({ page }) => {
+  test.setTimeout(600_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  // Hold every whole-library evaluation until the View is open: the session then has no MeasureReports.
+  await page.addInitScript(() => {
+    const w = window as any;
+    const original = Worker.prototype.postMessage;
+    w.__heldEvaluations = [];
+    w.__releaseEvaluations = () => {
+      for (const h of w.__heldEvaluations.splice(0)) original.call(h.worker, h.msg);
+    };
+    const patched = function (this: Worker, msg: any, ...rest: any[]) {
+      if (msg && msg.type === "evaluate_library" && msg.emit_sql !== false) {
+        w.__heldEvaluations.push({ worker: this, msg });
+        return;
+      }
+      return original.call(this, msg, ...rest);
+    };
+    Worker.prototype.postMessage = patched as any;
+  });
+  await page.goto("/?example=cms125-workspace");
+  await page.waitForSelector(".version-badge", { timeout: 180_000 });
+  await page.click("[data-testid=nav-toggle-views]");
+  const item = page.locator("[data-testid^=nav-item-view-]").filter({ hasText: "MeasureReportPopulations" }).first();
+  await expect(item).toBeVisible({ timeout: 60_000 });
+  const openedAt = Date.now();
+  await item.click();
+  await expect(page.locator("[data-testid=vd-editor]")).toBeVisible({ timeout: 30_000 });
+  // Before the evaluation: the results SAY so, in plain words — no bare spinner.
+  const waiting = page.locator("[data-testid=view-output-waiting]");
+  await expect(waiting).toBeVisible({ timeout: 15_000 });
+  await expect(waiting).toContainText(/waiting for the measure evaluation/i);
+  await expect(waiting).toHaveAttribute("role", "status");
+  await expect(page.locator('[data-testid="console-panel-view"] [data-testid="spinner"]')).toHaveCount(0);
+  await expect(page.locator("[data-testid=view-table]")).toHaveCount(0);
+  // The evaluation finishes: the table appears by itself (no click of mine).
+  // The app asks for the evaluation (held, so the session still has no reports): still the words, not a spinner.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __heldEvaluations: unknown[] }).__heldEvaluations.length), { timeout: 180_000 }).toBeGreaterThan(0);
+  await expect(waiting).toBeVisible();
+  await expect(page.locator('[data-testid="console-panel-view"] [data-testid="spinner"]')).toHaveCount(0);
+  // The evaluation finishes: the table appears by itself (no click of mine).
+  await page.evaluate(() => (window as unknown as { __releaseEvaluations: () => void }).__releaseEvaluations());
+  const table = page.locator("[data-testid=view-table]");
+  await expect(table).toBeVisible({ timeout: 300_000 });
+  await expect(table.locator("tbody tr").first()).toBeVisible();
+  const msToTable = Date.now() - openedAt;
+  await expect(waiting).toHaveCount(0);
+  // It completes at 1280×720: the header and the first rows are on screen, inside the window.
+  const box = (await table.boundingBox())!;
+  const firstRows = await table.locator("tbody tr").evaluateAll((rows) => rows.filter((r) => r.getBoundingClientRect().bottom <= window.innerHeight).length);
+  console.log(`R20 at 1280x720: table top ${Math.round(box.y)} px, height ${Math.round(box.height)} px, rows on screen ${firstRows}`);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(firstRows).toBeGreaterThanOrEqual(3);
+  console.log(`R20 time from opening the View to a rendered table: ${msToTable} ms`);
+});

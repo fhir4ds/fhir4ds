@@ -4137,6 +4137,7 @@ export default function App() {
           viewResult={viewResult}
           runDiff={appRunDiff}
           busy={viewRunning}
+          reportsPending={!lastReports?.length}
         />
       }
       verifyCompare={verifyCompare}
