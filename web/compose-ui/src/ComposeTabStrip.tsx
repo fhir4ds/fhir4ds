@@ -63,7 +63,7 @@ export function ComposeTabStrip({ nodes, activeLabel, onActiveLabelChange, onAdd
   return (
     <>
       <div className="compose-toolbar">
-        <div className="compose-tab-strip tab-strip" role="tablist" aria-label="Composition nodes" data-testid="compose-tabs">
+        <div className="compose-tab-strip tab-strip" role="tablist" aria-label="Views and Queries" data-testid="compose-tabs">
           {nodes.map((node, i) => {
             const kind = kindOf(node);
             const label = String(node.label);
@@ -97,7 +97,7 @@ export function ComposeTabStrip({ nodes, activeLabel, onActiveLabelChange, onAdd
               onClick={() => setAddOpen((open) => !open)}
               onKeyDown={onAddKeyDown}
               data-testid="compose-add"
-              title="Add a View or a Query to the composition"
+              title="Add a View or a Query"
               disabled={disabled}
             >
               +

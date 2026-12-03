@@ -49,7 +49,7 @@ test("journey: unfiltered gallery is grouped by suite", async ({ page }) => {
   const groups = await page.locator("header select optgroup").evaluateAll((els) =>
     els.map((e) => (e as HTMLOptGroupElement).label),
   );
-  expect(groups).toEqual(["General", "US Core", "OMOP", "Composition"]);
+  expect(groups).toEqual(["General", "US Core", "OMOP", "Views and Queries"]);
   // No filter pill without the param.
   await expect(page.getByTestId("suite-filter")).toHaveCount(0);
 });

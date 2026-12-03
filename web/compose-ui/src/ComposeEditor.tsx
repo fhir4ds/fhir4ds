@@ -244,7 +244,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
       return;
     }
     if (!isJsonObject(parsed)) {
-      setJsonErrors((prev) => ({ ...prev, [index]: "Not a Library yet: a node definition is a JSON object." }));
+      setJsonErrors((prev) => ({ ...prev, [index]: "Not a Library yet: a View or a Query is a JSON object." }));
       return;
     }
     if (doc) {
@@ -553,8 +553,8 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                         <input
                           className="compose-depends-search"
                           type="search"
-                          placeholder="Find a node…"
-                          aria-label="Find a node"
+                          placeholder="Find a View or Query…"
+                          aria-label="Find a View or a Query"
                           value={dependsSearch}
                           onChange={(e) => {
                             setDependsSearch(e.target.value);
@@ -563,8 +563,8 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                           data-testid="compose-depends-search"
                         />
                       ) : null}
-                      {others.length === 0 ? <div className="compose-depends-none">no other node yet — add one with +</div> : null}
-                      {others.length > 0 && candidates.length === 0 ? <div className="compose-depends-none">no node matches</div> : null}
+                      {others.length === 0 ? <div className="compose-depends-none">nothing else yet — add a View or a Query with +</div> : null}
+                      {others.length > 0 && candidates.length === 0 ? <div className="compose-depends-none">nothing matches</div> : null}
                       {missing.map((label) => (
                         <button
                           key={label}
@@ -666,7 +666,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
             )}
             {isQueryNode(node) && jsonMode[i] ? (
               <div className="compose-json-hint" data-testid="compose-json-hint">
-                This is the Query&apos;s Library: its SQL is base64 in <code>content[0].data</code>; each <code>depends-on</code> entry names a View or a Query of this composition by
+                This is the Query&apos;s Library: its SQL is base64 in <code>content[0].data</code>; each <code>depends-on</code> entry names a View or a Query of this workspace by
                 its table name. Edits to <code>id</code>, <code>url</code>, <code>title</code>, <code>description</code> and <code>status</code> are not kept.
               </div>
             ) : null}

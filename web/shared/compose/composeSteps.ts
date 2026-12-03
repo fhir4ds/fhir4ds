@@ -79,7 +79,7 @@ export interface NodeTarget {
 /** `target` of a compose request, checked against the document it runs (the `readMeasureReportsRequest` pattern): a sentence names the problem. */
 export function readNodeTarget(value: unknown, nodeCount: number): NodeTarget | string {
   const problem = (detail: string) =>
-    `target must be {kind: "node", index} with index an integer in 0..${nodeCount - 1} (the document has ${nodeCount} node(s)) — ${detail}.`;
+    `target must be {kind: "node", index} with index an integer in 0..${nodeCount - 1} (the workspace has ${nodeCount} Views and Queries) — ${detail}.`;
   const shown = JSON.stringify(value) ?? String(value);
   if (typeof value !== "object" || value === null || Array.isArray(value)) return problem(`got ${shown}`);
   const { kind, index } = value as { kind?: unknown; index?: unknown };
@@ -533,7 +533,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
       severity: "error",
       message:
         (readers.length > 0
-          ? `${readers.map((r) => `node "${r.label}" reads ${r.urls.join(", ")}`).join("; ")} — that file could not be read (is the server reachable, and is this page's origin allowed?). `
+          ? `${readers.map((r) => `"${r.label}" reads ${r.urls.join(", ")}`).join("; ")} — that file could not be read (is the server reachable, and is this page's origin allowed?). `
           : "") + engineMessage(err),
     });
   }

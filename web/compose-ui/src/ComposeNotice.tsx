@@ -25,7 +25,7 @@ export function ComposeNotice({ diagnostics, node }: { diagnostics: NoticeDiagno
   return (
     <div className="compose-notice" data-testid="compose-notice" role={hasError ? "alert" : "status"} data-node={node ? nodeName(node) : ""}>
       <div className="compose-notice-heading">
-        {node ? nodeName(node) : "The composition"}
+        {node ? nodeName(node) : "The workspace"}
         {hasError ? " could not run:" : ":"}
       </div>
       <ul className="compose-notice-list">

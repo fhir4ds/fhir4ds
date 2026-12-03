@@ -1448,7 +1448,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(page.getByTestId("output-table").locator(".row-count")).toHaveText(/^66 rows$/);
     await expect(page.getByTestId("output-table")).not.toContainText(/types:/);
     // The section is still named for a screen reader; its header text is gone (the tabs are the navigation).
-    await expect(page.locator('section[aria-label="Composition"]')).toHaveCount(1);
+    await expect(page.locator('section[aria-label="Views and Queries"]')).toHaveCount(1);
     await expect(page.locator(".pane-viewdef .pane-header")).toHaveCount(0);
     // The Browse tab no longer carries the per-type summary either (ruling A5-1).
     await page.locator("#vr-res-tab-browse").click();

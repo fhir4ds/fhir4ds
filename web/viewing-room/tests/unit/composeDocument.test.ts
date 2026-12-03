@@ -287,7 +287,7 @@ describe("validateComposeDocument — shape only, every problem names its node",
 
   it("refuses a label that is not a sql-name, naming the node", () => {
     for (const label of ["1bad", "with space", "has-dash", "é", "x.y"]) {
-      expect(validateComposeDocument(doc({ nodes: [{ ...doc().nodes[0], label }] }))).toBe(`nodes[0] ("${label}").label: A label starts with a letter and continues with letters, digits or underscores (it is a table name in SQL).`);
+      expect(validateComposeDocument(doc({ nodes: [{ ...doc().nodes[0], label }] }))).toBe(`the 1st View or Query ("${label}").label: A label starts with a letter and continues with letters, digits or underscores (it is a table name in SQL).`);
       expect(composeLabelProblem(label)).not.toBeNull();
     }
     expect(composeLabelProblem("patients_2")).toBeNull();
@@ -298,14 +298,14 @@ describe("validateComposeDocument — shape only, every problem names its node",
 
   it("refuses a duplicate label, naming both nodes", () => {
     const d = doc({ nodes: [doc().nodes[0], query({ label: "patients", resource: "https://example.org/SQLQuery/patients" })] });
-    expect(validateComposeDocument(d)).toBe('nodes[0] ("patients") and nodes[1] ("patients") share the label "patients"; each node needs its own (it is a table name, and two editors would write one table).');
+    expect(validateComposeDocument(d)).toBe('the 1st View or Query ("patients") and the 2nd View or Query ("patients") share the label "patients"; each View and Query needs its own (a label is a table name, and two editors would write one table).');
   });
 
   it("refuses two nodes under one canonical, naming both", () => {
     const first = doc().nodes[0];
     const d = doc({ nodes: [first, { kind: "view", label: "men", resource: first.resource, viewDefinition: { resource: "Patient", select: [] } }] });
     expect(composeNodeDependencies(query(), d)[first.resource]).toEqual(stampedViewDefinition(d.nodes[1] as ComposeViewNode));
-    expect(validateComposeDocument(d)).toMatch(/^nodes\[0\] \("patients"\) and nodes\[1\] \("men"\) share the canonical "https:\/\/example\.org\/ViewDefinition\/patients"/);
+    expect(validateComposeDocument(d)).toMatch(/^the 1st View or Query \("patients"\) and the 2nd View or Query \("men"\) share the canonical "https:\/\/example\.org\/ViewDefinition\/patients"/);
   });
 
   it("refuses shapes that could not become a Library, naming the node", () => {
@@ -551,7 +551,7 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
     );
     expect(validateComposeDocument(doc({ sources: [{ ...good, md5: "abc" }] }))).toBe("sources[0].md5 must be 32 lowercase hex digits.");
     expect(validateComposeDocument(doc({ sources: [{ ...good, used_by: ["nope"] }] }))).toBe(
-      'sources[0].used_by names "nope", which is not a node of this composition.',
+      'sources[0].used_by names "nope", which is not a View or Query of this workspace.',
     );
     expect(validateComposeDocument(doc({ sources: [{ ...good, row_count: 1.5 }] }))).toBe("sources[0].row_count must be a positive integer.");
     expect(validateComposeDocument(doc({ sources: "nope" } as unknown as Partial<ComposeDocument>))).toBe(

@@ -116,7 +116,7 @@ export function decodeQueryLibrary(library: unknown, doc: ComposeDocument, self:
     if (typeof label !== "string" || !SQL_NAME.test(label)) return { ok: false, problem: `${at}.label must be a table name (a label starts with a letter and continues with letters, digits or underscores).` };
     if (label === self) return { ok: false, problem: `${at}: "${label}" is this Query itself — a Query cannot depend on itself.` };
     const target = doc.nodes.find((n) => n.label === label);
-    if (!target) return { ok: false, problem: `${at}: no View or Query in this composition is called "${label}" — a depends-on entry names an existing node by its table name.` };
+    if (!target) return { ok: false, problem: `${at}: no View or Query here is called "${label}" — a depends-on entry names an existing View or Query by its table name.` };
     if (artifact.resource !== undefined && artifact.resource !== target.resource) {
       return { ok: false, problem: `${at}: "${label}" is ${JSON.stringify(target.resource)}, not ${JSON.stringify(artifact.resource)} — the entry must name the node's own canonical, or leave resource out.` };
     }
@@ -134,7 +134,7 @@ export function decodeQueryLibrary(library: unknown, doc: ComposeDocument, self:
       // An EDIT cannot take another node's label (two editors would write one table); a NEW node
       // (`self === null`) gets the next free spelling from `queryNodeFromLibrary`.
       if (self !== null && doc.nodes.some((n) => n.label === name)) {
-        return { ok: false, problem: `Another node is already called "${name}" — each node needs its own label (it is a table name).` };
+        return { ok: false, problem: `Another View or Query is already called "${name}" — each needs its own label (a label is a table name).` };
       }
       label = name;
     }

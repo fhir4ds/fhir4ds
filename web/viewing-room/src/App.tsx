@@ -218,7 +218,7 @@ export default function App() {
     try {
       vd = JSON.parse(vdTextNow);
     } catch (e) {
-      refused("vd_json_error", `The composition is not valid JSON: ${(e as Error).message}`);
+      refused("vd_json_error", `The text is not valid JSON: ${(e as Error).message}`);
       return;
     }
     const parsed = parseResourcesInput(resTextNow);
@@ -232,7 +232,7 @@ export default function App() {
     // not a document with nodes: its Views belong on the canvas as View nodes).
     const compose = migrateComposeDocument(vd);
     if (!compose) {
-      refused("vd_not_a_document", "The text is not a composition (a View or a compose document).");
+      refused("vd_not_a_document", "The text is not a View, or a document of Views and Queries.");
       return;
     }
     if (compose) {
@@ -524,7 +524,7 @@ export default function App() {
           onKeyDown={onSplitterKeyDown}
           onPointerDown={onSplitterPointerDown}
         />
-        <section className="pane pane-viewdef" aria-label="Composition" style={{ flex: `${100 - splitPct} 1 0%` }}>
+        <section className="pane pane-viewdef" aria-label="Views and Queries" style={{ flex: `${100 - splitPct} 1 0%` }}>
           <div className="pane-body">
             <ComposePane
               ref={pane}
@@ -594,6 +594,6 @@ function liftSample(text: string): string {
     return text.trimEnd() + "\n";
   }
   const doc = migrateComposeDocument(parsed);
-  if (!doc) throw new Error(`the sample is not a composition (a View or a compose document): ${text.slice(0, 80)}`);
+  if (!doc) throw new Error(`the sample is not a View, or a document of Views and Queries: ${text.slice(0, 80)}`);
   return serializeComposeDocument(doc);
 }
