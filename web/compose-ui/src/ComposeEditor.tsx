@@ -172,35 +172,49 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
   );
 
   /**
-   * The mounted editors, keyed by NODE LABEL — a label is stable for the life of a node, an INDEX is
-   * not: removing a node shifts every later node down one, and an index-keyed map kept handing out the
-   * REMOVED node's (disposed) editor as the active one — a write through it went nowhere (T4c: the
-   * Cleanroom's "untick, remove, then edit the Query" left the document untouched and the run reported
-   * the old SQL). The app still sees `node:<index>` keys: they are REBUILT from this map per render.
+   * Where the mounted editors live, keyed by NODE LABEL: a label is stable for the life of a node, an
+   * INDEX is not. `editors.current` (the object the apps hold) is re-derived from this map on every
+   * render under the CURRENT indices — removing a node shifts every later node down one, and an
+   * index-only map kept handing out the REMOVED node's disposed editor as the active one, so a write
+   * through it went nowhere (T4c: the Cleanroom's "untick, remove, then edit the Query" left the
+   * document untouched and the run reported the old SQL).
    */
-  const expose = (label: string, which: "sql" | "json", editor: unknown) => {
-    editors.current[which === "json" ? `${label}:json` : label] = editor;
+  const byLabel = useRef<Record<string, unknown>>({});
+  /** A mount is not a render: record the editor under its label AND under the index it has right now. */
+  const expose = (index: number, label: string, which: "sql" | "json", editor: unknown) => {
+    byLabel.current[which === "json" ? `${label}:json` : label] = editor;
+    editors.current[which === "json" ? `node:${index}:json` : `node:${index}`] = editor;
   };
-  /** The app's view of the editors, keyed by the CURRENT document's indices (`node:<i>`, `node:<i>:json`). */
-  const editorsByIndex = (): Record<string, unknown> => {
-    const out: Record<string, unknown> = {};
+  /**
+   * Re-key the LIVE `editors.current` object from the labels (the apps hold a reference to it, so the
+   * mutations are seen without a re-render) and drop the keys of nodes that are gone.
+   */
+  const republishEditors = (): Record<string, unknown> => {
+    const keep = new Set<string>();
     nodes.forEach((n, i) => {
       const label = String(n.label);
-      const own = editors.current[label];
-      const json = editors.current[`${label}:json`];
-      if (own) out[`node:${i}`] = own;
-      if (json) out[`node:${i}:json`] = json;
+      const own = byLabel.current[label];
+      const json = byLabel.current[`${label}:json`];
+      if (own) {
+        editors.current[`node:${i}`] = own;
+        keep.add(`node:${i}`);
+      }
+      if (json) {
+        editors.current[`node:${i}:json`] = json;
+        keep.add(`node:${i}:json`);
+      }
     });
-    return out;
+    for (const key of Object.keys(editors.current)) if (!keep.has(key)) delete editors.current[key];
+    return editors.current;
   };
 
   // The app's editor hook (its tests, its focus handling) gets the ACTIVE editor after every render;
   // its document hook replaces the whole composition the way an edit would. The package writes no global.
   useEffect(() => {
-    const byIndex = editorsByIndex();
+    const editorsNow = republishEditors();
     editorState?.({
-      editors: byIndex,
-      activeEditor: activeIndex >= 0 ? byIndex[jsonMode[activeIndex] ? `node:${activeIndex}:json` : `node:${activeIndex}`] : undefined,
+      editors: editorsNow,
+      activeEditor: activeIndex >= 0 ? editorsNow[jsonMode[activeIndex] ? `node:${activeIndex}:json` : `node:${activeIndex}`] : undefined,
       setDocument: (next: string) => onChange(next),
       getDocument: () => text,
     });
@@ -451,7 +465,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                     // already the document's (it committed as I typed) and is dropped with the view, so
                     // the JSON I see next is the node's — SQL edits included. An invalid one stays (R16).
                     if (!(activeIndex in jsonErrors)) dropDraft(activeIndex);
-                    delete editors.current[`${String(nodes[activeIndex]?.label)}:json`];
+                    delete byLabel.current[`${nodes[activeIndex]?.label}:json`];
                     setJsonMode((m) => ({ ...m, [activeIndex]: false }));
                   }}
                   data-testid="compose-mode-sql"
@@ -622,7 +636,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                   language="json"
                   defaultValue={drafts[i] ?? nodeTabJson(node, doc!)}
                   onChange={(next) => setNodeJson(i, next ?? "")}
-                  onMount={(editor) => expose(String(node.label), "json", editor)}
+                  onMount={(editor) => expose(i, String(node.label), "json", editor)}
                   theme="vs-dark"
                   options={monacoOptions}
                 />
@@ -632,7 +646,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                 language={isQueryNode(node) ? "sql" : "json"}
                 value={isQueryNode(node) ? node.sql : (drafts[i] ?? nodeTabJson(node, doc!))}
                 onChange={(next) => (isQueryNode(node) ? setNodeSql(i, next) : setNodeJson(i, next ?? ""))}
-                onMount={(editor) => expose(String(node.label), "sql", editor)}
+                onMount={(editor) => expose(i, String(node.label), "sql", editor)}
                 // Monaco keeps one model per path: a node's model follows its LABEL (stable under
                 // removals, new after a rename), and every model dies with this editor (below).
                 path={`compose-node-${String(node.label)}`}

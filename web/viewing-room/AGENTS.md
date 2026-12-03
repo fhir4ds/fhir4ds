@@ -135,6 +135,16 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   `.vite-temp` THROUGH the symlink. Use a temporary config with a private `cacheDir`, vitest with
   `--configLoader native`, vite with `--configLoader runner` (the native loader cannot import
   `vite.config.ts`: it imports the `Plugin` type without `type`); delete the temp configs before committing.
+- **The pane's editors are keyed by node LABEL, published by node INDEX** (`ComposeEditor.tsx`:
+  `byLabel` + `editors.current`). An index-only map handed out a REMOVED node's disposed editor after a
+  node was deleted, so a write through `__vrComposeEditors` went nowhere (silently) — found by the
+  Cleanroom's journeys once it adopted the pane (T4c). Mounts write both keys (`expose`), every render
+  re-derives the index keys and drops the ones whose node is gone. `window.__vrComposeEditors` stays the
+  same LIVE object, so a mount is visible before the next render (the journeys' `editorReady`).
+- The pane's horizontal boundary carries `compose-splitter splitter-horizontal` and NOT the bare
+  `splitter` class: an app's own `.splitter` rule is its DIVIDER (the Cleanroom's is vertical with a
+  480 px min-height, which sized this boundary into a column). This app's `.splitter` declarations are
+  identical to the package's, so nothing changes here.
 - The committed snapshot (`web/website/static/viewing-room-app`) is rebuilt ONLY with
   `scripts/deploy_viewing_room_app.sh`, and the chunk that spawns the worker is NOT a fixed
   filename (`main-*.js` in 0.0.27, `App-*.js` since the composer): Vite hashes every chunk, so

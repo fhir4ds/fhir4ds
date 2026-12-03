@@ -93,6 +93,32 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
 
 ## Composition canvas (2026-12-01 → Amendment 4 "one canvas", FEATURE_SQLQUERY_COMPOSITION_BROWSER)
 
+- **0.0.28 (R21/R24): the node surface is the SHARED pane — `web/compose-ui`, the viewing room's own.**
+  `SqlQueryPane.tsx` is DELETED; `src/components/ComposerPane.tsx` is a HOST (no second implementation)
+  that mounts `ComposePane` from `@fhir4ds/compose-ui` with **no `tabs` slot** (R24: the nodes are rows of
+  the Views drawer; the main area repeats no tab strip). Everything about the SELECTED node is shared:
+  the bar (table name, the Cleanroom's per-View source selector as `nodeBarExtra`, SQL | JSON over
+  Monaco, the dependency picker + R22 badges, Export), the code | output split with MEASURED limits, the
+  notice block above the table (`compose-notice`, one row per diagnostic: severity · code — message),
+  the SQL tab with "How this ran", the footer `compose-status`. The host keeps what is the app's: the
+  document text ⇄ the stored entry, the debounce + serial queue, Ctrl/Cmd+Enter, the transport
+  (`lib/composeRun.ts::runComposerNode`) and "Add Query from Library…" (`openJsonFor` →
+  `pane.openJson()`). **The pane's test hooks** (both apps use the same ones): it publishes `__crComposeEditors`
+  (`node:<i>` / `node:<i>:json`), `__crComposeActiveEditor`, `__crComposeSetDocument`,
+  `__crComposeDocument`; journeys type through those (there is no textarea).
+- **The Views drawer's node rows are a LISTBOX (T4c a11y).** One composition's rows are wrapped in
+  `role="listbox"` named "Nodes of this composition" (`ComposeNodeList`, NavRail), each row an
+  `role="option"` with `aria-selected` on the open one; ArrowUp/ArrowDown walk the options, Enter/Space
+  opens, Escape leaves the list. They were `role="tab"` rows with no tablist ancestor (invalid ARIA —
+  the strip they belonged to is gone). Journey 42 pins it.
+- **The classic View pane shares the results chrome:** `ViewOutput.tsx` renders the package's
+  `ComposeNotice` + `ResultsTable` (`testId="view-table"`, `cellClassName` keeps the run-to-run diff
+  cells). Its waiting/loading/empty states (R20) stay the app's.
+- **One gotcha that cost a debugging session:** the pane's editors are keyed by node LABEL internally and
+  re-published under the current INDICES; an index-only map kept handing out a REMOVED node's disposed
+  editor, so a write went nowhere (silently). If you touch `ComposeEditor`, keep both halves.
+
+
 - **UI vocabulary (owner ruling, Amendment 4):** the user-visible strings say **View** and **Query** only —
   the nav sublabel (`lib/navSections.ts` `compositionSublabel`: "Composition · 2 Views · 1 Query"), status
   notes, default names, the View pane's form messages, the nav buttons' titles. The
@@ -100,7 +126,7 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   these notes. `journey-compose` CR-1 pins the composer chrome. (Below, "SQLQuery" names the spec artifact
   and the code identifiers, not a label.)
 - **Doctrine, restated:** the Views drawer's *Views* (ViewDefinitions) run over MeasureReports ONLY
-  (`ViewPane.tsx`) — unchanged. A *composition* (`SqlQueryPane.tsx`, entry `kind: "sqlquery"`) is a SEPARATE
+  (`ViewPane.tsx`) — unchanged. A *composition* (`ComposerPane.tsx`, entry `kind: "sqlquery"`) is a SEPARATE
   kind in the same drawer. Every view STATES its source
   (`dataset` = the loaded `resources` table, `measureReports` = the CQL's output); the tab
   and bar say which; the doctrine line above the tabs states the rule. Nothing in the composition path is
