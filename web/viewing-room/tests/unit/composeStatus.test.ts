@@ -46,13 +46,25 @@ describe("composeStatus", () => {
     expect(statusLine(ok({ kind: "query", label: "summary" }, 1, null), null)).toBe("Query summary · 1 row · ran ");
   });
 
-  it("the failed forms name the kind and the label", () => {
-    expect(statusLine(failed({ kind: "view", label: "patients" }), null)).toBe(`View patients ${COULD_NOT_RUN}`);
-    expect(statusLine(failed({ kind: "query", label: "adults" }), null)).toBe("Query adults could not run — see Diagnostics");
+  it("the failed forms name the kind and the label, with no pointer by default (Amendment 5, R11: the viewing room has no Diagnostics tab)", () => {
+    expect(COULD_NOT_RUN).toBe("could not run");
+    expect(statusLine(failed({ kind: "view", label: "patients" }), null)).toBe("View patients could not run");
+    expect(statusLine(failed({ kind: "query", label: "adults" }), null)).toBe("Query adults could not run");
     expect(statusLine(failed({ kind: "view", label: "x" }), { ...patients, rowCount: 0 })).toBe(
-      "View x could not run — see Diagnostics. The table shows 0 rows from the last successful run of View patients.",
+      "View x could not run. The table shows 0 rows from the last successful run of View patients.",
     );
     expect(statusLine({ node: null, ok: false, elapsedMs: null }, null)).toBe(NO_NODES);
+  });
+
+  it("the pointer is the app's to pass: the Cleanroom still has a Diagnostics tab, the viewing room does not", () => {
+    const pointer = " — see Diagnostics";
+    expect(statusLine(failed({ kind: "query", label: "adults" }), null, pointer)).toBe("Query adults could not run — see Diagnostics");
+    expect(statusLine(failed({ kind: "view", label: "x" }), patients, pointer)).toBe(
+      "View x could not run — see Diagnostics. The table shows 66 rows from the last successful run of View patients.",
+    );
+    // An empty pointer is the default: never a dangling dash.
+    for (const line of [statusLine(failed({ kind: "query", label: "adults" }), null, ""), statusLine(failed({ kind: "query", label: "adults" }), patients, "")])
+      expect(line).not.toContain("—");
   });
 
   it("the stale sentence names the earlier run's kind", () => {
@@ -61,7 +73,7 @@ describe("composeStatus", () => {
       "The table shows 1 row from the last successful run of Query adults.",
     );
     expect(statusLine(failed({ kind: "query", label: "adults" }), patients)).toBe(
-      "Query adults could not run — see Diagnostics. The table shows 66 rows from the last successful run of View patients.",
+      "Query adults could not run. The table shows 66 rows from the last successful run of View patients.",
     );
   });
 

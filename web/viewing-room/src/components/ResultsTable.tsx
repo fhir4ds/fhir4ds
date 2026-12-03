@@ -1,6 +1,7 @@
 /**
  * Results table: NULL chips, JSON-array rendering for collection columns,
- * 0-row hint naming ViewDefinition.resource filtering (design §4).
+ * 0-row hint naming ViewDefinition.resource filtering (design §4). No
+ * resource summary here (Amendment 5, R8): the row count is the row count.
  */
 
 interface Props {
@@ -8,7 +9,6 @@ interface Props {
   rows: Array<Record<string, unknown>>;
   ranAt: number | null;
   vdResource: string | null;
-  loadedTypes: string;
 }
 
 function Cell({ value }: { value: unknown }) {
@@ -24,23 +24,20 @@ function Cell({ value }: { value: unknown }) {
   return <span>{String(value)}</span>;
 }
 
-export function ResultsTable({ columns, rows, ranAt, vdResource, loadedTypes }: Props) {
+export function ResultsTable({ columns, rows, ranAt, vdResource }: Props) {
   if (!ranAt) {
     return <div className="empty-hint">Run the view to see results.</div>;
   }
-  const rowTypes = [...new Set(rows.map((r) => (typeof r.resourceType === "string" ? r.resourceType : null)).filter(Boolean))] as string[];
-  const shownTypes = rows.length ? rowTypes.join(", ") : loadedTypes;
   return (
     <div className="table-wrap" data-testid="output-table">
       <div className="row-count">
         {rows.length} row{rows.length === 1 ? "" : "s"}
-        {shownTypes ? ` · types: ${shownTypes}` : ""}
       </div>
       {rows.length === 0 ? (
         <div className="empty-hint" data-testid="empty-hint">
-          0 rows — resources filtered by the View's resource
+          0 rows — no resource matches the View's resource
           {vdResource ? `="${vdResource}"` : ""}
-          {shownTypes ? ` (loaded: ${shownTypes})` : " or empty collections"}.
+          , or the collections it selects are empty.
         </div>
       ) : (
         <table className="results">

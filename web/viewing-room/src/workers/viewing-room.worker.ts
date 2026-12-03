@@ -1,6 +1,7 @@
 /**
  * Viewing Room worker: owns Pyodide (pure-Python viewdef engine) and
- * DuckDB-WASM (fhirpath extension only).
+ * DuckDB-WASM (fhirpath extension only). ONE operation: compose_sqlquery
+ * (Generate in Pyodide, Create and Execute on DuckDB-WASM), step by step.
  *
  * EXACT-SQL DOCTRINE: the SQL emitted by the Pyodide viewdef generator is
  * executed VERBATIM on duckdb-wasm — no rewriting anywhere.
@@ -16,13 +17,12 @@ import { VIEWING_ROOM_SOURCE_TABLE, composeTargetOfNode, readNodeTarget } from "
 import {
   composeNodeDependencies,
   composeNodeLibrary,
-  isComposeDocument,
   isViewDefinitionResource,
   validateComposeDocument,
   type ComposeDocument,
   type ComposeNode,
 } from "../lib/compose";
-import { engineGeneration, queryTable, runRaw, srcStagingStatements, stageAndRunFlat } from "../lib/executor";
+import { engineGeneration, queryTable, runRaw, srcStagingStatements } from "../lib/executor";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
@@ -86,7 +86,8 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
 
   // SQLQuery composition (explicit operation): GENERATE in Pyodide (text
   // only), CREATE on DuckDB-WASM, EXECUTE the body — each a reported step.
-  if (msg.type === "compose_sqlquery") {
+  if (msg.type !== "compose_sqlquery") throw new Error(`viewing-room worker: unknown request type ${String((msg as WorkerRequest).type)}`);
+  {
     // The target is checked here, at the worker boundary, against the document it runs.
     const target = readNodeTarget(msg.target, msg.compose.nodes.length);
     if (typeof target === "string") {
@@ -100,76 +101,7 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
     const envelope = await composeAndRun(msg.compose, msg.resources, msg.stop_after, msg.composition_id, target);
     return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
   }
-  // A compose document sent through the legacy path runs its LAST node (a
-  // migrated composition's former SQLQuery is its last node).
-  if (isComposeDocument(msg.view_definition)) {
-    const envelope = await composeAndRun(msg.view_definition, msg.resources, "execute", "adhoc", { kind: "node", index: msg.view_definition.nodes.length - 1 });
-    return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
   }
-
-  // SQLQuery Library resource: execute its SQL over the composed OMOP views
-  // (all library views materialized as setup DDL first).
-  if (msg.view_definition?.resourceType === "Library") {
-    const gen = await generateLibrarySql(msg.view_definition, msg.setup_sql ?? []);
-    if (!gen.ok) {
-      return {
-        id: msg.id,
-        type: msg.type,
-        ok: true,
-        envelope: JSON.stringify({
-          schema: 1,
-          ok: false,
-          diagnostics: gen.diagnostics,
-        }),
-      } as WorkerResponse;
-    }
-    // Live composition: when the sample ships no setup DDL, derive the
-    // OMOP view family from the WHEEL's library on every run (text-only in
-    // Pyodide; DDL executes on DuckDB-WASM after staging). Editing the
-    // Library SQL — or any upstream engine change — can never leave a
-    // stale composition snapshot behind.
-    const needsComposition = !(gen.setup_sql && gen.setup_sql.length);
-    const envelope = needsComposition && /\bomop\./i.test(gen.sql ?? "")
-      ? await stageAndRunFlat(gen.sql!, msg.resources, [], deriveCompositionDdl)
-      : await stageAndRunFlat(gen.sql!, msg.resources, gen.setup_sql);
-    return {
-      id: msg.id,
-      type: msg.type,
-      ok: true,
-      envelope: JSON.stringify(envelope),
-    } as WorkerResponse;
-  }
-
-  // flatten_view is the single capability (S1)
-  const gen = await generateViewSql(msg.view_definition);
-  if (!gen.ok) {
-    return {
-      id: msg.id,
-      type: msg.type,
-      ok: true,
-      envelope: JSON.stringify({
-        schema: 1,
-        ok: false,
-        diagnostics: gen.diagnostics,
-      }),
-    } as WorkerResponse;
-  }
-  const envelope = await stageAndRunFlat(gen.sql!, msg.resources, gen.setup_sql);
-  return {
-    id: msg.id,
-    type: msg.type,
-    ok: true,
-    envelope: JSON.stringify(envelope),
-  } as WorkerResponse;
-}
-
-interface ViewSqlResult {
-  ok: boolean;
-  sql: string | null;
-  setup_sql?: string[];
-  diagnostics: Array<Record<string, unknown>> | null;
-}
-
 /** Hand a Python snippet plus its globals to Pyodide; returns its last expression. */
 const runPython: RunPython = (code, globals) => {
   for (const [key, value] of Object.entries(globals)) pyodide.globals.set(key, value);
@@ -269,150 +201,6 @@ async function composeAndRun(
       location: { start_line: w.line, end_line: w.line },
     }),
   });
-}
-
-async function generateLibrarySql(
-  library: Record<string, unknown>,
-  setupSql: string[],
-): Promise<ViewSqlResult> {
-  await waitForBoot();
-  pyodide.globals.set("__lib_json", JSON.stringify(library));
-  pyodide.globals.set("__setup_json", JSON.stringify(setupSql));
-  const out: string = pyodide.runPython(`
-import json
-from pathlib import Path
-import fhir4ds.viewdef as _v
-
-try:
-    from fhir4ds.sqlquery.parser import parse_library
-    lib = parse_library(json.loads(__lib_json))
-    # Content selection is the planner's (desktop prefers
-    # application/sql;dialect=duckdb) — never the adapter's (INV-1).
-    from fhir4ds.sqlquery import select_best_content
-
-    sql = select_best_content(lib.content).data
-
-    # Setup DDL ships WITH the sample (setup.sql, generated at build time
-    # via the composition runner) — no Pyodide-side composition at runtime
-    # (the in-Pyodide duckdb execution proved too heavy and crashed the
-    # worker). The App passes it through __setup_json.
-    setup_sql = json.loads(__setup_json)
-    result = {"ok": True, "sql": sql, "setup_sql": setup_sql}
-except Exception as exc:
-    from fhir4ds.operations.errors import diagnostic_from_exception
-    diag = diagnostic_from_exception(exc, context="sqlquery_library")
-    result = {"ok": False, "diagnostics": [diag.to_dict()]}
-json.dumps(result)
-`);
-  return JSON.parse(out) as ViewSqlResult;
-}
-
-/**
- * LIVE composition DDL derivation for SQLQuery samples.
- *
- * Phase 1 (Pyodide, TEXT ONLY): load the wheel's OMOP composition
- * manifest, plan the DDL steps and generate every view's SQL. Phase 2
- * (DuckDB-WASM): create the plain views and introspect their columns.
- * Phase 3 (Pyodide, TEXT ONLY): render the remaining DDL (union views
- * and projection wrappers) given the columns. Pyodide never executes
- * SQL — the earlier attempt to compose on a Pyodide-side duckdb
- * connection hung the worker.
- */
-async function deriveCompositionDdl(): Promise<string[]> {
-  await waitForBoot();
-  const phase1: string = pyodide.runPython(`
-import json
-from pathlib import Path
-import fhir4ds.viewdef as _vd_pkg
-from fhir4ds.viewdef.runner import build_composition_plan, render_view_sqls
-
-_manifest = str(Path(_vd_pkg.__file__).parent / "resources" / "omop" / "manifest.json")
-_plan = build_composition_plan(_manifest)
-_views = render_view_sqls(_plan, Path(_manifest).parent, "__vd_src")
-json.dumps({"plan": _plan, "views": _views})
-`);
-  const { plan, views } = JSON.parse(phase1) as {
-    plan: { schema: string; steps: unknown[] };
-    views: Array<{ name: string; table_sql: string; sql: string }>;
-  };
-
-  await runRaw(`CREATE SCHEMA IF NOT EXISTS "${plan.schema}"`);
-  const columns: Record<string, string[]> = {};
-  const sqls: Record<string, string> = {};
-  for (const v of views) {
-    await runRaw(`CREATE OR REPLACE VIEW ${v.table_sql} AS\n${v.sql}`);
-    const probe = (await runRaw(`SELECT * FROM ${v.table_sql} LIMIT 0`)) as {
-      schema: { fields: Array<{ name: string }> };
-    };
-    columns[v.name] = probe.schema.fields.map((f) => f.name);
-    sqls[v.name] = v.sql;
-  }
-
-  pyodide.globals.set("__plan_json", JSON.stringify(plan));
-  pyodide.globals.set("__columns_json", JSON.stringify(columns));
-  pyodide.globals.set("__sqls_json", JSON.stringify(sqls));
-  const phase3: string = pyodide.runPython(`
-import json
-from fhir4ds.viewdef.runner import render_composition_ddl
-json.dumps(render_composition_ddl(
-    json.loads(__plan_json),
-    json.loads(__columns_json),
-    sql_by_view=json.loads(__sqls_json),
-))
-`);
-  return JSON.parse(phase3) as string[];
-}
-
-async function generateViewSql(
-  viewDefinition: Record<string, unknown>,
-): Promise<ViewSqlResult> {
-  await waitForBoot();
-  pyodide.globals.set("__vd_json", JSON.stringify(viewDefinition));
-  const out: string = pyodide.runPython(`
-import json
-from fhir4ds.viewdef.parser import parse_view_definition
-from fhir4ds.viewdef.generator import SQLGenerator
-
-try:
-    vd = parse_view_definition(json.loads(__vd_json))
-    gen = SQLGenerator(source_table="__vd_src")
-    sql = gen.generate(vd)
-    # View-target joins (rev 2): inline each referenced library view as a
-    # CTE (the spec allows materialize-or-inline). The conceptmap library
-    # VD flattens monolithic ConceptMap resources staged in __vd_src.
-    setup_sql = []
-    view_targets = sorted({j.view for j in vd.joins if j.view})
-    if view_targets:
-        from pathlib import Path
-        import fhir4ds.viewdef as _v
-        omop_dir = Path(_v.__file__).parent / "resources" / "omop"
-        schema = gen.view_schema or "omop"
-        ctes = ['CREATE SCHEMA IF NOT EXISTS "' + schema + '"']
-        for vt in view_targets:
-            stem = next((s for s in json.load(open(omop_dir / "manifest.json"))["views"]
-                         if s.replace("-view", "").replace("-", "_") == vt
-                         or s == vt or s.replace(".json", "") == vt), None)
-            if stem is None:
-                # try by VD name match against each library VD
-                for f in omop_dir.glob("*-view.json"):
-                    cand = json.load(open(f))
-                    if cand.get("name") == vt:
-                        stem = f.name.replace(".json", "")
-                        break
-            if stem is not None:
-                tvd = parse_view_definition(json.load(open(omop_dir / (stem + ".json"))))
-                tgen = SQLGenerator(source_table="__vd_src")
-                tgen.view_schema = schema
-                tsql = tgen.generate(tvd)
-                ctes.append('CREATE OR REPLACE VIEW "' + schema + '"."' + vt + '" AS\\n' + tsql)
-    result = {"ok": True, "sql": sql, "setup_sql": ctes if view_targets else []}
-except Exception as exc:
-    from fhir4ds.operations.errors import diagnostic_from_exception
-    diag = diagnostic_from_exception(exc, context="flatten_view")
-    result = {"ok": False, "diagnostics": [diag.to_dict()]}
-json.dumps(result)
-`);
-  return JSON.parse(out) as ViewSqlResult;
 }
 
 async function boot(): Promise<WorkerResponse> {

@@ -207,11 +207,48 @@ body,
   min-height: 0;
 }
 
+.output-tabs {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+
+/* The output strip: the same four rules as the composer strip (R10); the panel it joins is .output-body. */
+.output-tabs .tab-strip {
+  border: none;
+  padding: 6px 6px 0;
+  gap: 2px;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.output-tabs .tab-strip button {
+  position: relative;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: none;
+  padding: 5px 10px;
+}
+
+.output-tabs .tab-strip button.active {
+  background: var(--bg-panel);
+  border-color: var(--border);
+  color: var(--text);
+  padding-bottom: 6px;
+}
+
+.output-tabs .tab-strip button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  z-index: 1;
+}
+
 .output-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
   padding: 8px;
+  background: var(--bg-panel);
 }
 
 .table-wrap {
@@ -286,26 +323,46 @@ pre.sql-view {
 }
 
 /* ---------- diagnostics ---------- */
+/* ---------- The notice block in the results (Amendment 5, R11) ---------- */
+/* Errors and warnings of the last run, above the table. Each row is the
+   Cleanroom's shape — severity, then the message — in a card whose left
+   border is the severity's colour (red: error; amber: warning). */
+.compose-notice {
+  flex: none;
+  margin-bottom: 8px;
+}
+
+.compose-notice-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--err);
+  margin-bottom: 6px;
+}
+
+.compose-notice[data-testid][role="status"] .compose-notice-heading {
+  color: var(--warn);
+}
+
+.compose-notice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
 .diagnostic-card {
   border: 1px solid var(--border);
   border-left: 3px solid var(--err);
   border-radius: 6px;
-  padding: 10px 12px;
-  margin-bottom: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
   background: var(--bg-elevated);
-}
-
-.diagnostic-card .diag-code {
-  font-family: ui-monospace, monospace;
-  font-size: 11px;
-  color: var(--err);
-}
-
-.diagnostic-card .diag-message {
-  margin-top: 4px;
-  font-size: 13px;
+  font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.diagnostic-card.compose-notice-warning {
+  border-left-color: var(--warn);
 }
 
 /* ---------- boot overlay ---------- */
@@ -447,12 +504,6 @@ select:focus-visible,
   overflow: auto;
   padding: 10px;
   font-size: 12px;
-}
-
-.resource-viewer-summary {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-bottom: 8px;
 }
 
 .resource-viewer-tree {
@@ -615,10 +666,20 @@ details[open] > summary > .tree-caret::before {
   background: rgba(30, 64, 175, 0.32);
 }
 
-/* ---------- SQLQuery composition editor ---------- */
+/* ---------- Composition editor ---------- */
+/* The composer is a bordered box (Amendment 5, R10): its tab strip's bottom
+   edge is the panel's top edge. The join is painted INSIDE the strip — an
+   inset shadow, above the background and below the content — because the
+   strip clips its own overflow (`overflow-x: auto`, §6.9 d), so anything
+   painted outside it would be cut. The ACTIVE tab covers that line with its
+   own opaque background and one extra pixel of padding: it reads as joined
+   to the node bar below (the same `--bg-panel`). */
 .editor-container[data-testid="compose-editor"] {
   display: flex;
   flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
 }
 
 .compose-toolbar {
@@ -627,15 +688,40 @@ details[open] > summary > .tree-caret::before {
   justify-content: space-between;
   gap: 8px;
   flex: none;
-  border-bottom: 1px solid var(--border);
+  border-bottom: none;
   background: var(--bg-panel);
 }
 
 .compose-toolbar .tab-strip {
-  border-bottom: none;
+  border: none;
   flex: 1;
   min-width: 0;
   overflow-x: auto;
+  padding: 6px 6px 0;
+  gap: 2px;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.compose-toolbar .tab-strip button {
+  position: relative;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: none;
+  padding: 5px 10px;
+}
+
+.compose-toolbar .tab-strip button.active {
+  background: var(--bg-panel);
+  border-color: var(--border);
+  color: var(--text);
+  padding-bottom: 6px; /* +1px over the strip's line: the tab's own background covers it */
+}
+
+.compose-toolbar .tab-strip button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px; /* inset: the strip's clip box cannot cut it */
+  z-index: 1;
 }
 
 /* ---------- Tab kinds, the "+" menu, "Depends on" (plan §6.8 b–d, §6.9 d–e) ---------- */
@@ -805,20 +891,6 @@ button.compose-mode-button {
 button.compose-mode-button[aria-pressed="true"] {
   background: var(--accent-soft);
   color: var(--text);
-}
-
-/* A Query's JSON editor opens under its SQL editor: the same node, two views of it. */
-.compose-editor-pane:has(> .compose-json-pane) > section {
-  height: 50%;
-}
-
-.compose-json-pane {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 50%;
-  border-top: 1px solid var(--border);
 }
 
 .compose-label-problem {
@@ -1017,12 +1089,39 @@ button.compose-export:hover {
   color: var(--text-muted);
 }
 
+/* The steps are collapsed rows (Amendment 5): the header line is the <summary>. */
 .compose-run-step {
   padding: 2px 0;
   font-family: var(--mono, monospace);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.compose-run-step > summary {
+  cursor: pointer;
+  list-style: revert;
+}
+
+.compose-run-step[open] > summary {
+  color: var(--text);
+}
+
+.compose-create-sql-row {
+  margin-left: 14px;
+}
+
+.compose-create-sql-row > summary {
+  cursor: pointer;
+  list-style: revert;
+}
+
+.compose-create-sql-row[open] > summary {
+  color: var(--text);
+}
+
+.compose-create-list {
+  margin-left: 14px;
 }
 
 .compose-run-step[data-status="failed"] {

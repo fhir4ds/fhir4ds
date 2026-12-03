@@ -1,9 +1,9 @@
 /**
  * Typed client for the Viewing Room worker (main-thread side).
- * Auto-boots on first flatten call; boot status observable for the UI.
+ * Boot status is observable for the UI; every run is `composeSqlquery` (Amendment 5: no flatten path).
  */
 
-import type { CapabilityResponse, ComposeCapability, ComposeStepsEnvelope, FlattenEnvelope, WorkerResponse } from "./protocol";
+import type { CapabilityResponse, ComposeCapability, ComposeStepsEnvelope, WorkerResponse } from "./protocol";
 import type { ComposeDocument } from "../../../shared/compose/composeDocument";
 import { thrownRun } from "../../../shared/compose/composeReport";
 import { composeTargetOfNode, type NodeTarget } from "./protocol";
@@ -84,32 +84,6 @@ export function boot(): Promise<WorkerResponse> {
     pending.set(id, { resolve, reject });
     w.postMessage({ id, type: "boot" });
   });
-}
-
-/** Parse + generate + execute a ViewDefinition against staged resources. */
-export async function flattenView(
-  viewDefinition: Record<string, unknown>,
-  resources: Array<Record<string, unknown>>,
-  setupSql?: string[],
-): Promise<FlattenEnvelope> {
-  const w = ensureWorker();
-  if (bootStatus.phase === "idle") {
-    void boot(); // start boot; flatten waits for it in the worker
-  }
-  const id = nextId++;
-  const resp = await new Promise<WorkerResponse>((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    w.postMessage({ id, type: "flatten_view", view_definition: viewDefinition, resources, setup_sql: setupSql });
-  });
-  const cap = resp as { ok: boolean; envelope?: string; error?: string };
-  if (!cap.ok || !cap.envelope) {
-    return {
-      schema: 1,
-      ok: false,
-      diagnostics: [{ code: "worker_error", message: cap.error ?? "no envelope" }],
-    };
-  }
-  return JSON.parse(cap.envelope) as FlattenEnvelope;
 }
 
 /**

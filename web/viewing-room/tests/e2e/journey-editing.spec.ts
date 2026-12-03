@@ -43,17 +43,19 @@ test("journey: invalid VD shows typed diagnostics, never a blank screen", async 
   // Break the VD structurally (missing select): auto-recalc surfaces typed
   // diagnostics within the debounce window.
   await setVdEditor(page, JSON.stringify({ resource: "Patient" }));
-  // The canvas keeps me on my tab and the footer says the View could not run — the cause is in Diagnostics.
-  await expect(page.getByTestId("compose-status-line")).toHaveText(/^View view could not run — see Diagnostics/, { timeout: 15_000 });
-  await page.getByRole("tab", { name: /Diagnostics/ }).click();
-  const list = page.getByTestId("diagnostics-list");
-  await expect(list).toBeVisible();
-  await expect(list.locator(".diagnostic-card").first()).toBeVisible();
-  await expect(list).toContainText(/select/i);
+  // The canvas keeps me on my tab, the footer says the View could not run, and the cause is in the
+  // results — a notice above the table (no Diagnostics tab: Amendment 5, R11).
+  await expect(page.getByTestId("compose-status-line")).toHaveText(/^View view could not run/, { timeout: 15_000 });
+  const notice = page.getByTestId("compose-notice");
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveAttribute("role", "alert");
+  await expect(notice).toContainText("View view");
+  await expect(notice).toContainText(/select/i);
+  await expect(page.getByRole("tab", { name: /Diagnostics/ })).toHaveCount(0);
+  expect(await page.locator("#vr-tab-table").getAttribute("aria-selected")).toBe("true");
   await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35);
 
   // Non-JSON text: the node's editor says so inline and commits nothing (still not a blank screen).
-  await page.getByRole("tab", { name: /Output table/ }).click();
   await setVdEditor(page, "not json at all {");
   await expect(page.getByTestId("compose-json-error")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("compose-json-error")).toContainText("Not valid JSON");
@@ -78,5 +80,6 @@ test("journey: wrong-resourceType input yields the 0-rows hint", async ({ page }
   const hint = page.getByTestId("empty-hint");
   await expect(hint).toBeVisible({ timeout: 15_000 });
   await expect(hint).toContainText('the View\'s resource="Patient');
-  await expect(hint).toContainText("Observation");
+  // R8 (Amendment 5): the hint names no loaded types — "(loaded: Observation)" is gone.
+  await expect(hint).not.toContainText("loaded");
 });

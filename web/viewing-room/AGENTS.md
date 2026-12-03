@@ -10,29 +10,42 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   is a **View** or a **Query** and nothing else. **UI vocabulary (owner ruling, Amendment 4):** no user-visible
   string of this app says SQLQuery / SQLView / ViewDefinition — not the composer, the gallery names and
   descriptions (`lib/samples.ts`: "OMOP Person (Query)", "Screening evidence: five Views and a Query"), the
-  0-rows hint, the pane header or a refusal reason. Those words remain only where they are DATA or the
+  0-rows hint or a refusal reason. Those words remain only where they are DATA or the
   spec's own names: exported files (`composeNodeBundle`), canonical/profile URLs, identifiers, the planner's
-  error TYPE in Diagnostics (`SQLQueryCycleError`), and developer docs/comments. Checked by grep on
+  error TYPE in the results notice (`SQLQueryCycleError`), and developer docs/comments. Checked by grep on
   2026-12-02; `journey-compose` pins the composer chrome. There is no primary: the ACTIVE TAB is the node that runs, by
   itself — a tab change and an edit both go through the app's 800 ms debounce (`App.tsx`); Cmd/Ctrl+Enter
-  is the explicit re-run (a failure then opens Diagnostics). Runs are never cancelled: the worker serves
+  is the explicit re-run (it lands on the output table, where an error's notice block is). Runs are never cancelled: the worker serves
   them in order, `running` stays true from the first SCHEDULED run to the last completed one (the
   "recalculating…" badge).
-- **Every non-Library document opens on the canvas**: `loadSample`/`doRun` lift a single ViewDefinition
-  (or a persisted `compose: 1` document) through `migrateComposeDocument`; a lifted sample's one node is
-  labelled `view` (or the ViewDefinition's `name` when it is a sql-name) and the rows are the flattened
-  path's (gallery counts unchanged). Only the 3 OMOP SQLQuery Libraries keep the single JSON editor
-  (their views come from the wheel's manifest; bridged after v0.0.28). The last node is the one a
-  document opens on (a migrated composition's former SQLQuery is its last node).
+- **Every document opens on the canvas** (Amendment 5, R12): `loadSample`/`doRun` lift a single
+  ViewDefinition (or a persisted `compose: 1` document) through `migrateComposeDocument`; a lifted
+  sample's one node is labelled `view` (or the ViewDefinition's `name` when it is a sql-name). There is
+  NO other editor mode: the worker's manifest path (`flatten_view`, the Library branch,
+  `setupUrl`) is deleted, and text that is not a composition (a pasted Library included) is refused
+  `vd_not_a_document` before anything runs. The last node is the one a document opens on.
+- **The three OMOP Query samples are compositions too**: `public/samples/<slug>/compose.json`, written
+  by `scripts/build_omop_compose_samples.py` (`--check` exits 1 on drift) from the wheel SOURCE
+  `fhir4ds/viewdef/resources/omop` — N View nodes (the OMOP ViewDefinitions, incl. the View over the
+  loaded ConceptMap) + the sample's own SQL as ONE Query, `omop.<name>` rewritten to the label. The
+  script RAISES if the manifest gains a union, a projection or a join (no node design exists). Never
+  hand-edit those files. `fhir4ds/sqlquery/tests/test_omop_compose_samples.py` pins columns + row
+  multisets against the old manifest path on desktop DuckDB (8 / 464 / 524 rows). No package change.
 - **The run status is ONE line in the results footer** (`compose-status`, `role=status`, inside
   `#vr-panel-table`, grammar in `web/shared/compose/composeStatus.ts`): `View patients · 66 rows · ran
-  0.8 s` ("1 row"), `<Kind> <label> could not run — see Diagnostics`, and after a failure with rows on
-  screen `… see Diagnostics. The table shows N rows from the last successful run of View patients.` It
+  0.8 s` ("1 row"), `<Kind> <label> could not run`, and after a failure with rows on
+  screen `<Kind> <label> could not run. The table shows N rows from the last successful run of View patients.` It
   carries `data-run-seq` / `data-status` / `data-target` / `data-kind` / `data-running` — the journeys'
   only run signal. Nothing mechanical is on the editor surface (`compose-output-target`,
   `compose-stale-rows`, `compose-hint`, the run bar are gone); a failed run adds "Press Ctrl+Enter to
-  run again". The three steps and the counters are DETAIL in the Diagnostics tab ("How this ran"; a
-  failed Generate names the planner's error type there).
+  run again". **No Diagnostics tab and no composition header (Amendment 5, R9/R11):** every error and
+  warning of the last run is the notice block ABOVE the table (`compose-notice`, `role=alert` with an
+  error, `role=status` with warnings only; one row per diagnostic: severity · code — message; the
+  heading names the node). A clean run shows no block, and the words "No diagnostics" appear nowhere.
+  The three steps and the counters are three COLLAPSED steps in the SQL tab (`HowItRan.tsx`, "How this
+  ran"; a failed Generate names the planner's error type there). Tabs are bordered tabs joined to the
+  panel (R10); SQL | JSON mounts exactly ONE editor per Query tab (R13). The Cleanroom keeps its
+  Diagnostics tab until the port (owner's sequencing).
 - The worker builds the ACTIVE node's artifacts (`composeNodeLibrary` / `composeNodeDependencies`,
   `tables` for every View in the map) and hands the reducer `{kind:"view", index:0}` of a View's
   run-only Library or the SQLQuery target of a Query's. `composeSteps.ts` is unchanged except
@@ -61,7 +74,7 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   the composition is shown read-only and never shows an empty table. The guard in `App.tsx` `doRun`
   refuses unless `compose.ok` is AFFIRMATIVELY true (the initial sample auto-run fires before boot; the
   "run once when ready" effect re-fires it).
-- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-44 + 33b + 45; no journey presses a Run
+- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-52 + 33b + 47b; no journey presses a Run
   button — `nextRun(page, trigger)` waits on `data-run-seq`). They run on the COMMITTED wheel in
   `public/` (0.0.28 carries the planner); no local-wheel swap is needed. Before a release commit the
   committed wheel may lack the planner, and they are then red on a clean checkout by construction.

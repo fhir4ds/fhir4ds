@@ -13,26 +13,10 @@ export interface Diagnostic {
   location?: { start_line?: number | null; end_line?: number | null } | null;
 }
 
-export interface FlattenEnvelope {
-  schema: 1;
-  ok: boolean;
-  sql?: string;
-  columns?: string[];
-  rows?: Array<Record<string, unknown>>;
-  diagnostics?: Diagnostic[];
-}
-
 export type StopAfter = "generate" | "create" | "execute";
 
 export type WorkerRequest =
   | { id: number; type: "boot" }
-  | {
-      id: number;
-      type: "flatten_view";
-      view_definition: Record<string, unknown>;
-      resources: Array<Record<string, unknown>>;
-      setup_sql?: string[];
-    }
   | {
       /** Run a composition (feature plan §6.2, §6.7): `target` is the node
        * that runs — the tab the user is on, by index in `compose.nodes`.

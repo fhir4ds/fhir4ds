@@ -2,33 +2,36 @@
  * App: SQL-on-FHIR Viewing Room.
  *
  * Two-pane layout (design §4): left = FHIR RESOURCES (Editor|Browse tabs),
- * right = VIEWDEFINITION editor + output tabs (OUTPUT TABLE / SQL /
- * DIAGNOSTICS). Every document that is not an OMOP Library opens on the
- * composition canvas (plan §6.9 g, Amendment 4): a single-ViewDefinition
- * sample is lifted to a one-node composition, so every non-OMOP sample is
- * the same screen. No Run button for a composition (plan §6.8 a, Amendment
+ * right = the composition canvas + output tabs (OUTPUT TABLE / SQL). Every
+ * document opens on the composition canvas (plan §6.9 g, Amendment 4): a
+ * single-ViewDefinition sample is lifted to a one-node composition, so every
+ * sample is the same screen (Amendment 5, R12: the OMOP Query samples too).
+ * No Run button for a composition (plan §6.8 a, Amendment
  * 3): the ACTIVE TAB runs by itself — when it changes, and after an edit's
  * debounce; Cmd/Ctrl+Enter is the explicit re-run. Auto-run on sample load.
  * The run's status is one quiet line in the results footer (`compose-status`).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
-import { BootStatus, composeSqlquery, flattenView, onBootStatus } from "./lib/engineClient";
+import { BootStatus, composeSqlquery, onBootStatus } from "./lib/engineClient";
 import { boot as bootEngine } from "./lib/engineClient";
 import type { ComposeStepsEnvelope } from "../../shared/compose/composeSteps";
 import type { ViewKinds } from "../../shared/compose/composeReport";
 import { statusLine, type NodeKind, type NodeRef, type RowsFrom, type RunStatus } from "../../shared/compose/composeStatus";
-import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, resourceStats, sampleResourcesUrl, sampleUrl } from "./lib/samples";
+import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, sampleResourcesUrl, sampleUrl } from "./lib/samples";
 import { ResultsTable } from "./components/ResultsTable";
-import { DiagnosticsList } from "./components/DiagnosticsList";
+import { ComposeNotice } from "./components/ComposeNotice";
+import { HowItRan } from "./components/HowItRan";
 import { SqlView } from "./components/SqlView";
 import { ComposeEditor } from "./components/ComposeEditor";
 import { isQueryNode, migrateComposeDocument, serializeComposeDocument, type ComposeDocument } from "./lib/compose";
 import type { NodeTarget } from "./lib/protocol";
 import { ResourceDataViewer } from "./components/ResourceDataViewer";
 
-type OutputTab = "table" | "sql" | "diagnostics";
+/** Two output tabs (Amendment 5, R11): there is no Diagnostics tab — errors show in the results. */
+type OutputTab = "table" | "sql";
+const OUTPUT_TABS: OutputTab[] = ["table", "sql"];
 type ResourcesTab = "editor" | "browse";
 
 interface RunState {
@@ -74,12 +77,9 @@ const kindsOf = (doc: ComposeDocument): NodeKind[] => doc.nodes.map((n) => (isQu
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
-/** An OMOP SQLQuery Library: the one document that does NOT open on the canvas (its views come from the wheel's manifest; bridged after v0.0.28). */
-const isOmopLibrary = (value: unknown): boolean => typeof value === "object" && value !== null && (value as { resourceType?: unknown }).resourceType === "Library";
+type DocShape = { mode: "compose"; doc: ComposeDocument } | { mode: "unreadable" };
 
-type DocShape = { mode: "library" } | { mode: "compose"; doc: ComposeDocument } | { mode: "unreadable" };
-
-/** What the right-hand editor shows: read from the text alone. */
+/** The document the text holds: read from the text alone (the canvas is the only editor). */
 function shapeOf(text: string): DocShape {
   let parsed: unknown;
   try {
@@ -87,7 +87,6 @@ function shapeOf(text: string): DocShape {
   } catch {
     return { mode: "unreadable" };
   }
-  if (isOmopLibrary(parsed)) return { mode: "library" };
   const doc = migrateComposeDocument(parsed);
   return doc ? { mode: "compose", doc } : { mode: "unreadable" };
 }
@@ -108,16 +107,10 @@ export default function App() {
   sampleRef.current = sample;
   const [run, setRun] = useState<RunState>(EMPTY_RUN);
   const [outputTab, setOutputTab] = useState<OutputTab>("table");
-  const [sampleSetup, setSampleSetup] = useState<string[]>([]);
   const [resourcesTab, setResourcesTab] = useState<ResourcesTab>("browse");
-  // A composition (any number of Views and Queries) is edited on the canvas;
-  // only an OMOP Library keeps the single JSON editor. Unreadable = the text
-  // is not a document right now: keep the last known mode so a half-typed
-  // edit never swaps the editor out from under the cursor.
-  const shape = useMemo(() => shapeOf(vdText), [vdText]);
-  const lastComposeRef = useRef(true);
-  if (shape.mode !== "unreadable") lastComposeRef.current = shape.mode === "compose";
-  const composeMode = lastComposeRef.current;
+  // The canvas is the ONLY editor (Amendment 5, R12: no document has a
+  // single-editor mode any more). Text that is no document yet is the
+  // composer's to say, and a run refuses it before anything executes.
 
   const vdRef = useRef<string>("");
   vdRef.current = vdText;
@@ -136,10 +129,9 @@ export default function App() {
   // The last LOADED sample content (dirty-guard baseline).
   const loadedRef = useRef<{ vd: string; res: string }>({ vd: "", res: "" });
 
-  const loadSample = useCallback(async (s: Sample): Promise<{ vd: string; res: string; setup: string[] }> => {
+  const loadSample = useCallback(async (s: Sample): Promise<{ vd: string; res: string }> => {
     setSample(s);
-    const setupUrl = s.setupUrl ? sampleUrl(s.setupUrl) : null;
-    const [vd, res, setup] = await Promise.all([
+    const [vd, res] = await Promise.all([
       fetch(sampleUrl(s.vdUrl)).then((r) => {
         if (!r.ok) throw new Error(`sample VD fetch failed: ${s.vdUrl}`);
         return r.text();
@@ -148,25 +140,13 @@ export default function App() {
         if (!r.ok) throw new Error(`sample resources fetch failed: ${s.resourcesUrl}`);
         return r.text();
       }),
-      setupUrl
-        ? fetch(setupUrl).then((r) => {
-            if (!r.ok) throw new Error(`sample setup fetch failed: ${s.setupUrl}`);
-            return r.text();
-          })
-        : Promise.resolve(null),
     ]);
     const vdText = liftSample(vd);
     const resText = res.trimEnd() + "\n";
-    // setup.sql: build-time composition DDL; split on statement boundaries
-    // (';' line-terminated) for statement-wise wasm replay.
-    const setupStmts = setup
-      ? setup.split(/;\s*\n/).map((t) => t.trim()).filter((t) => t.length > 0)
-      : [];
     setVdText(vdText);
     setResourcesText(resText);
     loadedRef.current = { vd: vdText, res: resText };
-    setSampleSetup(setupStmts);
-    return { vd: vdText, res: resText, setup: setupStmts };
+    return { vd: vdText, res: resText };
   }, []);
 
   // Auto-load the default sample once (auto-run on sample load only).
@@ -180,7 +160,7 @@ export default function App() {
     loadSample(requestedSample(samples) ?? samples[0] ?? DEFAULT_SAMPLE)
       // Pass the loaded text EXPLICITLY: refs update on render, and the
       // post-promise microtask can run before React commits the new state.
-      .then((t) => void doRunRef.current?.(t.vd, t.res, t.setup))
+      .then((t) => void doRunRef.current?.(t.vd, t.res))
       .catch((e) => console.error("sample load failed", e));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -208,17 +188,18 @@ export default function App() {
     scheduled.current += 1;
     setRun((r) => (r.running ? r : { ...r, running: true }));
   }, []);
-  const doRun = useCallback(async (cause: RunCause, vdOverride?: string, resOverride?: string, setupOverride?: string[]) => {
+  const doRun = useCallback(async (cause: RunCause, vdOverride?: string, resOverride?: string) => {
     const vdTextNow = vdOverride ?? vdRef.current;
     const resTextNow = resOverride ?? resRef.current;
     scheduled.current = Math.max(0, scheduled.current - 1);
     outstanding.current += 1;
     setRun((r) => ({ ...r, running: true }));
     // Only an explicit run (Cmd/Ctrl+Enter, or loading a sample) moves the user
-    // to the rows or to Diagnostics: a run the tab or the text started must
-    // not pull the user out of what they were reading (§6.8 a).
-    const land = (ok: boolean) => {
-      if (cause === "explicit") setOutputTab(ok ? "table" : "diagnostics");
+    // to the rows — on success AND on failure: the error is the notice block
+    // above the table (R11), so that is where the cause is. A run the tab or
+    // the text started must not pull the user out of what they were reading (§6.8 a).
+    const land = (_ok: boolean) => {
+      if (cause === "explicit") setOutputTab("table");
     };
     try {
     const ranWith = { vd: vdTextNow, res: resTextNow };
@@ -251,11 +232,12 @@ export default function App() {
       return;
     }
     // A composition runs as three steps (Generate · Create · Execute) for
-    // the active tab's node — the steps are reported in Diagnostics.
-    // Everything else (an OMOP Library, or text that is no document) is one flatten.
-    const compose = isOmopLibrary(vd) ? null : migrateComposeDocument(vd);
-    if (!compose && !isOmopLibrary(vd)) {
-      refused("vd_not_a_document", "The text is neither an OMOP Library nor a composition (a View or a compose document).");
+    // the active tab's node — the steps are reported in the SQL tab ("How this ran").
+    // Text that is no document is refused before anything runs (a Library is
+    // not a document with nodes: its Views belong on the canvas as View nodes).
+    const compose = migrateComposeDocument(vd);
+    if (!compose) {
+      refused("vd_not_a_document", "The text is not a composition (a View or a compose document).");
       return;
     }
     if (compose) {
@@ -306,23 +288,6 @@ export default function App() {
       land(steps.ok);
       return;
     }
-    const env = await flattenView(vd as Record<string, unknown>, parsed.resources, setupOverride ?? sampleSetup);
-    setRun((r) => ({
-      running: true,
-      columns: env.ok ? (env.columns ?? []) : [],
-      rows: env.ok ? (env.rows ?? []) : [],
-      rowsFrom: env.ok ? { kind: "view", label: String((vd as { name?: unknown }).name ?? "View"), rowCount: (env.rows ?? []).length } : r.rowsFrom,
-      viewKinds: [],
-      status: null,
-      sql: env.sql ?? null,
-      diagnostics: env.diagnostics?.length ? env.diagnostics : null,
-      ranAt: Date.now(),
-      parsedResources: parsed.resources,
-      steps: null,
-      ranWith,
-      seq: r.seq + 1,
-    }));
-    land(env.ok);
     } finally {
       outstanding.current -= 1;
       setRun((r) => ({ ...r, running: outstanding.current > 0 || scheduled.current > 0 }));
@@ -330,8 +295,8 @@ export default function App() {
   }, []);
 
   /** A sample load replaces the whole document: it runs at once and shows its rows (as before). */
-  const doRunRef = useRef<((vd?: string, res?: string, setup?: string[]) => void) | null>(null);
-  doRunRef.current = (vd?, res?, setup?) => void doRun(vd === undefined ? "auto" : "explicit", vd, res, setup);
+  const doRunRef = useRef<((vd?: string, res?: string) => void) | null>(null);
+  doRunRef.current = (vd?, res?) => void doRun(vd === undefined ? "auto" : "explicit", vd, res);
 
   // AUTO-RECALC (Joel, S5): debounced auto-run on editor changes once the
   // engine is ready AND at least one run has happened (i.e. after the initial
@@ -376,7 +341,7 @@ export default function App() {
   }, [bootStatus.phase, run.ranAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cmd/Ctrl+Enter: the explicit re-run — always available, even when
-  // nothing changed; a failure opens Diagnostics.
+  // nothing changed; it lands on the output table, where an error shows.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -400,10 +365,6 @@ export default function App() {
     (autoRunArmed.current && run.ranAt !== null && run.ranWith !== null &&
       (vdText !== run.ranWith.vd || resourcesText !== run.ranWith.res));
 
-  // Loaded-type summary feeding the 0-row hint (the Browse tab's summary
-  // covers the pane-header role; the header itself was removed).
-  const stats = resourceStats(run.parsedResources ?? []);
-
   const activeResource = activeResourceOf(vdText, runTarget);
 
   // Dirty guard (Muse rec): switching samples with edited content asks first.
@@ -412,7 +373,7 @@ export default function App() {
   const selectSample = useCallback(
     (s: Sample) => {
       if (dirty && !window.confirm("Editors have unsaved edits — load sample anyway?")) return;
-      void loadSample(s).then((t) => doRunRef.current?.(t.vd, t.res, t.setup));
+      void loadSample(s).then((t) => doRunRef.current?.(t.vd, t.res));
     },
     [dirty, loadSample],
   );
@@ -563,11 +524,10 @@ export default function App() {
           onKeyDown={onSplitterKeyDown}
           onPointerDown={onSplitterPointerDown}
         />
-        <section className="pane pane-viewdef" aria-label={composeMode ? "Composition" : "View"} style={{ flex: `${100 - splitPct} 1 0%` }}>
-          <div className="pane-header">{composeMode ? "Composition" : "View"}</div>
+        <section className="pane pane-viewdef" aria-label="Composition" style={{ flex: `${100 - splitPct} 1 0%` }}>
           <div className="pane-body">
-            {composeMode ? (
-              // Keyed by the loaded sample: a sample load is a new composition, and opens on its last node.
+            <>
+              {/* Keyed by the loaded sample: a sample load is a new composition, and opens on its last node. */}
               <ComposeEditor
                 key={sample?.slug ?? "adhoc"}
                 text={vdText}
@@ -575,36 +535,16 @@ export default function App() {
                 onTargetChange={setRunTarget}
                 unavailable={bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null}
               />
-            ) : (
-            <div className="editor-container" style={{ flex: "0 0 38%" }} data-testid="vd-editor">
-              <Editor
-                language="json"
-                value={vdText}
-                onChange={(v) => setVdText(v ?? "")}
-                onMount={(editor) => {
-                  (window as any).__vrVdEditor = editor;
-                }}
-                theme="vs-dark"
-                options={{
-                  minimap: { enabled: false },
-                  fontSize: 12,
-                  wordWrap: "on",
-                  scrollBeyondLastLine: false,
-                  automaticLayout: true,
-                }}
-              />
-            </div>
-            )}
+            </>
             <div className="output-tabs" style={{ flex: "1 1 62%" }}>
               <div
                 className="tab-strip"
                 role="tablist"
                 aria-label="Output views"
                 onKeyDown={(e) => {
-                  const order: OutputTab[] = ["table", "sql", "diagnostics"];
-                  const i = order.indexOf(outputTab);
-                  if (e.key === "ArrowRight") setOutputTab(order[(i + 1) % order.length]);
-                  else if (e.key === "ArrowLeft") setOutputTab(order[(i + order.length - 1) % order.length]);
+                  const i = OUTPUT_TABS.indexOf(outputTab);
+                  if (e.key === "ArrowRight") setOutputTab(OUTPUT_TABS[(i + 1) % OUTPUT_TABS.length]);
+                  else if (e.key === "ArrowLeft") setOutputTab(OUTPUT_TABS[(i + OUTPUT_TABS.length - 1) % OUTPUT_TABS.length]);
                   else return;
                   e.preventDefault();
                 }}
@@ -615,15 +555,16 @@ export default function App() {
                 <button id="vr-tab-sql" role="tab" aria-controls="vr-panel-sql" aria-selected={outputTab === "sql"} className={outputTab === "sql" ? "active" : ""} onClick={() => setOutputTab("sql")}>
                   SQL
                 </button>
-                <button id="vr-tab-diagnostics" role="tab" aria-controls="vr-panel-diagnostics" aria-selected={outputTab === "diagnostics"} className={outputTab === "diagnostics" ? "active" : ""} onClick={() => setOutputTab("diagnostics")}>
-                  Diagnostics{run.diagnostics ? ` (${run.diagnostics.length})` : ""}
-                </button>
               </div>
               <div className="output-body">
                 <div className="tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"}>
-                  <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={activeResource} loadedTypes={stats.byType.map((t) => t.type).join(", ")} />
-                  {composeMode ? (
-                    // The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`).
+                  <>
+                    {/* Errors and warnings of the last run, ABOVE the table — the cause is where the user is (R11). */}
+                    <ComposeNotice diagnostics={run.diagnostics ?? []} node={run.status?.node ?? null} />
+                  </>
+                  <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={activeResource} />
+                  <>
+                    {/* The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`). */}
                     <div
                       className="compose-status"
                       role="status"
@@ -641,13 +582,14 @@ export default function App() {
                         </span>
                       ) : null}
                     </div>
-                  ) : null}
+                  </>
                 </div>
                 <div className="tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"}>
                   <SqlView sql={run.sql} />
-                </div>
-                <div className="tab-panel" id="vr-panel-diagnostics" role="tabpanel" aria-labelledby="vr-tab-diagnostics" hidden={outputTab !== "diagnostics"}>
-                  <DiagnosticsList diagnostics={run.diagnostics ?? []} steps={run.steps} runSeq={run.seq} viewKinds={run.viewKinds} queryLabel={run.status?.node?.kind === "query" ? run.status.node.label : undefined} />
+                  <>
+                    {/* The three steps and the cache counters, as three collapsed steps under the SQL (R11). */}
+                    <HowItRan steps={run.steps} runSeq={run.seq} viewKinds={run.viewKinds} queryLabel={run.status?.node?.kind === "query" ? run.status.node.label : undefined} />
+                  </>
                 </div>
               </div>
             </div>
@@ -690,10 +632,10 @@ function activeResourceOf(text: string, target: NodeTarget | null): string | nul
 }
 
 /**
- * Every non-Library sample opens on the canvas (plan §6.9 g): a composition
- * is read through the migration (a persisted v2 document becomes v3), a
- * single ViewDefinition becomes a one-node composition. A Library keeps its
- * own text; text that is not JSON is passed through for the run to report.
+ * Every sample opens on the canvas (plan §6.9 g): a composition is read
+ * through the migration (a persisted v2 document becomes v3), a single
+ * ViewDefinition becomes a one-node composition. Text that is not JSON is
+ * passed through for the run to report.
  */
 function liftSample(text: string): string {
   let parsed: unknown;
@@ -702,8 +644,7 @@ function liftSample(text: string): string {
   } catch {
     return text.trimEnd() + "\n";
   }
-  if (isOmopLibrary(parsed)) return text.trimEnd() + "\n";
   const doc = migrateComposeDocument(parsed);
-  if (!doc) throw new Error(`the sample is neither an OMOP Library nor a composition (a View or a compose document): ${text.slice(0, 80)}`);
+  if (!doc) throw new Error(`the sample is not a composition (a View or a compose document): ${text.slice(0, 80)}`);
   return serializeComposeDocument(doc);
 }

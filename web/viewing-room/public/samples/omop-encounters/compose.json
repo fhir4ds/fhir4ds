@@ -1,0 +1,184 @@
+{
+  "compose": 3,
+  "name": "visit-occurrence-omop",
+  "description": "OMOP visit_occurrence: reshape view joined to the flattened ConceptMap, with the integer keys.",
+  "nodes": [
+    {
+      "kind": "view",
+      "label": "visit_occurrence_source",
+      "resource": "https://example.org/ViewDefinition/visit_occurrence_source",
+      "viewDefinition": {
+        "name": "visit_occurrence_source",
+        "status": "draft",
+        "resource": "Encounter",
+        "constant": [
+          {
+            "name": "ehr_type_concept",
+            "valueString": "32810"
+          }
+        ],
+        "select": [
+          {
+            "column": [
+              {
+                "name": "visit_occurrence_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "visit_start_date",
+                "path": "period.start.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "visit_start_datetime",
+                "path": "period.start",
+                "type": "dateTime"
+              },
+              {
+                "name": "visit_end_date",
+                "path": "period.end.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "visit_end_datetime",
+                "path": "period.end",
+                "type": "dateTime"
+              },
+              {
+                "name": "visit_type_concept_id",
+                "path": "%ehr_type_concept",
+                "type": "string"
+              },
+              {
+                "name": "visit_source_value",
+                "path": "class.code",
+                "type": "code"
+              },
+              {
+                "name": "source_code",
+                "path": "class.code",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "class.system",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "omop_conceptmap",
+      "resource": "https://example.org/ViewDefinition/omop_conceptmap",
+      "viewDefinition": {
+        "name": "omop_conceptmap",
+        "status": "draft",
+        "resource": "ConceptMap",
+        "constant": [
+          {
+            "name": "loinc_uri",
+            "valueString": "http://loinc.org"
+          },
+          {
+            "name": "snomed_uri",
+            "valueString": "http://snomed.info/sct"
+          },
+          {
+            "name": "rxnorm_uri",
+            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
+          },
+          {
+            "name": "icd10cm_uri",
+            "valueString": "http://hl7.org/fhir/sid/icd-10-cm"
+          },
+          {
+            "name": "icd10_uri",
+            "valueString": "http://hl7.org/fhir/sid/icd-10"
+          },
+          {
+            "name": "cpt4_uri",
+            "valueString": "http://www.ama-assn.org/go/cpt"
+          },
+          {
+            "name": "hcpcs_uri",
+            "valueString": "urn:oid:2.16.840.1.113883.6.14"
+          },
+          {
+            "name": "ndc_uri",
+            "valueString": "http://hl7.org/fhir/sid/ndc"
+          }
+        ],
+        "select": [
+          {
+            "forEach": "group",
+            "select": [
+              {
+                "forEach": "element",
+                "select": [
+                  {
+                    "forEach": "target.where(equivalence = 'equivalent' or equivalence = 'equal' or equivalence = 'wider' or equivalence = 'subsumes').first()",
+                    "column": [
+                      {
+                        "name": "concept_id",
+                        "path": "code",
+                        "type": "string"
+                      },
+                      {
+                        "name": "concept_name",
+                        "path": "display",
+                        "type": "string"
+                      },
+                      {
+                        "name": "equivalence",
+                        "path": "equivalence",
+                        "type": "code"
+                      }
+                    ]
+                  }
+                ],
+                "column": [
+                  {
+                    "name": "concept_code",
+                    "path": "code",
+                    "type": "string"
+                  }
+                ]
+              }
+            ],
+            "column": [
+              {
+                "name": "vocabulary_id",
+                "path": "iif(source = %loinc_uri, 'LOINC', iif(source = %snomed_uri, 'SNOMED', iif(source = %rxnorm_uri, 'RxNorm', iif(source = %icd10cm_uri, 'ICD10CM', iif(source = %icd10_uri, 'ICD10', iif(source = %cpt4_uri, 'CPT4', iif(source = %hcpcs_uri, 'HCPCS', iif(source = %ndc_uri, 'NDC', source))))))))",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "source",
+                "type": "uri"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "query",
+      "label": "visit_occurrence_omop",
+      "resource": "https://example.org/SQLQuery/visit_occurrence_omop",
+      "sql": "SELECT\n    CASE WHEN x.\"visit_occurrence_id\" IS NULL THEN NULL ELSE CAST(hash(x.\"visit_occurrence_id\") & 9223372036854775807 AS BIGINT) END AS \"visit_occurrence_id\",\n    CASE WHEN x.\"person_id\" IS NULL THEN NULL ELSE CAST(hash(x.\"person_id\") & 9223372036854775807 AS BIGINT) END AS \"person_id\",\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0) AS \"visit_concept_id\",\n    x.\"visit_start_date\",\n    x.\"visit_start_datetime\",\n    x.\"visit_end_date\",\n    x.\"visit_end_datetime\",\n    COALESCE(TRY_CAST(x.\"visit_type_concept_id\" AS BIGINT), 0) AS \"visit_type_concept_id\",\n    x.\"visit_source_value\"\nFROM \"visit_occurrence_source\" AS x\nLEFT JOIN \"omop_conceptmap\" AS cm\n       ON x.source_code = cm.concept_code\n      AND x.source_system = cm.source_system\n",
+      "dependsOn": [
+        "visit_occurrence_source",
+        "omop_conceptmap"
+      ]
+    }
+  ]
+}

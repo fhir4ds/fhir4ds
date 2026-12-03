@@ -538,17 +538,7 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
         ) : null}
         {nodes.map((node, i) => (
           <div key={String(node.label)} hidden={i !== activeIndex} className="compose-editor-pane" data-testid={`compose-pane-${String(node.label)}`}>
-            <Editor
-              language={isQueryNode(node) ? "sql" : "json"}
-              value={isQueryNode(node) ? node.sql : (drafts[i] ?? nodeTabJson(node))}
-              onChange={(next) => (isQueryNode(node) ? setNodeSql(i, next) : setNodeJson(i, next ?? ""))}
-              onMount={(editor) => expose(`node:${i}`, editor)}
-              // Monaco keeps one model per path: a node's model follows its LABEL (stable under
-              // removals, new after a rename), and every model dies with this editor (below).
-              path={`compose-node-${String(node.label)}`}
-              theme="vs-dark"
-              options={monacoOptions}
-            />
+            {/* Exactly ONE editor per pane (R13): the SQL editor or its JSON view, never both. */}
             {isQueryNode(node) && jsonMode[i] ? (
               <div className="compose-json-pane">
                 {/* Mounts on demand each time the JSON view opens (no path, no kept model): its text is the node's. */}
@@ -561,7 +551,19 @@ export function ComposeEditor({ text, onChange, onTargetChange, unavailable }: P
                   options={monacoOptions}
                 />
               </div>
-            ) : null}
+            ) : (
+              <Editor
+                language={isQueryNode(node) ? "sql" : "json"}
+                value={isQueryNode(node) ? node.sql : (drafts[i] ?? nodeTabJson(node))}
+                onChange={(next) => (isQueryNode(node) ? setNodeSql(i, next) : setNodeJson(i, next ?? ""))}
+                onMount={(editor) => expose(`node:${i}`, editor)}
+                // Monaco keeps one model per path: a node's model follows its LABEL (stable under
+                // removals, new after a rename), and every model dies with this editor (below).
+                path={`compose-node-${String(node.label)}`}
+                theme="vs-dark"
+                options={monacoOptions}
+              />
+            )}
             {jsonErrors[i] ? (
               <div className="compose-json-error" role="alert" data-testid="compose-json-error">
                 Not valid JSON yet: {jsonErrors[i]}
