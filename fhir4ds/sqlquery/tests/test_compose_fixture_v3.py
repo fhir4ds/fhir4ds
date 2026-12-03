@@ -23,6 +23,7 @@ from typing import Any, Dict
 
 import pytest
 
+from fhir4ds.viewdef.metadata import VIEWDEFINITION_RESOURCE_TYPE
 from fhir4ds.sqlquery import (
     SQLQueryCycleError,
     SQLQueryMaterializationError,
@@ -102,6 +103,11 @@ def test_each_query_nodes_bundle_plans_and_executes_to_the_expected_rows(con, fx
         {"type": "depends-on", "label": d, "resource": by_label[d]["resource"]} for d in node["dependsOn"]
     ]
     assert {e["url"]: e for e in entries[1:]} == node_fixture["dependencies"]
+    # Every exported View is a RESOURCE under the one resourceType the ViewDefinition parser
+    # accepts (RV-A4-06); the planner below is handed exactly this object.
+    for e in entries[1:]:
+        if e.get("resourceType") != "Library":
+            assert e["resourceType"] == VIEWDEFINITION_RESOURCE_TYPE
     # Every Query dependency is an `sql-view` Library with its own relatedArtifact and no parameters.
     for e in entries[1:]:
         if e.get("resourceType") == "Library":
@@ -144,6 +150,27 @@ def test_a_query_two_levels_deep_is_planned_dependencies_first(con, fx):
     assert [v["create_sql"] for v in parts["views"]] == plan["ddl"]
     assert [v["root_index"] for v in parts["views"]] == [0, 0]
     assert parts["sql"] == plan["sql"]
+
+
+def test_an_exported_view_is_what_the_viewdefinition_parser_accepts(fx):
+    """RV-A4-06: the desktop parser takes `resourceType` absent or the canonical — and
+    REFUSES the literal "ViewDefinition" — so the export stamps the canonical."""
+    from fhir4ds.viewdef.parser import ParseError, parse_view_definition
+
+    seen = 0
+    for node_fixture in fx["nodes"].values():
+        for dep in node_fixture["dependencies"].values():
+            if dep.get("resourceType") == "Library":
+                continue
+            parsed = parse_view_definition(dep)
+            assert parsed.resourceType == VIEWDEFINITION_RESOURCE_TYPE
+            assert parsed.url == dep["url"]
+            seen += 1
+            with pytest.raises(ParseError, match="resourceType must be"):
+                parse_view_definition({**dep, "resourceType": "ViewDefinition"})
+            # The fixtures' own form (resourceType absent) is accepted too.
+            assert parse_view_definition({k: v for k, v in dep.items() if k != "resourceType"}).resource is not None
+    assert seen >= 4
 
 
 def test_an_entry_view_is_one_viewdefinition_and_no_library(fx):

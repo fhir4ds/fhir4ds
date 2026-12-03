@@ -22,6 +22,7 @@ import {
   type ComposeDocument,
   type ComposeQueryNode,
   type ComposeViewNode,
+  stampedViewDefinition,
 } from "../../../shared/compose/composeDocument";
 import { FIXTURE_DOCUMENT, fixtureTables } from "./composeTestKit";
 
@@ -199,7 +200,8 @@ describe("per-NODE keys (plan §6.9 i, S-22)", () => {
   /** The "vd" key of a View node: its label, canonical, table and content. */
   const viewKey = (doc: ComposeDocument, label: string) => {
     const node = doc.nodes.find((n) => n.label === label) as ComposeViewNode;
-    return canonical(["vd", label, node.resource, "resources", { ...node.viewDefinition, url: node.resource }]);
+    // The definition AS EXPORTED (the `url` and `resourceType` stamp): what the planner is handed.
+    return canonical(["vd", label, node.resource, "resources", stampedViewDefinition(node)]);
   };
 
   it("a View node's run-only Library keys on exactly its own content, label, canonical and table (the vd key)", () => {

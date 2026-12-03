@@ -306,9 +306,21 @@ export function composeQueryLibrary(node: ComposeQueryNode, doc: ComposeDocument
   };
 }
 
-/** A ViewDefinition with the `url` its relatedArtifact names (so a canonical-keyed resolver finds it). */
+/**
+ * The `resourceType` an exported ViewDefinition carries. It is what the desktop parser
+ * (`fhir4ds.viewdef.parse_view_definition`, `types.py` `validate_root_metadata_fields`)
+ * accepts — absent, or this canonical — and what the published SQL-on-FHIR IG 2.0.0
+ * examples write. The literal "ViewDefinition" is REFUSED by that parser.
+ */
+export const VIEWDEFINITION_RESOURCE_TYPE = "https://sql-on-fhir.org/ig/StructureDefinition/ViewDefinition";
+
+/**
+ * A ViewDefinition as an EXPORTED Bundle entry: a resource (`resourceType`) with the
+ * `url` its relatedArtifact names (so a canonical-keyed resolver finds it). Export only —
+ * the editor's `node.viewDefinition` is never touched (a new object, no mutation).
+ */
 export function stampedViewDefinition(node: ComposeViewNode): Record<string, unknown> {
-  return { ...node.viewDefinition, url: node.resource };
+  return { ...node.viewDefinition, url: node.resource, resourceType: VIEWDEFINITION_RESOURCE_TYPE };
 }
 
 function nodeByLabel(doc: ComposeDocument, label: string): ComposeNode | undefined {

@@ -35,6 +35,7 @@ import {
   SQLQUERY_TYPE_CODE,
   SQLVIEW_PROFILE,
   SQLVIEW_TYPE_CODE,
+  VIEWDEFINITION_RESOURCE_TYPE,
   stampedViewDefinition,
   validateComposeDocument,
   type ComposeDocument,
@@ -381,13 +382,13 @@ describe("composeNodeBundle — Export <node> (plan §6.9 f)", () => {
     const bundle = composeNodeBundle(node("summary"), FIXTURE_DOCUMENT) as { resourceType: string; type: string; entry: Array<Record<string, unknown>> };
     expect(bundle.resourceType).toBe("Bundle");
     expect(bundle.type).toBe("collection");
-    expect(bundle.entry.map((e) => e.resourceType ?? "ViewDefinition")).toEqual(["Library", "Library", "ViewDefinition"]);
+    expect(bundle.entry.map((e) => e.resourceType)).toEqual(["Library", "Library", VIEWDEFINITION_RESOURCE_TYPE]);
     expect(bundle.entry.map((e) => e.url)).toEqual(["https://example.org/SQLView/summary", "https://example.org/SQLView/joined", "https://example.org/ViewDefinition/patients"]);
     expect((bundle.entry[0].meta as { profile: string[] }).profile).toEqual([SQLQUERY_PROFILE]);
     expect((bundle.entry[1].meta as { profile: string[] }).profile).toEqual([SQLVIEW_PROFILE]);
     expect(bundle.entry[0].relatedArtifact).toEqual([{ type: "depends-on", label: "joined", resource: "https://example.org/SQLView/joined" }]);
     expect(bundle.entry[1].relatedArtifact).toEqual([{ type: "depends-on", label: "patients", resource: "https://example.org/ViewDefinition/patients" }]);
-    expect(bundle.entry[2]).toEqual({ ...(node("patients") as ComposeViewNode).viewDefinition, url: "https://example.org/ViewDefinition/patients" });
+    expect(bundle.entry[2]).toEqual({ ...(node("patients") as ComposeViewNode).viewDefinition, url: "https://example.org/ViewDefinition/patients", resourceType: VIEWDEFINITION_RESOURCE_TYPE });
     // Nodes the entry does not reach are NOT in its export.
     expect(JSON.stringify(bundle)).not.toContain("observations");
   });
@@ -402,6 +403,22 @@ describe("composeNodeBundle — Export <node> (plan §6.9 f)", () => {
       "https://example.org/ViewDefinition/observations",
     ]);
     expect(bundle.entry[0]).toEqual(composeNodeLibrary(node(FIXTURE_ENTRY_LABEL), FIXTURE_DOCUMENT));
+  });
+
+  it("an exported View entry is a resource the desktop parser accepts: resourceType is the canonical the parser allows, never the literal it refuses (RV-A4-06)", () => {
+    const patients = node("patients") as ComposeViewNode;
+    const before = JSON.stringify(patients.viewDefinition);
+    const [entry] = (composeNodeBundle(patients, FIXTURE_DOCUMENT) as { entry: Array<Record<string, unknown>> }).entry;
+    expect(entry.resourceType).toBe(VIEWDEFINITION_RESOURCE_TYPE);
+    expect(VIEWDEFINITION_RESOURCE_TYPE).toBe("https://sql-on-fhir.org/ig/StructureDefinition/ViewDefinition");
+    expect(entry.resourceType).not.toBe("ViewDefinition");
+    expect(entry.url).toBe(patients.resource);
+    // Export only: the editor's definition is untouched (no resourceType, no url) and the node was not mutated.
+    expect(JSON.stringify(patients.viewDefinition)).toBe(before);
+    expect(patients.viewDefinition).not.toHaveProperty("resourceType");
+    expect(patients.viewDefinition).not.toHaveProperty("url");
+    // A definition that already carries a resourceType is exported under the accepted one.
+    expect(stampedViewDefinition({ ...patients, viewDefinition: { ...patients.viewDefinition, resourceType: "ViewDefinition" } }).resourceType).toBe(VIEWDEFINITION_RESOURCE_TYPE);
   });
 
   it("a View entry is ONE ViewDefinition stamped with its url and no Library", () => {

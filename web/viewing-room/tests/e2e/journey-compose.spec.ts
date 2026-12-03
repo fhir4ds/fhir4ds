@@ -1299,6 +1299,8 @@ test.describe("Composition canvas — viewing room", () => {
     expect(viewBundle.entry).toHaveLength(1);
     expect(viewBundle.entry[0].resource).toBe("Patient");
     expect(viewBundle.entry[0].url).toBe("https://example.org/ViewDefinition/patients");
+    // A resource, under the one resourceType the desktop parser accepts for a View (RV-A4-06).
+    expect(viewBundle.entry[0].resourceType).toBe("https://sql-on-fhir.org/ig/StructureDefinition/ViewDefinition");
     expect(viewBundle.entry.some((e: { resourceType?: string }) => e.resourceType === "Library")).toBe(false);
 
     // On a Query in the middle: its own Library first, its own dependencies only.
