@@ -53,6 +53,20 @@ export interface RunEnvelope {
 }
 
 /**
+ * The TRANSPORT an app implements: run one node of a composition and answer
+ * with the envelope the pane renders. Every app owns running — scheduling,
+ * the debounce, engine boot, explicit re-runs — so the pane never calls this
+ * itself: the app invokes it (`const envelope = await runNode(target, doc)`)
+ * and passes the RESULT as `ComposePaneProps.run`. Type an app's transport
+ * with it and the pane's contract is checked at the app's call site.
+ *
+ * The viewing room's is its worker path (`composeSqlquery` in lib/engineClient);
+ * a MeasureReports-staging runner or an engine client is equally valid: the
+ * pane only knows this signature and `RunEnvelope`.
+ */
+export type RunNodeFn = (target: NodeTarget, document: ComposeDocument) => Promise<RunEnvelope>;
+
+/**
  * The pane's editors, reported to the app after every render (the viewing
  * room publishes them on `window` for its journeys and focus handling).
  * `editors` is keyed `node:<index>` (SQL / View JSON) and `node:<index>:json`

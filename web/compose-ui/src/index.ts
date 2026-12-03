@@ -29,6 +29,6 @@ export { SqlView } from "./SqlView";
 export { HowItRan } from "./HowItRan";
 export { nodeTabJson, parseComposeLeniently } from "./ComposeEditor";
 export type { ComposeEditorHandle, ComposeEditorProps } from "./ComposeEditor";
-export type { ComposeEditorState, OutputTab, ResultRow, RunEnvelope } from "./types";
+export type { ComposeEditorState, OutputTab, ResultRow, RunEnvelope, RunNodeFn } from "./types";
 export type { ComposeDocument, ComposeNode, NodeKind, NodeRef, NodeTarget, RowsFrom, RunStatus, ViewKinds } from "./types";
 export { nodeLabelProblem, dependencyBadgeKind } from "../../shared/compose/composeDocument";

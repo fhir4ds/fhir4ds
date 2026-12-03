@@ -81,7 +81,8 @@ sql, diagnostics, steps, viewKinds, rowsFrom, status. The APP runs — the pane
 never imports a worker, engine client or executor:
 
 ```ts
-const runNode = async (target: NodeTarget, doc: ComposeDocument): Promise<RunEnvelope> => { /* the app's transport */ };
+// the app's transport, typed by the package: the pane renders what it returns
+const runNode: RunNodeFn = async (target, doc) => { /* the app's worker / engine client / staged source */ };
 ```
 
 Adoption is the same in both apps: `ComposePane` inside a flex column with a
