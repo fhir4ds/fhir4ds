@@ -36,7 +36,7 @@ recorded), **known issues**, and **upgrade** notes.
   touching the database), **Create** (the Views are created in the browser's
   DuckDB-WASM engine), **Execute** (the Query runs against them) — each opens
   to the exact SQL that was produced or run, with one line per View.
-- **Export the node you are on.** *Export <name>* on a node's tab downloads
+- **Export the node you are on.** *Export* on a node's tab downloads
   standards-conformant files for that node: a FHIR Library (SQLQuery profile,
   SQL base64-encoded in `content[].data`) for the Query, one for each Query it
   depends on, and their ViewDefinitions in a Bundle, using the official
