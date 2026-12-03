@@ -654,20 +654,20 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
                     <div className="sqlquery-depends-menu" role="listbox" aria-multiselectable="true" aria-label="Depends on" data-testid="sqlquery-depends-menu" ref={dependsMenu.ref} style={dependsMenu.style} onKeyDown={(e) => dependsMenu.onKeyDown(e)}>
                       {others.length > 6 ? (
                         <input
-                                                    className="sqlquery-depends-search"
-                                                    type="search"
-                                                    placeholder="Find a node…"
-                                                    aria-label="Find a node"
-                                                    value={dependsSearch}
-                                                    onChange={(e) => {
-                                                      setDependsSearch(e.target.value);
-                                                      setDependsExpanded(false);
-                                                    }}
-                                                    data-testid="sqlquery-depends-search"
-                                                  />
+                          className="sqlquery-depends-search"
+                          type="search"
+                          placeholder="Find a node…"
+                          aria-label="Find a node"
+                          value={dependsSearch}
+                          onChange={(e) => {
+                            setDependsSearch(e.target.value);
+                            setDependsExpanded(false);
+                          }}
+                          data-testid="sqlquery-depends-search"
+                        />
                       ) : null}
                       {others.length === 0 ? <div className="sqlquery-depends-none">no other node yet — add one with +</div> : null}
-                                            {others.length > 0 && candidates.length === 0 ? <div className="sqlquery-depends-none">no node matches</div> : null}
+                      {others.length > 0 && candidates.length === 0 ? <div className="sqlquery-depends-none">no node matches</div> : null}
                       {missing.map((label) => (
                         <button key={label} type="button" role="option" className="sqlquery-depends-item sqlquery-depends-missing" aria-selected="true" data-kind="missing" data-testid={`sqlquery-depends-on-${label}`} onClick={() => setDependsOn(activeIndex, label, false)}>
                           <span className="sqlquery-tab-kind sqlquery-tab-kind-missing">Gone</span> {label} ✓
@@ -690,15 +690,15 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
                           >
                             <span className={`sqlquery-tab-kind sqlquery-tab-kind-${kind}`}>{BADGE[kind]}</span> {String(other.label)}
                             {selected ? " ✓" : ""}
-                            </button>
-                            );
-                            })}
-                            {pickerWindow.hiddenCount > 0 ? (
-                            <button key=":more" type="button" role="option" className="sqlquery-depends-item sqlquery-depends-more" aria-label={moreLabel(pickerWindow.hiddenCount)} data-testid="sqlquery-depends-more" onClick={() => setDependsExpanded(true)}>
-                            {moreLabel(pickerWindow.hiddenCount)}
-                            </button>
-                            ) : null}
-                            </div>,
+                          </button>
+                        );
+                      })}
+                      {pickerWindow.hiddenCount > 0 ? (
+                        <button key=":more" type="button" role="option" className="sqlquery-depends-item sqlquery-depends-more" aria-label={moreLabel(pickerWindow.hiddenCount)} data-testid="sqlquery-depends-more" onClick={() => setDependsExpanded(true)}>
+                        {moreLabel(pickerWindow.hiddenCount)}
+                        </button>
+                      ) : null}
+                    </div>,
                     getPortalHost(),
                   )
                 : null}
@@ -813,7 +813,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
                 </table>
               </div>
             ) : (
-              <div className="pane-empty">              {errors.length ? "The composition did not run." : "Not run yet."}</div>
+              <div className="pane-empty">{errors.length ? "The composition did not run." : "Not run yet."}</div>
             )}
             {/* The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`). */}
             <div
