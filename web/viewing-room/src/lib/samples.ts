@@ -1,6 +1,13 @@
 /**
- * Sample registry: the six engine-verified gallery samples (public/samples/).
+ * Sample registry: the gallery samples (public/samples/).
  * Each sample = { name, slug, description, vdUrl, resourcesUrl }.
+ *
+ * Every sample opens on the composition canvas: `vdUrl` is either a
+ * composition document (`compose.json`) or a single ViewDefinition, which
+ * the loader lifts to a one-node composition (App.tsx `liftSample`). No
+ * sample is an OMOP Library any more (Amendment 5, R12): the three OMOP
+ * Query samples are compositions generated from the wheel source by
+ * `scripts/build_omop_compose_samples.py`.
  */
 
 export interface Sample {
@@ -109,7 +116,7 @@ export const SAMPLES: Sample[] = [
     suite: "omop",
     name: "OMOP Person (Query)",
     description: "The same cohort finished: a Query joins the person reshape to the ConceptMap and assigns the integer person_id.",
-    vdUrl: "samples/omop-person-sqlquery/viewdefinition.json",
+    vdUrl: "samples/omop-person-sqlquery/compose.json",
     resourcesUrl: "samples/omop-person-sqlquery/resources.ndjson",
     remoteResources: "medication-resources.ndjson",
   },
@@ -118,7 +125,7 @@ export const SAMPLES: Sample[] = [
     suite: "omop",
     name: "OMOP Encounters (Query)",
     description: "OMOP visit_occurrence over Synthea encounters — the Query joins the encounter reshape to the ConceptMap and assigns the integer keys.",
-    vdUrl: "samples/omop-encounters/viewdefinition.json",
+    vdUrl: "samples/omop-encounters/compose.json",
     resourcesUrl: "samples/omop-encounters/resources.ndjson",
     remoteResources: "encounter-resources.ndjson",
   },
@@ -136,7 +143,7 @@ export const SAMPLES: Sample[] = [
     suite: "omop",
     name: "OMOP Medications (Query)",
     description: "Cross-resource drug_exposure in one Query — MedicationRequest, Dispense, Statement, Administration and Immunization unioned, mapped and keyed in one query.",
-    vdUrl: "samples/omop-drug-exposure-sqlquery/viewdefinition.json",
+    vdUrl: "samples/omop-drug-exposure-sqlquery/compose.json",
     resourcesUrl: "samples/omop-drug-exposure-sqlquery/resources.ndjson",
     remoteResources: "medication-resources.ndjson",
   },

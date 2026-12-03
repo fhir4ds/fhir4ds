@@ -8,6 +8,7 @@
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
@@ -45,6 +46,7 @@ import {
   type ComposeViewNode,
 } from "../../../shared/compose/composeDocument";
 import { FIXTURE_DOCUMENT, FIXTURE_ENTRY_LABEL, FIXTURE_SQL, fixtureTables } from "./composeTestKit";
+import { SAMPLES } from "../../src/lib/samples";
 
 const FIXTURE_PATH = fileURLToPath(new URL("../../../shared/compose/__fixtures__/compose-fixture-v3.json", import.meta.url));
 
@@ -484,5 +486,50 @@ describe("node stubs and renames", () => {
     expect(validateComposeDocument(doc({ nodes: [first, alone] }))).toBeNull();
     expect(resourceForLabel(alone, "x")).toBe("https://example.org/SQLQuery/x");
     expect(resourceForLabel(first, "x")).toBe("https://example.org/ViewDefinition/x");
+  });
+});
+
+describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 — real compositions, no Library)", () => {
+  const samplesDir = fileURLToPath(new URL("../../public/samples/", import.meta.url));
+  const OMOP_SAMPLES: Array<[slug: string, views: string[], query: string]> = [
+    ["omop-person-sqlquery", ["person_source", "omop_conceptmap"], "person_omop"],
+    ["omop-encounters", ["visit_occurrence_source", "omop_conceptmap"], "visit_occurrence_omop"],
+    [
+      "omop-drug-exposure-sqlquery",
+      ["drug_exposure__medication_request", "drug_exposure__medication_statement", "drug_exposure__medication_administration", "drug_exposure__medication_dispense", "drug_exposure__immunization", "omop_conceptmap"],
+      "drug_exposure_omop",
+    ],
+  ];
+
+  for (const [slug, views, query] of OMOP_SAMPLES) {
+    it(`${slug}: every label is a sql-name and unique, the Query is last and depends on exactly the View labels its SQL names`, () => {
+      const document = JSON.parse(readFileSync(path.join(samplesDir, slug, "compose.json"), "utf8")) as unknown;
+      expect(isComposeDocument(document)).toBe(true);
+      const doc = document as ComposeDocument;
+      expect(doc.compose).toBe(3);
+      expect(validateComposeDocument(doc)).toBeNull();
+      expect(doc.nodes.map((n) => n.label)).toEqual([...views, query]);
+      for (const node of doc.nodes) expect(node.label, node.label).toMatch(SQL_NAME);
+      const last = doc.nodes.at(-1)!;
+      if (!isQueryNode(last)) throw new Error(`${slug}: the last node is not a Query`);
+      const entry: ComposeQueryNode = last;
+      expect(entry.dependsOn).toEqual(views);
+      // The SQL names its views by LABEL — the schema-qualified form is gone.
+      expect(entry.sql).not.toMatch(/\bomop\s*\./i);
+      for (const label of views) expect(entry.sql, label).toContain(`"${label}"`);
+      for (const node of doc.nodes.slice(0, -1)) {
+        if (!isViewNode(node)) throw new Error(`${slug}: ${node.label} is not a View`);
+        expect(node.viewDefinition.select.length).toBeGreaterThan(0);
+        expect(node.resource).toBe(`https://example.org/ViewDefinition/${node.label}`);
+      }
+    });
+  }
+
+  it("no gallery sample is an OMOP Library: every vdUrl is a compose.json or a ViewDefinition", () => {
+    for (const sample of SAMPLES) {
+      expect(sample.vdUrl).toMatch(/^samples\/[a-z0-9-]+\/(compose\.json|viewdefinition\.json)$/);
+      const text = readFileSync(path.join(samplesDir, sample.vdUrl.replace("samples/", "")), "utf8");
+      expect(JSON.parse(text).resourceType, sample.slug).not.toBe("Library");
+    }
   });
 });
