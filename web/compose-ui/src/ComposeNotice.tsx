@@ -13,13 +13,13 @@
  *   from the run's status, as the footer names it).
  */
 
-import type { Diagnostic } from "../lib/protocol";
-import { nodeName, type NodeRef } from "../../../shared/compose/composeStatus";
+import type { NoticeDiagnostic } from "./noticeTypes";
+import { nodeName, type NodeRef } from "../../shared/compose/composeStatus";
 
 /** A diagnostic without an explicit `warning` severity is an error (the envelope's default). */
-export const severityOf = (d: Diagnostic): "error" | "warning" => (d.severity === "warning" ? "warning" : "error");
+export const severityOf = (d: NoticeDiagnostic): "error" | "warning" => (d.severity === "warning" ? "warning" : "error");
 
-export function ComposeNotice({ diagnostics, node }: { diagnostics: Diagnostic[]; node: NodeRef | null }) {
+export function ComposeNotice({ diagnostics, node }: { diagnostics: NoticeDiagnostic[]; node: NodeRef | null }) {
   if (diagnostics.length === 0) return null;
   const hasError = diagnostics.some((d) => severityOf(d) === "error");
   return (

@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "baseUrl": ".",
+    "paths": {
+      "@fhir4ds/compose-ui": ["./src/index.ts"],
+      // The package is never installed (no node_modules of its own), so this
+      // STANDALONE check type-checks against the viewing room's installed
+      // peers. Only types are read from here: in both apps Vite resolves the
+      // peers to the consuming app's own copies (resolve.dedupe), and each
+      // app's `tsc -b` type-checks this source with its own node_modules.
+      "react": ["../viewing-room/node_modules/@types/react"],
+      "react/jsx-runtime": ["../viewing-room/node_modules/@types/react/jsx-runtime"],
+      "react-dom": ["../viewing-room/node_modules/@types/react-dom"],
+      "monaco-editor": ["../viewing-room/node_modules/monaco-editor"],
+      "@monaco-editor/react": ["../viewing-room/node_modules/@monaco-editor/react"]
+    }
+  },
+  "include": ["src"]
+}

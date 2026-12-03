@@ -18,45 +18,25 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { BootStatus, composeSqlquery, onBootStatus } from "./lib/engineClient";
 import { boot as bootEngine } from "./lib/engineClient";
-import type { ComposeStepsEnvelope } from "../../shared/compose/composeSteps";
-import type { ViewKinds } from "../../shared/compose/composeReport";
-import { statusLine, type NodeKind, type NodeRef, type RowsFrom, type RunStatus } from "../../shared/compose/composeStatus";
+import type { NodeKind, NodeRef } from "../../shared/compose/composeStatus";
 import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, sampleResourcesUrl, sampleUrl } from "./lib/samples";
-import { ResultsTable } from "./components/ResultsTable";
-import { ComposeNotice } from "./components/ComposeNotice";
-import { HowItRan } from "./components/HowItRan";
-import { SqlView } from "./components/SqlView";
-import { ComposeEditor } from "./components/ComposeEditor";
+import { ComposePane, ComposeTabStrip, type ComposeEditorState, type ComposePaneHandle, type OutputTab, type RunEnvelope } from "@fhir4ds/compose-ui";
 import { isQueryNode, migrateComposeDocument, serializeComposeDocument, type ComposeDocument } from "./lib/compose";
 import type { NodeTarget } from "./lib/protocol";
 import { ResourceDataViewer } from "./components/ResourceDataViewer";
 
-/** Two output tabs (Amendment 5, R11): there is no Diagnostics tab — errors show in the results. */
-type OutputTab = "table" | "sql";
-const OUTPUT_TABS: OutputTab[] = ["table", "sql"];
 type ResourcesTab = "editor" | "browse";
 
-interface RunState {
-  /** A run is requested and not completed yet: scheduled behind the debounce, or in the worker. */
-  running: boolean;
-  columns: string[];
-  rows: Array<Record<string, unknown>>;
-  sql: string | null;
-  diagnostics: Array<{ code: string; severity?: string; message: string }> | null;
-  ranAt: number | null;
+/**
+ * The app's run state: the `RunEnvelope` the shared pane renders (columns,
+ * rows, SQL, diagnostics, steps, status) plus what only this app keeps —
+ * the resources it parsed (the Browse tab) and the texts the run was
+ * computed from (the "recalculating" badge).
+ */
+interface RunState extends RunEnvelope {
   parsedResources: Array<Record<string, unknown>> | null;
-  /** The composition's three steps, as the last run reported them (non-compose runs: null). */
-  steps: ComposeStepsEnvelope | null;
   /** The editor texts this run was computed from (drives the "recalculating" badge). */
   ranWith: { vd: string; res: string } | null;
-  /** Counts completed runs (the composition report line carries it as data-run-seq). */
-  seq: number;
-  /** The kinds of the document's nodes AS RUN, in document order ("How this ran" names a node by kind). */
-  viewKinds: ViewKinds;
-  /** The node whose rows the table shows — the last run that produced them; after a later run failed the footer says whose they are. */
-  rowsFrom: RowsFrom | null;
-  /** The last run of a composition node: what the footer's status line says (null: no composition run yet). */
-  status: RunStatus | null;
 }
 
 const EMPTY_RUN: RunState = {
@@ -64,7 +44,7 @@ const EMPTY_RUN: RunState = {
   columns: [],
   rows: [],
   sql: null,
-  diagnostics: null,
+  diagnostics: [],
   ranAt: null,
   parsedResources: null,
   steps: null,
@@ -77,7 +57,6 @@ const EMPTY_RUN: RunState = {
 
 const kindsOf = (doc: ComposeDocument): NodeKind[] => doc.nodes.map((n) => (isQueryNode(n) ? "query" : "view"));
 
-const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 type DocShape = { mode: "compose"; doc: ComposeDocument } | { mode: "unreadable" };
 
@@ -133,6 +112,7 @@ export default function App() {
 
   const loadSample = useCallback(async (s: Sample): Promise<{ vd: string; res: string }> => {
     setSample(s);
+    setActiveLabel(null);
     const [vd, res] = await Promise.all([
       fetch(sampleUrl(s.vdUrl)).then((r) => {
         if (!r.ok) throw new Error(`sample VD fetch failed: ${s.vdUrl}`);
@@ -171,8 +151,21 @@ export default function App() {
   // see the idle state forever).
   const bootRef = useRef(bootStatus);
   bootRef.current = bootStatus;
-  // The node a run targets is the composer's ACTIVE TAB (owner, 2026-12-02:
-  // "it just follows whichever tab is active"); nothing is stored beside the
+  // The open node (the composer's ACTIVE TAB — owner, 2026-12-02: "it just
+  // follows whichever tab is active"). Controlled here because the tab strip
+  // and the pane are two components over one state. null = the LAST node
+  // (a composition's entry — the node a loaded sample opens on); a sample
+  // load resets it, as the pane's remount (`resetKey`) resets its drafts.
+  const [activeLabel, setActiveLabel] = useState<string | null>(null);
+  const pane = useRef<ComposePaneHandle | null>(null);
+  // The pane's editors reach the app's journeys and focus handling through these hooks (the package writes no global).
+  const onEditorState = useCallback((state: ComposeEditorState) => {
+    (window as any).__vrComposeEditors = state.editors;
+    (window as any).__vrVdEditor = state.activeEditor;
+    (window as any).__vrComposeSetDocument = state.setDocument;
+    (window as any).__vrComposeDocument = state.getDocument;
+  }, []);
+  // The node a run targets is the composer's ACTIVE TAB; nothing is stored beside the
   // document. null = the composer has not reported yet: the document's LAST
   // node (a composition's entry — the node the first run opens on).
   const [runTarget, setRunTargetState] = useState<NodeTarget | null>(null);
@@ -280,7 +273,7 @@ export default function App() {
         status: steps.ok ? { node: nodeRef, ok: true, rowCount, elapsedMs } : { node: nodeRef, ok: false, elapsedMs },
         // A successful run carries diagnostics only when there is something to
         // say (lint notes, a retired view that could not be dropped).
-        diagnostics: steps.diagnostics.length ? steps.diagnostics : steps.ok ? null : [],
+        diagnostics: steps.diagnostics,
         ranAt: Date.now(),
         parsedResources: parsed.resources,
         steps,
@@ -368,6 +361,11 @@ export default function App() {
       (vdText !== run.ranWith.vd || resourcesText !== run.ranWith.res));
 
   const activeResource = activeResourceOf(vdText, runTarget);
+  /** Why composition is unavailable on this build (the composer is disabled and says so); null when it is. */
+  const composeUnavailable = bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null;
+  /** The composition's nodes, for the tab strip (the pane reads the same text). */
+  const composeShape = shapeOf(vdText);
+  const composeNodes = composeShape.mode === "compose" ? composeShape.doc.nodes : [];
 
   // Dirty guard (Muse rec): switching samples with edited content asks first.
   const dirty = resourcesText !== loadedRef.current.res || vdText !== loadedRef.current.vd;
@@ -389,7 +387,6 @@ export default function App() {
     else return;
     e.preventDefault();
   };
-  const codeBodyRef = useRef<HTMLDivElement | null>(null);
   const onSplitterPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
     const el = mainRef.current;
@@ -405,60 +402,6 @@ export default function App() {
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
-  };
-
-  // The boundary between the code and the output (R14): the code's share of the Composition
-  // pane's body, in percent. Draggable, and ArrowUp/ArrowDown on it (not persisted — the app
-  // persists no pane size).
-  const [codePct, setCodePct] = useState(38);
-  /** The boundary's limits now, in percent of the pane's body (kept in state so the handle's aria values match the clamp). */
-  const [codeLimits, setCodeLimits] = useState({ min: 15, max: 85 });
-  const composeBody = useCallback((el: HTMLDivElement | null) => {
-    codeBodyRef.current = el;
-  }, []);
-  /** The composer keeps its chrome (the tab rows and the node bar) plus about five code lines; the output keeps its tab strip, a status line and about three rows. With many tabs the chrome is taller, so the floor is measured, not fixed. */
-  const codeLimitValues = () => {
-    const body = codeBodyRef.current;
-    const fallback = { min: 15, max: 85 };
-    if (!body) return fallback;
-    const height = body.getBoundingClientRect().height;
-    if (height <= 0) return fallback;
-    const bars = body.querySelector('[data-testid="compose-editor"]');
-    if (!bars) return fallback;
-    const chrome = Array.from(bars.children).filter((el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains("compose-toolbar")).reduce((sum, el) => sum + el.getBoundingClientRect().height, 0);
-    const min = Math.min(50, Math.max(15, ((chrome + 90) / height) * 100));
-    // 180 px: the output's tab strip and status line (about 55 px), the boundary (14 px), and three rows.
-    const max = Math.max(50, Math.min(85, ((height - 180) / height) * 100));
-    return { min, max };
-  };
-  const clampCodePct = (pct: number, limits: { min: number; max: number }) => Math.min(limits.max, Math.max(limits.min, pct));
-  const onCodeSplitKeyDown = (e: React.KeyboardEvent) => {
-    // The keys move the BOUNDARY (ARIA separator): Up gives the code less room, Down more.
-    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-    e.preventDefault();
-    const limits = codeLimitValues();
-    setCodeLimits(limits);
-    setCodePct((p) => clampCodePct(p + (e.key === "ArrowUp" ? -3 : 3), limits));
-  };
-  const onCodeSplitPointerDown = (e: React.PointerEvent) => {
-    e.preventDefault();
-    const el = codeBodyRef.current;
-    if (!el) return;
-    const limits = codeLimitValues();
-    setCodeLimits(limits);
-    const move = (ev: PointerEvent) => {
-      const rect = el.getBoundingClientRect();
-      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-      setCodePct(clampCodePct(pct, limits));
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
   };
 
   return (
@@ -582,89 +525,23 @@ export default function App() {
           onPointerDown={onSplitterPointerDown}
         />
         <section className="pane pane-viewdef" aria-label="Composition" style={{ flex: `${100 - splitPct} 1 0%` }}>
-          <div className="pane-body" ref={composeBody}>
-            <>
-              {/* Keyed by the loaded sample: a sample load is a new composition, and opens on its last node. */}
-              <ComposeEditor
-                key={sample?.slug ?? "adhoc"}
-                text={vdText}
-                onChange={setVdText}
-                onTargetChange={setRunTarget}
-                unavailable={bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null}
-                editorFlex={`0 0 ${codePct}%`}
-              />
-            </>
-            {/* The code | output boundary (R14): same handle as the left | right one, laid out flat. */}
-            <div
-              className="splitter splitter-horizontal"
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label="Resize code and output (arrow keys)"
-              aria-valuemin={Math.round(codeLimits.min)}
-              aria-valuemax={Math.round(codeLimits.max)}
-              aria-valuenow={Math.round(codePct)}
-              tabIndex={0}
-              onKeyDown={onCodeSplitKeyDown}
-              onPointerDown={onCodeSplitPointerDown}
-              data-testid="compose-splitter"
+          <div className="pane-body">
+            <ComposePane
+              ref={pane}
+              resetKey={sample?.slug ?? "adhoc"}
+              text={vdText}
+              onChange={setVdText}
+              activeLabel={activeLabel}
+              onActiveLabelChange={setActiveLabel}
+              onTargetChange={setRunTarget}
+              run={run}
+              outputTab={outputTab}
+              onOutputTabChange={setOutputTab}
+              unavailable={composeUnavailable}
+              vdResource={activeResource}
+              editorState={onEditorState}
+              tabs={<ComposeTabStrip nodes={composeNodes} activeLabel={activeLabel} onActiveLabelChange={setActiveLabel} onAddView={() => pane.current?.addView()} onAddQuery={() => pane.current?.addQuery()} onAddQueryFromLibrary={() => pane.current?.addQueryFromLibrary()} disabled={composeUnavailable !== null} />}
             />
-            <div className="output-tabs" style={{ flex: "1 1 0%" }}>
-              <div
-                className="tab-strip"
-                role="tablist"
-                aria-label="Output views"
-                onKeyDown={(e) => {
-                  const i = OUTPUT_TABS.indexOf(outputTab);
-                  if (e.key === "ArrowRight") setOutputTab(OUTPUT_TABS[(i + 1) % OUTPUT_TABS.length]);
-                  else if (e.key === "ArrowLeft") setOutputTab(OUTPUT_TABS[(i + OUTPUT_TABS.length - 1) % OUTPUT_TABS.length]);
-                  else return;
-                  e.preventDefault();
-                }}
-              >
-                <button id="vr-tab-table" role="tab" aria-controls="vr-panel-table" aria-selected={outputTab === "table"} className={outputTab === "table" ? "active" : ""} onClick={() => setOutputTab("table")}>
-                  Output table
-                </button>
-                <button id="vr-tab-sql" role="tab" aria-controls="vr-panel-sql" aria-selected={outputTab === "sql"} className={outputTab === "sql" ? "active" : ""} onClick={() => setOutputTab("sql")}>
-                  SQL
-                </button>
-              </div>
-              <div className="output-body">
-                <div className="tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"}>
-                  <>
-                    {/* Errors and warnings of the last run, ABOVE the table — the cause is where the user is (R11). */}
-                    <ComposeNotice diagnostics={run.diagnostics ?? []} node={run.status?.node ?? null} />
-                  </>
-                  <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={activeResource} />
-                  <>
-                    {/* The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`). */}
-                    <div
-                      className="compose-status"
-                      role="status"
-                      data-testid="compose-status"
-                      data-run-seq={run.seq}
-                      data-status={run.status ? (run.status.ok ? "ok" : "failed") : "not_run"}
-                      data-target={run.status?.node?.label ?? ""}
-                      data-kind={run.status?.node?.kind ?? ""}
-                      data-running={String(run.running)}
-                    >
-                      <span data-testid="compose-status-line">{statusLine(run.status, run.rowsFrom)}</span>
-                      {run.status && !run.status.ok ? (
-                        <span className="compose-rerun-hint" data-testid="compose-rerun-hint">
-                          {" "}· Press {isMac ? "⌘" : "Ctrl"}+Enter to run again
-                        </span>
-                      ) : null}
-                    </div>
-                  </>
-                </div>
-                <div className="tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"}>
-                  <SqlView sql={run.sql} />
-                  <>
-                    {/* The three steps and the cache counters, as three collapsed steps under the SQL (R11). */}
-                    <HowItRan steps={run.steps} runSeq={run.seq} viewKinds={run.viewKinds} queryLabel={run.status?.node?.kind === "query" ? run.status.node.label : undefined} />
-                  </>
-                </div>
-              </div>
-            </div>
           </div>
         </section>
       </div>

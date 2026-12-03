@@ -1,0 +1,860 @@
+/* ---------- @fhir4ds/compose-ui: the shared composer pane ---------- */
+/* Styles of the components in web/compose-ui/src. Each consuming app's
+   styles.css `@import`s this file, so Vite inlines it into that app's ONE
+   stylesheet: linked by the standalone build, and fetched/inlined into the
+   shadow root by the web-component build. No runtime fetch of its own.
+   Rules use only the class names the package renders and the colour
+   variables every app defines on :root. */
+.compose-notice {
+  flex: none;
+  margin-bottom: 8px;
+}
+
+.compose-notice-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cui-err);
+  margin-bottom: 6px;
+}
+
+.compose-notice[data-testid][role="status"] .compose-notice-heading {
+  color: var(--cui-warn);
+}
+
+.compose-notice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.diagnostic-card {
+  border: 1px solid var(--cui-border);
+  border-left: 3px solid var(--cui-err);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  background: var(--cui-bg-elevated);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diagnostic-card.compose-notice-warning {
+  border-left-color: var(--cui-warn);
+}
+
+/* ---------- The pane's palette ---------- */
+/* Every colour the pane uses, as ONE definition. Each variable takes the
+   consuming app's variable when it defines one (`--border`, `--bg-panel`,
+   …) and otherwise the viewing room's value — so the pane looks the same in
+   an app that defines no variables of its own, and an app restyles the pane
+   by setting `--cui-*`. `:host` is the web-component form (each app's
+   web-component build rewrites `:root` to `:host`; both are listed so the
+   file needs no rewrite). */
+:root,
+:host {
+  --cui-accent: var(--accent, #58a6ff);
+  --cui-accent-soft: var(--accent-soft, rgba(88, 166, 255, 0.15));
+  --cui-bg: var(--bg, #0d1117);
+  --cui-bg-elevated: var(--bg-elevated, #1c2128);
+  --cui-bg-panel: var(--bg-panel, #161b22);
+  --cui-border: var(--border, #30363d);
+  --cui-err: var(--err, #f85149);
+  --cui-null-chip: var(--null-chip, #6e7681);
+  --cui-ok: var(--ok, #3fb950);
+  --cui-text: var(--text, #e6edf3);
+  --cui-text-muted: var(--text-muted, #8b949e);
+  --cui-warn: var(--warn, #d29922);
+}
+
+/* ---------- The shared chrome (tabs, a splitter, an editor box) ---------- */
+/* Every selector here is NAMESPACED (`compose-*`) because this stylesheet is
+   @imported into each app's ONE stylesheet: an app's own UI also uses the
+   generic names (`tab-strip`, `splitter`, `editor-container`), so a package
+   rule on the generic name would restyle the other app's panes (the Cleanroom
+   console subtabs became uppercase and the Cleanroom splitters 6px wide when
+   these rules used the bare names). The elements carry BOTH the generic class
+   (so an app's own copy of the rule still applies) and the compose-* one. */
+
+/* ---------- tabs ---------- */
+.compose-tab-strip {
+  display: flex;
+  gap: 2px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--cui-border);
+  background: var(--cui-bg-panel);
+  flex: none;
+}
+
+.compose-tab-strip button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--cui-text-muted);
+  font-size: 12px;
+  padding: 6px 10px;
+  cursor: pointer;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.compose-tab-strip button.active {
+  color: var(--cui-text);
+  border-bottom-color: var(--cui-accent);
+}
+
+.compose-tab-panel[hidden] {
+  display: none !important;
+}
+
+/* ---------- editors ---------- */
+.compose-editor-container {
+  flex: 1;
+  min-height: 0;
+}
+
+/* ---------- splitter (S4, Muse rec) ---------- */
+.compose-splitter {
+  flex: none;
+  width: 6px;
+  cursor: col-resize;
+  background: var(--cui-border);
+  border: none;
+  padding: 0;
+  min-height: 0;
+}
+.compose-splitter:hover,
+.compose-splitter:focus-visible {
+  background: var(--cui-accent);
+}
+.compose-splitter:focus-visible {
+  outline: none;
+}
+
+/* ---------- The output: OUTPUT TABLE | SQL, the results, the status footer ---------- */
+
+/* ---------- output ---------- */
+.compose-output-tabs {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.compose-output-tabs {
+  border: 1px solid var(--cui-border);
+  border-radius: 6px;
+  background: var(--cui-bg-panel);
+}
+
+/* The output strip: the same four rules as the composer strip (R10); the panel it joins is .compose-output-body. */
+.compose-output-tabs .compose-tab-strip {
+  border: none;
+  padding: 6px 6px 0;
+  gap: 2px;
+  box-shadow: inset 0 -1px 0 var(--cui-border);
+}
+
+.compose-output-tabs .compose-tab-strip button {
+  position: relative;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: none;
+  padding: 5px 10px;
+}
+
+.compose-output-tabs .compose-tab-strip button.active {
+  background: var(--cui-bg-panel);
+  border-color: var(--cui-border);
+  color: var(--cui-text);
+  padding-bottom: 6px;
+}
+
+.compose-output-tabs .compose-tab-strip button:focus-visible {
+  outline: 2px solid var(--cui-accent);
+  outline-offset: -2px;
+  z-index: 1;
+}
+
+.compose-output-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+  background: var(--cui-bg-panel);
+}
+
+.table-wrap {
+  overflow: auto;
+  max-height: 100%;
+}
+
+table.results {
+  border-collapse: collapse;
+  font-size: 13px;
+  font-family: ui-monospace, "Cascadia Code", monospace;
+  width: 100%;
+}
+
+table.results th,
+table.results td {
+  border: 1px solid var(--cui-border);
+  padding: 4px 10px;
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+table.results th {
+  background: var(--cui-bg-panel);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+table.results td .null-chip {
+  display: inline-block;
+  background: var(--cui-null-chip);
+  color: #fff;
+  border-radius: 8px;
+  font-size: 10px;
+  padding: 1px 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+table.results td .json-cell {
+  white-space: pre-wrap;
+  color: var(--cui-accent);
+}
+
+.row-count {
+  color: var(--cui-text-muted);
+  font-size: 12px;
+  padding: 4px 2px;
+}
+
+.empty-hint {
+  color: var(--cui-text-muted);
+  font-size: 13px;
+  padding: 16px;
+  border: 1px dashed var(--cui-border);
+  border-radius: 6px;
+  margin: 8px;
+}
+
+/* ---------- SQL tab ---------- */
+pre.sql-view {
+  margin: 0;
+  padding: 12px;
+  font-family: ui-monospace, "Cascadia Code", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--cui-text);
+}
+
+/* The code | output boundary (R14): the same handle, laid out flat between the
+   composer and the results. */
+.compose-splitter.splitter-horizontal {
+  width: auto;
+  height: 6px;
+  cursor: row-resize;
+  margin: 4px 0;
+  border-radius: 3px;
+}
+
+/* ---------- Composition editor ---------- */
+/* The composer is a bordered box (Amendment 5, R10): its tab strip's bottom
+   edge is the panel's top edge. The join is painted INSIDE the strip — an
+   inset shadow, above the background and below the content. The strip WRAPS
+   onto further rows (R15: no tab is hidden, nothing scrolls sideways), so
+   every tab carries that same line under itself: a row of tabs sits on a
+   line whether or not it is the last row. The ACTIVE tab covers its line
+   with its own opaque background and one extra pixel of padding: on any row
+   it reads as the open tab, joined to what lies below it (the same
+   `--bg-panel`). */
+.compose-editor-container[data-testid="compose-editor"] {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--cui-border);
+  border-radius: 6px;
+  background: var(--cui-bg-panel);
+}
+
+.compose-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  border-bottom: none;
+  background: var(--cui-bg-panel);
+}
+
+.compose-toolbar .compose-tab-strip {
+  border: none;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow: visible;
+  padding: 6px 6px 0;
+  gap: 0 2px;
+  box-shadow: inset 0 -1px 0 var(--cui-border);
+}
+
+.compose-toolbar .compose-tab-strip button {
+  position: relative;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: none;
+  padding: 5px 10px;
+  white-space: nowrap;
+  box-shadow: inset 0 -1px 0 var(--cui-border);
+}
+
+.compose-toolbar .compose-tab-strip button.active {
+  background: var(--cui-bg-panel);
+  border-color: var(--cui-border);
+  color: var(--cui-text);
+  padding-bottom: 6px; /* +1px over the strip's line: the tab's own background covers it */
+}
+
+.compose-toolbar .compose-tab-strip button:focus-visible {
+  outline: 2px solid var(--cui-accent);
+  outline-offset: -2px; /* inset: the strip's clip box cannot cut it */
+  z-index: 1;
+}
+
+/* ---------- Tab kinds, the "+" menu, "Depends on" (plan §6.8 b–d, §6.9 d–e) ---------- */
+.compose-tab-strip button.compose-add {
+  color: var(--cui-accent);
+  white-space: nowrap;
+  text-transform: none;
+}
+
+/* The compose tabs keep the case of their labels: a table name is `adults`, not `ADULTS`. */
+.compose-toolbar .compose-tab-strip button {
+  text-transform: none;
+}
+
+/* A kind badge is TEXT; the colour is a redundant cue, never the only signal. */
+.compose-tab-kind {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
+}
+
+.compose-tab-strip button.compose-tab-kind-query,
+.compose-tab-kind.compose-tab-kind-query {
+  color: var(--cui-text);
+}
+
+.compose-tab-strip button.compose-tab-kind-query .compose-tab-kind,
+.compose-tab-kind.compose-tab-kind-query {
+  background: rgba(88, 166, 255, 0.28);
+}
+
+.compose-tab-strip button.compose-tab-kind-view,
+.compose-tab-kind.compose-tab-kind-view {
+  color: var(--cui-ok);
+}
+
+.compose-tab-strip button.compose-tab-kind-view .compose-tab-kind,
+.compose-tab-kind.compose-tab-kind-view {
+  background: rgba(63, 185, 80, 0.28);
+  color: var(--cui-ok);
+}
+
+.compose-add-root {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+/* Both menus render through a portal, fixed to the viewport: nothing above
+   them in the DOM clips them (the owner: "the dropdown option get overlayed
+   by the rest of the window"), and they sit above the boot overlay (100). */
+.compose-add-menu,
+.compose-depends-menu {
+  position: fixed;
+  z-index: 110;
+  min-width: 22ch;
+  max-width: min(60vw, 420px);
+  max-height: 50vh;
+  overflow: auto;
+  padding: 4px;
+  background: var(--cui-bg-elevated);
+  border: 1px solid var(--cui-border);
+  border-radius: 4px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+button.compose-add-item,
+button.compose-depends-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  color: var(--cui-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.compose-add-item:hover,
+button.compose-add-item:focus-visible,
+button.compose-depends-item:hover,
+button.compose-depends-item:focus-visible {
+  background: var(--cui-accent-soft);
+  outline: none;
+}
+
+button.compose-depends-item[aria-selected="true"] {
+  background: rgba(88, 166, 255, 0.14);
+}
+
+/* The "+N more" row (R15): an option of the list, styled as the offer it is. */
+button.compose-depends-item.compose-depends-more {
+  color: var(--cui-accent);
+  font-weight: 600;
+}
+
+.compose-add-hint {
+  display: block;
+  color: var(--cui-text-muted);
+  font-size: 10px;
+}
+
+.compose-depends-search {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 4px;
+  padding: 4px 6px;
+  background: var(--cui-bg);
+  color: var(--cui-text);
+  border: 1px solid var(--cui-border);
+  font: inherit;
+  font-size: 12px;
+}
+
+.compose-tab-kind.compose-tab-kind-missing {
+  background: rgba(248, 81, 73, 0.3);
+  color: var(--cui-err);
+}
+
+.compose-tab-kind.compose-tab-kind-missing {
+  background: rgba(248, 81, 73, 0.3);
+  color: var(--cui-err);
+}
+
+.compose-depends-none {
+  padding: 4px 8px;
+  color: var(--cui-text-muted);
+}
+
+button.compose-depends {
+  background: none;
+  border: 1px solid var(--cui-border);
+  border-radius: 4px;
+  color: var(--cui-text);
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* Many dependencies name a long row: it gives its line back and keeps its own (R15). */
+button.compose-depends {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.compose-depends:hover,
+button.compose-depends[aria-expanded="true"] {
+  border-color: var(--cui-accent);
+}
+
+.compose-mode {
+  display: inline-flex;
+  border: 1px solid var(--cui-border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+/* Selected dependencies are badges (R22): `<Kind> <label>` in text, the kind chip's colour a second
+   signal only. They wrap with the bar — the row never scrolls; each carries its own remove control. */
+.compose-dep-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.compose-dep-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 2px 0 6px;
+  border: 1px solid var(--cui-border);
+  border-radius: 10px;
+  color: var(--cui-text);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.compose-dep-badge[data-kind="query"] {
+  border-color: rgba(88, 166, 255, 0.55);
+}
+
+.compose-dep-badge[data-kind="view"] {
+  border-color: rgba(63, 185, 80, 0.55);
+}
+
+.compose-dep-badge[data-kind="missing"] {
+  border-color: var(--cui-err);
+}
+
+button.compose-dep-badge-remove {
+  background: none;
+  border: none;
+  padding: 0 5px;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+button.compose-dep-badge-remove:hover,
+button.compose-dep-badge-remove:focus-visible {
+  color: var(--cui-accent);
+}
+
+.compose-dep-none {
+  color: var(--cui-text-muted);
+  font-size: 11px;
+}
+
+/* What the Query's JSON view is (R19), and the way out of an edit that does not parse. */
+.compose-json-hint {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  padding: 4px 10px;
+  background: var(--cui-bg-panel);
+  border: 1px solid var(--cui-border);
+  border-radius: 4px;
+  color: var(--cui-text-muted);
+  font-size: 11px;
+}
+
+.compose-editor-pane:has(.compose-json-error) .compose-json-hint {
+  display: none;
+}
+
+button.compose-json-discard {
+  margin-left: 8px;
+  background: none;
+  border: 1px solid var(--cui-border);
+  border-radius: 4px;
+  color: var(--cui-text);
+  font: inherit;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+button.compose-mode-button {
+  background: none;
+  border: none;
+  color: var(--cui-text-muted);
+  font: inherit;
+  font-size: 10px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+button.compose-mode-button[aria-pressed="true"] {
+  background: var(--cui-accent-soft);
+  color: var(--cui-text);
+}
+
+.compose-label-problem {
+  color: var(--cui-err);
+  font-size: 11px;
+}
+
+.compose-view-bar input[aria-invalid="true"] {
+  border-color: var(--cui-err);
+  outline: 1px solid var(--cui-err);
+}
+
+.compose-view-bar {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--cui-text-muted);
+}
+
+.compose-view-bar[hidden] {
+  display: none !important;
+}
+
+.compose-view-bar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.compose-view-bar input {
+  min-width: 12ch;
+  padding: 2px 6px;
+  background: var(--cui-bg);
+  color: var(--cui-text);
+  border: 1px solid var(--cui-border);
+  font: inherit;
+}
+
+button.compose-remove,
+button.compose-export {
+  background: none;
+  border: 1px solid var(--cui-border);
+  color: var(--cui-text-muted);
+  font-size: 12px;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.compose-remove:hover,
+button.compose-export:hover {
+  color: var(--cui-text);
+  border-color: var(--cui-accent);
+}
+
+.compose-editor-host {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.compose-editor-pane {
+  position: absolute;
+  inset: 0;
+}
+
+.compose-editor-pane[hidden] {
+  display: none !important;
+}
+
+/* The Query's JSON view (R16): a full-size box INSIDE the pane. Monaco lays
+   itself out absolutely, so a wrapper with no height of its own gave the
+   editor nothing to fill (a 5 px strip: "when I toggle from sql to json, I
+   don't see anything"). */
+.compose-json-pane {
+  position: absolute;
+  inset: 0;
+}
+
+.compose-json-error,
+.compose-editor-container.compose-unparsable {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  padding: 6px 10px;
+  background: var(--cui-bg-panel);
+  border: 1px solid var(--cui-err);
+  color: var(--cui-text);
+  font-size: 12px;
+}
+
+/* ---------- The run status: one quiet line in the results footer (plan §6.9 c) ---------- */
+.compose-status {
+  flex: none;
+  padding: 5px 10px;
+  border-top: 1px solid var(--cui-border);
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  color: var(--cui-text-muted);
+}
+
+.compose-status[data-status="ok"] {
+  color: var(--cui-text);
+}
+
+.compose-status[data-status="failed"] {
+  color: var(--cui-err);
+}
+
+.compose-rerun-hint {
+  color: var(--cui-text-muted);
+}
+
+.compose-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--cui-text-muted);
+  font-size: 12px;
+}
+
+.compose-cache-report,
+.compose-create-summary {
+  display: block;
+  flex: none;
+  padding: 3px 10px;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  color: var(--cui-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compose-cache-report[data-first-run="true"] {
+  color: var(--cui-accent);
+}
+
+.compose-create-list {
+  flex: none;
+  padding: 0 10px 4px;
+  font-size: 11px;
+  color: var(--cui-text-muted);
+}
+
+.compose-create-list summary {
+  font-family: var(--mono, monospace);
+  cursor: pointer;
+}
+
+.compose-create-list ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  max-height: 8em;
+  overflow: auto;
+}
+
+.compose-create-list li {
+  font-family: var(--mono, monospace);
+  white-space: nowrap;
+}
+
+.compose-unavailable,
+.compose-generate-error {
+  flex: none;
+  margin: 4px 8px;
+  padding: 5px 10px;
+  background: var(--cui-bg-panel);
+  border: 1px solid var(--cui-err);
+  color: var(--cui-text);
+  font-size: 12px;
+}
+
+.compose-editor-container[data-testid="compose-editor"] .compose-editor-host {
+  min-height: 80px;
+}
+
+/* The composer CONTAINS its editor: Monaco renders taller than a squeezed
+   host and, unclipped, covered the output tab strip below it. */
+.compose-editor-container[data-testid="compose-editor"] {
+  overflow: hidden;
+}
+
+/* "How this ran" (under the SQL tab, feature plan §6.7 d): information, not a diagnostic. */
+.compose-how-it-ran {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cui-border);
+  font-size: 11px;
+  color: var(--cui-text-muted);
+}
+
+.compose-how-it-ran h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--cui-text-muted);
+}
+
+/* The steps are collapsed rows (Amendment 5): the header line is the <summary>. */
+.compose-run-step {
+  padding: 2px 0;
+  font-family: var(--mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compose-run-step > summary {
+  cursor: pointer;
+  list-style: revert;
+}
+
+.compose-run-step[open] > summary {
+  color: var(--cui-text);
+}
+
+.compose-create-sql-row {
+  margin-left: 14px;
+}
+
+.compose-create-sql-row > summary {
+  cursor: pointer;
+  list-style: revert;
+}
+
+.compose-create-sql-row[open] > summary {
+  color: var(--cui-text);
+}
+
+.compose-create-list {
+  margin-left: 14px;
+}
+
+.compose-run-step[data-status="failed"] {
+  color: var(--cui-err);
+}
+
+.compose-create-sql {
+  margin: 2px 0 2px 14px;
+  padding: 4px 6px;
+  max-height: 7em;
+  overflow: auto;
+  font-family: var(--mono, monospace);
+  font-size: 10px;
+  white-space: pre;
+  color: var(--cui-text-muted);
+  background: var(--cui-bg-panel);
+}
+
+.compose-run-note {
+  margin: 0;
+}
