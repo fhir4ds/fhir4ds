@@ -86,6 +86,8 @@ export interface ComposeEditorHandle {
   addQuery(): void;
   /** A new Query opened on its JSON view: a Library pasted there becomes the Query. */
   addQueryFromLibrary(): void;
+  /** Open the ACTIVE node's JSON view — an app's "paste a Library into the node I just added" path. */
+  openJson(): void;
 }
 
 /** The JSON a node's editor tab shows: a View is its plain ViewDefinition; a Query is its `sql-query` Library (R19). */
@@ -169,16 +171,36 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     [],
   );
 
-  const expose = (key: string, editor: unknown) => {
-    editors.current[key] = editor;
+  /**
+   * The mounted editors, keyed by NODE LABEL — a label is stable for the life of a node, an INDEX is
+   * not: removing a node shifts every later node down one, and an index-keyed map kept handing out the
+   * REMOVED node's (disposed) editor as the active one — a write through it went nowhere (T4c: the
+   * Cleanroom's "untick, remove, then edit the Query" left the document untouched and the run reported
+   * the old SQL). The app still sees `node:<index>` keys: they are REBUILT from this map per render.
+   */
+  const expose = (label: string, which: "sql" | "json", editor: unknown) => {
+    editors.current[which === "json" ? `${label}:json` : label] = editor;
+  };
+  /** The app's view of the editors, keyed by the CURRENT document's indices (`node:<i>`, `node:<i>:json`). */
+  const editorsByIndex = (): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    nodes.forEach((n, i) => {
+      const label = String(n.label);
+      const own = editors.current[label];
+      const json = editors.current[`${label}:json`];
+      if (own) out[`node:${i}`] = own;
+      if (json) out[`node:${i}:json`] = json;
+    });
+    return out;
   };
 
   // The app's editor hook (its tests, its focus handling) gets the ACTIVE editor after every render;
   // its document hook replaces the whole composition the way an edit would. The package writes no global.
   useEffect(() => {
+    const byIndex = editorsByIndex();
     editorState?.({
-      editors: editors.current,
-      activeEditor: activeIndex >= 0 ? editors.current[jsonMode[activeIndex] ? `node:${activeIndex}:json` : `node:${activeIndex}`] : undefined,
+      editors: byIndex,
+      activeEditor: activeIndex >= 0 ? byIndex[jsonMode[activeIndex] ? `node:${activeIndex}:json` : `node:${activeIndex}`] : undefined,
       setDocument: (next: string) => onChange(next),
       getDocument: () => text,
     });
@@ -336,6 +358,11 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     addView: () => addNode(newComposeView),
     addQuery: () => addNode(newComposeQuery),
     addQueryFromLibrary: () => addNode(newComposeQuery, true),
+    // The app asks for the JSON view of the node it just made active ("Add Query from
+    // Library…": the paste lands in the Library view). Same switch the SQL | JSON buttons use.
+    openJson: () => {
+      if (activeIndex >= 0) setJsonMode((m) => ({ ...m, [activeIndex]: true }));
+    },
   }));
 
   const exportNode = () => {
@@ -424,7 +451,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                     // already the document's (it committed as I typed) and is dropped with the view, so
                     // the JSON I see next is the node's — SQL edits included. An invalid one stays (R16).
                     if (!(activeIndex in jsonErrors)) dropDraft(activeIndex);
-                    delete editors.current[`node:${activeIndex}:json`];
+                    delete editors.current[`${String(nodes[activeIndex]?.label)}:json`];
                     setJsonMode((m) => ({ ...m, [activeIndex]: false }));
                   }}
                   data-testid="compose-mode-sql"
@@ -595,7 +622,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                   language="json"
                   defaultValue={drafts[i] ?? nodeTabJson(node, doc!)}
                   onChange={(next) => setNodeJson(i, next ?? "")}
-                  onMount={(editor) => expose(`node:${i}:json`, editor)}
+                  onMount={(editor) => expose(String(node.label), "json", editor)}
                   theme="vs-dark"
                   options={monacoOptions}
                 />
@@ -605,7 +632,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                 language={isQueryNode(node) ? "sql" : "json"}
                 value={isQueryNode(node) ? node.sql : (drafts[i] ?? nodeTabJson(node, doc!))}
                 onChange={(next) => (isQueryNode(node) ? setNodeSql(i, next) : setNodeJson(i, next ?? ""))}
-                onMount={(editor) => expose(`node:${i}`, editor)}
+                onMount={(editor) => expose(String(node.label), "sql", editor)}
                 // Monaco keeps one model per path: a node's model follows its LABEL (stable under
                 // removals, new after a rename), and every model dies with this editor (below).
                 path={`compose-node-${String(node.label)}`}

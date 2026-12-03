@@ -2306,157 +2306,22 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   font-size: 12px;
 }
 
-/* ---------- SQLQuery composition pane (SqlQueryPane) ---------- */
-/* The output tabs (Output table | SQL), joined to the results box (Amendment 6, R17).
-   The composer's NODE tabs are not here: in the Cleanroom they are rows of the Views
-   drawer (R24; see `.compose-node-row`), and the main area repeats no tab strip. */
-.sqlquery-output-tabs button {
-  background: none;
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 6px 6px 0 0;
-  color: #8fa3bf;
-  font-size: 12px;
-  padding: 5px 9px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.sqlquery-output-tabs button.active {
-  color: #e6edf3;
-  background: #151a22;
-  border-color: #232a35;
-  padding-bottom: 6px;
-}
-.sqlquery-output-tabs button:focus-visible,
-.sqlquery-view-bar button:focus-visible {
-  outline: 2px solid #58a6ff;
-  outline-offset: 2px;
-}
-.sqlquery-output-tabs button:focus-visible {
-  outline-offset: -2px;
-  z-index: 1;
-}
-/* The node bar completes the composer box (R10). */
-.sqlquery-view-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  flex: none;
-  font-size: 12px;
-  color: #8fa3bf;
-  border: 1px solid #232a35;
-  border-radius: 0 0 6px 6px;
-  padding: 6px 8px;
-}
-.sqlquery-view-bar label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-.sqlquery-view-bar .pane-meta {
-  margin-left: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.sqlquery-view-bar button {
-  background: none;
-  border: 1px solid #232a35;
-  border-radius: 6px;
-  color: #aab4c3;
-  font-size: 12px;
-  padding: 2px 8px;
-  cursor: pointer;
-}
-.sqlquery-view-bar button:hover {
-  color: #e6edf3;
-  border-color: #58a6ff;
-}
-.sqlquery-pane textarea.vd-editor {
-  width: 100%;
-  min-height: 180px;
-  flex: 1 1 220px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.45;
-}
-.sqlquery-pane textarea.vd-editor[wrap="off"] {
-  white-space: pre;
-  overflow-x: auto;
-}
-/* The results: a bordered box whose strip is joined to its body (R10). */
-/* The canvas fills the editor area (`.editor-area > .pane`); the code and the
-   results share it by the Splitter's ratio (R14), each with a floor: the
-   results keep a header and a few rows, the code a few lines. */
-.sqlquery-output {
+/* ---------- The composition pane (the SHARED composer pane, R21/R24) ---------- */
+/* Since 0.0.28 the composition's node surface IS `@fhir4ds/compose-ui`'s ComposePane (the
+   viewing room's own pane): its styles arrive from `compose-ui.css`, @imported at the top of
+   this file, and every rule of it is namespaced `compose-*` so it cannot restyle the
+   Cleanroom's own chrome (the console's subtabs, the app's splitters). What lives here is
+   only what the Cleanroom renders itself: this host's frame, the doctrine line, and the
+   Views drawer's node rows (`.compose-node-row`, below). */
+.sqlquery-composer {
   display: flex;
   flex-direction: column;
-  flex: 1 1 200px;
-  min-height: 120px;
-  border: 1px solid #232a35;
-  border-radius: 6px;
-}
-.sqlquery-output-tabs {
-  display: flex;
-  gap: 2px;
-  flex: none;
-  padding: 6px 6px 0;
-  box-shadow: inset 0 -1px 0 #232a35;
-}
-.sqlquery-output-body {
-  flex: 1;
+  flex: 1 1 0%;
   min-height: 0;
-  overflow: auto;
-  padding-top: 6px;
-}
-.sqlquery-sql {
-  margin: 0;
-  font-size: 11px;
-  white-space: pre;
-}
-/* The notice block in the results (R17): every error and warning of the last
-   run, above the table — one row per diagnostic, severity · code — message,
-   the card's left edge in the severity's colour. A clean run shows no block. */
-.sqlquery-notice {
-  list-style: none;
-  margin: 0 0 6px;
-  padding: 0;
-  font-size: 12px;
-}
-.sqlquery-notice[data-testid][role="status"] {
-  border-left: 3px solid #d29922;
-}
-.sqlquery-notice[data-testid][role="alert"] {
-  border-left: 3px solid #f85149;
-}
-.sqlquery-notice li {
-  padding: 5px 8px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.sqlquery-notice .pane-error {
-  margin: 0;
-}
-.sqlquery-notice .sqlquery-warning {
-  color: #d29922;
-  padding: 6px 12px;
-}
-/* The table keeps the rows of an earlier, successful run after a failed one: it says so (REV-104). */
-.sqlquery-stale-rows {
-  padding: 4px 8px;
-  background: rgba(210, 153, 34, 0.15);
-  border-bottom: 1px solid #d29922;
-  font-size: 12px;
 }
 
-.sqlquery-warning {
-  color: #d29922;
-}
-.sqlquery-warning strong {
-  color: #d29922;
-}
-
-/* ---------- SQLQuery composition: the three steps + cache report ---------- */
+/* The line above the pane: what the Views drawer's Views read, and what a composition's Views
+   must state (the Cleanroom has two tables). The shared pane says nothing about it. */
 .sqlquery-doctrine {
   margin: 0;
   padding: 4px 10px;
@@ -2498,9 +2363,8 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   flex: none;
 }
 
-/* Both menus render through a portal, fixed to the viewport: nothing above them in the DOM clips them. */
-.sqlquery-add-menu,
-.sqlquery-depends-menu {
+/* The "+" menu renders through a portal, fixed to the viewport: nothing above it in the DOM clips it. */
+.sqlquery-add-menu {
   position: fixed;
   z-index: 110;
   min-width: 22ch;
@@ -2514,8 +2378,7 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
 }
 
-button.sqlquery-add-item,
-button.sqlquery-depends-item {
+button.sqlquery-add-item {
   display: block;
   width: 100%;
   padding: 6px 8px;
@@ -2530,30 +2393,11 @@ button.sqlquery-depends-item {
 }
 
 button.sqlquery-add-item:hover,
-button.sqlquery-add-item:focus-visible,
-button.sqlquery-depends-item:hover,
-button.sqlquery-depends-item:focus-visible {
+button.sqlquery-add-item:focus-visible {
   background: var(--accent-soft, rgba(88, 166, 255, 0.16));
   outline: none;
 }
 
-button.sqlquery-depends-item[aria-selected="true"] {
-  background: rgba(88, 166, 255, 0.1);
-}
-
-/* The "+N more" row (R15): an option of the list, styled as the offer it is. */
-.sqlquery-pane button.sqlquery-depends-item.sqlquery-depends-more {
-  color: #58a6ff;
-  font-weight: 600;
-}
-
-/* Many dependencies name a long row: it gives its line back and keeps its own (R15). */
-.sqlquery-pane button.sqlquery-depends {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 .sqlquery-add-hint {
   display: block;
@@ -2561,73 +2405,10 @@ button.sqlquery-depends-item[aria-selected="true"] {
   font-size: 10px;
 }
 
-.sqlquery-depends-search {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-  margin-bottom: 4px;
-  padding: 4px 6px;
-  background: var(--bg, #0d1117);
-  color: var(--text, #e6edf3);
-  border: 1px solid var(--border, #334155);
-  font: inherit;
-  font-size: 12px;
-}
-
-.sqlquery-depends-none {
-  padding: 4px 8px;
-  color: var(--text-muted, #94a3b8);
-}
-
-button.sqlquery-depends {
-  background: none;
-  border: 1px solid var(--border, #334155);
-  border-radius: 4px;
-  color: var(--text, #e6edf3);
-  font: inherit;
-  font-size: 11px;
-  padding: 3px 8px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-button.sqlquery-depends[aria-expanded="true"] {
-  border-color: #58a6ff;
-}
-
-.sqlquery-mode {
-  display: inline-flex;
-  border: 1px solid var(--border, #334155);
-  border-radius: 4px;
-  overflow: hidden;
-}
-
-.sqlquery-mode button {
-  background: none;
-  border: none;
-  color: var(--text-muted, #94a3b8);
-  font: inherit;
-  font-size: 10px;
-  padding: 3px 8px;
-  cursor: pointer;
-}
-
-.sqlquery-mode button.active {
-  background: var(--accent-soft, rgba(88, 166, 255, 0.16));
-  color: var(--text, #e6edf3);
-}
-
 .sqlquery-label-problem {
   color: var(--err, #f85149);
   font-size: 11px;
 }
-
-.sqlquery-view-bar input[aria-invalid="true"] {
-  border-color: var(--err, #f85149);
-  outline: 1px solid var(--err, #f85149);
-}
-
-/* The run status: one quiet line in the results footer (plan §6.9 c). */
 /* ---------- R24 (0.0.28): the composer's nodes are rows of the Views drawer (the LEFT pane) ---------- */
 /* The Views toolbar wraps: the filter takes its own row, the add buttons (+ , +SQL, + Node, ▾) the next. */
 .nav-drawer-toolbar:has(.sqlquery-add-root) {
@@ -2705,68 +2486,6 @@ button.sqlquery-depends[aria-expanded="true"] {
 }
 .compose-node-row .compose-node-rename input[aria-invalid="true"] {
   border-color: var(--err, #f85149);
-}
-
-.sqlquery-status {
-  flex: none;
-  padding: 5px 10px;
-  border-top: 1px solid var(--border, #334155);
-  font-family: var(--mono, monospace);
-  font-size: 11px;
-  color: var(--text-muted, #94a3b8);
-}
-
-.sqlquery-status[data-status="ok"] {
-  color: var(--text, #e6edf3);
-}
-
-.sqlquery-status[data-status="failed"] {
-  color: var(--err, #f85149);
-}
-
-.sqlquery-rerun-hint {
-  color: var(--text-muted, #94a3b8);
-}
-
-.sqlquery-cache-report,
-.sqlquery-create-summary {
-  display: block;
-  flex: none;
-  padding: 3px 10px;
-  font-family: var(--mono, monospace);
-  font-size: 11px;
-  color: var(--text-muted, #94a3b8);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.sqlquery-cache-report[data-first-run="true"] {
-  color: var(--accent, #60a5fa);
-}
-
-.sqlquery-create-list {
-  flex: none;
-  padding: 0 10px 4px;
-  font-size: 11px;
-  color: var(--text-muted, #94a3b8);
-}
-
-.sqlquery-create-list summary {
-  font-family: var(--mono, monospace);
-  cursor: pointer;
-}
-
-.sqlquery-create-list ul {
-  margin: 4px 0 0;
-  padding-left: 16px;
-  max-height: 8em;
-  overflow: auto;
-}
-
-.sqlquery-create-list li {
-  font-family: var(--mono, monospace);
-  white-space: nowrap;
 }
 
 .sqlquery-tab-source {

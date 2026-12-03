@@ -1,12 +1,21 @@
 import type { FlattenViewResult } from "../lib/protocol";
 import { Spinner } from "./Spinner";
-import { PaginatedTable } from "./PaginatedTable";
 import { cellDiffClass, diffPopKey, diffRuns } from "../lib/runDiff";
+import { ComposeNotice, ResultsTable } from "@fhir4ds/compose-ui";
+import type { NoticeDiagnostic } from "@fhir4ds/compose-ui";
 
 /**
  * REORG phase 6b: the View Definition OUTPUT — flatten table over the
- * stored viewDefs — rendered inside the CQL console's "view" panel
- * while a view editor tab is active (the col2 stacked pane is gone).
+ * stored viewDefs — rendered inside the CQL console's "view" panel while
+ * a view editor tab is active (the col2 stacked pane is gone).
+ *
+ * 0.0.28 (R21/R24): the results chrome is the SHARED composer's — the same
+ * notice block above the table and the same results table the composition
+ * pane renders (`@fhir4ds/compose-ui`), so the classic View pane and the
+ * composer are one look. What stays the Cleanroom's own: the waiting /
+ * loading / empty states around it (R20: a spinner with no words read as a
+ * hang) and the run-to-run cell diff highlight, which the shared table
+ * supports through `cellClassName`.
  */
 export function ViewOutputPanel({
   viewResult,
@@ -42,13 +51,17 @@ export function ViewOutputPanel({
     );
   }
   if (viewResult && !viewResult.ok) {
-    // Real flatten failure: surface the diagnostics (never a silent
-    // empty state that looks like "not configured").
+    // Real flatten failure: the SHARED notice block (severity · code — message, above
+    // where the table would be), never a silent empty state that looks like "not configured".
+    const diagnostics: NoticeDiagnostic[] = (viewResult.diagnostics ?? []).map((d) => ({
+      code: d.code,
+      severity: d.severity,
+      message: d.message,
+    }));
     return (
-      <p className="pane-hint" data-testid="view-output-error">
-        {viewResult.diagnostics?.map((d) => d.message).join("; ") ||
-          "view flatten failed"}
-      </p>
+      <div data-testid="view-output-error">
+        <ComposeNotice diagnostics={diagnostics.length ? diagnostics : [{ code: "flatten_error", severity: "error", message: "view flatten failed" }]} node={null} />
+      </div>
     );
   }
   if (!viewResult || viewResult.columns.length === 0) {
@@ -64,40 +77,21 @@ export function ViewOutputPanel({
   }
   return (
     <div data-testid="output-view">
-      <PaginatedTable
+      <ResultsTable
         testId="view-table"
-        rowCount={viewResult.rows.length}
-        stats={`${viewResult.rows.length} rows · ${viewResult.columns.length} columns`}
-        header={
-          <tr>
-            {viewResult.columns.map((c) => (
-              <th key={c}>{c}</th>
-            ))}
-          </tr>
-        }
-        renderRows={({ slice }) =>
-          slice(viewResult.rows).map((r, i) => {
-            const pid = String(r.patient_id ?? r.subject ?? "");
-            const barePid = pid.replace(/^Patient\//, "");
-            return (
-              <tr key={i}>
-                {viewResult.columns.map((c) => {
-                  const dcls =
-                    c === "patient_id" || c === "subject"
-                      ? null
-                      : cellDiffClass(runDiff, barePid, diffPopKey(c));
-                  return (
-                    <td key={c} className={dcls ?? undefined}>
-                      {r[c] === null || r[c] === undefined
-                        ? "—"
-                        : String(r[c])}
-                    </td>
-                  );
-                })}
-              </tr>
-            );
-          })
-        }
+        columns={viewResult.columns}
+        rows={viewResult.rows}
+        // The shared table says nothing when nothing ran; a flatten that produced columns HAS run.
+        ranAt={1}
+        vdResource={null}
+        cellClassName={(column, row) => {
+          // The run-to-run diff keeps its own decoration (the Cleanroom's promise, not the composer's).
+          if (column === "patient_id" || column === "subject") return null;
+          const pid = String(row.patient_id ?? row.subject ?? "");
+          const barePid = pid.replace(/^Patient\//, "");
+          const dcls = cellDiffClass(runDiff, barePid, diffPopKey(column));
+          return dcls ?? null;
+        }}
       />
     </div>
   );

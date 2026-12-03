@@ -6,9 +6,18 @@ import { COMPOSE_SOURCE_LABELS } from "../../lib/navSections";
  * R24 (0.0.28): one NODE of a composition as a row of the Views drawer — the
  * Cleanroom's composer tabs live in the LEFT pane, so this row is what the
  * viewing room's tab is: a View/Query badge, the name, what a View reads, and
- * the open node marked as open. The test ids are the canvas's own
+ * the open node marked as selected. The test ids are the canvas's own
  * (`sqlquery-tab-view-<label>` / `sqlquery-tab-query-<label>`): the journeys'
  * promise "I pick a node" is the same, its place moved.
+ *
+ * A11Y (T4c): the drawer's node rows are a SINGLE-SELECT LISTBOX — the list of
+ * this composition's nodes, one of which the main area shows — so the row is
+ * `role="option"` with `aria-selected`, and the rows are wrapped, together, in
+ * one `role="listbox"` (`ComposeNodeList`, NavRail). They were `role="tab"`
+ * with no tablist ancestor (invalid ARIA: a tab must live in a tablist, and the
+ * main area no longer has one — R24 removed the strip), which is what this
+ * replaces. ArrowUp/ArrowDown move between the options; Enter/Space opens one
+ * (the button's own activation), Escape leaves the list.
  *
  * Renaming happens HERE, where the name is shown (R24): right-click →
  * Rename, or double-click. The input keeps the canvas's ids
@@ -17,6 +26,8 @@ import { COMPOSE_SOURCE_LABELS } from "../../lib/navSections";
  * input and commits nothing. Removing is the row's × — refused, naming the
  * dependent, while another node depends on it (the App decides and shows it).
  */
+
+import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 export function ComposeNodeRow({
   item,
@@ -95,7 +106,7 @@ export function ComposeNodeRow({
         <>
           <button
             type="button"
-            role="tab"
+            role="option"
             aria-selected={item.entry === true}
             aria-label={`${words} ${label}`}
             className={`nav-item compose-node-tab${item.entry ? " active" : ""}`}
@@ -119,6 +130,38 @@ export function ComposeNodeRow({
           </button>
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * The rows of ONE composition, as a single-select LISTBOX (T4c a11y fix).
+ *
+ * The open composition's nodes are a list of selectable items, and exactly one
+ * of them is what the main area shows — that is a listbox with options, not a
+ * tablist without tabs. ArrowUp/ArrowDown walk the options (one tab stop,
+ * reached from the drawer), Enter/Space opens the focused node (the button's
+ * own activation), Escape leaves the list. The container carries no visual
+ * rule of its own: the rows look exactly as they did.
+ */
+export function ComposeNodeList({ label, children }: { label: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Escape") return;
+    if (e.key === "Escape") {
+      (ref.current?.querySelector('[role="option"]') as HTMLElement | null)?.focus();
+      return;
+    }
+    const options = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
+    if (options.length === 0) return;
+    const at = options.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === "ArrowDown" ? Math.min(options.length - 1, at + 1) : Math.max(0, at <= 0 ? 0 : at - 1);
+    e.preventDefault();
+    options[at < 0 ? 0 : next]?.focus();
+  };
+  return (
+    <div role="listbox" aria-label={label} ref={ref} onKeyDown={onKeyDown} data-testid="compose-node-list">
+      {children}
     </div>
   );
 }

@@ -1,0 +1,369 @@
+/**
+ * ComposerPane — the CQL Cleanroom's HOST for the shared node surface
+ * (`@fhir4ds/compose-ui`, R21 as corrected by R24).
+ *
+ * R24 (owner 2026-12-03): the composition's NODE TABS live in the LEFT pane —
+ * the Views drawer lists the open composition's Views and Queries, the `+`
+ * menu sits in that drawer's toolbar, and picking a node opens it in the MAIN
+ * area. So this host mounts `ComposePane` with NO `tabs` slot: the shared pane
+ * renders everything about the SELECTED node (its bar, the SQL | JSON editor
+ * with one Monaco, the dependency picker and its R22 badges, the code | output
+ * split, the notice block above the table, the SQL tab with "How this ran" and
+ * the footer status line) exactly as the viewing room does.
+ *
+ * What stays the Cleanroom's own, and lives here:
+ *
+ *  - **The document text ⇄ the stored entry.** The persisted composition
+ *    (`entry.resource`) is the source of truth; every edit is committed back
+ *    through `onChange`, and a document written from OUTSIDE the pane (the
+ *    drawer's add / rename / remove) is adopted. A half-typed document stays
+ *    editable — the RUN refuses it, through the transport, with a diagnostic.
+ *  - **The active node.** `entry.activeNode` (written by the drawer row) is the
+ *    node the main area shows; the pane's own renames report back
+ *    (`onActiveNodeChange`).
+ *  - **Running.** The debounce, the serial queue, the "run again" key and the
+ *    envelope the pane renders are the app's (`lib/composeRun.ts` =
+ *    `runComposerNode`: the per-View source rule, absent MeasureReports fail,
+ *    stale MeasureReports warn, a thrown request is that run's failure).
+ *  - **The per-View source selector** (`nodeBarExtra`): the one addition to the
+ *    shared bar. It edits `node.source`; `composeSourcePlan` stays the single
+ *    definition of the rule (the worker applies the same function).
+ *  - **"Add Query from Library…"** (the drawer's `+` menu): the new node opens
+ *    on its JSON view, where a pasted Library becomes the Query.
+ *
+ * Replaces `SqlQueryPane.tsx` (deleted with the shared pane's adoption).
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ComposePane, type ComposeEditorState, type ComposePaneHandle, type OutputTab, type RunEnvelope } from "@fhir4ds/compose-ui";
+import {
+  isQueryNode,
+  isViewNode,
+  migrateComposeDocument,
+  serializeComposeDocument,
+  type ComposeDocument,
+  type ComposeSource,
+} from "../../../shared/compose/composeDocument";
+import { composeTargetOfNode, type NodeTarget } from "../../../shared/compose/composeSteps";
+import type { NodeRef } from "../../../shared/compose/composeStatus";
+import { thrownRun } from "../../../shared/compose/composeReport";
+import { runComposerNode } from "../lib/composeRun";
+import { composeActiveLabel } from "../lib/navSections";
+import { workerRequest } from "./BootOverlay";
+import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
+
+export interface ComposerPaneProps {
+  /** The stored composition (`entry.resource` is the ComposeDocument). */
+  entry: { id: string; resource: Record<string, unknown>; activeNode?: string };
+  /** The session's MeasureReports — what a `measureReports` View reads. */
+  measureReports: Array<Record<string, unknown>> | null;
+  /** Where those reports came from; null when the measure was never evaluated. */
+  reportsProvenance: ReportsProvenance | null;
+  /** Why composition is unavailable on this build, when it is. */
+  composeUnavailable: string | null;
+  /** Persist an edited document back into the workspace entry. */
+  onChange: (doc: ComposeDocument) => void;
+  /** Recalc delay in ms (0 = the CQL does not auto-recalculate; a composition run is cheap, so it keeps its own delay). */
+  recalcMs: number;
+  /** True when the Cleanroom runs against a connected server (no in-browser engine). */
+  connected?: boolean;
+  onBusy?: (busy: boolean) => void;
+  /** R24: the pane renamed/reopened the node it shows; the App stores it as the composition's active node. */
+  onActiveNodeChange?: (label: string) => void;
+  /** R24: "Add Query from Library…" asks for this node's JSON view (by label); null once served. */
+  openJsonFor?: string | null;
+  onJsonOpened?: () => void;
+}
+
+/** The canvas's own debounce when the CQL recalc is off. */
+const DEFAULT_RECALC_MS = 800;
+
+const SOURCE_LABELS: Record<ComposeSource, string> = {
+  dataset: "Dataset resources",
+  measureReports: "MeasureReports (CQL output)",
+};
+
+const EMPTY_RUN: RunEnvelope = {
+  seq: 0,
+  running: false,
+  ranAt: null,
+  columns: [],
+  rows: [],
+  sql: null,
+  diagnostics: [],
+  steps: null,
+  viewKinds: [],
+  rowsFrom: null,
+  status: null,
+};
+
+/** The document as text (the pane's source of truth); a persisted `compose: 1` document is read through the migration. */
+function documentTextOf(resource: Record<string, unknown> | null | undefined): string {
+  if (!resource) return "";
+  const doc = migrateComposeDocument(resource);
+  return doc ? serializeComposeDocument(doc) : "";
+}
+
+const kindsOf = (doc: ComposeDocument) => doc.nodes.map((n) => (isQueryNode(n) ? ("query" as const) : ("view" as const)));
+
+export function ComposerPane({
+  entry,
+  measureReports,
+  reportsProvenance,
+  composeUnavailable,
+  onChange,
+  recalcMs,
+  connected = false,
+  onBusy,
+  onActiveNodeChange,
+  openJsonFor = null,
+  onJsonOpened,
+}: ComposerPaneProps) {
+  const pane = useRef<ComposePaneHandle | null>(null);
+
+  // The document as TEXT: the pane is the editor, the entry is the record.
+  const [text, setText] = useState(() => documentTextOf(entry.resource));
+  /** The text we last committed (or adopted): what the entry says back to us is not a new document. */
+  const committed = useRef(text);
+  const doc = useMemo(() => {
+    // Lenient: a half-typed document keeps the bar and the editor usable (the run refuses it).
+    const parsed = (() => {
+      try {
+        return migrateComposeDocument(JSON.parse(text) as unknown);
+      } catch {
+        return null;
+      }
+    })();
+    return parsed;
+  }, [text]);
+
+  // A document written from OUTSIDE the pane (the drawer adds / renames / removes a node) replaces the text.
+  useEffect(() => {
+    const next = documentTextOf(entry.resource);
+    if (!next || next === committed.current) return;
+    committed.current = next;
+    setText(next);
+  }, [entry.resource]);
+
+  const commitText = useCallback(
+    (next: string) => {
+      setText(next);
+      const parsed = (() => {
+        try {
+          return migrateComposeDocument(JSON.parse(next) as unknown);
+        } catch {
+          return null;
+        }
+      })();
+      if (!parsed) return; // not a document yet: it stays on screen, and the run says so
+      committed.current = serializeComposeDocument(parsed);
+      onChange(parsed);
+    },
+    [onChange],
+  );
+
+  /** Write one node's field through the document (the source selector's commit). */
+  const commitDoc = useCallback(
+    (mutate: (d: ComposeDocument) => void) => {
+      if (!doc) return;
+      const next = JSON.parse(JSON.stringify(doc)) as ComposeDocument;
+      mutate(next);
+      commitText(serializeComposeDocument(next));
+    },
+    [doc, commitText],
+  );
+
+  const setSource = (label: string, source: ComposeSource) =>
+    commitDoc((d) => {
+      const node = d.nodes.find((n) => n.label === label);
+      if (node && isViewNode(node)) node.source = source;
+    });
+
+  // The node the pane shows (the drawer's open row) and the node a run targets (the pane reports it).
+  const activeLabel = doc ? composeActiveLabel(doc, entry.activeNode) : null;
+  const [target, setTarget] = useState<NodeTarget | null>(null);
+  const targetRef = useRef<NodeTarget | null>(null);
+  const onTargetChange = useCallback((next: NodeTarget) => {
+    targetRef.current = next;
+    setTarget((prev) => (prev && prev.index === next.index ? prev : next));
+  }, []);
+  const activeIndex = target?.index ?? -1;
+
+  const activeNodeLabel = useActiveNodeLabel(entry, doc, target);
+
+  const [outputTab, setOutputTab] = useState<OutputTab>("table");
+  const [run, setRun] = useState<RunEnvelope>(EMPTY_RUN);
+  /** idle → scheduled (a run is behind the debounce) → running → idle. */
+  const [phase, setPhase] = useState<"idle" | "scheduled" | "running">("idle");
+  const busy = useRef(false);
+  /** A change that arrived while a run was in flight: one more run follows, never a dropped edit. */
+  const pending = useRef(false);
+
+  const unavailable = composeUnavailable ?? (connected ? "Composition runs in the browser. It is not available while the Cleanroom is connected to a server." : null);
+  const canRun = doc !== null && doc.nodes.length > 0 && unavailable === null;
+  const delay = recalcMs > 0 ? recalcMs : DEFAULT_RECALC_MS;
+  const measureReportsJson = useMemo(() => JSON.stringify(measureReports ?? []), [measureReports]);
+  const docJson = useMemo(() => (doc ? JSON.stringify(doc) : ""), [doc]);
+
+  const runRef = useRef<() => Promise<void>>(async () => undefined);
+  runRef.current = runNow;
+
+  useEffect(() => {
+    if (!canRun) return;
+    setPhase("scheduled");
+    const t = setTimeout(() => void runRef.current(), delay);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // `stale` is a dependency in its own right: when the data outgrows the reports, the node re-runs and the warning shows.
+  }, [docJson, measureReportsJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay]);
+
+  async function runNow(): Promise<void> {
+    if (!doc || unavailable !== null) return;
+    const index = targetRef.current?.index ?? doc.nodes.length - 1;
+    const node = doc.nodes[index];
+    if (!node) return;
+    if (busy.current) {
+      // Served in order: this request runs when the one in flight has landed.
+      pending.current = true;
+      return;
+    }
+    busy.current = true;
+    onBusy?.(true);
+    setPhase("running");
+    const nodeRef: NodeRef = { kind: isQueryNode(node) ? "query" : "view", label: node.label };
+    const started = performance.now();
+    let env: ComposeSqlQueryResult;
+    try {
+      // ONE transport (lib/composeRun.ts): the source rule, the MeasureReports checks and a
+      // thrown request all come back as this run's envelope — never a silent empty result.
+      env = await runComposerNode(doc, { kind: "node", index }, { measureReports, reportsProvenance }, workerRequest, entry.id);
+    } catch (e) {
+      // The transport answers failures; anything that still escapes is reported as THIS run's, by name.
+      env = thrownRun(null, composeTargetOfNode(node), node.label, e instanceof Error ? e.message : String(e)) as unknown as ComposeSqlQueryResult;
+    }
+    const elapsedMs = performance.now() - started;
+    // A failed run never yields an empty table: the last good rows stay, named by the footer.
+    const executed = env.steps?.execute.status === "ok";
+    const rowCount = (env.rows ?? []).length;
+    setRun((prev) => ({
+      seq: prev.seq + 1,
+      running: false,
+      ranAt: Date.now(),
+      columns: executed ? (env.columns ?? []) : prev.columns,
+      rows: executed ? (env.rows ?? []) : prev.rows,
+      sql: env.ok ? (env.sql ?? null) : prev.sql,
+      diagnostics: env.diagnostics ?? [],
+      // The whole envelope IS the run's steps (schema · ok · stop_after · three steps):
+      // `HowItRan` reads it as one object, the same shape the viewing room hands over.
+      steps: env,
+      viewKinds: kindsOf(doc),
+      rowsFrom: executed ? { ...nodeRef, rowCount } : prev.rowsFrom,
+      status: env.ok ? { node: nodeRef, ok: true, rowCount, elapsedMs } : { node: nodeRef, ok: false, elapsedMs },
+    }));
+    busy.current = false;
+    onBusy?.(false);
+    if (pending.current) {
+      pending.current = false;
+      setPhase("scheduled");
+      setTimeout(() => void runRef.current(), 0);
+    } else {
+      setPhase("idle");
+    }
+  }
+
+  // Ctrl/Cmd+Enter runs the node now and lands on the table (the pane's hint promises it; an
+  // error is the notice block there). The CQL console keeps its own keys: an event inside it is
+  // never ours.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
+      const target = e.target as Element | null;
+      if (target?.closest?.('[data-testid="results-console"]')) return;
+      if (unavailable !== null || !canRun) return;
+      e.preventDefault();
+      setOutputTab("table");
+      void runRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canRun, unavailable]);
+
+  // "Add Query from Library…" (the drawer's + menu) asks for the new node's JSON view: serve it once.
+  useEffect(() => {
+    if (!openJsonFor || openJsonFor !== activeNodeLabel) return;
+    pane.current?.openJson();
+    onJsonOpened?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openJsonFor, activeNodeLabel]);
+
+  const editorState = useCallback((state: ComposeEditorState) => {
+    // The app's test/focus hooks (the shared pane publishes its editors the same way in both apps):
+    // `editors` is keyed `node:<index>` / `node:<index>:json`, `activeEditor` is the visible one.
+    const w = window as unknown as Record<string, unknown>;
+    w.__crComposeEditors = state.editors;
+    w.__crComposeActiveEditor = state.activeEditor;
+    w.__crComposeSetDocument = state.setDocument;
+    w.__crComposeDocument = state.getDocument;
+  }, []);
+
+  /** The run as the pane renders it: `running` covers "scheduled or in flight" (the debounce counts). */
+  const envelope = useMemo<RunEnvelope>(() => ({ ...run, running: phase !== "idle" }), [run, phase]);
+
+  return (
+    <section className="pane view-pane sqlquery-pane" data-testid="sqlquery-pane" data-composition={entry.id}>
+      <p className="sqlquery-doctrine" data-testid="sqlquery-doctrine">
+        Views in the Views drawer run over <strong>MeasureReports only</strong>. A composition is a separate kind: every View states what it reads — the
+        dataset&apos;s raw resources, or the CQL&apos;s MeasureReports — and says so on its row.
+      </p>
+      <div className="sqlquery-composer">
+        <ComposePane
+          ref={pane}
+          resetKey={entry.id}
+          text={text}
+          onChange={commitText}
+          activeLabel={activeLabel}
+          onActiveLabelChange={(label) => {
+            if (label) onActiveNodeChange?.(label);
+          }}
+          onTargetChange={onTargetChange}
+          run={envelope}
+          outputTab={outputTab}
+          onOutputTabChange={setOutputTab}
+          unavailable={unavailable}
+          vdResource={null}
+          nodeBarExtra={(node) =>
+            isViewNode(node) ? (
+              <label>
+                Reads{" "}
+                <select
+                  value={node.source ?? ""}
+                  onChange={(e) => setSource(node.label, e.target.value as ComposeSource)}
+                  aria-label="Which resources this view reads"
+                  data-testid="sqlquery-view-source"
+                  disabled={unavailable !== null}
+                >
+                  <option value="" disabled>
+                    choose a table
+                  </option>
+                  <option value="dataset">{SOURCE_LABELS.dataset}</option>
+                  <option value="measureReports">{SOURCE_LABELS.measureReports}</option>
+                </select>
+              </label>
+            ) : null
+          }
+          editorState={editorState}
+        />
+      </div>
+    </section>
+  );
+}
+
+/** The label of the node the pane shows (its own state wins: a rename commits before the entry round-trips). */
+function useActiveNodeLabel(entry: ComposerPaneProps["entry"], doc: ComposeDocument | null, target: NodeTarget | null): string | null {
+  return useMemo(() => {
+    if (!doc) return null;
+    const stored = composeActiveLabel(doc, entry.activeNode);
+    const at = target?.index ?? -1;
+    return doc.nodes[at]?.label ?? stored;
+  }, [doc, entry.activeNode, target]);
+}

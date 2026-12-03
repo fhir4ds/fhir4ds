@@ -78,6 +78,7 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
     addView: () => editor.current?.addView(),
     addQuery: () => editor.current?.addQuery(),
     addQueryFromLibrary: () => editor.current?.addQueryFromLibrary(),
+    openJson: () => editor.current?.openJson(),
   }));
 
   // The boundary between the code and the output (R14): the code's share of the pane's
@@ -156,8 +157,13 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
         editorState={editorState}
       />
       {/* The code | output boundary (R14): the same handle as a left | right one, laid out flat. */}
+      {/* The pane's own namespaced handle ONLY (T4c). An app's generic `.splitter` is ITS divider —
+          the Cleanroom's is a vertical one with a 480 px min-height, which sized this horizontal
+          boundary into a 480 px column and pushed the output out of the pane. The package's
+          `.compose-splitter.splitter-horizontal` sizes it, and the viewing room's own `.splitter`
+          rule declares the same width, colour and cursor, so the viewing room loses nothing. */}
       <div
-        className="compose-splitter splitter splitter-horizontal"
+        className="compose-splitter splitter-horizontal"
         role="separator"
         aria-orientation="horizontal"
         aria-label="Resize code and output (arrow keys)"
@@ -170,7 +176,7 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
         ref={splitter}
         data-testid="compose-splitter"
       />
-      <div className="compose-output-tabs output-tabs" style={{ flex: "1 1 0%" }}>
+      <div className="compose-output-tabs output-tabs" style={{ flex: "1 1 0%" }} data-testid="compose-output">
         <div
           className="compose-tab-strip tab-strip"
           role="tablist"
@@ -184,15 +190,15 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
             e.preventDefault();
           }}
         >
-          <button id="vr-tab-table" role="tab" aria-controls="vr-panel-table" aria-selected={outputTab === "table"} className={outputTab === "table" ? "active" : ""} onClick={() => onOutputTabChange("table")}>
+          <button id="vr-tab-table" role="tab" aria-controls="vr-panel-table" aria-selected={outputTab === "table"} className={outputTab === "table" ? "active" : ""} onClick={() => onOutputTabChange("table")} data-testid="compose-out-tab-table">
             Output table
           </button>
-          <button id="vr-tab-sql" role="tab" aria-controls="vr-panel-sql" aria-selected={outputTab === "sql"} className={outputTab === "sql" ? "active" : ""} onClick={() => onOutputTabChange("sql")}>
+          <button id="vr-tab-sql" role="tab" aria-controls="vr-panel-sql" aria-selected={outputTab === "sql"} className={outputTab === "sql" ? "active" : ""} onClick={() => onOutputTabChange("sql")} data-testid="compose-out-tab-sql">
             SQL
           </button>
         </div>
         <div className="compose-output-body output-body">
-          <div className="compose-tab-panel tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"}>
+          <div className="compose-tab-panel tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"} data-testid="compose-out-table">
             {/* Errors and warnings of the last run, ABOVE the table — the cause is where the user is (R11). */}
             <ComposeNotice diagnostics={diagnostics} node={status?.node ?? null} />
             <ResultsTable columns={run?.columns ?? []} rows={rows} ranAt={ranAt} vdResource={vdResource} />
@@ -215,7 +221,7 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
               ) : null}
             </div>
           </div>
-          <div className="compose-tab-panel tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"}>
+          <div className="compose-tab-panel tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"} data-testid="compose-out-sql">
             <SqlView sql={run?.sql ?? null} />
             {/* The three steps and the cache counters, as three collapsed steps under the SQL (R11). */}
             <HowItRan steps={run?.steps ?? null} runSeq={seq} viewKinds={run?.viewKinds ?? []} queryLabel={status?.node?.kind === "query" ? status.node.label : undefined} />

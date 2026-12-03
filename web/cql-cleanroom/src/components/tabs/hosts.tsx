@@ -1,7 +1,7 @@
 import type { EditorTab } from "../../lib/editorTabs";
 import { MeasurePane } from "../MeasurePane";
 import { ViewPane } from "../ViewPane";
-import { SqlQueryPane } from "../SqlQueryPane";
+import { ComposerPane } from "../ComposerPane";
 import type { ReportsProvenance } from "../../lib/protocol";
 import { isSqlQueryEntry, type WorkspaceViewDefEntry } from "../../state/workspace";
 import type { ComposeDocument } from "../../../../shared/compose/composeDocument";
@@ -114,12 +114,13 @@ export function TabHost(p: TabHostProps) {
     case "patient":
       return <PatientEditor patientId={p.tab.resourceId} onSaved={p.onPatientSaved} />;
     case "view":
-      // A stored entry that is a SQLQuery composition gets its own pane; a
+      // A stored entry that is a SQLQuery composition gets the SHARED composer pane
+      // (R21/R24, `@fhir4ds/compose-ui` — the viewing room's own node surface); a
       // ViewDefinition (stored or session-imported) keeps the View pane.
       const storedView = p.storedView ?? null;
       if (isSqlQueryEntry(storedView)) {
         return (
-          <SqlQueryPane
+          <ComposerPane
             entry={storedView}
             measureReports={p.measureReports}
             reportsProvenance={p.reportsProvenance ?? null}

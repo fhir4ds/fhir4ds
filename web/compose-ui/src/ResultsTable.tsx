@@ -2,6 +2,12 @@
  * Results table: NULL chips, JSON-array rendering for collection columns,
  * 0-row hint naming ViewDefinition.resource filtering (design §4). No
  * resource summary here (Amendment 5, R8): the row count is the row count.
+ *
+ * An app that renders this table OUTSIDE the composer (the Cleanroom's
+ * classic View pane over MeasureReports: one View, its own results box) passes
+ * `testId` for its journeys and `cellClassName` for its own cell decoration —
+ * the Cleanroom keeps its run-to-run diff highlight that way. Nothing else
+ * changes: the chrome is this component's.
  */
 
 interface Props {
@@ -9,6 +15,10 @@ interface Props {
   rows: Array<Record<string, unknown>>;
   ranAt: number | null;
   vdResource: string | null;
+  /** The table's test id (default `output-table`, the composer's). */
+  testId?: string;
+  /** An app's own class for one cell (null/undefined: none) — the Cleanroom's diff cells. */
+  cellClassName?: (column: string, row: Record<string, unknown>) => string | null | undefined;
 }
 
 function Cell({ value }: { value: unknown }) {
@@ -24,12 +34,12 @@ function Cell({ value }: { value: unknown }) {
   return <span>{String(value)}</span>;
 }
 
-export function ResultsTable({ columns, rows, ranAt, vdResource }: Props) {
+export function ResultsTable({ columns, rows, ranAt, vdResource, testId = "output-table", cellClassName }: Props) {
   if (!ranAt) {
     return <div className="empty-hint">Run the view to see results.</div>;
   }
   return (
-    <div className="table-wrap" data-testid="output-table">
+    <div className="table-wrap" data-testid={testId}>
       <div className="row-count">
         {rows.length} row{rows.length === 1 ? "" : "s"}
       </div>
@@ -52,7 +62,7 @@ export function ResultsTable({ columns, rows, ranAt, vdResource }: Props) {
             {rows.map((row, i) => (
               <tr key={i}>
                 {columns.map((c) => (
-                  <td key={c}>
+                  <td key={c} className={cellClassName?.(c, row) ?? undefined}>
                     <Cell value={row[c]} />
                   </td>
                 ))}

@@ -9,7 +9,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { DrawerSection, DrawerRow } from "./nav/DrawerSection";
-import { ComposeNodeRow } from "./nav/ComposeNodeRow";
+import { ComposeNodeList, ComposeNodeRow } from "./nav/ComposeNodeRow";
 import { Spinner } from "./Spinner";
 import { DropdownMenu } from "./DropdownMenu";
 import type { NavItem, NavSectionId } from "../lib/navSections";
@@ -86,6 +86,42 @@ const IMPORT_ITEMS: Partial<
     { item: "expected-json", label: "Import MeasureReport .json…" },
   ],
 };
+
+/**
+ * The drawer's rows, with ONE composition's node rows collected into a single
+ * `role="listbox"` (T4c a11y fix: the nodes are a list of selectable items, one
+ * of which the main area shows — not tabs, and the main area has no tablist).
+ * Everything else passes through untouched, in order.
+ */
+function composeNodeRows(items: NavItem[], render: (item: NavItem, index: number) => React.ReactNode): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  let run: React.ReactNode[] = [];
+  let runKey: string | null = null;
+  const flush = () => {
+    if (run.length === 0) return;
+    out.push(
+      <ComposeNodeList key={`nodes-${runKey}`} label="Nodes of this composition">
+        {run}
+      </ComposeNodeList>,
+    );
+    run = [];
+    runKey = null;
+  };
+  items.forEach((item, i) => {
+    const node = item.meta?.composeNode === true;
+    if (node) {
+      const group = String(item.meta?.viewDefId ?? "");
+      if (runKey !== null && group !== runKey) flush();
+      runKey = group;
+      run.push(render(item, i));
+      return;
+    }
+    flush();
+    out.push(render(item, i));
+  });
+  flush();
+  return out;
+}
 
 export function NavRail({
   sections,
@@ -386,7 +422,7 @@ export function NavRail({
                   </div>
                 )}
             {composeNotice}
-            {sec.items.map((item, i) => (
+            {composeNodeRows(sec.items, (item, i) => (
               <Fragment key={item.id}>
                 {item.group && item.group !== sec.items[i - 1]?.group && (
                   <div
