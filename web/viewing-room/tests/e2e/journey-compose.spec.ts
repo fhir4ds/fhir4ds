@@ -1601,7 +1601,8 @@ test.describe("Composition canvas — viewing room", () => {
     expect(sql).toContain('"person_source"');
     expect(sql).toContain('"omop_conceptmap"');
     expect(sql).not.toMatch(/omop\s*\./);
-    await expect(page.getByTestId("compose-dep-badge")).toHaveText([/View person_source/, /View omop_conceptmap/]);
+    // R23 + R22: the concept map is a QUERY now, and the dependencies show as badges.
+    await expect(page.getByTestId("compose-dep-badge")).toHaveText([/View person_source/, /Query omop_conceptmap/]);
     // Same rows as the Library gave (the gallery's pin): 8, with the integer person_id.
     await expect(runText(page)).toHaveText(/^Query person_omop · 8 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
     await expect(rows(page)).toHaveCount(8);
@@ -1645,7 +1646,9 @@ test.describe("Composition canvas — viewing room", () => {
     await tab(page, "omop_conceptmap").click();
     await expect(runLine(page)).toHaveAttribute("data-target", "omop_conceptmap", { timeout: ROW_TIMEOUT });
     await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: ROW_TIMEOUT });
-    await expect(depends(page)).toHaveText("Depends on: dataset_conceptmap ▾");
+    // R22: the trigger just says "Depends on"; the badge names the one dependency.
+    await expect(depends(page)).toHaveText("Depends on ▾");
+    await expect(page.getByTestId("compose-dep-badge")).toHaveText([/View dataset_conceptmap/]);
     const sql = await sqlOf(page, "omop_conceptmap");
     expect(sql).toContain(`read_parquet('${TERMINOLOGY_MAP_URL}')`);
     expect(sql).toContain("ANTI JOIN server_map ON");
@@ -1991,7 +1994,7 @@ test("57: JSON I have not finished is not thrown away when I switch SQL | JSON �
   await expect(page.getByTestId("compose-json-error")).toBeVisible();
 });
 
-test("58: with ten tabs on several rows I push the boundary to either end — the node bar stays visible with a few lines of code, and at the other end the table keeps its rows (R14)", async ({ page }) => {
+test("58: with eleven tabs on several rows I push the boundary to either end — the node bar stays visible with a few lines of code, and at the other end the table keeps its rows (R14)", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await openDrugs(page);
   for (let i = 0; i < 3; i++) {
@@ -2000,7 +2003,8 @@ test("58: with ten tabs on several rows I push the boundary to either end — th
   }
   await tab(page, "drug_exposure_omop").click();
   await expect(runLine(page)).toHaveAttribute("data-target", "drug_exposure_omop", { timeout: ROW_TIMEOUT });
-  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(10);
+  // Eight sample tabs (R23 added the concept-map pair) and three I add.
+  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(11);
   const rows = await page.getByTestId("compose-tabs").evaluate((el) => new Set(Array.from(el.querySelectorAll('[role="tab"]')).map((t) => Math.round(t.getBoundingClientRect().top))).size);
   expect(rows).toBeGreaterThan(2);
   const boundary = codeOutputBoundary(page);
