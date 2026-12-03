@@ -150,3 +150,59 @@ describe("navSections adapters", () => {
     expect(filterItems(items, "  ")).toHaveLength(2);
   });
 });
+
+/** Owner ruling (Amendment 4): a node is a View or a Query; the nav never says the spec's words. */
+describe("viewItems — a composition's sublabel counts Views and Queries", () => {
+  const entry = (resource: unknown) =>
+    viewItems([{ id: "vd_1", name: "Demo", resource, kind: "sqlquery" } as never])[0].sublabel;
+
+  it("a v3 document: one count per kind", () => {
+    expect(
+      entry({
+        compose: 3,
+        name: "Demo",
+        nodes: [
+          { kind: "view", label: "a", resource: "https://example.org/ViewDefinition/a", viewDefinition: {} },
+          { kind: "query", label: "b", resource: "https://example.org/SQLQuery/b", sql: "SELECT 1", dependsOn: ["a"] },
+          { kind: "view", label: "c", resource: "https://example.org/ViewDefinition/c", viewDefinition: {} },
+        ],
+      }),
+    ).toBe("Composition · 2 Views · 1 Query");
+  });
+
+  it("a persisted v2 document counts its former top-level SQL as the Query it becomes", () => {
+    expect(
+      entry({
+        compose: 1,
+        name: "Demo",
+        views: [
+          { kind: "view", label: "a", resource: "https://example.org/ViewDefinition/a", viewDefinition: {} },
+          { kind: "sqlView", label: "b", resource: "https://example.org/SQLView/b", sql: "SELECT 1", dependsOn: ["a"] },
+        ],
+        sql: "SELECT * FROM b",
+      }),
+    ).toBe("Composition · 1 View · 2 Queries");
+  });
+
+  it("singular grammar, and a resource that is no composition says only what it is", () => {
+    expect(
+      entry({ compose: 3, name: "Demo", nodes: [{ kind: "query", label: "b", resource: "https://example.org/SQLQuery/b", sql: "SELECT 1", dependsOn: [] }] }),
+    ).toBe("Composition · 1 Query");
+    expect(entry({ compose: 3, name: "Demo", nodes: [] })).toBe("Composition · no nodes yet");
+    expect(entry("nonsense")).toBe("Composition");
+  });
+
+  it("plural grammar and never the spec's words", () => {
+    const label = entry({
+      compose: 3,
+      name: "x",
+      nodes: [
+        { kind: "view", label: "v0", resource: "https://example.org/ViewDefinition/v0", viewDefinition: {} },
+        { kind: "view", label: "v1", resource: "https://example.org/ViewDefinition/v1", viewDefinition: {} },
+        { kind: "query", label: "q0", resource: "https://example.org/SQLQuery/q0", sql: "SELECT 1", dependsOn: [] },
+      ],
+    });
+    expect(label).toBe("Composition · 2 Views · 1 Query");
+    expect(label).not.toMatch(/SQLQuery|SQLView|ViewDefinition/);
+  });
+});

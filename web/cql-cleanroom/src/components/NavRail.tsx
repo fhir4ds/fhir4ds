@@ -76,7 +76,7 @@ const IMPORT_ITEMS: Partial<
     { item: "library-json", label: "Import FHIR Library .json…" },
   ],
   valuesets: [{ item: "valueset-json", label: "Import ValueSet .json…" }],
-  views: [{ item: "view-json", label: "Import ViewDefinition .json…" }],
+  views: [{ item: "view-json", label: "Import View .json…" }],
   tests: [
     { item: "resource-json", label: "Import resource .json…" },
     { item: "bundle-json", label: "Import Bundle .json…" },
@@ -234,7 +234,7 @@ export function NavRail({
         <button
           className="nav-add-btn"
           data-testid="nav-add-views"
-          title="new ViewDefinition"
+          title="new View"
           onClick={onAddView}
         >
           +
@@ -243,7 +243,7 @@ export function NavRail({
           <button
             className="nav-add-btn nav-add-btn-wide"
             data-testid="nav-add-sqlquery"
-            title="new SQLQuery composition (several ViewDefinitions + one SQL)"
+            title="new composition (Views and Queries)"
             onClick={onAddSqlQuery}
           >
             +SQL
@@ -252,7 +252,7 @@ export function NavRail({
           <button
             className="nav-add-btn nav-add-btn-wide"
             data-testid="nav-add-sqlquery"
-            title={`SQLQuery composition is unavailable on this build: ${composeUnavailableReason}`}
+            title={`Composition is unavailable on this build: ${composeUnavailableReason}`}
             disabled
           >
             +SQL

@@ -91,20 +91,64 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
 `FEATURE_CLEANROOM_TEST_DATA_AUTHORING.md`,
 `FEATURE_CLEANROOM_WORKBENCH_REORG.md`.
 
-## SQLQuery composition (2026-12-01, FEATURE_SQLQUERY_COMPOSITION_BROWSER)
+## Composition canvas (2026-12-01 → Amendment 4 "one canvas", FEATURE_SQLQUERY_COMPOSITION_BROWSER)
 
-- **Doctrine, restated:** Views-drawer *ViewDefinitions* run over MeasureReports ONLY
-  (`ViewPane.tsx`) — unchanged. A *SQLQuery composition* (`SqlQueryPane.tsx`, entry
-  `kind: "sqlquery"`) is a SEPARATE kind in the same drawer. Every view STATES its source
+- **UI vocabulary (owner ruling, Amendment 4):** the user-visible strings say **View** and **Query** only —
+  the nav sublabel (`lib/navSections.ts` `compositionSublabel`: "Composition · 2 Views · 1 Query"), the
+  pane header, status notes, default names, the View pane's form messages, the nav buttons' titles. The
+  words SQLQuery / SQLView / ViewDefinition stay in exported files, canonical/profile URLs, identifiers and
+  these notes. `journey-compose` CR-1 pins the composer chrome. (Below, "SQLQuery" names the spec artifact
+  and the code identifiers, not a label.)
+- **Doctrine, restated:** the Views drawer's *Views* (ViewDefinitions) run over MeasureReports ONLY
+  (`ViewPane.tsx`) — unchanged. A *composition* (`SqlQueryPane.tsx`, entry `kind: "sqlquery"`) is a SEPARATE
+  kind in the same drawer. Every view STATES its source
   (`dataset` = the loaded `resources` table, `measureReports` = the CQL's output); the tab
   and bar say which; the pane header states the rule. Nothing in the composition path is
   shared with the View pane. The worker REFUSES a ViewDefinition view without `source`
   before anything runs — it is never defaulted.
-- **Three steps, one op** (`compose_sqlquery`, `stop_after`): GENERATE in Pyodide (text
-  only, `plan_sqlquery`/`plan_sqlquery_parts`), CREATE on duckdb-wasm (views stay in the
-  shared connection for inspection; retired labels are dropped), EXECUTE the body. The
-  logic is the shared reducer `web/shared/compose/composeSteps.ts`; the worker only binds
-  tables, the Pyodide handle and the engine.
+- **NO Run button — the active tab is what runs (Amendment 4, one canvas, 2026-12-02):** the canvas is
+  the viewing room's (`ComposeEditor` ported): a flat `compose: 3` document read through
+  `migrateComposeDocument` (a persisted `compose: 1` document and the v3 starter `reports`,
+  `patients`, Query `reports_with_demographics`), tabs `sqlquery-tab-view-<label>` /
+  `sqlquery-tab-query-<label>`, one "+" menu (`sqlquery-add-view` / `sqlquery-add-query`), a
+  `sqlquery-depends` multi-select, per-node `sqlquery-export`. A tab change, an edit, a new reports
+  table or a `stale` flip runs the ACTIVE node through the app's recalculation delay — **800 ms when
+  CQL recalculation is OFF** ("recalc off" is about the cost of CQL evaluation; a compose run is
+  cheap, and without it there would be no way to run at all). The MeasureReports rules (absent →
+  `measure_reports_missing`, stale → banner) are evaluated BEFORE every run, recalc setting
+  notwithstanding. A change during a run is queued, never dropped. The footer `compose-status`
+  (`data-run-seq` / `data-status` / `data-target`, grammar from `web/shared/compose/composeStatus.ts`)
+  always names the node that ACTUALLY ran; a failed run keeps the last good rows and says to edit the
+  node or switch tabs and back to run again. The three steps (① Generate ② Create ③ Execute) and the
+  counters are DETAIL in the Diagnostics tab
+  ("How this ran", always rendered, tab-hidden; never a diagnostic). The request carries
+  `target` (`readComposeTarget`, typed `ComposeRequestInvalid` at the worker boundary); the
+  MeasureReports check stays document-wide (B-4). The step logic is the shared reducer
+  `web/shared/compose/composeSteps.ts` (`stop_after` stays in the protocol); the worker only
+  binds tables, the Pyodide handle and the engine.
+- **A failed run never shows a stale success (REV-103/104):** when the table keeps the
+  previous run's rows after a failure it carries `compose-stale-rows` ("Rows from the
+  previous successful run: Ran <node> · N rows"); when the REQUEST itself throws (`{ ok:
+  false, error }`, or no envelope) the pane reports the worker's own error, counts the run
+  (`data-run-seq` moves) and "How this ran" describes THAT run (`thrownRun` in
+  `composeReport.ts`: Generate failed, Create not_run, Execute failed, planner calls 0) —
+  never the previous run's "Execute — ok". Its journeys are CR-1…CR-30 (+ the web-component
+  journey) in `tests/e2e/journey-compose.spec.ts`.
+- **Web component (RV-A4-04):** `<cql-cleanroom>` mounts the app in a shadow root and sets its own
+  container as the portal host (`web/shared/compose/portalHost.ts`, shared with the viewing room), so
+  the "+" and "Depends on" menus render INSIDE the shadow tree where the app's CSS reaches them. Both
+  apps' `useAnchoredMenu` ask `focusedElementOf` (`web/shared/compose/focusedElement.ts`, React-free)
+  who is focused — inside a shadow root `document.activeElement` is the host. Journey CR-31 mounts the
+  component (it writes its harness page into the previewed `dist/`) and drives + with the keyboard.
+- **Export (RV-A4-06):** a View's Bundle entry carries `resourceType` = the canonical
+  `https://sql-on-fhir.org/ig/StructureDefinition/ViewDefinition` — the form `fhir4ds.viewdef.
+  parse_view_definition` accepts (it REFUSES the literal `ViewDefinition`). Export only.
+- **Refused before anything runs (CR-32):** a shape the rules refuse can still be authored in a
+  Query's JSON view (`sql: ""`, a `dependsOn` of `""`): `ComposeDocumentInvalid`, the footer names the
+  node, Create/Execute `not_run`, planner calls 0, the table keeps the last good rows.
+- **Serialised compose requests (RV-A4-05):** the worker serves `compose_sqlquery` requests one at a
+  time through `web/shared/compose/serialQueue.ts` (`stage()` replaces the reports table; an
+  interleaved run could double rows). Other request types keep their turn.
 - **Cache rule (`web/shared/compose/composeCache.ts`, plan §6.6):** generated SQL per
   top-level view block and per query, keyed by the exact canonical JSON of every input
   (Library + dependency map + table mapping), namespaced by wheel hash+version and

@@ -638,13 +638,202 @@ details[open] > summary > .tree-caret::before {
   overflow-x: auto;
 }
 
+/* ---------- Tab kinds, the "+" menu, "Depends on" (plan §6.8 b–d, §6.9 d–e) ---------- */
 .tab-strip button.compose-add {
   color: var(--accent);
   white-space: nowrap;
+  text-transform: none;
+}
+
+/* The compose tabs keep the case of their labels: a table name is `adults`, not `ADULTS`. */
+.compose-toolbar .tab-strip button {
+  text-transform: none;
+}
+
+/* A kind badge is TEXT; the colour is a redundant cue, never the only signal. */
+.compose-tab-kind {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
+}
+
+.tab-strip button.compose-tab-kind-query,
+.compose-tab-kind.compose-tab-kind-query {
+  color: var(--text);
+}
+
+.tab-strip button.compose-tab-kind-query .compose-tab-kind,
+.compose-tab-kind.compose-tab-kind-query {
+  background: rgba(88, 166, 255, 0.28);
+}
+
+.tab-strip button.compose-tab-kind-view,
+.compose-tab-kind.compose-tab-kind-view {
+  color: var(--ok);
+}
+
+.tab-strip button.compose-tab-kind-view .compose-tab-kind,
+.compose-tab-kind.compose-tab-kind-view {
+  background: rgba(63, 185, 80, 0.28);
+  color: var(--ok);
+}
+
+.compose-add-root {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+/* Both menus render through a portal, fixed to the viewport: nothing above
+   them in the DOM clips them (the owner: "the dropdown option get overlayed
+   by the rest of the window"), and they sit above the boot overlay (100). */
+.compose-add-menu,
+.compose-depends-menu {
+  position: fixed;
+  z-index: 110;
+  min-width: 22ch;
+  max-width: min(60vw, 420px);
+  max-height: 50vh;
+  overflow: auto;
+  padding: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+button.compose-add-item,
+button.compose-depends-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.compose-add-item:hover,
+button.compose-add-item:focus-visible,
+button.compose-depends-item:hover,
+button.compose-depends-item:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+
+button.compose-depends-item[aria-selected="true"] {
+  background: rgba(88, 166, 255, 0.14);
+}
+
+.compose-add-hint {
+  display: block;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.compose-depends-search {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 4px;
+  padding: 4px 6px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font: inherit;
+  font-size: 12px;
+}
+
+.compose-tab-kind.compose-tab-kind-missing {
+  background: rgba(248, 81, 73, 0.3);
+  color: var(--err);
+}
+
+.compose-tab-kind.compose-tab-kind-missing {
+  background: rgba(248, 81, 73, 0.3);
+  color: var(--err);
+}
+
+.compose-depends-none {
+  padding: 4px 8px;
+  color: var(--text-muted);
+}
+
+button.compose-depends {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.compose-depends:hover,
+button.compose-depends[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+
+.compose-mode {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+button.compose-mode-button {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 10px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+button.compose-mode-button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+/* A Query's JSON editor opens under its SQL editor: the same node, two views of it. */
+.compose-editor-pane:has(> .compose-json-pane) > section {
+  height: 50%;
+}
+
+.compose-json-pane {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 50%;
+  border-top: 1px solid var(--border);
+}
+
+.compose-label-problem {
+  color: var(--err);
+  font-size: 11px;
+}
+
+.compose-view-bar input[aria-invalid="true"] {
+  border-color: var(--err);
+  outline: 1px solid var(--err);
 }
 
 .compose-view-bar {
   justify-content: flex-start;
+  flex-wrap: wrap;
   padding: 4px 8px;
   font-size: 12px;
   color: var(--text-muted);
@@ -670,13 +859,8 @@ details[open] > summary > .tree-caret::before {
   font: inherit;
 }
 
-.compose-resource-type {
-  margin-left: auto;
-  font-family: var(--mono, monospace);
-}
-
 button.compose-remove,
-button.compose-download {
+button.compose-export {
   background: none;
   border: 1px solid var(--border);
   color: var(--text-muted);
@@ -687,7 +871,7 @@ button.compose-download {
 }
 
 button.compose-remove:hover,
-button.compose-download:hover {
+button.compose-export:hover {
   color: var(--text);
   border-color: var(--accent);
 }
@@ -721,60 +905,36 @@ button.compose-download:hover {
   font-size: 12px;
 }
 
-/* ---------- Composition steps: Generate · Create · Execute ---------- */
-.compose-steps {
-  display: flex;
-  gap: 6px;
-  padding: 6px 8px 2px;
+/* ---------- The run status: one quiet line in the results footer (plan §6.9 c) ---------- */
+.compose-status {
   flex: none;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
-}
-
-button.compose-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-button.compose-step:hover:not(:disabled) {
-  border-color: var(--accent);
-}
-
-button.compose-step:disabled {
-  cursor: default;
-  opacity: 0.85;
-}
-
-.compose-step-state {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: rgba(148, 163, 184, 0.2);
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  font-family: var(--mono, monospace);
+  font-size: 11px;
   color: var(--text-muted);
 }
 
-button.compose-step[data-status="ok"] .compose-step-state {
-  background: rgba(22, 163, 74, 0.28);
-  color: #86efac;
+.compose-status[data-status="ok"] {
+  color: var(--text);
 }
 
-button.compose-step[data-status="failed"] {
-  border-color: var(--err);
+.compose-status[data-status="failed"] {
+  color: var(--err);
 }
 
-button.compose-step[data-status="failed"] .compose-step-state {
-  background: rgba(220, 38, 38, 0.3);
-  color: #fca5a5;
+.compose-rerun-hint {
+  color: var(--text-muted);
+}
+
+.compose-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .compose-cache-report,
@@ -831,4 +991,56 @@ button.compose-step[data-status="failed"] .compose-step-state {
 
 .editor-container[data-testid="compose-editor"] .compose-editor-host {
   min-height: 80px;
+}
+
+/* The composer CONTAINS its editor: Monaco renders taller than a squeezed
+   host and, unclipped, covered the output tab strip below it. */
+.editor-container[data-testid="compose-editor"] {
+  overflow: hidden;
+}
+
+/* "How this ran" (Diagnostics tab, feature plan §6.7 d): information, not a diagnostic. */
+.compose-how-it-ran {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.compose-how-it-ran h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.compose-run-step {
+  padding: 2px 0;
+  font-family: var(--mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compose-run-step[data-status="failed"] {
+  color: var(--err);
+}
+
+.compose-create-sql {
+  margin: 2px 0 2px 14px;
+  padding: 4px 6px;
+  max-height: 7em;
+  overflow: auto;
+  font-family: var(--mono, monospace);
+  font-size: 10px;
+  white-space: pre;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+}
+
+.compose-run-note {
+  margin: 0;
 }

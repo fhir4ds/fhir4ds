@@ -1,74 +1,103 @@
 /**
- * SQLQuery composition: several views (ViewDefinitions and reusable
- * SQLViews) plus one SQLQuery body, authored as a single document.
+ * SQLQuery composition — ONE CANVAS (feature plan §6.9, model v3).
+ *
+ * A composition is a FLAT LIST OF NODES. A node is a **View** (a
+ * ViewDefinition) or a **Query** (a label, an SQL body and the labels of the
+ * nodes it depends on). There is no document-level `sql` and no special
+ * "primary" node: every Query is what an `sqlView` view was in model v2 plus
+ * the right to be run; any node runs when its tab is active.
  *
  * ONE model for every web app (the viewing room and the CQL Cleanroom), like
  * `web/shared/valuesetBridge.ts`. It is pure TypeScript with no imports so
  * either app's bundler can load it from outside its root; editor chrome stays
  * per app.
  *
- * The document is the ONLY stored form (feature plan §5.2, INV-6). What
- * leaves it is the standards artifact, a pure function of the document:
- * `composeToLibrary` builds the SQL-on-FHIR SQLQuery Library (base64 SQL
- * body, one `depends-on` relatedArtifact per view whose `label` is the table
- * name the SQL references); an SQLView view becomes its own SQLView Library
- * the outer Library depends on; `composeToBundle` wraps it all into a FHIR
- * Bundle with every ViewDefinition stamped with the `url` its relatedArtifact
- * names, so a desktop resolver keyed by canonical can find each one.
+ * The document is the ONLY stored form (plan §5.2, INV-6). What leaves it is
+ * the standards artifact, a pure function of the document AND the ENTRY node
+ * (plan decision 21: "export = the node you export is the entry"):
  *
- * TypeScript checks SHAPE only. Every profile rule — label syntax, label
- * uniqueness, dependency existence, cycles, dialect — is answered by the ONE
- * Python planner (`fhir4ds.sqlquery`) that consumes the Library, typed. This
- * module never resolves a dependency, detects a cycle, orders or expands a
- * view, builds DDL or selects content (INV-1).
+ *  - `composeNodeBundle(node, doc)` — the export. A Query entry gives ONE
+ *    `sql-query` Library whose `relatedArtifact` are its DIRECT dependencies,
+ *    then one `sql-view` Library per Query node reachable from it
+ *    (dependencies first, each with its own `relatedArtifact`), then every
+ *    reachable ViewDefinition stamped with the `url` its relatedArtifact
+ *    names. A View entry gives that one ViewDefinition and no Library.
+ *  - `composeNodeLibrary(node, doc)` + `composeNodeDependencies(node, doc)` —
+ *    what the Python planner (`plan_sqlquery` / `plan_sqlquery_parts`) is
+ *    handed to RUN a node. For a Query it is the entry Library of its export;
+ *    for a View it is a run-only Library that depends on the view alone, so
+ *    the reducer plans `parts=[0]` and executes the view's own body exactly
+ *    as a view run did before.
  *
- * SQL is authored as PLAIN TEXT here because nobody edits base64 in a
- * browser editor; the Library is where it gets encoded.
+ * This is exactly what `plan_sqlquery` accepts today; `fhir4ds/sqlquery/tests/
+ * test_compose_fixture_v3.py` pins it against the real planner.
+ *
+ * TypeScript checks SHAPE only. The composer's ONE label rule is the spec's
+ * sql-name (`^[A-Za-z][A-Za-z0-9_]*$`), enforced at the label input; labels
+ * are unique per document. Self, missing and cyclic references are NOT checked
+ * here (INV-1): a missing label is the planner's "Resolver failed for
+ * relatedArtifact.label=…", a ring is `SQLQueryCycleError` — both surface in
+ * Diagnostics with the label. This module never orders, expands or reports on
+ * dependencies for the run, builds DDL or selects content (INV-1).
+ *
+ * Model v2 (`compose: 1`: ONE `sql` + `views[]`) is read only through
+ * `migrateComposeDocument`.
  */
 
 /**
- * Which resources a view reads. An app with ONE staged table (the viewing
+ * Which resources a node reads. An app with ONE staged table (the viewing
  * room) leaves this out; the CQL Cleanroom has two and says which:
  * `dataset` = the loaded FHIR dataset, `measureReports` = the MeasureReports
  * the CQL evaluation just produced.
  */
 export type ComposeSource = "dataset" | "measureReports";
 
-interface ComposeViewBase {
-  /** Table name the SQL references — the relatedArtifact `label` (sql-name). */
+interface ComposeNodeBase {
+  /**
+   * The table name the SQL references — the relatedArtifact `label` the
+   * planner turns into `CREATE OR REPLACE VIEW "<label>"`. A sql-name
+   * (`^[A-Za-z][A-Za-z0-9_]*$`), unique per document.
+   */
   label: string;
-  /** Canonical linking the Library to this view. */
+  /** Canonical linking the Library to this node. */
   resource: string;
   source?: ComposeSource;
 }
 
-/** A ViewDefinition, flattened into a view by the planner. */
-export interface ComposeViewDefinitionView extends ComposeViewBase {
-  kind?: "viewDefinition";
+/** A View: a ViewDefinition. It depends on nothing. */
+export interface ComposeViewNode extends ComposeNodeBase {
+  kind: "view";
   viewDefinition: Record<string, unknown>;
 }
 
-/**
- * A reusable SQL view: its own SQL body, built on other views of this
- * document named by their `label`. The planner expands what it depends on
- * before what uses it, at any depth, and reports a ring as a cycle.
- */
-export interface ComposeSqlView extends ComposeViewBase {
-  kind: "sqlView";
+/** A Query: its own SQL body, built on other nodes of this document by `label`. */
+export interface ComposeQueryNode extends ComposeNodeBase {
+  kind: "query";
   sql: string;
-  /** Labels of other views in this document this one is built on. */
+  /** Labels of other nodes (either kind, any depth) this one is built on. */
   dependsOn: string[];
 }
 
-export type ComposeView = ComposeViewDefinitionView | ComposeSqlView;
+export type ComposeNode = ComposeViewNode | ComposeQueryNode;
 
 export interface ComposeDocument {
   /** Format discriminator; the only non-FHIR key in the document. */
+  compose: 3;
+  name: string;
+  description?: string;
+  nodes: ComposeNode[];
+}
+
+/** A model-v2 document as it was persisted (`compose: 1`). Read only through `migrateComposeDocument`. */
+export interface ComposeDocumentV2 {
   compose: 1;
   name: string;
   description?: string;
   sql: string;
-  views: ComposeView[];
+  views: Array<
+    | { label: string; resource: string; source?: ComposeSource; kind?: "viewDefinition"; viewDefinition: Record<string, unknown> }
+    | { label: string; resource: string; source?: ComposeSource; kind: "sqlView"; sql: string; dependsOn: string[] }
+  >;
 }
 
 /** The SQL-on-FHIR SQLQuery / SQLView profile canonicals, official form. */
@@ -82,56 +111,136 @@ export const LIBRARY_TYPES_SYSTEM = "http://hl7.org/fhir/uv/sql-on-fhir/CodeSyst
 
 export const SQL_CONTENT_TYPE = "application/sql;dialect=duckdb";
 
+/** Where the canonicals this module mints live. */
+export const RESOURCE_PREFIX = {
+  view: "https://example.org/ViewDefinition/",
+  query: "https://example.org/SQLQuery/",
+  /** Model v2 minted Query canonicals (then `sqlView` views) here; a migrated node keeps its canonical. */
+  legacyQuery: "https://example.org/SQLView/",
+  library: "https://example.org/SQL/",
+} as const;
+
+/** The spec's sql-name (SOF-SQ-01): the rule the composer enforces at the label input. */
+export const SQL_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+export function isQueryNode(node: ComposeNode): node is ComposeQueryNode {
+  return node.kind === "query";
+}
+
+export function isViewNode(node: ComposeNode): node is ComposeViewNode {
+  return node.kind === "view";
+}
+
 export function isComposeDocument(value: unknown): value is ComposeDocument {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
-  return v.compose === 1 && Array.isArray(v.views) && typeof v.sql === "string";
+  return v.compose === 3 && Array.isArray(v.nodes);
 }
 
-export function isSqlView(view: ComposeView): view is ComposeSqlView {
-  return view.kind === "sqlView";
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A bare ViewDefinition JSON file: `resource` + `select`, not a composition and not a Library. */
+export function isViewDefinitionResource(value: unknown): boolean {
+  return isPlainObject(value) && !("compose" in value) && value.resourceType !== "Library" && "select" in value && "resource" in value;
+}
+
+/** The persisted shapes `migrateComposeDocument` lifts: a model-v2 composition, or a bare ViewDefinition (plan §6.9 a, g). */
+export function isLiftableToCompose(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  if (value.compose === 1) return Array.isArray(value.views) && typeof value.sql === "string";
+  return isViewDefinitionResource(value);
+}
+
+/** `null` when `label` is a sql-name, else the sentence the label input shows (blocks commit until fixed). */
+export function composeLabelProblem(label: unknown): string | null {
+  if (typeof label !== "string" || label === "") return "A label is required — it is the table name the SQL references.";
+  if (!SQL_NAME.test(label)) return "A label starts with a letter and continues with letters, digits or underscores (it is a table name in SQL).";
+  return null;
+}
+
+function nodeAt(index: number, node: ComposeNode): string {
+  return `nodes[${index}] ("${String(node?.label ?? "")}")`;
 }
 
 /**
  * SHAPE checks only: would the document fail to become a Library at all?
- * Returns null when the document is well-shaped. Nothing here is a profile
- * rule; those are the Python planner's typed answers.
+ * Returns null when the document is well-shaped; every problem names its
+ * node. The sql-name rule and per-document label uniqueness are the
+ * composer's own (a duplicate means two editors write one table); a dangling
+ * `dependsOn` is left to the Python planner's typed answer (INV-1).
  */
 export function validateComposeDocument(doc: ComposeDocument): string | null {
-  // The canonical is the view's identity for everything downstream: the
-  // Library's depends-on names it and the dependency map is keyed by, so
-  // two views under one canonical would keep only the last one's
-  // definition. Label uniqueness stays the Python planner's answer: when
-  // the labels are equal the canonical collision is that error's shadow
-  // (the label input syncs the canonical), and the planner refuses it.
+  const owner = new Map<string, number>();
   const canonicalOwner = new Map<string, number>();
-  for (const [i, view] of doc.views.entries()) {
-    const at = `views[${i}]`;
-    if (typeof view.label !== "string" || view.label === "") return `${at}.label must be a non-empty string; it is the table name the SQL references.`;
-    if (typeof view.resource !== "string" || view.resource.trim() === "") {
-      return `${at}.resource must be a non-empty canonical URL identifying the view.`;
+  for (const [i, node] of doc.nodes.entries()) {
+    if (!isPlainObject(node)) return `nodes[${i}] must be an object.`;
+    const at = nodeAt(i, node as ComposeNode);
+    const labelProblem = composeLabelProblem(node.label);
+    if (labelProblem) return `${at}.label: ${labelProblem}`;
+    if (typeof node.resource !== "string" || node.resource.trim() === "") {
+      return `${at}.resource must be a non-empty canonical URL identifying the node.`;
     }
-    const owner = canonicalOwner.get(view.resource);
-    if (owner !== undefined && doc.views[owner].label !== view.label) {
-      return `views[${owner}] and ${at} share the canonical ${JSON.stringify(view.resource)}; each view needs its own (it is what the Library depends on and what the dependency map is keyed by).`;
+    const twin = owner.get(node.label);
+    if (twin !== undefined) {
+      return `${nodeAt(twin, doc.nodes[twin])} and ${at} share the label "${node.label}"; each node needs its own (it is a table name, and two editors would write one table).`;
     }
-    if (owner === undefined) canonicalOwner.set(view.resource, i);
-    if (view.kind === "sqlView") {
-      if (typeof view.sql !== "string" || view.sql.trim() === "") return `${at}.sql must be a non-empty SQL body.`;
-      if (!Array.isArray(view.dependsOn) || !view.dependsOn.every((d) => typeof d === "string" && d !== "")) {
-        return `${at}.dependsOn must be an array of table names (labels) of other views in this composition.`;
+    owner.set(node.label, i);
+    // The canonical is the identity for everything downstream: the Library's
+    // depends-on names it and the dependency map is keyed by, so two nodes
+    // under one canonical would keep only the last one's definition.
+    const canonTwin = canonicalOwner.get(node.resource);
+    if (canonTwin !== undefined) {
+      return `${nodeAt(canonTwin, doc.nodes[canonTwin])} and ${at} share the canonical ${JSON.stringify(node.resource)}; each node needs its own (it is what the Library depends on and what the dependency map is keyed by).`;
+    }
+    canonicalOwner.set(node.resource, i);
+    if (node.kind === "query") {
+      if (typeof node.sql !== "string" || node.sql.trim() === "") return `${at}.sql must be a non-empty SQL body.`;
+      if (!Array.isArray(node.dependsOn) || !node.dependsOn.every((d) => typeof d === "string" && d !== "")) {
+        return `${at}.dependsOn must be an array of labels of other nodes in this composition.`;
       }
-    } else if (view.kind !== undefined && view.kind !== "viewDefinition") {
-      return `${at}.kind must be "viewDefinition" or "sqlView" (got ${JSON.stringify(view.kind)}).`;
-    } else if (typeof view.viewDefinition !== "object" || view.viewDefinition === null || Array.isArray(view.viewDefinition)) {
-      return `${at}.viewDefinition must be a ViewDefinition object.`;
+    } else if (node.kind === "view") {
+      if (!isPlainObject(node.viewDefinition)) return `${at}.viewDefinition must be a ViewDefinition object.`;
+    } else {
+      return `${at}.kind must be "view" or "query" (got ${JSON.stringify(node.kind)}).`;
     }
-    if (view.source !== undefined && view.source !== "dataset" && view.source !== "measureReports") {
-      return `${at}.source must be "dataset" or "measureReports" (got ${JSON.stringify(view.source)}).`;
+    if (node.source !== undefined && node.source !== "dataset" && node.source !== "measureReports") {
+      return `${at}.source must be "dataset" or "measureReports" (got ${JSON.stringify(node.source)}).`;
     }
   }
-  if (doc.sql.trim() === "") return '"sql" is empty.';
   return null;
+}
+
+/** A FHIR `name` (sql-name): letters/digits/underscore, starting with a letter, from any text. */
+export function sqlNameFrom(text: string, fallback: string): string {
+  const parts = text.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const joined = parts.map((p, i) => (i === 0 ? p.charAt(0).toLowerCase() + p.slice(1) : p.charAt(0).toUpperCase() + p.slice(1))).join("");
+  return joined.slice(0, 60) || fallback;
+}
+
+/** A library id from the composition name, or a stable fallback. */
+export function composeLibraryId(doc: { name: string }): string {
+  const slug = doc.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return slug.slice(0, 60) || "sqlquery-composition";
+}
+
+/** The composition's FHIR `name` (sql-name) — also the label of a migrated model-v2 query. */
+export function composeName(doc: { name: string }): string {
+  return sqlNameFrom(doc.name.trim(), "SqlqueryComposition");
+}
+
+/** `label`, or `label_2`, `label_3`… when `taken` already holds it — a sql-name by construction. */
+function uniqueLabel(label: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(label)) return label;
+  for (let n = 2; ; n += 1) {
+    const candidate = `${label}_${n}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+function slug(text: string): string {
+  return text.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase();
 }
 
 /** UTF-8 safe base64 (btoa alone corrupts non-Latin1 characters). */
@@ -142,140 +251,267 @@ export function base64Utf8(text: string): string {
   return btoa(binary);
 }
 
-function libraryShell(id: string, url: string, name: string, profile: string, typeCode: string, sql: string) {
-  return {
-    resourceType: "Library",
-    id,
-    url,
-    name,
-    status: "active",
-    type: { coding: [{ system: LIBRARY_TYPES_SYSTEM, code: typeCode }] },
-    meta: { profile: [profile] },
-    content: [{ contentType: SQL_CONTENT_TYPE, data: base64Utf8(sql) }],
-  };
+interface ShellInput {
+  id: string;
+  url: string;
+  name: string;
+  title?: string;
+  description?: string;
+  profile: string;
+  typeCode: string;
+  sql: string;
 }
 
-/**
- * The SQLView Library an `sqlView` view stands for. Each `dependsOn` label
- * becomes a `depends-on` on that view's canonical. A `dependsOn` naming no
- * view of this document is emitted as a dependency on that name itself —
- * the planner's typed "Resolver failed for relatedArtifact.label=…
- * resource=…" is then the one answer (TS does not check it).
- */
-export function composeSqlViewLibrary(view: ComposeSqlView, doc: ComposeDocument): Record<string, unknown> {
-  const byLabel = new Map(doc.views.map((v) => [v.label, v] as const));
-  return {
-    ...libraryShell(sqlViewId(view.label), view.resource, sqlViewName(view.label), SQLVIEW_PROFILE, SQLVIEW_TYPE_CODE, view.sql),
-    relatedArtifact: view.dependsOn.map((label) => ({
-      type: "depends-on",
-      label,
-      resource: byLabel.get(label)?.resource ?? label,
-    })),
-  };
-}
-
-/** Build the SQL-on-FHIR SQLQuery Library this composition stands for. */
-export function composeToLibrary(doc: ComposeDocument): Record<string, unknown> {
+function libraryShell(input: ShellInput): Record<string, unknown> {
   const library: Record<string, unknown> = {
-    ...libraryShell(
-      composeLibraryId(doc),
-      composeLibraryUrl(doc),
-      composeName(doc),
-      SQLQUERY_PROFILE,
-      SQLQUERY_TYPE_CODE,
-      doc.sql,
-    ),
-    title: doc.name,
-    relatedArtifact: doc.views.map((v) => ({ type: "depends-on", label: v.label, resource: v.resource })),
+    resourceType: "Library",
+    id: input.id,
+    url: input.url,
+    name: input.name,
+    status: "active",
+    type: { coding: [{ system: LIBRARY_TYPES_SYSTEM, code: input.typeCode }] },
+    meta: { profile: [input.profile] },
+    content: [{ contentType: SQL_CONTENT_TYPE, data: base64Utf8(input.sql) }],
   };
-  if (doc.description) library.description = doc.description;
+  if (input.title !== undefined) library.title = input.title;
+  if (input.description !== undefined) library.description = input.description;
   return library;
 }
 
-/** A ViewDefinition with the `url` its relatedArtifact names (so a canonical-keyed resolver finds it). */
-export function stampedViewDefinition(view: ComposeViewDefinitionView): Record<string, unknown> {
-  return { ...view.viewDefinition, url: view.resource };
+/** The `depends-on` entry for a dependency: its label, and its canonical (or the label itself when no node carries it — for Python to refuse). */
+function dependsOn(label: string, doc: ComposeDocument): { type: "depends-on"; label: string; resource: string } {
+  return { type: "depends-on", label, resource: nodeByLabel(doc, label)?.resource ?? label };
 }
 
 /**
- * The composition as a FHIR Bundle (type `collection`): the SQLQuery Library
- * first, then every SQLView Library, then every ViewDefinition — each
- * stamped with its `url`. This is the portable artifact; the desktop recipe
- * is to take the first entry as the Library and resolve the rest by `url`
- * (pinned by `fhir4ds/sqlquery/tests/test_compose_fixture.py`).
+ * A Query node as the Library a planner consumes: an `sql-query` Library when
+ * it is the ENTRY, an `sql-view` Library when it is a dependency of another
+ * node. Its `relatedArtifact` are its DIRECT dependencies, in `dependsOn`
+ * order. No parameters on either (the SQLView parser refuses them).
  */
-export function composeToBundle(doc: ComposeDocument): Record<string, unknown> {
+export function composeQueryLibrary(node: ComposeQueryNode, doc: ComposeDocument, role: "entry" | "dependency"): Record<string, unknown> {
+  const entry = role === "entry";
   return {
-    resourceType: "Bundle",
-    type: "collection",
-    entry: [
-      composeToLibrary(doc),
-      ...doc.views.filter(isSqlView).map((v) => composeSqlViewLibrary(v, doc)),
-      ...doc.views.filter((v) => !isSqlView(v)).map((v) => stampedViewDefinition(v as ComposeViewDefinitionView)),
-    ],
+    ...libraryShell({
+      id: (entry ? `${slug(composeLibraryId(doc))}-${slug(node.label)}` : slug(node.label) || "sqlview").slice(0, 64),
+      url: node.resource,
+      name: entry ? sqlNameFrom(`${composeName(doc)} ${node.label}`, "SqlqueryComposition") : sqlNameFrom(node.label, "SqlView"),
+      ...(entry ? { title: `${doc.name} · ${node.label}` } : {}),
+      ...(entry && doc.description ? { description: doc.description } : {}),
+      profile: entry ? SQLQUERY_PROFILE : SQLVIEW_PROFILE,
+      typeCode: entry ? SQLQUERY_TYPE_CODE : SQLVIEW_TYPE_CODE,
+      sql: node.sql,
+    }),
+    relatedArtifact: node.dependsOn.map((label) => dependsOn(label, doc)),
+  };
+}
+
+/**
+ * The `resourceType` an exported ViewDefinition carries. It is what the desktop parser
+ * (`fhir4ds.viewdef.parse_view_definition`, `types.py` `validate_root_metadata_fields`)
+ * accepts — absent, or this canonical — and what the published SQL-on-FHIR IG 2.0.0
+ * examples write. The literal "ViewDefinition" is REFUSED by that parser.
+ */
+export const VIEWDEFINITION_RESOURCE_TYPE = "https://sql-on-fhir.org/ig/StructureDefinition/ViewDefinition";
+
+/**
+ * A ViewDefinition as an EXPORTED Bundle entry: a resource (`resourceType`) with the
+ * `url` its relatedArtifact names (so a canonical-keyed resolver finds it). Export only —
+ * the editor's `node.viewDefinition` is never touched (a new object, no mutation).
+ */
+export function stampedViewDefinition(node: ComposeViewNode): Record<string, unknown> {
+  return { ...node.viewDefinition, url: node.resource, resourceType: VIEWDEFINITION_RESOURCE_TYPE };
+}
+
+function nodeByLabel(doc: ComposeDocument, label: string): ComposeNode | undefined {
+  return doc.nodes.find((n) => n.label === label);
+}
+
+export interface ReachableNodes {
+  /** Every node reachable from the entry through `dependsOn`, the entry EXCLUDED, dependencies first. */
+  dependencies: ComposeNode[];
+  /** The dependencies that are Queries, in `dependencies` order. */
+  queries: ComposeQueryNode[];
+  /** The dependencies that are Views, in `dependencies` order. */
+  views: ComposeViewNode[];
+}
+
+/**
+ * What an entry node needs, by a walk of the declared `dependsOn` edges. The
+ * walk only collects and keeps finite; it neither validates nor reports — a
+ * label naming no node is simply absent here (its depends-on entry is still
+ * emitted, so the planner says "Resolver failed …"), and a ring yields every
+ * node of it once (the planner says `SQLQueryCycleError`).
+ */
+export function composeReachable(entry: ComposeNode, doc: ComposeDocument): ReachableNodes {
+  const order: ComposeNode[] = [];
+  const seen = new Set<string>([entry.label]);
+  const visit = (node: ComposeNode): void => {
+    if (isQueryNode(node)) {
+      for (const label of node.dependsOn) {
+        if (seen.has(label)) continue;
+        const dep = nodeByLabel(doc, label);
+        if (!dep) continue;
+        seen.add(label);
+        visit(dep);
+        order.push(dep);
+      }
+    }
+  };
+  visit(entry);
+  return {
+    dependencies: order,
+    queries: order.filter(isQueryNode),
+    views: order.filter(isViewNode),
+  };
+}
+
+/**
+ * The Library the planner plans for a node. A Query → its `sql-query`
+ * entry Library (the first entry of its export). A View → a run-only Library
+ * (`SELECT * FROM "<label>"`, depending on the view alone) so a view run is
+ * planned `parts=[0]` and the view's own body executes, as before; it is
+ * never exported.
+ */
+export function composeNodeLibrary(node: ComposeNode, doc: ComposeDocument): Record<string, unknown> {
+  if (isQueryNode(node)) return composeQueryLibrary(node, doc, "entry");
+  return {
+    ...libraryShell({
+      id: `${slug(composeLibraryId(doc))}-${slug(node.label)}`.slice(0, 64),
+      url: `${RESOURCE_PREFIX.library}${slug(composeLibraryId(doc))}-${slug(node.label)}`.slice(0, 64),
+      name: sqlNameFrom(`${composeName(doc)} ${node.label}`, "SqlqueryComposition"),
+      profile: SQLQUERY_PROFILE,
+      typeCode: SQLQUERY_TYPE_CODE,
+      sql: `SELECT * FROM "${node.label}"`,
+    }),
+    relatedArtifact: [dependsOn(node.label, doc)],
   };
 }
 
 /**
  * Map each relatedArtifact canonical to what it names — the `dependencies`
- * mapping `fhir4ds.sqlquery.plan_sqlquery` resolves against. The same
+ * mapping `fhir4ds.sqlquery.plan_sqlquery` resolves against: every node
+ * reachable from `entry`. For a View entry it is the view itself. The same
  * objects the Bundle carries, so what the browser plans IS what a desktop
  * would run.
  */
-export function composeDependencies(doc: ComposeDocument): Record<string, Record<string, unknown>> {
+export function composeNodeDependencies(entry: ComposeNode, doc: ComposeDocument): Record<string, Record<string, unknown>> {
   const out: Record<string, Record<string, unknown>> = {};
-  for (const v of doc.views) {
-    out[v.resource] = isSqlView(v) ? composeSqlViewLibrary(v, doc) : stampedViewDefinition(v);
+  if (isViewNode(entry)) {
+    out[entry.resource] = stampedViewDefinition(entry);
+    return out;
+  }
+  for (const node of composeReachable(entry, doc).dependencies) {
+    out[node.resource] = isQueryNode(node) ? composeQueryLibrary(node, doc, "dependency") : stampedViewDefinition(node);
   }
   return out;
 }
 
-/** A library id from the composition name, or a stable fallback. */
-export function composeLibraryId(doc: ComposeDocument): string {
-  const slug = doc.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  return slug.slice(0, 60) || "sqlquery-composition";
-}
-
-function composeLibraryUrl(doc: ComposeDocument): string {
-  return `https://example.org/SQL/${composeLibraryId(doc)}`;
-}
-
-/** FHIR `name` (sql-name): letters/digits/underscore, starting with a letter. */
-export function composeName(doc: ComposeDocument): string {
-  const parts = doc.name.trim().split(/[^A-Za-z0-9]+/).filter(Boolean);
-  const joined = parts.map((p, i) => (i === 0 ? p.charAt(0).toLowerCase() + p.slice(1) : p.charAt(0).toUpperCase() + p.slice(1))).join("");
-  return joined.slice(0, 60) || "SqlqueryComposition";
-}
-
-function sqlViewId(label: string): string {
-  const slug = label.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase();
-  return (slug || "sqlview").slice(0, 60);
-}
-
-function sqlViewName(label: string): string {
-  const parts = label.split(/[^A-Za-z0-9]+/).filter(Boolean);
-  const joined = parts.map((p, i) => (i === 0 ? p.charAt(0).toLowerCase() + p.slice(1) : p.charAt(0).toUpperCase() + p.slice(1))).join("");
-  return joined.slice(0, 60) || "SqlView";
-}
-
-let added = 0;
-
-function freshLabel(existing: ComposeView[]): string {
-  const taken = new Set(existing.map((v) => v.label));
-  let label: string;
-  do {
-    added += 1;
-    label = `view${added}`;
-  } while (taken.has(label));
-  return label;
-}
-
-/** A fresh, runnable ViewDefinition stub for a new view tab. */
-export function newComposeView(existing: ComposeView[]): ComposeViewDefinitionView {
-  const label = freshLabel(existing);
+/**
+ * The export of `entry` (plan §6.9 f): a FHIR `collection` Bundle whose
+ * first entry is the entry node. A Query → its `sql-query` Library, then one
+ * `sql-view` Library per reachable Query (dependencies first, each with its
+ * own `relatedArtifact`), then every reachable ViewDefinition stamped with
+ * its `url`. A View → that one ViewDefinition, no Library. The desktop
+ * recipe is `library = entry[0]; deps = {e.url: e for e in entry[1:]}`.
+ */
+export function composeNodeBundle(entry: ComposeNode, doc: ComposeDocument): Record<string, unknown> {
+  if (isViewNode(entry)) {
+    return { resourceType: "Bundle", type: "collection", entry: [stampedViewDefinition(entry)] };
+  }
+  const reachable = composeReachable(entry, doc);
   return {
+    resourceType: "Bundle",
+    type: "collection",
+    entry: [
+      composeQueryLibrary(entry, doc, "entry"),
+      ...reachable.queries.map((q) => composeQueryLibrary(q, doc, "dependency")),
+      ...reachable.views.map(stampedViewDefinition),
+    ],
+  };
+}
+
+/** The export's file name: `<composition-slug>--<node-label>.bundle.json` (plan §6.9 f). */
+export function composeBundleFileName(entry: ComposeNode, doc: ComposeDocument): string {
+  return `${composeLibraryId(doc)}--${entry.label}.bundle.json`;
+}
+
+/**
+ * Lift a persisted document to model v3 — pure: the same input gives the
+ * same output and the input is never mutated.
+ *
+ *  - `compose: 1` → every view in order (a ViewDefinition view → a View node;
+ *    an `sqlView` view → a Query node keeping its `dependsOn` labels), then
+ *    ONE Query node for the former top-level SQL: the LAST tab, depending on
+ *    every view it could see (which is exactly what it could see before). Its
+ *    label is the composition's FHIR name (`composeName`), made unique
+ *    against the views' labels.
+ *  - a bare ViewDefinition (`resource` + `select`, no `compose`) → one View
+ *    node: `label` = its `name` when that is a sql-name, else `view`;
+ *    `resource` = its `url` or the canonical this module mints for the label.
+ *  - `compose: 3` → the document itself.
+ *  - anything else → null (the caller says so; nothing is guessed).
+ *
+ * The result is not validated: a persisted label the v3 rules refuse is
+ * reported by `validateComposeDocument`, naming the node, not dropped here.
+ */
+export function migrateComposeDocument(value: unknown): ComposeDocument | null {
+  if (isComposeDocument(value)) return value;
+  if (!isPlainObject(value)) return null;
+  if (value.compose === 1) {
+    const v2 = value as unknown as ComposeDocumentV2;
+    if (typeof v2.name !== "string" || !Array.isArray(v2.views) || typeof v2.sql !== "string") return null;
+    const nodes: ComposeNode[] = [];
+    for (const view of v2.views) {
+      if (!isPlainObject(view)) return null;
+      const base = { label: view.label, resource: view.resource, ...(view.source !== undefined ? { source: view.source } : {}) };
+      if (view.kind === "sqlView") {
+        nodes.push({ kind: "query", ...base, sql: String(view.sql), dependsOn: [...(view.dependsOn ?? [])] });
+      } else {
+        nodes.push({ kind: "view", ...base, viewDefinition: { ...(view.viewDefinition as Record<string, unknown>) } });
+      }
+    }
+    const label = uniqueLabel(composeName(v2) || "query", new Set(nodes.map((n) => n.label)));
+    nodes.push({
+      kind: "query",
+      label,
+      resource: `${RESOURCE_PREFIX.query}${label}`,
+      sql: v2.sql,
+      dependsOn: v2.views.map((v) => v.label),
+    });
+    return { compose: 3, name: v2.name, ...(v2.description !== undefined ? { description: v2.description } : {}), nodes };
+  }
+  if (isViewDefinitionResource(value)) {
+    const vd = value as Record<string, unknown>;
+    const label = typeof vd.name === "string" && SQL_NAME.test(vd.name) ? vd.name : "view";
+    const name = typeof vd.name === "string" && vd.name.trim() !== "" ? vd.name : label;
+    return {
+      compose: 3,
+      name,
+      nodes: [{ kind: "view", label, resource: typeof vd.url === "string" && vd.url !== "" ? vd.url : `${RESOURCE_PREFIX.view}${label}`, viewDefinition: { ...vd } }],
+    };
+  }
+  return null;
+}
+
+/** The next free `<prefix><n>` label: one past the highest such label already in the document. */
+function freshLabel(prefix: "view" | "query", existing: ReadonlyArray<ComposeNode>): string {
+  const taken = new Set(existing.map((n) => n.label));
+  let max = 0;
+  for (const label of taken) {
+    const m = new RegExp(`^${prefix}(\\d+)$`).exec(label);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `${prefix}${max + 1}`;
+}
+
+/** A fresh, runnable View node for a new tab. */
+export function newComposeView(existing: ReadonlyArray<ComposeNode>): ComposeViewNode {
+  const label = freshLabel("view", existing);
+  return {
+    kind: "view",
     label,
-    resource: `https://example.org/ViewDefinition/${label}`,
+    resource: `${RESOURCE_PREFIX.view}${label}`,
     viewDefinition: {
       resource: "Patient",
       select: [{ column: [{ name: "id", path: "id", type: "string" }] }],
@@ -283,22 +519,15 @@ export function newComposeView(existing: ComposeView[]): ComposeViewDefinitionVi
   };
 }
 
-/** A fresh SQLView stub for a new view tab, built on the first view there is. */
-export function newComposeSqlView(existing: ComposeView[]): ComposeSqlView {
-  const label = freshLabel(existing);
-  const base = existing[0]?.label;
-  return {
-    kind: "sqlView",
-    label,
-    resource: `https://example.org/SQLView/${label}`,
-    sql: base ? `SELECT * FROM ${base}` : "SELECT 1 AS one",
-    dependsOn: base ? [base] : [],
-  };
+/** A fresh Query node for a new tab, depending on nothing: the user picks what it depends on (plan §6.9 e). */
+export function newComposeQuery(existing: ReadonlyArray<ComposeNode>): ComposeQueryNode {
+  const label = freshLabel("query", existing);
+  return { kind: "query", label, resource: `${RESOURCE_PREFIX.query}${label}`, sql: "SELECT 1 AS one", dependsOn: [] };
 }
 
-/** The canonical prefix a view's `resource` gets when its table name changes. */
-export function resourceForLabel(view: ComposeView, label: string): string {
-  return isSqlView(view) ? `https://example.org/SQLView/${label || "view"}` : `https://example.org/ViewDefinition/${label || "view"}`;
+/** The canonical a node's `resource` becomes when its table name changes. */
+export function resourceForLabel(node: ComposeNode, label: string): string {
+  return isQueryNode(node) ? `${RESOURCE_PREFIX.query}${label || "query"}` : `${RESOURCE_PREFIX.view}${label || "view"}`;
 }
 
 export function serializeComposeDocument(doc: ComposeDocument): string {

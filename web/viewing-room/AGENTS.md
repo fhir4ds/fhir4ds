@@ -4,29 +4,73 @@ Browser SQL-on-FHIR viewer: Pyodide (fhir4ds wheel) generates SQL text; DuckDB-W
 executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :5177
 (`npm run build && npm run preview`); vitest runs `tests/unit`.
 
-## SQLQuery composition (2026-12-01, FEATURE_SQLQUERY_COMPOSITION_BROWSER)
+## Composition canvas (2026-12-01 → Amendment 4 "one canvas", FEATURE_SQLQUERY_COMPOSITION_BROWSER)
 
-- A `compose: 1` sample (`public/samples/compose-cms125`) is several views (ViewDefinitions
-  and SQLViews) plus one SQL body. `ComposeEditor.tsx` edits it; above the tabs the THREE
-  STEPS are each observable: ① Generate (Pyodide, text only), ② Create (DuckDB-WASM applies
-  the statements; the views it holds with columns), ③ Execute. `compose-cache-report` is
-  one line of counters (First run / Re-run, reused, regenerated, planner calls, CREATE
-  statements, dropped) and carries `data-run-seq` so a reader can tell runs apart.
-- All planner semantics are Python's (`fhir4ds.sqlquery`); the shared TS lives in
-  `web/shared/compose/` (document model + builders, cache keys/store, step reducer, Pyodide
-  snippets). This app's worker only binds ONE table (`__vd_src`), the Pyodide handle and the
-  engine. Unit tests for the shared modules: `tests/unit/compose*.test.ts`.
-- A wheel without the planner disables the composer with the reason (boot probe,
-  `capabilities.compose`); the composition is shown read-only and never shows an empty table.
-  The guard in `App.tsx` `doRun` refuses unless `compose.ok` is AFFIRMATIVELY true: the
-  initial sample auto-run fires milliseconds after mount while boot takes tens of seconds,
-  so an "unknown = allowed" guard let a planner-less wheel mount a failed-run envelope and
-  an empty output-table (journey 14 was red until 2026-12-01). The "run once when ready"
-  effect re-fires the run after boot.
-- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-17). They run on the COMMITTED
-  wheel in `public/` (0.0.28 carries the planner); no local-wheel swap is needed.
+- A composition is a flat list of nodes (`compose: 3`, `web/shared/compose/composeDocument.ts`); every node
+  is a **View** or a **Query** and nothing else. **UI vocabulary (owner ruling, Amendment 4):** no user-visible
+  string of this app says SQLQuery / SQLView / ViewDefinition — not the composer, the gallery names and
+  descriptions (`lib/samples.ts`: "OMOP Person (Query)", "Screening evidence: five Views and a Query"), the
+  0-rows hint, the pane header or a refusal reason. Those words remain only where they are DATA or the
+  spec's own names: exported files (`composeNodeBundle`), canonical/profile URLs, identifiers, the planner's
+  error TYPE in Diagnostics (`SQLQueryCycleError`), and developer docs/comments. Checked by grep on
+  2026-12-02; `journey-compose` pins the composer chrome. There is no primary: the ACTIVE TAB is the node that runs, by
+  itself — a tab change and an edit both go through the app's 800 ms debounce (`App.tsx`); Cmd/Ctrl+Enter
+  is the explicit re-run (a failure then opens Diagnostics). Runs are never cancelled: the worker serves
+  them in order, `running` stays true from the first SCHEDULED run to the last completed one (the
+  "recalculating…" badge).
+- **Every non-Library document opens on the canvas**: `loadSample`/`doRun` lift a single ViewDefinition
+  (or a persisted `compose: 1` document) through `migrateComposeDocument`; a lifted sample's one node is
+  labelled `view` (or the ViewDefinition's `name` when it is a sql-name) and the rows are the flattened
+  path's (gallery counts unchanged). Only the 3 OMOP SQLQuery Libraries keep the single JSON editor
+  (their views come from the wheel's manifest; bridged after v0.0.28). The last node is the one a
+  document opens on (a migrated composition's former SQLQuery is its last node).
+- **The run status is ONE line in the results footer** (`compose-status`, `role=status`, inside
+  `#vr-panel-table`, grammar in `web/shared/compose/composeStatus.ts`): `View patients · 66 rows · ran
+  0.8 s` ("1 row"), `<Kind> <label> could not run — see Diagnostics`, and after a failure with rows on
+  screen `… see Diagnostics. The table shows N rows from the last successful run of View patients.` It
+  carries `data-run-seq` / `data-status` / `data-target` / `data-kind` / `data-running` — the journeys'
+  only run signal. Nothing mechanical is on the editor surface (`compose-output-target`,
+  `compose-stale-rows`, `compose-hint`, the run bar are gone); a failed run adds "Press Ctrl+Enter to
+  run again". The three steps and the counters are DETAIL in the Diagnostics tab ("How this ran"; a
+  failed Generate names the planner's error type there).
+- The worker builds the ACTIVE node's artifacts (`composeNodeLibrary` / `composeNodeDependencies`,
+  `tables` for every View in the map) and hands the reducer `{kind:"view", index:0}` of a View's
+  run-only Library or the SQLQuery target of a Query's. `composeSteps.ts` is unchanged except
+  `document_labels`: a Query-target run plans ONE node's reachable set, so a label is retired only when
+  NO node of the document plans it (a sibling node's view is not retired). A View run never DROPs retired
+  labels; a run that stops at a failed CREATE drops the failing label AND every later planned label this
+  composition holds with a definition that differs from the current plan — BEFORE the planner is asked
+  to wrap the failure (RV-A3-01/08); each drop is a `compose_stale_view_removed` warning; only this
+  composition's records are ever dropped (unit S-22/S-23/S-24, journey 45).
+- Tabs: `compose-tab-<label>`, badge text `View`/`Query`, `aria-label="<Kind> <label>"`. ONE `compose-add`
+  ("Add a View or a Query") opens `compose-add-menu` through a PORTAL to the app's portal host
+  (`lib/portalHost.ts`: `document.body`, or the web component's shadow root container) with
+  `position: fixed; z-index: 110` — nothing clips it; it follows its anchor on scroll/resize and closes
+  when the anchor leaves the viewport, on Escape/Tab/outside press/a second click on + (journeys 33b,
+  36). A Query's bar: label input (sql-name; an invalid or taken label stays in the input with
+  `compose-label-problem` and is NOT committed), `compose-depends` multi-select listbox (portal; search
+  above 6 other nodes; a `dependsOn` label that names no node any more is listed as `Gone`, ticked, so
+  it can be unticked), SQL | JSON (`compose-mode-sql/json`; the JSON view is `{kind, sql, dependsOn}`
+  of the same node). `compose-export` "Export <label>" downloads `composeNodeBundle(active, doc)` as
+  `composeBundleFileName`. Monaco models are per label and disposed with the editor (a sample load
+  remounts it), so no node ever shows a stale model.
+- All planner semantics are Python's (`fhir4ds.sqlquery`); the shared TS lives in `web/shared/compose/`.
+  This app's worker only binds ONE table (`__vd_src`), the Pyodide handle and the engine. Unit tests for
+  the shared modules: `tests/unit/compose*.test.ts`.
+- A wheel without the planner disables the composer with the reason (boot probe, `capabilities.compose`);
+  the composition is shown read-only and never shows an empty table. The guard in `App.tsx` `doRun`
+  refuses unless `compose.ok` is AFFIRMATIVELY true (the initial sample auto-run fires before boot; the
+  "run once when ready" effect re-fires it).
+- Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-44 + 33b + 45; no journey presses a Run
+  button — `nextRun(page, trigger)` waits on `data-run-seq`). They run on the COMMITTED wheel in
+  `public/` (0.0.28 carries the planner); no local-wheel swap is needed. Before a release commit the
+  committed wheel may lack the planner, and they are then red on a clean checkout by construction.
 - The compose sample is a gallery entry like any other: `journey-gallery.spec.ts`
-  (`SAMPLE_ROWS`, option count) and `journey-suites.spec.ts` (option count, optgroup list)
-  pin the whole gallery, so adding or removing a sample means updating those counts in the
-  same change — otherwise three unrelated journeys go red on a clean checkout (seen at the
-  0.0.28 release).
+  (`SAMPLE_ROWS`, option count) and `journey-suites.spec.ts` (option count, optgroup list
+  `General | US Core | OMOP | Composition`) pin the whole gallery, so adding or removing a sample
+  means updating those counts in the same change — otherwise three unrelated journeys go red on a
+  clean checkout (seen at the 0.0.28 release).
+- Running tools from a git worktree whose `node_modules` is a symlink: vite/vitest default loaders write
+  `.vite-temp` THROUGH the symlink. Use a temporary config with a private `cacheDir`, vitest with
+  `--configLoader native`, vite with `--configLoader runner` (the native loader cannot import
+  `vite.config.ts`: it imports the `Plugin` type without `type`); delete the temp configs before committing.

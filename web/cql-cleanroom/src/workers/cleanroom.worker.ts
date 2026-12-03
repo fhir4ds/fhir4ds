@@ -29,15 +29,17 @@ import type {
 import { readMeasureReportsRequest, type MeasureReportsRequest } from "../lib/protocol";
 import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
 import {
-  composeDependencies,
-  composeToLibrary,
-  isSqlView,
+  composeNodeDependencies,
+  composeNodeLibrary,
+  isViewNode,
   validateComposeDocument,
   type ComposeDocument,
 } from "../../../shared/compose/composeDocument";
 import { ComposeCache } from "../../../shared/compose/composeCache";
+import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
-import { composeFailure, runComposeSteps, type ComposeEngine } from "../../../shared/compose/composeSteps";
+import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget } from "../../../shared/compose/composeSteps";
+import { readNodeTarget } from "../lib/protocol";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -67,8 +69,15 @@ async function waitForBoot(): Promise<void> {
   await new Promise<void>((resolve) => bootWaiters.push(resolve));
 }
 
-self.onmessage = async (e: MessageEvent) => {
-  const msg = e.data as WorkerRequest;
+// COMPOSE requests are served one at a time, in arrival order (the viewing room's
+// rule, `web/shared/compose/serialQueue.ts`): a compose run awaits the engine between
+// statements, so two overlapping runs would interleave their staging — a
+// `CREATE OR REPLACE` of the reports table landing between another run's INSERTs
+// doubles its rows. Nothing is cancelled; a request that throws releases the queue.
+// Every OTHER request keeps its own turn (a long CQL evaluation must not hold
+// a schema lookup or a parse behind it).
+const composeServing = serialQueue();
+const serve = async (msg: WorkerRequest): Promise<void> => {
   try {
     const resp = await route(msg);
     self.postMessage(resp);
@@ -80,6 +89,14 @@ self.onmessage = async (e: MessageEvent) => {
       error: err instanceof Error ? err.message : String(err),
     } satisfies WorkerResponse);
   }
+};
+self.onmessage = (e: MessageEvent) => {
+  const msg = e.data as WorkerRequest;
+  if (msg.type === "compose_sqlquery") {
+    void composeServing(() => serve(msg));
+    return;
+  }
+  void serve(msg);
 };
 
 async function route(msg: WorkerRequest): Promise<WorkerResponse> {
@@ -188,7 +205,28 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
       // SQLQuery composition as three reported steps: GENERATE in Pyodide
       // (text only), CREATE on duckdb-wasm (the dataset's `resources` table
       // and a table staged from the session's MeasureReports), EXECUTE.
-      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id);
+      // The target is checked here, at the worker boundary, against the document it runs.
+      const target = readNodeTarget(msg.target, msg.compose.nodes.length);
+      if (typeof target === "string") {
+        return {
+          id: msg.id,
+          type: msg.type,
+          ok: true,
+          envelope: JSON.stringify(
+            composeFailure({
+              stop_after: msg.stop_after,
+              wheel: wheelTag(),
+              engine_generation: engineGeneration(),
+              error_type: "ComposeRequestInvalid",
+              code: "compose_request_invalid",
+              message: target,
+              target: { kind: "view", index: 0 },
+              target_label: msg.compose.nodes[msg.compose.nodes.length - 1]?.label ?? "",
+            }),
+          ),
+        } as WorkerResponse;
+      }
+      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id, target);
       return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
     }
     case "evaluate_snippet":
@@ -708,29 +746,42 @@ async function composeAndRun(
   measureReports: MeasureReportsRequest,
   stopAfter: StopAfter,
   compositionId: string,
+  target: NodeTarget,
 ): Promise<ComposeSqlQueryResult> {
+  // The failure envelope names the node that could not run, like a successful one does:
+  // the node's label, or its position when the node is gone — never a blank run line.
+  const node = doc.nodes[target.index];
+  const targetLabel = node ? node.label : `nodes[${target.index}]`;
+  const runnerTarget = composeTargetOfNode(node ?? { kind: "view" });
   const failure = (error_type: string, code: string, message: string, reports?: { missing: boolean; stale: boolean }) =>
-    composeFailure({ stop_after: stopAfter, wheel: wheelTag(), engine_generation: engineGeneration(), error_type, code, message, reports });
+    composeFailure({ stop_after: stopAfter, wheel: wheelTag(), engine_generation: engineGeneration(), error_type, code, message, reports, target: runnerTarget, target_label: targetLabel });
 
   const problem = validateComposeDocument(doc);
-  if (problem) return failure("ComposeDocumentInvalid", "compose_invalid", problem);
+  if (problem || !node) return failure("ComposeDocumentInvalid", "compose_invalid", problem ?? `nodes[${target.index}] does not exist`);
   // The request's own shape is checked here, at the worker boundary: a
   // malformed `measure_reports` is a typed diagnostic of the run, not a
   // TypeError in the worker and never an empty reports table.
   const requested = readMeasureReportsRequest(measureReports);
   if (typeof requested === "string") return failure("ComposeRequestInvalid", "compose_request_invalid", requested);
+  // Every View of the DOCUMENT must SAY which table it reads (`source`); a view without one is
+  // refused before anything runs — never defaulted. The tables map covers the Views the ACTIVE
+  // node reaches (its dependency map); each reads the dataset table or the session's reports.
   const tables: Record<string, string> = {};
-  for (const [i, view] of doc.views.entries()) {
-    if (!isSqlView(view) && view.source === undefined) {
+  for (const [i, other] of doc.nodes.entries()) {
+    if (isViewNode(other) && other.source === undefined) {
       return failure(
         "ComposeSourceMissing",
         "compose_invalid",
-        `views[${i}] ("${view.label}") must say which table it reads: source "dataset" (the loaded resources) or "measureReports" (the CQL output).`,
+        `nodes[${i}] ("${other.label}") must say which table it reads: source "dataset" (the loaded resources) or "measureReports" (the CQL output).`,
       );
     }
-    tables[view.resource] = view.source === "measureReports" ? COMPOSE_REPORTS_TABLE : DATASET_TABLE;
   }
-  const needsReports = doc.views.some((v) => v.source === "measureReports");
+  const deps = composeNodeDependencies(node, doc);
+  for (const canonical of Object.keys(deps)) {
+    const owner = doc.nodes.find((n) => n.resource === canonical);
+    if (owner && isViewNode(owner)) tables[canonical] = owner.source === "measureReports" ? COMPOSE_REPORTS_TABLE : DATASET_TABLE;
+  }
+  const needsReports = doc.nodes.some((v) => isViewNode(v) && v.source === "measureReports");
   if (needsReports && !requested.provenance) {
     return failure(
       "MeasureReportsMissing",
@@ -748,8 +799,10 @@ async function composeAndRun(
   const envelope: ComposeSqlQueryResult = await runComposeSteps({
     stop_after: stopAfter,
     composition_id: compositionId,
-    library: composeToLibrary(doc),
-    deps: composeDependencies(doc),
+    target: runnerTarget,
+    document_labels: doc.nodes.map((n) => n.label),
+    library: composeNodeLibrary(node, doc),
+    deps,
     tables,
     cache: composeCache,
     wheelTag: wheelTag(),

@@ -16,18 +16,33 @@ import {
   isViewDefinitionDict,
   namespaceFor,
 } from "../../../shared/compose/composeCache";
-import { composeDependencies, composeToLibrary, type ComposeDocument, type ComposeSqlView, type ComposeView } from "../../../shared/compose/composeDocument";
+import {
+  composeNodeDependencies,
+  composeNodeLibrary,
+  type ComposeDocument,
+  type ComposeQueryNode,
+  type ComposeViewNode,
+  stampedViewDefinition,
+} from "../../../shared/compose/composeDocument";
 import { FIXTURE_DOCUMENT, fixtureTables } from "./composeTestKit";
+
+/** The entry Query's artifacts — what `computeKeys` is handed for the node the user is on. */
+const entryArtifacts = (doc: ComposeDocument) => {
+  const entry = doc.nodes.find((n) => n.label === "sharedComposeFixture")!;
+  if (entry.kind !== "query") throw new Error("the fixture's entry must be a Query");
+  return { library: composeNodeLibrary(entry, doc), deps: composeNodeDependencies(entry, doc) };
+};
 
 const NS = namespaceFor("wheelhash‖0.0.28", 1);
 
 function keys(doc: ComposeDocument, tables = fixtureTables(doc)) {
-  const r = computeKeys(composeToLibrary(doc), composeDependencies(doc), tables, NS);
+  const a = entryArtifacts(doc);
+  const r = computeKeys(a.library, a.deps, tables, NS);
   if (!r.ok) throw new Error(`fixture unexpectedly uncacheable: ${r.reason}`);
   return r;
 }
 
-const view = (doc: ComposeDocument, label: string) => doc.views.find((v) => v.label === label)! as ComposeView & { viewDefinition: Record<string, unknown> };
+const view = (doc: ComposeDocument, label: string) => doc.nodes.find((v) => v.label === label)! as ComposeViewNode;
 const setWhere = (doc: ComposeDocument, label: string, where: Record<string, unknown>) => {
   (view(doc, label).viewDefinition as { where?: unknown }).where = where;
 };
@@ -92,9 +107,9 @@ describe("the key covers every input that changes the output (S-1 … S-8)", () 
 
   it("an SQLView's own SQL and its edge ORDER are in its key; the query is untouched", () => {
     const before = keys(FIXTURE_DOCUMENT);
-    const sql = (doc: ComposeDocument, patch: Partial<ComposeSqlView>): ComposeDocument => {
+    const sql = (doc: ComposeDocument, patch: Partial<ComposeQueryNode>): ComposeDocument => {
       const d = structuredClone(doc);
-      Object.assign(view(d, "joined") as ComposeSqlView, patch);
+      Object.assign(view(d, "joined") as unknown as ComposeQueryNode, patch);
       return d;
     };
 
@@ -113,7 +128,9 @@ describe("the key covers every input that changes the output (S-1 … S-8)", () 
     const old = patients.resource;
     patients.label = "people";
     patients.resource = old.replace("patients", "people");
-    (view(doc, "joined") as ComposeSqlView).dependsOn = ["people"];
+    (view(doc, "joined") as unknown as ComposeQueryNode).dependsOn = ["people"];
+    const entry = doc.nodes.at(-1) as ComposeQueryNode;
+    entry.dependsOn = entry.dependsOn.map((l) => (l === "patients" ? "people" : l));
 
     const after = keys(doc);
     expect([0, 1, 2, 3].map((i) => after.blockKeys[i] !== before.blockKeys[i])).toEqual([true, false, true, true]);
@@ -122,7 +139,7 @@ describe("the key covers every input that changes the output (S-1 … S-8)", () 
   it("S-6 the source table: switching a view's table changes that block only (the FROM clause)", () => {
     const before = keys(FIXTURE_DOCUMENT);
     const tables = fixtureTables(FIXTURE_DOCUMENT);
-    tables[FIXTURE_DOCUMENT.views[0].resource] = "__staged_reports";
+    tables[FIXTURE_DOCUMENT.nodes[0].resource] = "__staged_reports";
 
     const after = keys(FIXTURE_DOCUMENT, tables);
     expect(after.blockKeys[0]).not.toBe(before.blockKeys[0]);
@@ -135,7 +152,7 @@ describe("the key covers every input that changes the output (S-1 … S-8)", () 
   it("S-7 the query text: editing the SQL body changes the query key and no block", () => {
     const before = keys(FIXTURE_DOCUMENT);
     const doc = structuredClone(FIXTURE_DOCUMENT);
-    doc.sql = `${doc.sql}\nWHERE s.n > 0`;
+    (doc.nodes.at(-1) as ComposeQueryNode).sql += "\nWHERE s.n > 0";
     const after = keys(doc);
 
     expect(after.queryKey).not.toBe(before.queryKey);
@@ -143,8 +160,7 @@ describe("the key covers every input that changes the output (S-1 … S-8)", () 
   });
 
   it("S-8 query content type / a second content entry / a library-level field: the query key changes", () => {
-    const library = composeToLibrary(FIXTURE_DOCUMENT);
-    const deps = composeDependencies(FIXTURE_DOCUMENT);
+    const { library, deps } = entryArtifacts(FIXTURE_DOCUMENT);
     const tables = fixtureTables(FIXTURE_DOCUMENT);
     const base = computeKeys(library, deps, tables, NS);
     if (!base.ok) throw new Error(base.reason);
@@ -164,8 +180,7 @@ describe("the key covers every input that changes the output (S-1 … S-8)", () 
   });
 
   it("the Library's outer id/url/name/title/status/type are in the QUERY key only (they are builder output)", () => {
-    const library = composeToLibrary(FIXTURE_DOCUMENT);
-    const deps = composeDependencies(FIXTURE_DOCUMENT);
+    const { library, deps } = entryArtifacts(FIXTURE_DOCUMENT);
     const tables = fixtureTables(FIXTURE_DOCUMENT);
     const a = computeKeys({ ...library, description: "changed" }, deps, tables, NS);
     const b = computeKeys(library, deps, tables, NS);
@@ -175,10 +190,62 @@ describe("the key covers every input that changes the output (S-1 … S-8)", () 
   });
 });
 
+describe("per-NODE keys (plan §6.9 i, S-22)", () => {
+  const nodeKeys = (doc: ComposeDocument, label: string) => {
+    const node = doc.nodes.find((n) => n.label === label)!;
+    const r = computeKeys(composeNodeLibrary(node, doc), composeNodeDependencies(node, doc), fixtureTables(doc), NS);
+    if (!r.ok) throw new Error(`node ${label} unexpectedly uncacheable: ${r.reason}`);
+    return r;
+  };
+  /** The "vd" key of a View node: its label, canonical, table and content. */
+  const viewKey = (doc: ComposeDocument, label: string) => {
+    const node = doc.nodes.find((n) => n.label === label) as ComposeViewNode;
+    // The definition AS EXPORTED (the `url` and `resourceType` stamp): what the planner is handed.
+    return canonical(["vd", label, node.resource, "resources", stampedViewDefinition(node)]);
+  };
+
+  it("a View node's run-only Library keys on exactly its own content, label, canonical and table (the vd key)", () => {
+    const r = nodeKeys(FIXTURE_DOCUMENT, "patients");
+    expect(r.blockKeys).toEqual([NS + canonical(["block", viewKey(FIXTURE_DOCUMENT, "patients")])]);
+  });
+
+  it("a Query node's BLOCK key carries its dependencies' keys transitively: editing patients moves joined, summary and the entry — not observations", () => {
+    const before = nodeKeys(FIXTURE_DOCUMENT, "summary");
+    const entryBefore = nodeKeys(FIXTURE_DOCUMENT, FIXTURE_DOCUMENT.nodes.at(-1)!.label);
+    const doc = structuredClone(FIXTURE_DOCUMENT);
+    (view(doc, "patients").viewDefinition as { where?: unknown }).where = { path: "active", expr: "true" };
+    const after = nodeKeys(doc, "summary");
+    const entryAfter = nodeKeys(doc, doc.nodes.at(-1)!.label);
+    // A Query's OWN key (the query part) is its own text; what moves is its block over its dependencies.
+    expect(after.queryKey).toBe(before.queryKey);
+    expect(after.blockKeys[0]).not.toBe(before.blockKeys[0]);
+    expect(entryAfter.blockKeys[2]).not.toBe(entryBefore.blockKeys[2]);
+    expect(entryAfter.blockKeys[0]).not.toBe(entryBefore.blockKeys[0]);
+    expect(entryAfter.queryKey).toBe(entryBefore.queryKey);
+    expect(entryAfter.blockKeys[1]).toBe(entryBefore.blockKeys[1]);
+    expect(nodeKeys(doc, "observations")).toEqual(nodeKeys(FIXTURE_DOCUMENT, "observations"));
+  });
+
+  it("S-22 a QUERY's label renamed: its own key, every dependent's key, and the label inside each dependent's relatedArtifact change", () => {
+    const doc = structuredClone(FIXTURE_DOCUMENT);
+    const summary = view(doc, "summary") as unknown as ComposeQueryNode;
+    summary.label = "totals";
+    summary.resource = "https://example.org/SQLView/totals";
+    const entry = doc.nodes.at(-1) as ComposeQueryNode;
+    entry.dependsOn = entry.dependsOn.map((l) => (l === "summary" ? "totals" : l));
+    entry.sql = entry.sql.replace("summary s", "totals s");
+
+    expect(nodeKeys(doc, "totals").queryKey).not.toBe(nodeKeys(FIXTURE_DOCUMENT, "summary").queryKey);
+    const entryAfter = nodeKeys(doc, entry.label);
+    const entryBefore = nodeKeys(FIXTURE_DOCUMENT, entry.label);
+    expect(entryAfter.blockKeys[3]).not.toBe(entryBefore.blockKeys[3]);
+    expect(JSON.stringify(composeNodeLibrary(entry, doc).relatedArtifact)).toContain('"label":"totals"');
+  });
+});
+
 describe("S-18 key order / whitespace cannot cause a miss — nor a wrong hit", () => {
   it("reordering JSON keys inside a ViewDefinition leaves the key identical", () => {
-    const library = composeToLibrary(FIXTURE_DOCUMENT);
-    const deps = composeDependencies(FIXTURE_DOCUMENT);
+    const { library, deps } = entryArtifacts(FIXTURE_DOCUMENT);
     const reordered: Record<string, Record<string, unknown>> = {};
     for (const [canonical, dep] of Object.entries(deps)) {
       reordered[canonical] = Object.fromEntries(Object.entries(dep).reverse()) as Record<string, unknown>;
@@ -192,8 +259,7 @@ describe("S-18 key order / whitespace cannot cause a miss — nor a wrong hit", 
 
 describe("the namespace (S-11, S-12)", () => {
   it("a different wheel tag or engine generation changes EVERY key", () => {
-    const library = composeToLibrary(FIXTURE_DOCUMENT);
-    const deps = composeDependencies(FIXTURE_DOCUMENT);
+    const { library, deps } = entryArtifacts(FIXTURE_DOCUMENT);
     const tables = fixtureTables(FIXTURE_DOCUMENT);
     const one = computeKeys(library, deps, tables, namespaceFor("hash‖0.0.28", 1));
     const otherWheel = computeKeys(library, deps, tables, namespaceFor("otherhash‖0.0.28", 1));
@@ -225,13 +291,16 @@ describe("the namespace (S-11, S-12)", () => {
 });
 
 describe("the cache declines before it guesses (S-15, S-16, INV-11)", () => {
-  const library = (doc: ComposeDocument) => composeToLibrary(doc);
-  const declined = (doc: ComposeDocument, tables = fixtureTables(doc)) => computeKeys(library(doc), composeDependencies(doc), tables, NS);
+  const library = (doc: ComposeDocument) => entryArtifacts(doc).library;
+  const declined = (doc: ComposeDocument, tables = fixtureTables(doc)) => {
+    const a = entryArtifacts(doc);
+    return computeKeys(a.library, a.deps, tables, NS);
+  };
 
   it("S-15 parameters appear", () => {
     const lib = library(FIXTURE_DOCUMENT) as Record<string, unknown>;
     lib.parameter = [{ name: "n", type: "integer", use: "in" }];
-    expect(computeKeys(lib, composeDependencies(FIXTURE_DOCUMENT), fixtureTables(FIXTURE_DOCUMENT), NS)).toEqual({
+    expect(computeKeys(lib, entryArtifacts(FIXTURE_DOCUMENT).deps, fixtureTables(FIXTURE_DOCUMENT), NS)).toEqual({
       ok: false,
       reason: "the Library declares parameters",
     });
@@ -239,30 +308,32 @@ describe("the cache declines before it guesses (S-15, S-16, INV-11)", () => {
 
   it("S-16 a cycle", () => {
     const doc = structuredClone(FIXTURE_DOCUMENT);
-    (view(doc, "patients") as unknown as ComposeSqlView).kind = "sqlView";
+    (view(doc, "patients") as unknown as ComposeQueryNode).kind = "query";
     Object.assign(view(doc, "patients"), { sql: "SELECT * FROM summary", dependsOn: ["summary"] });
     expect(declined(doc)).toEqual({ ok: false, reason: "dependency walk revisited https://example.org/ViewDefinition/patients" });
   });
 
   it("S-16 a dependency that is not there (a dangling dependsOn, or a missing source mapping)", () => {
     const doc = structuredClone(FIXTURE_DOCUMENT);
-    (view(doc, "joined") as ComposeSqlView).dependsOn.push("nowhere");
+    (view(doc, "joined") as unknown as ComposeQueryNode).dependsOn.push("nowhere");
     expect(declined(doc)).toEqual({ ok: false, reason: "no dependency supplied for nowhere" });
 
     const tables = fixtureTables(FIXTURE_DOCUMENT);
-    delete tables[FIXTURE_DOCUMENT.views[1].resource];
+    delete tables[FIXTURE_DOCUMENT.nodes[1].resource];
     expect(declined(FIXTURE_DOCUMENT, tables)).toEqual({ ok: false, reason: "no source table mapped for https://example.org/ViewDefinition/observations" });
   });
 
   it("duplicate top-level labels (a cross-entry rule no single block key can see)", () => {
     const doc = structuredClone(FIXTURE_DOCUMENT);
-    doc.views.push({ ...structuredClone(doc.views[1]), resource: "https://example.org/ViewDefinition/observations2" });
+    // The duplicate is a DIRECT dependency of the entry (a cross-entry rule no single block key can see).
+    doc.nodes.splice(doc.nodes.length - 1, 0, { ...structuredClone(doc.nodes[1]), resource: "https://example.org/ViewDefinition/observations2" });
+    (doc.nodes.at(-1) as ComposeQueryNode).dependsOn.push("observations");
     expect(declined(doc)).toEqual({ ok: false, reason: "two relatedArtifact entries share the label observations" });
   });
 
   it("a dependency shape TS does not recognise", () => {
-    const deps = composeDependencies(FIXTURE_DOCUMENT);
-    deps[FIXTURE_DOCUMENT.views[0].resource] = { resourceType: "Patient" } as unknown as Record<string, Record<string, unknown>>;
+    const deps = entryArtifacts(FIXTURE_DOCUMENT).deps;
+    deps[FIXTURE_DOCUMENT.nodes[0].resource] = { resourceType: "Patient" } as unknown as Record<string, Record<string, unknown>>;
     expect(computeKeys(library(FIXTURE_DOCUMENT), deps, fixtureTables(FIXTURE_DOCUMENT), NS)).toEqual({
       ok: false,
       reason: "unrecognised dependency shape for https://example.org/ViewDefinition/patients",
@@ -272,7 +343,7 @@ describe("the cache declines before it guesses (S-15, S-16, INV-11)", () => {
   });
 
   it("a Library without relatedArtifact at all is cacheable with no blocks", () => {
-    const r = computeKeys({ ...library(FIXTURE_DOCUMENT), relatedArtifact: [] }, composeDependencies(FIXTURE_DOCUMENT), fixtureTables(FIXTURE_DOCUMENT), NS);
+    const r = computeKeys({ ...library(FIXTURE_DOCUMENT), relatedArtifact: [] }, entryArtifacts(FIXTURE_DOCUMENT).deps, fixtureTables(FIXTURE_DOCUMENT), NS);
     expect(r).toEqual({ ok: true, blockKeys: [], queryKey: expect.any(String) });
   });
 });

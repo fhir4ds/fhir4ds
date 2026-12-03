@@ -44,7 +44,7 @@ export const SUITE_LABELS: Record<SampleSuite, string> = {
   general: "General",
   uscore: "US Core",
   omop: "OMOP",
-  compose: "SQLQuery composition",
+  compose: "Composition",
 };
 
 export const SAMPLES: Sample[] = [
@@ -99,7 +99,7 @@ export const SAMPLES: Sample[] = [
   {
     slug: "omop-patient",
     suite: "omop",
-    name: "OMOP Person (ViewDef)",
+    name: "OMOP Person (View)",
     description: "The person reshape: Patient -> person_source columns (birth-date splits, gender code) before the join.",
     vdUrl: "samples/omop-patient/viewdefinition.json",
     resourcesUrl: "samples/omop-patient/resources.ndjson",
@@ -108,8 +108,8 @@ export const SAMPLES: Sample[] = [
   {
     slug: "omop-person-sqlquery",
     suite: "omop",
-    name: "OMOP Person (SQLQuery)",
-    description: "The same cohort finished: a SQLQuery joins the person reshape to the ConceptMap and assigns the integer person_id.",
+    name: "OMOP Person (Query)",
+    description: "The same cohort finished: a Query joins the person reshape to the ConceptMap and assigns the integer person_id.",
     vdUrl: "samples/omop-person-sqlquery/viewdefinition.json",
     resourcesUrl: "samples/omop-person-sqlquery/resources.ndjson",
     remoteResources: "medication-resources.ndjson",
@@ -117,8 +117,8 @@ export const SAMPLES: Sample[] = [
   {
     slug: "omop-encounters",
     suite: "omop",
-    name: "OMOP Encounters (SQLQuery)",
-    description: "OMOP visit_occurrence over Synthea encounters — the SQLQuery joins the encounter reshape to the ConceptMap and assigns the integer keys.",
+    name: "OMOP Encounters (Query)",
+    description: "OMOP visit_occurrence over Synthea encounters — the Query joins the encounter reshape to the ConceptMap and assigns the integer keys.",
     vdUrl: "samples/omop-encounters/viewdefinition.json",
     resourcesUrl: "samples/omop-encounters/resources.ndjson",
     remoteResources: "encounter-resources.ndjson",
@@ -126,8 +126,8 @@ export const SAMPLES: Sample[] = [
   {
     slug: "omop-drug-exposure",
     suite: "omop",
-    name: "OMOP Medications (ViewDef)",
-    description: "drug_exposure from MedicationRequest alone: the raw view (source columns and the coding system the SQLQuery will join on).",
+    name: "OMOP Medications (View)",
+    description: "drug_exposure from MedicationRequest alone: the raw view (source columns and the coding system the Query will join on).",
     vdUrl: "samples/omop-drug-exposure/viewdefinition.json",
     resourcesUrl: "samples/omop-drug-exposure/resources.ndjson",
     remoteResources: "medication-resources.ndjson",
@@ -135,8 +135,8 @@ export const SAMPLES: Sample[] = [
   {
     slug: "omop-drug-exposure-sqlquery",
     suite: "omop",
-    name: "OMOP Medications (SQLQuery)",
-    description: "Cross-resource drug_exposure via a SQLQuery Library — MedicationRequest, Dispense, Statement, Administration and Immunization unioned, mapped and keyed in one query.",
+    name: "OMOP Medications (Query)",
+    description: "Cross-resource drug_exposure in one Query — MedicationRequest, Dispense, Statement, Administration and Immunization unioned, mapped and keyed in one query.",
     vdUrl: "samples/omop-drug-exposure-sqlquery/viewdefinition.json",
     resourcesUrl: "samples/omop-drug-exposure-sqlquery/resources.ndjson",
     remoteResources: "medication-resources.ndjson",
@@ -144,9 +144,9 @@ export const SAMPLES: Sample[] = [
   {
     slug: "compose-cms125",
     suite: "compose",
-    name: "Screening evidence, five views (SQLQuery)",
+    name: "Screening evidence: five Views and a Query",
     description:
-      "The CQL Cleanroom's CMS125 cohort: five ViewDefinitions (patients, encounters, conditions, procedures, observations) composed by one SQLQuery into one row of evidence per patient.",
+      "The CQL Cleanroom's CMS125 cohort: five Views (patients, encounters, conditions, procedures, observations) composed by one Query into one row of evidence per patient.",
     vdUrl: "samples/compose-cms125/compose.json",
     resourcesUrl: "samples/compose-cms125/resources.ndjson",
   },

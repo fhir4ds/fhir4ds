@@ -21,7 +21,7 @@ const SAMPLE_ROWS: Record<string, number> = {
   "omop-encounters": 464,
   "omop-drug-exposure": 418,
   "omop-drug-exposure-sqlquery": 524,
-  // A composition (five views + one SQLQuery) renders through the composer.
+  // A composition (five Views + one Query) renders through the composer.
   "compose-cms125": 66,
 };
 

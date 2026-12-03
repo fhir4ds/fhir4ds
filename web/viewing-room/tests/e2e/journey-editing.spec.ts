@@ -43,15 +43,21 @@ test("journey: invalid VD shows typed diagnostics, never a blank screen", async 
   // Break the VD structurally (missing select): auto-recalc surfaces typed
   // diagnostics within the debounce window.
   await setVdEditor(page, JSON.stringify({ resource: "Patient" }));
+  // The canvas keeps me on my tab and the footer says the View could not run — the cause is in Diagnostics.
+  await expect(page.getByTestId("compose-status-line")).toHaveText(/^View view could not run — see Diagnostics/, { timeout: 15_000 });
+  await page.getByRole("tab", { name: /Diagnostics/ }).click();
   const list = page.getByTestId("diagnostics-list");
-  await expect(list).toBeVisible({ timeout: 15_000 });
+  await expect(list).toBeVisible();
   await expect(list.locator(".diagnostic-card").first()).toBeVisible();
   await expect(list).toContainText(/select/i);
+  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35);
 
-  // Non-JSON text: typed vd_json_error diagnostic (still not a blank screen).
+  // Non-JSON text: the node's editor says so inline and commits nothing (still not a blank screen).
+  await page.getByRole("tab", { name: /Output table/ }).click();
   await setVdEditor(page, "not json at all {");
-  await expect(page.getByTestId("diagnostics-list")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId("diagnostics-list")).toContainText("not valid JSON");
+  await expect(page.getByTestId("compose-json-error")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("compose-json-error")).toContainText("Not valid JSON");
+  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35);
 });
 
 test("journey: wrong-resourceType input yields the 0-rows hint", async ({ page }) => {
@@ -62,6 +68,8 @@ test("journey: wrong-resourceType input yields the 0-rows hint", async ({ page }
   // Replace the resources with Observations (VD targets Patient).
   // Browse is the default tab — switch to Editor to edit the resources.
   await page.getByRole("tab", { name: "Editor" }).click();
+  // Monaco mounts asynchronously: the editor hook exists before there is anything to set.
+  await page.waitForFunction(() => !!(window as any).__vrResourcesEditor);
   await page.evaluate(() => {
     (window as any).__vrResourcesEditor.setValue(
       JSON.stringify({ resourceType: "Observation", id: "o1", status: "final", code: { text: "BP" } }) + "\n",
@@ -69,6 +77,6 @@ test("journey: wrong-resourceType input yields the 0-rows hint", async ({ page }
   });
   const hint = page.getByTestId("empty-hint");
   await expect(hint).toBeVisible({ timeout: 15_000 });
-  await expect(hint).toContainText('ViewDefinition.resource="Patient"');
+  await expect(hint).toContainText('the View\'s resource="Patient');
   await expect(hint).toContainText("Observation");
 });

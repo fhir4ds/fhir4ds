@@ -4,6 +4,7 @@
 
 import type { ComposeDocument, ComposeSource } from "../../../shared/compose/composeDocument";
 import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
+import { composeTargetOfNode, readNodeTarget, type ComposeTarget, type NodeTarget } from "../../../shared/compose/composeSteps";
 
 export interface Diagnostic {
   code: string;
@@ -33,11 +34,14 @@ export type WorkerRequest =
       setup_sql?: string[];
     }
   | {
-      /** Run a SQLQuery composition up to `stop_after` (feature plan §6.2). */
+      /** Run a composition (feature plan §6.2, §6.7): `target` is the node
+       * that runs — the tab the user is on, by index in `compose.nodes`.
+       * Checked at the worker boundary. */
       id: number;
       type: "compose_sqlquery";
       compose: ComposeDocument;
       stop_after: StopAfter;
+      target: NodeTarget;
       composition_id: string;
       resources: Array<Record<string, unknown>>;
     };
@@ -59,7 +63,8 @@ export interface BootOkResponse {
 
 /** The viewing room stages ONE table, so every view's source maps to it. */
 export const VIEWING_ROOM_SOURCE_TABLE = "__vd_src";
-export type { ComposeSource, ComposeStepsEnvelope };
+export type { ComposeSource, ComposeStepsEnvelope, ComposeTarget, NodeTarget };
+export { composeTargetOfNode, readNodeTarget };
 
 export interface BootErrResponse {
   id: number;

@@ -1,6 +1,8 @@
 /**
  * buildStarterComposition — a first SQLQuery composition for THIS workspace.
  *
+ * A model-v3 document (Amendment 4): two Views and one Query that depends on both.
+ *
  * Rather than shipping a fixed example, "New SQLQuery composition" starts
  * from what is loaded: a view over the dataset's patients, a view over the
  * MeasureReports the measure produces (the same derived ViewDefinition the
@@ -13,36 +15,27 @@ import type { ComposeDocument } from "../../../shared/compose/composeDocument";
 
 export const STARTER_REPORTS_LABEL = "reports";
 export const STARTER_PATIENTS_LABEL = "patients";
+/** The starter's Query: the composition's entry (its last node). */
+export const STARTER_QUERY_LABEL = "reports_with_demographics";
 
 export function buildStarterComposition(
   reportsView: Record<string, unknown>,
   measureName: string | null,
 ): ComposeDocument {
   return {
-    compose: 1,
+    compose: 3,
     name: "CQL results with patient demographics",
-    description: `The MeasureReports produced by ${measureName ?? "the measure"} joined to each patient's demographics. Each name in FROM is a ViewDefinition: 'reports' reads the CQL output, 'patients' reads the loaded dataset.`,
-    sql: [
-      "-- One row per patient in the report: what the measure counted, and who they are.",
-      "-- `reports` reads the MeasureReports the CQL produced; `patients` reads the",
-      "-- loaded dataset. Both are ViewDefinitions (see their tabs).",
-      "SELECT",
-      "    r.*,",
-      "    p.birth_date,",
-      "    p.gender",
-      "FROM reports r",
-      "LEFT JOIN patients p ON p.patient_ref = r.patient_id",
-      "ORDER BY r.patient_id",
-      "",
-    ].join("\n"),
-    views: [
+    description: `The MeasureReports produced by ${measureName ?? "the measure"} joined to each patient's demographics. Each name in FROM is a View: 'reports' reads the CQL output, 'patients' reads the loaded dataset.`,
+    nodes: [
       {
+        kind: "view",
         label: STARTER_REPORTS_LABEL,
         resource: "https://example.org/ViewDefinition/reports",
         source: "measureReports",
         viewDefinition: reportsView,
       },
       {
+        kind: "view",
         label: STARTER_PATIENTS_LABEL,
         resource: "https://example.org/ViewDefinition/patients",
         source: "dataset",
@@ -62,6 +55,25 @@ export function buildStarterComposition(
             },
           ],
         },
+      },
+      {
+        kind: "query",
+        label: STARTER_QUERY_LABEL,
+        resource: `https://example.org/SQLQuery/${STARTER_QUERY_LABEL}`,
+        sql: [
+          "-- One row per patient in the report: what the measure counted, and who they are.",
+          "-- `reports` reads the MeasureReports the CQL produced; `patients` reads the",
+          "-- loaded dataset. Both are Views (see their tabs).",
+          "SELECT",
+          "    r.*,",
+          "    p.birth_date,",
+          "    p.gender",
+          "FROM reports r",
+          "LEFT JOIN patients p ON p.patient_ref = r.patient_id",
+          "ORDER BY r.patient_id",
+          "",
+        ].join("\n"),
+        dependsOn: [STARTER_REPORTS_LABEL, STARTER_PATIENTS_LABEL],
       },
     ],
   };

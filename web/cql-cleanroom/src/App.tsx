@@ -1573,7 +1573,7 @@ export default function App() {
   // A wheel without the planner disables composition loudly (INV-8).
   const composeUnavailable =
     boot.phase === "ready" && boot.compose && !boot.compose.ok
-      ? boot.compose.reason ?? "the SQLQuery planner is missing"
+      ? boot.compose.reason ?? "the Query planner is missing"
       : null;
   const reportsProvenanceForCompose = reportsProvenance
     ? {
@@ -2828,17 +2828,17 @@ export default function App() {
               const id = `vd_${Date.now().toString(36)}`;
               const name: string =
                 (typeof resource.name === "string" && resource.name) ||
-                `SQLQuery ${viewDefs.length + 1}`;
+                `Query ${viewDefs.length + 1}`;
               setViewDefs((vs) => [
                 ...vs.filter((v) => v.id !== id),
                 { id, name, resource, kind: "sqlquery" as const },
               ]);
               openEditorTab("view", id);
-              setStatusNote(`imported SQLQuery composition ${name}`);
+              setStatusNote(`imported composition ${name}`);
               return;
             }
             if (resource.resourceType !== "ViewDefinition") {
-              setStatusNote("not a ViewDefinition resource");
+              setStatusNote("not a View resource");
               return;
             }
             const id =
@@ -2854,7 +2854,7 @@ export default function App() {
               { id, name, resource },
             ]);
             openEditorTab("view", id);
-            setStatusNote(`imported ViewDefinition ${name}`);
+            setStatusNote(`imported View ${name}`);
           } catch (e) {
             setStatusNote(
               `View import failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -4018,7 +4018,7 @@ export default function App() {
     );
     setViewDefs((vs) => [
       ...vs,
-      { id, name: doc.name || `SQLQuery ${viewDefs.length + 1}`, resource: { ...doc }, kind: "sqlquery" as const },
+      { id, name: doc.name || `Query ${viewDefs.length + 1}`, resource: { ...doc }, kind: "sqlquery" as const },
     ]);
     openEditorTab("view", id);
   };
