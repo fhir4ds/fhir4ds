@@ -1,15 +1,13 @@
 /**
- * TS-side executor: runs the Pyodide-generated ViewDefinition SQL
- * VERBATIM on duckdb-wasm and shapes schema:1 envelopes (cloned from the
- * cleanroom flatten path; exact-SQL doctrine — no client-side rewriting).
+ * TS-side executor: DuckDB-WASM connection, resource staging (__vd_src) and
+ * query helpers for the compose steps (exact-SQL doctrine — no client-side
+ * rewriting).
  *
  * BIGINT stays BIGINT on this connection (unlike the CQL apps): OMOP
  * surrogate keys are 63-bit hashes, and casting them to doubles rounds
  * them past 2^53. jsonSafe() returns safe integers as numbers and larger
  * ones as exact digit strings.
  */
-
-import type { FlattenEnvelope } from "./protocol";
 
 let bundle: { conn: any } | null = null;
 // Promise memoization: concurrent callers must share ONE duckdb-wasm
@@ -135,47 +133,4 @@ export function srcStagingStatements(resources: Array<Record<string, unknown>>):
     }
   }
   return staged;
-}
-
-/** Execute VD SQL verbatim against the staged __vd_src temp table.
- *
- * ``setupStatements`` replays pre-computed DDL (legacy samples).
- * ``setupFactory`` derives DDL LIVE after resources are staged — the
- * SQLQuery samples re-derive their composition from the library views on
- * every run instead of replaying a build-time snapshot.
- */
-export async function stageAndRunFlat(
-  sql: string,
-  resources: Array<Record<string, unknown>>,
-  setupStatements: string[] = [],
-  setupFactory?: () => Promise<string[]>,
-): Promise<FlattenEnvelope> {
-  await initDuckDB();
-  const envelope: FlattenEnvelope = { schema: 1, ok: true };
-  try {
-    for (const stmt of srcStagingStatements(resources)) await runRaw(stmt);
-    for (const stmt of setupStatements) await runRaw(stmt);
-    if (setupFactory) {
-      const derived = await setupFactory();
-      for (const stmt of derived) await runRaw(stmt);
-    }
-    const { columns, rows } = await queryTable(sql);
-    envelope.sql = sql;
-    envelope.columns = columns;
-    envelope.rows = rows;
-  } catch (err) {
-    envelope.ok = false;
-    envelope.diagnostics = [
-      {
-        code: "evaluation_error",
-        severity: "error",
-        message: String(err instanceof Error ? err.message : err),
-      },
-    ];
-  }
-  // No DROP: the temp table is reused via CREATE OR REPLACE on the next
-  // run. Dropping here RACES a concurrently-started run (sample switch
-  // auto-run) and kills its table mid-query ("Table __vd_src does not
-  // exist"); the connection lives as long as the worker anyway.
-  return envelope;
 }

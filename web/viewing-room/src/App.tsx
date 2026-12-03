@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
-import { BootStatus, composeSqlquery, flattenView, onBootStatus } from "./lib/engineClient";
+import { BootStatus, composeSqlquery, onBootStatus } from "./lib/engineClient";
 import { boot as bootEngine } from "./lib/engineClient";
 import type { ComposeStepsEnvelope } from "../../shared/compose/composeSteps";
 import type { ViewKinds } from "../../shared/compose/composeReport";
@@ -76,10 +76,7 @@ const kindsOf = (doc: ComposeDocument): NodeKind[] => doc.nodes.map((n) => (isQu
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
-/** An OMOP SQLQuery Library: the one document that does NOT open on the canvas (its views come from the wheel's manifest; bridged after v0.0.28). */
-const isOmopLibrary = (value: unknown): boolean => typeof value === "object" && value !== null && (value as { resourceType?: unknown }).resourceType === "Library";
-
-type DocShape = { mode: "library" } | { mode: "compose"; doc: ComposeDocument } | { mode: "unreadable" };
+type DocShape = { mode: "compose"; doc: ComposeDocument } | { mode: "unreadable" };
 
 /** What the right-hand editor shows: read from the text alone. */
 function shapeOf(text: string): DocShape {
@@ -89,7 +86,6 @@ function shapeOf(text: string): DocShape {
   } catch {
     return { mode: "unreadable" };
   }
-  if (isOmopLibrary(parsed)) return { mode: "library" };
   const doc = migrateComposeDocument(parsed);
   return doc ? { mode: "compose", doc } : { mode: "unreadable" };
 }
@@ -110,7 +106,6 @@ export default function App() {
   sampleRef.current = sample;
   const [run, setRun] = useState<RunState>(EMPTY_RUN);
   const [outputTab, setOutputTab] = useState<OutputTab>("table");
-  const [sampleSetup, setSampleSetup] = useState<string[]>([]);
   const [resourcesTab, setResourcesTab] = useState<ResourcesTab>("browse");
   // A composition (any number of Views and Queries) is edited on the canvas;
   // only an OMOP Library keeps the single JSON editor. Unreadable = the text
@@ -138,10 +133,9 @@ export default function App() {
   // The last LOADED sample content (dirty-guard baseline).
   const loadedRef = useRef<{ vd: string; res: string }>({ vd: "", res: "" });
 
-  const loadSample = useCallback(async (s: Sample): Promise<{ vd: string; res: string; setup: string[] }> => {
+  const loadSample = useCallback(async (s: Sample): Promise<{ vd: string; res: string }> => {
     setSample(s);
-    const setupUrl = s.setupUrl ? sampleUrl(s.setupUrl) : null;
-    const [vd, res, setup] = await Promise.all([
+    const [vd, res] = await Promise.all([
       fetch(sampleUrl(s.vdUrl)).then((r) => {
         if (!r.ok) throw new Error(`sample VD fetch failed: ${s.vdUrl}`);
         return r.text();
@@ -150,25 +144,13 @@ export default function App() {
         if (!r.ok) throw new Error(`sample resources fetch failed: ${s.resourcesUrl}`);
         return r.text();
       }),
-      setupUrl
-        ? fetch(setupUrl).then((r) => {
-            if (!r.ok) throw new Error(`sample setup fetch failed: ${s.setupUrl}`);
-            return r.text();
-          })
-        : Promise.resolve(null),
     ]);
     const vdText = liftSample(vd);
     const resText = res.trimEnd() + "\n";
-    // setup.sql: build-time composition DDL; split on statement boundaries
-    // (';' line-terminated) for statement-wise wasm replay.
-    const setupStmts = setup
-      ? setup.split(/;\s*\n/).map((t) => t.trim()).filter((t) => t.length > 0)
-      : [];
     setVdText(vdText);
     setResourcesText(resText);
     loadedRef.current = { vd: vdText, res: resText };
-    setSampleSetup(setupStmts);
-    return { vd: vdText, res: resText, setup: setupStmts };
+    return { vd: vdText, res: resText };
   }, []);
 
   // Auto-load the default sample once (auto-run on sample load only).
@@ -182,7 +164,7 @@ export default function App() {
     loadSample(requestedSample(samples) ?? samples[0] ?? DEFAULT_SAMPLE)
       // Pass the loaded text EXPLICITLY: refs update on render, and the
       // post-promise microtask can run before React commits the new state.
-      .then((t) => void doRunRef.current?.(t.vd, t.res, t.setup))
+      .then((t) => void doRunRef.current?.(t.vd, t.res))
       .catch((e) => console.error("sample load failed", e));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -210,7 +192,7 @@ export default function App() {
     scheduled.current += 1;
     setRun((r) => (r.running ? r : { ...r, running: true }));
   }, []);
-  const doRun = useCallback(async (cause: RunCause, vdOverride?: string, resOverride?: string, setupOverride?: string[]) => {
+  const doRun = useCallback(async (cause: RunCause, vdOverride?: string, resOverride?: string) => {
     const vdTextNow = vdOverride ?? vdRef.current;
     const resTextNow = resOverride ?? resRef.current;
     scheduled.current = Math.max(0, scheduled.current - 1);
@@ -255,10 +237,11 @@ export default function App() {
     }
     // A composition runs as three steps (Generate · Create · Execute) for
     // the active tab's node — the steps are reported in the SQL tab ("How this ran").
-    // Everything else (an OMOP Library, or text that is no document) is one flatten.
-    const compose = isOmopLibrary(vd) ? null : migrateComposeDocument(vd);
-    if (!compose && !isOmopLibrary(vd)) {
-      refused("vd_not_a_document", "The text is neither an OMOP Library nor a composition (a View or a compose document).");
+    // Text that is no document is refused before anything runs (a Library is
+    // not a document with nodes: its Views belong on the canvas as View nodes).
+    const compose = migrateComposeDocument(vd);
+    if (!compose) {
+      refused("vd_not_a_document", "The text is not a composition (a View or a compose document).");
       return;
     }
     if (compose) {
@@ -309,23 +292,6 @@ export default function App() {
       land(steps.ok);
       return;
     }
-    const env = await flattenView(vd as Record<string, unknown>, parsed.resources, setupOverride ?? sampleSetup);
-    setRun((r) => ({
-      running: true,
-      columns: env.ok ? (env.columns ?? []) : [],
-      rows: env.ok ? (env.rows ?? []) : [],
-      rowsFrom: env.ok ? { kind: "view", label: String((vd as { name?: unknown }).name ?? "View"), rowCount: (env.rows ?? []).length } : r.rowsFrom,
-      viewKinds: [],
-      status: null,
-      sql: env.sql ?? null,
-      diagnostics: env.diagnostics?.length ? env.diagnostics : null,
-      ranAt: Date.now(),
-      parsedResources: parsed.resources,
-      steps: null,
-      ranWith,
-      seq: r.seq + 1,
-    }));
-    land(env.ok);
     } finally {
       outstanding.current -= 1;
       setRun((r) => ({ ...r, running: outstanding.current > 0 || scheduled.current > 0 }));
@@ -333,8 +299,8 @@ export default function App() {
   }, []);
 
   /** A sample load replaces the whole document: it runs at once and shows its rows (as before). */
-  const doRunRef = useRef<((vd?: string, res?: string, setup?: string[]) => void) | null>(null);
-  doRunRef.current = (vd?, res?, setup?) => void doRun(vd === undefined ? "auto" : "explicit", vd, res, setup);
+  const doRunRef = useRef<((vd?: string, res?: string) => void) | null>(null);
+  doRunRef.current = (vd?, res?) => void doRun(vd === undefined ? "auto" : "explicit", vd, res);
 
   // AUTO-RECALC (Joel, S5): debounced auto-run on editor changes once the
   // engine is ready AND at least one run has happened (i.e. after the initial
@@ -411,7 +377,7 @@ export default function App() {
   const selectSample = useCallback(
     (s: Sample) => {
       if (dirty && !window.confirm("Editors have unsaved edits — load sample anyway?")) return;
-      void loadSample(s).then((t) => doRunRef.current?.(t.vd, t.res, t.setup));
+      void loadSample(s).then((t) => doRunRef.current?.(t.vd, t.res));
     },
     [dirty, loadSample],
   );
@@ -689,10 +655,10 @@ function activeResourceOf(text: string, target: NodeTarget | null): string | nul
 }
 
 /**
- * Every non-Library sample opens on the canvas (plan §6.9 g): a composition
- * is read through the migration (a persisted v2 document becomes v3), a
- * single ViewDefinition becomes a one-node composition. A Library keeps its
- * own text; text that is not JSON is passed through for the run to report.
+ * Every sample opens on the canvas (plan §6.9 g): a composition is read
+ * through the migration (a persisted v2 document becomes v3), a single
+ * ViewDefinition becomes a one-node composition. Text that is not JSON is
+ * passed through for the run to report.
  */
 function liftSample(text: string): string {
   let parsed: unknown;
@@ -701,8 +667,7 @@ function liftSample(text: string): string {
   } catch {
     return text.trimEnd() + "\n";
   }
-  if (isOmopLibrary(parsed)) return text.trimEnd() + "\n";
   const doc = migrateComposeDocument(parsed);
-  if (!doc) throw new Error(`the sample is neither an OMOP Library nor a composition (a View or a compose document): ${text.slice(0, 80)}`);
+  if (!doc) throw new Error(`the sample is not a composition (a View or a compose document): ${text.slice(0, 80)}`);
   return serializeComposeDocument(doc);
 }

@@ -16,8 +16,6 @@ export interface Sample {
   description: string;
   vdUrl: string;
   resourcesUrl: string;
-  /** Optional pre-computed composition DDL (legacy; live derivation is now the default). */
-  setupUrl?: string;
   /** Path under OMOP_DATA_BASE for the full dataset resources (when hosted). */
   remoteResources?: string;
   /** Gallery suite grouping (dropdown optgroups / ?suite= filter). */
