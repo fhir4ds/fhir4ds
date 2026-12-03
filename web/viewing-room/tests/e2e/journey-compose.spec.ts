@@ -1008,6 +1008,9 @@ test.describe("Composition canvas — viewing room", () => {
       // The picker's list is a portal too: nothing covers it.
       await depends(page).click();
       await expect(page.getByTestId("compose-depends-menu")).toBeVisible();
+      // Six other nodes: five on stage and "+1 more" (the cap is 5); expand, then every name is a portal row too.
+      await expect(page.getByTestId("compose-depends-more")).toHaveText("+1 more");
+      await page.getByTestId("compose-depends-more").click();
       for (const label of [...VIEW_LABELS, ENTRY]) expect(await hitAtCentre(page, `compose-depends-on-${label}`), `${label} at ${width}px`).toBe("itself");
       await page.keyboard.press("Escape");
     }
@@ -1169,6 +1172,10 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(menu).toHaveAttribute("role", "listbox");
     await expect(menu).toHaveAttribute("aria-multiselectable", "true");
     const options = menu.locator('[role="option"]');
+    // Six other nodes: five options and the "+1 more" row (the cap is the owner's 5).
+    expect(await options.count()).toBe(6);
+    await expect(page.getByTestId("compose-depends-more")).toHaveText("+1 more");
+    await page.getByTestId("compose-depends-more").click();
     expect(await options.count()).toBe(6);
     await expect(page.getByTestId("compose-depends-on-patients")).toHaveText("View patients");
     await expect(page.getByTestId("compose-depends-on-patients")).toHaveAttribute("data-kind", "view");
@@ -1191,6 +1198,7 @@ test.describe("Composition canvas — viewing room", () => {
     expect((await queryJson(page, "query1")).dependsOn).toEqual(["patients", ENTRY]);
     // Untick one: it leaves — the JSON tab and the picker are one field.
     await depends(page).click();
+    await page.getByTestId("compose-depends-more").click();
     await page.getByTestId(`compose-depends-on-${ENTRY}`).click();
     await page.keyboard.press("Escape");
     expect((await currentDocument(page)).nodes[index].dependsOn).toEqual(["patients"]);
