@@ -1,6 +1,6 @@
 /**
  * Typed client for the Viewing Room worker (main-thread side).
- * Auto-boots on first flatten call; boot status observable for the UI.
+ * Boot status is observable for the UI; every run is `composeSqlquery` (Amendment 5: no flatten path).
  */
 
 import type { CapabilityResponse, ComposeCapability, ComposeStepsEnvelope, WorkerResponse } from "./protocol";
