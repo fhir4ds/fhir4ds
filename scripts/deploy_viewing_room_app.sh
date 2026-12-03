@@ -33,8 +33,10 @@ for T in $TARGETS; do
   test -f "$T/$WHEEL"                                  || { echo "MISSING wheel at $T root"; exit 1; }
   WORKER=$(ls "$T"/assets/viewing-room.worker-*.js | head -1)
   grep -q "$WHEEL" "$WORKER"                           || { echo "WORKER does not reference $WHEEL"; exit 1; }
-  MAIN=$(ls "$T"/assets/index-*.js "$T"/assets/main-*.js 2>/dev/null | head -1)
-  REF=$(grep -o 'viewing-room\.worker-[A-Za-z0-9_-]*\.js' "$MAIN" | head -1)
+  # The chunk that spawns the worker is not fixed (main-*.js in 0.0.27, App-*.js once the
+  # composer landed) - Vite hashes every chunk; ask all of them.
+  MAIN=$(grep -l 'viewing-room\.worker-[A-Za-z0-9_-]*\.js' "$T"/assets/*.js | head -1)
+  REF=$(grep -ho 'viewing-room\.worker-[A-Za-z0-9_-]*\.js' "$MAIN" | head -1)
   test -n "$REF" && test -f "$T/assets/$REF"           || { echo "APP references missing worker $REF"; exit 1; }
   test -f "$T/extensions/fhirpath.duckdb_extension.wasm" || { echo "MISSING fhirpath wasm extension in $T/extensions"; exit 1; }
   echo "   verified: $REF + $WHEEL (root+assets) + extensions"
