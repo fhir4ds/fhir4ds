@@ -4,10 +4,12 @@
  * fixed here so both apps say the same thing for the same run:
  *
  *   ok:        `<Kind> <label> · <N> row|rows · ran <X s>`
- *   failed:    `<Kind> <label> could not run — see Diagnostics`
+ *   failed:    `<Kind> <label> could not run`
+ *              + `pointer` when the app passes one (a tab that holds the
+ *              detail — the Cleanroom's Diagnostics tab; Amendment 5)
  *   failed, earlier rows on screen (REV-104):
- *              `<Kind> <label> could not run — see Diagnostics. The table
- *               shows <N> rows from the last successful run of <Kind> <label′>.`
+ *              `<Kind> <label> could not run. The table shows <N> rows from
+ *               the last successful run of <Kind> <label′>.`
  *   not run:   `Not run yet.`
  *
  * The UI vocabulary is View and Query only (owner, 2026-12-02): the spec's
@@ -42,7 +44,7 @@ export interface RowsFrom extends NodeRef {
   rowCount: number;
 }
 
-/** What the app knows about its last run of a node (display only; the detail is in Diagnostics). */
+/** What the app knows about its last run of a node (display only; the detail is the app's to show). */
 export type RunStatus =
   | { node: NodeRef; ok: true; rowCount: number; elapsedMs: number | null }
   /** `node` is null for one case only: a document with no node to run. */
@@ -52,7 +54,8 @@ export const NOT_RUN_YET = "Not run yet.";
 /** A well-shaped document with zero nodes: nothing there is to run. */
 export const NO_NODES = "Add a View or a Query.";
 
-export const COULD_NOT_RUN = "could not run — see Diagnostics";
+/** The failure, with no pointer: the viewing room shows the cause in the results themselves (Amendment 5, R11). */
+export const COULD_NOT_RUN = "could not run";
 
 /** "The table shows 66 rows from the last successful run of View patients." */
 export function staleRowsSentence(from: RowsFrom): string {
@@ -68,11 +71,14 @@ export function elapsed(seconds: number | null): string {
  * The footer line. `ran` is the app's last run (null before the first);
  * `rowsFrom` is the run whose rows the table shows now (null when it shows
  * none). A failed run never claims the rows on screen: they are named.
+ * `pointer` is appended to a failure by an app whose detail lives in a tab
+ * (" — see Diagnostics"); the viewing room passes nothing, because its
+ * errors are in the results.
  */
-export function statusLine(ran: RunStatus | null, rowsFrom: RowsFrom | null): string {
+export function statusLine(ran: RunStatus | null, rowsFrom: RowsFrom | null, pointer: string = ""): string {
   if (!ran) return NOT_RUN_YET;
   if (!ran.node) return NO_NODES;
   if (ran.ok) return `${nodeName(ran.node)} · ${rows(ran.rowCount)} · ran ${elapsed(ran.elapsedMs === null ? null : ran.elapsedMs / 1000)}`;
-  const failed = `${nodeName(ran.node)} ${COULD_NOT_RUN}`;
+  const failed = `${nodeName(ran.node)} ${COULD_NOT_RUN}${pointer}`;
   return rowsFrom ? `${failed}. ${staleRowsSentence(rowsFrom)}` : failed;
 }

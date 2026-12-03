@@ -20,14 +20,17 @@ import type { ViewKinds } from "../../shared/compose/composeReport";
 import { statusLine, type NodeKind, type NodeRef, type RowsFrom, type RunStatus } from "../../shared/compose/composeStatus";
 import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, sampleResourcesUrl, sampleUrl } from "./lib/samples";
 import { ResultsTable } from "./components/ResultsTable";
-import { DiagnosticsList } from "./components/DiagnosticsList";
+import { ComposeNotice } from "./components/ComposeNotice";
+import { HowItRan } from "./components/HowItRan";
 import { SqlView } from "./components/SqlView";
 import { ComposeEditor } from "./components/ComposeEditor";
 import { isQueryNode, migrateComposeDocument, serializeComposeDocument, type ComposeDocument } from "./lib/compose";
 import type { NodeTarget } from "./lib/protocol";
 import { ResourceDataViewer } from "./components/ResourceDataViewer";
 
-type OutputTab = "table" | "sql" | "diagnostics";
+/** Two output tabs (Amendment 5, R11): there is no Diagnostics tab — errors show in the results. */
+type OutputTab = "table" | "sql";
+const OUTPUT_TABS: OutputTab[] = ["table", "sql"];
 type ResourcesTab = "editor" | "browse";
 
 interface RunState {
@@ -214,10 +217,11 @@ export default function App() {
     outstanding.current += 1;
     setRun((r) => ({ ...r, running: true }));
     // Only an explicit run (Cmd/Ctrl+Enter, or loading a sample) moves the user
-    // to the rows or to Diagnostics: a run the tab or the text started must
-    // not pull the user out of what they were reading (§6.8 a).
-    const land = (ok: boolean) => {
-      if (cause === "explicit") setOutputTab(ok ? "table" : "diagnostics");
+    // to the rows — on success AND on failure: the error is the notice block
+    // above the table (R11), so that is where the cause is. A run the tab or
+    // the text started must not pull the user out of what they were reading (§6.8 a).
+    const land = (_ok: boolean) => {
+      if (cause === "explicit") setOutputTab("table");
     };
     try {
     const ranWith = { vd: vdTextNow, res: resTextNow };
@@ -250,7 +254,7 @@ export default function App() {
       return;
     }
     // A composition runs as three steps (Generate · Create · Execute) for
-    // the active tab's node — the steps are reported in Diagnostics.
+    // the active tab's node — the steps are reported in the SQL tab ("How this ran").
     // Everything else (an OMOP Library, or text that is no document) is one flatten.
     const compose = isOmopLibrary(vd) ? null : migrateComposeDocument(vd);
     if (!compose && !isOmopLibrary(vd)) {
@@ -375,7 +379,7 @@ export default function App() {
   }, [bootStatus.phase, run.ranAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cmd/Ctrl+Enter: the explicit re-run — always available, even when
-  // nothing changed; a failure opens Diagnostics.
+  // nothing changed; it lands on the output table, where an error shows.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -595,10 +599,9 @@ export default function App() {
                 role="tablist"
                 aria-label="Output views"
                 onKeyDown={(e) => {
-                  const order: OutputTab[] = ["table", "sql", "diagnostics"];
-                  const i = order.indexOf(outputTab);
-                  if (e.key === "ArrowRight") setOutputTab(order[(i + 1) % order.length]);
-                  else if (e.key === "ArrowLeft") setOutputTab(order[(i + order.length - 1) % order.length]);
+                  const i = OUTPUT_TABS.indexOf(outputTab);
+                  if (e.key === "ArrowRight") setOutputTab(OUTPUT_TABS[(i + 1) % OUTPUT_TABS.length]);
+                  else if (e.key === "ArrowLeft") setOutputTab(OUTPUT_TABS[(i + OUTPUT_TABS.length - 1) % OUTPUT_TABS.length]);
                   else return;
                   e.preventDefault();
                 }}
@@ -609,12 +612,13 @@ export default function App() {
                 <button id="vr-tab-sql" role="tab" aria-controls="vr-panel-sql" aria-selected={outputTab === "sql"} className={outputTab === "sql" ? "active" : ""} onClick={() => setOutputTab("sql")}>
                   SQL
                 </button>
-                <button id="vr-tab-diagnostics" role="tab" aria-controls="vr-panel-diagnostics" aria-selected={outputTab === "diagnostics"} className={outputTab === "diagnostics" ? "active" : ""} onClick={() => setOutputTab("diagnostics")}>
-                  Diagnostics{run.diagnostics ? ` (${run.diagnostics.length})` : ""}
-                </button>
               </div>
               <div className="output-body">
                 <div className="tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"}>
+                  {composeMode ? (
+                    // Errors and warnings of the last run, ABOVE the table — the cause is where the user is (R11).
+                    <ComposeNotice diagnostics={run.diagnostics ?? []} node={run.status?.node ?? null} />
+                  ) : null}
                   <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={activeResource} />
                   {composeMode ? (
                     // The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`).
@@ -639,9 +643,10 @@ export default function App() {
                 </div>
                 <div className="tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"}>
                   <SqlView sql={run.sql} />
-                </div>
-                <div className="tab-panel" id="vr-panel-diagnostics" role="tabpanel" aria-labelledby="vr-tab-diagnostics" hidden={outputTab !== "diagnostics"}>
-                  <DiagnosticsList diagnostics={run.diagnostics ?? []} steps={run.steps} runSeq={run.seq} viewKinds={run.viewKinds} queryLabel={run.status?.node?.kind === "query" ? run.status.node.label : undefined} />
+                  {composeMode ? (
+                    // The three steps and the cache counters, as three collapsed steps under the SQL (R11).
+                    <HowItRan steps={run.steps} runSeq={run.seq} viewKinds={run.viewKinds} queryLabel={run.status?.node?.kind === "query" ? run.status.node.label : undefined} />
+                  ) : null}
                 </div>
               </div>
             </div>

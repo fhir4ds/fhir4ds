@@ -323,26 +323,46 @@ pre.sql-view {
 }
 
 /* ---------- diagnostics ---------- */
+/* ---------- The notice block in the results (Amendment 5, R11) ---------- */
+/* Errors and warnings of the last run, above the table. Each row is the
+   Cleanroom's shape — severity, then the message — in a card whose left
+   border is the severity's colour (red: error; amber: warning). */
+.compose-notice {
+  flex: none;
+  margin-bottom: 8px;
+}
+
+.compose-notice-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--err);
+  margin-bottom: 6px;
+}
+
+.compose-notice[data-testid][role="status"] .compose-notice-heading {
+  color: var(--warn);
+}
+
+.compose-notice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
 .diagnostic-card {
   border: 1px solid var(--border);
   border-left: 3px solid var(--err);
   border-radius: 6px;
-  padding: 10px 12px;
-  margin-bottom: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
   background: var(--bg-elevated);
-}
-
-.diagnostic-card .diag-code {
-  font-family: ui-monospace, monospace;
-  font-size: 11px;
-  color: var(--err);
-}
-
-.diagnostic-card .diag-message {
-  margin-top: 4px;
-  font-size: 13px;
+  font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.diagnostic-card.compose-notice-warning {
+  border-left-color: var(--warn);
 }
 
 /* ---------- boot overlay ---------- */
@@ -1083,12 +1103,39 @@ button.compose-export:hover {
   color: var(--text-muted);
 }
 
+/* The steps are collapsed rows (Amendment 5): the header line is the <summary>. */
 .compose-run-step {
   padding: 2px 0;
   font-family: var(--mono, monospace);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.compose-run-step > summary {
+  cursor: pointer;
+  list-style: revert;
+}
+
+.compose-run-step[open] > summary {
+  color: var(--text);
+}
+
+.compose-create-sql-row {
+  margin-left: 14px;
+}
+
+.compose-create-sql-row > summary {
+  cursor: pointer;
+  list-style: revert;
+}
+
+.compose-create-sql-row[open] > summary {
+  color: var(--text);
+}
+
+.compose-create-list {
+  margin-left: 14px;
 }
 
 .compose-run-step[data-status="failed"] {

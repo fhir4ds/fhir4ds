@@ -464,7 +464,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
   const warnings = diagnostics.filter((d) => d.severity !== "error");
   const generate = result?.steps.generate;
   const ranReport = result ? howItRan(result, viewKinds, ran?.node?.kind === "query" ? ran.node.label : undefined) : null;
-  const line = statusLine(ran, rowsFrom);
+  const line = statusLine(ran, rowsFrom, " — see Diagnostics"); // the Cleanroom keeps its Diagnostics tab until the Amendment 5 port
 
   return (
     <section className="pane view-pane sqlquery-pane" data-testid="sqlquery-pane">
