@@ -473,7 +473,7 @@ export function SqlQueryPane({ entry, measureReports, reportsProvenance, compose
         <div className="pane-actions" />
       </header>
       <p className="sqlquery-doctrine" data-testid="sqlquery-doctrine">
-        ViewDefinitions in the Views drawer run over <strong>MeasureReports only</strong>. A composition is a separate kind: every View states what it reads — the
+        Views in the Views drawer run over <strong>MeasureReports only</strong>. A composition is a separate kind: every View states what it reads — the
         dataset&apos;s raw resources, or the CQL&apos;s MeasureReports — and says so on its tab.
       </p>
       {composeUnavailable && (

@@ -255,7 +255,7 @@ export default function App() {
     // Everything else (an OMOP Library, or text that is no document) is one flatten.
     const compose = isOmopLibrary(vd) ? null : migrateComposeDocument(vd);
     if (!compose && !isOmopLibrary(vd)) {
-      refused("vd_not_a_document", "The text is neither an OMOP Library nor a composition (a ViewDefinition or a compose document).");
+      refused("vd_not_a_document", "The text is neither an OMOP Library nor a composition (a View or a compose document).");
       return;
     }
     if (compose) {
@@ -311,7 +311,7 @@ export default function App() {
       running: true,
       columns: env.ok ? (env.columns ?? []) : [],
       rows: env.ok ? (env.rows ?? []) : [],
-      rowsFrom: env.ok ? { kind: "view", label: String((vd as { name?: unknown }).name ?? "ViewDefinition"), rowCount: (env.rows ?? []).length } : r.rowsFrom,
+      rowsFrom: env.ok ? { kind: "view", label: String((vd as { name?: unknown }).name ?? "View"), rowCount: (env.rows ?? []).length } : r.rowsFrom,
       viewKinds: [],
       status: null,
       sql: env.sql ?? null,
@@ -563,8 +563,8 @@ export default function App() {
           onKeyDown={onSplitterKeyDown}
           onPointerDown={onSplitterPointerDown}
         />
-        <section className="pane pane-viewdef" aria-label={composeMode ? "Composition" : "ViewDefinition"} style={{ flex: `${100 - splitPct} 1 0%` }}>
-          <div className="pane-header">{composeMode ? "Composition" : "ViewDefinition"}</div>
+        <section className="pane pane-viewdef" aria-label={composeMode ? "Composition" : "View"} style={{ flex: `${100 - splitPct} 1 0%` }}>
+          <div className="pane-header">{composeMode ? "Composition" : "View"}</div>
           <div className="pane-body">
             {composeMode ? (
               // Keyed by the loaded sample: a sample load is a new composition, and opens on its last node.
@@ -704,6 +704,6 @@ function liftSample(text: string): string {
   }
   if (isOmopLibrary(parsed)) return text.trimEnd() + "\n";
   const doc = migrateComposeDocument(parsed);
-  if (!doc) throw new Error(`the sample is neither an OMOP Library nor a composition (a ViewDefinition or a compose document): ${text.slice(0, 80)}`);
+  if (!doc) throw new Error(`the sample is neither an OMOP Library nor a composition (a View or a compose document): ${text.slice(0, 80)}`);
   return serializeComposeDocument(doc);
 }

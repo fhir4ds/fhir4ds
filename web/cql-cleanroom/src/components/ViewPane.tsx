@@ -98,7 +98,7 @@ export function ViewPane({
           parsed === null ||
           Array.isArray(parsed)
         ) {
-          throw new Error("the ViewDefinition must be a JSON object");
+          throw new Error("the View must be a JSON object");
         }
         const vd = parsed as Record<string, unknown>;
         const blocked = vdFormBlockedReasons(vd);
@@ -219,12 +219,12 @@ export function ViewPane({
             className={`drawer-toggle mode-switch${customForm ? " on" : ""}`}
             data-testid="vd-presentation-toggle"
             role="switch"
-            aria-label="ViewDefinition presentation (form or raw)"
+            aria-label="View presentation (form or raw)"
             aria-checked={customForm}
             title={
               customForm
                 ? "Switch to the raw JSON editor"
-                : "Switch to the ViewDefinition form editor (guarded)"
+                : "Switch to the View form editor (guarded)"
             }
             onClick={flipPresentation}
           >

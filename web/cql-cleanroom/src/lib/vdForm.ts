@@ -83,12 +83,12 @@ export function vdFormBlockedReasons(json: Record<string, unknown>): string[] {
   const reasons: string[] = [];
   const selects = Array.isArray(json.select) ? json.select : null;
   if (!selects || selects.length === 0) {
-    reasons.push("the ViewDefinition has no select structure to edit");
+    reasons.push("the View has no select structure to edit");
     return reasons;
   }
   if (selects.length > 1) {
     reasons.push(
-      "multi-select ViewDefinitions must be edited in Raw mode",
+      "multi-select Views must be edited in Raw mode",
     );
   }
   const first = selects[0];
