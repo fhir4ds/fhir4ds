@@ -56,8 +56,14 @@ const line = (page: Page) => page.getByTestId("compose-status-line");
 /** The starter's Query — the composition's entry (its last node). */
 const ENTRY = "reports_with_demographics";
 const entryTab = (page: Page) => page.getByTestId(`sqlquery-tab-query-${ENTRY}`);
-/** Open the SQL tab, where the steps and the counters live. */
-const reveal = (page: Page) => page.getByTestId("console-tab-sql").click();
+/**
+ * R30: the console has ONE output surface in five tabs. The three steps and the
+ * counters are the "How this ran" tab; the SQL tab shows the SQL itself (the
+ * generated CREATE VIEW statements then the executed statement).
+ */
+const reveal = (page: Page) => page.getByTestId("console-tab-how").click();
+/** The SQL tab: the statements Generate produced, then the one Execute ran. */
+const revealSql = (page: Page) => page.getByTestId("console-tab-sql").click();
 /** The notice block above the table: every error or warning of the last run (never rendered on a clean run). */
 const notice = (page: Page) => page.getByTestId("compose-notice");
 /** No Diagnostics tab exists any more (Amendment 6): neither by test id, nor by name. */
@@ -274,7 +280,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(entryTab(page)).toHaveAttribute("aria-selected", "true");
     await expect(entryTab(page)).toContainText("Query");
     expect(await runOn(page, "sql")).toBe("ok");
-    await page.getByTestId("console-tab-sql").click();
+    await revealSql(page);
     const sql = (await page.getByTestId("sql-view").innerText()).replace(/\s+/g, " ");
     expect(sql.indexOf('CREATE OR REPLACE VIEW "reports" AS')).toBeGreaterThan(-1);
     expect(sql.indexOf('CREATE OR REPLACE VIEW "patients" AS')).toBeGreaterThan(-1);
@@ -335,7 +341,11 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
 
     expect(await runStep(page, "generate")).toBe("failed");
     expect(await status(page, "execute")).toBe("not_run");
-    await expect(noticeRow(page, "measure_reports_missing")).toContainText("evaluate the measure first");
+    // R28: the sentence replaces the retired View pane's "waiting for the measure evaluation" —
+    // it says what the View reads, that there is nothing yet, and what makes it run.
+    await expect(noticeRow(page, "measure_reports_missing")).toContainText("This View reads the CQL's MeasureReports");
+    await expect(noticeRow(page, "measure_reports_missing")).toContainText("evaluate the measure");
+    await expect(noticeRow(page, "measure_reports_missing")).toContainText("runs by itself");
     // No table of results was fabricated: the run failed and the table carries no rows at all.
     await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(0);
     await expect(line(page)).toHaveText(`Query ${ENTRY} could not run`);
@@ -842,7 +852,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(runLine(page)).toHaveAttribute("data-target", "reports");
   });
 
-  test("22: there is no Diagnostics tab; the steps are hidden until I open SQL; a clean run shows no notice block at all (CR-22, reworded)", async ({ page }) => {
+  test("22: there is no Diagnostics tab; the steps are hidden until I open How this ran; a clean run shows no notice block at all (CR-22, reworded)", async ({ page }) => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     expect(await firstRun(page)).toBe("ok");
@@ -856,13 +866,13 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(page.getByTestId("compose-how-it-ran")).toBeHidden();
     await expect(report(page)).toBeHidden();
     await expect(page.getByTestId("compose-create-list")).toBeHidden();
-    // The steps are text under the SQL tab, never buttons or tabs (R17).
+    // The steps are text on the "How this ran" tab, never buttons or tabs (R17).
     await expect(page.getByTestId("compose-how-it-ran").locator("button")).toHaveCount(0);
     await expect(runLine(page)).toBeVisible();
     await expect(notice(page)).toHaveCount(0);
     await noDiagnosticsTab(page);
 
-    // Under SQL: the three steps in order; nothing of it is a diagnostic.
+    // On "How this ran": the three steps in order; nothing of it is a diagnostic.
     await reveal(page);
     await expect(page.getByTestId("compose-how-it-ran")).toBeVisible();
     const y = async (id: string) => (await page.getByTestId(id).boundingBox())!.y;
@@ -1047,9 +1057,9 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await page.getByTestId("sqlquery-add").scrollIntoViewIfNeeded();
     await page.getByTestId("sqlquery-add").focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("menuitem", { name: "Add View…" })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: "View…" })).toBeFocused();
     await page.keyboard.press("ArrowDown");
-    await expect(page.getByRole("menuitem", { name: /Add Query…/ })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: /^Query…/ })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("sqlquery-add-menu")).toHaveCount(0);
     await expect(page.getByTestId("sqlquery-add")).toBeFocused();
