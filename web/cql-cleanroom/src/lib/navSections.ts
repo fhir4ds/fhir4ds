@@ -19,9 +19,7 @@ export type NavKind =
   | "parameter"
   | "test"
   | "expected"
-  | "view"
-  /** R31: a resource type of the loaded data ("the left pane lists what is loaded"). */
-  | "resource";
+  | "view";
 
 export type NavSectionId =
   | "libraries"
@@ -29,9 +27,7 @@ export type NavSectionId =
   | "config"
   | "tests"
   | "expected"
-  | "views"
-  /** R31: the resource types present in the loaded data, with counts. */
-  | "resources";
+  | "views";
 
 export interface NavItem {
   /** Stable identity: `${kind}:${resourceId}`. */
@@ -293,18 +289,6 @@ export function canvasItems(canvas: WorkspaceViewDefEntry | null): { views: NavI
 export function viewReadType(viewDefinition: unknown): string | null {
   const resource = (viewDefinition as { resource?: unknown } | null)?.resource;
   return typeof resource === "string" && resource.trim() !== "" ? resource : null;
-}
-
-/** R31: one row per resource type of the loaded data, with how many there are. */
-export function resourceItems(rows: ReadonlyArray<{ type: string; count: number }>, readTypes: ReadonlySet<string>): NavItem[] {
-  return rows.map((row) => ({
-    id: `resource:${row.type}`,
-    kind: "resource" as const,
-    label: row.type,
-    sublabel: `${row.count} ${row.count === 1 ? "resource" : "resources"}`,
-    read: readTypes.has(row.type),
-    meta: { type: row.type, count: row.count, read: readTypes.has(row.type) },
-  }));
 }
 
 /** The node a composition opens on: its stored active node when the document still has it, else its LAST node (the entry). `null` for no nodes. */

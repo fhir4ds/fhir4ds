@@ -2095,4 +2095,67 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await page.getByTestId("compose-retired-summary").click();
     await expect(page.getByTestId("compose-retired-json-B")).toContainText('"other"');
   });
+
+  /**
+   * R31 as the owner re-cut it (2026-12-04): "why would we add resources via the + button? we just
+   * need them listed under the reads/depends on dropdowns, right?"
+   *
+   * So the resource types live in the View's OWN read control: one choice per resource type the
+   * loaded data holds (with its count) plus the CQL's MeasureReports. Choosing one makes the View
+   * read it — `source` says WHICH TABLE, the ViewDefinition's `resource` says WHICH TYPE. A Query's
+   * "Depends on" keeps listing Views and Queries only: a resource type is not a dependency. And the
+   * drawer itself lists Views and Queries only — the R31 Resources section is gone.
+   */
+  test("51: a View's Reads dropdown lists the loaded resource types with their counts, and choosing one makes the View read it; a Query's Depends on never shows a resource type (owner, 2026-12-04)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runOn(page, "sql")).toBe("ok");
+
+    // The drawer has no Resources section any more: the types are in the read control.
+    await expect(page.getByTestId("nav-toggle-resources")).toHaveCount(0);
+    await expect(page.getByTestId("nav-sec-resources")).toHaveCount(0);
+
+    // The starter's `patients` View reads the dataset's Patients — and the control says so, with counts.
+    await tab(page, "patients").click();
+    const reads = page.getByTestId("sqlquery-view-source");
+    await expect(reads).toBeVisible({ timeout: 30_000 });
+    await expect(reads).toHaveValue("dataset:Patient");
+    // Every resource type the loaded demo data holds, with its count, then the CQL's MeasureReports.
+    const options = await reads.locator("option").allInnerTexts();
+    expect(options).toContain("Patient · 3 resources");
+    expect(options.some((o) => /^MeasureReports \(CQL output\) · \d+ reports$/.test(o))).toBe(true);
+
+    // Choosing the CQL's output makes the View read the MeasureReports (the other choice).
+    await reads.selectOption("measureReports");
+    expect(await tab(page, "patients").getAttribute("data-source")).toBe("measureReports");
+    await expect
+      .poll(async () => JSON.parse(await activeEditorText(page)).resource as string, { timeout: STEP_TIMEOUT })
+      .toBe("MeasureReport");
+    await expect(reads).toHaveValue("measureReports");
+
+    // And a resource type puts it back on the dataset, reading THAT type.
+    await reads.selectOption("dataset:Patient");
+    expect(await tab(page, "patients").getAttribute("data-source")).toBe("dataset");
+    await expect
+      .poll(async () => JSON.parse(await activeEditorText(page)).resource as string, { timeout: STEP_TIMEOUT })
+      .toBe("Patient");
+
+    // The starter's Query: its dependencies are Views and Queries, never a resource type.
+    await entryTab(page).click();
+    await expect(page.getByTestId("compose-depends")).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId("compose-depends").click();
+    const depOptions = page.getByTestId("compose-depends-menu").locator('[role="option"]');
+    await expect(depOptions.first()).toBeVisible();
+    const deps = await depOptions.evaluateAll((els) =>
+      els.map((e) => ({ label: (e.getAttribute("data-testid") ?? "").replace("compose-depends-on-", ""), kind: e.getAttribute("data-kind") })),
+    );
+    expect(deps).toEqual([
+      { label: "reports", kind: "view" },
+      { label: "patients", kind: "view" },
+    ]);
+    // A resource type is not a dependency: "Patient" (a type the data holds, and one this
+    // dropdown's View reads) is not in the list.
+    expect(deps.map((d) => d.label)).not.toContain("Patient");
+    await page.keyboard.press("Escape");
+  });
 });

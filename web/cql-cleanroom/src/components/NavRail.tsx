@@ -1,7 +1,6 @@
 import { Fragment, useRef, type ReactNode } from "react";
 import {
   BookOpen,
-  Boxes,
   Database,
   Settings2,
   Table,
@@ -43,8 +42,6 @@ const SECTION_ORDER: NavSectionId[] = [
   "tests",
   "expected",
   "views",
-  // R31: what the loaded data holds, by type and count.
-  "resources",
 ];
 
 const SECTION_ICONS: Record<NavSectionId, LucideIcon> = {
@@ -55,7 +52,6 @@ const SECTION_ICONS: Record<NavSectionId, LucideIcon> = {
   tests: Database,
   expected: Target,
   views: Table,
-  resources: Boxes,
 };
 
 function rowTestId(item: NavItem, index: number): string {

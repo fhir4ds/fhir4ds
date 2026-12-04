@@ -76,7 +76,6 @@ import {
   valuesetItems,
   valuesetLabel,
   canvasItems,
-  resourceItems,
 } from "./lib/navSections";
 import {
   addCanvasNode,
@@ -486,7 +485,6 @@ export default function App() {
     tests: "",
     expected: "",
     views: "",
-    resources: "",
   });
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(
@@ -3044,7 +3042,6 @@ export default function App() {
   const navExpectedItems = expectedItems(measures, expectedReports);
   // R29: the workspace's ONE canvas — its Views and Queries are the drawer's two flat lists.
   const canvasEntry = ensureCanvasEntry(viewDefs);
-  const canvasDoc = canvasDocument(canvasEntry);
   const navCanvas = canvasItems(canvasEntry);
 
   // S6: disk-provenance merge — one row per resource; disk wins on
@@ -3292,11 +3289,9 @@ export default function App() {
     diskValuesetIds,
     diskVsVersions,
   );
-  // R31: the resource types the loaded data holds, and which of them the current Views read
-  // (a subtle marker — the types a View's `resource` names).
-  const readTypes = new Set(
-    (canvasDoc?.nodes ?? []).flatMap((n) => (n.kind === "view" && typeof n.viewDefinition.resource === "string" ? [n.viewDefinition.resource as string] : [])),
-  );
+  // The resource types the loaded data holds, with counts — the View's "reads" dropdown lists
+  // them (2026-12-04 review: the resource types belong IN the control that reads them, so the
+  // drawer keeps two lists, Views and Queries, and no Resources section).
   const datasetTypeRows = datasetTypeCounts(dataset?.resources ?? []);
   // Connected workspaces also hold ViewDefinition FILES on disk (S30): they are
   // listed after the canvas's own Views and Queries, under their own heading —
@@ -3349,11 +3344,6 @@ export default function App() {
       // R29: Views first, then Queries — two flat lists, no row per saved document.
       items: filterItems(navViewRows, navFilters.views),
       count: navCanvas.views.length + navCanvas.queries.length,
-    },
-    resources: {
-      title: "Resources",
-      items: filterItems(resourceItems(datasetTypeRows, readTypes), navFilters.resources),
-      count: datasetTypeRows.length,
     },
   };
 
@@ -4841,7 +4831,6 @@ export default function App() {
             },
             expected: { ...navSectionModels.expected, filter: navFilters.expected },
             views: { ...navSectionModels.views, filter: navFilters.views },
-            resources: { ...navSectionModels.resources, filter: navFilters.resources },
           }}
           navPanel={navPanel}
           onNavPanelChange={setNavPanel}
@@ -5212,6 +5201,7 @@ export default function App() {
               composeRun={composeRun}
               onComposeRun={onComposeRun}
               measureReports={lastReports}
+              resourceTypeCounts={datasetTypeRows}
               reportsProvenance={reportsProvenanceForCompose}
               composeUnavailable={composeUnavailable}
               // R30: the console is the only place results appear, and the

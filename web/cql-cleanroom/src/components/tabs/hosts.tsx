@@ -53,6 +53,8 @@ export interface TabHostProps {
   onPatientSaved?: (pid: string) => void;
   /* view: the shared composer pane over the workspace's canvas */
   measureReports: Array<Record<string, unknown>> | null;
+  /** The loaded data's resource types with counts — what a View's "reads" dropdown offers. */
+  resourceTypeCounts?: Array<{ type: string; count: number }>;
   /* REORG 6e: settings recalc delay passed through to the view. */
   recalcMs?: number;
   /* The workspace's canvas, when this is its tab. */
@@ -129,6 +131,7 @@ export function TabHost(p: TabHostProps) {
         <ComposerPane
           entry={storedView}
           measureReports={p.measureReports}
+          resourceTypeCounts={p.resourceTypeCounts ?? []}
           reportsProvenance={p.reportsProvenance ?? null}
           composeUnavailable={p.composeUnavailable ?? null}
           onChange={(doc) => p.onSqlQueryChange?.(doc)}

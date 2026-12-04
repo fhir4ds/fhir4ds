@@ -45,13 +45,13 @@ import {
   migrateComposeDocument,
   serializeComposeDocument,
   type ComposeDocument,
-  type ComposeSource,
 } from "../../../shared/compose/composeDocument";
 import { composeTargetOfNode, type NodeTarget } from "../../../shared/compose/composeSteps";
 import type { NodeRef } from "../../../shared/compose/composeStatus";
 import { thrownRun } from "../../../shared/compose/composeReport";
 import { runComposerNode } from "../lib/composeRun";
 import { composeActiveLabel } from "../lib/navSections";
+import { readTargetOf, readValueOf, readsChoices } from "../lib/readsChoice";
 import { viewResourceOfNode } from "../lib/canvas";
 import { workerRequest } from "./BootOverlay";
 import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
@@ -61,6 +61,8 @@ export interface ComposerPaneProps {
   entry: { id: string; resource: Record<string, unknown>; activeNode?: string };
   /** The session's MeasureReports — what a `measureReports` View reads. */
   measureReports: Array<Record<string, unknown>> | null;
+  /** The loaded data's resource types, with how many of each — the View's "reads" choices. */
+  resourceTypeCounts?: Array<{ type: string; count: number }>;
   /** Where those reports came from; null when the measure was never evaluated. */
   reportsProvenance: ReportsProvenance | null;
   /** Why composition is unavailable on this build, when it is. */
@@ -95,10 +97,6 @@ const NODE_ROW_CAP = 5000;
 /** The canvas's own debounce when the CQL recalc is off. */
 const DEFAULT_RECALC_MS = 800;
 
-const SOURCE_LABELS: Record<ComposeSource, string> = {
-  dataset: "Dataset resources",
-  measureReports: "MeasureReports (CQL output)",
-};
 
 /** The document as text (the pane's source of truth); a persisted `compose: 1` document is read through the migration. */
 function documentTextOf(resource: Record<string, unknown> | null | undefined): string {
@@ -112,6 +110,7 @@ const kindsOf = (doc: ComposeDocument) => doc.nodes.map((n) => (isQueryNode(n) ?
 export function ComposerPane({
   entry,
   measureReports,
+  resourceTypeCounts = [],
   reportsProvenance,
   composeUnavailable,
   onChange,
@@ -178,10 +177,19 @@ export function ComposerPane({
     [doc, commitText],
   );
 
-  const setSource = (label: string, source: ComposeSource) =>
+  /**
+   * R31, as the owner re-cut it (2026-12-04): a View's READ is one choice out of the tables it
+   * could read — the CQL's MeasureReports, or one RESOURCE TYPE of the loaded data — so the
+   * resource types live in this dropdown, not in a section of the drawer (`lib/readsChoice.ts`
+   * owns the rule: `source` says which TABLE, the ViewDefinition's `resource` says which TYPE).
+   */
+  const setRead = (label: string, value: string) =>
     commitDoc((d) => {
       const node = d.nodes.find((n) => n.label === label);
-      if (node && isViewNode(node)) node.source = source;
+      const target = readTargetOf(value);
+      if (!node || !isViewNode(node) || !target) return;
+      node.source = target.source;
+      node.viewDefinition.resource = target.resource;
     });
 
   // The node the pane shows (the drawer's open row) and the node a run targets (the pane reports it).
@@ -357,26 +365,36 @@ export function ComposerPane({
           showOutput={false}
           unavailable={unavailable}
           vdResource={vdResource}
-          nodeBarExtra={(node) =>
-            isViewNode(node) ? (
+          nodeBarExtra={(node) => {
+            if (!isViewNode(node)) return null;
+            const ownType = typeof node.viewDefinition.resource === "string" ? node.viewDefinition.resource : null;
+            const rows = readsChoices(resourceTypeCounts, ownType, measureReports ? measureReports.length : null);
+            const value = readValueOf(node);
+            return (
               <label>
                 Reads{" "}
                 <select
-                  value={node.source ?? ""}
-                  onChange={(e) => setSource(node.label, e.target.value as ComposeSource)}
-                  aria-label="Which resources this view reads"
+                  value={value}
+                  onChange={(e) => setRead(node.label, e.target.value)}
+                  aria-label="Which table and resource type this View reads"
+                  title="What this View reads: the CQL's MeasureReports, or one resource type of the loaded data. The View's columns are its own — pick a type whose paths they have."
                   data-testid="sqlquery-view-source"
                   disabled={unavailable !== null}
                 >
-                  <option value="" disabled>
-                    choose a table
-                  </option>
-                  <option value="dataset">{SOURCE_LABELS.dataset}</option>
-                  <option value="measureReports">{SOURCE_LABELS.measureReports}</option>
+                  {value === "" ? (
+                    <option value="" disabled>
+                      choose what this View reads
+                    </option>
+                  ) : null}
+                  {rows.map((row) => (
+                    <option key={row.value} value={row.value} data-testid={`sqlquery-view-source-${row.type ?? "measure-reports"}`}>
+                      {row.label}
+                    </option>
+                  ))}
                 </select>
               </label>
-            ) : null
-          }
+            );
+          }}
           editorState={editorState}
         />
       </div>

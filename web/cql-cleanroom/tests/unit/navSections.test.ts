@@ -7,7 +7,6 @@ import {
   parameterItems,
   valuesetItems,
   canvasItems,
-  resourceItems,
 } from "../../src/lib/navSections";
 
 describe("navSections adapters", () => {
@@ -199,27 +198,5 @@ describe("canvasItems — the workspace's Views and Queries, flat", () => {
     );
     expect(views.map((v) => v.label)).toEqual(["a"]);
     expect(queries).toHaveLength(1);
-  });
-});
-
-describe("resourceItems — R31: the loaded resource types and their counts", () => {
-  it("one row per type, counts in the sublabel, read types marked", () => {
-    const items = resourceItems(
-      [
-        { type: "Condition", count: 24 },
-        { type: "Patient", count: 66 },
-      ],
-      new Set(["Patient"]),
-    );
-    expect(items.map((i) => i.label)).toEqual(["Condition", "Patient"]);
-    expect(items[0].sublabel).toBe("24 resources");
-    expect(items[1].sublabel).toBe("66 resources");
-    expect(items[0].meta?.read).toBe(false);
-    expect(items[1].meta?.read).toBe(true);
-    expect(items[0].id).toBe("resource:Condition");
-  });
-
-  it("singular grammar", () => {
-    expect(resourceItems([{ type: "Patient", count: 1 }], new Set())[0].sublabel).toBe("1 resource");
   });
 });
