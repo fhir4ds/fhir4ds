@@ -77,17 +77,16 @@ recorded), **known issues**, and **upgrade** notes.
   warnings are the notice above the table, and **How this ran** is in its
   SQL tab.
 - **The CQL Cleanroom has the same Views and Queries, in one flat list, in the
-  same pane.** Its left pane
-  lists the workspace's **Views** and **Queries** as two plain lists — no
-  wrapper row per saved document — and any Query may build on any View or
-  Query. Picking a row opens it in the main area, which shows that View or
-  Query and never a second tab strip; renaming happens in the row
+  same pane.** Its left pane lists the workspace's **Views** and **Queries** as
+  two plain lists — no wrapper row per saved document — and any Query may build
+  on any View or Query. Picking a row opens it in the main area, which shows
+  that View or Query and never a second tab strip; renaming happens in the row
   (and the Queries that depend on it follow), and a removal is refused while
   something depends on it. The editor is the same shared pane the Viewing Room
   mounts — same bar, same SQL and JSON tabs, same dependency chips, same
   Export — so a View is edited in one place in both apps. A View may read the
-  dataset's resources or the
-  MeasureReports the current CQL evaluation produced, so one Query joins "who
+  dataset's resources or the MeasureReports the current CQL evaluation
+  produced, so one Query joins "who
   is in the gap" (the measure's output) with "why" (their resources). A View
   that needs reports when none exist says so — evaluate the measure and it runs
   by itself; reports older than the edited CQL are flagged as stale; the
