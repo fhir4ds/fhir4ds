@@ -130,22 +130,28 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   The FIRST Query on a canvas with no Query seeds the starter (`web/cql-cleanroom/src/lib/composeStarter.ts`
   via `seedStarterCanvas`), reusing a View that already holds the same definition (the demo workspace's
   own `reports` View).
-- **The console is the only output surface (R30).** Its tabs are **Results | SQL | How this ran | CQL |
-  AST** for a CQL evaluation AND for a View/Query run, showing whichever ran LAST (the App's
-  `composeRun` + `lastRunKind`): Results = the shared notice + `ResultsTable` + the composer's
-  `compose-status` line; SQL = the SQL that produced those rows plus a line naming the run; How this
-  ran = the three steps (and one line saying the last run was an evaluation). A node run switches the
-  console to Results when the kind changes or the run failed.
+- **The console is the only output surface (R30).** Its tabs are **Results | SQL | CQL | AST** for a
+  CQL evaluation AND for a View/Query run, showing whichever ran LAST (the App's `composeRun` +
+  `lastRunKind`): Results = the shared notice + `ResultsTable` + the composer's `compose-status` line;
+  SQL = the SQL that produced those rows plus a line naming the run, AND the run's three steps under it
+  (`HowItRan`, the same component the viewing room renders under its SQL tab — the separate
+  "How this ran" tab is GONE, owner review 2026-12-04; a CQL run has no steps, so nothing is added).
+  A node run switches the console to Results when the kind changes or the run failed.
 - **The classic View pane is GONE (R28).** `ViewPane.tsx`, `ViewOutput.tsx` and `VdForm.tsx` are
   deleted with their CSS (and `lib/vdForm.ts`): every ViewDefinition is a View of the workspace now, and
   the shared pane's editor for a View IS its ViewDefinition JSON. The old pane's R20 waiting line is the
   shared notice's `measure_reports_missing` sentence (`MISSING_REPORTS_SENTENCE` in `lib/composeRun.ts`,
   also emitted by the worker) — what the View reads, that the session has none, and that evaluating the
   measure makes it run by itself.
-- **The Resources drawer (R31).** `nav-toggle-resources` lists the resource types in the loaded dataset
-  with counts, computed from the same resource list the worker stages (so it equals
-  `SELECT resourceType, count(*) FROM resources GROUP BY 1` and is available before the first run); a
-  type one of the workspace's Views reads carries a quiet dot (`nav-item-read`).
+- **The resource types live in the View's `Reads` control (R31, re-cut by the owner 2026-12-04).**
+  There is NO Resources drawer: the drawer is two lists, Views and Queries. `lib/readsChoice.ts` owns
+  the rule behind the pane's `Reads` dropdown — `source` says WHICH TABLE (`dataset` | `measureReports`),
+  the ViewDefinition's `resource` says WHICH TYPE, and the one control offers every type the loaded data
+  holds with its count (from `datasetTypeCounts`, so it equals `SELECT resourceType, count(*) FROM
+  resources GROUP BY 1`) plus the CQL's MeasureReports. Choosing one writes those two fields and NOTHING
+  else: a View's columns are its own, and a path that does not exist on the new type comes back empty in
+  the table (visible) rather than being silently rewritten here. A resource type is never a dependency:
+  a Query's `dependsOn` lists Views and Queries only.
 - **One gotcha that cost a debugging session:** the pane's editors are keyed by node LABEL internally and
   re-published under the current INDICES; an index-only map kept handing out a REMOVED node's disposed
   editor, so a write went nowhere (silently). If you touch `ComposeEditor`, keep both halves.

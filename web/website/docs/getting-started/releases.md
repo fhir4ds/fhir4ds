@@ -24,9 +24,10 @@ recorded), **known issues**, and **upgrade** notes.
   Cleanroom holds the same Views and Queries as two flat lists in its left
   pane, and its one console shows the results (below).
 - **Adding and connecting Views and Queries.** The `+` button offers
-  *View…*, *Query…* and *Add Query from Library…*. A Query has a name, its SQL
-  and the Views and Queries it depends on, chosen from a list rather than
-  typed. A dependency cycle, a missing dependency or a name that is not a valid
+  *View…*, *Query…* and *Add Query from Library…* (in the CQL Cleanroom,
+  *Import View .json…* joins them, so the drawer has one add control on one
+  line). A Query has a name, its SQL and the Views and Queries it depends on,
+  chosen from a list rather than typed. A dependency cycle, a missing dependency or a name that is not a valid
   table name is refused with a message that names the View or Query.
 - **Errors and warnings appear in the results.** A View or Query that cannot
   run shows a notice above the table — severity, code and the engine's message
@@ -92,17 +93,18 @@ recorded), **known issues**, and **upgrade** notes.
   by itself; reports older than the edited CQL are flagged as stale; the
   dataset's own table names are refused rather than shadowed.
 - **Results appear in one place in the CQL Cleanroom.** The console at the
-  bottom is the only output surface: **Results** shows the rows of the last
-  run — the CQL evaluation or a View/Query, with the notice above the table and
-  the run's status line under it — **SQL** shows the SQL that produced those
-  rows (the CQL translation, or a View or Query run's generated statements with
-  *How this ran*), **How this ran** shows the three steps, and **CQL**
-  and **AST** are unchanged. Every View now has this one editor and this one
-  output: there is no separate editor and results area per View any more.
-- **The left pane also says what is loaded.** Both apps list the resource types
-  present in the data with how many there are — in the Viewing Room's Browse
-  tab as a Resources index above the tree, in the CQL Cleanroom as its own
-  Resources list, where a type one of your Views reads is marked.
+  bottom is the only output surface, in four tabs: **Results** shows the rows
+  of the last run — the CQL evaluation or a View/Query, with the notice above
+  the table and the run's status line under it — **SQL** shows the SQL that
+  produced those rows (the CQL translation, or a View or Query run's generated
+  statements) **and**, under it, *How this ran*: the three steps, exactly as
+  the Viewing Room shows them in the same place. **CQL** and **AST** are
+  unchanged. Every View now has this one editor and this one output: there is
+  no separate editor and results area per View any more.
+- **What a View reads is a choice in the View.** Its **Reads** control lists
+  every resource type the loaded data holds, with how many there are, plus the
+  CQL's MeasureReports; picking one makes the View read it (the Viewing Room's
+  Browse tab also keeps a Resources index above its tree).
 - **Cached generation.** A part whose input did not change is not regenerated:
   edit one View's `where` clause and only that View is generated again. The
   run report says what was reused and what was regenerated, and every View is
