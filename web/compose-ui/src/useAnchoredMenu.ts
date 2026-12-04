@@ -77,8 +77,18 @@ export function useAnchoredMenu(
     if (!open) return;
     const onPointer = (e: PointerEvent) => {
       // A pointer event can target a TEXT node (never an Element): `closest()` only exists on Element.
-      const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest(`[data-testid="${testId}"]`) || (target && anchor.current?.contains(target))) return;
+      // A SHADOW ROOT retargets the event on its way to `window`, so the element seen here is the HOST
+      // and `closest()` cannot see a menu portalled inside it (the Cleanroom's web component renders
+      // the menu in its shadow root): the press read as "outside", the menu closed on pointerdown and
+      // the click that would have chosen an item never landed. The composed path is the original chain.
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      if (path.length > 0) {
+        if (ref.current && path.includes(ref.current)) return;
+        if (anchor.current && path.includes(anchor.current)) return;
+      } else {
+        const target = e.target instanceof Element ? e.target : null;
+        if (target?.closest(`[data-testid="${testId}"]`) || (target && anchor.current?.contains(target))) return;
+      }
       close();
     };
     // Any scroll (the page, a pane, an editor) can move the anchor: follow it; close only when it left the viewport.

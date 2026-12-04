@@ -180,10 +180,20 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
    * document untouched and the run reported the old SQL).
    */
   const byLabel = useRef<Record<string, unknown>>({});
+  /**
+   * A mount is not a render. `editorState` is published from an effect, so a Monaco editor that mounts
+   * AFTER that effect keeps the apps' `activeEditor` hook pointing at the editor it replaced (a disposed
+   * one, which reads "") until something else happens to re-render. Bumped only when a mount actually
+   * changes a recording, so it settles.
+   */
+  const [, setEditorRevision] = useState(0);
   /** A mount is not a render: record the editor under its label AND under the index it has right now. */
   const expose = (index: number, label: string, which: "sql" | "json", editor: unknown) => {
-    byLabel.current[which === "json" ? `${label}:json` : label] = editor;
+    const key = which === "json" ? `${label}:json` : label;
+    const changed = byLabel.current[key] !== editor;
+    byLabel.current[key] = editor;
     editors.current[which === "json" ? `node:${index}:json` : `node:${index}`] = editor;
+    if (changed) setEditorRevision((n) => n + 1);
   };
   /**
    * Re-key the LIVE `editors.current` object from the labels (the apps hold a reference to it, so the
@@ -424,12 +434,12 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     <div className="compose-editor-container editor-container" style={{ flex: editorFlex }} data-testid="compose-editor">
       {unavailable ? (
         <div className="compose-unavailable" role="alert" data-testid="compose-unavailable">
-          This build cannot compose: {unavailable}. The composition is shown read-only — it never shows an empty table.
+          This build cannot show Views and Queries: {unavailable}. They are shown read-only — never an empty table.
         </div>
       ) : null}
       {!doc ? (
         <div className="compose-editor-container editor-container compose-unparsable" role="alert" data-testid="compose-unparsable">
-          The composition is not a document with nodes yet.
+          There are no Views or Queries here yet.
         </div>
       ) : null}
       {tabs}
