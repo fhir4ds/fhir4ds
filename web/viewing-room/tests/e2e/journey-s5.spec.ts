@@ -79,7 +79,9 @@ test("journey: Browse tab groups resources by type and highlights the VD target"
   await expect(patientRow).toHaveAttribute("aria-label", "Patient, 25 resources");
   // The index lists every type the tree groups, with the same counts.
   expect(await index.locator(".resource-index-row").count()).toBe(await page.locator(".resource-viewer-group").count());
-  // Picking a type opens its group (and it is the group I am looking at).
+  // Resource-type groups start collapsed, and PICKING a type in the index is what opens its
+  // group (R31) — the tree's own summary would close it again, so the item below is opened directly.
+  await expect(group).not.toHaveAttribute("open", "");
   await patientRow.click();
   await expect(page.getByTestId("resource-group-Patient")).toHaveAttribute("open", "");
   // The summary sentence the owner had removed stays removed (R8/R31: counts live here, not over the results).
@@ -88,9 +90,8 @@ test("journey: Browse tab groups resources by type and highlights the VD target"
   // VD targets Patient -> the Patient group carries the highlight.
   await expect(group).toHaveClass(/resource-highlight/);
 
-  // Resource-type groups start collapsed; open the group, then the item
+  // The group is open (the index opened it); open the item itself
   // (JSON trees mount lazily so large datasets stay cheap to render).
-  await group.locator("summary").first().click();
   const item = group.locator(".resource-viewer-item").first();
   await item.locator("summary").click();
   await expect(item).toContainText("resourceType");

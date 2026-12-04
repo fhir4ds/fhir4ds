@@ -36,8 +36,10 @@ test("view editor header has no spinner while a view runs", async ({ page }) => 
   // (host tab). In ALL states the editor header must show no busy chip.
   await page.getByRole("navigation", { name: "workspace navigation" })
     .getByRole("button", { name: "Views" }).click({ timeout: 60_000 });
-  // R28: a View lives in the shared composer pane now, and its editor header
-  // still shows no busy chip (the console owns in-flight feedback).
+  // R28/R29: a View lives in the shared composer pane now, opened by PICKING it in the drawer
+  // (the drawer's rows are the workspace's Views and Queries); its editor header still shows no
+  // busy chip — the console owns in-flight feedback.
+  await page.locator('[data-testid^="sqlquery-tab-view-"]').first().click({ timeout: 60_000 });
   const pane = page.locator('[data-testid="sqlquery-pane"]');
   await expect(pane).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('[data-testid="view-busy"]')).toHaveCount(0);
@@ -51,6 +53,13 @@ test("results console swaps hint for spinner while evaluating", async ({ page })
   await page.waitForFunction(() => Boolean((window as any).__cleanroom));
   // Wait for the boot evaluation to settle: a run result renders (the
   // results console's run selector), and no evaluating spinner remains.
+  // The console is hidden while the CELLS view is active (S25: inline cell output), so the text
+  // view is where a console hint/spinner can be seen at all.
+  const cellsToggle = page.locator('[data-testid="cell-view-toggle"]');
+  if ((await cellsToggle.getAttribute("aria-checked").catch(() => null)) === "true") {
+    await cellsToggle.click();
+    await page.waitForTimeout(800);
+  }
   const evaluating = page.locator('[data-testid="console-evaluating"]');
   await expect(page.locator('[data-testid="console-run-select"]').first())
     .toBeVisible({ timeout: 180_000 })

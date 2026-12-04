@@ -105,8 +105,12 @@ test.describe("console sub-tabs + col2 panes", () => {
     await page.locator("[data-testid^=editor-tab-library-]").first().click();
     await page.click("[data-testid=console-tab-results]");
     await page.waitForSelector(".app-main.dock-bottom");
-    await page.waitForSelector("[data-testid=results-table]");
+    // R30: the console is ONE output surface and it shows whichever ran LAST — the View that just
+    // ran, not the CQL library tab that was opened afterwards (opening a tab is not a run). So the
+    // panel still carries that run's own status line; reset restores the pristine workspace below.
+    await page.waitForSelector("[data-testid=compose-status]", { timeout: 60_000 });
     await resetWorkspace(page);
+    await page.waitForSelector("[data-testid=results-table]", { timeout: 120_000 });
   });
 
   test("editor and console are pinned with independent scroll (6e)", async ({

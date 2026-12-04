@@ -469,7 +469,8 @@ test.describe("Composition canvas — viewing room", () => {
   test("6: is listed in the gallery under its own group (VR-11)", async ({ page }) => {
     await page.goto("/?data=local");
     const picker = page.locator("select").first();
-    const group = picker.locator("optgroup[label='Composition']");
+    // R27: the sample group is named for what it holds — Views and Queries.
+    const group = picker.locator("optgroup[label='Views and Queries']");
     await expect(group).toHaveCount(1);
     await expect(group.locator("option")).toHaveCount(1);
     await expect(group.locator("option")).toHaveText(/Screening evidence: five Views and a Query/);
@@ -800,7 +801,8 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(runLine(page)).toHaveAttribute("data-target", "patients");
     await expect(runText(page)).toHaveText("View patients could not run. The table shows 66 rows from the last successful run of View patients.");
     expect(await stepStatus(page, "generate")).toBe("failed");
-    await expect(notice(page)).toContainText('nodes[0] ("patients").viewDefinition must be a ViewDefinition object');
+    // R27: the refusal names the node by what it is and where it sits (no `nodes[0]`).
+    await expect(notice(page)).toContainText('the 1st View or Query ("patients").viewDefinition must be a ViewDefinition object');
     await expect(page.getByTestId("compose-cache-report")).toContainText("planner calls: 0");
   });
 
@@ -1083,7 +1085,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: ROW_TIMEOUT });
     await expect(depends(page)).toHaveText("Depends on ▾");
     // R25: a chip shows the LABEL only — the kind is the chip's accessible name and tooltip.
-    await expect(page.getByTestId("compose-dep-badge")).toHaveText(["patients", "encounters", "conditions", "procedures", "observations"]);
+    await expect(badgeLabels(page)).toHaveText(["patients", "encounters", "conditions", "procedures", "observations"]);
     await expect(page.getByTestId("compose-dep-badge").first()).toHaveAttribute("aria-label", "View patients");
     await expect(page.getByTestId("compose-dep-badge").first()).toHaveAttribute("title", "View patients");
     await expect(composer).not.toContainText("Built on");
@@ -1214,7 +1216,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(depends(page)).toHaveText("Depends on ▾");
     // And the other way round: the JSON tab writes what the picker shows.
     await setNodeJson(page, "query1", { kind: "query", sql: "SELECT 1 AS one", dependsOn: ["encounters"] });
-    await expect(page.getByTestId("compose-dep-badge")).toHaveText(["encounters"]);
+    await expect(badgeLabels(page)).toHaveText(["encounters"]);
   });
 
   test("40: the status line sits in the results footer and says 1 row, not 1 rows (VR-40)", async ({ page }) => {
@@ -1605,7 +1607,7 @@ test.describe("Composition canvas — viewing room", () => {
     expect(sql).toContain('"omop_conceptmap"');
     expect(sql).not.toMatch(/omop\s*\./);
     // R23 + R22: the concept map is a QUERY now, and the dependencies show as badges.
-    await expect(page.getByTestId("compose-dep-badge")).toHaveText(["person_source", "omop_conceptmap"]);
+    await expect(badgeLabels(page)).toHaveText(["person_source", "omop_conceptmap"]);
     await expect(page.getByTestId("compose-dep-badge").nth(1)).toHaveAttribute("aria-label", "Query omop_conceptmap");
     // Same rows as the Library gave (the gallery's pin): 8, with the integer person_id.
     await expect(runText(page)).toHaveText(/^Query person_omop · 8 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
@@ -1652,7 +1654,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: ROW_TIMEOUT });
     // R22: the trigger just says "Depends on"; the badge names the one dependency.
     await expect(depends(page)).toHaveText("Depends on ▾");
-    await expect(page.getByTestId("compose-dep-badge")).toHaveText(["dataset_conceptmap"]);
+    await expect(badgeLabels(page)).toHaveText(["dataset_conceptmap"]);
     const sql = await sqlOf(page, "omop_conceptmap");
     expect(sql).toContain(`read_parquet('${TERMINOLOGY_MAP_URL}')`);
     expect(sql).toContain("ANTI JOIN server_map ON");
@@ -1941,7 +1943,7 @@ test("55: the dropdown shows five options and then '+N more'; every name is stil
   await page.getByTestId("compose-depends-on-omop_conceptmap").click();
   // (The sample's Query depends on all six Views; the click unticks it.)
   await expect(page.getByTestId("compose-dep-badge")).toHaveCount(5);
-  await expect(page.getByTestId("compose-dep-badge")).not.toHaveText(["omop_conceptmap"]);
+  await expect(badgeLabels(page)).not.toHaveText(["omop_conceptmap"]);
   await expect(page.getByTestId("compose-depends-on-omop_conceptmap")).toHaveAttribute("aria-selected", "false");
 });
 
@@ -2045,6 +2047,12 @@ await expect.poll(() => page.locator(".output-tabs").evaluate((out) => Array.fro
 
 const depends = (page: Page) => page.getByTestId("compose-depends");
 const badges = (page: Page) => page.getByTestId("compose-dep-badge");
+/**
+ * R25: a chip's TEXT is the LABEL alone — the kind lives in its accessible name and its
+ * tooltip, and as a thin kind-coloured left edge. The chip also carries its own remove
+ * control, whose "×" belongs to that control (the chip's own label span is what is read).
+ */
+const badgeLabels = (page: Page) => page.getByTestId("compose-dep-badge").locator(".compose-dep-badge-label");
 const badgeGroup = (page: Page) => page.getByTestId("compose-dep-badges");
 const removeOf = (page: Page, name: string) => page.getByRole("button", { name: `Remove dependency ${name}`, exact: true });
 /** Every badge lies whole inside the bar, and the badge row does not scroll: badges wrap. */
@@ -2070,7 +2078,7 @@ test("59: each dependency I pick appears as a badge on the Query — its kind in
   await tab(page, ENTRY).click();
   await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: ROW_TIMEOUT });
   // Five Views are selected: five badges, each saying View and the table name; the group is named for assistive technology.
-  await expect(badges(page)).toHaveText(["patients", "encounters", "conditions", "procedures", "observations"]);
+  await expect(badgeLabels(page)).toHaveText(["patients", "encounters", "conditions", "procedures", "observations"]);
   await expect(badgeGroup(page)).toHaveAccessibleName("Depends on: View patients, View encounters, View conditions, View procedures, View observations");
   await expect(depends(page)).toHaveText("Depends on ▾");
   const layout = await badgeLayout(page);
@@ -2087,7 +2095,7 @@ test("59: each dependency I pick appears as a badge on the Query — its kind in
   await page.getByTestId("compose-depends-more").click();
   await page.getByTestId(`compose-depends-on-${ENTRY}`).click();
   await page.keyboard.press("Escape");
-  await expect(badges(page)).toHaveText(["patients", "breastCancerScreeningEvidence"]);
+  await expect(badgeLabels(page)).toHaveText(["patients", "breastCancerScreeningEvidence"]);
   await expect(badges(page).nth(1)).toHaveAttribute("aria-label", "Query breastCancerScreeningEvidence");
   // R25: the chip carries no kind fill — only a thin kind-coloured left edge, which differs by kind.
   const chipColours = await page.evaluate(() =>
@@ -2105,7 +2113,7 @@ test("59: each dependency I pick appears as a badge on the Query — its kind in
   await removePatients.focus();
   await expect(removePatients).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(badges(page)).toHaveText(["breastCancerScreeningEvidence"]);
+  await expect(badgeLabels(page)).toHaveText(["breastCancerScreeningEvidence"]);
   expect((await currentDocument(page)).nodes[await nodeIndex(page, "query1")].dependsOn).toEqual([ENTRY]);
   await expect(removeOf(page, "Query breastCancerScreeningEvidence")).toBeFocused();
   // The picker opens capped again; expand it, and it shows the same selection as the badges.
@@ -2116,7 +2124,7 @@ test("59: each dependency I pick appears as a badge on the Query — its kind in
   // Pick it again in the dropdown: the badge is back, in the order of dependsOn.
   await page.getByTestId("compose-depends-on-patients").click();
   await page.keyboard.press("Escape");
-  await expect(badges(page)).toHaveText(["breastCancerScreeningEvidence", "patients"]);
+  await expect(badgeLabels(page)).toHaveText(["breastCancerScreeningEvidence", "patients"]);
   // The last badge: removing it sends focus to the picker trigger.
   await removeOf(page, "View patients").click();
   await removeOf(page, "Query breastCancerScreeningEvidence").focus();
@@ -2153,9 +2161,9 @@ test("61: I edit the JSON's depends-on list and the badges follow; a depends-on 
   await openComposition(page);
   ENTRY = (await currentDocument(page)).nodes.at(-1).label;
   await tab(page, ENTRY).click();
-  await expect(badges(page)).toHaveText(["patients", "encounters", "conditions", "procedures", "observations"]);
+  await expect(badgeLabels(page)).toHaveText(["patients", "encounters", "conditions", "procedures", "observations"]);
   await setNodeJson(page, ENTRY, { dependsOn: ["encounters", "patients"] });
-  await expect(badges(page)).toHaveText(["encounters", "patients"]);
+  await expect(badgeLabels(page)).toHaveText(["encounters", "patients"]);
   await page.getByTestId("compose-depends").click();
   await expect(page.getByTestId("compose-depends-on-observations")).toHaveAttribute("aria-selected", "false");
   await page.keyboard.press("Escape");
