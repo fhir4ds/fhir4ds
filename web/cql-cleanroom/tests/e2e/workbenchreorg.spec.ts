@@ -105,9 +105,11 @@ test.describe("console sub-tabs + col2 panes", () => {
     await page.locator("[data-testid^=editor-tab-library-]").first().click();
     await page.click("[data-testid=console-tab-results]");
     await page.waitForSelector(".app-main.dock-bottom");
-    // R30: the console is ONE output surface and it shows whichever ran LAST — the View that just
-    // ran, not the CQL library tab that was opened afterwards (opening a tab is not a run). So the
-    // panel still carries that run's own status line; reset restores the pristine workspace below.
+    // R30: the console is ONE output surface and it shows whichever ran LAST. Opening a CQL
+    // library tab is NOT a run, so the View/Query run that just landed is still what the console
+    // shows — the panel keeps that run's own status line. (The other direction — a CQL evaluation
+    // taking the console BACK from a node run — is a run and is pinned by journey 47
+    // (`journey-compose.spec.ts`); this case pins only that a tab OPEN is not one.)
     await page.waitForSelector("[data-testid=compose-status]", { timeout: 60_000 });
     await resetWorkspace(page);
     await page.waitForSelector("[data-testid=results-table]", { timeout: 120_000 });

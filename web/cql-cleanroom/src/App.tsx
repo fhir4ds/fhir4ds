@@ -83,12 +83,14 @@ import {
   blankCanvas,
   canvasDocument,
   canvasOf,
+  capRetiredDocuments,
   foldViewDefs,
   nodeRenameProblem as canvasRenameProblem,
   removeCanvasNode,
   renameCanvasNode,
   seedStarterCanvas,
   viewNodeOf,
+  viewResourceOfNode,
   withCanvas,
 } from "./lib/canvas";
 import type { NavItem, NavSectionId } from "./lib/navSections";
@@ -97,6 +99,7 @@ import { isComposeDocument, newComposeView } from "../../shared/compose/composeD
 import type { RunEnvelope } from "@fhir4ds/compose-ui";
 import type { RunEntry, WorkspaceViewDefEntry } from "./state/workspace";
 import { RUN_HISTORY_CAP } from "./state/workspace";
+import type { RetiredDocument } from "./lib/canvas";
 import {
   casesFromReports,
   expectedMapFromReports,
@@ -445,6 +448,12 @@ export default function App() {
   const [viewDefs, setViewDefs] = useState<WorkspaceViewDefEntry[]>([]);
   /** v8→v9: what the fold of the stored Views and Queries had to leave out (shown once, dismissible). */
   const [viewsNotice, setViewsNotice] = useState<{ at: number; text: string } | null>(null);
+  /**
+   * RV-R31-02: the documents the fold could NOT keep — verbatim, with their reason.
+   * The notice NAMES them; this makes them retrievable (the drawer's notice opens
+   * each one, to copy back). Written by the migration, never cleared by an autosave.
+   */
+  const [retiredDocuments, setRetiredDocuments] = useState<RetiredDocument[]>([]);
   /**
    * R30: the last View/Query run, held HERE because the console renders it and the
    * composer pane renders the editor alone. `lastRunKind` says whether the
@@ -1278,6 +1287,7 @@ export default function App() {
             measures: [],
             expectedReports: {},
             viewDefs: [],
+            retiredDocuments: [],
             terminology: { valuesets: [] },
           } as typeof ws;
         }
@@ -1323,6 +1333,7 @@ export default function App() {
           setViewDefs(ws.viewDefs);
         }
         setViewsNotice(ws?.viewsNotice ?? null);
+        setRetiredDocuments(ws?.retiredDocuments ?? []);
         if (ws?.paramValues) {
           setParamValues(ws.paramValues);
         }
@@ -1530,6 +1541,9 @@ export default function App() {
         expectedReports: connected ? {} : expectedReports,
         viewDefs: connected ? [] : viewDefs,
         viewsNotice: connected ? null : viewsNotice,
+        // RV-R31-02: kept-aside documents are part of the workspace, not a transient
+        // notice — an autosave never removes them (only Reset Workspace does).
+        retiredDocuments: connected ? [] : retiredDocuments,
         paramValues: connected ? {} : paramValues,
         viewConfig: connected ? null : viewConfig,
         runHistory,
@@ -1558,6 +1572,7 @@ export default function App() {
     expectedReports,
     viewDefs,
     viewsNotice,
+    retiredDocuments,
     paramValues,
     viewConfig,
     runHistory,
@@ -2617,6 +2632,8 @@ export default function App() {
       }
       setExpectedReports(state.expectedReports ?? {});
       setViewDefs(state.viewDefs ?? []);
+      // RV-R31-02: a zip exported after a fold carries its kept-aside documents.
+      setRetiredDocuments(state.retiredDocuments ?? []);
       setParamValues(state.paramValues ?? {});
       setViewConfig(state.viewConfig ?? null);
       setTerminology(state.terminology ?? { valuesets: [] });
@@ -2918,7 +2935,16 @@ export default function App() {
               const imported: WorkspaceViewDefEntry = { id, name, resource, kind: "sqlquery" as const };
               const folded = foldViewDefs([...viewDefs, imported]);
               setViewDefs(folded.entries);
-              setViewsNotice(folded.notice ? { at: Date.now(), text: folded.notice } : null);
+              // RV-R31-02: what the fold could not keep is kept aside, retrievable — and an
+              // import never CLEARS an undismissed notice (RV-R31-06): it can only add to it.
+              setRetiredDocuments((prev) => capRetiredDocuments([...prev, ...folded.retired]));
+              if (folded.notice) {
+                const text = folded.notice;
+                setViewsNotice((prev) => ({
+                  at: Date.now(),
+                  text: prev ? `${prev.text} ${text}` : text,
+                }));
+              }
               openEditorTab("view", folded.entries[0]?.id ?? id);
               setStatusNote(`imported Views and Queries "${name}"`);
               return;
@@ -3687,6 +3713,10 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restored, editorTabs.length, libraries, activeMeasureEntry]);
 
+  /** R30: the kind of the run the console shows; a ref so a callback can read the CURRENT one. */
+  const lastRunKindRef = useRef<"cql" | "node">("cql");
+  lastRunKindRef.current = lastRunKind;
+
   /**
    * R30: a View or Query run landed. It becomes what the console shows, and the
    * console switches to Results when the KIND of run changed (or when it failed —
@@ -3696,10 +3726,11 @@ export default function App() {
    */
   const onComposeRun = (envelope: RunEnvelope) => {
     setComposeRun(envelope);
-    setLastRunKind((kind) => {
-      if (kind !== "node" || !envelope.status?.ok) setConsoleTab("results");
-      return "node";
-    });
+    // RV-R31-09: decide the tab OUTSIDE the updater — an updater must stay pure
+    // (React StrictMode double-invokes it in development).
+    const takeBack = lastRunKindRef.current !== "node" || !envelope.status?.ok;
+    setLastRunKind("node");
+    if (takeBack) setConsoleTab("results");
   };
   /**
    * R30, the other half: a CQL evaluation APPENDS a run, and that is the moment the console's
@@ -3707,8 +3738,6 @@ export default function App() {
    * Query run for the rest of the session — "whichever ran last" held in one direction only.
    */
   const latestRunId = runHistory.at(-1)?.id ?? null;
-  const lastRunKindRef = useRef<"cql" | "node">("cql");
-  lastRunKindRef.current = lastRunKind;
   useEffect(() => {
     if (latestRunId === null) return;
     if (lastRunKindRef.current !== "cql") setConsoleTab("results");
@@ -3726,6 +3755,38 @@ export default function App() {
     const at = doc ? doc.nodes.findIndex((n) => n.label === id.slice(sep + 1)) : -1;
     return at >= 0 ? { canvas: canvasNow, index: at } : null;
   };
+  /**
+   * RV-R31-02: copy one kept-aside document back. The JSON is the stored entry's
+   * `resource` verbatim, so pasting it into Views (Import → View JSON) restores it
+   * as it was. A clipboard that is unavailable (permissions, an insecure origin)
+   * says so instead of failing silently — the JSON is always readable in the notice.
+   */
+  const copyRetiredDocument = async (doc: RetiredDocument) => {
+    try {
+      await navigator.clipboard.writeText(doc.json);
+      setStatusNote(`copied the kept-aside "${doc.label}" — Import → View JSON pastes it back`);
+    } catch {
+      setStatusNote(`could not copy "${doc.label}" — select the JSON in the notice and copy it`);
+    }
+  };
+
+  /**
+   * RV-R31-06: the fold's disclosure must reach a user who never opens the Views
+   * drawer, and it must survive until it is dismissed. It rides the status note
+   * once per notice (a NEW notice, or a dismissal and a later fold, re-announces).
+   */
+  const announcedViewsNoticeAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (!viewsNotice || announcedViewsNoticeAt.current === viewsNotice.at) return;
+    announcedViewsNoticeAt.current = viewsNotice.at;
+    const kept = retiredDocuments.length;
+    setStatusNote(
+      kept > 0
+        ? `a saved document could not join this workspace — ${kept === 1 ? "1 is" : `${kept} are`} kept aside, not deleted: Views → "Show the kept-aside View or Query" opens ${kept === 1 ? "it" : "them"}.`
+        : "a saved document could not join this workspace — Views says what was left out.",
+    );
+  }, [viewsNotice, retiredDocuments.length]);
+
   /** The Views drawer's rename box: is the name being typed allowed? */
   const composeRenameProblemNow = (): string | null => {
     if (!renaming) return null;
@@ -4343,6 +4404,17 @@ export default function App() {
         : hostTab?.kind === "expected"
           ? "tests"
           : "library";
+  /**
+   * RV-R31-12: the resource the View whose rows the console shows reads — the 0-row
+   * hint names it (`resource="Patient"`). Same rule as the composer pane
+   * (`lib/canvas.ts:viewResourceOfNode`), applied to the RUN's node: the table on
+   * screen belongs to that run, so the hint must describe the same View.
+   */
+  const consoleNodeLabel = composeRun.rowsFrom?.label ?? composeRun.status?.node?.label ?? null;
+  const consoleVdResource = useMemo(
+    () => (lastRunKind === "node" ? viewResourceOfNode(canvasDocument(canvasOf(viewDefs)), consoleNodeLabel) : null),
+    [lastRunKind, viewDefs, consoleNodeLabel],
+  );
   const consoleNode = (
     <ResultsConsole
       connected={serverMode.kind === "connected"}
@@ -4372,6 +4444,7 @@ export default function App() {
       onManualRun={appendManualRun}
       nodeRun={composeRun}
       lastRunKind={lastRunKind}
+      vdResource={consoleVdResource}
       verifyCompare={verifyCompare}
       compareStale={compareStale}
       activeTab={consoleTab}
@@ -4571,6 +4644,7 @@ export default function App() {
                     },
                   ]);
                   setViewsNotice(null);
+                  setRetiredDocuments([]);
                   setSessionReports(null);
                   setViewConfig(null);
                   setRunHistory([]);
@@ -4603,6 +4677,7 @@ export default function App() {
                         activeMeasureId: "msr_0",
                         expectedReports: {},
                         viewDefs: [],
+                        retiredDocuments: [],
                         paramValues: {},
                         viewConfig: null,
                         runHistory: [],
@@ -4803,7 +4878,8 @@ export default function App() {
           }
           composeNotice={
             <>
-              {/* v8→v9: what the fold of the stored Views and Queries had to leave out — said once, dismissible. */}
+              {/* v8→v9: what the fold of the stored Views and Queries had to leave out — said once, dismissible,
+                  and (RV-R31-02) the kept-aside documents themselves, so the loss is retrievable, not just named. */}
               {viewsNotice ? (
                 <div className="pane-hint compose-views-notice" role="status" data-testid="compose-views-notice">
                   <span>{viewsNotice.text}</span>
@@ -4811,6 +4887,42 @@ export default function App() {
                     Dismiss
                   </button>
                 </div>
+              ) : null}
+              {/* RV-R31-02: the kept-aside documents themselves. OUTSIDE the dismissible notice on purpose —
+                  dismissing the one-time disclosure must not make a document that was set aside unreachable. */}
+              {retiredDocuments.length > 0 ? (
+                <details className="pane-hint compose-retired" data-testid="compose-retired">
+                  <summary data-testid="compose-retired-summary">
+                    Show the kept-aside {retiredDocuments.length === 1 ? "View or Query" : `${retiredDocuments.length} Views and Queries`}
+                  </summary>
+                  {retiredDocuments.map((d) => (
+                    <div className="compose-retired-one" key={`${d.id}@${d.retiredAt}`} data-testid="compose-retired-one" data-label={d.label}>
+                      <p className="compose-retired-what">
+                        <strong>{d.label}</strong> — {d.reason}.
+                      </p>
+                      <pre className="compose-retired-json" data-testid={`compose-retired-json-${d.label}`}>{d.json}</pre>
+                      <button
+                        type="button"
+                        className="link-button"
+                        data-testid={`compose-retired-copy-${d.label}`}
+                        onClick={() => void copyRetiredDocument(d)}
+                      >
+                        Copy “{d.label}”
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="link-button"
+                    data-testid="compose-retired-discard"
+                    onClick={() => {
+                      setRetiredDocuments([]);
+                      setStatusNote("discarded the kept-aside copies — the workspace has no other record of them");
+                    }}
+                  >
+                    Discard these copies
+                  </button>
+                </details>
               ) : null}
               {composeRefusal ? (
                 <div className="pane-error" role="alert" data-testid="sqlquery-remove-refused">

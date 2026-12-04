@@ -1799,4 +1799,295 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
       .poll(async () => (await page.locator('[data-testid="console-panel-results"] [data-testid="output-table"] thead').innerText().catch(() => "")).replace(/\s+/g, " ").trim(), { timeout: STEP_TIMEOUT })
       .toBe("patient_id");
   });
+
+  /**
+   * R30/RV-R31-01 (0.0.28): the SQL tab shows the SQL THAT PRODUCED THE ROWS ON
+   * SCREEN, with the same versioning — and when a run failed, it says whose SQL
+   * the statement is instead of putting this run's heading over the last
+   * successful run's statement. Until now no test read the SQL tab's header at
+   * all (`console-sql-what` appeared in zero specs), so the one place a user
+   * audits provenance was unpinned.
+   */
+  test("45: a failed run never puts its heading over the last successful run's SQL — the SQL tab says whose statement it is (RV-R31-01)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await runOn(page, "sql")).toBe("ok");
+    const reported = (await reportsCount(page)) as number;
+    await expect(tableRows(page)).toHaveCount(reported, { timeout: STEP_TIMEOUT });
+
+    // A SUCCESSFUL run: the header names this run, the statement is this run's.
+    await revealSql(page);
+    await expect(page.getByTestId("console-sql-what")).toContainText(`Query ${ENTRY} · ${reported} rows · ran `);
+    await expect(page.getByTestId("console-sql-what")).not.toContainText("could not run");
+    const goodSql = await page.getByTestId("sql-view").innerText();
+    expect(goodSql).toContain("-- ① Generated");
+    expect(goodSql).toContain("-- ③ Executed");
+    await expect(page.getByTestId("console-sql-stale")).toHaveCount(0);
+
+    // Break a VIEW: its run fails and the last good rows stay (CR-25's state).
+    await tab(page, "patients").click();
+    const patients = JSON.parse(await activeEditorText(page)) as { select: Array<{ column: Array<Record<string, unknown>> }> };
+    patients.select[0].column.push({ name: "nope", path: "id", type: "not-a-fhir-type" });
+    expect(await nextRun(page, () => setActiveEditorText(page, JSON.stringify(patients, null, 2)))).toBe("failed");
+
+    // The SQL tab now: the failure, whose rows AND whose SQL are on screen. Never the broken
+    // View's heading over the previous run's statement, and never a new `③ Executed`.
+    await revealSql(page);
+    await expect(page.getByTestId("console-sql-what")).toContainText(
+      `View patients could not run. The table shows ${reported} rows from the last successful run of Query ${ENTRY}.`,
+    );
+    await expect(page.getByTestId("console-sql-stale")).toHaveText(
+      `The SQL below is from the last successful run of Query ${ENTRY}.`,
+    );
+    const staleSql = await page.getByTestId("sql-view").innerText();
+    // It IS the successful run's executed statement (the one inside its ①/③ block), not this run's.
+    expect(goodSql).toContain(staleSql);
+    expect(staleSql).not.toContain("not-a-fhir-type");
+    await expect(page.getByTestId("sql-view")).not.toContainText("not-a-fhir-type");
+
+    // A good run clears the sentence and heads the SQL tab with the View that ran.
+    patients.select[0].column.pop();
+    expect(await nextRun(page, () => setActiveEditorText(page, JSON.stringify(patients, null, 2)))).toBe("ok");
+    await revealSql(page);
+    await expect(page.getByTestId("console-sql-what")).toContainText("View patients · ");
+    await expect(page.getByTestId("console-sql-stale")).toHaveCount(0);
+    await expect(page.getByTestId("sql-view")).toContainText("-- ③ Executed");
+  });
+
+  test("46: the SQL tab follows a successful run — the statement of the View or Query that just ran, under its own heading (R30, RV-R31-01)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await firstRun(page)).toBe("ok");
+    // The entry Query: the generated CREATE VIEWs, then the statement that produced the rows.
+    await revealSql(page);
+    await expect(page.getByTestId("console-sql-what")).toContainText(`Query ${ENTRY} · `);
+    await expect(page.getByTestId("console-sql-what")).not.toContainText("could not run");
+    const querySql = await page.getByTestId("sql-view").innerText();
+    expect(querySql).toContain('CREATE OR REPLACE VIEW "reports" AS');
+    expect(querySql).toContain("-- ③ Executed");
+    // A different node re-heads the tab: the SQL follows what ran, not what was there before.
+    expect(await runOn(page, "patients")).toBe("ok");
+    await revealSql(page);
+    await expect(page.getByTestId("console-sql-what")).toContainText("View patients · ");
+    const viewSql = await page.getByTestId("sql-view").innerText();
+    expect(viewSql).not.toBe(querySql);
+    expect(viewSql).toContain("-- ③ Executed");
+    expect(viewSql).not.toContain("could not run");
+  });
+
+  /**
+   * R30/RV-R31-03 (0.0.28): the console shows WHICHEVER RAN LAST. The node → CQL
+   * direction was broken for a whole session during the round (a CQL evaluation
+   * never took the console back) and was fixed by code reading only — no test
+   * pinned it. This journey pins both directions.
+   */
+  test("47: the console shows whichever ran last — a CQL evaluation takes it back from a View/Query run, and a run takes it back again (R30, RV-R31-03)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await firstRun(page)).toBe("ok");
+    // A View/Query run is what the console shows.
+    await expect(page.getByTestId("console-node-results")).toBeVisible();
+    await expect(page.getByTestId("compose-status")).toBeVisible();
+    await expect(page.getByTestId("results-table")).toHaveCount(0);
+
+    // Evaluate the library: its rows replace the node's rows, in the same Results tab.
+    await page.locator("[data-testid^=editor-tab-library-]").first().click();
+    await expect(page.getByTestId("cql-editor")).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId("editor-run").click();
+    await expect(page.getByTestId("results-table")).toBeVisible({ timeout: STEP_TIMEOUT });
+    await expect(page.getByTestId("compose-status")).toHaveCount(0);
+    await expect(page.getByTestId("console-node-results")).toHaveCount(0);
+    // The SQL tab follows the evaluation, and "How this ran" says the last run was a CQL evaluation.
+    await revealSql(page);
+    await expect(page.getByTestId("console-sql-what")).toContainText("CQL evaluation");
+    await expect(page.getByTestId("sql-viewer")).toBeVisible();
+    await expect(page.getByTestId("console-sql-stale")).toHaveCount(0);
+    await reveal(page);
+    await expect(page.getByTestId("console-how-empty")).toContainText("The last run was a CQL evaluation");
+
+    // And back: a View/Query run takes the console again.
+    await page.getByTestId("sqlquery-tab-view-patients").click();
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-target", "patients", { timeout: STEP_TIMEOUT });
+    await page.getByTestId("console-tab-results").click();
+    await expect(page.getByTestId("console-node-results")).toBeVisible({ timeout: STEP_TIMEOUT });
+    await expect(page.getByTestId("results-table")).toHaveCount(0);
+    await revealSql(page);
+    await expect(page.getByTestId("sql-view")).toBeVisible();
+    await expect(page.getByTestId("console-sql-what")).toContainText("View patients · ");
+    await reveal(page);
+    await expect(page.getByTestId("compose-how-it-ran")).toBeVisible();
+  });
+
+  /**
+   * RV-R31-12 (was RV-T4C-05): the shared 0-row hint names the resource the View
+   * reads. It was fixed in the pane and lost again when node rows moved into the
+   * console (the console passed `null`), so the two apps disagreed about the same
+   * state. Both now call one rule (`lib/canvas.ts:viewResourceOfNode`).
+   */
+  test("48: a 0-row View result names the resource it reads — in the console, where the rows are (RV-R31-12)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await openViewsDrawer(page);
+    await page.getByTestId("sqlquery-add").click();
+    await page.getByTestId("sqlquery-add-view").click();
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", "ok", { timeout: STEP_TIMEOUT });
+
+    // Point the View at a resource this dataset does not hold: a real run, honestly zero rows.
+    await setActiveEditorText(
+      page,
+      JSON.stringify({ resource: "Specimen", name: "specimen_ids", select: [{ column: [{ name: "id", path: "id", type: "string" }] }] }, null, 2),
+    );
+    await expect(page.getByTestId("empty-hint")).toHaveCount(1, { timeout: STEP_TIMEOUT });
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", "ok");
+    await expect(page.getByTestId("empty-hint")).toContainText('0 rows — no resource matches the View');
+    await expect(page.getByTestId("empty-hint")).toContainText('resource="Specimen"');
+  });
+
+  /**
+   * RV-R31-04 (was RV-T4C-07): the drawer's Views and Queries are a single-select
+   * listbox with ONE tab stop. The roving tabindex was implemented and unasserted —
+   * a regression that made every option tabbable would have passed the whole suite.
+   */
+  test("49: the Views and Queries are one tab stop, and the arrow keys move the focus without adding another (RV-R31-04)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await firstRun(page)).toBe("ok");
+    const list = page.getByRole("listbox", { name: "Views and Queries" });
+    const options = list.getByRole("option");
+    await expect(options).toHaveCount(3);
+    const stops = list.locator('[role="option"][tabindex="0"]');
+    const notStops = list.locator('[role="option"][tabindex="-1"]');
+    // Exactly one tab stop, and it is the OPEN node.
+    await expect(stops).toHaveCount(1);
+    await expect(notStops).toHaveCount(2);
+    await expect(stops).toHaveAccessibleName(`Query ${ENTRY}`);
+
+    // Walking the list moves the FOCUS only; the tab stop stays the open node.
+    const reports = list.getByRole("option", { name: "View reports" });
+    const patients = list.getByRole("option", { name: "View patients" });
+    const entry = list.getByRole("option", { name: `Query ${ENTRY}` });
+    await reports.focus();
+    await page.keyboard.press("End");
+    await expect(entry).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(reports).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(patients).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(reports).toBeFocused();
+    await expect(stops).toHaveCount(1);
+    await expect(notStops).toHaveCount(2);
+    // Escape puts focus back on the list's own tab stop.
+    await page.keyboard.press("Escape");
+    await expect(entry).toBeFocused();
+    // Opening another node moves the single tab stop with the selection (never two).
+    await patients.focus();
+    await page.keyboard.press("Enter");
+    await expect(runLine(page)).toHaveAttribute("data-target", "patients", { timeout: STEP_TIMEOUT });
+    await expect(stops).toHaveCount(1);
+    await expect(stops).toHaveAccessibleName("View patients");
+    await expect(notStops).toHaveCount(2);
+  });
+
+  /**
+   * RV-R31-02 / RV-R31-06 (0.0.28): the v8 → v9 fold keeps what it cannot merge.
+   *
+   * An older workspace can hold two saved documents that share a label (a label is
+   * the table name a Query reads). The fold keeps the first and, before this fix,
+   * DELETED the second — disclosed in one dismissible notice and gone after the
+   * first autosave. Now the second is kept aside verbatim, listed in the notice
+   * (and announced once in the status bar), and still there after a reload.
+   */
+  test("50: a document the fold cannot merge is kept aside, named once wherever I am, and still there after a reload (RV-R31-02, RV-R31-06)", async ({ page }) => {
+    test.setTimeout(600_000);
+    const viewNode = (label: string) => ({
+      kind: "view",
+      label,
+      resource: `https://example.org/ViewDefinition/${label}`,
+      source: "dataset",
+      viewDefinition: { resource: "Patient", select: [{ column: [{ name: "id", path: "id", type: "string" }] }] },
+    });
+    const record = {
+      schemaVersion: 8,
+      libraries: [
+        {
+          id: "lib_0",
+          name: "CleanroomDemo",
+          text: 'library CleanroomDemo version \'1.0.0\'\nusing FHIR version \'4.0.1\'\ncontext Patient\n\ndefine "Initial Population":\n  exists([Patient])\n',
+        },
+      ],
+      dataset: null,
+      cases: null,
+      prefs: {},
+      measures: [],
+      activeMeasureId: null,
+      expectedReports: {},
+      viewDefs: [
+        { id: "vd_a", name: "A", kind: "sqlquery", resource: { compose: 3, name: "A", nodes: [viewNode("reports")] } },
+        { id: "vd_b", name: "B", kind: "sqlquery", resource: { compose: 3, name: "B", nodes: [viewNode("reports"), viewNode("other")] } },
+      ],
+      paramValues: {},
+      runHistory: [],
+      activeTabPref: "cql",
+      terminology: { valuesets: [] },
+      viewConfig: null,
+      postReset: true,
+      savedAt: Date.now(),
+    };
+    // 1. Establish the origin, then seed a v8 workspace (the shape 0.0.27 wrote).
+    await page.goto("/", { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.waitForSelector(".version-badge", { timeout: 180_000 });
+    await page.evaluate(async (seed: unknown) => {
+      const db: IDBDatabase = await new Promise((resolve, reject) => {
+        const req = indexedDB.open("cql-cleanroom", 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains("workspace")) req.result.createObjectStore("workspace");
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction("workspace", "readwrite");
+        tx.objectStore("workspace").put(seed, "current");
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    }, record);
+
+    // 2. The upgrade: one canvas, the second document kept aside (not deleted).
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".version-badge", { timeout: 180_000 });
+    await openViewsDrawer(page);
+    const noticeEl = page.getByTestId("compose-views-notice");
+    await expect(noticeEl).toBeVisible({ timeout: 60_000 });
+    await expect(noticeEl).toContainText('"B"');
+    await expect(noticeEl).toContainText("kept aside");
+    // RV-R31-06: the disclosure reaches a user who never opens the drawer.
+    await expect(page.getByTestId("status-note")).toContainText("kept aside", { timeout: 30_000 });
+
+    // What was set aside is RETRIEVABLE: its own JSON, verbatim, under one control.
+    const retired = page.getByTestId("compose-retired");
+    await expect(retired).toBeVisible();
+    await page.getByTestId("compose-retired-summary").click();
+    const keptJson = page.getByTestId("compose-retired-json-B");
+    await expect(keptJson).toBeVisible();
+    // The content the canvas did not keep: the View that collided and the one that only B had.
+    await expect(keptJson).toContainText('"other"');
+    await expect(page.getByTestId("compose-retired-copy-B")).toBeVisible();
+
+    // Dismissing the one-time notice does not remove the documents: they stay for the user.
+    await page.getByTestId("compose-views-notice-dismiss").click();
+    await expect(page.getByTestId("compose-views-notice")).toHaveCount(0);
+    await expect(page.getByTestId("compose-retired-summary")).toBeVisible();
+
+    // 3. A reload does not lose it: the kept-aside document rides the workspace record.
+    await page.waitForTimeout(2_500);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".version-badge", { timeout: 180_000 });
+    await openViewsDrawer(page);
+    await expect(page.getByTestId("compose-views-notice")).toHaveCount(0);
+    await expect(page.getByTestId("compose-retired-summary")).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId("compose-retired-summary").click();
+    await expect(page.getByTestId("compose-retired-json-B")).toContainText('"other"');
+  });
 });

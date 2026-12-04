@@ -52,6 +52,7 @@ import type { NodeRef } from "../../../shared/compose/composeStatus";
 import { thrownRun } from "../../../shared/compose/composeReport";
 import { runComposerNode } from "../lib/composeRun";
 import { composeActiveLabel } from "../lib/navSections";
+import { viewResourceOfNode } from "../lib/canvas";
 import { workerRequest } from "./BootOverlay";
 import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
 
@@ -195,15 +196,12 @@ export function ComposerPane({
 
   const activeNodeLabel = useActiveNodeLabel(entry, doc, target);
   /**
-   * RV-T4C-05: the shared 0-row hint names the resource the View on screen reads.
-   * A Query reads whatever its dependencies read — several types — so it passes
-   * none (the hint then says only that no resource matched).
+   * RV-T4C-05 / RV-R31-12: the shared 0-row hint names the resource the View on screen
+   * reads — the SAME decision the Cleanroom's console makes for the View whose rows it
+   * shows (`lib/canvas.ts:viewResourceOfNode`, one rule). A Query reads whatever its
+   * dependencies read — several types — so it passes none.
    */
-  const vdResource = useMemo(() => {
-    const node = doc && activeNodeLabel ? doc.nodes.find((n) => n.label === activeNodeLabel) : undefined;
-    const resource = node && isViewNode(node) ? node.viewDefinition.resource : undefined;
-    return typeof resource === "string" && resource !== "" ? resource : null;
-  }, [doc, activeNodeLabel]);
+  const vdResource = useMemo(() => viewResourceOfNode(doc, activeNodeLabel), [doc, activeNodeLabel]);
 
   // The envelope is the APP's (the console shows it); a run in progress is this pane's.
   const latestRun = useRef(run);

@@ -62,6 +62,17 @@ export function staleRowsSentence(from: RowsFrom): string {
   return `The table shows ${rows(from.rowCount)} from the last successful run of ${nodeName(from)}.`;
 }
 
+/**
+ * "The SQL below is from the last successful run of View patients."
+ *
+ * The SQL counterpart of `staleRowsSentence` (RV-R31-01): a failed run keeps the
+ * last successful run's statement so it stays auditable, and the SQL tab says
+ * WHOSE statement it is instead of presenting it under this run's heading.
+ */
+export function staleSqlSentence(from: RowsFrom): string {
+  return `The SQL below is from the last successful run of ${nodeName(from)}.`;
+}
+
 /** "0.8 s" — display only, never asserted by a journey. */
 export function elapsed(seconds: number | null): string {
   return seconds === null ? "" : `${seconds.toFixed(1)} s`;

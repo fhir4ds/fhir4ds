@@ -13,6 +13,7 @@ import {
   NOT_RUN_YET,
   rows,
   staleRowsSentence,
+  staleSqlSentence,
   statusLine,
   type NodeRef,
   type RowsFrom,
@@ -64,6 +65,17 @@ describe("composeStatus", () => {
     expect(statusLine(failed({ kind: "query", label: "adults" }), patients)).toBe(
       "Query adults could not run. The table shows 66 rows from the last successful run of View patients.",
     );
+  });
+
+  it("RV-R31-01: the SQL counterpart of the stale sentence names the earlier run, in the same words", () => {
+    // A failed run keeps the last successful run's statement; the SQL tab says WHOSE it is,
+    // so a stale statement can never read as the current run's.
+    expect(staleSqlSentence(patients)).toBe("The SQL below is from the last successful run of View patients.");
+    expect(staleSqlSentence({ kind: "query", label: "adults", rowCount: 1 })).toBe(
+      "The SQL below is from the last successful run of Query adults.",
+    );
+    for (const line of [staleSqlSentence(patients), staleSqlSentence({ kind: "query", label: "q", rowCount: 0 })])
+      expect(line).not.toMatch(/SQLQuery|SQLView|ViewDefinition|node/i);
   });
 
   it("not run yet", () => {

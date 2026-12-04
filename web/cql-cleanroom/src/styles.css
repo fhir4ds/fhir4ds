@@ -2275,6 +2275,42 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   min-width: 0;
 }
 
+/* RV-R31-02: the documents a v8 → v9 fold could not keep — listed in the Views drawer,
+   outside the dismissible notice, so dismissing the disclosure never hides them. */
+.compose-retired {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #334155);
+  border-radius: 4px;
+  color: var(--text-muted, #9aa4b2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.compose-retired summary {
+  cursor: pointer;
+  color: var(--accent, #58a6ff);
+  text-decoration: underline;
+}
+.compose-retired-one {
+  margin-top: 6px;
+}
+.compose-retired-what {
+  margin: 0 0 4px;
+}
+.compose-retired-json {
+  max-height: 180px;
+  overflow: auto;
+  margin: 0 0 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--border, #334155);
+  border-radius: 4px;
+  background: var(--surface-2, #0d1117);
+  color: var(--text, #e6edf3);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  white-space: pre;
+}
+
 button.link-button {
   flex: none;
   background: none;

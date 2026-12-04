@@ -21,7 +21,7 @@ import type { Artifact } from "../lib/runDiff";
 import type { RunEntry } from "../state/workspace";
 import { formatRunTimestamp } from "../lib/runHistory";
 import { ComposeNotice, HowItRan, ResultsTable, SqlView, type RunEnvelope } from "@fhir4ds/compose-ui";
-import { statusLine } from "../../../shared/compose/composeStatus";
+import { staleSqlSentence, statusLine } from "../../../shared/compose/composeStatus";
 
 /**
  * REORG phase 6b — the console, now the single home for run OUTPUT.
@@ -132,6 +132,7 @@ export function ResultsConsole({
   onTabChange,
   nodeRun = null,
   lastRunKind = "cql",
+  vdResource = null,
 }: {
   /** S33: true while an evaluation is executing — the Results empty state
    *  shows a spinner instead of the static hint. */
@@ -185,6 +186,12 @@ export function ResultsConsole({
   nodeRun?: RunEnvelope | null;
   /** R30: which kind of run the Results/SQL/How tabs show — whichever ran LAST. */
   lastRunKind?: "cql" | "node";
+  /**
+   * RV-R31-12: the resource type the View on screen reads, for the shared 0-row
+   * hint (the same value the composer pane uses — `lib/canvas.ts:viewResourceOfNode`).
+   * Null for a Query, which reads whatever its dependencies read.
+   */
+  vdResource?: string | null;
 }) {
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
@@ -394,6 +401,13 @@ export function ResultsConsole({
   const dsum = diffSummary(runDiff);
   /** R30: the Results/SQL/How tabs show the run that ran LAST — a CQL evaluation or a View/Query run. */
   const showingNode = lastRunKind === "node";
+  /**
+   * RV-R31-01: did the run on screen actually EXECUTE? A failed run keeps the
+   * last successful run's rows AND its SQL (so the failure never blanks the
+   * audit trail), but the SQL tab must then say whose statement it is instead
+   * of putting this run's heading over the previous run's statement.
+   */
+  const nodeExecuted = nodeRun?.steps?.steps?.execute.status === "ok";
 
   return (
     <section className="pane results-console" data-testid="results-console">
@@ -409,7 +423,7 @@ export function ResultsConsole({
           </button>
         ))}
         <div className="console-toolbar-right">
-          {isLatest && runDiff && (dsum.changed || dsum.added || dsum.removed) ? (
+          {!showingNode && isLatest && runDiff && (dsum.changed || dsum.added || dsum.removed) ? (
             <span className="diff-chips" data-testid="diff-chips">
               <span className="diff-chip up" data-testid="diff-chip-changed">
                 {dsum.changed} changed
@@ -433,7 +447,15 @@ export function ResultsConsole({
           <select
             className="console-run-select"
             data-testid="console-run-select"
-            title="replay one of the last 20 runs"
+            /* RV-R31-08: the ring holds CQL evaluations. While a View or Query run is what the
+               console shows, picking one would change nothing visible — the tabs are not its
+               output — so the switcher is disabled and says why (its steps are under SQL). */
+            disabled={showingNode}
+            title={
+              showingNode
+                ? "These are CQL evaluation runs. The console is showing a View or Query run — its own steps are under SQL."
+                : "replay one of the last 20 runs"
+            }
             value={isLatest ? "" : (displayRun?.id ?? "")}
             onChange={(e) =>
               onSelectRun(e.target.value === "" ? null : e.target.value)
@@ -460,7 +482,7 @@ export function ResultsConsole({
         {showingNode ? (
           <div className="console-node-results" data-testid="console-node-results">
             <ComposeNotice diagnostics={nodeRun?.diagnostics ?? []} node={nodeRun?.status?.node ?? null} />
-            <ResultsTable columns={nodeRun?.columns ?? []} rows={nodeRun?.rows ?? []} ranAt={nodeRun?.ranAt ?? null} vdResource={null} />
+            <ResultsTable columns={nodeRun?.columns ?? []} rows={nodeRun?.rows ?? []} ranAt={nodeRun?.ranAt ?? null} vdResource={vdResource} />
             <div
               className="compose-status"
               role="status"
@@ -596,17 +618,34 @@ export function ResultsConsole({
         hidden={activeTab !== "sql"}
         data-testid="console-panel-sql"
       >
-        {/* R30: the SQL that produced the rows on the Results tab, and a line naming which run it is. */}
+        {/* R30: the SQL that produced the rows on the Results tab, and a line naming which run it is.
+            RV-R31-01: the line is the SAME sentence the results footer shows (`statusLine` with
+            `rowsFrom`), so a failed run names both the failure and the run whose rows/SQL are shown. */}
         <p className="console-run-line" data-testid="console-sql-what">
           {showingNode
-            ? `${nodeRun?.status ? statusLine(nodeRun.status, null) : "Not run yet."}${nodeRun?.ranAt ? ` · ${formatRunTimestamp(nodeRun.ranAt)}` : ""}`
+            ? `${nodeRun?.status ? statusLine(nodeRun.status, nodeRun.rowsFrom ?? null) : "Not run yet."}${nodeRun?.ranAt ? ` · ${formatRunTimestamp(nodeRun.ranAt)}` : ""}`
             : `${main.name} · CQL evaluation${displayRun ? ` · ${formatRunTimestamp(displayRun.createdAt)}` : ""}`}
         </p>
         {showingNode ? (
           // R30: the generated CREATE VIEW statements, then the statement that
           // produced the rows. ONE HowItRan lives on its own tab — a second copy
           // would be a second set of the same DOM ids, and the same information twice.
-          <SqlView sql={nodeRunSql(nodeRun)} />
+          nodeExecuted ? (
+            <SqlView sql={nodeRunSql(nodeRun)} />
+          ) : nodeRun?.rowsFrom && nodeRun.sql ? (
+            // RV-R31-01: THIS run executed nothing, so the statement below is the last
+            // successful run's — said, never presented under this run's `③ Executed`.
+            <>
+              <p className="pane-hint console-sql-stale" data-testid="console-sql-stale">
+                {staleSqlSentence(nodeRun.rowsFrom)}
+              </p>
+              <SqlView sql={nodeRun.sql} />
+            </>
+          ) : (
+            <p className="pane-hint" data-testid="console-sql-none">
+              This run produced no SQL — it could not run.
+            </p>
+          )
         ) : payload?.sql ? (
           <div className="sql-viewer" data-testid="sql-viewer">
             <pre className="sql-pre">{payload.sql}</pre>
