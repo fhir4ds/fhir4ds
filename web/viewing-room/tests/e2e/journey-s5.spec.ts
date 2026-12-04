@@ -71,6 +71,20 @@ test("journey: Browse tab groups resources by type and highlights the VD target"
   await expect(group).toBeVisible();
   await expect(group.locator(".resource-viewer-count")).toHaveText("25");
 
+  // R31: the Resources index says what is loaded, by type and count, ABOVE the tree.
+  const index = page.getByTestId("resource-index");
+  await expect(index).toBeVisible();
+  const patientRow = page.getByTestId("resource-index-Patient");
+  await expect(patientRow).toHaveText("Patient25");
+  await expect(patientRow).toHaveAttribute("aria-label", "Patient, 25 resources");
+  // The index lists every type the tree groups, with the same counts.
+  expect(await index.locator(".resource-index-row").count()).toBe(await page.locator(".resource-viewer-group").count());
+  // Picking a type opens its group (and it is the group I am looking at).
+  await patientRow.click();
+  await expect(page.getByTestId("resource-group-Patient")).toHaveAttribute("open", "");
+  // The summary sentence the owner had removed stays removed (R8/R31: counts live here, not over the results).
+  await expect(page.locator(".resource-viewer-summary")).toHaveCount(0);
+
   // VD targets Patient -> the Patient group carries the highlight.
   await expect(group).toHaveClass(/resource-highlight/);
 

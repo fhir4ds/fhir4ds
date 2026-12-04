@@ -302,6 +302,7 @@ export function resourceItems(rows: ReadonlyArray<{ type: string; count: number 
     kind: "resource" as const,
     label: row.type,
     sublabel: `${row.count} ${row.count === 1 ? "resource" : "resources"}`,
+    read: readTypes.has(row.type),
     meta: { type: row.type, count: row.count, read: readTypes.has(row.type) },
   }));
 }

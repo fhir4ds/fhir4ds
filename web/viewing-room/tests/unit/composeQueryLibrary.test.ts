@@ -54,7 +54,7 @@ function refusedEdits(doc: ComposeDocument): LibraryFixture["refused"] {
     {
       name: "unknown dependency label",
       library: Object.assign(base(), { relatedArtifact: [{ type: "depends-on", label: "nowhere", resource: "nowhere" }] }),
-      problem: 'relatedArtifact[0]: no View or Query in this composition is called "nowhere" — a depends-on entry names an existing node by its table name.',
+      problem: 'relatedArtifact[0]: no View or Query here is called "nowhere" — a depends-on entry names an existing View or Query by its table name.',
     },
     { name: "not a Library", library: { resourceType: "ViewDefinition", resource: "Patient", select: [] }, problem: 'resourceType must be "Library" (got "ViewDefinition").' },
   ];

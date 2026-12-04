@@ -15,6 +15,11 @@
  *     newly parsed array).
  * Kept as-is: filter box, expand/collapse-all, JsonTree rendering,
  * resource labels/meta (coding display, effective dates), selection hooks.
+ *
+ * R31 (0.0.28): a RESOURCES index above the tree — one row per resource type
+ * present in the loaded data, with how many there are ("Condition 24"). It is
+ * the left pane's answer to "what is loaded?", per type; picking a type opens
+ * its group and scrolls to it.
  */
 
 import { useMemo, useRef, useState } from "react";
@@ -34,6 +39,9 @@ const INITIAL_RENDER_CAP = 200;
 
 export function ResourceDataViewer({ resources, highlightTypes = null }: ResourceDataViewerProps) {
   const [filterText, setFilterText] = useState("");
+  /** R31: the type whose index row was picked (its group opens and scrolls into view). */
+  const [picked, setPicked] = useState<{ type: string; gen: number } | null>(null);
+  const groupRefs = useRef<Record<string, HTMLDetailsElement | null>>({});
   // Groups start collapsed; "Expand all" / "Collapse all" forces every group
   // open/closed via a generation bump (groups remain user-toggleable).
   const [expandTarget, setExpandTarget] = useState(false);
@@ -76,6 +84,37 @@ export function ResourceDataViewer({ resources, highlightTypes = null }: Resourc
         </button>
       </div>
 
+      {/* R31: what is loaded, by type, with counts — the index the results area no longer carries. */}
+      {resourceGroups.length > 0 && (
+        <div className="resource-index" data-testid="resource-index">
+          <div className="resource-index-title" id="vr-resource-index-title">
+            Resources
+          </div>
+          <ul className="resource-index-list" aria-labelledby="vr-resource-index-title">
+            {resourceGroups.map(([type, items]) => (
+              <li key={type}>
+                <button
+                  type="button"
+                  className={`resource-index-row${highlightTypes?.includes(type) ? " highlighted" : ""}`}
+                  data-testid={`resource-index-${type}`}
+                  aria-label={`${type}, ${items.length === 1 ? "1 resource" : `${items.length} resources`}`}
+                  title={`Show the ${items.length === 1 ? "1" : items.length} ${type} resources`}
+                  onClick={() => {
+                    setPicked((p) => ({ type, gen: (p?.gen ?? 0) + 1 }));
+                    groupRefs.current[type]?.scrollIntoView({ block: "nearest" });
+                  }}
+                >
+                  <span className="resource-index-type">{type}</span>
+                  <span className="resource-index-count" aria-hidden>
+                    {items.length}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="resource-viewer-body">
         {resources.length === 0 && (
           <div className="resource-viewer-empty">No resources parsed — check the editor.</div>
@@ -90,6 +129,10 @@ export function ResourceDataViewer({ resources, highlightTypes = null }: Resourc
                   items={items}
                   expandTarget={expandTarget}
                   expandGen={expandGen}
+                  picked={picked?.type === type ? picked.gen : null}
+                  groupRef={(el) => {
+                    groupRefs.current[type] = el;
+                  }}
                   highlighted={Boolean(highlightTypes?.includes(type))}
                 />
               ))}
@@ -109,12 +152,17 @@ function ResourceGroup({
   items,
   expandTarget,
   expandGen,
+  picked,
+  groupRef,
   highlighted,
 }: {
   type: string;
   items: Array<Record<string, unknown>>;
   expandTarget: boolean;
   expandGen: number;
+  /** R31: a new generation means the index picked THIS type — open it. */
+  picked: number | null;
+  groupRef: (el: HTMLDetailsElement | null) => void;
   highlighted: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
@@ -126,9 +174,16 @@ function ResourceGroup({
     lastGen.current = expandGen;
     if (open !== expandTarget) setOpen(expandTarget);
   }
+  // R31: the index row asked for this group — it opens (and the caller scrolls to it).
+  const lastPick = useRef(picked);
+  if (picked !== null && lastPick.current !== picked) {
+    lastPick.current = picked;
+    if (!open) setOpen(true);
+  }
   const visible = showAll ? items : items.slice(0, INITIAL_RENDER_CAP);
   return (
     <details
+      ref={groupRef}
       className={`resource-viewer-group${highlighted ? " resource-highlight" : ""}`}
       open={open}
       onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}

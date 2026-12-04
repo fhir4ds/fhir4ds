@@ -2233,6 +2233,17 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
 /* The "+" menu's anchor (the Views drawer's toolbar, R24). */
 /* v8→v9 (R29): the one-time notice about what the fold of the stored Views and
    Queries had to leave out — information, not an error, with its own dismissal. */
+/* R31: "a View reads this type" — a quiet dot, named for assistive technology. */
+.nav-item-read {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--accent, #58a6ff);
+  opacity: 0.8;
+}
+
 .compose-views-notice {
   display: flex;
   gap: 8px;

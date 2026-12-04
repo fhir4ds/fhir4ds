@@ -274,7 +274,7 @@ describe("migrateComposeDocument — pure, v2 → v3", () => {
   it("does not validate: a persisted label the v3 rules refuse is reported by validateComposeDocument, naming the node", () => {
     const migrated = migrateComposeDocument({ ...v2, views: [{ label: "1bad", resource: "u:x", viewDefinition: { resource: "Patient" } }] })!;
     expect(migrated.nodes[0].label).toBe("1bad");
-    expect(validateComposeDocument(migrated)).toMatch(/^nodes\[0\] \("1bad"\)\.label: A label starts with a letter/);
+    expect(validateComposeDocument(migrated)).toMatch(/^the 1st View or Query \("1bad"\)\.label: A label starts with a letter/);
   });
 });
 
@@ -293,7 +293,7 @@ describe("validateComposeDocument — shape only, every problem names its node",
     expect(composeLabelProblem("patients_2")).toBeNull();
     expect(composeLabelProblem(undefined)).toMatch(/required/);
     // A Query is named too.
-    expect(validateComposeDocument(doc({ nodes: [query({ label: "9" })] }))).toMatch(/^nodes\[0\] \("9"\)\.label/);
+    expect(validateComposeDocument(doc({ nodes: [query({ label: "9" })] }))).toMatch(/^the 1st View or Query \("9"\)\.label/);
   });
 
   it("refuses a duplicate label, naming both nodes", () => {
@@ -310,18 +310,18 @@ describe("validateComposeDocument — shape only, every problem names its node",
 
   it("refuses shapes that could not become a Library, naming the node", () => {
     const first = doc().nodes[0];
-    expect(validateComposeDocument(doc({ nodes: [{ ...first, resource: " " }] }))).toMatch(/^nodes\[0\] \("patients"\)\.resource must be a non-empty canonical/);
-    expect(validateComposeDocument(doc({ nodes: [{ ...first, resource: undefined } as unknown as ComposeNode] }))).toMatch(/^nodes\[0\] \("patients"\)\.resource/);
-    expect(validateComposeDocument(doc({ nodes: [query({ sql: " \n" })] }))).toMatch(/^nodes\[0\] \("recent"\)\.sql must be a non-empty SQL body/);
-    expect(validateComposeDocument(doc({ nodes: [query({ dependsOn: [1] as unknown as string[] })] }))).toMatch(/^nodes\[0\] \("recent"\)\.dependsOn must be an array of labels/);
+    expect(validateComposeDocument(doc({ nodes: [{ ...first, resource: " " }] }))).toMatch(/^the 1st View or Query \("patients"\)\.resource must be a non-empty canonical/);
+    expect(validateComposeDocument(doc({ nodes: [{ ...first, resource: undefined } as unknown as ComposeNode] }))).toMatch(/^the 1st View or Query \("patients"\)\.resource/);
+    expect(validateComposeDocument(doc({ nodes: [query({ sql: " \n" })] }))).toMatch(/^the 1st View or Query \("recent"\)\.sql must be a non-empty SQL body/);
+    expect(validateComposeDocument(doc({ nodes: [query({ dependsOn: [1] as unknown as string[] })] }))).toMatch(/^the 1st View or Query \("recent"\)\.dependsOn must be an array of labels/);
     expect(validateComposeDocument(doc({ nodes: [query({ dependsOn: [""] })] }))).toMatch(/\.dependsOn must be an array of labels/);
-    expect(validateComposeDocument(doc({ nodes: [{ ...first, kind: "blob" } as unknown as ComposeNode] }))).toMatch(/^nodes\[0\] \("patients"\)\.kind must be "view" or "query" \(got "blob"\)/);
+    expect(validateComposeDocument(doc({ nodes: [{ ...first, kind: "blob" } as unknown as ComposeNode] }))).toMatch(/^the 1st View or Query \("patients"\)\.kind must be "view" or "query" \(got "blob"\)/);
     expect(validateComposeDocument(doc({ nodes: [{ ...first, kind: "sqlView" } as unknown as ComposeNode] }))).toMatch(/kind must be "view" or "query" \(got "sqlView"\)/);
-    expect(validateComposeDocument(doc({ nodes: [{ ...first, viewDefinition: [] } as unknown as ComposeNode] }))).toMatch(/^nodes\[0\] \("patients"\)\.viewDefinition must be a ViewDefinition object/);
-    expect(validateComposeDocument(doc({ nodes: [{ ...first, source: "elsewhere" as never }] }))).toMatch(/^nodes\[0\] \("patients"\)\.source must be "dataset" or "measureReports"/);
-    expect(validateComposeDocument(doc({ nodes: [null as unknown as ComposeNode] }))).toBe("nodes[0] must be an object.");
+    expect(validateComposeDocument(doc({ nodes: [{ ...first, viewDefinition: [] } as unknown as ComposeNode] }))).toMatch(/^the 1st View or Query \("patients"\)\.viewDefinition must be a ViewDefinition object/);
+    expect(validateComposeDocument(doc({ nodes: [{ ...first, source: "elsewhere" as never }] }))).toMatch(/^the 1st View or Query \("patients"\)\.source must be "dataset" or "measureReports"/);
+    expect(validateComposeDocument(doc({ nodes: [null as unknown as ComposeNode] }))).toBe("the 1st View or Query must be an object.");
     // The node AFTER the broken one is named with its own index.
-    expect(validateComposeDocument(doc({ nodes: [first, query({ label: "x", dependsOn: [] }), { ...first, label: "bad label" }] }))).toMatch(/^nodes\[2\] \("bad label"\)\.label/);
+    expect(validateComposeDocument(doc({ nodes: [first, query({ label: "x", dependsOn: [] }), { ...first, label: "bad label" }] }))).toMatch(/^the 3rd View or Query \("bad label"\)\.label/);
   });
 });
 

@@ -303,6 +303,71 @@ select:focus-visible,
   overflow: hidden;
 }
 
+/* R31: the Resources index — one row per type present in the loaded data. */
+.resource-index {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 10px 6px;
+}
+
+.resource-index-title {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.resource-index-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+button.resource-index-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: none;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+button.resource-index-row:hover,
+button.resource-index-row:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.resource-index-row.highlighted {
+  border-color: var(--accent);
+}
+
+.resource-index-count {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .resource-viewer-tools {
   display: flex;
   align-items: center;

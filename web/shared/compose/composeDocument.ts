@@ -237,7 +237,7 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
   const owner = new Map<string, number>();
   const canonicalOwner = new Map<string, number>();
   for (const [i, node] of doc.nodes.entries()) {
-    if (!isPlainObject(node)) return `nodes[${i}] must be an object.`;
+    if (!isPlainObject(node)) return `${nodeAt(i, node as ComposeNode).replace(/ \("[^"]*"\)$/, "")} must be an object.`;
     const at = nodeAt(i, node as ComposeNode);
     const labelProblem = composeLabelProblem(node.label);
     if (labelProblem) return `${at}.label: ${labelProblem}`;
