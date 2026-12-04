@@ -123,10 +123,16 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   (`ComposeNodeList`, NavRail), each row an `role="option"` with `aria-selected` on the open one, ONE tab
   stop (roving `tabIndex`: only the open row is tabbable), ArrowUp/ArrowDown/Home/End move focus,
   Enter/Space opens, Escape returns to the list. Journey 42 pins it.
-- **The add control is a "+" menu (R26/RV-T4C-01).** `sqlquery-add` opens *View…* / *Query…* / *Add Query
-  from Library…* — the items come from the package's `ComposeAddItems` and the anchoring hook from
-  `useAnchoredMenu`, so this app keeps no copy of either (the old `sqlquery-add` + `nav-add-sqlquery`
-  pair is gone). The button's disabled reason is both its `title` and an `aria-describedby` description.
+- **Two controls on one line: "+" adds, "▾" imports (owner batch 2, 2026-12-04).** `sqlquery-add` opens
+  *View…* / *Query…* only; `sqlquery-import` (the `.nav-import-caret`, same 24×24 look as every other rail
+  section's caret) opens *Import View .json…* / *Add Query from Library…*. Both menus are the package's
+  `ComposeAddItems` (given `kinds={["view","query"]}` for "+") behind `useAnchoredMenu`'s portal — the
+  anchoring hook and the item list live in `web/compose-ui`, so this app keeps no copy (the old
+  `sqlquery-add` + `nav-add-sqlquery` pair is gone; so is the batch-1 fold of the import INTO the "+").
+  The items' test ids did not change when they moved (`sqlquery-add-view-import`,
+  `sqlquery-add-query-library`). "+"'s disabled reason is both its `title` and an `aria-describedby`
+  description; the caret stays enabled (importing is a file operation) and only its Library item
+  inherits the reason.
   The FIRST Query on a canvas with no Query seeds the starter (`web/cql-cleanroom/src/lib/composeStarter.ts`
   via `seedStarterCanvas`), reusing a View that already holds the same definition (the demo workspace's
   own `reports` View).
@@ -148,10 +154,17 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   the rule behind the pane's `Reads` dropdown — `source` says WHICH TABLE (`dataset` | `measureReports`),
   the ViewDefinition's `resource` says WHICH TYPE, and the one control offers every type the loaded data
   holds with its count (from `datasetTypeCounts`, so it equals `SELECT resourceType, count(*) FROM
-  resources GROUP BY 1`) plus the CQL's MeasureReports. Choosing one writes those two fields and NOTHING
+  resources GROUP BY 1`) plus ONE MeasureReport choice. Choosing one writes those two fields and NOTHING
   else: a View's columns are its own, and a path that does not exist on the new type comes back empty in
   the table (visible) rather than being silently rewritten here. A resource type is never a dependency:
   a Query's `dependsOn` lists Views and Queries only.
+  **MeasureReport is one concept, not two (owner batch 2, 2026-12-04).** The dropdown used to offer the
+  dataset type `MeasureReport` AND `MeasureReports (CQL output)`. `measureReportReadTarget` is the one
+  precedence: the CQL evaluation's reports when the session has any; the dataset's own MeasureReport
+  resources only when the CQL output is absent AND the dataset holds some; otherwise it stays on the CQL
+  output, where `measure_reports_missing` is the honest answer and the View runs by itself once they
+  exist. `readValueOf` maps both stored spellings to the one value, and the option's label says which
+  source it will use (`MeasureReport · 66 reports (from the CQL evaluation)`).
 - **One gotcha that cost a debugging session:** the pane's editors are keyed by node LABEL internally and
   re-published under the current INDICES; an index-only map kept handing out a REMOVED node's disposed
   editor, so a write went nowhere (silently). If you touch `ComposeEditor`, keep both halves.
@@ -221,6 +234,15 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   since the evaluation, see `reportsProvenance` in `App.tsx`) → the run succeeds with the
   `sqlquery-reports-stale` banner. The reports table (`__cleanroom_compose_reports`) is
   re-staged on every run that needs it.
+- **No false error while the reports are still being produced (owner batch 2, 2026-12-04).** The App
+  passes `reportsPending` (the CQL heartbeat is armed, an evaluation is in flight, or an example package
+  is still loading) and the composer does NOT schedule a run whose target reads the MeasureReports until
+  it clears — otherwise that run could only answer `measure_reports_missing`, and it queued behind the
+  very evaluation that produces them (measured: error at 14.7 s, reports 15.7 s, rows 17.8 s on every
+  example load). `loadExample` also clears the session's reports, `composeRun`, the console result and
+  the run ring: a replaced workspace's rows are another measure's answers and must not be shown, then
+  re-run (the "some rows, then the final rows" half). Journey 54 watches every DOM mutation of a load and
+  asserts no notice, no error text and exactly one settled run.
 - `+SQL` is disabled with the reason when the installed wheel lacks the planner (boot probe
   → `capabilities.compose`). `web/cql-cleanroom/vite.config.ts` no longer falls back to a
   hardcoded wheel name: no wheel in `public/` fails the build.

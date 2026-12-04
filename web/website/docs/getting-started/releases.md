@@ -23,10 +23,11 @@ recorded), **known issues**, and **upgrade** notes.
   above them; opening a tab runs it, and editing it runs it again. The CQL
   Cleanroom holds the same Views and Queries as two flat lists in its left
   pane, and its one console shows the results (below).
-- **Adding and connecting Views and Queries.** The `+` button offers
-  *View…*, *Query…* and *Add Query from Library…* (in the CQL Cleanroom,
-  *Import View .json…* joins them, so the drawer has one add control on one
-  line). A Query has a name, its SQL and the Views and Queries it depends on,
+- **Adding and connecting Views and Queries.** The `+` button adds — *View…*
+  and *Query…*, and in the Viewing Room *Add Query from Library…* as well. In
+  the CQL Cleanroom a caret beside the `+` holds the imports — *Import View
+  .json…* and *Add Query from Library…* — so adding and importing are two
+  controls on one line. A Query has a name, its SQL and the Views and Queries it depends on,
   chosen from a list rather than typed. A dependency cycle, a missing dependency or a name that is not a valid
   table name is refused with a message that names the View or Query.
 - **Errors and warnings appear in the results.** A View or Query that cannot
@@ -51,11 +52,12 @@ recorded), **known issues**, and **upgrade** notes.
   switching shows exactly one editor.
 - **Dependencies stand out as chips.** Every View or Query a Query depends on
   is a chip on its bar showing its **name** — *patients*, *encounters* — with
-  a thin coloured edge for its kind, its kind named in the
-  tooltip and to screen readers, and its own remove button. The chips wrap
+  its kind named in the tooltip and to screen readers (the chip itself carries
+  no colour of its own), and its own remove button. The chips wrap
   onto further rows rather than scrolling, and they always show the same
-  selection as the "Depends on" list. The `+` menu's *Add Query from Library…*
-  opens a new Query on its JSON so a Library can be pasted in.
+  selection as the "Depends on" list. *Add Query from Library…* — in the CQL
+  Cleanroom behind the caret beside the `+` — opens a new Query on its JSON so a
+  Library can be pasted in.
 - **Every sample opens on the canvas**, including the OMOP ones. A sample that
   is a single view is a canvas with one View. The three OMOP Query
   samples open as several generated Views and the sample's own Query,
@@ -102,9 +104,12 @@ recorded), **known issues**, and **upgrade** notes.
   unchanged. Every View now has this one editor and this one output: there is
   no separate editor and results area per View any more.
 - **What a View reads is a choice in the View.** Its **Reads** control lists
-  every resource type the loaded data holds, with how many there are, plus the
-  CQL's MeasureReports; picking one makes the View read it (the Viewing Room's
-  Browse tab also keeps a Resources index above its tree).
+  every resource type the loaded data holds, with how many there are, plus one
+  **MeasureReport** choice; picking one makes the View read it (the Viewing
+  Room's Browse tab also keeps a Resources index above its tree). MeasureReport
+  is one thing, not two: it reads the CQL evaluation's reports when the session
+  has them, and the dataset's own MeasureReport resources only when the CQL
+  output is absent — and the choice says which source it will use.
 - **Cached generation.** A part whose input did not change is not regenerated:
   edit one View's `where` clause and only that View is generated again. The
   run report says what was reused and what was regenerated, and every View is
