@@ -137,7 +137,9 @@ def _library(name: str) -> tuple[str, str]:
     """The Library ``sqlqueries/<name>``: (title, the SQL its duckdb content carries — decoded)."""
     path = OMOP / "sqlqueries" / (name if name.endswith(".json") else f"{name}.json")
     library = json.loads(path.read_text(encoding="utf-8"))
-    entries = [c for c in library["content"] if c.get("contentType", "").startswith("application/sql")]
+    entries = [
+        c for c in library["content"] if c.get("contentType", "").startswith("application/sql")
+    ]
     if not entries:
         raise SystemExit(f"build_omop_example: {name} carries no application/sql content")
     duckdb = [c for c in entries if "dialect=duckdb" in c.get("contentType", "")]
@@ -213,13 +215,17 @@ def _fixtures() -> list[dict]:
             kind = resource.get("resourceType")
             ident = resource.get("id")
             if not isinstance(kind, str) or not kind or not isinstance(ident, str) or not ident:
-                raise SystemExit(f"build_omop_example: {path} holds a resource without resourceType/id")
+                raise SystemExit(
+                    f"build_omop_example: {path} holds a resource without resourceType/id"
+                )
             if kind in STRIPPED_RESOURCE_TYPES:
                 stripped.add((kind, ident))
                 continue
             seen[(kind, ident)] = resource
     if stripped:
-        print(f"stripped   {len(stripped)} ConceptMap resource(s): the concept map is the server's (R23), never a snapshot here")
+        print(
+            f"stripped   {len(stripped)} ConceptMap resource(s): the concept map is the server's (R23), never a snapshot here"
+        )
     return [seen[key] for key in sorted(seen)]
 
 
@@ -231,7 +237,9 @@ def _fixtures() -> list[dict]:
 def load_pin() -> dict[str, Any]:
     """The pinned server release, validated. Written by either app's ``--update-pin``."""
     if not PIN.is_file():
-        raise SystemExit(f"build_omop_example: {PIN} is missing; run this script with --update-pin once")
+        raise SystemExit(
+            f"build_omop_example: {PIN} is missing; run this script with --update-pin once"
+        )
     pin = json.loads(PIN.read_text(encoding="utf-8"))
     problems = [
         f"{key} must be a non-empty string"
@@ -247,7 +255,9 @@ def load_pin() -> dict[str, Any]:
     if (
         not isinstance(vocabularies, dict)
         or not vocabularies
-        or not all(isinstance(k, str) and k and isinstance(v, str) and v for k, v in vocabularies.items())
+        or not all(
+            isinstance(k, str) and k and isinstance(v, str) and v for k, v in vocabularies.items()
+        )
     ):
         problems.append("vocabularies must be an object of vocabulary id -> system uri")
     if pin.get("descriptor_url") != DESCRIPTOR_URL:
@@ -281,7 +291,9 @@ def fetch_descriptor() -> dict[str, Any]:
         ) from err
     for key in ("release", "md5", "row_count", "size_bytes"):
         if key not in descriptor:
-            raise SystemExit(f"build_omop_example: the descriptor at {DESCRIPTOR_URL} lacks {key!r}")
+            raise SystemExit(
+                f"build_omop_example: the descriptor at {DESCRIPTOR_URL} lacks {key!r}"
+            )
     return descriptor
 
 
@@ -293,7 +305,9 @@ def _verify_file(pin: dict[str, Any]) -> None:
             etag = response.headers.get("ETag", "").strip('"')
             total = response.headers.get("Content-Range", "").rsplit("/", 1)[-1]
     except (urllib.error.URLError, OSError) as err:
-        raise SystemExit(_unreachable(f"the pinned file {pin['file_url']} could not be read ({err})")) from err
+        raise SystemExit(
+            _unreachable(f"the pinned file {pin['file_url']} could not be read ({err})")
+        ) from err
     if etag != pin["md5"] or total != str(pin["size_bytes"]):
         raise SystemExit(
             f"build_omop_example: the file {pin['file_url']} does not match its pin (ETag {etag!r} / length "
@@ -312,10 +326,14 @@ def update_pin() -> dict[str, Any]:
         "md5": str(descriptor["md5"]),
         "row_count": int(descriptor["row_count"]),
         "size_bytes": int(descriptor["size_bytes"]),
-        "vocabularies": {str(k): str(v) for k, v in sorted((descriptor.get("vocabularies") or {}).items())},
+        "vocabularies": {
+            str(k): str(v) for k, v in sorted((descriptor.get("vocabularies") or {}).items())
+        },
     }
     if not MD5.match(pin["md5"]):
-        raise SystemExit(f"build_omop_example: the descriptor's md5 {pin['md5']!r} is not 32 hex digits; nothing pinned")
+        raise SystemExit(
+            f"build_omop_example: the descriptor's md5 {pin['md5']!r} is not 32 hex digits; nothing pinned"
+        )
     PIN.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
     print(
         f"pinned     {PIN.name}: release {pin['release']} md5 {pin['md5']} ({pin['row_count']} rows, {pin['size_bytes']} bytes)"
@@ -342,7 +360,9 @@ def _check_server(pin: dict[str, Any]) -> int:
 
 def _sql_literal(text: str) -> str:
     if "'" in text:
-        raise SystemExit(f"build_omop_example: {text!r} contains a quote; it cannot be a SQL string literal here")
+        raise SystemExit(
+            f"build_omop_example: {text!r} contains a quote; it cannot be a SQL string literal here"
+        )
     return f"'{text}'"
 
 
@@ -350,7 +370,9 @@ def _view_columns(select: list[dict], out: list[str]) -> list[str]:
     """A ViewDefinition's column names in RESULT order (its own columns first, then its nested selects)."""
     for item in select:
         if not isinstance(item, dict):
-            raise SystemExit("build_omop_example: conceptmap-view.json has a non-object select item")
+            raise SystemExit(
+                "build_omop_example: conceptmap-view.json has a non-object select item"
+            )
         for column in item.get("column") or []:
             out.append(str(column["name"]))
         _view_columns(item.get("select") or [], out)
@@ -380,9 +402,13 @@ def _view_vocabulary_rule(view: dict[str, Any], column_name: str) -> list[tuple[
             f"build_omop_example: conceptmap-view.json must define {column_name!r} exactly once (found {len(paths)})"
         )
     rule: list[tuple[str, str]] = []
-    for constant, label in re.findall(r"iif\(source\s*=\s*%([A-Za-z][A-Za-z0-9_]*)\s*,\s*'([^']*)'", paths[0]):
+    for constant, label in re.findall(
+        r"iif\(source\s*=\s*%([A-Za-z][A-Za-z0-9_]*)\s*,\s*'([^']*)'", paths[0]
+    ):
         if constant not in constants:
-            raise SystemExit(f"build_omop_example: {column_name} uses %{constant}, which the View does not declare")
+            raise SystemExit(
+                f"build_omop_example: {column_name} uses %{constant}, which the View does not declare"
+            )
         rule.append((constants[constant], label))
     if not rule:
         raise SystemExit(
@@ -391,14 +417,21 @@ def _view_vocabulary_rule(view: dict[str, Any], column_name: str) -> list[tuple[
     return rule
 
 
-def vocabulary_expression(view: dict[str, Any], descriptor_vocabularies: dict[str, str], server_system: str) -> str:
+def vocabulary_expression(
+    view: dict[str, Any], descriptor_vocabularies: dict[str, str], server_system: str
+) -> str:
     """``vocabulary_id`` over the server file: the View's own rule first, then the vocabularies the descriptor
     names for systems the View's rule does not know, else the system (the View's fallback)."""
     rule = _view_vocabulary_rule(view, "vocabulary_id")
     rule.extend(
-        (uri, label) for label, uri in sorted(descriptor_vocabularies.items()) if uri not in {known for known, _ in rule}
+        (uri, label)
+        for label, uri in sorted(descriptor_vocabularies.items())
+        if uri not in {known for known, _ in rule}
     )
-    whens = "\n".join(f"    WHEN {server_system} = {_sql_literal(uri)} THEN {_sql_literal(label)}" for uri, label in rule)
+    whens = "\n".join(
+        f"    WHEN {server_system} = {_sql_literal(uri)} THEN {_sql_literal(label)}"
+        for uri, label in rule
+    )
     return f"CASE\n{whens}\n    ELSE {server_system}\nEND"
 
 
@@ -406,7 +439,11 @@ def conceptmap_query_sql(pin: dict[str, Any]) -> str:
     """The ``omop_conceptmap`` Query body: the pinned server Parquet, plus the dataset rows the server lacks."""
     view = _view_json("conceptmap-view")
     columns = _view_columns(view["select"], [])
-    server_columns = {"source_system": "source_system_uri", "concept_code": "source_code", "concept_id": "concept_id"}
+    server_columns = {
+        "source_system": "source_system_uri",
+        "concept_code": "source_code",
+        "concept_id": "concept_id",
+    }
     if sorted(columns) != sorted([*server_columns, "vocabulary_id", "concept_name", "equivalence"]):
         raise SystemExit(
             f"build_omop_example: conceptmap-view.json now has the columns {columns}; this generator knows how to "
@@ -416,7 +453,9 @@ def conceptmap_query_sql(pin: dict[str, Any]) -> str:
     projection: list[str] = []
     for column in columns:
         if column == "vocabulary_id":
-            projection.append(f"    {vocabulary_expression(view, pin['vocabularies'], SERVER_SYSTEM)} AS {column}")
+            projection.append(
+                f"    {vocabulary_expression(view, pin['vocabularies'], SERVER_SYSTEM)} AS {column}"
+            )
         elif column in server_columns:
             source = server_columns[column]
             cast = f"CAST({source} AS VARCHAR)" if column == "concept_id" else source
@@ -438,7 +477,7 @@ def conceptmap_query_sql(pin: dict[str, Any]) -> str:
         ")\n"
         f"SELECT\n{listed}\nFROM server_map\n"
         "UNION ALL\n"
-        f"SELECT\n{listed}\nFROM \"{DATASET_CONCEPTMAP_TABLE}\" AS d\n"
+        f'SELECT\n{listed}\nFROM "{DATASET_CONCEPTMAP_TABLE}" AS d\n'
         "ANTI JOIN server_map ON server_map.source_system = d.source_system AND server_map.concept_code = d.concept_code\n"
     )
 
@@ -502,7 +541,9 @@ def build_document(pin: dict[str, Any]) -> dict[str, Any]:
             )
         )
     # 3. The server concept map as the Query R23 designed, under the label the dependent SQL already reads.
-    nodes.append(_query_node(CONCEPTMAP_TABLE, conceptmap_query_sql(pin), [DATASET_CONCEPTMAP_TABLE]))
+    nodes.append(
+        _query_node(CONCEPTMAP_TABLE, conceptmap_query_sql(pin), [DATASET_CONCEPTMAP_TABLE])
+    )
 
     labels = [node["label"] for node in nodes]
     duplicates = sorted({label for label in labels if labels.count(label) > 1})
@@ -518,9 +559,13 @@ def build_document(pin: dict[str, Any]) -> dict[str, Any]:
         }
     )
     if missing:
-        raise SystemExit(f"build_omop_example: a Query depends on labels this example does not hold: {missing}")
+        raise SystemExit(
+            f"build_omop_example: a Query depends on labels this example does not hold: {missing}"
+        )
     if DEFAULT_NODE not in labels:
-        raise SystemExit(f"build_omop_example: the default node {DEFAULT_NODE!r} is not a node of this example")
+        raise SystemExit(
+            f"build_omop_example: the default node {DEFAULT_NODE!r} is not a node of this example"
+        )
     return {
         "compose": 3,
         "name": "OMOP (all tables)",
@@ -550,7 +595,10 @@ def build_files(pin: dict[str, Any]) -> dict[str, bytes]:
         # The extras carrier the Cleanroom's package loader reads (lib/madiePackage.ts): the workspace's one
         # canvas plus the node it opens on. NOT a MADiE concept — a cleanroom extra, like view-*/parameters.json.
         "resources/extras/compose.json": (
-            json.dumps({"document": document, "activeNode": DEFAULT_NODE}, ensure_ascii=False, indent=2) + "\n"
+            json.dumps(
+                {"document": document, "activeNode": DEFAULT_NODE}, ensure_ascii=False, indent=2
+            )
+            + "\n"
         ).encode("utf-8"),
     }
     resources = _fixtures()
@@ -560,7 +608,9 @@ def build_files(pin: dict[str, Any]) -> dict[str, bytes]:
         ident = str(resource["id"])
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", ident)
         name = f"tests/omop/{str(index).zfill(width)}-{kind}-{safe}.json"
-        files[name] = (json.dumps(resource, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        files[name] = (
+            json.dumps(resource, ensure_ascii=False, separators=(",", ":")) + "\n"
+        ).encode("utf-8")
     files["omop-example.md"] = _note(document, len(resources)).encode("utf-8")
     return files
 
@@ -602,11 +652,16 @@ def build_zip(files: dict[str, bytes]) -> bytes:
 
 def main(argv: list[str]) -> int:
     flags = set(argv[1:])
-    if flags - {"--check", "--offline", "--update-pin"} or ("--update-pin" in flags and "--check" in flags):
+    if flags - {"--check", "--offline", "--update-pin"} or (
+        "--update-pin" in flags and "--check" in flags
+    ):
         print(__doc__, file=sys.stderr)
         return 2
     if "--offline" in flags and "--check" not in flags:
-        print(f"build_omop_example: --offline only means something with --check\n{__doc__}", file=sys.stderr)
+        print(
+            f"build_omop_example: --offline only means something with --check\n{__doc__}",
+            file=sys.stderr,
+        )
         return 2
     if not OMOP.is_dir():
         print(f"build_omop_example: the wheel source is not at {OMOP}", file=sys.stderr)
@@ -626,7 +681,10 @@ def main(argv: list[str]) -> int:
     if current == content:
         print(f"unchanged  {OUT.relative_to(REPO)}")
     elif "--check" in flags:
-        print(f"DIFFERS    {OUT.relative_to(REPO)} (run scripts/build_omop_example.py)", file=sys.stderr)
+        print(
+            f"DIFFERS    {OUT.relative_to(REPO)} (run scripts/build_omop_example.py)",
+            file=sys.stderr,
+        )
         return 1
     else:
         OUT.parent.mkdir(parents=True, exist_ok=True)
