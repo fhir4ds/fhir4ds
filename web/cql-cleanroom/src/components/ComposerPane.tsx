@@ -97,7 +97,6 @@ const NODE_ROW_CAP = 5000;
 /** The canvas's own debounce when the CQL recalc is off. */
 const DEFAULT_RECALC_MS = 800;
 
-
 /** The document as text (the pane's source of truth); a persisted `compose: 1` document is read through the migration. */
 function documentTextOf(resource: Record<string, unknown> | null | undefined): string {
   if (!resource) return "";
@@ -343,10 +342,6 @@ export function ComposerPane({
 
   return (
     <section className="pane view-pane sqlquery-pane" data-testid="sqlquery-pane" data-composition={entry.id}>
-      <p className="sqlquery-doctrine" data-testid="sqlquery-doctrine">
-        A View reads either the <strong>dataset&apos;s resources</strong> or the <strong>CQL&apos;s MeasureReports</strong>, and says which on its row. A Query
-        is SQL over the Views and Queries it depends on.
-      </p>
       <div className="sqlquery-composer">
         <ComposePane
           ref={pane}

@@ -2193,16 +2193,6 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   min-height: 0;
 }
 
-/* The line above the pane: what the Views drawer's Views read, and what a composition's Views
-   must state (the Cleanroom has two tables). The shared pane says nothing about it. */
-.sqlquery-doctrine {
-  margin: 0;
-  padding: 4px 10px;
-  font-size: 11px;
-  color: var(--text-muted, #94a3b8);
-  border-bottom: 1px solid var(--border, #334155);
-}
-
 /* ---------- The composition canvas (Amendment 4): one + menu, Depends on, the footer status ---------- */
 /* 2026-12-04: a View's / Query's drawer row shows the NAME only (the list's heading says which kind
    it is; the kind and what a View reads are the row's accessible name and tooltip). */

@@ -289,6 +289,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     expect(await tab(page, "patients").getAttribute("data-source")).toBe("dataset");
     // No badge, no type text inside the row, and no prose block above the pane: the control says it.
     await expect(tab(page, "patients").locator("span")).toHaveCount(1);
+    // The prose block above the pane is gone: nothing tells you what a View reads — the control does.
     await expect(page.getByTestId("sqlquery-doctrine")).toHaveCount(0);
     await expectActiveEditor(page, /FROM reports r[\s\S]*LEFT JOIN patients p/);
     // Every tab is a View or a Query, and the entry Query's tab is the one that opens.
