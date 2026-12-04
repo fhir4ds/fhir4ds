@@ -117,6 +117,30 @@ recorded), **known issues**, and **upgrade** notes.
   and refuses one whose worker references a wheel that is not present, or an
   app snapshot whose wheel does not contain the shared Views-and-Queries pane.
 
+### What changed for you in this release
+
+Three things are worth knowing before you open the apps, because two of them are
+a capability change and not an addition:
+
+- **The ViewDefinition form editor is retired.** A View — including
+  `MeasureReportPopulations` — is now edited as JSON in the shared pane (the
+  **SQL | JSON** switch), in both apps. The Raw ⇄ Form button, the guarded flip
+  and the per-column form rows are gone; the JSON is the View. Validation is the
+  same as before: an edit that is not a readable View stays in the editor with
+  the reason until it is fixed or explicitly discarded.
+- **A View or Query run shows at most 5,000 rows.** The table says so in a
+  warning row above the rows (`Showing the first 5000 rows; the result is
+  larger.`) and the run's status line counts what is shown. Nothing is
+  re-queried or paged in the background, and a CQL evaluation's own console
+  still pages as it did.
+- **The CQL Cleanroom's canvas IS the Viewing Room's right pane.** It is one
+  shared surface, not two look-alikes: the same editor for SQL and JSON, the same
+  dependency chips and picker, the same results table, SQL tab with *How this
+  ran*, and the same one-line status. What differs is only where you pick a View
+  or Query — tabs at the top of the pane in the Viewing Room, two flat lists in
+  the Cleanroom's left drawer — and the Cleanroom's own per-View
+  *Reads* choice (dataset or MeasureReports).
+
 ### Upgrading a saved CQL Cleanroom workspace
 
 A saved workspace used to hold one or more saved Views-and-Queries documents.
@@ -124,9 +148,21 @@ It now holds **one**: opening an older workspace folds its saved ViewDefinitions
 into Views of the one set (a View that is already there is reused, not
 duplicated) and combines several saved documents when their names allow it —
 names are the table names a Query reads, so two documents that use the same name
-are kept apart. When that happens the drawer says what was left out, once, with
-a *Dismiss* button; nothing is dropped in silence. The workspace format version
-is 9.
+cannot be combined.
+
+When documents cannot be combined, **the first is kept and the others are kept
+aside for you — dropped from the canvas, but not deleted.** The drawer says
+which ones, once, with a *Dismiss* button and, under *Show the kept-aside View
+or Query*, each one's JSON verbatim and a *Copy* button, so you can paste it
+back as a View or Query at any time. A document that no longer parses, and an
+entry that is not a View at all, are kept aside the same way. The kept-aside
+documents are part of the workspace: they survive reloads, an autosave never
+removes them, and an exported workspace zip carries them. The workspace format
+version is 9.
+
+The disclosure also appears once in the status bar, at the bottom of the app, so
+it is not only in the Views drawer: a user who works in the CQL editor sees that
+something was set aside, and where.
 
 ### Python additions
 
