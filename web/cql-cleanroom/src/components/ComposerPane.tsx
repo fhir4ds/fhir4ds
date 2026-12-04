@@ -88,6 +88,13 @@ export interface ComposerPaneProps {
   run: RunEnvelope;
   /** R30: a completed run, reported up. */
   onRunResult: (envelope: RunEnvelope) => void;
+  /**
+   * Owner batch 3 (2026-12-04): a run for the open node is scheduled, waiting for the session's
+   * MeasureReports, or in flight — its result has not landed yet. The App uses it to keep the
+   * console from showing the CQL evaluation's rows first and this node's rows second (one load,
+   * one settled result). Cleared when the run lands, when there is nothing to run, or on unmount.
+   */
+  onRunPending?: (pending: boolean) => void;
 }
 
 /**
@@ -101,19 +108,6 @@ const NODE_ROW_CAP = 5000;
 
 /** The canvas's own debounce when the CQL recalc is off. */
 const DEFAULT_RECALC_MS = 800;
-
-/**
- * How long a View that reads the MeasureReports waits for an evaluation that is in flight before it
- * runs anyway and answers for itself (owner batch 3, 2026-12-04).
- *
- * The wait exists so a load cannot flash a false `measure_reports_missing` (owner batch 2): the
- * evaluation publishes in ~16 s on the cms125 example, measured. But a wait with no floor is a
- * promise that can never be kept — an evaluation whose request is never answered (a dropped worker
- * message, a dead engine) would leave the View waiting forever and say "Not run yet." instead of
- * the truth. After this long the run happens regardless: if the reports really are absent the
- * notice says exactly that, and if the evaluation was merely slow it has published by then.
- */
-const REPORTS_WAIT_MS = 60_000;
 
 /** The document as text (the pane's source of truth); a persisted `compose: 1` document is read through the migration. */
 function documentTextOf(resource: Record<string, unknown> | null | undefined): string {
@@ -140,6 +134,7 @@ export function ComposerPane({
   onJsonOpened,
   run,
   onRunResult,
+  onRunPending,
 }: ComposerPaneProps) {
   const pane = useRef<ComposePaneHandle | null>(null);
 
@@ -250,8 +245,6 @@ export function ComposerPane({
   const busy = useRef(false);
   /** A change that arrived while a run was in flight: one more run follows, never a dropped edit. */
   const pending = useRef(false);
-  /** The report wait has run out (see `REPORTS_WAIT_MS`): the node runs and answers for itself. */
-  const [reportsWaitExpired, setReportsWaitExpired] = useState(false);
 
   const unavailable = composeUnavailable ?? (connected ? "Views and Queries run in the browser. They are not available while the Cleanroom is connected to a server." : null);
   const canRun = doc !== null && doc.nodes.length > 0 && unavailable === null;
@@ -275,32 +268,48 @@ export function ComposerPane({
   }, [doc, activeIndex]);
 
   useEffect(() => {
-    if (!canRun) return;
+    if (!canRun) {
+      // Nothing to run: no run is pending, so the console is the CQL evaluation's again.
+      onRunPending?.(false);
+      return;
+    }
     // The false error, removed at its root (owner batch 2, 2026-12-04): a View over the MeasureReports
     // was scheduled (and queued behind the CQL evaluation) before the evaluation could publish them,
     // so every example load flashed `measure_reports_missing` and then ran again with the rows. The
     // report-readiness signal is the App's (`reportsPending`); when it clears this effect re-fires and
     // the ONE run that happens is against the real reports — or against none, when the evaluation
     // produced none, and then the error it shows is true.
-    if (reportsPending && targetReadsMeasureReports && !reportsWaitExpired) {
-      // The wait has a floor (REPORTS_WAIT_MS): reports that never arrive must not silence the node.
-      const t = setTimeout(() => setReportsWaitExpired(true), REPORTS_WAIT_MS);
-      return () => clearTimeout(t);
+    //
+    // Owner batch 3 (2026-12-04): the SAME window is what the console must not fill with the CQL
+    // evaluation's rows — a node run is queued (below) or waiting for those reports (the branch
+    // above), so the App is told either way and shows this node, not the evaluation, until it lands.
+    if (reportsPending && targetReadsMeasureReports) {
+      onRunPending?.(true);
+      return;
     }
-    // The reports have arrived (or the wait expired): the next wait starts from zero.
-    if (!reportsPending && reportsWaitExpired) setReportsWaitExpired(false);
     setPhase("scheduled");
+    onRunPending?.(true);
     const t = setTimeout(() => void runRef.current(), delay);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     // `stale` is a dependency in its own right: when the data outgrows the reports, the node re-runs and the warning shows.
-  }, [docJson, measureReportsJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay, reportsPending, targetReadsMeasureReports, reportsWaitExpired]);
+  }, [docJson, measureReportsJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay, reportsPending, targetReadsMeasureReports]);
+
+  // A pane that goes away (its tab closed) leaves no run behind to wait for.
+  useEffect(() => () => onRunPending?.(false), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function runNow(): Promise<void> {
-    if (!doc || unavailable !== null) return;
+    if (!doc || unavailable !== null) {
+      // Nothing will run: no run is pending.
+      onRunPending?.(false);
+      return;
+    }
     const index = targetRef.current?.index ?? doc.nodes.length - 1;
     const node = doc.nodes[index];
-    if (!node) return;
+    if (!node) {
+      onRunPending?.(false);
+      return;
+    }
     if (busy.current) {
       // Served in order: this request runs when the one in flight has landed.
       pending.current = true;
@@ -354,11 +363,15 @@ export function ComposerPane({
     busy.current = false;
     onBusy?.(false);
     if (pending.current) {
+      // An edit arrived while this run was in flight: one more run follows, so a run is STILL
+      // pending and the console keeps showing this node.
       pending.current = false;
       setPhase("scheduled");
       setTimeout(() => void runRef.current(), 0);
     } else {
       setPhase("idle");
+      // The result has landed: the console may go back to whichever ran last.
+      onRunPending?.(false);
     }
   }
 

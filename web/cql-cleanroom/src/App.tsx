@@ -95,6 +95,7 @@ import {
 } from "./lib/canvas";
 import type { NavItem, NavSectionId } from "./lib/navSections";
 import { buildDerivedView } from "./lib/viewDerivation";
+import { consoleRunKind, pendingRunEnvelope } from "./lib/consoleDisplay";
 import { isComposeDocument, newComposeView } from "../../shared/compose/composeDocument";
 import type { RunEnvelope } from "@fhir4ds/compose-ui";
 import type { RunEntry, WorkspaceViewDefEntry } from "./state/workspace";
@@ -462,6 +463,18 @@ export default function App() {
    */
   const [composeRun, setComposeRun] = useState<RunEnvelope>(EMPTY_COMPOSE_RUN);
   const [lastRunKind, setLastRunKind] = useState<"cql" | "node">("cql");
+  /**
+   * Owner batch 3 (2026-12-04) — "why does it flash the measure results still?".
+   *
+   * A load runs the CQL evaluation AND the open View/Query. The evaluation's result landed first, so
+   * the console rendered the measure's own table, and a moment later the node's rows replaced it: two
+   * visible states for one load. The composer now says when a run for the open node is queued, waiting
+   * for those reports, or in flight (`onRunPending`), and for that whole window the console shows the
+   * NODE — never the evaluation. The evaluation's result still exists for the Views to read (it is
+   * `evalResult`; only its DISPLAY waits), and when the node's run lands the console is one settled
+   * state. If no node runs (no View/Query open), the evaluation is rendered once, as before.
+   */
+  const [nodeRunPending, setNodeRunPending] = useState(false);
   // Parameter values are GLOBAL (v7): keyed by CQL parameter name, not
   // by measure — the declarations belong to the primary library.
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
@@ -4470,10 +4483,16 @@ export default function App() {
    * (`lib/canvas.ts:viewResourceOfNode`), applied to the RUN's node: the table on
    * screen belongs to that run, so the hint must describe the same View.
    */
+  /**
+   * Owner batch 3: what the console SHOWS. While a run for the open node is pending the node owns
+   * the console even before its first result lands — one load, one settled result (see
+   * `nodeRunPending`).
+   */
+  const consoleKind = consoleRunKind(lastRunKind, nodeRunPending);
   const consoleNodeLabel = composeRun.rowsFrom?.label ?? composeRun.status?.node?.label ?? null;
   const consoleVdResource = useMemo(
-    () => (lastRunKind === "node" ? viewResourceOfNode(canvasDocument(canvasOf(viewDefs)), consoleNodeLabel) : null),
-    [lastRunKind, viewDefs, consoleNodeLabel],
+    () => (consoleKind === "node" ? viewResourceOfNode(canvasDocument(canvasOf(viewDefs)), consoleNodeLabel) : null),
+    [consoleKind, viewDefs, consoleNodeLabel],
   );
   const consoleNode = (
     <ResultsConsole
@@ -4502,8 +4521,10 @@ export default function App() {
       displayRun={displayRun}
       onSelectRun={setSelectedRunId}
       onManualRun={appendManualRun}
-      nodeRun={composeRun}
-      lastRunKind={lastRunKind}
+      // Owner batch 3: `running` is honest through the whole wait — queued, waiting for the session's
+      // reports, or in flight — so the status line's `data-running` never claims the node is idle.
+      nodeRun={nodeRunPending ? pendingRunEnvelope(composeRun) : composeRun}
+      lastRunKind={consoleKind}
       vdResource={consoleVdResource}
       verifyCompare={verifyCompare}
       compareStale={compareStale}
@@ -5271,6 +5292,7 @@ export default function App() {
               }
               composeRun={composeRun}
               onComposeRun={onComposeRun}
+              onComposeRunPending={setNodeRunPending}
               measureReports={lastReports}
               reportsPending={reportsPending || exampleLoading}
               resourceTypeCounts={datasetTypeRows}

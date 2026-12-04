@@ -2481,6 +2481,8 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
   });
 });
 
+/* ---------- Owner batch 3 (2026-12-04): "+" adds ONE node; the tab names the node; one settled result ---------- */
+
 /**
  * 55. Owner batch 3, defect 3 — "why does adding a query automatically add reports and patients views?".
  *
@@ -2564,4 +2566,84 @@ test("56: the main area's tab is named after the node it shows, and follows a re
   await expect(tabName).toHaveText("reports");
   await entryTab(page).click();
   await expect(tabName).toHaveText(ENTRY);
+});
+
+/**
+ * 57. Owner batch 3, defect 1 — "why does it flash the measure results still?".
+ *
+ * Measured before the fix (a load with a View already open): the CQL evaluation's rows painted at
+ * 25803 ms (a 10-row measure table), and the View's 62 rows replaced them at 27949 ms — two visible
+ * states. The console now shows the node for the whole wait (queued, waiting for the reports, in
+ * flight), so one load settles ONE result. A MutatationObserver records every state of the console's
+ * Results area through the load, with timestamps, so the assertion can NAME what was seen.
+ */
+test("57: a load settles ONE result — the console never shows the measure's rows first, then the View's (owner batch 3, 2026-12-04)", async ({ page }) => {
+  test.setTimeout(600_000);
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __loadStates?: Array<{ at: number; evalRows: number | null; nodeRows: number | null; line: string | null; note: string | null }>;
+      __loadMark?: number;
+    };
+    w.__loadStates = [];
+    const t0 = performance.now();
+    const state = () => {
+      const panel = document.querySelector('[data-testid="console-panel-results"]');
+      const evalTable = panel?.querySelector('[data-testid="results-table"]') ?? null;
+      const nodeTable = document.querySelector('[data-testid="console-node-results"] [data-testid="output-table"]') ?? null;
+      const rows = (el: Element | null) => (el ? el.querySelectorAll("tbody tr").length : null);
+      const record = {
+        at: Math.round(performance.now() - t0),
+        evalRows: rows(evalTable),
+        nodeRows: rows(nodeTable),
+        line: document.querySelector('[data-testid="compose-status-line"]')?.textContent ?? null,
+        note: document.querySelector(".status-note")?.textContent ?? null,
+      };
+      const last = w.__loadStates![w.__loadStates!.length - 1];
+      if (last && last.evalRows === record.evalRows && last.nodeRows === record.nodeRows && last.line === record.line && last.note === record.note) return;
+      w.__loadStates!.push(record);
+    };
+    const start = () => {
+      state();
+      new MutationObserver(state).observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+      setInterval(state, 25);
+    };
+    if (document.documentElement) start();
+    else document.addEventListener("DOMContentLoaded", start, { once: true });
+  });
+  await page.goto("/?example=cms125-workspace");
+  await page.waitForSelector(".version-badge", { timeout: 240_000 });
+  await page.waitForFunction(() => (document.querySelector(".status-note")?.textContent ?? "").includes("loaded example"), undefined, { timeout: 90_000 });
+  await openViewsDrawer(page);
+  await tab(page, "MeasureReportPopulations").click();
+  await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+  await page.waitForTimeout(1_000);
+  // Everything from HERE on is the load under test: a second example, with the View open.
+  await page.evaluate(() => {
+    (window as unknown as { __loadMark: number }).__loadMark = Math.round(performance.now());
+  });
+  await page.click('[data-testid="file-menu"]');
+  await page.hover('[data-testid="file-recent"]');
+  await page.click('[data-testid="example-workspace-cms69-workspace"]');
+  await expect(tableRows(page)).toHaveCount(62, { timeout: STEP_TIMEOUT });
+  await page.waitForTimeout(3_000);
+
+  type LoadState = { at: number; evalRows: number | null; nodeRows: number | null; line: string | null; note: string | null };
+  const { states, mark } = await page.evaluate(() => {
+    const w = window as unknown as { __loadStates: Array<{ at: number }>; __loadMark: number };
+    return { states: w.__loadStates, mark: w.__loadMark };
+  }) as unknown as { states: LoadState[]; mark: number };
+  const timeline = states
+    .map((s) => `${s.at}ms eval=${s.evalRows ?? "-"} node=${s.nodeRows ?? "-"} ${s.line ? `"${s.line}"` : ""}`)
+    .join("\n");
+  // 1) The measure table is never on screen while this composition is open — not before the load,
+  //    not during it (the flash the owner reported).
+  const evalStates = states.filter((s) => s.evalRows !== null);
+  expect(evalStates, `the console rendered the evaluation's table:\n${timeline}`).toEqual([]);
+  // 2) After the load begins, exactly ONE settled populated result — the new measure's rows.
+  const settled = states.filter((s) => s.at >= mark && s.nodeRows !== null && s.nodeRows > 0);
+  const settlements = states.filter((s, i) => s.at >= mark && s.nodeRows !== null && s.nodeRows > 0 && (states[i - 1]?.nodeRows ?? 0) === 0);
+  expect(settled.map((s) => s.nodeRows), `the console's populated states after the load:\n${timeline}`).toContain(62);
+  expect(settlements.length, `more than one settled result after the load (${settlements.map((s) => `${s.at}ms:${s.nodeRows}`).join(", ")}):\n${timeline}`).toBe(1);
+  // 3) And the node owns the console, named by its own status line.
+  expect(settled[settled.length - 1].line, `the settled status line:\n${timeline}`).toMatch(/^View MeasureReportPopulations · 62 rows · ran [\d.]+ s$/);
 });

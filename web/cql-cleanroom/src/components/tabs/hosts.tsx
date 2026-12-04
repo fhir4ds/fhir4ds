@@ -73,6 +73,8 @@ export interface TabHostProps {
   /** R30: the last node run (held by the App, rendered by the console) and where a new one is reported. */
   composeRun?: RunEnvelope | null;
   onComposeRun?: (envelope: RunEnvelope) => void;
+  /** Owner batch 3: a run for the open node is queued/waiting/in flight (the console shows the node, not the evaluation). */
+  onComposeRunPending?: (pending: boolean) => void;
   /** Why composition is unavailable on this build, when it is. */
   composeUnavailable?: string | null;
 }
@@ -145,6 +147,7 @@ export function TabHost(p: TabHostProps) {
           onJsonOpened={p.onSqlQueryJsonOpened}
           run={p.composeRun ?? EMPTY_ENVELOPE}
           onRunResult={(env) => p.onComposeRun?.(env)}
+          onRunPending={p.onComposeRunPending}
         />
       );
     }
