@@ -1252,20 +1252,14 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect.poll(focused).toBe("sqlquery-add-view");
     await page.keyboard.press("ArrowDown");
     await expect.poll(focused).toBe("sqlquery-add-query");
-    // The third item is "Add Query from Library…" (R19's codec, shared), the fourth
-    // "Import View .json…" (the drawer's old "▾", folded in on 2026-12-04); the list wraps around.
-    await page.keyboard.press("ArrowDown");
-    await expect.poll(focused).toBe("sqlquery-add-query-library");
-    await page.keyboard.press("ArrowDown");
-    await expect.poll(focused).toBe("sqlquery-add-view-import");
+    // "+" adds only: View… and Query… — the list wraps around (owner batch 2, 2026-12-04).
     await page.keyboard.press("ArrowDown");
     await expect.poll(focused).toBe("sqlquery-add-view");
     await page.keyboard.press("ArrowUp");
-    await expect.poll(focused).toBe("sqlquery-add-view-import");
-    await page.keyboard.press("ArrowUp");
-    await expect.poll(focused).toBe("sqlquery-add-query-library");
-    await page.keyboard.press("ArrowUp");
     await expect.poll(focused).toBe("sqlquery-add-query");
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(focused).toBe("sqlquery-add-view");
+    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("sqlquery-add-menu")).toHaveCount(0);
     await expect(page.getByTestId("sqlquery-tab-query-query1")).toHaveAttribute("aria-selected", "true");
@@ -1607,20 +1601,24 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(page.getByTestId("compose-view-label")).toHaveValue(ENTRY);
   });
 
-  test("39: I add a Query from the drawer's + menu — it opens on its JSON, and the Library I paste there becomes the Query (R24, R19's codec)", async ({ page }) => {
+  test("39: I add a Query from a Library behind the drawer's import caret — it opens on its JSON, and the Library I paste there becomes the Query (R24, R19's codec; caret: owner batch 2)", async ({ page }) => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     await expect.poll(async () => status(page, "execute"), { timeout: STEP_TIMEOUT }).toBe("ok");
-    // The menu sits in the Views drawer (R26: the drawer's ONE add control — the old rail's
-    // + / +SQL pair is gone, so there is no second "add View" button beside it).
+    // The controls sit in the Views drawer (R26: the old rail's + / +SQL pair is gone; owner
+    // batch 2 split what is left into "+ adds" and "▾ imports").
     await expect(page.getByTestId("nav-add-views")).toHaveCount(0);
     await expect(page.getByTestId("nav-add-sqlquery")).toHaveCount(0);
     await expect(page.getByTestId("sqlquery-add")).toBeVisible();
     await page.getByTestId("sqlquery-add").click();
     await expect(page.getByTestId("sqlquery-add-view")).toBeVisible();
     await expect(page.getByTestId("sqlquery-add-query")).toBeVisible();
+    // "Add Query from Library…" is an import now: it lives behind the caret beside "+" (owner batch 2).
+    await expect(page.getByTestId("sqlquery-add-query-library")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await page.getByTestId("sqlquery-import").click();
     await page.getByTestId("sqlquery-add-query-library").click();
-    await expect(page.getByTestId("sqlquery-add-menu")).toHaveCount(0);
+    await expect(page.getByTestId("sqlquery-import-menu")).toHaveCount(0);
     await expect(page.getByTestId("sqlquery-tab-query-query1")).toHaveAttribute("aria-selected", "true");
     // … opened on its JSON view.
     await expect(page.getByTestId("compose-mode-json")).toHaveAttribute("aria-pressed", "true");
@@ -2230,6 +2228,87 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
       )
       .toBe(true);
     await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: STEP_TIMEOUT });
+  });
+
+  /**
+   * Owner batch 2, fix 2 (2026-12-04): "for the + button, this should be to add views/queries. there
+   * should be a carat button like the other sections for importing."
+   */
+  test("53: '+' adds Views and Queries only, and the caret beside it imports — each with its own menu, keyboard and one tab stop (owner batch 2, 2026-12-04)", async ({ page }) => {
+    test.setTimeout(600_000);
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    await expect.poll(async () => status(page, "execute"), { timeout: STEP_TIMEOUT }).toBe("ok");
+    const add = page.getByTestId("sqlquery-add");
+    const caret = page.getByTestId("sqlquery-import");
+    await expect(add).toBeVisible();
+    // Both controls sit on ONE line in the drawer's toolbar, and the caret looks like the other
+    // sections' import carets (24×24, the same border, the same ▾).
+    const boxes = await Promise.all([add.boundingBox(), caret.boundingBox()]);
+    expect(Math.abs((boxes[0] as { y: number }).y - (boxes[1] as { y: number }).y)).toBeLessThan(2);
+    await expect(caret).toHaveText("▾");
+    const measured = await caret.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { w: s.width, h: s.height, border: s.borderTopColor };
+    });
+    expect(measured).toMatchObject({ w: "24px", h: "24px", border: "rgb(35, 42, 53)" });
+    // One tab stop each: both are real, enabled buttons; the "+" keeps its accessible name.
+    await expect(add).toHaveAttribute("aria-label", "Add a View or a Query");
+    await expect(caret).toHaveAttribute("aria-label", "Import a View, or add a Query from a Library");
+
+    // "+" opens EXACTLY two items — View… and Query… (no import, no Library).
+    await add.click();
+    const addMenu = page.getByTestId("sqlquery-add-menu");
+    await expect(addMenu).toBeVisible();
+    await expect(addMenu.getByRole("menuitem")).toHaveCount(2);
+    // The two items, by accessible name (the hint is a second line of the same item).
+    await expect(addMenu.getByRole("menuitem", { name: /^View…/ })).toHaveCount(1);
+    await expect(addMenu.getByRole("menuitem", { name: /^Query…/ })).toHaveCount(1);
+    await expect(page.getByTestId("sqlquery-add-query-library")).toHaveCount(0);
+    await expect(page.getByTestId("sqlquery-add-view-import")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(addMenu).toHaveCount(0);
+
+    // The caret opens the imports.
+    await caret.click();
+    const importMenu = page.getByTestId("sqlquery-import-menu");
+    await expect(importMenu).toBeVisible();
+    await expect(importMenu.getByRole("menuitem")).toHaveCount(2);
+    await expect(importMenu.getByRole("menuitem", { name: /^Import View \.json…/ })).toHaveCount(1);
+    await expect(importMenu.getByRole("menuitem", { name: /^Add Query from Library…/ })).toHaveCount(1);
+    // The menu is a portal beside its own anchor (the caret), not inside the drawer's clip.
+    const cb = (await caret.boundingBox())!;
+    const mb = (await importMenu.boundingBox())!;
+    expect(mb.y).toBeGreaterThanOrEqual(cb.y + cb.height - 1);
+    await page.keyboard.press("Escape");
+    await expect(importMenu).toHaveCount(0);
+    await expect(caret).toBeFocused();
+
+    // Keyboard, both paths: Enter opens, focus lands on the first item, arrows cycle, Esc returns.
+    await add.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("sqlquery-add-view")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("sqlquery-add-query")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("sqlquery-add-view")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(add).toBeFocused();
+    await caret.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("sqlquery-add-view-import")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("sqlquery-add-query-library")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(caret).toBeFocused();
+    // Enter on an item does what it says: "Add Query from Library…" adds a Query on its JSON view.
+    await caret.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("sqlquery-import-menu")).toHaveCount(0);
+    await expect(page.getByTestId("sqlquery-tab-query-query1")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("compose-mode-json")).toHaveAttribute("aria-pressed", "true");
   });
 
 });

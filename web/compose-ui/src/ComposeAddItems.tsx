@@ -28,8 +28,12 @@ export const COMPOSE_ADD_CHOICES: ReadonlyArray<ComposeAddChoice> = [
 
 /**
  * The three menu items. The caller owns the open state: it hands the menu's
- * close (chosen = the menu goes and focus returns to "+"), the test ids, and
- * the ref the first item gets (the anchor hook focuses it on open).
+ * close (chosen = the menu goes and focus returns to its anchor), the test ids,
+ * and the ref the first item gets (the anchor hook focuses it on open).
+ *
+ * `kinds` narrows the list without forking it (the CQL Cleanroom's "+" adds
+ * Views and Queries only — its imports live behind the drawer's own caret,
+ * owner batch 2 2026-12-04; the viewing room still shows all three).
  */
 export function ComposeAddItems({
   ids,
@@ -37,6 +41,7 @@ export function ComposeAddItems({
   hintClassName,
   firstItemRef,
   disabled = false,
+  kinds,
   onChoose,
 }: {
   /** A test id per kind, e.g. `{ view: "compose-add-view", … }`. */
@@ -45,11 +50,14 @@ export function ComposeAddItems({
   hintClassName: string;
   firstItemRef?: React.Ref<HTMLButtonElement>;
   disabled?: boolean;
+  /** The choices to render, in `COMPOSE_ADD_CHOICES` order (default: all of them). */
+  kinds?: ReadonlyArray<ComposeAddKind>;
   onChoose: (kind: ComposeAddKind) => void;
 }) {
+  const shown = COMPOSE_ADD_CHOICES.filter((choice) => !kinds || kinds.includes(choice.kind));
   return (
     <>
-      {COMPOSE_ADD_CHOICES.map((choice, i) => (
+      {shown.map((choice, i) => (
         <button
           key={choice.kind}
           type="button"

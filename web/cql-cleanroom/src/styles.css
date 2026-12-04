@@ -2280,7 +2280,38 @@ button.link-button {
 
 .sqlquery-add-root {
   display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
+}
+
+/* The Views drawer's TWO controls (owner batch 2, 2026-12-04): "+" adds a View or a
+   Query; the caret imports. The caret wears the SAME look as every other rail
+   section's import caret (`.nav-actions .dropdown-menu > button`), so the two sit
+   together as one control pair on one line. */
+.nav-import-caret,
+.nav-actions .dropdown-menu > button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: #1d232e;
+  border: 1px solid #232a35;
+  border-radius: 6px;
+  color: #aab4c3;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.nav-import-caret:hover,
+.nav-actions .dropdown-menu > button:hover {
+  color: #e6ebf2;
+  border-color: #3b82f6;
+}
+
+.nav-import-caret:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: 1px;
 }
 
 /* The "+" menu renders through a portal, fixed to the viewport: nothing above it in the DOM clips it. */
