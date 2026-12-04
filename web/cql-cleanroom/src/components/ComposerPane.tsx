@@ -51,7 +51,7 @@ import type { NodeRef } from "../../../shared/compose/composeStatus";
 import { thrownRun } from "../../../shared/compose/composeReport";
 import { runComposerNode } from "../lib/composeRun";
 import { composeActiveLabel } from "../lib/navSections";
-import { MEASURE_REPORT_TYPE, readTargetOf, readValueOf, readsChoices } from "../lib/readsChoice";
+import { MEASURE_REPORT_READ, MEASURE_REPORT_TYPE, readTargetOf, readValueOf, readsChoices } from "../lib/readsChoice";
 import { viewResourceOfNode } from "../lib/canvas";
 import { workerRequest } from "./BootOverlay";
 import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
@@ -61,6 +61,11 @@ export interface ComposerPaneProps {
   entry: { id: string; resource: Record<string, unknown>; activeNode?: string };
   /** The session's MeasureReports — what a `measureReports` View reads. */
   measureReports: Array<Record<string, unknown>> | null;
+  /**
+   * A CQL evaluation is armed or in flight, so those reports are about to be replaced. A View
+   * that reads them must not run yet (owner batch 2, 2026-12-04 — see the run effect).
+   */
+  reportsPending?: boolean;
   /** The loaded data's resource types, with how many of each — the View's "reads" choices. */
   resourceTypeCounts?: Array<{ type: string; count: number }>;
   /** Where those reports came from; null when the measure was never evaluated. */
@@ -109,6 +114,7 @@ const kindsOf = (doc: ComposeDocument) => doc.nodes.map((n) => (isQueryNode(n) ?
 export function ComposerPane({
   entry,
   measureReports,
+  reportsPending = false,
   resourceTypeCounts = [],
   reportsProvenance,
   composeUnavailable,
@@ -241,14 +247,33 @@ export function ComposerPane({
   const runRef = useRef<() => Promise<void>>(async () => undefined);
   runRef.current = runNow;
 
+  /**
+   * The node a run would target reads its rows from the CQL's MeasureReports — the one source the
+   * session cannot have before its evaluation has run. `readValueOf` is the same rule the Reads
+   * control obeys (one concept, one place), so the gate cannot drift from what the View reads.
+   */
+  const targetReadsMeasureReports = useMemo(() => {
+    if (!doc) return false;
+    const at = activeIndex >= 0 ? activeIndex : doc.nodes.length - 1;
+    const node = doc.nodes[at];
+    return !!node && isViewNode(node) && readValueOf(node) === MEASURE_REPORT_READ;
+  }, [doc, activeIndex]);
+
   useEffect(() => {
     if (!canRun) return;
+    // The false error, removed at its root (owner batch 2, 2026-12-04): a View over the MeasureReports
+    // was scheduled (and queued behind the CQL evaluation) before the evaluation could publish them,
+    // so every example load flashed `measure_reports_missing` and then ran again with the rows. The
+    // report-readiness signal is the App's (`reportsPending`); when it clears this effect re-fires and
+    // the ONE run that happens is against the real reports — or against none, when the evaluation
+    // produced none, and then the error it shows is true.
+    if (reportsPending && targetReadsMeasureReports) return;
     setPhase("scheduled");
     const t = setTimeout(() => void runRef.current(), delay);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     // `stale` is a dependency in its own right: when the data outgrows the reports, the node re-runs and the warning shows.
-  }, [docJson, measureReportsJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay]);
+  }, [docJson, measureReportsJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay, reportsPending, targetReadsMeasureReports]);
 
   async function runNow(): Promise<void> {
     if (!doc || unavailable !== null) return;

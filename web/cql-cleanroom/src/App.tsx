@@ -635,6 +635,20 @@ export default function App() {
   const [lastReports, setLastReports] = useState<
     Array<Record<string, unknown>> | null
   >(null);
+  /**
+   * A CQL evaluation is armed or in flight, so the session's MeasureReports are about to be
+   * replaced. A View or Query that reads them must wait for that (owner batch 2, 2026-12-04:
+   * its run could only answer `measure_reports_missing` — the false error that flashed on
+   * every example load, before the real rows arrived). Set when the heartbeat arms, cleared
+   * when the evaluation has PUBLISHED its reports (or when no evaluation is armed at all).
+   */
+  const [reportsPending, setReportsPending] = useState(false);
+  /**
+   * An example package is being fetched/parsed. Between the click and the state swap the session has
+   * neither the OLD reports (cleared) nor the new ones, so a report-reading View must wait — the same
+   * gate as `reportsPending`, for the same reason (owner batch 2, 2026-12-04).
+   */
+  const [exampleLoading, setExampleLoading] = useState(false);
   // Where those reports came from: when they were produced and the inputs
   // that produced them, so a SQLQuery composition can say its MeasureReports
   // are older than the CQL (absent → the run fails; stale → a banner).
@@ -1126,6 +1140,22 @@ export default function App() {
   // dataset.ndjson) is RETIRED.
   const loadExample = async (example: string) => {
     exampleBootRef.current = true;
+    // The reports belong to the inputs that produced them. An example REPLACES those inputs, so
+    // keeping the previous example's reports would let a View answer with the old workspace's
+    // rows before the new evaluation lands (the "some rows, then the final rows" half of the
+    // owner's load flash, 2026-12-04). Cleared here, republished by the evaluation that follows.
+    setSessionReports(null);
+    setExampleLoading(true);
+    // What the console SHOWS belongs to the inputs that produced it. An example replaces every one
+    // of them, so the previous measure's rows must not sit under the new one while its evaluation
+    // runs (the "some rows, then the final rows" half of the owner's load flash — and, worse, they
+    // were another measure's answers). Same clearing as a workspace reset.
+    setComposeRun(EMPTY_COMPOSE_RUN);
+    setLastRunKind("cql");
+    setEvalResult(null);
+    setRunHistory([]);
+    setCurrentRun(null);
+    setSelectedRunId(null);
     // S26: example loads REPLACE the workspace — land in TEXT view with
     // the console heartbeat (cells view may be open from the prior
     // library; showcase content is read-heavy).
@@ -1221,6 +1251,9 @@ export default function App() {
       // suppressed auto-split on every later library open (cells view
       // rendered empty with no run output).
       exampleBootRef.current = false;
+      // The workspace is swapped (or the load failed and said so): the readiness gate is the
+      // evaluation's again, so a failed load still lets the View run and report the truth.
+      setExampleLoading(false);
     }
   };
 
@@ -2132,6 +2165,7 @@ export default function App() {
       } finally {
         evalBusyRef.current = false;
         setEvaluating(false);
+        setReportsPending(false);
       }
       return;
     }
@@ -2254,6 +2288,7 @@ export default function App() {
     } finally {
       evalBusyRef.current = false;
       setEvaluating(false);
+      setReportsPending(false);
     }
   };
 
@@ -2262,7 +2297,10 @@ export default function App() {
   // Evaluate — a first run that fails on a missing parameter still arms
   // (the effect re-fires when the parameter fills) so results auto-heal.
   useEffect(() => {
-    if (!canAutoEval || recalcSeconds <= 0) return;
+    if (!canAutoEval || recalcSeconds <= 0) {
+      setReportsPending(false);
+      return;
+    }
     // S23-2 (PLAN §8): cell mode renders results inline per cell ONLY —
     // suppress the heartbeat while the cell view is open (manual console
     // runs return after switching back to text).
@@ -2270,7 +2308,16 @@ export default function App() {
     // HOST tabs (measure/expected/valueset…) the cells view is hidden
     // and the measure surface NEEDS its heartbeat (MR/Funnel starve
     // otherwise on a fresh boot that auto-cellified).
-    if (cellsViewActiveRef.current && activeTabIsLibrary) return;
+    if (cellsViewActiveRef.current && activeTabIsLibrary) {
+      setReportsPending(false);
+      return;
+    }
+    // A CQL evaluation is now EXPECTED. A View or Query that reads the MeasureReports must not run
+    // (and must not queue behind the evaluation) until it has them: that run could only answer
+    // `measure_reports_missing`, which is a flash of a false error on every load (owner batch 2,
+    // 2026-12-04). The composer is told, and runs once when this clears — after the reports land,
+    // or after a failed evaluation, where the error it shows is then the TRUE one.
+    setReportsPending(true);
     let t: ReturnType<typeof setTimeout>;
     const fire = () => {
       t = setTimeout(() => {
@@ -5201,6 +5248,7 @@ export default function App() {
               composeRun={composeRun}
               onComposeRun={onComposeRun}
               measureReports={lastReports}
+              reportsPending={reportsPending || exampleLoading}
               resourceTypeCounts={datasetTypeRows}
               reportsProvenance={reportsProvenanceForCompose}
               composeUnavailable={composeUnavailable}

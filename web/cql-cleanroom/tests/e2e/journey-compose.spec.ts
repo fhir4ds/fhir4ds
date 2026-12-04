@@ -2174,6 +2174,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     expect(deps.map((d) => d.label)).not.toContain("Patient");
     await page.keyboard.press("Escape");
   });
+
   /**
    * Owner batch 2, fix 1 (2026-12-04): "It currently lists both a dataset resource type MeasureReport
    * and MeasureReports (CQL output). That is one concept to the user."
@@ -2311,4 +2312,64 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(page.getByTestId("compose-mode-json")).toHaveAttribute("aria-pressed", "true");
   });
 
+  /**
+   * Owner batch 2, fix 3 (2026-12-04): "the results area briefly flashes an error, then some rows,
+   * then the final rows."
+   *
+   * Two root causes, both fixed at the source: a View over the CQL's MeasureReports was scheduled
+   * (and queued BEHIND the evaluation) before the evaluation could publish them — the false
+   * `measure_reports_missing`; and an example load kept the previous inputs' reports and the
+   * previous run's rows, so the table showed them and then re-ran. This journey watches every DOM
+   * mutation of the load: no error text at any point, and exactly ONE settled run.
+   */
+  test("54: loading the cms125 example shows no error and exactly one settled run — the rows never appear twice (owner batch 2, 2026-12-04)", async ({ page }) => {
+    test.setTimeout(600_000);
+    // Record EVERY state the results area takes during the load, from before the app boots.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __loadFlash: { alerts: string[]; notices: string[]; seqs: string[]; rowCounts: number[] } };
+      w.__loadFlash = { alerts: [], notices: [], seqs: [], rowCounts: [] };
+      const once = (list: string[], value: string) => {
+        if (value && !list.includes(value)) list.push(value);
+      };
+      const record = () => {
+        const flash = w.__loadFlash;
+        for (const el of document.querySelectorAll('[role="alert"]')) {
+          once(flash.alerts, (el.textContent ?? "").replace(/\s+/g, " ").trim());
+        }
+        for (const el of document.querySelectorAll('[data-testid="compose-notice"]')) {
+          once(flash.notices, (el.textContent ?? "").replace(/\s+/g, " ").trim());
+        }
+        const status = document.querySelector('[data-testid="compose-status"]');
+        once(flash.seqs, status?.getAttribute("data-run-seq") ?? "");
+        const rows = document.querySelectorAll('[data-testid="output-table"] tbody tr').length;
+        if (flash.rowCounts.at(-1) !== rows) flash.rowCounts.push(rows);
+      };
+      const start = () => {
+        record();
+        new MutationObserver(record).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      };
+      if (document.documentElement) start();
+      else document.addEventListener("DOMContentLoaded", start, { once: true });
+    });
+    await page.goto("/?example=cms125-workspace");
+    await page.waitForSelector(".version-badge", { timeout: 240_000 });
+    await page.waitForFunction(() => (document.querySelector(".status-note")?.textContent ?? "").includes("loaded example"), undefined, { timeout: 60_000 });
+    // The CQL heartbeat runs the library (text view), the View opens alongside it, and the View's
+    // first run must wait for those reports instead of reporting them missing.
+    await page.click('[data-testid="cell-view-toggle"]');
+    await openViewsDrawer(page);
+    await tab(page, "MeasureReportPopulations").click();
+    await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+    await page.waitForTimeout(3_000);
+
+    const flash = await page.evaluate(() => (window as unknown as { __loadFlash: { alerts: string[]; notices: string[]; seqs: string[]; rowCounts: number[] } }).__loadFlash);
+    // No error text at any point in the load window — not in the composer's notice block, and not
+    // in any live region.
+    expect(flash.notices).toEqual([]);
+    expect(flash.alerts.filter((t) => /error|failed|could not|not available|missing/i.test(t))).toEqual([]);
+    // ONE run: the View ran exactly once (seq 1) and never ran again over a different row count.
+    expect(flash.seqs.filter((s) => s && s !== "0")).toEqual(["1"]);
+    expect(flash.rowCounts[flash.rowCounts.length - 1]).toBe(66);
+    expect(flash.rowCounts.filter((n) => n === 66)).toHaveLength(1);
+  });
 });

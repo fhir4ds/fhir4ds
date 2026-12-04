@@ -53,6 +53,8 @@ export interface TabHostProps {
   onPatientSaved?: (pid: string) => void;
   /* view: the shared composer pane over the workspace's canvas */
   measureReports: Array<Record<string, unknown>> | null;
+  /** The session's MeasureReports are about to be replaced by a CQL evaluation (a report-reading View waits). */
+  reportsPending?: boolean;
   /** The loaded data's resource types with counts — what a View's "reads" dropdown offers. */
   resourceTypeCounts?: Array<{ type: string; count: number }>;
   /* REORG 6e: settings recalc delay passed through to the view. */
@@ -131,6 +133,7 @@ export function TabHost(p: TabHostProps) {
         <ComposerPane
           entry={storedView}
           measureReports={p.measureReports}
+          reportsPending={p.reportsPending}
           resourceTypeCounts={p.resourceTypeCounts ?? []}
           reportsProvenance={p.reportsProvenance ?? null}
           composeUnavailable={p.composeUnavailable ?? null}
