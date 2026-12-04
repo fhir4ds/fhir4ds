@@ -206,11 +206,100 @@ async function openViewsDrawer(page: Page): Promise<void> {
   await expect(add).toBeVisible({ timeout: 15_000 });
 }
 
-/** R26: "+ → Query…" in the Views drawer builds the starter from this workspace. */
+/**
+ * Owner batch 3 (2026-12-04): "+ → Query…" adds ONE Query. The composition these
+ * journeys compose over therefore has to be built on purpose — a load brings its own View over the
+ * CQL output (the demo workspace's `reports`, an example's `MeasureReportPopulations`), and this
+ * helper adds the `patients` View and the entry Query on top of it, then opens the Query. The
+ * product no longer builds three nodes from one click.
+ */
+export const STARTER_PATIENTS = {
+  kind: "view" as const,
+  label: "patients",
+  resource: "https://example.org/ViewDefinition/patients",
+  source: "dataset" as const,
+  viewDefinition: {
+    name: "patients",
+    resource: "Patient",
+    select: [
+      {
+        column: [
+          { name: "patient_id", path: "id", type: "string" },
+          { name: "patient_ref", path: "'Patient/' + id", type: "string" },
+          { name: "family", path: "name.first().family", type: "string" },
+          { name: "birth_date", path: "birthDate", type: "date" },
+          { name: "gender", path: "gender", type: "string" },
+        ],
+      },
+    ],
+  },
+};
+/** The entry Query's SQL: one row per patient in the report, joined to who they are. */
+export const ENTRY_SQL = (reportsLabel: string) =>
+  [
+    "-- One row per patient in the report: what the measure counted, and who they are.",
+    "SELECT",
+    "    r.*,",
+    "    p.birth_date,",
+    "    p.gender",
+    `FROM ${reportsLabel} r`,
+    "LEFT JOIN patients p ON p.patient_ref = r.patient_id",
+    "ORDER BY r.patient_id",
+    "",
+  ].join("\n");
+
+/**
+ * The composition these journeys compose over: the workspace's OWN View over the CQL output (the
+ * demo workspace's `reports`, an example's `MeasureReportPopulations`) plus a `patients` View and the
+ * entry Query over both.
+ *
+ * The nodes are written through the pane's own document hook — there is no second implementation of
+ * "set the document" in the tests — and the Query's SQL names whichever View this workspace actually
+ * has for the CQL output, read from the document rather than assumed.
+ */
 async function addComposition(page: Page): Promise<void> {
   await openViewsDrawer(page);
-  await page.getByTestId("sqlquery-add").click();
-  await page.getByTestId("sqlquery-add-query").click();
+  // Picking any row opens the pane, which publishes its document hooks.
+  await page.locator('[data-testid^="sqlquery-tab-view-"]').first().click();
+  await expect(pane(page)).toBeVisible({ timeout: 15_000 });
+  // 1) Which View of THIS workspace reads the CQL output: `source` says which TABLE, `resource` which type.
+  const reportsLabel = await page.evaluate(() => {
+    const w = window as unknown as { __crComposeDocument?: () => string };
+    if (!w.__crComposeDocument) throw new Error("the pane has not published its document hooks");
+    type Node = { kind: string; label: string; source?: string; viewDefinition?: { resource?: string } };
+    const doc = JSON.parse(w.__crComposeDocument()) as { nodes: Node[] };
+    const reports = doc.nodes.find(
+      (n) => n.kind === "view" && (n.source === "measureReports" || n.viewDefinition?.resource === "MeasureReport"),
+    );
+    if (!reports) throw new Error("this workspace has no View over the CQL output to compose over");
+    return reports.label;
+  });
+  // 2) The composition's own nodes: a `patients` View and the entry Query over both, written through
+  //    the pane's document hook (there is no second implementation of "set the document" in the tests).
+  const entry = {
+    kind: "query",
+    label: ENTRY,
+    resource: `https://example.org/SQLQuery/${ENTRY}`,
+    sql: ENTRY_SQL(reportsLabel),
+    dependsOn: [reportsLabel, STARTER_PATIENTS.label],
+  };
+  await page.evaluate(
+    ({ patients, query }) => {
+      const w = window as unknown as { __crComposeSetDocument?: (next: string) => void; __crComposeDocument?: () => string };
+      if (!w.__crComposeSetDocument || !w.__crComposeDocument) {
+        throw new Error("the pane has not published its document hooks");
+      }
+      type Node = { label: string };
+      const doc = JSON.parse(w.__crComposeDocument()) as { nodes: Node[] };
+      if (!doc.nodes.some((n) => n.label === patients.label)) doc.nodes.push(patients as Node);
+      if (!doc.nodes.some((n) => n.label === query.label)) doc.nodes.push(query as Node);
+      w.__crComposeSetDocument(`${JSON.stringify(doc, null, 2)}\n`);
+    },
+    { patients: STARTER_PATIENTS, query: entry },
+  );
+  // Open the entry Query (the drawer row is where a node is chosen in this app).
+  await expect(page.getByTestId(`sqlquery-tab-query-${ENTRY}`)).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId(`sqlquery-tab-query-${ENTRY}`).click();
   await expect(pane(page)).toBeVisible({ timeout: 15_000 });
 }
 
@@ -273,7 +362,14 @@ async function setSql(page: Page, sql: string): Promise<void> {
 }
 
 test.describe("SQLQuery composition — CQL Cleanroom", () => {
-  test("1: +SQL builds the starter from the loaded workspace; 2: each view tab names its source", async ({ page }) => {
+  /**
+   * CR-1's "one click builds a starter from the workspace" is RETIRED by the owner's batch 3
+   * (2026-12-04): "+" adds one node, so the composition a journey works on is built on purpose by
+   * `addComposition` (the workspace's own View over the CQL output, a `patients` View, the Query over
+   * both). The promise CR-1 was about — a Query that joins "who is in the gap" to "who they are" —
+   * is what this journey still proves, and each drawer row still names what its View reads.
+   */
+  test("1: the composition joins the CQL's MeasureReports to the dataset's patients; 2: each row names its source", async ({ page }) => {
     await evaluatedWorkspace(page);
     await addComposition(page);
 
@@ -858,7 +954,6 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     const reported = (await reportsCount(page))!;
-
     expect(await runOn(page, "patients")).toBe("ok");
 
     // Its columns, its row count — the dataset's patients, not the report's rows.
@@ -2372,4 +2467,53 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     expect(flash.rowCounts[flash.rowCounts.length - 1]).toBe(66);
     expect(flash.rowCounts.filter((n) => n === 66)).toHaveLength(1);
   });
+});
+
+/**
+ * 55. Owner batch 3, defect 3 — "why does adding a query automatically add reports and patients views?".
+ *
+ * Adding a Query used to seed the whole starter composition (a `reports` View, a `patients` View and
+ * the Query over them) as a side effect of the first "+ → Query…", so one click grew the canvas by
+ * three nodes. Now a manual add adds EXACTLY the one node it says, and a load still brings whatever
+ * that load ships (the promise "the starter appears as before" stays — the example's own View).
+ */
+test("55: '+' adds exactly one node — no reports, no patients — and a load still brings its own Views (owner batch 3, 2026-12-04)", async ({ page }) => {
+  test.setTimeout(600_000);
+  await bootDemoReady(page, "/");
+  await openViewsDrawer(page);
+  const nodes = page.locator('[data-testid="compose-node-row"]');
+  // The demo workspace ships its own `reports` View over the CQL output. That one is the LOAD's.
+  await expect(nodes).toHaveCount(1);
+  const before = await nodes.count();
+
+  // + → View… : one more node, and it is the View that was asked for.
+  await page.getByTestId("sqlquery-add").click();
+  await page.getByTestId("sqlquery-add-view").click();
+  await expect(nodes).toHaveCount(before + 1);
+  await expect(page.getByTestId("sqlquery-tab-view-view1")).toHaveAttribute("aria-selected", "true");
+  // R28's promise for a new View is unchanged: it is seeded from the measure and reads the CQL
+  // output (one View, the derived ViewDefinition — not a second, empty one beside it).
+  await expect(page.getByTestId("sqlquery-view-source")).toHaveValue("measureReport");
+
+  // + → Query… : one more node, and only that.
+  await page.getByTestId("sqlquery-add").click();
+  await page.getByTestId("sqlquery-add-query").click();
+  await expect(nodes).toHaveCount(before + 2);
+  await expect(page.getByTestId("sqlquery-tab-query-query1")).toHaveAttribute("aria-selected", "true");
+  // The seeded pair the owner asked about is GONE: no `patients` View, and the only `reports` is the
+  // workspace's own (it was there before the click and was not added by it).
+  await expect(page.getByTestId("sqlquery-tab-view-patients")).toHaveCount(0);
+  await expect(page.getByTestId("sqlquery-tab-view-reports")).toHaveCount(1);
+  // A Query over nothing yet: it runs, on its own, with no dependencies — SELECT 1 AS one.
+  await expect(page.getByTestId("compose-dep-badges")).toHaveText(/nothing yet/);
+  await expect.poll(async () => line(page).textContent(), { timeout: STEP_TIMEOUT }).toMatch(/^Query query1 · 1 row · ran [\d.]+ s$/);
+  expect(await activeEditorText(page)).toContain("SELECT 1 AS one");
+
+  // Loading an example still brings what the example ships (as before): its own View, and nothing
+  // seeded on top of it.
+  await page.click('[data-testid="file-menu"]');
+  await page.hover('[data-testid="file-recent"]');
+  await page.click('[data-testid="example-workspace-cms125-workspace"]');
+  await expect(page.getByTestId("sqlquery-tab-view-MeasureReportPopulations")).toBeVisible({ timeout: 120_000 });
+  await expect(nodes).toHaveCount(1);
 });

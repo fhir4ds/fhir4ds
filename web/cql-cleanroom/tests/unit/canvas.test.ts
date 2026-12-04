@@ -18,7 +18,6 @@ import {
   foldViewDefs,
   removeCanvasNode,
   renameCanvasNode,
-  seedStarterCanvas,
   sqlLabelFrom,
   withCanvas,
 } from "../../src/lib/canvas";
@@ -286,38 +285,6 @@ describe("editing the canvas's Views and Queries", () => {
     const { canvas, label } = addCanvasNode(base(), "view");
     const node = canvasDocument(canvas)?.nodes.find((n) => n.label === label);
     expect(node).toMatchObject({ kind: "view", source: "dataset" });
-  });
-});
-
-describe("seedStarterCanvas — the first Query of an empty canvas", () => {
-  const reports = { resource: "MeasureReport", select: [{ column: [{ name: "population" }] }] };
-
-  it("adds the starter's two Views and its Query, and opens the Query", () => {
-    const seeded = seedStarterCanvas(blankCanvas(), reports, "CMS125");
-    const doc = canvasDocument(seeded.canvas)!;
-    expect(doc.nodes.map((n) => n.label)).toEqual(["reports", "patients", "reports_with_demographics"]);
-    expect(seeded.label).toBe("reports_with_demographics");
-    expect(seeded.canvas.activeNode).toBe("reports_with_demographics");
-  });
-
-  it("R28: reuses the workspace's own reports View and follows it in the SQL", () => {
-    const canvas = composition("vd_1", "Demo", [view("MeasureReportPopulations", reports)]);
-    const seeded = seedStarterCanvas(canvas, reports, "CMS125");
-    const doc = canvasDocument(seeded.canvas)!;
-    // No second reports View: the existing one is used, by its own name.
-    expect(doc.nodes.filter((n) => n.kind === "view").map((n) => n.label)).toEqual(["MeasureReportPopulations", "patients"]);
-    const starter = doc.nodes.find((n) => n.label === seeded.label) as { sql: string; dependsOn: string[] };
-    expect(starter.dependsOn).toEqual(["MeasureReportPopulations", "patients"]);
-    expect(starter.sql).toContain("FROM MeasureReportPopulations r");
-    expect(starter.sql).not.toContain("FROM reports r");
-  });
-
-  it("a second Query added to the same canvas is a blank Query, not a second starter", () => {
-    const seeded = seedStarterCanvas(blankCanvas(), reports, "CMS125");
-    const { canvas, label } = addCanvasNode(seeded.canvas, "query");
-    const doc = canvasDocument(canvas)!;
-    expect(doc.nodes.filter((n) => n.kind === "query")).toHaveLength(2);
-    expect(label).not.toBe(seeded.label);
   });
 });
 

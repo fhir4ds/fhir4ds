@@ -87,7 +87,6 @@ import {
   nodeRenameProblem as canvasRenameProblem,
   removeCanvasNode,
   renameCanvasNode,
-  seedStarterCanvas,
   viewNodeOf,
   viewResourceOfNode,
   withCanvas,
@@ -3842,24 +3841,28 @@ export default function App() {
     setComposeRefusal(null);
     setViewDefs((vs) => withCanvas(vs, change.canvas));
   };
-  /** The drawer's "+" menu: a new View or Query on the workspace's canvas, opened. */
+  /**
+   * The drawer's "+" menu: ONE node — a View… or a Query… — added to the
+   * workspace's canvas and opened.
+   *
+   * Owner batch 3 (2026-12-04): adding a Query must not add anything else. It
+   * used to seed the "starter" composition (a `reports` View, a `patients` View
+   * and a Query over them) as a side effect of the first "+ → Query…", so the
+   * owner's canvas grew three nodes when they asked for one. Nothing is seeded
+   * here any more, and nothing needs to be: every path that LOADS content
+   * already ships the Views to compose over — an example package carries its
+   * `MeasureReportPopulations`, and a fresh/demo workspace starts from the
+   * measure-derived `reports` View (see the reset handler). A new Query is
+   * added with no dependencies and `SELECT 1 AS one`; the dependency picker is
+   * in its bar.
+   */
   const addComposeNodeRow = (kind: ComposeAddKind) => {
     const canvasNow = ensureCanvasEntry(viewDefs);
     if (kind === "view") {
       addCanvasView();
       return;
     }
-    // A Query over nothing yet would be an empty editor: the FIRST Query seeds
-    // the starter (the CQL output joined to the dataset's patients), reusing a
-    // View that already holds the same ViewDefinition (R28).
-    const doc = canvasDocument(canvasNow);
-    const hasQuery = (doc?.nodes ?? []).some((n) => n.kind === "query");
-    const change = hasQuery
-      ? addCanvasNode(canvasNow, "query")
-      : (() => {
-          const seeded = seedStarterCanvas(canvasNow, buildDerivedView(measure ?? null, null), (measure?.name as string | undefined) ?? null);
-          return { canvas: seeded.canvas, problem: null, label: seeded.label };
-        })();
+    const change = addCanvasNode(canvasNow, "query");
     if (change.problem) {
       setComposeRefusal(change.problem);
       return;

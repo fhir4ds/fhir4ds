@@ -35,11 +35,9 @@ import {
   validateComposeDocument,
   type ComposeDocument,
   type ComposeNode,
-  type ComposeQueryNode,
   type ComposeRemoteSource,
   type ComposeViewNode,
 } from "../../../shared/compose/composeDocument";
-import { buildStarterComposition } from "./composeStarter";
 import { isSqlQueryEntry, type WorkspaceViewDefEntry } from "../state/workspace";
 
 /** What the canvas is called when it has no stored name (exports name themselves from it). */
@@ -409,65 +407,6 @@ export function addCanvasNode(canvas: WorkspaceViewDefEntry, kind: "view" | "que
   if (isViewNode(node)) node.source = "dataset";
   doc.nodes.push(node);
   return { canvas: { ...canvas, resource: { ...doc }, activeNode: node.label }, problem: null, label: node.label };
-}
-
-/** A table name inside generated SQL, word-bounded (the starter's own SQL names its Views). */
-function renameTableRefs(sql: string, rename: ReadonlyMap<string, string>): string {
-  let out = sql;
-  for (const [from, to] of rename) {
-    if (from === to) continue;
-    out = out.replace(new RegExp(`\\b${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g"), to);
-  }
-  return out;
-}
-
-/**
- * The FIRST Query of an empty canvas seeds the starter: the CQL output joined
- * to the dataset's patients (web/cql-cleanroom/src/lib/composeStarter.ts).
- *
- * R28: a starter View whose ViewDefinition the canvas ALREADY holds is REUSED
- * (its label takes the starter's place in the Query's SQL) rather than
- * duplicated — the workspace's MeasureReportPopulations View is the `reports`
- * View. The starter's SQL is generated text, so following the reuse by
- * renaming its table references is safe; an author's own SQL is never touched
- * by this module.
- */
-export function seedStarterCanvas(
-  canvas: WorkspaceViewDefEntry,
-  reportsView: Record<string, unknown>,
-  measureName: string | null,
-): { canvas: WorkspaceViewDefEntry; label: string | null } {
-  const doc = canvasDocument(canvas) ?? { compose: 3 as const, name: canvas.name, nodes: [] as ComposeNode[] };
-  const nodes: ComposeNode[] = JSON.parse(JSON.stringify(doc.nodes)) as ComposeNode[];
-  const taken = new Set(nodes.map((n) => n.label));
-  const starter = buildStarterComposition(reportsView, measureName);
-  const rename = new Map<string, string>();
-  for (const node of starter.nodes) {
-    if (!isViewNode(node)) continue;
-    const twin = nodes.find((n): n is ComposeViewNode => isViewNode(n) && stableKey(n.viewDefinition) === stableKey(node.viewDefinition));
-    if (twin) {
-      rename.set(node.label, twin.label);
-      continue;
-    }
-    const label = taken.has(node.label) ? sqlLabelFrom(node.label, taken) : node.label;
-    taken.add(label);
-    rename.set(node.label, label);
-    nodes.push({ ...node, label, resource: canonicalForLabel(label) });
-  }
-  const query = starter.nodes.find((n) => isQueryNode(n));
-  if (!query) return { canvas, label: null };
-  const seeded: ComposeQueryNode = {
-    ...query,
-    label: taken.has(query.label) ? sqlLabelFrom(query.label, taken) : query.label,
-    resource: canonicalForLabel(taken.has(query.label) ? sqlLabelFrom(query.label, taken) : query.label),
-    sql: renameTableRefs(query.sql, rename),
-    dependsOn: query.dependsOn.map((l) => rename.get(l) ?? l),
-  };
-  nodes.push(seeded);
-  return {
-    canvas: { ...canvas, resource: { ...doc, nodes }, activeNode: seeded.label },
-    label: seeded.label,
-  };
 }
 
 /** The node a Query or View names, by label. */
