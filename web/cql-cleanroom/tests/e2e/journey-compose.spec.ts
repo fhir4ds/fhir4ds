@@ -282,7 +282,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     // row's accessible name and its tooltip; the read itself is the pane's own `Reads` control.
     await expect(tab(page, "reports")).toHaveText("reports");
     await expect(tab(page, "reports")).toHaveAttribute("aria-label", "View reports");
-    await expect(tab(page, "reports")).toHaveAttribute("title", /reads MeasureReports \(CQL output\)/);
+    await expect(tab(page, "reports")).toHaveAttribute("title", /reads MeasureReport/);
     expect(await tab(page, "reports").getAttribute("data-source")).toBe("measureReports");
     await expect(tab(page, "patients")).toHaveText("patients");
     await expect(tab(page, "patients")).toHaveAttribute("title", /reads Dataset resources/);
@@ -1582,7 +1582,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(rows.nth(0)).toHaveAttribute("data-kind", "view");
     await expect(rows.nth(2)).toHaveAttribute("data-kind", "query");
     await expect(tab(page, "reports")).toHaveAttribute("aria-label", "View reports");
-    await expect(tab(page, "reports")).toHaveAttribute("title", /reads MeasureReports \(CQL output\)/);
+    await expect(tab(page, "reports")).toHaveAttribute("title", /reads MeasureReport/);
     await expect(tab(page, "patients")).toHaveAttribute("title", /reads Dataset resources/);
     await expect(entryTab(page)).toHaveText(ENTRY);
     await expect(entryTab(page)).toHaveAttribute("aria-label", `Query ${ENTRY}`);
@@ -2116,10 +2116,10 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
    * need them listed under the reads/depends on dropdowns, right?"
    *
    * So the resource types live in the View's OWN read control: one choice per resource type the
-   * loaded data holds (with its count) plus the CQL's MeasureReports. Choosing one makes the View
-   * read it — `source` says WHICH TABLE, the ViewDefinition's `resource` says WHICH TYPE. A Query's
-   * "Depends on" keeps listing Views and Queries only: a resource type is not a dependency. And the
-   * drawer itself lists Views and Queries only — the R31 Resources section is gone.
+   * loaded data holds (with its count) plus ONE MeasureReport choice (owner batch 2). Choosing one
+   * makes the View read it — `source` says WHICH TABLE, the ViewDefinition's `resource` says WHICH
+   * TYPE. A Query's "Depends on" keeps listing Views and Queries only: a resource type is not a
+   * dependency. And the drawer itself lists Views and Queries only — the R31 Resources section is gone.
    */
   test("51: a View's Reads dropdown lists the loaded resource types with their counts, and choosing one makes the View read it; a Query's Depends on never shows a resource type (owner, 2026-12-04)", async ({ page }) => {
     await evaluatedWorkspace(page);
@@ -2138,15 +2138,18 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     // Every resource type the loaded demo data holds, with its count, then the CQL's MeasureReports.
     const options = await reads.locator("option").allInnerTexts();
     expect(options).toContain("Patient · 3 resources");
-    expect(options.some((o) => /^MeasureReports \(CQL output\) · \d+ reports$/.test(o))).toBe(true);
+    // ONE MeasureReport choice (owner batch 2), and its label says which source it will use.
+    expect(options.filter((o) => o.startsWith("MeasureReport"))).toEqual([
+      "MeasureReport · 3 reports (from the CQL evaluation)",
+    ]);
 
     // Choosing the CQL's output makes the View read the MeasureReports (the other choice).
-    await reads.selectOption("measureReports");
+    await reads.selectOption("measureReport");
     expect(await tab(page, "patients").getAttribute("data-source")).toBe("measureReports");
     await expect
       .poll(async () => JSON.parse(await activeEditorText(page)).resource as string, { timeout: STEP_TIMEOUT })
       .toBe("MeasureReport");
-    await expect(reads).toHaveValue("measureReports");
+    await expect(reads).toHaveValue("measureReport");
 
     // And a resource type puts it back on the dataset, reading THAT type.
     await reads.selectOption("dataset:Patient");
@@ -2173,4 +2176,60 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     expect(deps.map((d) => d.label)).not.toContain("Patient");
     await page.keyboard.press("Escape");
   });
+  /**
+   * Owner batch 2, fix 1 (2026-12-04): "It currently lists both a dataset resource type MeasureReport
+   * and MeasureReports (CQL output). That is one concept to the user."
+   *
+   * One `MeasureReport` choice: the CQL evaluation's reports when they exist, the dataset's own
+   * MeasureReport resources only when the CQL output is absent — and the option says which.
+   */
+  test("52: the Reads control offers MeasureReport exactly once, and choosing it on the cms125 example shows the evaluated reports' rows (owner batch 2, 2026-12-04)", async ({ page }) => {
+    test.setTimeout(600_000);
+    // The featured example, evaluated: its View reads the CQL output, so the session holds reports.
+    await bootTextReady(page);
+    await expect(page.locator("[data-testid=results-table]")).toBeVisible({ timeout: 300_000 });
+    await expect.poll(async () => reportsCount(page), { timeout: 120_000 }).toBe(66);
+    await openViewsDrawer(page);
+    await tab(page, "MeasureReportPopulations").click();
+    const reads = page.getByTestId("sqlquery-view-source");
+    await expect(reads).toBeVisible({ timeout: 30_000 });
+
+    // The list holds ONE MeasureReport row, and it names the source it will read.
+    const options = await reads.locator("option").allInnerTexts();
+    expect(options.filter((o) => o.startsWith("MeasureReport"))).toEqual([
+      "MeasureReport · 66 reports (from the CQL evaluation)",
+    ]);
+    // The dataset has no MeasureReport resources of its own here, so no second row exists either.
+    await expect(page.getByTestId("sqlquery-view-source-MeasureReport")).toHaveCount(0);
+    await expect(page.getByTestId("sqlquery-view-source-measure-report")).toHaveCount(1);
+
+    // Read the dataset instead, then come back: choosing MeasureReport makes the View read the CQL
+    // output, and the rows are the evaluated reports' — patient_id = Patient/<id>. (This example's
+    // canvas holds ONE View, so the change itself is what runs it — there is no second row to step to.)
+    const before = Number(await runSeq(page)) || 0;
+    await reads.selectOption("dataset:Patient");
+    await expect.poll(async () => JSON.parse(await activeEditorText(page)).resource as string, { timeout: STEP_TIMEOUT }).toBe("Patient");
+    await expect(reads).toHaveValue("dataset:Patient");
+    await expect.poll(async () => Number(await runSeq(page)), { timeout: STEP_TIMEOUT }).toBeGreaterThan(before);
+    await expect(runLine(page)).toHaveAttribute("data-status", /^(ok|failed)$/, { timeout: STEP_TIMEOUT });
+    await reads.selectOption("measureReport");
+    await expect(reads).toHaveValue("measureReport");
+    await expect.poll(async () => JSON.parse(await activeEditorText(page)).resource as string, { timeout: STEP_TIMEOUT }).toBe("MeasureReport");
+    await expect(tab(page, "MeasureReportPopulations")).toHaveAttribute("data-source", "measureReports");
+    // The rows are the evaluated reports' — a row count alone is not evidence (a View over the
+    // dataset also yields 66 rows here, with NULL columns), so the patient id is the assertion.
+    // Poll the CONTENT: a View over the dataset also yields 66 rows here (NULL columns), so the
+    // patient id — not the count — is what proves the rows came from the CQL's reports.
+    await expect
+      .poll(
+        async () => {
+          const ids = await page.getByTestId("output-table").locator("tbody tr td:first-child").allInnerTexts();
+          return ids.length === 66 && ids.every((id) => /^Patient\//.test(id));
+        },
+        { timeout: STEP_TIMEOUT },
+      )
+      .toBe(true);
+    await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: STEP_TIMEOUT });
+  });
+
 });

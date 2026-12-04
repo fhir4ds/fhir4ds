@@ -51,7 +51,7 @@ import type { NodeRef } from "../../../shared/compose/composeStatus";
 import { thrownRun } from "../../../shared/compose/composeReport";
 import { runComposerNode } from "../lib/composeRun";
 import { composeActiveLabel } from "../lib/navSections";
-import { readTargetOf, readValueOf, readsChoices } from "../lib/readsChoice";
+import { MEASURE_REPORT_TYPE, readTargetOf, readValueOf, readsChoices } from "../lib/readsChoice";
 import { viewResourceOfNode } from "../lib/canvas";
 import { workerRequest } from "./BootOverlay";
 import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
@@ -177,15 +177,28 @@ export function ComposerPane({
   );
 
   /**
-   * R31, as the owner re-cut it (2026-12-04): a View's READ is one choice out of the tables it
-   * could read — the CQL's MeasureReports, or one RESOURCE TYPE of the loaded data — so the
-   * resource types live in this dropdown, not in a section of the drawer (`lib/readsChoice.ts`
-   * owns the rule: `source` says which TABLE, the ViewDefinition's `resource` says which TYPE).
+   * R31, as the owner re-cut it (2026-12-04): a View's READ is one choice out of
+   * the tables it could read — the CQL's MeasureReports, or one RESOURCE TYPE of
+   * the loaded data — so the resource types live in this dropdown, not in a
+   * section of the drawer (`lib/readsChoice.ts` owns the rule: `source` says
+   * which TABLE, the ViewDefinition's `resource` says which TYPE).
+   *
+   * Owner batch 2 (2026-12-04): MeasureReport is ONE choice, not two. How many
+   * MeasureReport resources the DATASET itself holds decides the fallback, and the
+   * choice's own label says which source it will use (`lib/readsChoice.ts`
+   * `measureReportReadTarget` is the precedence, in one place).
    */
+  const readsAvailability = useMemo(
+    () => ({
+      reportsCount: measureReports ? measureReports.length : null,
+      datasetCount: resourceTypeCounts.find((t) => t.type === MEASURE_REPORT_TYPE)?.count ?? 0,
+    }),
+    [measureReports, resourceTypeCounts],
+  );
   const setRead = (label: string, value: string) =>
     commitDoc((d) => {
       const node = d.nodes.find((n) => n.label === label);
-      const target = readTargetOf(value);
+      const target = readTargetOf(value, readsAvailability);
       if (!node || !isViewNode(node) || !target) return;
       node.source = target.source;
       node.viewDefinition.resource = target.resource;
@@ -363,7 +376,9 @@ export function ComposerPane({
           nodeBarExtra={(node) => {
             if (!isViewNode(node)) return null;
             const ownType = typeof node.viewDefinition.resource === "string" ? node.viewDefinition.resource : null;
-            const rows = readsChoices(resourceTypeCounts, ownType, measureReports ? measureReports.length : null);
+            // ONE MeasureReport choice (owner batch 2): `readsChoices` merges the dataset's own
+            // MeasureReport resources into the CQL reports row and says which source it will use.
+            const rows = readsChoices(resourceTypeCounts, ownType, readsAvailability);
             const value = readValueOf(node);
             return (
               <label>
@@ -372,7 +387,7 @@ export function ComposerPane({
                   value={value}
                   onChange={(e) => setRead(node.label, e.target.value)}
                   aria-label="Which table and resource type this View reads"
-                  title="What this View reads: the CQL's MeasureReports, or one resource type of the loaded data. The View's columns are its own — pick a type whose paths they have."
+                  title="What this View reads: the CQL evaluation's MeasureReport, or one resource type of the loaded data. MeasureReport reads the CQL output when the session has it, and the dataset's own MeasureReport resources only when it does not. The View's columns are its own — pick a type whose paths they have."
                   data-testid="sqlquery-view-source"
                   disabled={unavailable !== null}
                 >
@@ -382,7 +397,12 @@ export function ComposerPane({
                     </option>
                   ) : null}
                   {rows.map((row) => (
-                    <option key={row.value} value={row.value} data-testid={`sqlquery-view-source-${row.type ?? "measure-reports"}`}>
+                    <option
+                      key={row.value}
+                      value={row.value}
+                      title={row.title}
+                      data-testid={`sqlquery-view-source-${row.type ?? "measure-report"}`}
+                    >
                       {row.label}
                     </option>
                   ))}

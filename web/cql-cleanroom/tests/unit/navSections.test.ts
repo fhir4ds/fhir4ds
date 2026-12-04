@@ -173,7 +173,7 @@ describe("canvasItems — the workspace's Views and Queries, flat", () => {
     expect(queries[0].entry).toBe(true);
     expect(views[0].entry).toBe(false);
     // A View says what it reads, in the source badge and for the drawer's filter.
-    expect(views[0].sublabel).toBe("MeasureReports (CQL output)");
+    expect(views[0].sublabel).toBe("MeasureReport");
     expect(views[1].sublabel).toBe("Dataset resources");
   });
 

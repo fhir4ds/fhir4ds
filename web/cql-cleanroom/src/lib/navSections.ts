@@ -237,8 +237,13 @@ export function expectedItems(
   });
 }
 
-/** "Dataset resources" | "MeasureReports (CQL output)" — the words a View's row says it reads (the canvas's vocabulary). */
-export const COMPOSE_SOURCE_LABELS = { dataset: "Dataset resources", measureReports: "MeasureReports (CQL output)" } as const;
+/**
+ * "Dataset resources" | "MeasureReport" — the words a View's row says it reads (the
+ * canvas's vocabulary). ONE MeasureReport concept (owner batch 2, 2026-12-04): the
+ * row does not claim which table it comes from — the `Reads` control says that, and
+ * the choice itself resolves to the CQL output or the dataset's own resources.
+ */
+export const COMPOSE_SOURCE_LABELS = { dataset: "Dataset resources", measureReports: "MeasureReport" } as const;
 
 /**
  * R29 (0.0.28): the workspace's Views and Queries as TWO FLAT LISTS — no
