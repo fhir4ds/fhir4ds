@@ -1243,11 +1243,16 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect.poll(focused).toBe("sqlquery-add-view");
     await page.keyboard.press("ArrowDown");
     await expect.poll(focused).toBe("sqlquery-add-query");
-    // The third item is "Add Query from Library…" (R19's codec, shared); the list wraps around.
+    // The third item is "Add Query from Library…" (R19's codec, shared), the fourth
+    // "Import View .json…" (the drawer's old "▾", folded in on 2026-12-04); the list wraps around.
     await page.keyboard.press("ArrowDown");
     await expect.poll(focused).toBe("sqlquery-add-query-library");
     await page.keyboard.press("ArrowDown");
+    await expect.poll(focused).toBe("sqlquery-add-view-import");
+    await page.keyboard.press("ArrowDown");
     await expect.poll(focused).toBe("sqlquery-add-view");
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(focused).toBe("sqlquery-add-view-import");
     await page.keyboard.press("ArrowUp");
     await expect.poll(focused).toBe("sqlquery-add-query-library");
     await page.keyboard.press("ArrowUp");

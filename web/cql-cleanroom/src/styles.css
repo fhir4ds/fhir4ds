@@ -2374,12 +2374,15 @@ button.sqlquery-add-item:focus-visible {
   font-size: 11px;
 }
 /* ---------- R24 (0.0.28): the composer's nodes are rows of the Views drawer (the LEFT pane) ---------- */
-/* The Views toolbar wraps: the filter takes its own row, the add buttons (+ , +SQL, + Node, ▾) the next. */
+/* The Views toolbar stays on ONE line (the owner's 2026-12-04 review): the filter takes the room that is
+   left and the ONE add control (+ , whose menu carries View… / Query… / Add Query from Library… /
+   Import View .json…) sits at its end — nothing wraps onto a second line at 1280 or 1440. */
 .nav-drawer-toolbar:has(.sqlquery-add-root) {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .nav-drawer-toolbar:has(.sqlquery-add-root) .nav-filter {
-  flex: 1 1 100%;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .nav-drawer-toolbar .sqlquery-add-root {
   margin-left: 0;

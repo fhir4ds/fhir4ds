@@ -4874,6 +4874,7 @@ export default function App() {
                     : "Open a View or a Query first (its row in this drawer), then add one from here"
               }
               onAdd={addComposeNodeRow}
+              onImportView={() => handleNavImport("views", "view-json")}
             />
           }
           composeNotice={

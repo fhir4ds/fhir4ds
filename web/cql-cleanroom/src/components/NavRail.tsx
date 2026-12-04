@@ -81,7 +81,8 @@ const IMPORT_ITEMS: Partial<
     { item: "library-json", label: "Import FHIR Library .json…" },
   ],
   valuesets: [{ item: "valueset-json", label: "Import ValueSet .json…" }],
-  views: [{ item: "view-json", label: "Import View .json…" }],
+  // The Views drawer's file import lives INSIDE its "+" menu (2026-12-04 review:
+  // one add control, on one line — see ComposeAddMenu's "Import View .json…").
   tests: [
     { item: "resource-json", label: "Import resource .json…" },
     { item: "bundle-json", label: "Import Bundle .json…" },

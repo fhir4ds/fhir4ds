@@ -7,11 +7,16 @@ import { ComposeAddItems, useAnchoredMenu } from "@fhir4ds/compose-ui";
 
 /**
  * R26 (0.0.28): the Views drawer's ONE add control — a "+" whose menu is the
- * short one: **View…**, **Query…**, and **Add Query from Library…** (a new
+ * short one: **View…**, **Query…** and **Add Query from Library…** (a new
  * Query opened on its JSON view; a Library pasted there becomes the Query —
- * the shared codec, `queryLibrary.ts`). The old pair of rail buttons ("+" for
- * a View, "+SQL" for a composition) is gone: one button, one menu, and the
- * same words the viewing room uses.
+ * the shared codec, `queryLibrary.ts`), then **Import View .json…** (a
+ * ViewDefinition, or a whole saved document of Views and Queries, loaded from
+ * a file into this workspace).
+ *
+ * ONE control, on ONE line (the owner's 2026-12-04 review): the drawer used to
+ * carry a second control (a "▾" import dropdown beside the "+") whose one item
+ * this menu now holds — the add affordances never wrap onto a second line, and
+ * nothing a user could do before is gone.
  *
  * It adds to the workspace's one canvas (R29), so it never asks the user to
  * open something first. When the build cannot compose (a connected server, an
@@ -24,14 +29,25 @@ import { ComposeAddItems, useAnchoredMenu } from "@fhir4ds/compose-ui";
 
 export type ComposeAddKind = "view" | "query" | "library";
 
-export function ComposeAddMenu({ disabled, reason, onAdd }: { disabled: boolean; reason: string | null; onAdd: (kind: ComposeAddKind) => void }) {
+export function ComposeAddMenu({
+  disabled,
+  reason,
+  onAdd,
+  onImportView,
+}: {
+  disabled: boolean;
+  reason: string | null;
+  onAdd: (kind: ComposeAddKind) => void;
+  /** "Import View .json…" — the drawer's second control (a "▾") folded into this menu. */
+  onImportView?: () => void;
+}) {
   const addButton = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const menu = useAnchoredMenu(open, addButton, "sqlquery-add-menu", () => setOpen(false));
-  const choose = (kind: ComposeAddKind) => {
+  const choose = (run: () => void) => {
     setOpen(false);
     addButton.current?.focus();
-    onAdd(kind);
+    run();
   };
   return (
     <span className="sqlquery-add-root" data-testid="sqlquery-add-root">
@@ -71,8 +87,20 @@ export function ComposeAddMenu({ disabled, reason, onAdd }: { disabled: boolean;
                 itemClassName="sqlquery-add-item"
                 hintClassName="sqlquery-add-hint"
                 firstItemRef={menu.firstItem}
-                onChoose={choose}
+                onChoose={(kind) => choose(() => onAdd(kind))}
               />
+              {onImportView ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sqlquery-add-item"
+                  data-testid="sqlquery-add-view-import"
+                  onClick={() => choose(onImportView)}
+                >
+                  Import View .json…
+                  <span className="sqlquery-add-hint">a ViewDefinition, or a saved document of Views and Queries, from a file</span>
+                </button>
+              ) : null}
             </div>,
             getPortalHost(),
           )
