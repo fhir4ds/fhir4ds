@@ -47,7 +47,6 @@ import {
   type ConsolePlacement,
 } from "./components/ResultsConsole";
 import { MrPivot, MrFunnel, useRunDiff } from "./components/MeasureReportOutput";
-import { ViewOutputPanel } from "./components/ViewOutput";
 import { TestsPane } from "./components/TestsPane";
 import { DatasetPane } from "./components/DatasetPane";
 import { ResourceBuilderPane } from "./components/ResourceBuilderPane";
@@ -95,6 +94,7 @@ import {
 import type { NavItem, NavSectionId } from "./lib/navSections";
 import { buildDerivedView } from "./lib/viewDerivation";
 import { isComposeDocument } from "../../shared/compose/composeDocument";
+import type { RunEnvelope } from "@fhir4ds/compose-ui";
 import type { RunEntry, WorkspaceViewDefEntry } from "./state/workspace";
 import { RUN_HISTORY_CAP } from "./state/workspace";
 import {
@@ -133,7 +133,6 @@ import {
 import type {
   DatasetSpec,
   LibraryText,
-  FlattenViewResult,
   EvaluateResult,
   Diagnostics,
   MeasureRowsResult,
@@ -215,6 +214,9 @@ function cellifiedDefaultPristine(text: string): boolean {
   const cellified = cellify(DEFAULT_CQL);
   return cellified !== null && text === cellified;
 }
+
+/** R30: the envelope before the first View/Query run (the console renders it as "Not run yet."). */
+const EMPTY_COMPOSE_RUN: RunEnvelope = { seq: 0, running: false, ranAt: null, columns: [], rows: [], sql: null, diagnostics: [], steps: null, viewKinds: [], rowsFrom: null, status: null };
 
 /** R29: the workspace's one canvas, created on demand (a fresh workspace starts with an empty one). */
 function ensureCanvasEntry(entries: WorkspaceViewDefEntry[]): WorkspaceViewDefEntry {
@@ -437,18 +439,20 @@ export default function App() {
   const [expectedReports, setExpectedReports] = useState<
     Record<string, Array<Record<string, unknown>>>
   >({});
-  // S27: a disk ViewDefinition opens ONCE in Custom mode; after leaving
-  // the tab, the view pane defaults back to "From Measure".
-  const [pendingViewOpen, setPendingViewOpen] = useState<{
-    id: string;
-    resource: Record<string, unknown>;
-  } | null>(null);
   // R29: the workspace's ONE set of Views and Queries (a single canvas entry —
   // see lib/canvas.ts). Kept in `viewDefs` so the store, the zip and every
   // reader keep their shape; the Views drawer lists its Views and Queries.
   const [viewDefs, setViewDefs] = useState<WorkspaceViewDefEntry[]>([]);
   /** v8→v9: what the fold of the stored Views and Queries had to leave out (shown once, dismissible). */
   const [viewsNotice, setViewsNotice] = useState<{ at: number; text: string } | null>(null);
+  /**
+   * R30: the last View/Query run, held HERE because the console renders it and the
+   * composer pane renders the editor alone. `lastRunKind` says whether the
+   * console's Results/SQL/"How this ran" tabs show that run or the CQL evaluation
+   * — whichever ran last.
+   */
+  const [composeRun, setComposeRun] = useState<RunEnvelope>(EMPTY_COMPOSE_RUN);
+  const [lastRunKind, setLastRunKind] = useState<"cql" | "node">("cql");
   // Parameter values are GLOBAL (v7): keyed by CQL parameter name, not
   // by measure — the declarations belong to the primary library.
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
@@ -661,7 +665,6 @@ export default function App() {
   const [evalResult, setEvalResult] = useState<EvaluateResult | null>(null);
   const evalBusyRef = useRef(false);
   const evalSeqRef = useRef(0);
-  const [viewResult, setViewResult] = useState<FlattenViewResult | null>(null);
   // Row-shaped memberships + hashes of the LATEST evaluation (compare
   // target + drift reference). Cleared when inputs change. The read side
   // rides baselineArtifact via runHistory; currentRun itself is the
@@ -831,7 +834,6 @@ export default function App() {
   // S32: Open/Save workspace folder picker + switch overlay + recents.
   const [folderModal, setFolderModal] = useState<"open" | "save" | null>(null);
   // S32: view-flatten busy (console output shows the spinner while true).
-  const [viewRunning, setViewRunning] = useState(false);
   // S33: reactive evaluation-in-flight state — the results console shows a
   // spinner instead of the static hint while a run is executing.
   const [evaluating, setEvaluating] = useState(false);
@@ -3678,6 +3680,21 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restored, editorTabs.length, libraries, activeMeasureEntry]);
 
+  /**
+   * R30: a View or Query run landed. It becomes what the console shows, and the
+   * console switches to Results when the KIND of run changed (or when it failed —
+   * the cause is the notice block above the table) so the result is never
+   * somewhere the user cannot see it. A re-run while reading the SQL tab keeps
+   * the tab.
+   */
+  const onComposeRun = (envelope: RunEnvelope) => {
+    setComposeRun(envelope);
+    setLastRunKind((kind) => {
+      if (kind !== "node" || !envelope.status?.ok) setConsoleTab("results");
+      return "node";
+    });
+  };
+
   /** R29: the canvas row (`view:<canvasId>@<label>`) a drawer row names, or null. */
   const canvasRowOf = (id: string): { canvas: WorkspaceViewDefEntry; index: number } | null => {
     if (!id.startsWith("view:")) return null;
@@ -3926,18 +3943,21 @@ export default function App() {
             return;
           }
           const resource = JSON.parse(b.text) as Record<string, unknown>;
-          const id =
-            typeof resource.id === "string" && resource.id
-              ? resource.id
-              : `vd_${Date.now().toString(36)}`;
           const vName =
             (typeof resource.name === "string" && resource.name) || item.label;
-          setViewDefs((vs) => [
-            ...vs.filter((v) => v.id !== id),
-            { id, name: vName, resource },
-          ]);
-          setPendingViewOpen({ id, resource });
-          openEditorTab("view", id);
+          // R29/R30: a disk ViewDefinition becomes a VIEW of the workspace's canvas
+          // (opened in the shared pane; the console shows its rows).
+          const canvasNow = ensureCanvasEntry(viewDefs);
+          const doc = canvasDocument(canvasNow);
+          const nodes = doc?.nodes ?? [];
+          const node = viewNodeOf(vName, resource, new Set(nodes.map((n) => n.label)));
+          const next: WorkspaceViewDefEntry = {
+            ...canvasNow,
+            resource: { ...(doc ?? { compose: 3 as const, name: canvasNow.name }), nodes: [...nodes, node] },
+            activeNode: node.label,
+          };
+          setViewDefs(withCanvas(viewDefs, next));
+          openEditorTab("view", next.id);
           setStatusNote(`opened view ${vName}`);
         } catch (e) {
           setStatusNote(
@@ -4161,11 +4181,6 @@ export default function App() {
       : null;
   /** R29: the workspace's canvas — the one set of Views and Queries the Views drawer lists and the main area edits. */
   const openComposeEntry: WorkspaceViewDefEntry = ensureCanvasEntry(viewDefs);
-  // S27: leaving the view tab drops the one-shot VD — reopening the tab
-  // shows the "From Measure" default.
-  useEffect(() => {
-    if (hostTab?.kind !== "view") setPendingViewOpen(null);
-  }, [hostTab?.id, hostTab?.kind]);
   const hostValueset = (() => {
     if (hostTab?.kind !== "valueset") return null;
     const m = /^([a-z]+):(.*)$/.exec(hostTab.resourceId);
@@ -4255,8 +4270,8 @@ export default function App() {
                 nodes: [
                   {
                     kind: "view",
-                    label: "View_1",
-                    resource: "https://example.org/ViewDefinition/View_1",
+                    label: "reports",
+                    resource: "https://example.org/ViewDefinition/reports",
                     source: "measureReports",
                     viewDefinition: buildDerivedView(activeMeasureEntry.resource, null),
                   },
@@ -4325,14 +4340,8 @@ export default function App() {
       displayRun={displayRun}
       onSelectRun={setSelectedRunId}
       onManualRun={appendManualRun}
-      viewOutput={
-        <ViewOutputPanel
-          viewResult={viewResult}
-          runDiff={appRunDiff}
-          busy={viewRunning}
-          reportsPending={!lastReports?.length}
-        />
-      }
+      nodeRun={composeRun}
+      lastRunKind={lastRunKind}
       verifyCompare={verifyCompare}
       compareStale={compareStale}
       activeTab={consoleTab}
@@ -4522,8 +4531,8 @@ export default function App() {
                         nodes: [
                           {
                             kind: "view",
-                            label: "View_1",
-                            resource: "https://example.org/ViewDefinition/View_1",
+                            label: "reports",
+                            resource: "https://example.org/ViewDefinition/reports",
                             source: "measureReports",
                             viewDefinition: buildDerivedView(DEFAULT_MEASURE, null),
                           },
@@ -4763,11 +4772,22 @@ export default function App() {
             />
           }
           composeNotice={
-            composeRefusal ? (
-              <div className="pane-error" role="alert" data-testid="sqlquery-remove-refused">
-                {composeRefusal}
-              </div>
-            ) : null
+            <>
+              {/* v8→v9: what the fold of the stored Views and Queries had to leave out — said once, dismissible. */}
+              {viewsNotice ? (
+                <div className="pane-hint compose-views-notice" role="status" data-testid="compose-views-notice">
+                  <span>{viewsNotice.text}</span>
+                  <button type="button" className="link-button" onClick={() => setViewsNotice(null)} data-testid="compose-views-notice-dismiss">
+                    Dismiss
+                  </button>
+                </div>
+              ) : null}
+              {composeRefusal ? (
+                <div className="pane-error" role="alert" data-testid="sqlquery-remove-refused">
+                  {composeRefusal}
+                </div>
+              ) : null}
+            </>
           }
           composeDisabled={serverMode.kind === "connected" || !!composeUnavailable}
           onItemRename={(item) => {
@@ -5046,25 +5066,15 @@ export default function App() {
               onPatientSaved={(pid) =>
                 setStatusNote(`saved patient ${pid} — restart kernel to reload`)
               }
+              composeRun={composeRun}
+              onComposeRun={onComposeRun}
               measureReports={lastReports}
               reportsProvenance={reportsProvenanceForCompose}
               composeUnavailable={composeUnavailable}
-              // Joel 2026-10-31 — always-custom ViewPane: the per-column
-              // override drilling is gone. App's persisted viewConfig state
-              // stays (workspace-state schema compatibility; it is no
-              // longer editable).
-              onResult={setViewResult}
+              // R30: the console is the only place results appear, and the
+              // composer pane is the only View/Query surface — the classic
+              // View pane's output channels are gone with it.
               recalcMs={recalcSeconds * 1000}
-              // S25 + Joel 2026-11-01: the editor pane stays QUIET — no
-              // in-flight spinner here (the console owns that feedback);
-              // only the console view output spins for pending work.
-              onViewBusy={setViewRunning}
-              initialVd={
-                hostTab?.kind === "view" &&
-                pendingViewOpen?.id === hostTab.resourceId
-                  ? pendingViewOpen.resource
-                  : null
-              }
               storedView={
                 hostTab?.kind === "view"
                   ? (viewDefs.find((v) => v.id === hostTab.resourceId) ?? null)

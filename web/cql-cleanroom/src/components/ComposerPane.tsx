@@ -22,9 +22,12 @@
  *    node the main area shows; the pane's own renames report back
  *    (`onActiveNodeChange`).
  *  - **Running.** The debounce, the serial queue, the "run again" key and the
- *    envelope the pane renders are the app's (`lib/composeRun.ts` =
- *    `runComposerNode`: the per-View source rule, absent MeasureReports fail,
- *    stale MeasureReports warn, a thrown request is that run's failure).
+ *    envelope are the app's (`lib/composeRun.ts` = `runComposerNode`: the
+ *    per-View source rule, absent MeasureReports fail, stale MeasureReports
+ *    warn, a thrown request is that run's failure). R30: the envelope lives in
+ *    the APP (`run` in, `onRunResult` up), because the Cleanroom shows results
+ *    in its console — the pane here renders the editor alone (`showOutput`
+ *    false) and the console renders the same notice, table and status line.
  *  - **The per-View source selector** (`nodeBarExtra`): the one addition to the
  *    shared bar. It edits `node.source`; `composeSourcePlan` stays the single
  *    definition of the rule (the worker applies the same function).
@@ -35,7 +38,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ComposePane, type ComposeEditorState, type ComposePaneHandle, type OutputTab, type RunEnvelope } from "@fhir4ds/compose-ui";
+import { ComposePane, type ComposeEditorState, type ComposePaneHandle, type RunEnvelope } from "@fhir4ds/compose-ui";
 import {
   isQueryNode,
   isViewNode,
@@ -73,6 +76,10 @@ export interface ComposerPaneProps {
   /** R24: "Add Query from Library…" asks for this node's JSON view (by label); null once served. */
   openJsonFor?: string | null;
   onJsonOpened?: () => void;
+  /** R30: the last run's envelope, held by the app (the console renders it). */
+  run: RunEnvelope;
+  /** R30: a completed run, reported up. */
+  onRunResult: (envelope: RunEnvelope) => void;
 }
 
 /** The canvas's own debounce when the CQL recalc is off. */
@@ -81,20 +88,6 @@ const DEFAULT_RECALC_MS = 800;
 const SOURCE_LABELS: Record<ComposeSource, string> = {
   dataset: "Dataset resources",
   measureReports: "MeasureReports (CQL output)",
-};
-
-const EMPTY_RUN: RunEnvelope = {
-  seq: 0,
-  running: false,
-  ranAt: null,
-  columns: [],
-  rows: [],
-  sql: null,
-  diagnostics: [],
-  steps: null,
-  viewKinds: [],
-  rowsFrom: null,
-  status: null,
 };
 
 /** The document as text (the pane's source of truth); a persisted `compose: 1` document is read through the migration. */
@@ -118,6 +111,8 @@ export function ComposerPane({
   onActiveNodeChange,
   openJsonFor = null,
   onJsonOpened,
+  run,
+  onRunResult,
 }: ComposerPaneProps) {
   const pane = useRef<ComposePaneHandle | null>(null);
 
@@ -191,8 +186,9 @@ export function ComposerPane({
 
   const activeNodeLabel = useActiveNodeLabel(entry, doc, target);
 
-  const [outputTab, setOutputTab] = useState<OutputTab>("table");
-  const [run, setRun] = useState<RunEnvelope>(EMPTY_RUN);
+  // The envelope is the APP's (the console shows it); a run in progress is this pane's.
+  const latestRun = useRef(run);
+  latestRun.current = run;
   /** idle → scheduled (a run is behind the debounce) → running → idle. */
   const [phase, setPhase] = useState<"idle" | "scheduled" | "running">("idle");
   const busy = useRef(false);
@@ -245,7 +241,8 @@ export function ComposerPane({
     // A failed run never yields an empty table: the last good rows stay, named by the footer.
     const executed = env.steps?.execute.status === "ok";
     const rowCount = (env.rows ?? []).length;
-    setRun((prev) => ({
+    const prev = latestRun.current;
+    onRunResult({
       seq: prev.seq + 1,
       running: false,
       ranAt: Date.now(),
@@ -259,7 +256,7 @@ export function ComposerPane({
       viewKinds: kindsOf(doc),
       rowsFrom: executed ? { ...nodeRef, rowCount } : prev.rowsFrom,
       status: env.ok ? { node: nodeRef, ok: true, rowCount, elapsedMs } : { node: nodeRef, ok: false, elapsedMs },
-    }));
+    });
     busy.current = false;
     onBusy?.(false);
     if (pending.current) {
@@ -281,7 +278,6 @@ export function ComposerPane({
       if (target?.closest?.('[data-testid="results-console"]')) return;
       if (unavailable !== null || !canRun) return;
       e.preventDefault();
-      setOutputTab("table");
       void runRef.current();
     };
     window.addEventListener("keydown", onKey);
@@ -327,8 +323,10 @@ export function ComposerPane({
           }}
           onTargetChange={onTargetChange}
           run={envelope}
-          outputTab={outputTab}
-          onOutputTabChange={setOutputTab}
+          outputTab="table"
+          onOutputTabChange={() => undefined}
+          // R30: the console is the only place results appear in this app.
+          showOutput={false}
           unavailable={unavailable}
           vdResource={null}
           nodeBarExtra={(node) =>

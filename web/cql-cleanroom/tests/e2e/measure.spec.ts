@@ -4,7 +4,13 @@ import { openTestsDrawer, bootDemoReady } from "./bootText";
 /**
  * Measure-reports campaign e2e (FEATURE_CLEANROOM_MEASURE_REPORTS.md):
  * MeasurePane authoring + validation, TestsPane v2 expected-value grid,
- * MeasureReport export/import round-trip, ViewPane default-VD flatten.
+ * MeasureReport export/import round-trip.
+ *
+ * R28 (0.0.28): the classic View pane is gone — a ViewDefinition is a View of
+ * the workspace's canvas, edited in the shared composer pane and run over the
+ * CQL's MeasureReports, with its rows in the console's Results tab. These
+ * journeys keep their promise (a derived View flattens the MeasureReports
+ * wide-format, one row per patient) on that surface.
  */
 
 async function bootReady(page: Page) {
@@ -246,16 +252,29 @@ function mrEntry(
   };
 }
 
+/** R26/R28: "+ → View…" adds a View (seeded from the measure) and opens it in the shared pane. */
 async function openViewTab(page: Page) {
-  // REORG phase 6b + Joel 2026-10-31 (always-custom): the "+" in the
-  // Views drawer creates a derived VD and opens it DIRECTLY in the raw
-  // JSON editor (empty draft seeded from the measure).
   await page.click("[data-testid=nav-toggle-views]");
-  await page.click("[data-testid=nav-add-views]");
-  await page.waitForSelector("[data-testid=vd-editor]", {
-    timeout: 30_000,
-  });
+  await page.click("[data-testid=sqlquery-add]");
+  await page.getByTestId("sqlquery-add-view").click();
+  await page.waitForSelector("[data-testid=compose-view-bar]", { timeout: 30_000 });
+  await page.waitForFunction(() => Boolean((window as any).__crComposeActiveEditor), null, { timeout: 30_000 });
 }
+
+/** The View's own editor text (Monaco, published by the pane): the ViewDefinition as JSON. */
+async function viewJsonText(page: Page): Promise<string> {
+  await page.waitForFunction(() => Boolean((window as any).__crComposeActiveEditor), null, { timeout: 30_000 });
+  return page.evaluate(() => String((window as any).__crComposeActiveEditor.getValue()));
+}
+
+async function setViewJsonText(page: Page, next: string): Promise<void> {
+  await page.waitForFunction(() => Boolean((window as any).__crComposeActiveEditor), null, { timeout: 30_000 });
+  await page.evaluate((t) => (window as any).__crComposeActiveEditor.setValue(t), next);
+}
+
+/** R30: a View's rows are the console's Results (the shared table). */
+const viewRows = (page: Page) => page.locator('[data-testid="console-panel-results"] [data-testid="output-table"] tbody tr');
+const viewHeader = (page: Page) => page.locator('[data-testid="console-panel-results"] [data-testid="output-table"] thead tr');
 
 test.describe("view pane flatten", () => {
   test("derived VD flattens evaluation MeasureReports wide-format", async ({ page }) => {
@@ -270,26 +289,19 @@ test.describe("view pane flatten", () => {
 
     // Derived mode is the default: ONE ROW PER PATIENT (m1081 #9),
     // one integer count column per population (wide format, no forEach).
-    await page.waitForSelector("[data-testid=view-table]", {
-      timeout: 60_000,
-    });
+    await expect(viewRows(page).first()).toBeVisible({ timeout: 120_000 });
 
-    const header = await page
-      .locator("[data-testid=view-table] thead tr")
-      .textContent();
+    const header = await viewHeader(page).textContent();
     if (!header?.includes("patient_id")) throw new Error(`header: ${header}`);
     if (!header?.includes("initial_population")) throw new Error(`header: ${header}`);
     if (!header?.includes("numerator")) throw new Error(`header: ${header}`);
 
     // Exactly one row per patient in the dataset (3 patients demo).
-    const rows = await page.locator("[data-testid=view-table] tbody tr").count();
+    const rows = await viewRows(page).count();
     if (rows !== 3) throw new Error(`view rows (want 3 patients): ${rows}`);
 
     // Wide-format cells carry 0/1 counts; first row is a Patient ref.
-    const first = await page
-      .locator("[data-testid=view-table] tbody tr")
-      .first()
-      .textContent();
+    const first = await viewRows(page).first().textContent();
     if (!first?.includes("Patient/")) throw new Error(`view row: ${first}`);
   });
 
@@ -306,31 +318,18 @@ test.describe("view pane flatten", () => {
     // column by rewriting the draft and let auto-recalc flatten it.
     // The empty draft is seeded from the measure on mount — wait for the
     // seed text before rewriting it (textarea can render empty first).
-    const ed = page.locator("[data-testid=vd-editor]");
-    await expect
-      .poll(async () => await ed.inputValue(), { timeout: 10_000 })
-      .toContain("numerator");
-    const seeded = await ed.inputValue();
+    await expect.poll(async () => viewJsonText(page), { timeout: 30_000 }).toContain("numerator");
+    const seeded = await viewJsonText(page);
     const renamed = seeded.replace(
       /"name"\s*:\s*"numerator"/,
       '"name": "num_count"',
     );
     expect(renamed).not.toBe(seeded);
-    await ed.fill(renamed);
+    await setViewJsonText(page, renamed);
     // Auto-recalc (2s debounce) re-flattens; poll for the NEW header —
     // waitForSelector would pass on the stale table from the seed run.
-    await expect
-      .poll(
-        async () =>
-          (await page
-            .locator("[data-testid=view-table] thead tr")
-            .textContent()) ?? "",
-        { timeout: 30_000 },
-      )
-      .toContain("num_count");
-    const header = await page
-      .locator("[data-testid=view-table] thead tr")
-      .textContent();
+    await expect.poll(async () => (await viewHeader(page).textContent()) ?? "", { timeout: 60_000 }).toContain("num_count");
+    const header = await viewHeader(page).textContent();
     if (header?.includes("numerator")) throw new Error(`old name still present: ${header}`);
   });
 
@@ -342,10 +341,10 @@ test.describe("view pane flatten", () => {
     });
     await openViewTab(page);
 
-    // Long-format projection of the engine's MeasureReports, edited as
-    // raw JSON (always-custom).
-    await page.fill(
-      "[data-testid=vd-editor]",
+    // Long-format projection of the engine's MeasureReports, edited as the
+    // View's JSON in the shared pane.
+    await setViewJsonText(
+      page,
       JSON.stringify({
         resource: "MeasureReport",
         select: [
@@ -359,15 +358,10 @@ test.describe("view pane flatten", () => {
         ],
       }),
     );
-    await page.waitForSelector("[data-testid=view-table]", {
-      timeout: 60_000,
-    });
-    const rows = await page.locator("[data-testid=view-table] tbody tr").count();
+    await expect.poll(async () => viewRows(page).count(), { timeout: 120_000 }).toBeGreaterThanOrEqual(6);
+    const rows = await viewRows(page).count();
     if (rows < 6) throw new Error(`report view rows: ${rows}`);
-    const first = await page
-      .locator("[data-testid=view-table] tbody tr")
-      .first()
-      .textContent();
+    const first = await viewRows(page).first().textContent();
     if (!first?.includes("Patient/")) throw new Error(`view row: ${first}`);
   });
 });

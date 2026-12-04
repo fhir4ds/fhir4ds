@@ -36,7 +36,9 @@ test("view editor header has no spinner while a view runs", async ({ page }) => 
   // (host tab). In ALL states the editor header must show no busy chip.
   await page.getByRole("navigation", { name: "workspace navigation" })
     .getByRole("button", { name: "Views" }).click({ timeout: 60_000 });
-  const pane = page.locator('[data-testid="view-pane"]');
+  // R28: a View lives in the shared composer pane now, and its editor header
+  // still shows no busy chip (the console owns in-flight feedback).
+  const pane = page.locator('[data-testid="sqlquery-pane"]');
   await expect(pane).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('[data-testid="view-busy"]')).toHaveCount(0);
 });

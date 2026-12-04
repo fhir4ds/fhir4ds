@@ -57,7 +57,7 @@ const line = (page: Page) => page.getByTestId("compose-status-line");
 const ENTRY = "reports_with_demographics";
 const entryTab = (page: Page) => page.getByTestId(`sqlquery-tab-query-${ENTRY}`);
 /** Open the SQL tab, where the steps and the counters live. */
-const reveal = (page: Page) => page.getByTestId("compose-out-tab-sql").click();
+const reveal = (page: Page) => page.getByTestId("console-tab-sql").click();
 /** The notice block above the table: every error or warning of the last run (never rendered on a clean run). */
 const notice = (page: Page) => page.getByTestId("compose-notice");
 /** No Diagnostics tab exists any more (Amendment 6): neither by test id, nor by name. */
@@ -183,17 +183,18 @@ async function ensureTextView(page: Page): Promise<void> {
 }
 
 async function openViewsDrawer(page: Page): Promise<void> {
-  const add = page.getByTestId("nav-add-sqlquery");
+  const add = page.getByTestId("sqlquery-add");
   if (!(await add.isVisible().catch(() => false))) {
     await page.click("[data-testid=nav-toggle-views]");
   }
   await expect(add).toBeVisible({ timeout: 15_000 });
 }
 
-/** "+SQL in Views": a composition built from this workspace. */
+/** R26: "+ → Query…" in the Views drawer builds the starter from this workspace. */
 async function addComposition(page: Page): Promise<void> {
   await openViewsDrawer(page);
-  await page.getByTestId("nav-add-sqlquery").click();
+  await page.getByTestId("sqlquery-add").click();
+  await page.getByTestId("sqlquery-add-query").click();
   await expect(pane(page)).toBeVisible({ timeout: 15_000 });
 }
 
@@ -273,7 +274,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(entryTab(page)).toHaveAttribute("aria-selected", "true");
     await expect(entryTab(page)).toContainText("Query");
     expect(await runOn(page, "sql")).toBe("ok");
-    await page.getByTestId("compose-out-tab-sql").click();
+    await page.getByTestId("console-tab-sql").click();
     const sql = (await page.getByTestId("sql-view").innerText()).replace(/\s+/g, " ");
     expect(sql.indexOf('CREATE OR REPLACE VIEW "reports" AS')).toBeGreaterThan(-1);
     expect(sql.indexOf('CREATE OR REPLACE VIEW "patients" AS')).toBeGreaterThan(-1);
@@ -303,7 +304,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(line(page)).toHaveText(new RegExp(`^Query ${ENTRY} · ${(await reportsCount(page))!} rows · ran [\\d.]+ s$`));
 
     // A run never moves me off the tab I am reading (SQL, above): the table is one click away.
-    await page.getByTestId("compose-out-tab-table").click();
+    await page.getByTestId("console-tab-results").click();
     await expect(tableRows(page).first()).toBeVisible({ timeout: STEP_TIMEOUT });
     const ids = await page.getByTestId("output-table").locator("tbody tr td:first-child").allInnerTexts();
     expect(ids.length).toBeGreaterThan(0);
@@ -894,7 +895,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     expect(await status(page, "generate")).toBe("failed");
     expect(await status(page, "execute")).toBe("not_run");
     // The footer says whose the rows are; the table is where it was, with its last good rows.
-    await page.getByTestId("compose-out-tab-table").click();
+    await page.getByTestId("console-tab-results").click();
     await expect(tableRows(page)).toHaveCount(goodRows);
   });
 
@@ -939,7 +940,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     const patients = JSON.parse(await activeEditorText(page)) as { select: Array<{ column: Array<Record<string, unknown>> }> };
     patients.select[0].column.push({ name: "nope", path: "id", type: "not-a-fhir-type" });
     expect(await nextRun(page, () => setActiveEditorText(page, JSON.stringify(patients, null, 2)))).toBe("failed");
-    await page.getByTestId("compose-out-tab-table").click();
+    await page.getByTestId("console-tab-results").click();
     await expect(tableRows(page)).toHaveCount(reported);
     // One place, the footer: the failure, then whose the rows are.
     await expect(page.getByTestId("compose-stale-rows")).toHaveCount(0);
@@ -992,7 +993,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(page.getByTestId("compose-how-it-ran")).not.toContainText("Execute — ok");
     await expect(report(page)).toContainText("planner calls: 0");
     // The last good rows stay, labelled as the previous run's.
-    await page.getByTestId("compose-out-tab-table").click();
+    await page.getByTestId("console-tab-results").click();
     await expect(tableRows(page)).toHaveCount(reported);
     await expect(page.getByTestId("compose-stale-rows")).toHaveCount(0);
   });
@@ -1238,7 +1239,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
       // The node keeps its name and what I wrote stays where I wrote it.
       await expect(entryTab(page)).toHaveCount(1);
       expect(await activeEditorText(page)).toBe("");
-      await page.getByTestId("compose-out-tab-table").click();
+      await page.getByTestId("console-tab-results").click();
       expect(await tableRows(page).count()).toBeGreaterThan(0);
       await entryTab(page).click();
     };
@@ -1280,8 +1281,8 @@ test.describe("SQLQuery composition — the viewing room's canvas, ported (Amend
     // The canvas has no composition header, and no Diagnostics tab anywhere in it.
     await expect(pane(page).getByRole("heading", { name: "Composition" })).toHaveCount(0);
     await noDiagnosticsTab(page);
-    await expect(page.getByTestId("compose-out-tab-table")).toBeVisible();
-    await expect(page.getByTestId("compose-out-tab-sql")).toBeVisible();
+    await expect(page.getByTestId("console-tab-results")).toBeVisible();
+    await expect(page.getByTestId("console-tab-sql")).toBeVisible();
     // A clean run shows no notice block and never the words "No diagnostics".
     await expect(notice(page)).toHaveCount(0);
     expect(await pane(page).innerText()).not.toMatch(/No diagnostics/);
@@ -1296,7 +1297,7 @@ test.describe("SQLQuery composition — the viewing room's canvas, ported (Amend
     await expect(notice(page)).toContainText("no_such_column");
     // It sits above the table, in the results box; the last good rows are still there.
     expect((await notice(page).boundingBox())!.y).toBeLessThan((await page.getByTestId("output-table").boundingBox())!.y);
-    expect((await notice(page).boundingBox())!.y).toBeGreaterThan((await page.getByTestId("compose-output").boundingBox())!.y);
+    expect((await notice(page).boundingBox())!.y).toBeGreaterThan((await page.getByTestId("console-panel-results").boundingBox())!.y);
     await expect(tableRows(page).first()).toBeVisible();
     await expect(line(page)).toHaveText(new RegExp(`^Query ${ENTRY} could not run\\. The table shows \\d+ rows from the last successful run of (Query|View) [a-z_]+\\.$`));
     await noDiagnosticsTab(page);
@@ -1315,7 +1316,7 @@ test.describe("SQLQuery composition — the viewing room's canvas, ported (Amend
     const handle = boundary(page);
     await expect(handle).toBeVisible();
     const code = page.getByTestId("compose-editor");
-    const output = page.getByTestId("compose-output");
+    const output = page.getByTestId("console-panel-results");
     // The rows of the first run take their share of the editor area, so the pane is measured from
     // THERE — a baseline taken before the table exists reads a taller pane than the drag sees.
     await expect(page.getByTestId("output-table")).toBeVisible({ timeout: STEP_TIMEOUT });
@@ -1643,5 +1644,84 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await page.keyboard.press("ArrowUp");
     await expect(list.getByRole("option", { name: "View patients" })).toBeFocused();
     await expect(runLine(page)).toHaveAttribute("data-target", "patients");
+  });
+
+  /**
+   * R28 (0.0.28): the retired View pane's two promises, kept on the shared
+   * surface. The rows of a View now land in the console's Results tab (R30) and
+   * an absent MeasureReports session is the composer's OWN notice — the same
+   * "waiting for the measure evaluation" behaviour, in the shared words.
+   */
+  test("43: a View over MeasureReports, opened before the measure has evaluated, says what it waits for and its rows appear by themselves when the evaluation finishes (R20, R28)", async ({ page }) => {
+    test.setTimeout(600_000);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    // Hold every whole-library evaluation until the View is open: the session then has no MeasureReports.
+    await page.addInitScript(() => {
+      const w = window as any;
+      const original = Worker.prototype.postMessage;
+      w.__heldEvaluations = [];
+      w.__releaseEvaluations = () => {
+        for (const h of w.__heldEvaluations.splice(0)) original.call(h.worker, h.msg);
+      };
+      Worker.prototype.postMessage = function (this: Worker, msg: any, ...rest: any[]) {
+        if (msg && msg.type === "evaluate_library" && msg.emit_sql !== false) {
+          w.__heldEvaluations.push({ worker: this, msg });
+          return;
+        }
+        return original.call(this, msg, ...rest);
+      } as typeof Worker.prototype.postMessage;
+    });
+    await page.goto("/?example=cms125-workspace");
+    await page.waitForSelector(".version-badge", { timeout: 180_000 });
+    await page.locator("[data-testid=nav-toggle-views]").click();
+    const row = page.getByTestId("sqlquery-tab-view-MeasureReportPopulations");
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    const openedAt = Date.now();
+    await row.click();
+    await expect(pane(page)).toBeVisible({ timeout: 30_000 });
+    // Before the evaluation: the results SAY so, in plain words — no bare spinner, no rows.
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", "failed", { timeout: STEP_TIMEOUT });
+    await expect(page.getByTestId("compose-notice-row").filter({ hasText: "measure_reports_missing" })).toBeVisible();
+    await expect(page.getByTestId("compose-notice")).toHaveAttribute("role", "alert");
+    await expect(page.getByTestId("compose-notice")).toContainText(/MeasureReports/);
+    await expect(page.getByTestId("compose-notice")).toContainText(/evaluate the measure/i);
+    await expect(page.getByTestId("compose-status-line")).toContainText(/could not run/);
+    await expect(page.locator('[data-testid="console-panel-results"] [data-testid="output-table"] tbody tr')).toHaveCount(0);
+    // The app asks for the evaluation (held, so the session still has no reports): still the words.
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __heldEvaluations: unknown[] }).__heldEvaluations.length), { timeout: 180_000 }).toBeGreaterThan(0);
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", "failed");
+    // Released: the rows appear by themselves (no click of mine) and the notice goes.
+    await page.evaluate(() => (window as unknown as { __releaseEvaluations: () => void }).__releaseEvaluations());
+    const rows = page.locator('[data-testid="console-panel-results"] [data-testid="output-table"] tbody tr');
+    await expect(rows.first()).toBeVisible({ timeout: 300_000 });
+    await expect(page.getByTestId("compose-notice")).toHaveCount(0);
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", "ok");
+    const msToRows = Date.now() - openedAt;
+    // It completes at 1280×720: the table's first rows are on screen.
+    const table = page.locator('[data-testid="console-panel-results"] [data-testid="output-table"]');
+    const firstOnScreen = await table.locator("tbody tr").evaluateAll((trs) => trs.filter((r) => r.getBoundingClientRect().bottom <= window.innerHeight && r.getBoundingClientRect().top >= 0).length);
+    console.log(`R20 at 1280x720: rows on screen ${firstOnScreen}; opened to rows ${msToRows} ms`);
+    expect(firstOnScreen).toBeGreaterThanOrEqual(1);
+  });
+
+  test("44: a View I add is seeded from the measure once, and its JSON is what runs (R28, the retired pane's copy-from-measure promise)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await openViewsDrawer(page);
+    await page.getByTestId("sqlquery-add").click();
+    await page.getByTestId("sqlquery-add-view").click();
+    await expect(page.getByTestId("compose-view-bar")).toBeVisible({ timeout: 30_000 });
+    // The new View starts from the measure's derived ViewDefinition — runnable at once, over the MeasureReports.
+    const seeded = JSON.parse(await activeEditorText(page)) as Record<string, unknown>;
+    expect(seeded.resource).toBe("MeasureReport");
+    expect(JSON.stringify(seeded.select)).toContain("patient_id");
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", "ok", { timeout: STEP_TIMEOUT });
+    // Editing the JSON is the edit: the rows follow the View's own definition.
+    await setActiveEditorText(
+      page,
+      JSON.stringify({ resource: "MeasureReport", name: "id_only", select: [{ column: [{ name: "patient_id", path: "%resource.subject.reference", type: "string" }] }] }, null, 2),
+    );
+    await expect
+      .poll(async () => (await page.locator('[data-testid="console-panel-results"] [data-testid="output-table"] thead').innerText().catch(() => "")).replace(/\s+/g, " ").trim(), { timeout: STEP_TIMEOUT })
+      .toBe("patient_id");
   });
 });

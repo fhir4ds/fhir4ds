@@ -49,6 +49,15 @@ export interface ComposePaneProps {
   /** The open output tab and its change (an explicit run lands on the table, where its error shows). */
   outputTab: OutputTab;
   onOutputTabChange: (tab: OutputTab) => void;
+  /**
+   * R30: render the pane's OWN output region (the code | output boundary, the
+   * output table, the SQL tab with "How this ran"). The viewing room's right
+   * pane is the whole story and keeps it (`true`, the default); the CQL
+   * Cleanroom shows results in its console instead, so it mounts the editor
+   * alone (`false`) and the SAME components (notice, table, status line,
+   * HowItRan) render there — one implementation, two places.
+   */
+  showOutput?: boolean;
   /** Why composition is unavailable on this build, when it is: the composer is disabled and says so; the composition stays readable. */
   unavailable: string | null;
   /** The resource type of the node on screen — the 0-row hint names it (`resource="Patient"`). Null for a Query. */
@@ -70,7 +79,7 @@ const INITIAL_CODE_PCT = 38;
 const FALLBACK_LIMITS = { min: 15, max: 85 };
 
 export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(function ComposePane(
-  { text, onChange, activeLabel, onActiveLabelChange, onTargetChange, run, outputTab, onOutputTabChange, unavailable, vdResource, tabs, nodeBarExtra, editorState, resetKey },
+  { text, onChange, activeLabel, onActiveLabelChange, onTargetChange, run, outputTab, onOutputTabChange, unavailable, vdResource, tabs, nodeBarExtra, editorState, resetKey, showOutput = true },
   ref: Ref<ComposePaneHandle>,
 ) {
   const editor = useRef<ComposeEditorHandle | null>(null);
@@ -144,7 +153,7 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
       {/* Keyed by the loaded composition: a sample load is a new composition, and opens on its last node. */}
       <ComposeEditor
         key={resetKey}
-        editorFlex={`0 0 ${codePct}%`}
+        editorFlex={showOutput ? `0 0 ${codePct}%` : "1 1 auto"}
         ref={editor}
         text={text}
         onChange={onChange}
@@ -156,6 +165,8 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
         nodeBarExtra={nodeBarExtra}
         editorState={editorState}
       />
+      {!showOutput ? null : (
+      <>
       {/* The code | output boundary (R14): the same handle as a left | right one, laid out flat. */}
       {/* The pane's own namespaced handle ONLY (T4c). An app's generic `.splitter` is ITS divider —
           the Cleanroom's is a vertical one with a 480 px min-height, which sized this horizontal
@@ -228,6 +239,8 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
           </div>
         </div>
       </div>
+      </>
+      )}
     </>
   );
 });

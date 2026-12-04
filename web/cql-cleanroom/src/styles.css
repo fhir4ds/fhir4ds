@@ -731,61 +731,11 @@ body { margin: 0; }
   margin: 0;
 }
 
-.vd-columns {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-.vd-columns th {
-  text-align: left;
-  color: #9fb0c3;
-  padding: 4px 6px;
-  border-bottom: 1px solid #2a2f3a;
-}
-.vd-columns td {
-  padding: 4px 6px;
-  border-bottom: 1px solid #1d222b;
-  vertical-align: top;
-}
-.vd-columns input {
-  width: 100%;
-  box-sizing: border-box;
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 6px;
-  font-size: 13px;
-}
-.vd-columns input::placeholder {
-  color: #5b6a7d;
-}
-.vd-config { display: flex; flex-direction: column; gap: 8px; font-size: 13px; min-width: 0; }
 
 /* FEATURE_VD_FORM_EDITOR — always-custom (Joel 2026-10-31): the Level-1
    segmented source control is gone; only the Form ⇄ Raw presentation
    switch remains (the shared .mode-switch widget). */
 /* §2.2 form fields + §2.3.1 scope pill / preserved pill. */
-.vd-form-fields {
-  display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) minmax(100px, 140px);
-  gap: 8px;
-}
-.vd-form-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-  color: #9fb0c3;
-}
-.vd-form-field input, .vd-form-field select {
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 6px;
-  font-size: 13px;
-}
 .vd-table-head h3 {
   margin: 4px 0 0;
   font-size: 13px;
@@ -802,41 +752,8 @@ body { margin: 0; }
   color: #9fc3ff;
 }
 .vd-scope-pill code { color: #cfe2ff; }
-.vd-columns td.vd-row-actions {
-  white-space: nowrap;
-  text-align: right;
-}
-.vd-columns td.vd-row-actions button {
-  background: transparent;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #9fb0c3;
-  padding: 1px 6px;
-  margin-left: 2px;
-  cursor: pointer;
-  font-size: 12px;
-}
-.vd-columns td.vd-row-actions button:hover:not(:disabled) { color: #dce7f5; }
-.vd-columns td.vd-row-actions button:disabled { opacity: 0.35; cursor: default; }
-.vd-columns select {
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 4px;
-  font-size: 12px;
-}
 /* S27: the Custom VD box takes ALL free vertical space in the pane. */
 .view-pane { overflow: hidden; }
-.view-pane > .vd-config { overflow: auto; min-height: 0; }
-.view-pane > .vd-editor {
-  flex: 1 1 auto;
-  min-height: 160px;
-  resize: none;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.45;
-}
 /* REORG 6f: shared section-label style (survived the 6h chip→table swap) */
 .assoc-label { color: #7b8698; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin-right: 4px; }
 /* REORG 6h: measure editor as four sections — identity, inputs,
@@ -2245,26 +2162,6 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   background: rgba(90, 160, 255, 0.25);
   color: #dce7f5;
 }
-.vd-form-fields {
-  display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) minmax(100px, 140px);
-  gap: 8px;
-}
-.vd-form-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-  color: #9fb0c3;
-}
-.vd-form-field input, .vd-form-field select {
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 6px;
-  font-size: 13px;
-}
 .vd-table-head h3 {
   margin: 4px 0 0;
   font-size: 13px;
@@ -2281,30 +2178,6 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   color: #9fc3ff;
 }
 .vd-scope-pill code { color: #cfe2ff; }
-.vd-columns td.vd-row-actions {
-  white-space: nowrap;
-  text-align: right;
-}
-.vd-columns td.vd-row-actions button {
-  background: transparent;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #9fb0c3;
-  padding: 1px 6px;
-  margin-left: 2px;
-  cursor: pointer;
-  font-size: 12px;
-}
-.vd-columns td.vd-row-actions button:hover:not(:disabled) { color: #dce7f5; }
-.vd-columns td.vd-row-actions button:disabled { opacity: 0.35; cursor: default; }
-.vd-columns select {
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 4px;
-  font-size: 12px;
-}
 
 /* ---------- The composition pane (the SHARED composer pane, R21/R24) ---------- */
 /* Since 0.0.28 the composition's node surface IS `@fhir4ds/compose-ui`'s ComposePane (the
@@ -2358,6 +2231,37 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
 }
 
 /* The "+" menu's anchor (the Views drawer's toolbar, R24). */
+/* v8→v9 (R29): the one-time notice about what the fold of the stored Views and
+   Queries had to leave out — information, not an error, with its own dismissal. */
+.compose-views-notice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #334155);
+  border-radius: 4px;
+  color: var(--text-muted, #9aa4b2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.compose-views-notice span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+button.link-button {
+  flex: none;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent, #58a6ff);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .sqlquery-add-root {
   display: inline-flex;
   flex: none;
