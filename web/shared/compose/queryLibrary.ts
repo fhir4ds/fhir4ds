@@ -118,7 +118,7 @@ export function decodeQueryLibrary(library: unknown, doc: ComposeDocument, self:
     const target = doc.nodes.find((n) => n.label === label);
     if (!target) return { ok: false, problem: `${at}: no View or Query here is called "${label}" — a depends-on entry names an existing View or Query by its table name.` };
     if (artifact.resource !== undefined && artifact.resource !== target.resource) {
-      return { ok: false, problem: `${at}: "${label}" is ${JSON.stringify(target.resource)}, not ${JSON.stringify(artifact.resource)} — the entry must name the node's own canonical, or leave resource out.` };
+      return { ok: false, problem: `${at}: "${label}" is ${JSON.stringify(target.resource)}, not ${JSON.stringify(artifact.resource)} — the entry must name the View or Query's own canonical, or leave resource out.` };
     }
     if (dependsOn.includes(label)) return { ok: false, problem: `${at}: "${label}" is listed twice.` };
     dependsOn.push(label);

@@ -60,7 +60,7 @@ async function loadHttpFs(conn: any) {
   try {
     await conn.query("INSTALL httpfs; LOAD httpfs;");
   } catch (err) {
-    throw new Error(`httpfs could not be loaded into DuckDB-WASM; compositions that read a remote Parquet file cannot run. ${errorMessage(err)}`);
+    throw new Error(`httpfs could not be loaded into DuckDB-WASM; Queries that read a remote Parquet file cannot run. ${errorMessage(err)}`);
   }
 }
 

@@ -147,9 +147,13 @@ describe("queryLibrary (R19): a Query's JSON tab is the sql-query Library, and i
     );
     expect(problem(Object.assign(base(), { relatedArtifact: [{ type: "depends-on", label: "summary" }] }))).toBe('relatedArtifact[0]: "summary" is this Query itself — a Query cannot depend on itself.');
     expect(problem(Object.assign(base(), { relatedArtifact: [{ type: "depends-on", label: "patients", resource: "https://elsewhere/" }] }))).toBe(
-      'relatedArtifact[0]: "patients" is "https://example.org/ViewDefinition/patients", not "https://elsewhere/" — the entry must name the node\'s own canonical, or leave resource out.',
+      'relatedArtifact[0]: "patients" is "https://example.org/ViewDefinition/patients", not "https://elsewhere/" — the entry must name the View or Query\'s own canonical, or leave resource out.',
     );
     expect(problem(Object.assign(base(), { relatedArtifact: [{ type: "depends-on", label: "joined" }, { type: "depends-on", label: "joined" }] }))).toBe('relatedArtifact[1]: "joined" is listed twice.');
+    // R27 (RV-R31-05): a message a user can reach must use the UI's words — Views and Queries,
+    // never "node"/"composition". (The R27 sweep probes rendered states; this one is a string
+    // that only appears when a pasted Library names somebody else's canonical.)
+    expect(problem(Object.assign(base(), { relatedArtifact: [{ type: "depends-on", label: "patients", resource: "https://elsewhere/" }] }))).not.toMatch(/node|composition/i);
     expect(problem(Object.assign(base(), { name: "patients" }))).toBe('Another View or Query is already called "patients" — each needs its own label (a label is a table name).');
     expect(problem({ ...base(), content: [{ contentType: "text/plain", data: "YQ==" }] })).toBe('content has no entry whose contentType is "application/sql" — that entry holds the SQL.');
     expect(problem({ ...base(), content: [{ contentType: "application/sql", data: 5 }] })).toBe("content.data must be a string: the SQL, base64-encoded.");
