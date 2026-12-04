@@ -8,7 +8,7 @@
       "column": [
         {
           "name": "patient_id",
-          "path": "%resource.contained.where(resourceType='Parameters').parameter.where(name='subject').valueString",
+          "path": "%resource.subject.reference",
           "type": "string"
         },
         {

@@ -345,9 +345,17 @@ def _emit_measure_report_view(ws: Path) -> None:
     as a disk file so the nav Views section lists it in connected mode.
 
     S26 review fix: paths match the MADiE MeasureReport shape — the
-    group carries NO code (each population does), and the patient rides
-    contained[Parameters].parameter[name=subject] (fixture-official
-    reports have no subject.reference)."""
+    group carries NO code (each population does).
+
+    2026-12-04 (owner bug report: "the example's patient_id is empty"):
+    the patient comes from the report's OWN `subject.reference`. This file
+    used to read `contained[Parameters].parameter[name=subject]`, which is
+    the AUTHORED expected-report shape (`test-case-cqfm` fixtures); every
+    reports table the Cleanroom stages is the per-patient EVALUATED output
+    of `measure_report_from_rows`, where the patient is `subject.reference`
+    — so the old path found nothing, on every row, silently. Keep this in
+    step with `web/cql-cleanroom/src/lib/viewDerivation.ts::buildDerivedView`
+    (the same View, derived from the measure)."""
     _write_json(
         ws / "ViewDefinition" / "MeasureReportPopulations.json",
         {
@@ -365,7 +373,7 @@ def _emit_measure_report_view(ws: Path) -> None:
                     "column": [
                         {
                             "name": "patient_id",
-                            "path": "%resource.contained.where(resourceType='Parameters').parameter.where(name='subject').valueString",
+                            "path": "%resource.subject.reference",
                             "type": "string",
                         },
                         {
