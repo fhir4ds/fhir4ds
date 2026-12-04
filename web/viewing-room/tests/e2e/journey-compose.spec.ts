@@ -2048,9 +2048,11 @@ await expect.poll(() => page.locator(".output-tabs").evaluate((out) => Array.fro
 const depends = (page: Page) => page.getByTestId("compose-depends");
 const badges = (page: Page) => page.getByTestId("compose-dep-badge");
 /**
- * R25: a chip's TEXT is the LABEL alone — the kind lives in its accessible name and its
- * tooltip, and as a thin kind-coloured left edge. The chip also carries its own remove
- * control, whose "×" belongs to that control (the chip's own label span is what is read).
+ * R25 + the owner's 2026-12-04 review: a chip's TEXT is the LABEL alone and its CHROME is
+ * neutral — every chip has the same border and background (no kind-coloured fill, no
+ * kind-coloured edge); the kind lives in its accessible name and its tooltip. The chip also
+ * carries its own remove control, whose "×" belongs to that control (the chip's own label
+ * span is what is read).
  */
 const badgeLabels = (page: Page) => page.getByTestId("compose-dep-badge").locator(".compose-dep-badge-label");
 const badgeGroup = (page: Page) => page.getByTestId("compose-dep-badges");
@@ -2072,18 +2074,19 @@ async function badgeLayout(page: Page): Promise<{ inside: boolean; noScroll: boo
   });
 }
 
-test("59: each dependency I pick appears as a badge on the Query — its kind in the text — and I can remove it from the badge; the picker and the badges never disagree (R22)", async ({ page }) => {
+test("59: each dependency I pick appears as a badge on the Query — its label only, its kind in the accessible name — and I can remove it from the badge; the picker and the badges never disagree (R22, R25)", async ({ page }) => {
   await openComposition(page);
   ENTRY = (await currentDocument(page)).nodes.at(-1).label;
   await tab(page, ENTRY).click();
   await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: ROW_TIMEOUT });
-  // Five Views are selected: five badges, each saying View and the table name; the group is named for assistive technology.
+  // Five Views are selected: five badges, each showing its table name alone; the KIND is the
+  // chip's accessible name and the group's name is where assistive technology reads it.
   await expect(badgeLabels(page)).toHaveText(["patients", "encounters", "conditions", "procedures", "observations"]);
   await expect(badgeGroup(page)).toHaveAccessibleName("Depends on: View patients, View encounters, View conditions, View procedures, View observations");
   await expect(depends(page)).toHaveText("Depends on ▾");
   const layout = await badgeLayout(page);
   expect(layout, JSON.stringify(layout)).toEqual({ inside: true, noScroll: true });
-  // The text carries the meaning; the colour is a second signal only, and it differs by kind.
+  // The label carries the meaning; the chrome says nothing about the kind (it is the same for both).
   await page.getByTestId("compose-add").click();
   await page.getByTestId("compose-add-query").click();
   await expect(page.getByRole("tab", { name: "Query query1", exact: true })).toHaveAttribute("aria-selected", "true");
@@ -2097,17 +2100,20 @@ test("59: each dependency I pick appears as a badge on the Query — its kind in
   await page.keyboard.press("Escape");
   await expect(badgeLabels(page)).toHaveText(["patients", "breastCancerScreeningEvidence"]);
   await expect(badges(page).nth(1)).toHaveAttribute("aria-label", "Query breastCancerScreeningEvidence");
-  // R25: the chip carries no kind fill — only a thin kind-coloured left edge, which differs by kind.
-  const chipColours = await page.evaluate(() =>
+  // R25 + the owner's 2026-12-04 review: the chip is NEUTRAL — label only, the kind in the
+  // accessible name and the tooltip; every chip has the same border and background, and no
+  // kind-coloured edge.
+  const chips = await page.evaluate(() =>
     ["view", "query"].map((kind) => {
       const chip = document.querySelector(`[data-testid="compose-dep-badge"][data-kind="${kind}"]`)!;
       const style = getComputedStyle(chip);
-      return { edge: style.borderLeftColor, fill: style.backgroundColor, edgeWidth: style.borderLeftWidth };
+      return { edge: style.borderLeftColor, edgeWidth: style.borderLeftWidth, border: style.borderColor, fill: style.backgroundColor };
     }),
   );
-  expect(chipColours[0].edgeWidth).toBe("2px");
-  expect(chipColours[0].edge).not.toBe(chipColours[1].edge);
-  expect(chipColours[0].fill).toBe(chipColours[1].fill);
+  expect(chips[0].edgeWidth).toBe(chips[1].edgeWidth);
+  expect(chips[0].edge).toBe(chips[1].edge);
+  expect(chips[0].border).toBe(chips[1].border);
+  expect(chips[0].fill).toBe(chips[1].fill);
   // Remove from the badge, with the keyboard: it goes, the picker agrees, and focus moves to the next badge.
   const removePatients = removeOf(page, "View patients");
   await removePatients.focus();

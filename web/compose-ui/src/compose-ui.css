@@ -497,10 +497,11 @@ button.compose-depends[aria-expanded="true"] {
   overflow: hidden;
 }
 
-/* Selected dependencies are CHIPS (R22, simplified by R25): the chip shows the node's LABEL only —
-   the kind is its accessible name and its tooltip, plus a thin kind-coloured left edge; there is no
-   kind-coloured fill and no kind word in the text. Chips wrap with the bar (the row never scrolls)
-   and each carries its own remove control. */
+/* Selected dependencies are CHIPS (R22, simplified by R25, neutralised by the owner's 2026-12-04
+   review): a chip is the node's LABEL only — the kind lives in its accessible name and its tooltip,
+   never in the chrome. Every chip carries the SAME border and background (no kind-coloured fill, no
+   kind-coloured edge, no kind word), so a row of chips reads as one thing. Chips wrap with the bar
+   (the row never scrolls) and each carries its own remove control. */
 .compose-dep-badges {
   display: inline-flex;
   flex-wrap: wrap;
@@ -516,7 +517,6 @@ button.compose-depends[aria-expanded="true"] {
   gap: 1px;
   padding: 0 2px 0 6px;
   border: 1px solid var(--cui-border);
-  border-left-width: 2px;
   border-radius: 10px;
   color: var(--cui-text);
   font-size: 11px;
@@ -524,17 +524,8 @@ button.compose-depends[aria-expanded="true"] {
   white-space: nowrap;
 }
 
-.compose-dep-badge[data-kind="query"] {
-  border-left-color: rgba(88, 166, 255, 0.95);
-}
-
-.compose-dep-badge[data-kind="view"] {
-  border-left-color: rgba(63, 185, 80, 0.95);
-}
-
-.compose-dep-badge[data-kind="missing"] {
-  border-left-color: var(--cui-err);
-}
+/* A dependency that no longer names a node is still readable as one: the chip keeps the SAME chrome
+   (the label says it is gone, and the picker lists it), so colour is never the only signal. */
 
 button.compose-dep-badge-remove {
   background: none;

@@ -87,13 +87,15 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   toggle from sql to json, i don't see anything"; journey 52 only counted editors). An INVALID
   JSON draft survives SQL | JSON with `compose-json-error`; a valid one is the document's already
   and is dropped with the view.
-- **Owner feedback 2026-12-03 (later), journeys 55 (reworded), 59–63), simplified by R25:** a
+- **Owner feedback 2026-12-03 (later), journeys 55 (reworded), 59–63), simplified by R25 and
+  neutralised by the owner's 2026-12-04 review:** a
   Query's selected dependencies are CHIPS on its bar (`compose-dep-badges`, `role=group`,
   accessible name "Depends on: View patients, Query adults"; one `compose-dep-badge` per label of
   the node's `dependsOn` — the ONE source of truth, the same array the picker and the JSON write).
-  A chip shows the node's **label only**: no kind word in its text and no kind-coloured fill — the
-  kind is the chip's `aria-label` and `title` (`View patients`) plus a thin 2px kind-coloured left
-  edge; a label that names no node is `missing` (red edge). Each chip has
+  A chip shows the node's **label only** and its chrome is NEUTRAL: every chip has the same 1px
+  border and background — no kind word, no kind-coloured fill, no kind-coloured edge (not even for a
+  `missing` label; the label itself says it is gone). The kind is the chip's `aria-label` and `title`
+  (`View patients`). Each chip has
   `compose-dep-badge-remove` (`aria-label="Remove dependency <Kind> <label>"`); after a removal
   focus goes to the next chip's control, else the previous one, else the picker trigger
   (`badgeFocusTarget`, shared). Chips wrap (`flex-wrap`); the trigger reads just "Depends on". (R19) a Query's JSON view IS its Library:

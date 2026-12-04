@@ -510,8 +510,8 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                 Depends on ▾
               </button>
               {/* The selected dependencies, DERIVED from the node's `dependsOn` (the one source of truth): a CHIP
-                  per dependency showing its LABEL (R25: no kind in the text, no kind-coloured fill — the kind
-                  lives in the chip's accessible name and its tooltip, and as a thin kind-coloured left edge),
+                  per dependency showing its LABEL (R25: no kind in the text, no kind-coloured fill, no
+                  kind-coloured edge — the kind lives in the chip's accessible name and its tooltip),
                   each with its own remove control. They wrap; the row never scrolls (R22). */}
               <span className="compose-dep-badges" role="group" aria-label={`Depends on: ${activeQuery.dependsOn.map((l) => `${badgeKind(l, nodes)} ${l}`).join(", ") || "nothing"}`} data-testid="compose-dep-badges">
                 {activeQuery.dependsOn.length === 0 ? <span className="compose-dep-none">nothing yet</span> : null}
