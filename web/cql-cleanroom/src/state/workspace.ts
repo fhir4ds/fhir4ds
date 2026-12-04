@@ -29,7 +29,7 @@ import {
   expectedReportsFromCases,
 } from "../lib/expectedReports";
 import { toParametersResource } from "../lib/params";
-import { foldViewDefs } from "../lib/canvas";
+import { capRetiredDocuments, foldViewDefs, type RetiredDocument } from "../lib/canvas";
 
 const DB_NAME = "cql-cleanroom";
 const STORE = "workspace";
@@ -169,6 +169,14 @@ export interface WorkspaceState {
    * user dismisses it, and a saved workspace remembers that.
    */
   viewsNotice?: { at: number; text: string } | null;
+  /**
+   * v8 -> v9 (R29, RV-R31-02): the stored documents the fold could NOT keep,
+   * verbatim, with the reason and the label they had. The fold is a one-time
+   * event, so this is written by the migration and read by the drawer's notice;
+   * no autosave clears it (only an explicit Reset Workspace does). The notice
+   * says where it is — a disclosed loss is still a loss unless it is retrievable.
+   */
+  retiredDocuments?: RetiredDocument[];
   /** S25: set by an explicit File > Reset Workspace. Suppresses the
    *  pristine-boot example auto-load so a reset survives a reload —
    *  "reset" means clean demo, not "featured example again". */
@@ -300,6 +308,13 @@ const MIGRATIONS: Record<number, (s: Record<string, unknown>) => Record<string, 
       ...s,
       viewDefs: folded.entries,
       viewsNotice: folded.notice ? { at: Date.now(), text: folded.notice } : null,
+      // RV-R31-02: what the fold could not keep travels WITH the folded record —
+      // the v8 payload is gone from `viewDefs`, so this is the only copy, and it
+      // is written in the same record (there is no window where it is missing).
+      retiredDocuments: capRetiredDocuments([
+        ...(((s.retiredDocuments as RetiredDocument[] | undefined) ?? [])),
+        ...folded.retired,
+      ]),
     };
   },
 };
@@ -333,6 +348,9 @@ export function migrate(state: Record<string, unknown>): WorkspaceState {
       },
     viewConfig: (current.viewConfig as WorkspaceViewConfig | null) ?? null,
     viewsNotice: (current.viewsNotice as WorkspaceState["viewsNotice"] | undefined) ?? null,
+    retiredDocuments: capRetiredDocuments(
+      (current.retiredDocuments as RetiredDocument[] | undefined) ?? [],
+    ),
     postReset: current.postReset === true ? true : undefined,
     savedAt: (current.savedAt as number) ?? Date.now(),
   };
@@ -440,6 +458,13 @@ export function exportWorkspaceZip(state: Omit<WorkspaceState, "schemaVersion" |
   if (state.viewDefs.length) {
     files["viewdefs.json"] = utf8Encode(JSON.stringify(state.viewDefs, null, 1));
   }
+  // RV-R31-02: documents the v8 → v9 fold could not keep ride in the export too, so an
+  // export/import round trip (or a move to another machine) does not silently drop them.
+  if (state.retiredDocuments?.length) {
+    files["retired-documents.json"] = utf8Encode(
+      JSON.stringify(state.retiredDocuments, null, 1),
+    );
+  }
   // PASS2 G2: terminology rides as a LOOSE valuesets.json entry (the
   // dataset.ndjson convention) — mega ValueSets would bloat workspace.json.
   if (state.terminology?.valuesets?.length) {
@@ -516,6 +541,7 @@ export function importWorkspaceZip(bytes: Uint8Array): Omit<WorkspaceState, "sch
   let measures: WorkspaceMeasureEntry[] = [];
   let expectedReports: WorkspaceState["expectedReports"] = {};
   let viewDefs: WorkspaceViewDefEntry[] = [];
+  let retiredDocuments: RetiredDocument[] = [];
   let paramBindings: Record<string, Record<string, string>> = {};
   let measureV5: Record<string, unknown> | null = null;
   let viewConfigV5: WorkspaceViewConfig | null =
@@ -567,6 +593,22 @@ export function importWorkspaceZip(bytes: Uint8Array): Omit<WorkspaceState, "sch
         }) as WorkspaceViewDefEntry[];
       }
     }
+    // RV-R31-02: a zip exported after a fold carries the documents it set aside; a v8 zip
+    // carries none, and `migrate()` below sets those aside as it folds them.
+    if (files["retired-documents.json"]) {
+      const parsedRetired = JSON.parse(decode(files["retired-documents.json"]));
+      if (Array.isArray(parsedRetired)) {
+        retiredDocuments = capRetiredDocuments(
+          parsedRetired.filter(
+            (d): d is RetiredDocument =>
+              !!d &&
+              typeof d === "object" &&
+              typeof (d as RetiredDocument).label === "string" &&
+              typeof (d as RetiredDocument).json === "string",
+          ),
+        );
+      }
+    }
     paramBindings =
       (meta.paramBindings as Record<string, Record<string, string>> | undefined) ??
       {};
@@ -596,6 +638,7 @@ export function importWorkspaceZip(bytes: Uint8Array): Omit<WorkspaceState, "sch
     activeMeasureId: meta.activeMeasureId ?? measures[0]?.id ?? null,
     expectedReports,
     viewDefs,
+    retiredDocuments,
     paramBindings,
     savedAt: Date.now(),
   });
@@ -613,6 +656,7 @@ export function importWorkspaceZip(bytes: Uint8Array): Omit<WorkspaceState, "sch
     activeMeasureId: migrated.activeMeasureId,
     expectedReports: migrated.expectedReports,
     viewDefs: migrated.viewDefs,
+    retiredDocuments: migrated.retiredDocuments ?? [],
     paramValues: migrated.paramValues,
     runHistory: [], // local-only: imports never restore runs (INV-4)
     activeTabPref: migrated.activeTabPref,

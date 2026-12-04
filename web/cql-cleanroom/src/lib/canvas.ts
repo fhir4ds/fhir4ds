@@ -36,6 +36,7 @@ import {
   type ComposeDocument,
   type ComposeNode,
   type ComposeQueryNode,
+  type ComposeRemoteSource,
   type ComposeViewNode,
 } from "../../../shared/compose/composeDocument";
 import { buildStarterComposition } from "./composeStarter";
@@ -55,6 +56,21 @@ export function canvasOf(entries: ReadonlyArray<WorkspaceViewDefEntry>): Workspa
 /** The canvas's document, or null when the entry is not a document (a draft that no longer parses). */
 export function canvasDocument(entry: WorkspaceViewDefEntry | null): ComposeDocument | null {
   return entry && isSqlQueryEntry(entry) ? migrateComposeDocument(entry.resource) : null;
+}
+
+/**
+ * RV-T4C-05 / RV-R31-12: the resource type the View named `label` reads — the
+ * value the shared 0-row hint names (`resource="Patient"`). A Query reads
+ * whatever its dependencies read (several types), so it names none.
+ *
+ * ONE decision, two call sites: the composer pane (the View on screen) and the
+ * Cleanroom's console (where the View's rows are rendered). They must not
+ * disagree about the same state.
+ */
+export function viewResourceOfNode(doc: ComposeDocument | null, label: string | null): string | null {
+  const node = doc && label ? doc.nodes.find((n) => n.label === label) : undefined;
+  const resource = node && isViewNode(node) ? node.viewDefinition.resource : undefined;
+  return typeof resource === "string" && resource !== "" ? resource : null;
 }
 
 /** An empty canvas: the workspace has one from the start, so "+ View…" always has somewhere to add. */
@@ -139,6 +155,47 @@ export interface CanvasFold {
   entries: WorkspaceViewDefEntry[];
   /** What the user must be told, in the drawer (null: nothing was lost or merged — the common case). */
   notice: string | null;
+  /**
+   * RV-R31-02: every stored document the fold could NOT keep, verbatim — the
+   * `json` is the entry's `resource` exactly as stored, so the user can copy it
+   * back. Nothing is deleted: the workspace record carries these, and no
+   * autosave removes them. Empty for the common case (one document, or a clean
+   * merge).
+   */
+  retired: RetiredDocument[];
+}
+
+/**
+ * RV-R31-02: a document the v8 → v9 fold set aside. It is the workspace's copy
+ * of a document that could not join the one canvas — disclosed in the notice,
+ * and RETRIEVABLE (the drawer's notice lists them, with the JSON).
+ */
+export interface RetiredDocument {
+  /** Its id in the stored workspace ("vd_<n>"). */
+  id: string;
+  /** What the drawer called it. */
+  label: string;
+  /** Why it could not be kept, in the user's words (the notice says the same). */
+  reason: string;
+  /** The document exactly as stored — verbatim JSON text, so it can be copied back unchanged. */
+  json: string;
+  /** "sqlquery" for a saved set of Views and Queries; absent for a saved ViewDefinition. */
+  kind?: "sqlquery";
+  /** When the fold set it aside (epoch ms). */
+  retiredAt: number;
+}
+
+/**
+ * How many set-aside documents a workspace keeps. A fold examines a handful of
+ * documents; the cap only bounds a pathological record and is never reached in
+ * practice (the OLDEST is kept when it is — a fold is a one-time event, so
+ * newer entries are the ones a user would look for).
+ */
+export const RETIRED_DOCUMENTS_CAP = 12;
+
+/** Cap a set-aside list, keeping the oldest (the fold happens once; order is stable). */
+export function capRetiredDocuments(docs: ReadonlyArray<RetiredDocument>): RetiredDocument[] {
+  return docs.slice(0, RETIRED_DOCUMENTS_CAP);
 }
 
 const quoted = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
@@ -162,14 +219,28 @@ const quoted = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
 export function foldViewDefs(entries: ReadonlyArray<WorkspaceViewDefEntry>): CanvasFold {
   // Nothing stored → nothing to fold: the app makes its canvas when it needs one
   // (a fresh workspace's first View or Query), so no empty document is invented here.
-  if (entries.length === 0) return { entries: [], notice: null };
+  if (entries.length === 0) return { entries: [], notice: null, retired: [] };
+  const retiredAt = Date.now();
+  /** RV-R31-02: set a stored entry aside, verbatim, with the reason the user is told. */
+  const retire = (entry: WorkspaceViewDefEntry, reason: string): RetiredDocument => ({
+    id: entry.id,
+    label: entry.name || entry.id,
+    reason,
+    json: JSON.stringify(entry.resource, null, 2),
+    ...(entry.kind === "sqlquery" ? { kind: "sqlquery" as const } : {}),
+    retiredAt,
+  });
+  const retired: RetiredDocument[] = [];
   const parsed: Array<{ entry: WorkspaceViewDefEntry; doc: ComposeDocument }> = [];
   // A composition whose document no longer parses cannot contribute Views or Queries; it is named below.
   const unparsable: string[] = [];
   for (const entry of entries.filter(isSqlQueryEntry)) {
     const doc = migrateComposeDocument(entry.resource);
     if (doc) parsed.push({ entry, doc });
-    else unparsable.push(entry.name || entry.id);
+    else {
+      unparsable.push(entry.name || entry.id);
+      retired.push(retire(entry, "it did not parse as Views and Queries"));
+    }
   }
   const first = parsed[0] ?? null;
   const nodes: ComposeNode[] = first ? (JSON.parse(JSON.stringify(first.doc.nodes)) as ComposeNode[]) : [];
@@ -177,6 +248,13 @@ export function foldViewDefs(entries: ReadonlyArray<WorkspaceViewDefEntry>): Can
   const keptNames: string[] = first ? [first.entry.name || first.entry.id] : [];
   const droppedNames: string[] = [];
   const collisions: string[] = [];
+  /**
+   * RV-R31-07: the remote files the stored document declares (R23). A merged
+   * document collects EVERY merged document's `sources` (de-duplicated by url),
+   * not just the first's: the merge was validated with all of them, so the
+   * stored document must be the document that was validated.
+   */
+  const sources: ComposeRemoteSource[] = first?.doc.sources ? [...first.doc.sources] : [];
 
   for (const other of parsed.slice(1)) {
     const added = JSON.parse(JSON.stringify(other.doc.nodes)) as ComposeNode[];
@@ -185,11 +263,26 @@ export function foldViewDefs(entries: ReadonlyArray<WorkspaceViewDefEntry>): Can
     if (shared.length > 0 || validateComposeDocument(merged) !== null) {
       droppedNames.push(other.entry.name || other.entry.id);
       collisions.push(...shared);
+      retired.push(
+        retire(
+          other.entry,
+          shared.length > 0
+            ? `it shares the label${shared.length === 1 ? "" : "s"} ${quoted([...new Set(shared)])} with the first document, and a label is the table name a Query reads`
+            : "combining it with the first document would have made an invalid document",
+        ),
+      );
       continue;
     }
     nodes.push(...added);
     for (const n of added) labels.add(n.label);
     keptNames.push(other.entry.name || other.entry.id);
+    // RV-R31-07: a merged document keeps EVERY document's remote-file declarations, not just the
+    // first's — the merge was validated with both, so the stored document must be the one validated.
+    for (const src of other.doc.sources ?? []) {
+      const url = typeof src?.url === "string" ? src.url : "";
+      if (!url) continue;
+      if (!sources.some((s) => (typeof s?.url === "string" ? s.url : "") === url)) sources.push(src);
+    }
   }
 
   // Saved ViewDefinitions become View nodes (a plain ViewDefinition ran over the CQL's MeasureReports).
@@ -200,6 +293,7 @@ export function foldViewDefs(entries: ReadonlyArray<WorkspaceViewDefEntry>): Can
     const vd = definition.resource;
     if (!vd || typeof vd !== "object" || Array.isArray(vd)) {
       notAView.push(definition.name || definition.id);
+      retired.push(retire(definition, "it is not a View"));
       continue;
     }
     const twin = nodes.find((n): n is ComposeViewNode => isViewNode(n) && stableKey(n.viewDefinition) === stableKey(vd));
@@ -218,7 +312,7 @@ export function foldViewDefs(entries: ReadonlyArray<WorkspaceViewDefEntry>): Can
     compose: 3,
     name,
     ...(source?.description ? { description: source.description } : {}),
-    ...(source?.sources ? { sources: source.sources } : {}),
+    ...(sources.length > 0 ? { sources } : {}),
     nodes,
   };
   const stored = first?.entry.activeNode;
@@ -251,8 +345,15 @@ export function foldViewDefs(entries: ReadonlyArray<WorkspaceViewDefEntry>): Can
   if (notAView.length > 0) {
     parts.push(`${quoted(notAView)} ${notAView.length === 1 ? "is" : "are"} not a View, so ${notAView.length === 1 ? "it was" : "they were"} left out.`);
   }
+  // RV-R31-02: the disclosure says the documents are KEPT, and where — a notice that
+  // only named them would still have let a dismissive click destroy the content.
+  if (retired.length > 0) {
+    parts.push(
+      `Nothing here is deleted: ${retired.length === 1 ? "it is" : "they are"} kept aside in this workspace — "Show the kept-aside View or Query" in the Views list opens ${retired.length === 1 ? "it" : "them"}, to copy back whenever you want.`,
+    );
+  }
 
-  return { entries: [canvas], notice: parts.length > 0 ? parts.join(" ") : null };
+  return { entries: [canvas], notice: parts.length > 0 ? parts.join(" ") : null, retired: capRetiredDocuments(retired) };
 }
 
 // ---------------------------------------------------------------------------
