@@ -93,7 +93,7 @@ import {
 } from "./lib/canvas";
 import type { NavItem, NavSectionId } from "./lib/navSections";
 import { buildDerivedView } from "./lib/viewDerivation";
-import { isComposeDocument } from "../../shared/compose/composeDocument";
+import { isComposeDocument, newComposeView } from "../../shared/compose/composeDocument";
 import type { RunEnvelope } from "@fhir4ds/compose-ui";
 import type { RunEntry, WorkspaceViewDefEntry } from "./state/workspace";
 import { RUN_HISTORY_CAP } from "./state/workspace";
@@ -1636,12 +1636,19 @@ export default function App() {
     boot.phase === "ready" && boot.compose && !boot.compose.ok
       ? boot.compose.reason ?? "the Query planner is missing"
       : null;
-  const reportsProvenanceForCompose = reportsProvenance
-    ? {
-        evaluated_at: reportsProvenance.evaluated_at,
-        stale: reportsProvenance.libText !== (main?.text ?? "") || reportsProvenance.dataset !== dataset,
-      }
-    : null;
+  // One STABLE object per (evaluation, staleness): the composer's run effect keys on this
+  // value, so a fresh object on every render scheduled a run on every render — an idle
+  // composition re-ran itself forever (~every 2 s, measured).
+  const reportsProvenanceForCompose = useMemo(
+    () =>
+      reportsProvenance
+        ? {
+            evaluated_at: reportsProvenance.evaluated_at,
+            stale: reportsProvenance.libText !== (main?.text ?? "") || reportsProvenance.dataset !== dataset,
+          }
+        : null,
+    [reportsProvenance, main, dataset],
+  );
   const mainLibs = useMemo<LibraryText[]>(() => [main], [main]);
   // S25 parity fix (WASM): the CONNECTED server resolves includes from
   // the workspace disk; the in-browser engine can only resolve them from
@@ -3694,6 +3701,19 @@ export default function App() {
       return "node";
     });
   };
+  /**
+   * R30, the other half: a CQL evaluation APPENDS a run, and that is the moment the console's
+   * output becomes the evaluation's again. Without this the surface stayed on the last View or
+   * Query run for the rest of the session — "whichever ran last" held in one direction only.
+   */
+  const latestRunId = runHistory.at(-1)?.id ?? null;
+  const lastRunKindRef = useRef<"cql" | "node">("cql");
+  lastRunKindRef.current = lastRunKind;
+  useEffect(() => {
+    if (latestRunId === null) return;
+    if (lastRunKindRef.current !== "cql") setConsoleTab("results");
+    setLastRunKind("cql");
+  }, [latestRunId]);
 
   /** R29: the canvas row (`view:<canvasId>@<label>`) a drawer row names, or null. */
   const canvasRowOf = (id: string): { canvas: WorkspaceViewDefEntry; index: number } | null => {
@@ -4200,12 +4220,22 @@ export default function App() {
     );
   })();
   /** R29: "+ → View…" — a new View on the canvas, seeded from the active measure's
-   *  ViewDefinition (the old "+" on Views did exactly this), opened in the main area. */
+   *  ViewDefinition (the old "+" on Views did exactly this), opened in the main area.
+   *
+   *  The label is the SHARED model's fresh name (`view1`, `view2`…) — the same rule
+   *  "+ → Query…" follows: a label is the table name a Query reads, not a display
+   *  name. (A hand-rolled `View ${n}` read as a title AND skipped numbers: with three
+   *  nodes present the next View was `View_4`.) */
   const addCanvasView = () => {
     const canvasNow = ensureCanvasEntry(viewDefs);
     const doc = canvasDocument(canvasNow);
     const nodes = doc?.nodes ?? [];
-    const node = viewNodeOf(`View ${nodes.length + 1}`, buildDerivedView(activeMeasureEntry?.resource ?? null, null), new Set(nodes.map((n) => n.label)));
+    const node = {
+      ...newComposeView(nodes),
+      // R28: seeded once from the measure — the promise the retired View pane's "copy from Measure" made.
+      source: "measureReports" as const,
+      viewDefinition: buildDerivedView(activeMeasureEntry?.resource ?? null, null),
+    };
     const next: WorkspaceViewDefEntry = {
       ...canvasNow,
       resource: { ...(doc ?? { compose: 3 as const, name: canvasNow.name }), nodes: [...nodes, node] },
@@ -4766,7 +4796,7 @@ export default function App() {
                   ? `Views and Queries are unavailable on this build: ${composeUnavailable}`
                   : serverMode.kind === "connected"
                     ? "Views and Queries run in the browser — not available while the Cleanroom is connected to a server"
-                    : "Open a composition first (its row in this drawer), then add a node to it"
+                    : "Open a View or a Query first (its row in this drawer), then add one from here"
               }
               onAdd={addComposeNodeRow}
             />
