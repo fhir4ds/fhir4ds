@@ -16,72 +16,94 @@ recorded), **known issues**, and **upgrade** notes.
 
 ### Highlights
 
-- **The Viewing Room is one canvas of Views and Queries.** A composition has
-  two kinds of node: a **View** (a FHIR view of the loaded records, defined by
-  its ViewDefinition) and a **Query** (SQL over Views and other Queries). They
-  sit side by side as tabs — there is no header, no composition summary and no
-  Diagnostics tab. Opening a node's tab runs it; editing it runs it again.
-- **Adding and connecting nodes.** The `+` button offers *Add View…* and
-  *Add Query…*. A Query has a name, its SQL and the nodes it depends on,
-  chosen from a list rather than typed. A dependency cycle, a missing
-  dependency or a name that is not a valid table name is refused with a
-  message that names the node.
-- **Errors and warnings appear in the results.** A node that cannot run shows
-  a notice above the table — severity, code and the engine's message — instead
-  of a stack trace or a blank screen. The status line under the table names
-  the node that could not run and says when the rows shown are from an
-  earlier successful run.
+- **The Viewing Room is one canvas of Views and Queries.** The canvas has two
+  kinds of item: a **View** (a FHIR view of the loaded records, defined by its
+  ViewDefinition) and a **Query** (SQL over Views and other Queries). In the
+  Viewing Room they sit side by side as tabs, with no header and no summary
+  above them; opening a tab runs it, and editing it runs it again. The CQL
+  Cleanroom holds the same Views and Queries as two flat lists in its left
+  pane, and its one console shows the results (below).
+- **Adding and connecting Views and Queries.** The `+` button offers
+  *View…*, *Query…* and *Add Query from Library…*. A Query has a name, its SQL
+  and the Views and Queries it depends on, chosen from a list rather than
+  typed. A dependency cycle, a missing dependency or a name that is not a valid
+  table name is refused with a message that names the View or Query.
+- **Errors and warnings appear in the results.** A View or Query that cannot
+  run shows a notice above the table — severity, code and the engine's message
+  — instead of a stack trace or a blank screen. The status line under the table
+  names what could not run and says when the rows shown are from an earlier
+  successful run.
 - **"How this ran" is in the SQL tab.** Three collapsed steps — **Generate**
   (one `CREATE VIEW` statement per View plus the Query, produced without
   touching the database), **Create** (the Views are created in the browser's
   DuckDB-WASM engine), **Execute** (the Query runs against them) — each opens
   to the exact SQL that was produced or run, with one line per View.
-- **Export the node you are on.** *Export* on a node's tab downloads
-  standards-conformant files for that node: a FHIR Library (SQLQuery profile,
+- **Export the View or Query you are on.** *Export* on its tab downloads
+  standards-conformant files for it: a FHIR Library (SQLQuery profile,
   SQL base64-encoded in `content[].data`) for the Query, one for each Query it
   depends on, and their ViewDefinitions in a Bundle, using the official
   canonicals. In both apps, a Query's JSON tab shows that same Library
   — the SQL base64-encoded in `content[0].data`, one `depends-on` entry per
   dependency — and an edit there goes back into the Query. An edit that is not
   a readable Library stays in the editor with the reason shown until it is
-  fixed or explicitly discarded. The two views are the same node, and
+  fixed or explicitly discarded. SQL and JSON are the same View or Query, and
   switching shows exactly one editor.
-- **Dependencies stand out as badges (both apps).** Every node a Query
-  depends on is a badge on its bar — *View patients*, *Query adults* — with
-  its own remove button, wrapping onto further rows rather than scrolling.
-  The badges and the "Depends on" list always show the same selection. The
-  `+` menu also offers *Add Query from Library…*, which opens a new Query on
-  its JSON so a Library can be pasted in.
+- **Dependencies stand out as chips.** Every View or Query a Query depends on
+  is a chip on its bar showing its **name** — *patients*, *encounters* — with
+  a thin coloured edge for its kind, its kind named in the
+  tooltip and to screen readers, and its own remove button. The chips wrap
+  onto further rows rather than scrolling, and they always show the same
+  selection as the "Depends on" list. The `+` menu's *Add Query from Library…*
+  opens a new Query on its JSON so a Library can be pasted in.
 - **Every sample opens on the canvas**, including the OMOP ones. A sample that
-  is a single view is a canvas with one View node. The three OMOP Query
-  samples open as several generated View nodes and the sample's own Query,
+  is a single view is a canvas with one View. The three OMOP Query
+  samples open as several generated Views and the sample's own Query,
   with the same rows as before; the app no longer reads the OMOP manifest
   from the wheel. Their concept map comes from the terminology demo
-  server: a `Query omop_conceptmap` node reads the Athena concept map
+  server: the Query `omop_conceptmap` reads the Athena concept map
   pinned in the example (release 2026.11.16.1) straight from
   `https://fhir4ds-terminology-demo-server.hf.space`, and keeps a small
   supplement from the dataset's own ConceptMap for the few codes the
   server does not map. The OMOP examples therefore need that server to be
-  reachable from the page; when it is not, the node fails and the notice
-  names the node and the file. The medications example gains concept ids
+  reachable from the page; when it is not, that Query fails and the notice
+  names it and the file. The medications example gains concept ids
   for the immunization codes the dataset map did not hold.
 - **Room for the code or the rows, in both apps.** The boundary between the
   code editor and the output is draggable, and the arrow keys move it when it
-  has focus. A composition with many nodes wraps its tabs onto further rows
-  instead of scrolling sideways, and a Query's dependency list shows the
-  first five nodes and then **+N more**, which expands the rest. The CQL
+  has focus. A canvas with many Views and Queries wraps its tabs onto further
+  rows instead of scrolling sideways, and a Query's dependency list shows the
+  first five and then **+N more**, which expands the rest. The CQL
   Cleanroom reports a run the same way as the Viewing Room: errors and
   warnings are the notice above the table, and **How this ran** is in its
   SQL tab.
-- **The CQL Cleanroom has the same composer.** Views and Queries over the
-  dataset, and a View may instead read the MeasureReports the current CQL
-  evaluation produced, so one Query joins "who is in the gap" (the measure's
-  output) with "why" (their resources). A composition that needs reports when
-  none exist fails with an instruction to evaluate first; reports older than
-  the edited CQL are flagged as stale; the dataset's own table names are
-  refused rather than shadowed. Its composition's nodes are rows of the Views
-  drawer — pick one to open it in the main area, and rename or remove it
-  there — so the main area shows the node and never a second tab strip.
+- **The CQL Cleanroom has the same Views and Queries, in one flat list, in the
+  same pane.** Its left pane
+  lists the workspace's **Views** and **Queries** as two plain lists — no
+  wrapper row per saved document — and any Query may build on any View or
+  Query. Picking a row opens it in the main area, which shows that View or
+  Query and never a second tab strip; renaming happens in the row
+  (and the Queries that depend on it follow), and a removal is refused while
+  something depends on it. The editor is the same shared pane the Viewing Room
+  mounts — same bar, same SQL and JSON tabs, same dependency chips, same
+  Export — so a View is edited in one place in both apps. A View may read the
+  dataset's resources or the
+  MeasureReports the current CQL evaluation produced, so one Query joins "who
+  is in the gap" (the measure's output) with "why" (their resources). A View
+  that needs reports when none exist says so — evaluate the measure and it runs
+  by itself; reports older than the edited CQL are flagged as stale; the
+  dataset's own table names are refused rather than shadowed.
+- **Results appear in one place in the CQL Cleanroom.** The console at the
+  bottom is the only output surface: **Results** shows the rows of the last
+  run — the CQL evaluation or a View/Query, with the notice above the table and
+  the run's status line under it — **SQL** shows the SQL that produced those
+  rows (the CQL translation, or a View or Query run's generated statements with
+  *How this ran*), **How this ran** shows the three steps, and **CQL**
+  and **AST** are unchanged. Every View now has this one editor and this one
+  output: there is no separate editor and results area per View any more.
+- **The left pane also says what is loaded.** Both apps list the resource types
+  present in the data with how many there are — in the Viewing Room's Browse
+  tab as a Resources index above the tree, in the CQL Cleanroom as its own
+  Resources list, where a type one of your Views reads is marked.
 - **Cached generation.** A part whose input did not change is not regenerated:
   edit one View's `where` clause and only that View is generated again. The
   run report says what was reused and what was regenerated, and every View is
@@ -93,8 +115,19 @@ recorded), **known issues**, and **upgrade** notes.
   wheel filename that the deployed snapshot did not contain, so every visit
   ended in `zipfile.BadZipFile: File is not a zip file`. The apps are now
   rebuilt together with the wheel, and a check reads the committed snapshots
-  and refuses one whose worker references a wheel that is not present, or a
-  composer snapshot whose wheel lacks the composer.
+  and refuses one whose worker references a wheel that is not present, or an
+  app snapshot whose wheel does not contain the shared Views-and-Queries pane.
+
+### Upgrading a saved CQL Cleanroom workspace
+
+A saved workspace used to hold one or more saved Views-and-Queries documents.
+It now holds **one**: opening an older workspace folds its saved ViewDefinitions
+into Views of the one set (a View that is already there is reused, not
+duplicated) and combines several saved documents when their names allow it —
+names are the table names a Query reads, so two documents that use the same name
+are kept apart. When that happens the drawer says what was left out, once, with
+a *Dismiss* button; nothing is dropped in silence. The workspace format version
+is 9.
 
 ### Python additions
 
@@ -118,25 +151,26 @@ recorded), **known issues**, and **upgrade** notes.
 
 ### Not in this release
 
-- Parameters are not accepted in browser compositions (a typed rejection);
-  desktop `SQLQueryRunner` parameter binding is unchanged.
+- Parameters are not accepted in the browser apps' Views and Queries (a typed
+  rejection); desktop `SQLQueryRunner` parameter binding is unchanged.
 - An exported Bundle is not accepted directly by the desktop one-liner
   `fhir4ds.run_sql(conn, bundle)`: load the entry Library and pass it with a
   resolver for its dependencies, which works today.
-- At a window height of about 720 px the CQL Cleanroom's composer is tight:
-  its code editor and results sit at their minimum sizes until you drag the
-  console away or make the window taller.
+- At a window height of about 720 px the CQL Cleanroom's code-and-results area
+  is tight: its code editor and results sit at their minimum sizes until you
+  drag the console away or make the window taller.
 
 ### Known issues
 
-- When the whole document is not a composition (for example, pasted text that
-  is neither a View nor a compose document), the notice above the table names
-  the node of the previous run in its heading. The message itself is correct.
-- The composer's tab strip does not move with the arrow keys; use Tab (the
-  viewing room's strip — in the CQL Cleanroom the nodes are rows of the Views
-  drawer, and the arrow keys do walk them).
+- When the document is not a set of Views and Queries (for example, pasted text
+  that is neither a View nor a compose document), the notice above the table
+  names the View or Query of the previous run in its heading. The message
+  itself is correct.
+- In the Viewing Room the tab strip does not move with the arrow
+  keys; use Tab. (In the CQL Cleanroom the Views and Queries are a list: the
+  arrow keys move between them.)
 - After *Add Query…*, keyboard focus returns to the `+` button rather than to
-  the new node.
+  the new View or Query.
 
 ### Conformance
 

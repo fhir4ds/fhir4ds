@@ -22,9 +22,12 @@
  *    node the main area shows; the pane's own renames report back
  *    (`onActiveNodeChange`).
  *  - **Running.** The debounce, the serial queue, the "run again" key and the
- *    envelope the pane renders are the app's (`lib/composeRun.ts` =
- *    `runComposerNode`: the per-View source rule, absent MeasureReports fail,
- *    stale MeasureReports warn, a thrown request is that run's failure).
+ *    envelope are the app's (`lib/composeRun.ts` = `runComposerNode`: the
+ *    per-View source rule, absent MeasureReports fail, stale MeasureReports
+ *    warn, a thrown request is that run's failure). R30: the envelope lives in
+ *    the APP (`run` in, `onRunResult` up), because the Cleanroom shows results
+ *    in its console — the pane here renders the editor alone (`showOutput`
+ *    false) and the console renders the same notice, table and status line.
  *  - **The per-View source selector** (`nodeBarExtra`): the one addition to the
  *    shared bar. It edits `node.source`; `composeSourcePlan` stays the single
  *    definition of the rule (the worker applies the same function).
@@ -35,7 +38,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ComposePane, type ComposeEditorState, type ComposePaneHandle, type OutputTab, type RunEnvelope } from "@fhir4ds/compose-ui";
+import { ComposePane, type ComposeEditorState, type ComposePaneHandle, type RunEnvelope } from "@fhir4ds/compose-ui";
 import {
   isQueryNode,
   isViewNode,
@@ -73,7 +76,20 @@ export interface ComposerPaneProps {
   /** R24: "Add Query from Library…" asks for this node's JSON view (by label); null once served. */
   openJsonFor?: string | null;
   onJsonOpened?: () => void;
+  /** R30: the last run's envelope, held by the app (the console renders it). */
+  run: RunEnvelope;
+  /** R30: a completed run, reported up. */
+  onRunResult: (envelope: RunEnvelope) => void;
 }
+
+/**
+ * RV-T4C-03: the console renders node rows with the SHARED table, which has no
+ * pager (the retired View pane's `PaginatedTable` went with it). A View over a
+ * large workspace is one row per patient, so the run is capped the way the
+ * viewing room's engine caps its result — and it SAYS so, in the notice block,
+ * never a silent cut.
+ */
+const NODE_ROW_CAP = 5000;
 
 /** The canvas's own debounce when the CQL recalc is off. */
 const DEFAULT_RECALC_MS = 800;
@@ -81,20 +97,6 @@ const DEFAULT_RECALC_MS = 800;
 const SOURCE_LABELS: Record<ComposeSource, string> = {
   dataset: "Dataset resources",
   measureReports: "MeasureReports (CQL output)",
-};
-
-const EMPTY_RUN: RunEnvelope = {
-  seq: 0,
-  running: false,
-  ranAt: null,
-  columns: [],
-  rows: [],
-  sql: null,
-  diagnostics: [],
-  steps: null,
-  viewKinds: [],
-  rowsFrom: null,
-  status: null,
 };
 
 /** The document as text (the pane's source of truth); a persisted `compose: 1` document is read through the migration. */
@@ -118,6 +120,8 @@ export function ComposerPane({
   onActiveNodeChange,
   openJsonFor = null,
   onJsonOpened,
+  run,
+  onRunResult,
 }: ComposerPaneProps) {
   const pane = useRef<ComposePaneHandle | null>(null);
 
@@ -190,16 +194,27 @@ export function ComposerPane({
   const activeIndex = target?.index ?? -1;
 
   const activeNodeLabel = useActiveNodeLabel(entry, doc, target);
+  /**
+   * RV-T4C-05: the shared 0-row hint names the resource the View on screen reads.
+   * A Query reads whatever its dependencies read — several types — so it passes
+   * none (the hint then says only that no resource matched).
+   */
+  const vdResource = useMemo(() => {
+    const node = doc && activeNodeLabel ? doc.nodes.find((n) => n.label === activeNodeLabel) : undefined;
+    const resource = node && isViewNode(node) ? node.viewDefinition.resource : undefined;
+    return typeof resource === "string" && resource !== "" ? resource : null;
+  }, [doc, activeNodeLabel]);
 
-  const [outputTab, setOutputTab] = useState<OutputTab>("table");
-  const [run, setRun] = useState<RunEnvelope>(EMPTY_RUN);
+  // The envelope is the APP's (the console shows it); a run in progress is this pane's.
+  const latestRun = useRef(run);
+  latestRun.current = run;
   /** idle → scheduled (a run is behind the debounce) → running → idle. */
   const [phase, setPhase] = useState<"idle" | "scheduled" | "running">("idle");
   const busy = useRef(false);
   /** A change that arrived while a run was in flight: one more run follows, never a dropped edit. */
   const pending = useRef(false);
 
-  const unavailable = composeUnavailable ?? (connected ? "Composition runs in the browser. It is not available while the Cleanroom is connected to a server." : null);
+  const unavailable = composeUnavailable ?? (connected ? "Views and Queries run in the browser. They are not available while the Cleanroom is connected to a server." : null);
   const canRun = doc !== null && doc.nodes.length > 0 && unavailable === null;
   const delay = recalcMs > 0 ? recalcMs : DEFAULT_RECALC_MS;
   const measureReportsJson = useMemo(() => JSON.stringify(measureReports ?? []), [measureReports]);
@@ -242,10 +257,22 @@ export function ComposerPane({
       env = thrownRun(null, composeTargetOfNode(node), node.label, e instanceof Error ? e.message : String(e)) as unknown as ComposeSqlQueryResult;
     }
     const elapsedMs = performance.now() - started;
+    // A very large result is capped, and the cap is one warning in the notice above the table.
+    if ((env.rows ?? []).length > NODE_ROW_CAP) {
+      env = {
+        ...env,
+        rows: (env.rows ?? []).slice(0, NODE_ROW_CAP),
+        diagnostics: [
+          ...(env.diagnostics ?? []),
+          { code: "rows_truncated", severity: "warning", message: `Showing the first ${NODE_ROW_CAP} rows; the result is larger.` },
+        ],
+      };
+    }
     // A failed run never yields an empty table: the last good rows stay, named by the footer.
     const executed = env.steps?.execute.status === "ok";
     const rowCount = (env.rows ?? []).length;
-    setRun((prev) => ({
+    const prev = latestRun.current;
+    onRunResult({
       seq: prev.seq + 1,
       running: false,
       ranAt: Date.now(),
@@ -259,7 +286,7 @@ export function ComposerPane({
       viewKinds: kindsOf(doc),
       rowsFrom: executed ? { ...nodeRef, rowCount } : prev.rowsFrom,
       status: env.ok ? { node: nodeRef, ok: true, rowCount, elapsedMs } : { node: nodeRef, ok: false, elapsedMs },
-    }));
+    });
     busy.current = false;
     onBusy?.(false);
     if (pending.current) {
@@ -281,7 +308,6 @@ export function ComposerPane({
       if (target?.closest?.('[data-testid="results-console"]')) return;
       if (unavailable !== null || !canRun) return;
       e.preventDefault();
-      setOutputTab("table");
       void runRef.current();
     };
     window.addEventListener("keydown", onKey);
@@ -312,8 +338,8 @@ export function ComposerPane({
   return (
     <section className="pane view-pane sqlquery-pane" data-testid="sqlquery-pane" data-composition={entry.id}>
       <p className="sqlquery-doctrine" data-testid="sqlquery-doctrine">
-        Views in the Views drawer run over <strong>MeasureReports only</strong>. A composition is a separate kind: every View states what it reads — the
-        dataset&apos;s raw resources, or the CQL&apos;s MeasureReports — and says so on its row.
+        A View reads either the <strong>dataset&apos;s resources</strong> or the <strong>CQL&apos;s MeasureReports</strong>, and says which on its row. A Query
+        is SQL over the Views and Queries it depends on.
       </p>
       <div className="sqlquery-composer">
         <ComposePane
@@ -327,10 +353,12 @@ export function ComposerPane({
           }}
           onTargetChange={onTargetChange}
           run={envelope}
-          outputTab={outputTab}
-          onOutputTabChange={setOutputTab}
+          outputTab="table"
+          onOutputTabChange={() => undefined}
+          // R30: the console is the only place results appear in this app.
+          showOutput={false}
           unavailable={unavailable}
-          vdResource={null}
+          vdResource={vdResource}
           nodeBarExtra={(node) =>
             isViewNode(node) ? (
               <label>

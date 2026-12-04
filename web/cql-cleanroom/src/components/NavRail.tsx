@@ -1,6 +1,7 @@
 import { Fragment, useRef, type ReactNode } from "react";
 import {
   BookOpen,
+  Boxes,
   Database,
   Settings2,
   Table,
@@ -42,6 +43,8 @@ const SECTION_ORDER: NavSectionId[] = [
   "tests",
   "expected",
   "views",
+  // R31: what the loaded data holds, by type and count.
+  "resources",
 ];
 
 const SECTION_ICONS: Record<NavSectionId, LucideIcon> = {
@@ -52,6 +55,7 @@ const SECTION_ICONS: Record<NavSectionId, LucideIcon> = {
   tests: Database,
   expected: Target,
   views: Table,
+  resources: Boxes,
 };
 
 function rowTestId(item: NavItem, index: number): string {
@@ -100,7 +104,7 @@ function composeNodeRows(items: NavItem[], render: (item: NavItem, index: number
   const flush = () => {
     if (run.length === 0) return;
     out.push(
-      <ComposeNodeList key={`nodes-${runKey}`} label="Nodes of this composition">
+      <ComposeNodeList key={`nodes-${runKey}`} label="Views and Queries">
         {run}
       </ComposeNodeList>,
     );
@@ -139,9 +143,6 @@ export function NavRail({
   onAddLibrary,
   onAddMeasures,
   onAddTests,
-  onAddView,
-  onAddSqlQuery,
-  composeUnavailableReason,
   onAddExpected,
   onAddValuesets,
   onImportItem,
@@ -177,11 +178,6 @@ export function NavRail({
   onAddMeasures: () => void;
   /** Opens a fresh resource-builder tab (dataset authoring). */
   onAddTests: () => void;
-  onAddView: () => void;
-  /** Views drawer: create a SQLQuery composition (optional; omitted hides it). */
-  onAddSqlQuery?: () => void;
-  /** Why "+SQL" is unavailable on this build (shown in its place; never silently hidden). */
-  composeUnavailableReason?: string | null;
   onAddExpected: () => void;
   /** Creates a fresh workspace ValueSet and opens its editor tab. */
   onAddValuesets: () => void;
@@ -203,9 +199,9 @@ export function NavRail({
   testsSlot?: ReactNode;
   /** R24: the composer's "+ Node" menu, in the Views drawer's toolbar (the Cleanroom's node tabs live here). */
   composeAdd?: ReactNode;
-  /** R24: a refusal of the drawer's own (a node another node depends on cannot be removed), shown in the Views drawer. */
+  /** R29: a refusal of the drawer's own (a View or Query another one depends on cannot be removed), shown in the Views drawer. */
   composeNotice?: ReactNode;
-  /** R24: compositions are read-only (connected server, or a build that cannot compose). */
+  /** R29: the Views and Queries are read-only (connected server, or a build that cannot compose). */
   composeDisabled?: boolean;
   /** R24: start renaming a composition node row (double-click). */
   onItemRename?: (item: NavItem) => void;
@@ -285,36 +281,9 @@ export function NavRail({
         +
       </button>
     ) : panelId === "views" ? (
-      <>
-        <button
-          className="nav-add-btn"
-          data-testid="nav-add-views"
-          title="new View"
-          onClick={onAddView}
-        >
-          +
-        </button>
-        {composeAdd}
-        {onAddSqlQuery ? (
-          <button
-            className="nav-add-btn nav-add-btn-wide"
-            data-testid="nav-add-sqlquery"
-            title="new composition (Views and Queries)"
-            onClick={onAddSqlQuery}
-          >
-            +SQL
-          </button>
-        ) : composeUnavailableReason ? (
-          <button
-            className="nav-add-btn nav-add-btn-wide"
-            data-testid="nav-add-sqlquery"
-            title={`Composition is unavailable on this build: ${composeUnavailableReason}`}
-            disabled
-          >
-            +SQL
-          </button>
-        ) : null}
-      </>
+      // R26: ONE "+" with a menu — View… / Query… / Add Query from Library… (the
+      // old "+" and "+SQL" pair is gone; the menu says what it adds).
+      composeAdd
     ) : panelId === "expected" ? (
       <button
         className="nav-add-btn"

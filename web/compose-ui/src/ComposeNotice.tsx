@@ -25,14 +25,14 @@ export function ComposeNotice({ diagnostics, node }: { diagnostics: NoticeDiagno
   return (
     <div className="compose-notice" data-testid="compose-notice" role={hasError ? "alert" : "status"} data-node={node ? nodeName(node) : ""}>
       <div className="compose-notice-heading">
-        {node ? nodeName(node) : "The composition"}
+        {node ? nodeName(node) : "The workspace"}
         {hasError ? " could not run:" : ":"}
       </div>
       <ul className="compose-notice-list">
         {diagnostics.map((d, i) => {
           const severity = severityOf(d);
           return (
-            <li key={i} className={`diagnostic-card compose-notice-row${severity === "warning" ? " compose-notice-warning" : ""}`} data-testid="compose-notice-row" data-severity={severity}>
+            <li key={i} className={`compose-diagnostic-card diagnostic-card compose-notice-row${severity === "warning" ? " compose-notice-warning" : ""}`} data-testid="compose-notice-row" data-severity={severity}>
               <strong>{severity}</strong> · {d.code} — {d.message}
             </li>
           );

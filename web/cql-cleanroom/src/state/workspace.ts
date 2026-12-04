@@ -29,10 +29,11 @@ import {
   expectedReportsFromCases,
 } from "../lib/expectedReports";
 import { toParametersResource } from "../lib/params";
+import { foldViewDefs } from "../lib/canvas";
 
 const DB_NAME = "cql-cleanroom";
 const STORE = "workspace";
-export const WORKSPACE_SCHEMA_VERSION = 8;
+export const WORKSPACE_SCHEMA_VERSION = 9;
 
 /** WORKBENCH_REORG §3.3/§3.5 — a saved evaluation run. Local-only
  * (IndexedDB document; NEVER in zip or share links — INV-4). */
@@ -161,6 +162,13 @@ export interface WorkspaceState {
   terminology: { valuesets: Array<Record<string, unknown>> };
   /** LEGACY v5 param values (migration input only; see paramBindings). */
   viewConfig: WorkspaceViewConfig | null;
+  /**
+   * v8 -> v9 (R29): what the fold of the stored ViewDefinitions and
+   * compositions into ONE set of Views and Queries had to leave out, or null
+   * when nothing was merged or dropped. Shown once in the Views drawer; the
+   * user dismisses it, and a saved workspace remembers that.
+   */
+  viewsNotice?: { at: number; text: string } | null;
   /** S25: set by an explicit File > Reset Workspace. Suppresses the
    *  pristine-boot example auto-load so a reset survives a reload —
    *  "reset" means clean demo, not "featured example again". */
@@ -279,6 +287,21 @@ const MIGRATIONS: Record<number, (s: Record<string, unknown>) => Record<string, 
   // node the Views drawer shows as open). Optional and per entry, so an
   // older record needs no transform — it opens on its last node, as before.
   7: (s) => ({ ...s }),
+  // v8 -> v9 (0.0.28, R29): the workspace holds ONE set of Views and Queries.
+  // Every stored ViewDefinition becomes a View, every stored composition's
+  // Views and Queries are merged into the one canvas when the merge cannot
+  // change what a Query means (see `foldViewDefs`), and whatever could not be
+  // kept is named in `viewsNotice` — the drawer shows it once.
+  8: (s) => {
+    const stored = ((s.viewDefs as WorkspaceViewDefEntry[] | undefined) ?? []).slice();
+    if (stored.length === 0) return { ...s, viewDefs: [] as WorkspaceViewDefEntry[] };
+    const folded = foldViewDefs(stored);
+    return {
+      ...s,
+      viewDefs: folded.entries,
+      viewsNotice: folded.notice ? { at: Date.now(), text: folded.notice } : null,
+    };
+  },
 };
 
 export function migrate(state: Record<string, unknown>): WorkspaceState {
@@ -309,6 +332,7 @@ export function migrate(state: Record<string, unknown>): WorkspaceState {
         valuesets: [],
       },
     viewConfig: (current.viewConfig as WorkspaceViewConfig | null) ?? null,
+    viewsNotice: (current.viewsNotice as WorkspaceState["viewsNotice"] | undefined) ?? null,
     postReset: current.postReset === true ? true : undefined,
     savedAt: (current.savedAt as number) ?? Date.now(),
   };

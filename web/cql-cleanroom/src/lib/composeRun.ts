@@ -73,6 +73,15 @@ export type ComposerRequest = (msg: Record<string, unknown>) => Promise<unknown>
 
 export const STALE_REPORTS_CODE = "measure_reports_stale";
 export const MISSING_REPORTS_CODE = "measure_reports_missing";
+/**
+ * R28: what an absent-MeasureReports run says. It replaces the retired View
+ * pane's "waiting for the measure evaluation" line, so it carries the same three
+ * facts: what the View reads, that there is nothing to read yet, and that
+ * evaluating the measure is what makes it run (by itself — the pane re-runs when
+ * the reports arrive).
+ */
+export const MISSING_REPORTS_SENTENCE =
+  "This View reads the CQL's MeasureReports, and this session has none yet — evaluate the measure (Run All in the CQL editor) and it runs by itself.";
 export const WORKER_ERROR_CODE = "worker_error";
 
 /** The sentence of the stale-reports warning: the run it came from, by its evaluation time. */
@@ -128,7 +137,7 @@ export async function runComposerNode(
   }
   // Absent reports are a failure WITH a diagnostic naming the cause — whatever the worker said.
   if (env.reports?.missing && !env.diagnostics.some((d) => d.code === MISSING_REPORTS_CODE)) {
-    env = { ...env, ok: false, diagnostics: [...env.diagnostics, { code: MISSING_REPORTS_CODE, severity: "error", message: "No MeasureReports in this session — evaluate the measure first." }] };
+    env = { ...env, ok: false, diagnostics: [...env.diagnostics, { code: MISSING_REPORTS_CODE, severity: "error", message: MISSING_REPORTS_SENTENCE }] };
   }
   return env;
 }

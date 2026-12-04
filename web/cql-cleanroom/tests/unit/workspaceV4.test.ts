@@ -38,13 +38,13 @@ const MEASURE = {
 };
 
 describe("workspace schemaVersion (WORKBENCH_V6/V7 collections)", () => {
-  it("version constant is 7", () => {
-    expect(WORKSPACE_SCHEMA_VERSION).toBe(8);
+  it("version constant is 9 (R29: one set of Views and Queries)", () => {
+    expect(WORKSPACE_SCHEMA_VERSION).toBe(9);
   });
 
-  it("v3 state chains all migrations and lands on v7 defaults", () => {
+  it("v3 state chains all migrations and lands on v9 defaults", () => {
     const out = migrate({ ...BASE_V5, schemaVersion: 3 });
-    expect(out.schemaVersion).toBe(8);
+    expect(out.schemaVersion).toBe(9);
     expect(out.terminology).toEqual({ valuesets: [] });
     expect(out.measures).toEqual([]);
     expect(out.activeMeasureId).toBeNull();
@@ -81,12 +81,12 @@ describe("workspace schemaVersion (WORKBENCH_V6/V7 collections)", () => {
         msr_1: { A: "2", B: "3" },
       },
     });
-    expect(out.schemaVersion).toBe(8);
+    expect(out.schemaVersion).toBe(9);
     // Later measures win conflicts; the union survives.
     expect(out.paramValues).toEqual({ A: "2", B: "3", "Measurement Period": "2026" });
   });
 
-  it("v5 viewConfig overrides seed a stored ViewDefinition AND ride along (legacy)", () => {
+  it("v5 viewConfig overrides seed a View of the canvas AND ride along (legacy)", () => {
     const out = migrate({
       ...BASE_V5,
       schemaVersion: 5,
@@ -94,8 +94,14 @@ describe("workspace schemaVersion (WORKBENCH_V6/V7 collections)", () => {
       viewConfig: { overrides: { initial_population: { name: "IP" } } },
     });
     expect(out.viewDefs).toHaveLength(1);
-    expect(out.viewDefs[0].id).toBe("vd_0");
-    const cols = (out.viewDefs[0].resource.select as Array<{ column: Array<Record<string, unknown>> }>)[0]
+    // R29: the derived ViewDefinition is a VIEW of the workspace's one canvas.
+    expect(out.viewDefs[0].kind).toBe("sqlquery");
+    expect(out.viewDefs[0].id).toBe("vd_canvas");
+    const nodes = (out.viewDefs[0].resource as { nodes: Array<Record<string, unknown>> }).nodes;
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0].kind).toBe("view");
+    expect(nodes[0].source).toBe("measureReports");
+    const cols = ((nodes[0].viewDefinition as Record<string, unknown>).select as Array<{ column: Array<Record<string, unknown>> }>)[0]
       .column as Array<Record<string, unknown>>;
     expect(cols.find((c) => c.name === "IP")).toBeTruthy();
     // legacy field survives until the View pane goes stored-mode

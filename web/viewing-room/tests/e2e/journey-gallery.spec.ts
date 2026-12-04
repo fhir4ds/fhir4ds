@@ -67,6 +67,6 @@ test("journey: collection column renders as a JSON array", async ({ page }) => {
   await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(3, { timeout: 60_000 });
   // The component_codes / component_values collection cells render as JSON
   // arrays; the first row's code collection is the BP panel pair.
-  const cells = page.getByTestId("output-table").locator("tbody tr td .json-cell");
+  const cells = page.getByTestId("output-table").locator("tbody tr td .compose-json-cell");
   await expect(cells.first()).toHaveText(/\[\s*"8480-6"[\s,]+/);
 });

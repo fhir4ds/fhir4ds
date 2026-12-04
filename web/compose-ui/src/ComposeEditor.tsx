@@ -46,7 +46,7 @@ import {
   newComposeQuery,
   newComposeView,
   nodeLabelProblem,
-  resourceForLabel,
+  renameComposeNode,
   serializeComposeDocument,
   type ComposeDocument,
   type ComposeNode,
@@ -180,10 +180,20 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
    * document untouched and the run reported the old SQL).
    */
   const byLabel = useRef<Record<string, unknown>>({});
+  /**
+   * A mount is not a render. `editorState` is published from an effect, so a Monaco editor that mounts
+   * AFTER that effect keeps the apps' `activeEditor` hook pointing at the editor it replaced (a disposed
+   * one, which reads "") until something else happens to re-render. Bumped only when a mount actually
+   * changes a recording, so it settles.
+   */
+  const [, setEditorRevision] = useState(0);
   /** A mount is not a render: record the editor under its label AND under the index it has right now. */
   const expose = (index: number, label: string, which: "sql" | "json", editor: unknown) => {
-    byLabel.current[which === "json" ? `${label}:json` : label] = editor;
+    const key = which === "json" ? `${label}:json` : label;
+    const changed = byLabel.current[key] !== editor;
+    byLabel.current[key] = editor;
     editors.current[which === "json" ? `node:${index}:json` : `node:${index}`] = editor;
+    if (changed) setEditorRevision((n) => n + 1);
   };
   /**
    * Re-key the LIVE `editors.current` object from the labels (the apps hold a reference to it, so the
@@ -244,7 +254,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
       return;
     }
     if (!isJsonObject(parsed)) {
-      setJsonErrors((prev) => ({ ...prev, [index]: "Not a Library yet: a node definition is a JSON object." }));
+      setJsonErrors((prev) => ({ ...prev, [index]: "Not a Library yet: a View or a Query is a JSON object." }));
       return;
     }
     if (doc) {
@@ -292,11 +302,9 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     commit((d) => {
       const node = d.nodes[index];
       if (!node) return;
-      const before = node.label;
-      node.label = label;
-      node.resource = resourceForLabel(node, label);
-      // A dependency names a node by its label: every node that depends on this one follows the rename.
-      for (const other of d.nodes) if (isQueryNode(other)) other.dependsOn = other.dependsOn.map((l) => (l === before ? label : l));
+      // ONE rename rule (RV-T4C-08): the shared model carries the label onto the
+      // canonical and takes every Query that depends on this one with it.
+      renameComposeNode(d, node, label);
     });
     // The open tab follows the node it was on, under its new name.
     if (index === activeIndex) setActive(label);
@@ -419,16 +427,19 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
   // can be unticked here — the JSON view is not the only way out of a dangling label.
   const missing = activeQuery ? activeQuery.dependsOn.filter((label) => !nodes.some((n) => n.label === label) && matches(label)) : [];
 
+  /** RV-T4C-06: does this app mount the tab strip (the viewing room) or list its Views and Queries elsewhere (the Cleanroom)? */
+  const hasTabs = tabs !== undefined && tabs !== null;
+
   return (
     <div className="compose-editor-container editor-container" style={{ flex: editorFlex }} data-testid="compose-editor">
       {unavailable ? (
         <div className="compose-unavailable" role="alert" data-testid="compose-unavailable">
-          This build cannot compose: {unavailable}. The composition is shown read-only — it never shows an empty table.
+          This build cannot show Views and Queries: {unavailable}. They are shown read-only — never an empty table.
         </div>
       ) : null}
       {!doc ? (
         <div className="compose-editor-container editor-container compose-unparsable" role="alert" data-testid="compose-unparsable">
-          The composition is not a document with nodes yet.
+          There are no Views or Queries here yet.
         </div>
       ) : null}
       {tabs}
@@ -498,17 +509,27 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
               >
                 Depends on ▾
               </button>
-              {/* The selected dependencies, DERIVED from the node's `dependsOn` (the one source of truth): a badge
-                  per dependency, `<Kind> <label>` in text (the colour is a second signal only), each with its own
-                  remove control. They wrap; the row never scrolls (R22). */}
+              {/* The selected dependencies, DERIVED from the node's `dependsOn` (the one source of truth): a CHIP
+                  per dependency showing its LABEL (R25: no kind in the text, no kind-coloured fill — the kind
+                  lives in the chip's accessible name and its tooltip, and as a thin kind-coloured left edge),
+                  each with its own remove control. They wrap; the row never scrolls (R22). */}
               <span className="compose-dep-badges" role="group" aria-label={`Depends on: ${activeQuery.dependsOn.map((l) => `${badgeKind(l, nodes)} ${l}`).join(", ") || "nothing"}`} data-testid="compose-dep-badges">
                 {activeQuery.dependsOn.length === 0 ? <span className="compose-dep-none">nothing yet</span> : null}
                 {activeQuery.dependsOn.map((label, at) => {
                   const kind = badgeKind(label, nodes);
                   const name = `${kind} ${label}`;
                   return (
-                    <span key={label} className="compose-dep-badge" data-kind={kind === "Gone" ? "missing" : kind.toLowerCase()} data-testid="compose-dep-badge">
-                      <span className={`compose-tab-kind compose-tab-kind-${kind === "Gone" ? "missing" : kind.toLowerCase()}`}>{kind}</span> {label}
+                    <span
+                      key={label}
+                      className="compose-dep-badge"
+                      role="group"
+                      aria-label={name}
+                      title={name}
+                      data-name={name}
+                      data-kind={kind === "Gone" ? "missing" : kind.toLowerCase()}
+                      data-testid="compose-dep-badge"
+                    >
+                      <span className="compose-dep-badge-label">{label}</span>
                       <button
                         type="button"
                         className="compose-dep-badge-remove"
@@ -543,8 +564,8 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                         <input
                           className="compose-depends-search"
                           type="search"
-                          placeholder="Find a node…"
-                          aria-label="Find a node"
+                          placeholder="Find a View or Query…"
+                          aria-label="Find a View or a Query"
                           value={dependsSearch}
                           onChange={(e) => {
                             setDependsSearch(e.target.value);
@@ -553,8 +574,8 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                           data-testid="compose-depends-search"
                         />
                       ) : null}
-                      {others.length === 0 ? <div className="compose-depends-none">no other node yet — add one with +</div> : null}
-                      {others.length > 0 && candidates.length === 0 ? <div className="compose-depends-none">no node matches</div> : null}
+                      {others.length === 0 ? <div className="compose-depends-none">nothing else yet — add a View or a Query with +</div> : null}
+                      {others.length > 0 && candidates.length === 0 ? <div className="compose-depends-none">nothing matches</div> : null}
                       {missing.map((label) => (
                         <button
                           key={label}
@@ -617,7 +638,17 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
           </button>
         </div>
       ) : null}
-      <div id="vr-compose-panel" role="tabpanel" aria-labelledby={activeIndex >= 0 ? `vr-compose-tab-${activeIndex}` : undefined} className="compose-editor-host">
+      {/* RV-T4C-06: a TAB PANEL only when this app mounts the tab strip that owns it
+          (the viewing room). The Cleanroom lists its Views and Queries in its drawer, so
+          there is no tab for this panel to belong to — it is a labelled region, not a
+          panel pointing at an id that does not exist. */}
+      <div
+        id="compose-panel"
+        className="compose-editor-host"
+        {...(hasTabs
+          ? { role: "tabpanel", "aria-labelledby": activeIndex >= 0 ? `compose-tab-${activeIndex}` : undefined }
+          : { role: "group", "aria-label": "The View or Query you picked" })}
+      >
         {nodes.length === 0 ? (
           <div className="compose-empty" data-testid="compose-empty">
             Add a View or a Query
@@ -656,7 +687,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
             )}
             {isQueryNode(node) && jsonMode[i] ? (
               <div className="compose-json-hint" data-testid="compose-json-hint">
-                This is the Query&apos;s Library: its SQL is base64 in <code>content[0].data</code>; each <code>depends-on</code> entry names a View or a Query of this composition by
+                This is the Query&apos;s Library: its SQL is base64 in <code>content[0].data</code>; each <code>depends-on</code> entry names a View or a Query of this workspace by
                 its table name. Edits to <code>id</code>, <code>url</code>, <code>title</code>, <code>description</code> and <code>status</code> are not kept.
               </div>
             ) : null}

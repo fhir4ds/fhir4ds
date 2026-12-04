@@ -34,7 +34,7 @@ import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
 import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget } from "../../../shared/compose/composeSteps";
 import { readNodeTarget } from "../lib/protocol";
-import { COMPOSE_REPORTS_TABLE, MISSING_REPORTS_CODE, composeSourcePlan } from "../lib/composeRun";
+import { COMPOSE_REPORTS_TABLE, MISSING_REPORTS_CODE, MISSING_REPORTS_SENTENCE, composeSourcePlan } from "../lib/composeRun";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -766,7 +766,9 @@ async function composeAndRun(
     return failure(
       "MeasureReportsMissing",
       MISSING_REPORTS_CODE,
-      "No MeasureReports in this session — evaluate the measure first. (A view of this composition reads them; an empty table is never staged in their place.)",
+      // R28: one sentence, shared with the transport — the retired View pane's
+      // "waiting for the measure evaluation" line, made as helpful as it was.
+      MISSING_REPORTS_SENTENCE,
       { missing: true, stale: false },
     );
   }

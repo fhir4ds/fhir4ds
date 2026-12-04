@@ -23,10 +23,10 @@ interface Props {
 
 function Cell({ value }: { value: unknown }) {
   if (value === null || value === undefined) {
-    return <span className="null-chip">null</span>;
+    return <span className="compose-null-chip null-chip">null</span>;
   }
   if (typeof value === "object") {
-    return <span className="json-cell">{JSON.stringify(value)}</span>;
+    return <span className="compose-json-cell json-cell">{JSON.stringify(value)}</span>;
   }
   if (typeof value === "boolean") {
     return <span>{String(value)}</span>;
@@ -36,21 +36,21 @@ function Cell({ value }: { value: unknown }) {
 
 export function ResultsTable({ columns, rows, ranAt, vdResource, testId = "output-table", cellClassName }: Props) {
   if (!ranAt) {
-    return <div className="empty-hint">Run the view to see results.</div>;
+    return <div className="compose-empty-hint empty-hint">Run the view to see results.</div>;
   }
   return (
-    <div className="table-wrap" data-testid={testId}>
-      <div className="row-count">
+    <div className="compose-table-wrap table-wrap" data-testid={testId}>
+      <div className="compose-row-count row-count">
         {rows.length} row{rows.length === 1 ? "" : "s"}
       </div>
       {rows.length === 0 ? (
-        <div className="empty-hint" data-testid="empty-hint">
+        <div className="compose-empty-hint empty-hint" data-testid="empty-hint">
           0 rows — no resource matches the View's resource
           {vdResource ? `="${vdResource}"` : ""}
           , or the collections it selects are empty.
         </div>
       ) : (
-        <table className="results">
+        <table className="compose-results results">
           <thead>
             <tr>
               {columns.map((c) => (

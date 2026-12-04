@@ -47,7 +47,6 @@ import {
   type ConsolePlacement,
 } from "./components/ResultsConsole";
 import { MrPivot, MrFunnel, useRunDiff } from "./components/MeasureReportOutput";
-import { ViewOutputPanel } from "./components/ViewOutput";
 import { TestsPane } from "./components/TestsPane";
 import { DatasetPane } from "./components/DatasetPane";
 import { ResourceBuilderPane } from "./components/ResourceBuilderPane";
@@ -76,14 +75,26 @@ import {
   parameterItems,
   valuesetItems,
   valuesetLabel,
-  viewItems,
-  composeNodeItems,
+  canvasItems,
+  resourceItems,
 } from "./lib/navSections";
-import { addNode as addComposeNode, composeEntryDoc, nodeRenameProblem, removeNode as removeComposeNode, renameNode as renameComposeNode, withActiveNode } from "./lib/composeNodes";
+import {
+  addCanvasNode,
+  blankCanvas,
+  canvasDocument,
+  canvasOf,
+  foldViewDefs,
+  nodeRenameProblem as canvasRenameProblem,
+  removeCanvasNode,
+  renameCanvasNode,
+  seedStarterCanvas,
+  viewNodeOf,
+  withCanvas,
+} from "./lib/canvas";
 import type { NavItem, NavSectionId } from "./lib/navSections";
 import { buildDerivedView } from "./lib/viewDerivation";
-import { buildStarterComposition } from "./lib/composeStarter";
-import { isComposeDocument } from "../../shared/compose/composeDocument";
+import { isComposeDocument, newComposeView } from "../../shared/compose/composeDocument";
+import type { RunEnvelope } from "@fhir4ds/compose-ui";
 import type { RunEntry, WorkspaceViewDefEntry } from "./state/workspace";
 import { RUN_HISTORY_CAP } from "./state/workspace";
 import {
@@ -122,7 +133,6 @@ import {
 import type {
   DatasetSpec,
   LibraryText,
-  FlattenViewResult,
   EvaluateResult,
   Diagnostics,
   MeasureRowsResult,
@@ -136,7 +146,6 @@ import {
   newMeasureId,
   saveWorkspace,
   withLibraryIds,
-  isSqlQueryEntry,
   type WorkspaceLibrary,
   type WorkspaceMeasureEntry,
 } from "./state/workspace";
@@ -206,6 +215,32 @@ function cellifiedDefaultPristine(text: string): boolean {
   return cellified !== null && text === cellified;
 }
 
+/** R30: the envelope before the first View/Query run (the console renders it as "Not run yet."). */
+const EMPTY_COMPOSE_RUN: RunEnvelope = { seq: 0, running: false, ranAt: null, columns: [], rows: [], sql: null, diagnostics: [], steps: null, viewKinds: [], rowsFrom: null, status: null };
+
+/** R29: the workspace's one canvas, created on demand (a fresh workspace starts with an empty one). */
+function ensureCanvasEntry(entries: WorkspaceViewDefEntry[]): WorkspaceViewDefEntry {
+  return canvasOf(entries) ?? blankCanvas();
+}
+
+/**
+ * R31: how many resources of each type the workspace holds, as the drawer's
+ * Resources list shows them. These are the same rows the engine's `resources`
+ * table is staged from (one row per resource, its own `resourceType`), so the
+ * answer equals `SELECT resourceType, count(*) FROM resources GROUP BY 1` —
+ * and it is available BEFORE the first run, which a query against the staged
+ * table is not (the worker stages the dataset per run).
+ */
+function datasetTypeCounts(resources: ReadonlyArray<unknown>): Array<{ type: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const resource of resources) {
+    const type = (resource as { resourceType?: unknown } | null)?.resourceType;
+    if (typeof type !== "string" || type === "") continue;
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([type, count]) => ({ type, count }));
+}
+
 function isPristineWorkspace(ws: {
   libraries?: Array<{ name?: string; text?: string }>;
   measures?: unknown[];
@@ -235,13 +270,18 @@ function isPristineWorkspace(ws: {
     // blocking the host default example (CMS69). Tolerate exactly the
     // seeded shapes; any authored view/report content still fails.
     [
-      "no user view definitions",
-      !ws.viewDefs ||
-        ws.viewDefs.length === 0 ||
-        (ws.viewDefs.length === 1 &&
-          ws.viewDefs[0]?.id === "vd_default" &&
-          JSON.stringify(ws.viewDefs[0]?.resource) ===
-            JSON.stringify(buildDerivedView(DEFAULT_MEASURE, null))),
+      "no user Views or Queries",
+      (() => {
+        // R29: the demo workspace is seeded with ONE canvas holding ONE View
+        // (the measure's derived ViewDefinition). Anything the user added —
+        // another View or Query, or an edited definition — makes it not pristine.
+        if (!ws.viewDefs || ws.viewDefs.length === 0) return true;
+        if (ws.viewDefs.length !== 1) return false;
+        const nodes = (ws.viewDefs[0]?.resource as { nodes?: Array<Record<string, unknown>> } | undefined)?.nodes;
+        if (!Array.isArray(nodes) || nodes.length !== 1) return false;
+        const node = nodes[0] as { kind?: unknown; viewDefinition?: unknown };
+        return node.kind === "view" && JSON.stringify(node.viewDefinition) === JSON.stringify(buildDerivedView(DEFAULT_MEASURE, null));
+      })(),
     ],
     [
       "no user expected reports",
@@ -399,14 +439,20 @@ export default function App() {
   const [expectedReports, setExpectedReports] = useState<
     Record<string, Array<Record<string, unknown>>>
   >({});
-  // S27: a disk ViewDefinition opens ONCE in Custom mode; after leaving
-  // the tab, the view pane defaults back to "From Measure".
-  const [pendingViewOpen, setPendingViewOpen] = useState<{
-    id: string;
-    resource: Record<string, unknown>;
-  } | null>(null);
-  // A stored entry is a ViewDefinition, or a SQLQuery composition (kind).
+  // R29: the workspace's ONE set of Views and Queries (a single canvas entry —
+  // see lib/canvas.ts). Kept in `viewDefs` so the store, the zip and every
+  // reader keep their shape; the Views drawer lists its Views and Queries.
   const [viewDefs, setViewDefs] = useState<WorkspaceViewDefEntry[]>([]);
+  /** v8→v9: what the fold of the stored Views and Queries had to leave out (shown once, dismissible). */
+  const [viewsNotice, setViewsNotice] = useState<{ at: number; text: string } | null>(null);
+  /**
+   * R30: the last View/Query run, held HERE because the console renders it and the
+   * composer pane renders the editor alone. `lastRunKind` says whether the
+   * console's Results/SQL/"How this ran" tabs show that run or the CQL evaluation
+   * — whichever ran last.
+   */
+  const [composeRun, setComposeRun] = useState<RunEnvelope>(EMPTY_COMPOSE_RUN);
+  const [lastRunKind, setLastRunKind] = useState<"cql" | "node">("cql");
   // Parameter values are GLOBAL (v7): keyed by CQL parameter name, not
   // by measure — the declarations belong to the primary library.
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
@@ -431,12 +477,13 @@ export default function App() {
     tests: "",
     expected: "",
     views: "",
+    resources: "",
   });
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(
     null,
   );
-  /** R24: the Views drawer's own refusal (a node another node depends on cannot be removed). Cleared by the next accepted action. */
+  /** R29: the Views drawer's own refusal (a View or Query another one depends on cannot be removed). Cleared by the next accepted action. */
   const [composeRefusal, setComposeRefusal] = useState<string | null>(null);
   /** R24: "Add Query from Library…" asks the main area to open this node's JSON view (served once). */
   const [composeJsonRequest, setComposeJsonRequest] = useState<{ entryId: string; label: string } | null>(null);
@@ -618,7 +665,6 @@ export default function App() {
   const [evalResult, setEvalResult] = useState<EvaluateResult | null>(null);
   const evalBusyRef = useRef(false);
   const evalSeqRef = useRef(0);
-  const [viewResult, setViewResult] = useState<FlattenViewResult | null>(null);
   // Row-shaped memberships + hashes of the LATEST evaluation (compare
   // target + drift reference). Cleared when inputs change. The read side
   // rides baselineArtifact via runHistory; currentRun itself is the
@@ -788,7 +834,6 @@ export default function App() {
   // S32: Open/Save workspace folder picker + switch overlay + recents.
   const [folderModal, setFolderModal] = useState<"open" | "save" | null>(null);
   // S32: view-flatten busy (console output shows the spinner while true).
-  const [viewRunning, setViewRunning] = useState(false);
   // S33: reactive evaluation-in-flight state — the results console shows a
   // spinner instead of the static hint while a run is executing.
   const [evaluating, setEvaluating] = useState(false);
@@ -1143,13 +1188,18 @@ export default function App() {
       // cleanroom extras; apply them so WASM matches the dev server
       // (same Views section, same Expected Results).
       if (pkg.extras.views.length) {
-        setViewDefs(
-          pkg.extras.views.map((v, i) => ({
-            id: String(v.id ?? `view_${i}`),
-            name: String(v.name ?? v.id ?? `View ${i + 1}`),
-            resource: v,
-          })),
-        );
+        // R29: the example's ViewDefinitions are the Views of the workspace's
+        // one canvas (the driver keeps them as nodes, not as separate entries).
+        const canvasNow = blankCanvas();
+        const taken = new Set<string>();
+        const nodes = pkg.extras.views.map((v, i) => {
+          const node = viewNodeOf(String(v.name ?? v.id ?? `View ${i + 1}`), v, taken);
+          taken.add(node.label);
+          return node;
+        });
+        setViewDefs([
+          { ...canvasNow, resource: { ...(canvasNow.resource as object), nodes }, activeNode: nodes[nodes.length - 1]?.label },
+        ]);
       }
       if (pkg.extras.expectedReports.length) {
         setExpectedReports({ [msrId]: pkg.extras.expectedReports });
@@ -1272,6 +1322,7 @@ export default function App() {
         if (ws?.viewDefs?.length) {
           setViewDefs(ws.viewDefs);
         }
+        setViewsNotice(ws?.viewsNotice ?? null);
         if (ws?.paramValues) {
           setParamValues(ws.paramValues);
         }
@@ -1478,6 +1529,7 @@ export default function App() {
         activeMeasureId: connected ? null : activeMeasureId,
         expectedReports: connected ? {} : expectedReports,
         viewDefs: connected ? [] : viewDefs,
+        viewsNotice: connected ? null : viewsNotice,
         paramValues: connected ? {} : paramValues,
         viewConfig: connected ? null : viewConfig,
         runHistory,
@@ -1505,6 +1557,7 @@ export default function App() {
     activeMeasureId,
     expectedReports,
     viewDefs,
+    viewsNotice,
     paramValues,
     viewConfig,
     runHistory,
@@ -1583,12 +1636,19 @@ export default function App() {
     boot.phase === "ready" && boot.compose && !boot.compose.ok
       ? boot.compose.reason ?? "the Query planner is missing"
       : null;
-  const reportsProvenanceForCompose = reportsProvenance
-    ? {
-        evaluated_at: reportsProvenance.evaluated_at,
-        stale: reportsProvenance.libText !== (main?.text ?? "") || reportsProvenance.dataset !== dataset,
-      }
-    : null;
+  // One STABLE object per (evaluation, staleness): the composer's run effect keys on this
+  // value, so a fresh object on every render scheduled a run on every render — an idle
+  // composition re-ran itself forever (~every 2 s, measured).
+  const reportsProvenanceForCompose = useMemo(
+    () =>
+      reportsProvenance
+        ? {
+            evaluated_at: reportsProvenance.evaluated_at,
+            stale: reportsProvenance.libText !== (main?.text ?? "") || reportsProvenance.dataset !== dataset,
+          }
+        : null,
+    [reportsProvenance, main, dataset],
+  );
   const mainLibs = useMemo<LibraryText[]>(() => [main], [main]);
   // S25 parity fix (WASM): the CONNECTED server resolves includes from
   // the workspace disk; the in-browser engine can only resolve them from
@@ -2396,8 +2456,12 @@ export default function App() {
         primaryName,
         measure,
         valuesets: terminology.valuesets,
-        // S18 rider-2: full-workspace carrier — extras ride along.
-        views: viewDefs.map((v) => v.resource ?? { resourceType: "ViewDefinition", id: v.id, name: v.name }),
+        // S18 rider-2: full-workspace carrier — extras ride along. R29: the
+        // workspace holds one set of Views and Queries, so the Views' own
+        // ViewDefinitions are what travels (a Query is not a View resource).
+        views: (canvasDocument(canvasOf(viewDefs) ?? null)?.nodes ?? []).flatMap((n) =>
+          n.kind === "view" ? [{ ...n.viewDefinition, name: String(n.viewDefinition.name ?? n.label) }] : [],
+        ),
         expectedReports: (expectedReports[activeMeasureEntry?.id ?? ""] ?? []) as Array<Record<string, unknown>>,
         parameters: paramValues,
       });
@@ -2450,8 +2514,19 @@ export default function App() {
       ]);
       setActiveMeasureId(msrId);
       setExpectedReports((er) => ({ ...er, [msrId]: [] }));
-      // S18 Muse: full-workspace round-trip — restore the extras.
-      if (pkg.extras.views.length) setViewDefs(pkg.extras.views.map((v, i) => ({ id: String(v.id ?? `view_${i}`), name: String(v.name ?? v.id ?? `View ${i + 1}`), resource: v })));
+      // S18 Muse: full-workspace round-trip — restore the extras. R29: each
+      // ViewDefinition becomes a View of the workspace's one canvas.
+      if (pkg.extras.views.length) {
+        const canvasNow = ensureCanvasEntry(viewDefs);
+        const doc = canvasDocument(canvasNow);
+        const nodes = doc?.nodes ?? [];
+        const taken = new Set(nodes.map((n) => n.label));
+        for (const [i, v] of pkg.extras.views.entries()) {
+          nodes.push(viewNodeOf(String(v.name ?? v.id ?? `View ${i + 1}`), v, taken));
+          taken.add(nodes[nodes.length - 1].label);
+        }
+        setViewDefs(withCanvas(viewDefs, { ...canvasNow, resource: { ...(doc ?? { compose: 3 as const, name: canvasNow.name }), nodes } }));
+      }
       if (pkg.extras.expectedReports.length) {
         setExpectedReports((er) => ({ ...er, [msrId]: pkg.extras.expectedReports }));
       }
@@ -2833,35 +2908,41 @@ export default function App() {
             // A SQLQuery composition (several ViewDefinitions + one SQL body)
             // is stored beside ViewDefinitions; it gets its own pane.
             if (isComposeDocument(resource)) {
+              // R29: a document of Views and Queries joins the workspace's one
+              // canvas when their labels allow it; whatever cannot be combined
+              // is named in the drawer, never dropped in silence.
               const id = `vd_${Date.now().toString(36)}`;
               const name: string =
                 (typeof resource.name === "string" && resource.name) ||
-                `Query ${viewDefs.length + 1}`;
-              setViewDefs((vs) => [
-                ...vs.filter((v) => v.id !== id),
-                { id, name, resource, kind: "sqlquery" as const },
-              ]);
-              openEditorTab("view", id);
-              setStatusNote(`imported composition ${name}`);
+                `Views and Queries ${viewDefs.length + 1}`;
+              const imported: WorkspaceViewDefEntry = { id, name, resource, kind: "sqlquery" as const };
+              const folded = foldViewDefs([...viewDefs, imported]);
+              setViewDefs(folded.entries);
+              setViewsNotice(folded.notice ? { at: Date.now(), text: folded.notice } : null);
+              openEditorTab("view", folded.entries[0]?.id ?? id);
+              setStatusNote(`imported Views and Queries "${name}"`);
               return;
             }
             if (resource.resourceType !== "ViewDefinition") {
               setStatusNote("not a View resource");
               return;
             }
-            const id =
-              typeof resource.id === "string" && resource.id
-                ? resource.id
-                : `vd_${Date.now().toString(36)}`;
             const name =
               (typeof resource.name === "string" && resource.name) ||
               (typeof resource.title === "string" && resource.title) ||
               `View ${viewDefs.length + 1}`;
-            setViewDefs((vs) => [
-              ...vs.filter((v) => v.id !== id),
-              { id, name, resource },
-            ]);
-            openEditorTab("view", id);
+            // R29: a ViewDefinition is a VIEW of the workspace's canvas.
+            const canvasNow = ensureCanvasEntry(viewDefs);
+            const doc = canvasDocument(canvasNow);
+            const nodes = doc?.nodes ?? [];
+            const node = viewNodeOf(name, resource, new Set(nodes.map((n) => n.label)));
+            const next: WorkspaceViewDefEntry = {
+              ...canvasNow,
+              resource: { ...(doc ?? { compose: 3 as const, name: canvasNow.name }), nodes: [...nodes, node] },
+              activeNode: node.label,
+            };
+            setViewDefs(withCanvas(viewDefs, next));
+            openEditorTab("view", next.id);
             setStatusNote(`imported View ${name}`);
           } catch (e) {
             setStatusNote(
@@ -2935,7 +3016,10 @@ export default function App() {
     })),
   );
   const navExpectedItems = expectedItems(measures, expectedReports);
-  const navViewItems = viewItems(viewDefs);
+  // R29: the workspace's ONE canvas — its Views and Queries are the drawer's two flat lists.
+  const canvasEntry = ensureCanvasEntry(viewDefs);
+  const canvasDoc = canvasDocument(canvasEntry);
+  const navCanvas = canvasItems(canvasEntry);
 
   // S6: disk-provenance merge — one row per resource; disk wins on
   // provenance display. Watcher paths map onto the merged rows.
@@ -3182,27 +3266,20 @@ export default function App() {
     diskValuesetIds,
     diskVsVersions,
   );
-  const navViewMerged = mergeDiskViews(
-    navViewItems,
+  // R31: the resource types the loaded data holds, and which of them the current Views read
+  // (a subtle marker — the types a View's `resource` names).
+  const readTypes = new Set(
+    (canvasDoc?.nodes ?? []).flatMap((n) => (n.kind === "view" && typeof n.viewDefinition.resource === "string" ? [n.viewDefinition.resource as string] : [])),
+  );
+  const datasetTypeRows = datasetTypeCounts(dataset?.resources ?? []);
+  // Connected workspaces also hold ViewDefinition FILES on disk (S30): they are
+  // listed after the canvas's own Views and Queries, under their own heading —
+  // a file is not one of the workspace's Views until it is opened.
+  const navViewRows = mergeDiskViews(
+    [...navCanvas.views, ...navCanvas.queries],
     diskRefs("views"),
     diskViewMeta,
-  );
-  // R24: under the composition OPEN in the main area, its nodes (View/Query rows — the composer's
-  // tabs live in this drawer). Only the open composition's nodes are listed: two compositions may
-  // carry the same node labels, and a drawer row must name exactly one node (its row is what the
-  // main area shows; the other compositions are one click away and reveal their nodes when opened).
-  // After the disk merge, so a node label never passes for a session View file.
-  const openCompositionId =
-    activeEditorTabId && parseTabId(activeEditorTabId).kind === "view"
-      ? parseTabId(activeEditorTabId).resourceId
-      : null;
-  const navViewDiskItems = navViewMerged.flatMap((it) => {
-    const entry =
-      typeof it.meta?.viewDefId === "string" && it.meta.viewDefId === openCompositionId
-        ? viewDefs.find((v) => v.id === it.meta?.viewDefId)
-        : undefined;
-    return entry ? [it, ...composeNodeItems(entry, entry.activeNode)] : [it];
-  });
+  ).map((it) => (it.meta?.source === "disk-view" ? { ...it, group: "On disk" } : it));
 
   const navSectionModels: Record<
     NavSectionId,
@@ -3243,8 +3320,14 @@ export default function App() {
     },
     views: {
       title: "Views",
-      items: filterItems(navViewDiskItems, navFilters.views),
-      count: navViewMerged.length,
+      // R29: Views first, then Queries — two flat lists, no row per saved document.
+      items: filterItems(navViewRows, navFilters.views),
+      count: navCanvas.views.length + navCanvas.queries.length,
+    },
+    resources: {
+      title: "Resources",
+      items: filterItems(resourceItems(datasetTypeRows, readTypes), navFilters.resources),
+      count: datasetTypeRows.length,
     },
   };
 
@@ -3604,53 +3687,89 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restored, editorTabs.length, libraries, activeMeasureEntry]);
 
-  /** R24 helpers: the composition entry + node a drawer node row names (`view:<entryId>@<label>`), or null. */
-  const composeRowOf = (id: string): { entry: WorkspaceViewDefEntry; index: number } | null => {
-    // A node row's id is the composition's nav id (`view:<entryId>`) plus `@<label>`: strip the
-    // kind prefix the nav adds, or no entry is ever found and every edit silently does nothing.
+  /**
+   * R30: a View or Query run landed. It becomes what the console shows, and the
+   * console switches to Results when the KIND of run changed (or when it failed —
+   * the cause is the notice block above the table) so the result is never
+   * somewhere the user cannot see it. A re-run while reading the SQL tab keeps
+   * the tab.
+   */
+  const onComposeRun = (envelope: RunEnvelope) => {
+    setComposeRun(envelope);
+    setLastRunKind((kind) => {
+      if (kind !== "node" || !envelope.status?.ok) setConsoleTab("results");
+      return "node";
+    });
+  };
+  /**
+   * R30, the other half: a CQL evaluation APPENDS a run, and that is the moment the console's
+   * output becomes the evaluation's again. Without this the surface stayed on the last View or
+   * Query run for the rest of the session — "whichever ran last" held in one direction only.
+   */
+  const latestRunId = runHistory.at(-1)?.id ?? null;
+  const lastRunKindRef = useRef<"cql" | "node">("cql");
+  lastRunKindRef.current = lastRunKind;
+  useEffect(() => {
+    if (latestRunId === null) return;
+    if (lastRunKindRef.current !== "cql") setConsoleTab("results");
+    setLastRunKind("cql");
+  }, [latestRunId]);
+
+  /** R29: the canvas row (`view:<canvasId>@<label>`) a drawer row names, or null. */
+  const canvasRowOf = (id: string): { canvas: WorkspaceViewDefEntry; index: number } | null => {
     if (!id.startsWith("view:")) return null;
     const sep = id.indexOf("@");
     if (sep < 0) return null;
-    const entry = viewDefs.find((v) => v.id === id.slice("view:".length, sep));
-    if (!entry || !isSqlQueryEntry(entry)) return null;
-    const doc = composeEntryDoc(entry);
+    const canvasNow = canvasOf(viewDefs);
+    if (!canvasNow || canvasNow.id !== id.slice("view:".length, sep)) return null;
+    const doc = canvasDocument(canvasNow);
     const at = doc ? doc.nodes.findIndex((n) => n.label === id.slice(sep + 1)) : -1;
-    return at >= 0 ? { entry, index: at } : null;
+    return at >= 0 ? { canvas: canvasNow, index: at } : null;
   };
-  /** R24: the name being typed for a node row, refused or allowed (the shared sql-name + uniqueness rule). */
+  /** The Views drawer's rename box: is the name being typed allowed? */
   const composeRenameProblemNow = (): string | null => {
     if (!renaming) return null;
-    const row = composeRowOf(renaming.id);
-    return row ? nodeRenameProblem(row.entry, row.index, renaming.value) : null;
+    const row = canvasRowOf(renaming.id);
+    return row ? canvasRenameProblem(row.canvas, row.index, renaming.value) : null;
   };
-  /** R24: remove a node from its drawer row; refused — naming the dependent — while another node depends on it. */
+  /** Remove a View or Query from its drawer row; refused — naming the dependent — while another depends on it. */
   const removeComposeNodeRow = (item: NavItem) => {
-    const row = composeRowOf(item.id);
+    const row = canvasRowOf(item.id);
     if (!row) return;
-    const change = removeComposeNode(row.entry, row.index);
+    const change = removeCanvasNode(row.canvas, row.index);
     if (change.problem) {
       setComposeRefusal(change.problem);
       return;
     }
     setComposeRefusal(null);
-    const entryId = row.entry.id;
-    setViewDefs((vs) => vs.map((v) => (v.id === entryId ? change.entry : v)));
+    setViewDefs((vs) => withCanvas(vs, change.canvas));
   };
-  /** R24: the drawer's "+ Node" adds to the OPEN composition and makes the new node the active one. */
+  /** The drawer's "+" menu: a new View or Query on the workspace's canvas, opened. */
   const addComposeNodeRow = (kind: ComposeAddKind) => {
-    if (!openComposeEntry) {
-      setComposeRefusal("Open a composition first — its row in this drawer — then add a node to it.");
+    const canvasNow = ensureCanvasEntry(viewDefs);
+    if (kind === "view") {
+      addCanvasView();
       return;
     }
-    const change = addComposeNode(openComposeEntry, kind === "view" ? "view" : "query");
+    // A Query over nothing yet would be an empty editor: the FIRST Query seeds
+    // the starter (the CQL output joined to the dataset's patients), reusing a
+    // View that already holds the same ViewDefinition (R28).
+    const doc = canvasDocument(canvasNow);
+    const hasQuery = (doc?.nodes ?? []).some((n) => n.kind === "query");
+    const change = hasQuery
+      ? addCanvasNode(canvasNow, "query")
+      : (() => {
+          const seeded = seedStarterCanvas(canvasNow, buildDerivedView(measure ?? null, null), (measure?.name as string | undefined) ?? null);
+          return { canvas: seeded.canvas, problem: null, label: seeded.label };
+        })();
     if (change.problem) {
       setComposeRefusal(change.problem);
       return;
     }
     setComposeRefusal(null);
-    const entryId = openComposeEntry.id;
-    setViewDefs((vs) => vs.map((v) => (v.id === entryId ? change.entry : v)));
-    if (kind === "library" && change.label) setComposeJsonRequest({ entryId, label: change.label });
+    setViewDefs((vs) => withCanvas(vs, change.canvas));
+    openEditorTab("view", change.canvas.id);
+    if (kind === "library" && change.label) setComposeJsonRequest({ entryId: change.canvas.id, label: change.label });
   };
 
   const commitRename = () => {
@@ -3659,14 +3778,13 @@ export default function App() {
     const name = value.trim();
     // R24: a composition node row — the shared rename (sql-name rule, carries `dependsOn`). A refused
     // name is not committed: the input keeps it and shows the reason.
-    const nodeRow = composeRowOf(id);
+    const nodeRow = canvasRowOf(id);
     if (nodeRow) {
-      const change = renameComposeNode(nodeRow.entry, nodeRow.index, name);
+      const change = renameCanvasNode(nodeRow.canvas, nodeRow.index, name);
       if (change.problem) return;
       setRenaming(null);
       setComposeRefusal(null);
-      const entryId = nodeRow.entry.id;
-      setViewDefs((vs) => vs.map((v) => (v.id === entryId ? change.entry : v)));
+      setViewDefs((vs) => withCanvas(vs, change.canvas));
       return;
     }
     setRenaming(null);
@@ -3714,9 +3832,15 @@ export default function App() {
     // R24: a composition's node row — make it the composition's active node and open the
     // composition in the main area on that node (the drawer is where a node is chosen).
     if (item.kind === "view" && item.meta?.composeNode) {
+      // R29: picking a row opens that View or Query in the main area — the pane
+      // shows the workspace's canvas on it (the canvas entry stays the open tab).
       const id = String(item.meta.viewDefId);
+      const label = String(item.meta?.nodeLabel);
       setComposeRefusal(null);
-      setViewDefs((vs) => vs.map((v) => (v.id === id ? withActiveNode(v, String(item.meta?.nodeLabel)) : v)));
+      setViewDefs((vs) => {
+        const canvasNow = canvasOf(vs);
+        return canvasNow ? withCanvas(vs, { ...canvasNow, activeNode: label }) : vs;
+      });
       openEditorTab("view", id);
       return;
     }
@@ -3839,18 +3963,21 @@ export default function App() {
             return;
           }
           const resource = JSON.parse(b.text) as Record<string, unknown>;
-          const id =
-            typeof resource.id === "string" && resource.id
-              ? resource.id
-              : `vd_${Date.now().toString(36)}`;
           const vName =
             (typeof resource.name === "string" && resource.name) || item.label;
-          setViewDefs((vs) => [
-            ...vs.filter((v) => v.id !== id),
-            { id, name: vName, resource },
-          ]);
-          setPendingViewOpen({ id, resource });
-          openEditorTab("view", id);
+          // R29/R30: a disk ViewDefinition becomes a VIEW of the workspace's canvas
+          // (opened in the shared pane; the console shows its rows).
+          const canvasNow = ensureCanvasEntry(viewDefs);
+          const doc = canvasDocument(canvasNow);
+          const nodes = doc?.nodes ?? [];
+          const node = viewNodeOf(vName, resource, new Set(nodes.map((n) => n.label)));
+          const next: WorkspaceViewDefEntry = {
+            ...canvasNow,
+            resource: { ...(doc ?? { compose: 3 as const, name: canvasNow.name }), nodes: [...nodes, node] },
+            activeNode: node.label,
+          };
+          setViewDefs(withCanvas(viewDefs, next));
+          openEditorTab("view", next.id);
           setStatusNote(`opened view ${vName}`);
         } catch (e) {
           setStatusNote(
@@ -4072,14 +4199,8 @@ export default function App() {
           return { id: activeEditorTabId, kind, resourceId };
         })()
       : null;
-  /** R24: the composition OPEN in the main area (its editor tab is the active one) — what the Views drawer's "+ Node" adds to; null when none is open. */
-  const openComposeEntry: WorkspaceViewDefEntry | null =
-    hostTab?.kind === "view" ? (viewDefs.find((v) => v.id === hostTab.resourceId && isSqlQueryEntry(v)) ?? null) : null;
-  // S27: leaving the view tab drops the one-shot VD — reopening the tab
-  // shows the "From Measure" default.
-  useEffect(() => {
-    if (hostTab?.kind !== "view") setPendingViewOpen(null);
-  }, [hostTab?.id, hostTab?.kind]);
+  /** R29: the workspace's canvas — the one set of Views and Queries the Views drawer lists and the main area edits. */
+  const openComposeEntry: WorkspaceViewDefEntry = ensureCanvasEntry(viewDefs);
   const hostValueset = (() => {
     if (hostTab?.kind !== "valueset") return null;
     const m = /^([a-z]+):(.*)$/.exec(hostTab.resourceId);
@@ -4098,37 +4219,31 @@ export default function App() {
       ) ?? null
     );
   })();
-  /** REORG phase 6: "+" on Views — create a default ViewDefinition
-   *  (derived from the active measure) and open it as an editor tab. */
-  const addStoredView = () => {
-    const n = viewDefs.length + 1;
-    const id = `vd_${Date.now().toString(36)}`;
-    const entry = {
-      id,
-      name: `View ${n}`,
-      resource: buildDerivedView(activeMeasureEntry?.resource ?? null, null),
+  /** R29: "+ → View…" — a new View on the canvas, seeded from the active measure's
+   *  ViewDefinition (the old "+" on Views did exactly this), opened in the main area.
+   *
+   *  The label is the SHARED model's fresh name (`view1`, `view2`…) — the same rule
+   *  "+ → Query…" follows: a label is the table name a Query reads, not a display
+   *  name. (A hand-rolled `View ${n}` read as a title AND skipped numbers: with three
+   *  nodes present the next View was `View_4`.) */
+  const addCanvasView = () => {
+    const canvasNow = ensureCanvasEntry(viewDefs);
+    const doc = canvasDocument(canvasNow);
+    const nodes = doc?.nodes ?? [];
+    const node = {
+      ...newComposeView(nodes),
+      // R28: seeded once from the measure — the promise the retired View pane's "copy from Measure" made.
+      source: "measureReports" as const,
+      viewDefinition: buildDerivedView(activeMeasureEntry?.resource ?? null, null),
     };
-    setViewDefs((vs) => [...vs, entry]);
-    openEditorTab("view", id);
-  };
-  /** "+SQL" on Views — a SQLQuery composition that starts from THIS
-   *  workspace: the measure's reports joined to the dataset's patients. */
-  const addSqlQueryComposition = () => {
+    const next: WorkspaceViewDefEntry = {
+      ...canvasNow,
+      resource: { ...(doc ?? { compose: 3 as const, name: canvasNow.name }), nodes: [...nodes, node] },
+      activeNode: node.label,
+    };
     setComposeRefusal(null);
-    const id = `vd_${Date.now().toString(36)}`;
-    const measureName =
-      (measure?.name as string | undefined) ??
-      (measure?.title as string | undefined) ??
-      null;
-    const doc = buildStarterComposition(
-      buildDerivedView(measure, null),
-      measureName,
-    );
-    setViewDefs((vs) => [
-      ...vs,
-      { id, name: doc.name || `Query ${viewDefs.length + 1}`, resource: { ...doc }, kind: "sqlquery" as const },
-    ]);
-    openEditorTab("view", id);
+    setViewDefs((vs) => withCanvas(vs, next));
+    openEditorTab("view", next.id);
   };
   /** "+" on Expected Results — open the authoring editor. Patients are
    *  added to the authored MeasureReports from inside the editor (6c):
@@ -4169,14 +4284,29 @@ export default function App() {
     if (serverMode.kind === "connected") return;
     if (ensuredViewForRef.current === activeMeasureEntry.id) return;
     ensuredViewForRef.current = activeMeasureEntry.id;
+    // R29: an empty workspace is seeded with its canvas holding one View (the
+    // measure's derived ViewDefinition) so the Views list is never a dead end.
     setViewDefs((vs) =>
       vs.length > 0
         ? vs
         : [
             {
               id: "vd_default",
-              name: "View 1",
-              resource: buildDerivedView(activeMeasureEntry.resource, null),
+              name: "Views and Queries",
+              kind: "sqlquery",
+              resource: {
+                compose: 3,
+                name: "Views and Queries",
+                nodes: [
+                  {
+                    kind: "view",
+                    label: "reports",
+                    resource: "https://example.org/ViewDefinition/reports",
+                    source: "measureReports",
+                    viewDefinition: buildDerivedView(activeMeasureEntry.resource, null),
+                  },
+                ],
+              },
             },
           ],
     );
@@ -4240,14 +4370,8 @@ export default function App() {
       displayRun={displayRun}
       onSelectRun={setSelectedRunId}
       onManualRun={appendManualRun}
-      viewOutput={
-        <ViewOutputPanel
-          viewResult={viewResult}
-          runDiff={appRunDiff}
-          busy={viewRunning}
-          reportsPending={!lastReports?.length}
-        />
-      }
+      nodeRun={composeRun}
+      lastRunKind={lastRunKind}
       verifyCompare={verifyCompare}
       compareStale={compareStale}
       activeTab={consoleTab}
@@ -4429,10 +4553,24 @@ export default function App() {
                   setViewDefs([
                     {
                       id: "vd_default",
-                      name: "View 1",
-                      resource: buildDerivedView(DEFAULT_MEASURE, null),
+                      name: "Views and Queries",
+                      kind: "sqlquery",
+                      resource: {
+                        compose: 3,
+                        name: "Views and Queries",
+                        nodes: [
+                          {
+                            kind: "view",
+                            label: "reports",
+                            resource: "https://example.org/ViewDefinition/reports",
+                            source: "measureReports",
+                            viewDefinition: buildDerivedView(DEFAULT_MEASURE, null),
+                          },
+                        ],
+                      },
                     },
                   ]);
+                  setViewsNotice(null);
                   setSessionReports(null);
                   setViewConfig(null);
                   setRunHistory([]);
@@ -4628,6 +4766,7 @@ export default function App() {
             },
             expected: { ...navSectionModels.expected, filter: navFilters.expected },
             views: { ...navSectionModels.views, filter: navFilters.views },
+            resources: { ...navSectionModels.resources, filter: navFilters.resources },
           }}
           navPanel={navPanel}
           onNavPanelChange={setNavPanel}
@@ -4649,27 +4788,36 @@ export default function App() {
           onAddLibrary={addTab}
           onAddMeasures={addMeasure}
           onAddTests={addNewDatasetResource}
-          onAddView={addStoredView}
-          onAddSqlQuery={composeUnavailable ? undefined : addSqlQueryComposition}
           composeAdd={
             <ComposeAddMenu
               disabled={!openComposeEntry || serverMode.kind === "connected" || !!composeUnavailable}
               reason={
                 composeUnavailable
-                  ? `Composition is unavailable on this build: ${composeUnavailable}`
+                  ? `Views and Queries are unavailable on this build: ${composeUnavailable}`
                   : serverMode.kind === "connected"
-                    ? "Composition runs in the browser — not available while the Cleanroom is connected to a server"
-                    : "Open a composition first (its row in this drawer), then add a node to it"
+                    ? "Views and Queries run in the browser — not available while the Cleanroom is connected to a server"
+                    : "Open a View or a Query first (its row in this drawer), then add one from here"
               }
               onAdd={addComposeNodeRow}
             />
           }
           composeNotice={
-            composeRefusal ? (
-              <div className="pane-error" role="alert" data-testid="sqlquery-remove-refused">
-                {composeRefusal}
-              </div>
-            ) : null
+            <>
+              {/* v8→v9: what the fold of the stored Views and Queries had to leave out — said once, dismissible. */}
+              {viewsNotice ? (
+                <div className="pane-hint compose-views-notice" role="status" data-testid="compose-views-notice">
+                  <span>{viewsNotice.text}</span>
+                  <button type="button" className="link-button" onClick={() => setViewsNotice(null)} data-testid="compose-views-notice-dismiss">
+                    Dismiss
+                  </button>
+                </div>
+              ) : null}
+              {composeRefusal ? (
+                <div className="pane-error" role="alert" data-testid="sqlquery-remove-refused">
+                  {composeRefusal}
+                </div>
+              ) : null}
+            </>
           }
           composeDisabled={serverMode.kind === "connected" || !!composeUnavailable}
           onItemRename={(item) => {
@@ -4677,7 +4825,6 @@ export default function App() {
           }}
           onItemRemove={removeComposeNodeRow}
           renameProblem={composeRenameProblemNow()}
-          composeUnavailableReason={composeUnavailable}
           onAddExpected={openExpectedEditor}
           onAddValuesets={addWorkspaceValueset}
           onImportItem={handleNavImport}
@@ -4949,25 +5096,15 @@ export default function App() {
               onPatientSaved={(pid) =>
                 setStatusNote(`saved patient ${pid} — restart kernel to reload`)
               }
+              composeRun={composeRun}
+              onComposeRun={onComposeRun}
               measureReports={lastReports}
               reportsProvenance={reportsProvenanceForCompose}
               composeUnavailable={composeUnavailable}
-              // Joel 2026-10-31 — always-custom ViewPane: the per-column
-              // override drilling is gone. App's persisted viewConfig state
-              // stays (workspace-state schema compatibility; it is no
-              // longer editable).
-              onResult={setViewResult}
+              // R30: the console is the only place results appear, and the
+              // composer pane is the only View/Query surface — the classic
+              // View pane's output channels are gone with it.
               recalcMs={recalcSeconds * 1000}
-              // S25 + Joel 2026-11-01: the editor pane stays QUIET — no
-              // in-flight spinner here (the console owns that feedback);
-              // only the console view output spins for pending work.
-              onViewBusy={setViewRunning}
-              initialVd={
-                hostTab?.kind === "view" &&
-                pendingViewOpen?.id === hostTab.resourceId
-                  ? pendingViewOpen.resource
-                  : null
-              }
               storedView={
                 hostTab?.kind === "view"
                   ? (viewDefs.find((v) => v.id === hostTab.resourceId) ?? null)
@@ -4984,7 +5121,10 @@ export default function App() {
               onSqlQueryActiveNode={(label) => {
                 if (hostTab?.kind !== "view") return;
                 const id = hostTab.resourceId;
-                setViewDefs((vs) => vs.map((v) => (v.id === id ? withActiveNode(v, label) : v)));
+                setViewDefs((vs) => {
+                  const canvasNow = canvasOf(vs);
+                  return canvasNow && canvasNow.id === id ? withCanvas(vs, { ...canvasNow, activeNode: label }) : vs;
+                });
               }}
               sqlQueryOpenJsonFor={composeJsonRequest && composeJsonRequest.entryId === hostTab?.resourceId ? composeJsonRequest.label : null}
               onSqlQueryJsonOpened={() => setComposeJsonRequest(null)}

@@ -3,8 +3,8 @@ import type {
   WorkspaceMeasureEntry,
   WorkspaceViewDefEntry,
 } from "../state/workspace";
-import { migrateComposeDocument } from "../../../shared/compose/composeDocument";
-import { isSqlQueryEntry } from "../state/workspace";
+import { isQueryNode, isViewNode } from "../../../shared/compose/composeDocument";
+import { canvasDocument } from "./canvas";
 
 /**
  * WORKBENCH_REORG phase 2 — the 7 nav drawers' shared item model. Pure
@@ -19,7 +19,9 @@ export type NavKind =
   | "parameter"
   | "test"
   | "expected"
-  | "view";
+  | "view"
+  /** R31: a resource type of the loaded data ("the left pane lists what is loaded"). */
+  | "resource";
 
 export type NavSectionId =
   | "libraries"
@@ -27,7 +29,9 @@ export type NavSectionId =
   | "config"
   | "tests"
   | "expected"
-  | "views";
+  | "views"
+  /** R31: the resource types present in the loaded data, with counts. */
+  | "resources";
 
 export interface NavItem {
   /** Stable identity: `${kind}:${resourceId}`. */
@@ -237,67 +241,70 @@ export function expectedItems(
   });
 }
 
-/** "Composition · 2 Views · 1 Query" — the canvas's vocabulary for a composition (v3, or a v2 lifted first). */
-export function compositionSublabel(resource: unknown): string {
-  const doc = migrateComposeDocument(resource);
-  if (!doc) return "Composition";
-  const views = doc.nodes.filter((n) => n.kind === "view").length;
-  const queries = doc.nodes.length - views;
-  const count = (n: number, singular: string, plural: string) => (n === 0 ? [] : [`${n} ${n === 1 ? singular : plural}`]);
-  const parts = [...count(views, "View", "Views"), ...count(queries, "Query", "Queries")];
-  return parts.length > 0 ? ["Composition", ...parts].join(" · ") : "Composition · no nodes yet";
-}
-
-export function viewItems(viewDefs: WorkspaceViewDefEntry[]): NavItem[] {
-  return viewDefs.map((v, i) => ({
-    id: `view:${v.id}`,
-    kind: "view" as const,
-    label: v.name || v.id,
-    // A composition spans several resource types; say what it is instead —
-    // in the UI's words (a node is a View or a Query), never the spec's.
-    sublabel: isSqlQueryEntry(v) ? compositionSublabel(v.resource)
-      : String(
-          (v.resource as { resource?: string } | undefined)?.resource ?? "",
-        ),
-    meta: { index: i, viewDefId: v.id },
-  }));
-}
-
 /** "Dataset resources" | "MeasureReports (CQL output)" — the words a View's row says it reads (the canvas's vocabulary). */
 export const COMPOSE_SOURCE_LABELS = { dataset: "Dataset resources", measureReports: "MeasureReports (CQL output)" } as const;
 
 /**
- * R24 (0.0.28): a composition's nodes as the Views drawer's rows under the
- * composition's own row — the composer's "tabs" live in the LEFT pane in the
- * Cleanroom; the main area does not repeat them. Each row is a View or a
- * Query (never the exported files' words), says what a View reads, and marks
- * the composition's active node. `meta.composeNode` tells the rail this is a
- * node row (its own row, not a DrawerRow) and carries what its handlers need.
+ * R29 (0.0.28): the workspace's Views and Queries as TWO FLAT LISTS — no
+ * parent row per saved document ("can't it all be flat and then we can
+ * reference any view or query in a query?"). Both lists come from the one
+ * canvas document (`state/workspace.ts` keeps it in `viewDefs`, the canvas
+ * entry's `resource`); the rows keep the drawer's test ids and the open one is
+ * marked as selected, so "I pick a View or a Query" is the same promise as
+ * before with the hierarchy gone.
+ *
+ * `meta.composeNode` tells the rail this is a View or a Query row (it renders
+ * its badge, its source and its ×). `group` gives the two lists their
+ * headings ("Views", then "Queries").
  */
-export function composeNodeItems(v: WorkspaceViewDefEntry, activeNode: string | undefined): NavItem[] {
-  if (!isSqlQueryEntry(v)) return [];
-  const doc = migrateComposeDocument(v.resource);
-  if (!doc) return [];
-  const active = composeActiveLabel(doc, activeNode);
-  return doc.nodes.map((n, index) => {
-    const source = n.kind === "view" ? n.source : undefined;
-    return {
-      id: `view:${v.id}@${n.label}`,
+export function canvasItems(canvas: WorkspaceViewDefEntry | null): { views: NavItem[]; queries: NavItem[] } {
+  const doc = canvasDocument(canvas);
+  if (!canvas || !doc) return { views: [], queries: [] };
+  const active = canvas.activeNode;
+  const views: NavItem[] = [];
+  const queries: NavItem[] = [];
+  doc.nodes.forEach((n, index) => {
+    if (!isViewNode(n) && !isQueryNode(n)) return;
+    const source = isViewNode(n) ? n.source : undefined;
+    const item: NavItem = {
+      id: `view:${canvas.id}@${n.label}`,
       kind: "view" as const,
       label: n.label,
       entry: n.label === active,
+      group: isQueryNode(n) ? "Queries" : "Views",
       meta: {
-        viewDefId: v.id,
+        viewDefId: canvas.id,
         composeNode: true,
         nodeLabel: n.label,
         nodeIndex: index,
         nodeKind: n.kind,
-        ...(n.kind === "view" ? { nodeSource: source ?? null } : {}),
+        ...(isViewNode(n) ? { nodeSource: source ?? null, readType: viewReadType(n.viewDefinition) } : {}),
       },
-      // Not shown by the node row itself (it renders the source as a badge); kept for the drawer's filter.
+      // Not shown by the row itself (the row renders the source as a badge); kept for the drawer's filter.
       sublabel: source ? COMPOSE_SOURCE_LABELS[source] : undefined,
     };
+    if (isQueryNode(n)) queries.push(item);
+    else views.push(item);
   });
+  return { views, queries };
+}
+
+/** The resource type a View reads (`MeasureReport` for a reports View) — R31's subtle "read by a View" marker. */
+export function viewReadType(viewDefinition: unknown): string | null {
+  const resource = (viewDefinition as { resource?: unknown } | null)?.resource;
+  return typeof resource === "string" && resource.trim() !== "" ? resource : null;
+}
+
+/** R31: one row per resource type of the loaded data, with how many there are. */
+export function resourceItems(rows: ReadonlyArray<{ type: string; count: number }>, readTypes: ReadonlySet<string>): NavItem[] {
+  return rows.map((row) => ({
+    id: `resource:${row.type}`,
+    kind: "resource" as const,
+    label: row.type,
+    sublabel: `${row.count} ${row.count === 1 ? "resource" : "resources"}`,
+    read: readTypes.has(row.type),
+    meta: { type: row.type, count: row.count, read: readTypes.has(row.type) },
+  }));
 }
 
 /** The node a composition opens on: its stored active node when the document still has it, else its LAST node (the entry). `null` for no nodes. */

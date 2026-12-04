@@ -30,15 +30,18 @@ stylesheet — nothing is fetched at runtime by the package:
 - dev: Vite injects the stylesheet; an edit to `compose-ui.css` or to a
   component hot-reloads in the consuming app.
 
-Rules use only the class names the package renders (`compose-*`) and the colour
+Every rule is namespaced `compose-*` — including the results chrome that used
+to be generic (`.table-wrap`, `table.results`, `.row-count`, `.empty-hint`,
+`.null-chip`, `.json-cell`, `pre.sql-view`, `.diagnostic-card` are now
+`.compose-table-wrap`, `table.compose-results`, `.compose-row-count`,
+`.compose-empty-hint`, `.compose-null-chip`, `.compose-json-cell`,
+`pre.compose-sql-view`, `.compose-diagnostic-card`; RV-T4C-04). The elements
+still carry the generic class beside it, so an app's own legacy rule does not
+change — those legacy spellings are now the ONE place a future app class could
+collide, and neither app defines any of them today. Colour comes from the
 variables both apps define on `:root` (`--err`, `--warn`, `--border`,
-`--bg-elevated`, …). Keep it that way: a new variable must be defined by both
-apps' `:root`, and a selector must not collide with an app's own class. The
-results-table and notice rules kept the viewing room's pre-existing generic
-names (`.table-wrap`, `table.results`, `.row-count`, `.empty-hint`,
-`.null-chip`, `.json-cell`, `pre.sql-view`, `.diagnostic-card`): neither app
-uses any of those names today, but they are the one place a future app class
-could collide — rename them `compose-*` when the table is next touched.
+`--bg-elevated`, …): a new variable must be defined by both apps' `:root`, and
+a selector must not collide with an app's own class. Keep it that way.
 
 ## Rules
 
@@ -59,11 +62,16 @@ could collide — rename them `compose-*` when the table is next touched.
 
 `ComposePane` owns everything about the SELECTED node: the optional tab strip
 slot, the node bar (label, the app's `nodeBarExtra`, SQL | JSON, "Depends on"
-picker + badges), the node's editor, the code | output boundary (measured
-limits), the output (`ResultsTable` with `ComposeNotice` above it, or `SqlView`
-+ `HowItRan`) and the results-footer status line. `ComposeTabStrip` is a
-standalone controlled component so an app can mount it above the pane — or,
-like the Cleanroom, not at all.
+picker + the label-only chips), the node's editor, and — when `showOutput` is
+true, the default — the code | output boundary (measured limits), the output
+(`ResultsTable` with `ComposeNotice` above it, or `SqlView` + `HowItRan`) and
+the results-footer status line. `ComposeTabStrip` is a standalone controlled
+component so an app can mount it above the pane — or, like the CQL Cleanroom,
+not at all: it lists its Views and Queries in its drawer and passes
+`showOutput={false}`, because ITS console is the only place results appear and
+it renders the same `ComposeNotice`, `ResultsTable`, `HowItRan` and status line
+(R30). The three "+" choices are `ComposeAddItems` (one list, both apps) and the
+anchoring hook is the exported `useAnchoredMenu`.
 
 ```ts
 interface ComposePaneProps {
@@ -72,6 +80,7 @@ interface ComposePaneProps {
   onTargetChange(t: NodeTarget): void;                     // the node the next run targets
   run: RunEnvelope | null;                                 // whatever transport produced it
   outputTab: OutputTab; onOutputTabChange(t: OutputTab): void;
+  showOutput?: boolean;                                    // false: the editor alone (the app shows the results)
   unavailable: string | null;                              // why composition is disabled, if it is
   vdResource: string | null;                               // the 0-row hint names it
   tabs?: ReactNode;                                        // the app's tab strip (none in the Cleanroom)

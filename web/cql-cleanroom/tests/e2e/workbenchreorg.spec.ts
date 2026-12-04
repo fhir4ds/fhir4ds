@@ -81,13 +81,19 @@ test.describe("console sub-tabs + col2 panes", () => {
       timeout: 30_000,
     });
 
-    // View editor active → the console shows the flatten output.
+    // A View or Query active → the console shows its rows on the SAME five tabs
+    // (R30: one output surface) — Results here, with the run's own status line.
     await page.click("[data-testid=nav-toggle-views]");
-    await page.click("[data-testid=nav-add-views]");
-    await page.waitForSelector("[data-testid=console-tab-view]");
-    await page.waitForSelector("[data-testid=view-table]", {
-      timeout: 60_000,
-    });
+    await page.click("[data-testid=sqlquery-add]");
+    await page.getByTestId("sqlquery-add-view").click();
+    await page.waitForSelector("[data-testid=compose-view-bar]", { timeout: 30_000 });
+    await page.click("[data-testid=console-tab-results]");
+    await page.waitForSelector("[data-testid=compose-status]", { timeout: 60_000 });
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="compose-status"]')?.getAttribute("data-status") !== null,
+      null,
+      { timeout: 60_000 },
+    );
 
     // Back to bottom-dock + library tab + Results so nothing bleeds
     // into later specs (autosave may outlive the reset below).
@@ -99,8 +105,12 @@ test.describe("console sub-tabs + col2 panes", () => {
     await page.locator("[data-testid^=editor-tab-library-]").first().click();
     await page.click("[data-testid=console-tab-results]");
     await page.waitForSelector(".app-main.dock-bottom");
-    await page.waitForSelector("[data-testid=results-table]");
+    // R30: the console is ONE output surface and it shows whichever ran LAST — the View that just
+    // ran, not the CQL library tab that was opened afterwards (opening a tab is not a run). So the
+    // panel still carries that run's own status line; reset restores the pristine workspace below.
+    await page.waitForSelector("[data-testid=compose-status]", { timeout: 60_000 });
     await resetWorkspace(page);
+    await page.waitForSelector("[data-testid=results-table]", { timeout: 120_000 });
   });
 
   test("editor and console are pinned with independent scroll (6e)", async ({

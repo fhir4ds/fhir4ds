@@ -126,7 +126,7 @@ function remoteSourceProblem(source: unknown, at: string, doc: ComposeDocument):
   }
   const labels = new Set(doc.nodes.map((n) => n.label));
   for (const label of source.used_by) {
-    if (typeof label !== "string" || !labels.has(label)) return `${at}.used_by names "${String(label)}", which is not a node of this composition.`;
+    if (typeof label !== "string" || !labels.has(label)) return `${at}.used_by names "${String(label)}", which is not a View or Query of this workspace.`;
   }
   return null;
 }
@@ -217,8 +217,13 @@ export function composeLabelProblem(label: unknown): string | null {
   return null;
 }
 
+function ordinal(n: number): string {
+  const suffix = n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th";
+  return `${n}${suffix}`;
+}
+
 function nodeAt(index: number, node: ComposeNode): string {
-  return `nodes[${index}] ("${String(node?.label ?? "")}")`;
+  return `the ${ordinal(index + 1)} View or Query ("${String(node?.label ?? "")}")`;
 }
 
 /**
@@ -232,7 +237,7 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
   const owner = new Map<string, number>();
   const canonicalOwner = new Map<string, number>();
   for (const [i, node] of doc.nodes.entries()) {
-    if (!isPlainObject(node)) return `nodes[${i}] must be an object.`;
+    if (!isPlainObject(node)) return `${nodeAt(i, node as ComposeNode).replace(/ \("[^"]*"\)$/, "")} must be an object.`;
     const at = nodeAt(i, node as ComposeNode);
     const labelProblem = composeLabelProblem(node.label);
     if (labelProblem) return `${at}.label: ${labelProblem}`;
@@ -241,7 +246,7 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
     }
     const twin = owner.get(node.label);
     if (twin !== undefined) {
-      return `${nodeAt(twin, doc.nodes[twin])} and ${at} share the label "${node.label}"; each node needs its own (it is a table name, and two editors would write one table).`;
+      return `${nodeAt(twin, doc.nodes[twin])} and ${at} share the label "${node.label}"; each View and Query needs its own (a label is a table name, and two editors would write one table).`;
     }
     owner.set(node.label, i);
     // The canonical is the identity for everything downstream: the Library's
@@ -249,7 +254,7 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
     // under one canonical would keep only the last one's definition.
     const canonTwin = canonicalOwner.get(node.resource);
     if (canonTwin !== undefined) {
-      return `${nodeAt(canonTwin, doc.nodes[canonTwin])} and ${at} share the canonical ${JSON.stringify(node.resource)}; each node needs its own (it is what the Library depends on and what the dependency map is keyed by).`;
+      return `${nodeAt(canonTwin, doc.nodes[canonTwin])} and ${at} share the canonical ${JSON.stringify(node.resource)}; each View and Query needs its own (it is what the Library depends on and what the dependency map is keyed by).`;
     }
     canonicalOwner.set(node.resource, i);
     if (node.kind === "query") {
@@ -287,7 +292,7 @@ export function composeRenameProblem(doc: ComposeDocument, index: number, label:
   const own = composeLabelProblem(label);
   if (own) return own;
   return doc.nodes.some((other, j) => j !== index && other.label === label)
-    ? `Another node is already called "${String(label)}" — each node needs its own label (it is a table name).`
+    ? `Another View or Query is already called "${String(label)}" — each needs its own label (a label is a table name).`
     : null;
 }
 
@@ -651,11 +656,9 @@ export function serializeComposeDocument(doc: ComposeDocument): string {
  * rule, and no two nodes under one label (two editors would write one table).
  */
 export function nodeLabelProblem(label: string, nodes: ReadonlyArray<ComposeNode>, index: number): string | null {
-  const own = composeLabelProblem(label);
-  if (own) return own;
-  return nodes.some((other, j) => j !== index && other.label === label)
-    ? `Another node is already called "${label}" — each node needs its own label (it is a table name).`
-    : null;
+  // ONE rule, one sentence (RV-T4C-08): the pane's label box and a drawer's rename
+  // ask the same question, so it is answered by the same function.
+  return composeRenameProblem({ compose: 3, name: "", nodes: [...nodes] }, index, label);
 }
 
 /** A dependency badge's kind word: the node's kind, or `Gone` for a label that names no node any more (it can still be removed). */

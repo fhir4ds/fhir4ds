@@ -87,15 +87,16 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   toggle from sql to json, i don't see anything"; journey 52 only counted editors). An INVALID
   JSON draft survives SQL | JSON with `compose-json-error`; a valid one is the document's already
   and is dropped with the view.
-- **Owner feedback 2026-12-03 (later), journeys 55 (reworded), 59–63):** (R22) a Query's selected
-  dependencies are BADGES on its bar (`compose-dep-badges`, `role=group`, accessible name
-  "Depends on: View patients, Query adults"; one `compose-dep-badge` per label of the node's
-  `dependsOn` — the ONE source of truth, the same array the picker and the JSON write; text
-  `<Kind> <label>` via the tab's kind chip, so the colour is a second signal only; a label that
-  names no node is `Gone`). Each badge has `compose-dep-badge-remove` (`aria-label="Remove
-  dependency <Kind> <label>"`); after a removal focus goes to the next badge's control, else the
-  previous one, else the picker trigger (`badgeFocusTarget`, shared). Badges wrap
-  (`flex-wrap`); the trigger reads just "Depends on". (R19) a Query's JSON view IS its Library:
+- **Owner feedback 2026-12-03 (later), journeys 55 (reworded), 59–63), simplified by R25:** a
+  Query's selected dependencies are CHIPS on its bar (`compose-dep-badges`, `role=group`,
+  accessible name "Depends on: View patients, Query adults"; one `compose-dep-badge` per label of
+  the node's `dependsOn` — the ONE source of truth, the same array the picker and the JSON write).
+  A chip shows the node's **label only**: no kind word in its text and no kind-coloured fill — the
+  kind is the chip's `aria-label` and `title` (`View patients`) plus a thin 2px kind-coloured left
+  edge; a label that names no node is `missing` (red edge). Each chip has
+  `compose-dep-badge-remove` (`aria-label="Remove dependency <Kind> <label>"`); after a removal
+  focus goes to the next chip's control, else the previous one, else the picker trigger
+  (`badgeFocusTarget`, shared). Chips wrap (`flex-wrap`); the trigger reads just "Depends on". (R19) a Query's JSON view IS its Library:
   `nodeTabJson(node, doc)` → `queryLibraryJson` (`web/shared/compose/queryLibrary.ts`, pure) —
   the `sql-query` entry Library `composeQueryLibrary(node, doc, "entry")` writes: SQL base64 in
   `content[0].data`, one `depends-on` per dependency. An edit goes through `decodeQueryLibrary`:
@@ -109,12 +110,13 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   valid edit or `compose-json-discard`. The picker and the badges write `dependsOn` under the
   JSON view without dropping an invalid draft (the JSON editor re-mounts on a write). "+" offers
   `compose-add-query-from-library` (a new Query opened on its JSON view — a Library pasted there
-  becomes the Query; `queryNodeFromLibrary` is the shared builder for an import path). Cross-language
+  becomes the Query; `queryNodeFromLibrary` is the shared builder for an import path). The three
+  menu items are the package's `ComposeAddItems` (one list, both apps — R26's short labels: *View…*,
+  *Query…*, *Add Query from Library…*). Cross-language
   proof: `web/shared/compose/__fixtures__/compose-fixture-library.json` (vitest
   `tests/unit/composeQueryLibrary.test.ts` writes/reads it; pytest
   `fhir4ds/sqlquery/tests/test_compose_fixture_library.py` hands the same texts to `parse_library`
-  and `plan_sqlquery`). The Cleanroom's `SqlQueryPane` has the cap (shared constant) but not yet
-  the badges or the Library view — it gets them from the shared pane (R21/R24).
+  and `plan_sqlquery`). The Cleanroom's composer is the same shared pane (R21/R24).
 - All planner semantics are Python's (`fhir4ds.sqlquery`); the shared TS lives in `web/shared/compose/`.
   This app's worker only binds ONE table (`__vd_src`), the Pyodide handle and the engine. Unit tests for
   the shared modules: `tests/unit/compose*.test.ts`.
@@ -128,13 +130,21 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   committed wheel may lack the planner, and they are then red on a clean checkout by construction.
 - The compose sample is a gallery entry like any other: `journey-gallery.spec.ts`
   (`SAMPLE_ROWS`, option count) and `journey-suites.spec.ts` (option count, optgroup list
-  `General | US Core | OMOP | Composition`) pin the whole gallery, so adding or removing a sample
+  `General | US Core | OMOP | Views and Queries`) pin the whole gallery, so adding or removing a sample
   means updating those counts in the same change — otherwise three unrelated journeys go red on a
   clean checkout (seen at the 0.0.28 release).
 - Running tools from a git worktree whose `node_modules` is a symlink: vite/vitest default loaders write
   `.vite-temp` THROUGH the symlink. Use a temporary config with a private `cacheDir`, vitest with
   `--configLoader native`, vite with `--configLoader runner` (the native loader cannot import
   `vite.config.ts`: it imports the `Plugin` type without `type`); delete the temp configs before committing.
+- **R30/R31 (0.0.28): the pane keeps its output here, and the left pane says what is loaded.** A
+  View or Query run whose rows are the pane's own output (`ComposePane` defaults `showOutput` true;
+  the CQL Cleanroom passes `false` and renders the SAME notice, table and status line in its
+  console). The Browse tab gains a **Resources** index above the tree (`resource-index`, one
+  `resource-index-<Type>` chip per type with its count, `aria-label="Condition, 24 resources"`);
+  picking one opens that group and scrolls to it. It lists the same types the tree groups, so the
+  index and the tree cannot disagree, and it replaces the summary sentence removed in Amendment 5
+  (never revive that). `journey-s5` pins it.
 - **The pane's editors are keyed by node LABEL, published by node INDEX** (`ComposeEditor.tsx`:
   `byLabel` + `editors.current`). An index-only map handed out a REMOVED node's disposed editor after a
   node was deleted, so a write through `__vrComposeEditors` went nowhere (silently) — found by the

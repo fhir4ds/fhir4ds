@@ -54,7 +54,7 @@ function refusedEdits(doc: ComposeDocument): LibraryFixture["refused"] {
     {
       name: "unknown dependency label",
       library: Object.assign(base(), { relatedArtifact: [{ type: "depends-on", label: "nowhere", resource: "nowhere" }] }),
-      problem: 'relatedArtifact[0]: no View or Query in this composition is called "nowhere" — a depends-on entry names an existing node by its table name.',
+      problem: 'relatedArtifact[0]: no View or Query here is called "nowhere" — a depends-on entry names an existing View or Query by its table name.',
     },
     { name: "not a Library", library: { resourceType: "ViewDefinition", resource: "Patient", select: [] }, problem: 'resourceType must be "Library" (got "ViewDefinition").' },
   ];
@@ -150,7 +150,7 @@ describe("queryLibrary (R19): a Query's JSON tab is the sql-query Library, and i
       'relatedArtifact[0]: "patients" is "https://example.org/ViewDefinition/patients", not "https://elsewhere/" — the entry must name the node\'s own canonical, or leave resource out.',
     );
     expect(problem(Object.assign(base(), { relatedArtifact: [{ type: "depends-on", label: "joined" }, { type: "depends-on", label: "joined" }] }))).toBe('relatedArtifact[1]: "joined" is listed twice.');
-    expect(problem(Object.assign(base(), { name: "patients" }))).toBe('Another node is already called "patients" — each node needs its own label (it is a table name).');
+    expect(problem(Object.assign(base(), { name: "patients" }))).toBe('Another View or Query is already called "patients" — each needs its own label (a label is a table name).');
     expect(problem({ ...base(), content: [{ contentType: "text/plain", data: "YQ==" }] })).toBe('content has no entry whose contentType is "application/sql" — that entry holds the SQL.');
     expect(problem({ ...base(), content: [{ contentType: "application/sql", data: 5 }] })).toBe("content.data must be a string: the SQL, base64-encoded.");
     expect(problem({ ...base(), content: [{ contentType: "application/sql", data: base64Utf8("  \n") }] })).toBe("content.data holds no SQL.");
