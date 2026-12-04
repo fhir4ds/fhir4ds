@@ -92,6 +92,9 @@ export const PINNED_EXAMPLES: RecentWorkspace[] = [
   { name: "demo-workspace", path: "examples/demo-workspace" },
   { name: "cms69-workspace", path: "examples/cms69-workspace" },
   { name: "cms125-workspace", path: "examples/cms125-workspace" },
+  // 2026-12-04: the OMOP example — every table the mapping produces, opening on drug_exposure. Its concept
+  // map comes from the terminology demo server, so it needs that server to be reachable (R23).
+  { name: "omop-workspace", path: "examples/omop-workspace" },
 ];
 
 export function loadRecents(): RecentWorkspace[] {

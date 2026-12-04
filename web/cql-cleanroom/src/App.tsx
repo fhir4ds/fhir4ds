@@ -96,7 +96,12 @@ import {
 import type { NavItem, NavSectionId } from "./lib/navSections";
 import { buildDerivedView } from "./lib/viewDerivation";
 import { consoleRunKind, pendingRunEnvelope } from "./lib/consoleDisplay";
-import { isComposeDocument, newComposeView } from "../../shared/compose/composeDocument";
+import {
+  isComposeDocument,
+  migrateComposeDocument,
+  newComposeView,
+  validateComposeDocument,
+} from "../../shared/compose/composeDocument";
 import type { RunEnvelope } from "@fhir4ds/compose-ui";
 import type { RunEntry, WorkspaceViewDefEntry } from "./state/workspace";
 import { RUN_HISTORY_CAP } from "./state/workspace";
@@ -426,6 +431,7 @@ const EX_LABELS: Record<string, string> = {
   "demo-workspace": "Demo — Cleanroom basics",
   "cms69-workspace": "CMS69 BMI Screening (real eCQM)",
   "cms125-workspace": "CMS125 Breast Cancer Screening (real eCQM)",
+  "omop-workspace": "OMOP (all tables)",
 };
 const exLabel = (name: string) => EX_LABELS[name] ?? name;
 
@@ -1182,38 +1188,59 @@ export default function App() {
         return r.arrayBuffer();
       });
       const pkg = importMadiePackage(new Uint8Array(buf));
-      if (!pkg.libraries.length) {
+      // A CANVAS-ONLY example (the OMOP example, 2026-12-04): its Views and Queries read the DATASET, so it
+      // ships no CQL library and no Measure — there is nothing for the CQL surface to evaluate, and the
+      // heartbeat stays off by itself (`canAutoEval` needs a library). Every other package still needs one.
+      const canvasOnly = pkg.extras.compose !== null && pkg.libraries.length === 0;
+      if (!pkg.libraries.length && !canvasOnly) {
         throw new Error(pkg.warnings[0] ?? "no libraries in example zip");
       }
       const nextLibs = withLibraryIds(pkg.libraries);
       setLibraries(nextLibs);
       setActiveTab(0);
+      // A canvas-only example has no library, so the previous workspace's library tab (`lib_0`, which no
+      // library in the NEW workspace answers) must go: it is what made the editor parse an empty buffer at
+      // every OMOP example load. The Views drawer becomes the open section, where the example's nodes are.
+      // Every other example keeps the tabs it had (a load re-runs the View the user already has open).
+      if (canvasOnly) {
+        setEditorTabs([]);
+        setActiveEditorTabId(null);
+        setNavPanel("views");
+      }
       const msrId = newMeasureId([]);
-      setMeasures([
-        {
-          id: msrId,
-          mainLibraryId: nextLibs[0].id,
-          resource:
-            pkg.measure ??
-            ({
-              resourceType: "Measure",
-              name: example,
-              status: "draft",
-              scoring: { coding: [{ code: "proportion" }] },
-              library: [`urn:cleanroom:lib:${nextLibs[0].name}`],
-            } as Record<string, unknown>),
-        },
-      ]);
-      setActiveMeasureId(msrId);
+      if (canvasOnly) {
+        setMeasures([]);
+        setActiveMeasureId(null);
+        setExpectedReports({});
+      } else {
+        setMeasures([
+          {
+            id: msrId,
+            mainLibraryId: nextLibs[0].id,
+            resource:
+              pkg.measure ??
+              ({
+                resourceType: "Measure",
+                name: example,
+                status: "draft",
+                scoring: { coding: [{ code: "proportion" }] },
+                library: [`urn:cleanroom:lib:${nextLibs[0].name}`],
+              } as Record<string, unknown>),
+          },
+        ]);
+        setActiveMeasureId(msrId);
+      }
       setTerminology({ valuesets: pkg.valuesets });
       const resources = pkg.tests.flatMap((t) => t.resources);
       setDataset(resources.length ? { resources } : null);
       // eCQM reporting period default (fixture-encoded 2026 calendar
       // year — matches the example workspaces' expected MeasureReports).
       const defaults: Record<string, string> = {};
-      const mainText = pkg.primary
-        ? (pkg.libraries.find((l) => l.name === pkg.primary)?.text ?? pkg.libraries[0].text)
-        : pkg.libraries[0].text;
+      const mainText = pkg.libraries.length
+        ? pkg.primary
+          ? (pkg.libraries.find((l) => l.name === pkg.primary)?.text ?? pkg.libraries[0].text)
+          : pkg.libraries[0].text
+        : "";
       for (const pm of mainText.matchAll(
         /parameter\s+"([^"]+)"(?!.*default)/g,
       )) {
@@ -1238,7 +1265,46 @@ export default function App() {
       // workspace ViewDefinitions and expected MeasureReports as
       // cleanroom extras; apply them so WASM matches the dev server
       // (same Views section, same Expected Results).
-      if (pkg.extras.views.length) {
+      //
+      // 2026-12-04: an example may instead ship the WHOLE canvas (Views AND
+      // Queries in one document, as the OMOP example does) — then that document
+      // is the workspace's canvas and the node it names is the one that opens,
+      // so "the example opens on drug_exposure" is a property of the example.
+      setViewsNotice(null);
+      setRetiredDocuments([]);
+      if (pkg.extras.compose) {
+        const doc = migrateComposeDocument(pkg.extras.compose.document);
+        if (!doc) throw new Error("the example's Views and Queries did not parse");
+        const problem = validateComposeDocument(doc);
+        if (problem) {
+          throw new Error(`the example's Views and Queries are not valid: ${problem}`);
+        }
+        const activeNode =
+          pkg.extras.compose.activeNode ??
+          doc.nodes[doc.nodes.length - 1]?.label;
+        if (!activeNode) {
+          throw new Error("the example's Views and Queries are empty");
+        }
+        const canvasNow = blankCanvas();
+        setViewDefs([
+          {
+            ...canvasNow,
+            name: doc.name || canvasNow.name,
+            resource: { ...doc },
+            activeNode,
+          },
+        ]);
+        // A canvas-only example has no library to land on, so its canvas IS the main area: open it on the
+        // node the example names (the default node is part of the example, not a special case here).
+        if (canvasOnly) openEditorTab("view", canvasNow.id);
+        if (pkg.extras.views.length) {
+          // Never silently: a package carrying both carriers opens the canvas and SAYS the rest was ignored.
+          setViewsNotice({
+            at: Date.now(),
+            text: `This example carried ${pkg.extras.views.length} separate View${pkg.extras.views.length === 1 ? "" : "s"} beside its Views and Queries document; the document is what opened, so they were not added.`,
+          });
+        }
+      } else if (pkg.extras.views.length) {
         // R29: the example's ViewDefinitions are the Views of the workspace's
         // one canvas (the driver keeps them as nodes, not as separate entries).
         const canvasNow = blankCanvas();
@@ -1255,8 +1321,13 @@ export default function App() {
       if (pkg.extras.expectedReports.length) {
         setExpectedReports({ [msrId]: pkg.extras.expectedReports });
       }
+      const nodeCount = pkg.extras.compose
+        ? (pkg.extras.compose.document.nodes as unknown[]).length
+        : 0;
       setStatusNote(
-        `loaded example ${example}: ${pkg.libraries.length} libraries, ${resources.length} test resources`,
+        canvasOnly
+          ? `loaded example ${example}: ${nodeCount} Views and Queries, ${resources.length} data resources`
+          : `loaded example ${example}: ${pkg.libraries.length} libraries, ${resources.length} test resources`,
       );
     } catch (e) {
       setStatusNote(`example load failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -1630,10 +1701,14 @@ export default function App() {
     recalcSeconds,
   ]);
 
-  const active = libraries[activeTab] ?? libraries[0];
+  // A workspace may hold NO CQL library: an example that is only Views and Queries over its dataset (the OMOP
+  // example) has nothing for the CQL surface to evaluate. `undefined` here is that state, and the type checker
+  // makes every consumer say what it does with it instead of assuming a library is always open.
+  const active: WorkspaceLibrary | undefined =
+    libraries.length > 0 ? (libraries[activeTab] ?? libraries[0]) : undefined;
   // G1 invariant: measure surfaces (MR/funnel/expected) always pin to
   // the ENTRYPOINT library, never merely the edited tab.
-  const mainLib = libraries[effectiveEntrypoint] ?? active;
+  const mainLib: WorkspaceLibrary | undefined = libraries.length > 0 ? (libraries[effectiveEntrypoint] ?? active) : undefined;
 
   // S19: the measure mapping may reference defines from ANOTHER library
   // (stale import, default measure vs CMS125 demo, etc.) — filter to
@@ -1680,14 +1755,14 @@ export default function App() {
   // render would re-trigger the 2s debounce forever.
   const main = useMemo<LibraryText>(
     () => ({
-      name: runLib.name,
+      name: runLib?.name ?? "",
       // S31: markers are editor metadata — stripping them makes the
       // evaluation payload identical to the disk text, so the server's
       // warm translation cache hits on first load (and no marker comment
       // ever reaches the engine).
-      text: stripCellMarkers(runLib.text),
+      text: stripCellMarkers(runLib?.text ?? ""),
     }),
-    [runLib.name, runLib.text],
+    [runLib?.name, runLib?.text],
   );
   mainTextRef.current = main?.text ?? "";
   datasetRef.current = dataset;
@@ -1867,7 +1942,7 @@ export default function App() {
         string,
         { ok: boolean; lines: string[]; columns?: string[]; rows?: Array<Array<string>> }
       > = {};
-      if (!main) return out;
+      if (!runLib) return out;
       // S32 fix: main.text is the MARKER-STRIPPED evaluation payload
       // (S31) — the cell graph must read the raw editor buffer, or every
       // cell run composes an empty library ("no output" / diagnostics).
@@ -2060,7 +2135,7 @@ export default function App() {
       }
       return out;
     },
-    [main, runLib.text, libraries, serverMode.kind, evalDataset, runtimeParameters],
+    [main, runLib?.text, libraries, serverMode.kind, evalDataset, runtimeParameters],
   );
 
   // ONE publisher for the session's MeasureReports. Every evaluation entry
@@ -2235,7 +2310,7 @@ export default function App() {
             mode: "library",
             origin: "browser", // this entry IS the worker run
             surface: "console",
-            library: runLib.name,
+            library: runLib?.name ?? "",
             cql: main.text,
             sql: env.sql,
             rows: env.rows,
@@ -2286,7 +2361,7 @@ export default function App() {
               payload: {
                 mode: "library",
                 origin: "browser", // worker-failure entry IS browser-origin
-                library: runLib.name,
+                library: runLib?.name ?? "",
                 cql: main.text,
                 diags: env.diagnostics ?? [],
               },
@@ -2298,7 +2373,7 @@ export default function App() {
       // The session's MeasureReports are this evaluation's (rows → per-patient
       // reports — the MR pane's render source and a composition's default);
       // a failed evaluation leaves none.
-      await publishReports({ mode: "library", library: runLib.name, ok: env.ok, rows: env.rows, columns: env.columns });
+      await publishReports({ mode: "library", library: runLib?.name ?? "", ok: env.ok, rows: env.rows, columns: env.columns });
     } finally {
       evalBusyRef.current = false;
       setEvaluating(false);
@@ -2837,7 +2912,7 @@ export default function App() {
         return;
       }
       const declTypes = new Map(
-        detectParams(mainLib.text).map((d) => [d.name, d.type]),
+        detectParams(mainLib?.text ?? "").map((d) => [d.name, d.type]),
       );
       const values: Record<string, string> = {};
       let firstName: string | null = null;
@@ -2876,7 +2951,7 @@ export default function App() {
       }
       setParamValues((pv) => ({ ...pv, ...values }));
       setStatusNote(`imported ${Object.keys(values).length} parameter value(s)`);
-      if (detectParams(mainLib.text).some((d) => d.name === firstName)) {
+      if (detectParams(mainLib?.text ?? "").some((d) => d.name === firstName)) {
         openEditorTab("parameter", firstName);
       }
     } catch (e) {
@@ -3095,7 +3170,7 @@ export default function App() {
     (dataset?.valueset_resources ?? []) as Array<Record<string, unknown>>,
   );
   const navParameterItems = parameterItems(
-    detectParams(mainLib.text).map((d) => ({
+    detectParams(mainLib?.text ?? "").map((d) => ({
       name: d.name,
       value: paramValues[d.name] ?? "",
     })),
@@ -3573,7 +3648,7 @@ export default function App() {
   // non-entrypoint run (active-tab targeting) can't feed the compare.
   const latestRunIsEntrypoint =
     !latestLibraryRun?.payload?.library ||
-    latestLibraryRun.payload.library === mainLib.name;
+    latestLibraryRun.payload.library === (mainLib?.name ?? "");
   const populationColumns = useMemo(
     () => outputColumnsFromMeasure(measure),
     [measure],
@@ -5076,7 +5151,7 @@ export default function App() {
           />
           <div className="editor-area">
           <EditorPane
-            text={active.text}
+            text={active?.text ?? ""}
             tabKey={activeLibTabKey}
             knownTabKeys={editorTabs
               .filter((t) => t.kind === "library")
@@ -5211,7 +5286,7 @@ export default function App() {
                   );
                 }
               }}
-              params={detectParams(mainLib.text).map((d) => ({
+              params={detectParams(mainLib?.text ?? "").map((d) => ({
                 ...d,
                 value: paramValues[d.name] ?? "",
               }))}
@@ -5295,6 +5370,7 @@ export default function App() {
               onComposeRunPending={setNodeRunPending}
               measureReports={lastReports}
               reportsPending={reportsPending || exampleLoading}
+              dataset={dataset}
               resourceTypeCounts={datasetTypeRows}
               reportsProvenance={reportsProvenanceForCompose}
               composeUnavailable={composeUnavailable}

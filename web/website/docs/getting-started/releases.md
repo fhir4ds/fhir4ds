@@ -75,6 +75,20 @@ recorded), **known issues**, and **upgrade** notes.
   reachable from the page; when it is not, that Query fails and the notice
   names it and the file. The medications example gains concept ids
   for the immunization codes the dataset map did not hold.
+- **The CQL Cleanroom ships an OMOP example with every table in it.**
+  *File ▸ Recent Workspaces ▸ OMOP (all tables)* — or
+  `?example=omop-workspace` — opens a workspace whose Views and Queries are the
+  whole OMOP mapping: **14 Views and 10 Queries**, one Query per OMOP table,
+  over the FHIR resources the gallery's OMOP samples already hold (996
+  resources, about 1 MB). It opens on **drug_exposure**, so that table's 524
+  rows are on screen as the example loads; `person` (8 rows),
+  `visit_occurrence` (464) and `drug_exposure` answer rows, and the six tables
+  the sample data has no resources for answer none rather than failing. The
+  concept map is the **terminology demo server's** — the same pinned release
+  the Viewing Room's OMOP samples read — so this example needs that server to be
+  reachable: when it is not, `omop_conceptmap` fails and the notice names that
+  Query and the file's URL, and no table quietly answers with a partial map. The
+  map itself is never shipped in the package or served next to the app.
 - **Room for the code or the rows, in both apps.** The boundary between the
   code editor and the output is draggable, and the arrow keys move it when it
   has focus. A canvas with many Views and Queries wraps its tabs onto further

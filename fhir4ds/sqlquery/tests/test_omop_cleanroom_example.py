@@ -1,0 +1,401 @@
+"""The CQL Cleanroom's OMOP example is the WHOLE mapping, and every table of it runs.
+
+The owner (2026-12-04): "can we add all of the omop views/queries (and athena data) into cql cleanroom
+making one of the omop tables the default?" The example is ONE bundled workspace,
+``web/cql-cleanroom/public/examples/omop-workspace.zip``, written by
+``web/cql-cleanroom/scripts/build_omop_example.py`` from the wheel source
+``fhir4ds/viewdef/resources/omop`` and the FHIR resources the viewing room ships for its OMOP samples.
+It carries:
+
+* the workspace's ONE canvas (``resources/extras/compose.json``): the 14 ViewDefinitions of the mapping
+  (labelled with the TABLE each Query reads; the ConceptMap View is ``dataset_conceptmap``) and the
+  manifest's 9 SQLQueries (labelled with their table names) plus R23's ``omop_conceptmap`` Query, which
+  reads the terminology demo server's pinned Parquet and supplements it from the dataset by ANTI-JOIN;
+* its FHIR resources (``tests/omop/*.json``), ConceptMap resources STRIPPED — the map is the server's,
+  never a snapshot in the repo;
+* ``activeNode: drug_exposure`` — the node the example opens on.
+
+This module pins three things a reviewer cannot see from the browser alone:
+
+1. **The node mapping** — every view and every query is present, labels are unique, no ``omop.<name>``
+   reference survives, and the servo pin is the shared viewing-room pin;
+2. **The SQL is the wheel's own** — each Query's body is the manifest Library's SQL with ONLY the
+   ``omop.<name>`` → ``"<name>"`` rewrite, and the concept-map node's body is the same one the viewing
+   room writes (the two apps cannot drift); and
+3. **It runs** — the example's composition plans and returns rows on desktop DuckDB for the tables the
+   fixtures cover (``drug_exposure`` 524, ``person`` 8, ``visit_occurrence`` 464), and answers EXACTLY
+   what the viewing room's sample composition answers for the same two tables when both are staged from
+   the same resources.
+
+The composition path reads the REAL pinned server file (the concept map is part of the example), so the
+row-equivalence tests skip — with the reason — when the server is unreachable. The mapping/offline tests
+never need the network.
+
+Run serially (one module; the fixtures are the example's own).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+from fhir4ds.sqlquery import plan_sqlquery
+
+REPO = Path(__file__).resolve().parents[3]
+OMOP = REPO / "fhir4ds" / "viewdef" / "resources" / "omop"
+MANIFEST = OMOP / "manifest.json"
+GENERATOR = REPO / "web" / "cql-cleanroom" / "scripts" / "build_omop_example.py"
+EXAMPLE = REPO / "web" / "cql-cleanroom" / "public" / "examples" / "omop-workspace.zip"
+PIN = REPO / "web" / "viewing-room" / "scripts" / "omop_concept_map_pin.json"
+VIEWING_ROOM_SAMPLES = REPO / "web" / "viewing-room" / "public" / "samples"
+SERVER_TABLE = "omop_conceptmap"
+DATASET_TABLE = "dataset_conceptmap"
+DEFAULT_NODE = "drug_exposure"
+CONCEPTMAP_VIEW_STEM = "conceptmap-view"
+
+# The generator's own pattern: a schema-qualified view reference (`omop.<name>`).
+QUALIFIED = re.compile(r"\bomop\s*\.\s*\"?([A-Za-z_][A-Za-z0-9_]*)\"?", re.IGNORECASE)
+
+# The tables the example's fixtures cover, and the rows the viewing room's samples pin for them.
+EXPECTED_ROWS: Dict[str, int] = {"drug_exposure": 524, "person": 8, "visit_occurrence": 464}
+# The tables with no fixture among the shipped resources (0 rows is the truth, not a failure).
+EMPTY_TABLES = ("condition_occurrence", "procedure_occurrence", "device_exposure", "measurement", "observation", "death")
+
+
+def _manifest() -> Dict[str, Any]:
+    return json.loads(MANIFEST.read_text(encoding="utf-8"))
+
+
+def _stem_table_name(stem: str) -> str:
+    """``fhir4ds.viewdef.runner._stem_table_name`` (the generator's twin)."""
+    return stem.replace("-view", "").replace("-", "_").replace(".", "_")
+
+
+def _library_sql(name: str) -> str:
+    library = json.loads((OMOP / "sqlqueries" / f"{name}.json").read_text(encoding="utf-8"))
+    entries = [c for c in library["content"] if c.get("contentType", "").startswith("application/sql")]
+    duckdb = [c for c in entries if "dialect=duckdb" in c.get("contentType", "")]
+    assert duckdb or entries, f"{name} carries no application/sql content"
+    return base64.b64decode((duckdb or entries)[0]["data"]).decode("utf-8")
+
+
+def _example() -> Dict[str, Any]:
+    """The example as the Cleanroom's package loader sees it: the canvas, its node it opens on, its resources."""
+    assert EXAMPLE.is_file(), f"{EXAMPLE} is missing — run python3 web/cql-cleanroom/scripts/build_omop_example.py"
+    with zipfile.ZipFile(EXAMPLE) as archive:
+        names = archive.namelist()
+        extras = json.loads(archive.read("resources/extras/compose.json").decode("utf-8"))
+        resources = [
+            json.loads(archive.read(name).decode("utf-8"))
+            for name in sorted(names)
+            if name.startswith("tests/") and name.endswith(".json")
+        ]
+    return {
+        "document": extras["document"],
+        "activeNode": extras.get("activeNode"),
+        "resources": resources,
+        "names": names,
+    }
+
+
+def _pin() -> Dict[str, Any]:
+    return json.loads(PIN.read_text(encoding="utf-8"))
+
+
+def _conceptmap_node_sql(node: Dict[str, Any]) -> str:
+    """A concept-map Query's body with its comment header dropped (the two apps name their own script)."""
+    return "\n".join(line for line in node["sql"].splitlines() if not line.startswith("--")).strip()
+
+
+# --------------------------------------------------------------------------------------------------
+# The node mapping
+# --------------------------------------------------------------------------------------------------
+
+
+def test_the_generator_would_write_exactly_the_committed_example():
+    """Offline: the committed zip IS what the pin and the wheel source regenerate (byte for byte)."""
+    result = subprocess.run([sys.executable, str(GENERATOR), "--check", "--offline"], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, f"--check --offline reported a drift:\n{result.stdout}{result.stderr}"
+
+
+def test_every_view_and_every_query_is_a_node_of_the_one_canvas():
+    example = _example()
+    document = example["document"]
+    assert document["compose"] == 3
+    nodes = document["nodes"]
+    labels = [node["label"] for node in nodes]
+    assert len(labels) == len(set(labels)), f"labels are not unique: {labels}"
+
+    manifest = _manifest()
+    # Every view, labelled with the TABLE the SQL reads (materialize overrides win, as in the runner).
+    materialize = manifest.get("materialize") or {}
+    expected_views = set()
+    for stem in manifest["views"]:
+        if stem == CONCEPTMAP_VIEW_STEM:
+            expected_views.add(DATASET_TABLE)
+            continue
+        override = [table for table, target in materialize.items() if target == stem]
+        expected_views.add(override[0] if override else _stem_table_name(stem))
+    # Every manifest SQLQuery, labelled with its table name, plus R23's concept-map Query.
+    expected_queries = set(manifest["sql_queries"]) | {SERVER_TABLE}
+
+    seen_views = {node["label"] for node in nodes if node["kind"] == "view"}
+    seen_queries = {node["label"] for node in nodes if node["kind"] == "query"}
+    assert seen_views == expected_views, f"views: missing {sorted(expected_views - seen_views)}, extra {sorted(seen_views - expected_views)}"
+    assert seen_queries == expected_queries, (
+        f"queries: missing {sorted(expected_queries - seen_queries)}, extra {sorted(seen_queries - seen_queries & expected_queries)}"
+    )
+    assert len(seen_views) == 14 and len(seen_queries) == 10, (len(seen_views), len(seen_queries))
+
+    # Every View SAYS which table it reads (the Cleanroom's source rule), and it is the DATASET: this
+    # example has no CQL library, so nothing could ever fill the MeasureReports table.
+    assert all(node["source"] == "dataset" for node in nodes if node["kind"] == "view")
+
+    # Every dependency names a node of THIS document, and every canonical is unique.
+    assert len({node["resource"] for node in nodes}) == len(nodes)
+    for node in nodes:
+        for dependency in node.get("dependsOn") or []:
+            assert dependency in labels, f"{node['label']} depends on {dependency}, which this example does not hold"
+
+
+def test_no_query_still_reads_omop_dot_something():
+    document = _example()["document"]
+    for node in document["nodes"]:
+        if node["kind"] != "query":
+            continue
+        leftover = QUALIFIED.findall(node["sql"])
+        assert not leftover, f"{node['label']} still reads {leftover} — a label is the table name, never omop.<name>"
+
+
+def test_the_default_node_is_a_query_the_example_holds():
+    """The owner's "making one of the omop tables the default" is part of the EXAMPLE, not app code."""
+    example = _example()
+    assert example["activeNode"] == DEFAULT_NODE
+    node = next((n for n in example["document"]["nodes"] if n["label"] == DEFAULT_NODE), None)
+    assert node is not None, f"the example opens on {DEFAULT_NODE}, which is not one of its nodes"
+    assert node["kind"] == "query"
+
+
+def test_the_concept_map_is_the_pinned_server_file_and_never_a_snapshot():
+    example = _example()
+    pin = _pin()
+    document = example["document"]
+    # R23's provenance block, exactly the shared pin.
+    assert document["sources"] == [
+        {
+            "url": pin["file_url"],
+            "release": pin["release"],
+            "md5": pin["md5"],
+            "row_count": pin["row_count"],
+            "size_bytes": pin["size_bytes"],
+            "used_by": [SERVER_TABLE],
+        }
+    ]
+    server = next(node for node in document["nodes"] if node["label"] == SERVER_TABLE)
+    assert server["kind"] == "query" and server["dependsOn"] == [DATASET_TABLE]
+    assert f"read_parquet('{pin['file_url']}')" in server["sql"]
+    assert "ANTI JOIN server_map ON" in server["sql"], "the supplement is an anti-join, never a hardcoded pair list"
+    assert server["sql"].count("https://") == 1, "one URL, and it is the pinned file"
+    # No ConceptMap resource rides along: the map is the server's.
+    concept_maps = [resource for resource in example["resources"] if resource.get("resourceType") == "ConceptMap"]
+    assert concept_maps == [], f"the example ships {len(concept_maps)} ConceptMap resource(s); the map comes from the server"
+    # …and the map file itself is neither committed nor shipped next to the app.
+    assert not list(REPO.glob("web/cql-cleanroom/public/**/*.parquet")), "the concept map must never be under public/"
+    tracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "*.parquet"], capture_output=True, text=True, check=False)
+    assert tracked.stdout.strip() == "", f"a parquet file is committed: {tracked.stdout.strip()}"
+
+
+def test_the_example_s_sql_is_the_wheel_source_s_own():
+    """Every Query body is the manifest Library's SQL with ONLY the label rewrite — no hand-written SQL."""
+    manifest = _manifest()
+    nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
+    for table, library_file in manifest["sql_queries"].items():
+        library_sql = _library_sql(library_file)
+        assert QUALIFIED.sub(lambda m: f'"{m.group(1)}"', library_sql) == nodes[table]["sql"], table
+
+
+def test_the_concept_map_node_is_the_same_body_the_viewing_room_writes():
+    """One algorithm, two apps: a drift here would give the two OMOP demos different maps."""
+    nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
+    sample = json.loads((VIEWING_ROOM_SAMPLES / "omop-drug-exposure-sqlquery" / "compose.json").read_text(encoding="utf-8"))
+    other = next(node for node in sample["nodes"] if node["label"] == SERVER_TABLE)
+    assert _conceptmap_node_sql(nodes[SERVER_TABLE]) == _conceptmap_node_sql(other)
+
+
+def test_the_example_s_fixtures_are_the_viewing_room_s_omop_resources_minus_the_concept_map():
+    example = _example()
+    seen: Dict[tuple, Dict[str, Any]] = {}
+    for path in sorted(VIEWING_ROOM_SAMPLES.glob("omop-*/resources.ndjson")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            resource = json.loads(line)
+            if resource.get("resourceType") == "ConceptMap":
+                continue
+            seen[(resource["resourceType"], resource["id"])] = resource
+    got = {(r["resourceType"], r["id"]): r for r in example["resources"]}
+    assert set(got) == set(seen), (
+        f"the example's resources are not the OMOP samples' union: missing {sorted(set(seen) - set(got))[:5]}, "
+        f"extra {sorted(set(got) - set(seen))[:5]}"
+    )
+    assert len(got) == 996, len(got)
+
+
+# --------------------------------------------------------------------------------------------------
+# It runs on desktop DuckDB
+# --------------------------------------------------------------------------------------------------
+
+
+def _connection(http: bool = False):
+    pytest.importorskip("duckdb")
+    import duckdb
+
+    import fhir4ds
+
+    connection = duckdb.connect(":memory:", config={"allow_unsigned_extensions": True})
+    fhir4ds.register(connection)
+    if http:
+        connection.execute("INSTALL httpfs")
+        connection.execute("LOAD httpfs")
+    return connection
+
+
+def _stage(con, resources: List[Dict[str, Any]], table: str = "__vd_src") -> None:
+    lines = [json.dumps(resource) for resource in resources]
+    con.execute(f"CREATE TABLE {table} (resource JSON)")
+    for i in range(0, len(lines), 150):
+        chunk = lines[i : i + 150]
+        con.execute(f"INSERT INTO {table} VALUES " + ", ".join("(?)" for _ in chunk), chunk)
+
+
+def _server_file() -> str:
+    """The pinned server file, reachable — else the tests that read it SKIP, saying why."""
+    pin = _pin()
+    import urllib.error
+    import urllib.request
+
+    try:
+        request = urllib.request.Request(pin["file_url"], headers={"Range": "bytes=0-0"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            etag = response.headers.get("ETag", "").strip('"')
+    except (urllib.error.URLError, OSError) as err:
+        pytest.skip(f"the terminology demo server is unreachable, so the example's concept map cannot be read: {err}")
+    assert etag == pin["md5"], f"the server file's ETag {etag!r} is not the pinned md5 {pin['md5']!r}"
+    return pin["file_url"]
+
+
+def _sqlview_library(node: Dict[str, Any]) -> Dict[str, Any]:
+    """A dependency Query node as the apps' builders emit it (an ``sql-view`` Library)."""
+    return {
+        "resourceType": "Library",
+        "id": node["label"],
+        "url": node["resource"],
+        "name": node["label"],
+        "status": "active",
+        "meta": {"profile": ["http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLView"]},
+        "type": {"coding": [{"system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes", "code": "sql-view"}]},
+        "content": [{"contentType": "application/sql;dialect=duckdb", "data": base64.b64encode(node["sql"].encode("utf-8")).decode("ascii")}],
+        "relatedArtifact": [
+            {"type": "depends-on", "label": dep, "resource": f"https://example.org/ViewDefinition/{dep}"} for dep in node["dependsOn"]
+        ],
+    }
+
+
+def _library_for(node: Dict[str, Any], nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The Query node as the Library ``plan_sqlquery`` takes: its SQL plus one depends-on per dependency."""
+    canonical = {other["label"]: other["resource"] for other in nodes}
+    return {
+        "resourceType": "Library",
+        "id": node["label"],
+        "status": "draft",
+        "url": node["resource"],
+        "meta": {"profile": ["http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"]},
+        "type": {"coding": [{"system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes", "code": "sql-query"}]},
+        "content": [{"contentType": "application/sql", "data": base64.b64encode(node["sql"].encode("utf-8")).decode("ascii")}],
+        "relatedArtifact": [
+            {"type": "depends-on", "label": dep, "resource": canonical[dep]} for dep in node["dependsOn"]
+        ],
+    }
+
+
+def _run_node(con, document: Dict[str, Any], label: str) -> List[tuple]:
+    """One Query of the example, the way ``plan_sqlquery`` runs it: every ``plan["ddl"]``, then its SQL."""
+    nodes = document["nodes"]
+    query = next(node for node in nodes if node["label"] == label)
+    dependencies: Dict[str, Any] = {}
+    for node in nodes:
+        if node["kind"] == "view":
+            dependencies[node["resource"]] = {**node["viewDefinition"], "url": node["resource"]}
+        elif node is not query:
+            dependencies[node["resource"]] = _sqlview_library(node)
+    plan = plan_sqlquery(_library_for(query, nodes), dependencies, source_table=lambda canonical: "__vd_src")
+    for statement in plan["ddl"]:
+        con.execute(statement)
+    return con.execute(plan["sql"]).fetchall()
+
+
+@pytest.mark.parametrize("label", sorted(EXPECTED_ROWS))
+def test_the_example_answers_rows_for_the_tables_its_fixtures_cover(label: str):
+    """drug_exposure / person / visit_occurrence answer the rows the viewing room's samples pin."""
+    _server_file()
+    example = _example()
+    con = _connection(http=True)
+    _stage(con, example["resources"])
+    rows = _run_node(con, example["document"], label)
+    print(f"{label}: {len(rows)} rows from the example's own {len(example['resources'])} resources")
+    assert len(rows) == EXPECTED_ROWS[label], f"{label}: {len(rows)} rows, expected {EXPECTED_ROWS[label]}"
+
+
+@pytest.mark.parametrize("label", EMPTY_TABLES)
+def test_a_table_with_no_fixture_answers_no_rows_not_an_error(label: str):
+    """Six of the mapping's tables have no resource among the shipped fixtures: they answer 0 rows."""
+    _server_file()
+    example = _example()
+    con = _connection(http=True)
+    _stage(con, example["resources"])
+    assert _run_node(con, example["document"], label) == []
+
+
+def test_the_example_answers_what_the_viewing_room_s_sample_answers():
+    """The example is a superset of the gallery's samples, not a near-copy: same rows, same columns.
+
+    Both legs are staged from the SAME resources (the samples' ndjson, ConceptMaps INCLUDED, so the
+    supplement half of the anti-join has something to add — the example itself ships without a ConceptMap
+    because the map is the server's).
+    """
+    url = _server_file()
+    example = _example()
+    resources: Dict[tuple, Dict[str, Any]] = {}
+    for path in sorted(VIEWING_ROOM_SAMPLES.glob("omop-*/resources.ndjson")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                resource = json.loads(line)
+                resources[(resource["resourceType"], resource["id"])] = resource
+    shared = [resources[key] for key in sorted(resources)]
+
+    for label, slug in (("drug_exposure", "omop-drug-exposure-sqlquery"), ("person", "omop-person-sqlquery")):
+        sample = json.loads((VIEWING_ROOM_SAMPLES / slug / "compose.json").read_text(encoding="utf-8"))
+        # The sample's own Query node is the manifest Library's SQL (its concept map is the same Query).
+        mine = _connection(http=True)
+        _stage(mine, shared)
+        my_rows = _run_node(mine, example["document"], label)
+        my_columns = [d[0] for d in mine.description]
+
+        theirs = _connection(http=True)
+        _stage(theirs, shared)
+        sample_query = sample["nodes"][-1]
+        their_document = {"nodes": [*sample["nodes"][:-1], sample_query]}
+        their_rows = _run_node(theirs, their_document, sample_query["label"])
+        their_columns = [d[0] for d in theirs.description]
+
+        assert my_columns == their_columns, f"{label}: columns differ from the viewing room's sample"
+        assert sorted(map(repr, my_rows)) == sorted(map(repr, their_rows)), f"{label}: rows differ from the viewing room's sample"
+        print(f"{label}: {len(my_rows)} rows, identical to {slug} (read {url})")

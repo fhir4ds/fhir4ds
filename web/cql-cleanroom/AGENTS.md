@@ -285,3 +285,46 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   to show "First run" on stage, turn recalc off or edit a view first. Verified 2026-12-01:
   66 MeasureReports → 66 rows (`patient_id, initial_population, denominator,
   denominator_exclusion, numerator, birth_date, gender`).
+
+## The OMOP example: every table, one bundled workspace (2026-12-04)
+
+- **What it is.** `public/examples/omop-workspace.zip` — the workspace's whole canvas in one
+  package: the 14 ViewDefinitions of the wheel source `fhir4ds/viewdef/resources/omop` (labelled
+  with the TABLE each Query reads, so `drug_exposure__medication_request`, and
+  `dataset_conceptmap` for the ConceptMap View) and the manifest's 9 SQLQueries (labelled with
+  their table names) plus R23's `omop_conceptmap` QUERY, plus the 996 FHIR resources the viewing
+  room's OMOP samples ship. It opens on `drug_exposure`. Generated ONLY by
+  `scripts/build_omop_example.py` (never hand-edit the zip): `--check` compares bytes against the
+  pin, `--check --offline` skips the server question, `--update-pin` re-pins. The pin is the
+  VIEWING ROOM's `scripts/omop_concept_map_pin.json` — one pin for both apps.
+- **The concept map is the terminology demo server's** (R23), never a snapshot: ConceptMap
+  resources are STRIPPED at generation time, and the map file is never committed, packaged or put
+  under `public/`. The example therefore NEEDS that server reachable and its origin allowed
+  (fhir4ds.com, localhost:3000, 5177/5190/5191). Without it the run fails naming
+  `omop_conceptmap` and the file URL; there is no fallback to a partial map. On any other port run
+  the journeys with `R23_RELAY_PARQUET=1` (`tests/e2e/terminologyServer.ts`, which reads the URL
+  from the pin) — the relay does NOT exercise the server's origin policy.
+- **A canvas-only example is a package with NO library** (`resources/extras/compose.json` =
+  `{document, activeNode}`; `lib/madiePackage.ts::readExampleComposition`). `loadExample` applies
+  it, opens the named node, and — because nothing could ever evaluate — skips the measure, the
+  parameters and the entry library tab. `active`/`mainLib`/`runLib` are `undefined` in that state
+  by TYPE (`WorkspaceLibrary | undefined`), which is why every consumer either handles it or the
+  type checker says so; `main` stays an empty `LibraryText` so the CQL surface degrades rather
+  than crashing. Do not restore an `libraries[0]` assumption.
+- **A run whose Views read the DATASET must send the dataset.** `resources` exists only after
+  `loadIntoDuckDB`, which used to run on every `evaluate_library` and nowhere else — so a
+  workspace that is never evaluated had no `resources` table and every View answered 0 rows.
+  `composeRun.ts` now attaches `dataset` to the `compose_sqlquery` request when the run's source
+  plan names `dataset` (never for a MeasureReports run), and the worker stages it in the same
+  `stage()` step the reports use.
+- **The 5,000-row cap is the ENGINE's** (`NODE_ROW_CAP` in `lib/composeRun.ts`, applied in
+  `cleanroom.worker.ts::composeEngine.query` as `SELECT * FROM (<sql>) LIMIT cap+1`): the
+  concept-map node answers 3.3 million rows, and materializing that as one JSON string died with
+  `Invalid string length` before the app could cap anything. The app still truncates and warns
+  (`Showing the first 5000 rows`), which is why the engine fetches ONE row past the cap.
+- **Tests.** `tests/unit/omopExample.test.ts` (the committed zip as the app reads it: 14 View/10
+  Query/unique labels/no `omop.`/pin/sources/no ConceptMap), `tests/e2e/journey-omop-example.spec.ts`
+  (loads, lists, `drug_exposure` default + 524 rows, person 8 / visit_occurrence 464 /
+  condition_occurrence 0, the picker label, the pinned-file read and the by-name failure), and
+  `fhir4ds/sqlquery/tests/test_omop_cleanroom_example.py` (node mapping, the SQL is the wheel's
+  own, desktop DuckDB rows, and row-for-row equality with the viewing room's samples).

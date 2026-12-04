@@ -30,10 +30,19 @@ import { composeNodeDependencies, isViewNode, type ComposeDocument, type Compose
 import { composeFailure, composeTargetOfNode } from "../../../shared/compose/composeSteps";
 import { thrownRun } from "../../../shared/compose/composeReport";
 import type { NodeTarget } from "../../../shared/compose/composeSteps";
-import { readMeasureReportsRequest, type ComposeSqlQueryResult, type MeasureReportsRequest, type ReportsProvenance } from "./protocol";
+import { readMeasureReportsRequest, type ComposeSqlQueryResult, type DatasetSpec, type MeasureReportsRequest, type ReportsProvenance } from "./protocol";
 
 /** The Cleanroom's two tables, as a composition's Views name them. */
 export const DATASET_TABLE = "resources";
+/**
+ * How many rows a View or Query shows before the run says it is showing the first N.
+ *
+ * Enforced IN THE ENGINE (`cleanroom.worker.ts` fetches at most this + 1 the way the viewing room's
+ * `queryTable` does): the OMOP example's concept-map node answers 3.3 million rows, and building that as
+ * one JSON string exceeds what V8 can hold ("Invalid string length") — the worker died before the app
+ * could cap anything. The +1 is what lets the app tell "exactly the cap" from "more than the cap".
+ */
+export const NODE_ROW_CAP = 5000;
 export const COMPOSE_REPORTS_TABLE = "__cleanroom_compose_reports";
 
 export type ComposeSourcePlan =
@@ -66,6 +75,16 @@ export interface ComposerNodeInput {
   measureReports: Array<Record<string, unknown>> | null;
   /** Where those reports came from; null when the measure was never evaluated. */
   reportsProvenance: ReportsProvenance | null;
+  /**
+   * The workspace's loaded resources — what `dataset` views read. Sent only when a View of the run reads
+   * them (the worker stages `resources` from it); a run over MeasureReports sends nothing.
+   */
+  dataset?: DatasetSpec | null;
+}
+
+/** Does this run read the DATASET table (as opposed to the MeasureReports one)? */
+export function readsDataset(plan: ComposeSourcePlan): boolean {
+  return plan.ok && Object.values(plan.tables).includes(DATASET_TABLE);
 }
 
 /** The worker request function (`workerRequest`): resolves with the worker's answer for one message. */
@@ -111,9 +130,15 @@ export async function runComposerNode(
   const checked = readMeasureReportsRequest(measureReports);
   if (typeof checked === "string") return failure("compose_request_invalid", checked);
 
+  // The dataset rides the request only when this run reads it: the worker stages `resources` from it, the
+  // same table an evaluation stages. A workspace with no CQL library is never evaluated, so nothing else
+  // would ever create that table for its Views.
+  const needsDataset = readsDataset(composeSourcePlan(document, node));
+  const dataset = needsDataset ? (input.dataset ?? { resources: [] }) : null;
+
   let answer: unknown;
   try {
-    answer = await request({ type: "compose_sqlquery", compose: document, stop_after: "execute", target, composition_id: compositionId, measure_reports: measureReports });
+    answer = await request({ type: "compose_sqlquery", compose: document, stop_after: "execute", target, composition_id: compositionId, measure_reports: measureReports, dataset });
   } catch (e) {
     return thrownRun(null, composeTarget, nodeLabel, e instanceof Error ? e.message : String(e)) as ComposeSqlQueryResult;
   }

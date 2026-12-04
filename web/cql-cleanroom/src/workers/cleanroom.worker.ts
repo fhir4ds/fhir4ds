@@ -34,7 +34,7 @@ import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
 import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget } from "../../../shared/compose/composeSteps";
 import { readNodeTarget } from "../lib/protocol";
-import { COMPOSE_REPORTS_TABLE, MISSING_REPORTS_CODE, MISSING_REPORTS_SENTENCE, composeSourcePlan } from "../lib/composeRun";
+import { COMPOSE_REPORTS_TABLE, DATASET_TABLE, MISSING_REPORTS_CODE, MISSING_REPORTS_SENTENCE, NODE_ROW_CAP, composeSourcePlan } from "../lib/composeRun";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
@@ -221,7 +221,7 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
           ),
         } as WorkerResponse;
       }
-      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id, target);
+      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id, target, msg.dataset ?? null);
       return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
     }
     case "evaluate_snippet":
@@ -695,7 +695,12 @@ const composeEngine: ComposeEngine = {
     return probe.schema.fields.map((f) => f.name);
   },
   async query(sql: string) {
-    const result = (await runSqlOnDuckDBRaw(sql)) as {
+    // The cap is the ENGINE's, not the app's: a result is materialized as ONE JSON string, and the OMOP
+    // example's concept-map node (3.3 million rows) is larger than V8 can hold — the worker failed with
+    // "Invalid string length" before the app could cap anything. ONE row past the cap is fetched so the
+    // app can still tell "exactly the cap" from "more than the cap" and say which it is.
+    const capped = `SELECT * FROM (\n${sql.trim().replace(/;\s*$/, "")}\n) AS _compose_capped LIMIT ${NODE_ROW_CAP + 1}`;
+    const result = (await runSqlOnDuckDBRaw(capped)) as {
       schema: { fields: Array<{ name: string }> };
       toArray: () => Promise<Array<Record<string, unknown>>>;
     };
@@ -738,6 +743,7 @@ async function composeAndRun(
   stopAfter: StopAfter,
   compositionId: string,
   target: NodeTarget,
+  dataset: DatasetSpec | null = null,
 ): Promise<ComposeSqlQueryResult> {
   // The failure envelope names the node that could not run, like a successful one does:
   // the node's label, or its position when the node is gone — never a blank run line.
@@ -762,6 +768,10 @@ async function composeAndRun(
   const tables = plan.tables;
   const deps = composeNodeDependencies(node, doc);
   const needsReports = plan.readsReports;
+  // A run whose Views read the DATASET stages it here, from the request: the same `resources` table an
+  // evaluation stages. This is the only path that creates it for a workspace that is never evaluated (a
+  // Views-and-Queries-only example), which otherwise answered 0 rows for every View and every Query.
+  const needsDataset = Object.values(tables).includes(DATASET_TABLE);
   if (needsReports && !requested.provenance) {
     return failure(
       "MeasureReportsMissing",
@@ -792,6 +802,10 @@ async function composeAndRun(
     planner: createPlanner(runPython),
     engine: composeEngine,
     stage: async () => {
+      if (needsDataset) {
+        await initDuckDB();
+        await loadIntoDuckDB(dataset ?? { resources: [] });
+      }
       if (!needsReports) return;
       await initDuckDB();
       // The reports are data, not SQL: re-staged from the session on every

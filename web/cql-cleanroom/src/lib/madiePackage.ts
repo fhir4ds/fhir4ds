@@ -21,18 +21,41 @@
 
 import { unzipSync } from "fflate";
 
+/**
+ * A whole canvas shipped as an example extra (`resources/extras/compose.json`).
+ *
+ * The MADiE layout carries ViewDefinitions one file at a time, which cannot
+ * express a workspace whose Views and Queries are one document (R29) — the
+ * OMOP example is 14 Views and 10 Queries answered together. So an example
+ * package may ship the canvas itself:
+ *
+ *   { "document": <compose: 3 document>, "activeNode": "drug_exposure" }
+ *
+ * `document` is the model the app already runs (`web/shared/compose/
+ * composeDocument.ts`); `activeNode` is the View or Query the example OPENS on
+ * — part of the example, not a special case in the app. A malformed extra is a
+ * refusal with the reason, never a silently empty canvas.
+ */
+export interface ExampleComposition {
+  document: Record<string, unknown>;
+  activeNode: string | null;
+}
+
 export interface MadiePackage {
   libraries: Array<{ name: string; text: string }>;
   measure: Record<string, unknown> | null;
   /** Primary library name (Measure.library[0] resolution). */
   primary: string | null;
-  warnings: string[];
-  /** S18 Muse: cleanroom extras (resources/extras/) — full-workspace
+  warnings: string[];  /** S18 Muse: cleanroom extras (resources/extras/) — full-workspace
    *  round-trip: views, expected MeasureReports, Parameters. */
   extras: {
     views: Array<Record<string, unknown>>;
     expectedReports: Array<Record<string, unknown>>;
     parameters: Record<string, unknown> | null;
+    /** A whole canvas, for an example that ships Views AND Queries together
+     *  (the OMOP example): the composition document plus the node to open on.
+     *  `null` for every package that carries ViewDefinitions instead. */
+    compose: ExampleComposition | null;
   };
   /** S26 (item 11): packaged VALUESETS (resources/valueset-*.json) and
    *  test-case resources (tests/<case>/*.json, grouped per case) — the
@@ -44,6 +67,40 @@ export interface MadiePackage {
 function libNameFromCql(text: string): string | null {
   const m = text.match(/^\s*library\s+([A-Za-z][A-Za-z0-9_]*)/m);
   return m ? m[1] : null;
+}
+
+/**
+ * `resources/extras/compose.json` → the example's canvas and the node it opens
+ * on. Every problem is named: an envelope without a document, or an `activeNode`
+ * that is not one of the document's nodes, would silently open the wrong thing.
+ */
+export function readExampleComposition(value: unknown, at: string): ExampleComposition {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${at}: must be an object with a "document" and an "activeNode"`);
+  }
+  const envelope = value as { document?: unknown; activeNode?: unknown };
+  const document = envelope.document;
+  if (!document || typeof document !== "object" || Array.isArray(document)) {
+    throw new Error(`${at}: "document" must be the Views and Queries document`);
+  }
+  const nodes = (document as { nodes?: unknown }).nodes;
+  if (!Array.isArray(nodes)) {
+    throw new Error(`${at}: the document has no list of Views and Queries`);
+  }
+  const activeNode = envelope.activeNode;
+  if (activeNode !== undefined && activeNode !== null) {
+    if (typeof activeNode !== "string" || activeNode === "") {
+      throw new Error(`${at}: "activeNode" must be the name of a View or Query`);
+    }
+    const labels = nodes.map((n) => (n && typeof n === "object" ? (n as { label?: unknown }).label : undefined));
+    if (!labels.includes(activeNode)) {
+      throw new Error(`${at}: "activeNode" is "${activeNode}", which is not one of the document's Views or Queries`);
+    }
+  }
+  return {
+    document: document as Record<string, unknown>,
+    activeNode: typeof activeNode === "string" ? activeNode : null,
+  };
 }
 
 /** `urn:cleanroom:lib:X` | `X` | `http://.../Library/X` → X (best effort). */
@@ -155,9 +212,21 @@ export function importMadiePackage(bytes: Uint8Array): MadiePackage {
 
   // 6. S18 Muse: unpack cleanroom extras (resources/extras/) so a saved
   // full-workspace package round-trips views, expected reports, params.
-  const extras = { views: [] as Array<Record<string, unknown>>, expectedReports: [] as Array<Record<string, unknown>>, parameters: null as Record<string, unknown> | null };
+  const extras = { views: [] as Array<Record<string, unknown>>, expectedReports: [] as Array<Record<string, unknown>>, parameters: null as Record<string, unknown> | null, compose: null as ExampleComposition | null };
   for (const key of Object.keys(files)) {
     if (!key.startsWith("resources/extras/")) continue;
+    // The canvas extra is REFUSED loudly when it is malformed: a package that
+    // meant to ship Views and Queries must not open an empty canvas instead.
+    if (key === "resources/extras/compose.json") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(decode(files[key]));
+      } catch {
+        throw new Error(`${key}: invalid JSON — the example's Views and Queries cannot be read`);
+      }
+      extras.compose = readExampleComposition(parsed, key);
+      continue;
+    }
     try {
       const parsed = JSON.parse(decode(files[key])) as Record<string, unknown>;
       if (key.includes("view-")) extras.views.push(parsed);

@@ -435,6 +435,16 @@ export type WorkerRequest =
       target: NodeTarget;
       composition_id: string;
       measure_reports: MeasureReportsRequest;
+      /**
+       * The workspace's loaded resources, when the node's Views read the DATASET.
+       *
+       * The Cleanroom stages `resources` from this — the same table an evaluation stages. It rides the
+       * request only when a View of the plan reads `dataset`: a run over MeasureReports sends nothing.
+       * (Without it a dataset View ran against a table no request had ever created: the OMOP example,
+       * which has no CQL library to evaluate and therefore no evaluation to stage its data, answered
+       * 0 rows for every View and every Query.)
+       */
+      dataset?: DatasetSpec | null;
     };
 
 /** What a compose request says about the session's MeasureReports (what the pane sends). */

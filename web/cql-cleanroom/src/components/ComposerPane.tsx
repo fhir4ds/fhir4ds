@@ -49,18 +49,23 @@ import {
 import { composeTargetOfNode, type NodeTarget } from "../../../shared/compose/composeSteps";
 import type { NodeRef } from "../../../shared/compose/composeStatus";
 import { thrownRun } from "../../../shared/compose/composeReport";
-import { runComposerNode } from "../lib/composeRun";
+import { NODE_ROW_CAP, runComposerNode } from "../lib/composeRun";
 import { composeActiveLabel } from "../lib/navSections";
 import { MEASURE_REPORT_READ, MEASURE_REPORT_TYPE, readTargetOf, readValueOf, readsChoices } from "../lib/readsChoice";
 import { viewResourceOfNode } from "../lib/canvas";
 import { workerRequest } from "./BootOverlay";
-import type { ComposeSqlQueryResult, ReportsProvenance } from "../lib/protocol";
+import type { ComposeSqlQueryResult, DatasetSpec, ReportsProvenance } from "../lib/protocol";
 
 export interface ComposerPaneProps {
   /** The stored composition (`entry.resource` is the ComposeDocument). */
   entry: { id: string; resource: Record<string, unknown>; activeNode?: string };
   /** The session's MeasureReports — what a `measureReports` View reads. */
   measureReports: Array<Record<string, unknown>> | null;
+  /**
+   * The workspace's loaded resources — what a `dataset` View reads. Sent with the run only when a View of
+   * it reads them (lib/composeRun.ts decides from the same source plan the worker applies).
+   */
+  dataset?: DatasetSpec | null;
   /**
    * A CQL evaluation is armed or in flight, so those reports are about to be replaced. A View
    * that reads them must not run yet (owner batch 2, 2026-12-04 — see the run effect).
@@ -102,9 +107,10 @@ export interface ComposerPaneProps {
  * pager (the retired View pane's `PaginatedTable` went with it). A View over a
  * large workspace is one row per patient, so the run is capped the way the
  * viewing room's engine caps its result — and it SAYS so, in the notice block,
- * never a silent cut.
+ * never a silent cut. The cap itself lives in `lib/composeRun.ts` because the
+ * ENGINE applies it too (one row past it reaches the app, which is how this
+ * knows the result was larger).
  */
-const NODE_ROW_CAP = 5000;
 
 /** The canvas's own debounce when the CQL recalc is off. */
 const DEFAULT_RECALC_MS = 800;
@@ -137,6 +143,7 @@ const kindsOf = (doc: ComposeDocument) => doc.nodes.map((n) => (isQueryNode(n) ?
 export function ComposerPane({
   entry,
   measureReports,
+  dataset = null,
   reportsPending = false,
   resourceTypeCounts = [],
   reportsProvenance,
@@ -270,6 +277,8 @@ export function ComposerPane({
   const canRun = doc !== null && doc.nodes.length > 0 && unavailable === null;
   const delay = recalcMs > 0 ? recalcMs : DEFAULT_RECALC_MS;
   const measureReportsJson = useMemo(() => JSON.stringify(measureReports ?? []), [measureReports]);
+  // A dataset change re-runs the open node, exactly as a reports change does: its rows are the answer.
+  const datasetJson = useMemo(() => JSON.stringify(dataset?.resources ?? []), [dataset]);
   const docJson = useMemo(() => (doc ? JSON.stringify(doc) : ""), [doc]);
 
   const runRef = useRef<() => Promise<void>>(async () => undefined);
@@ -321,7 +330,7 @@ export function ComposerPane({
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     // `stale` is a dependency in its own right: when the data outgrows the reports, the node re-runs and the warning shows.
-  }, [docJson, measureReportsJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay, reportsPending, targetReadsMeasureReports, reportsWaitExpired]);
+  }, [docJson, measureReportsJson, datasetJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay, reportsPending, targetReadsMeasureReports, reportsWaitExpired]);
 
   // A pane that goes away (its tab closed) leaves no run behind to wait for.
   useEffect(() => () => onRunPending?.(false), []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -352,7 +361,7 @@ export function ComposerPane({
     try {
       // ONE transport (lib/composeRun.ts): the source rule, the MeasureReports checks and a
       // thrown request all come back as this run's envelope — never a silent empty result.
-      env = await runComposerNode(doc, { kind: "node", index }, { measureReports, reportsProvenance }, workerRequest, entry.id);
+      env = await runComposerNode(doc, { kind: "node", index }, { measureReports, reportsProvenance, dataset }, workerRequest, entry.id);
     } catch (e) {
       // The transport answers failures; anything that still escapes is reported as THIS run's, by name.
       env = thrownRun(null, composeTargetOfNode(node), node.label, e instanceof Error ? e.message : String(e)) as unknown as ComposeSqlQueryResult;

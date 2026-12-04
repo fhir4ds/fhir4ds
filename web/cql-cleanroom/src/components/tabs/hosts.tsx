@@ -1,7 +1,7 @@
 import type { EditorTab } from "../../lib/editorTabs";
 import { MeasurePane } from "../MeasurePane";
 import { ComposerPane } from "../ComposerPane";
-import type { ReportsProvenance } from "../../lib/protocol";
+import type { DatasetSpec, ReportsProvenance } from "../../lib/protocol";
 import type { WorkspaceViewDefEntry } from "../../state/workspace";
 import type { ComposeDocument } from "../../../../shared/compose/composeDocument";
 import type { RunEnvelope } from "@fhir4ds/compose-ui";
@@ -53,6 +53,8 @@ export interface TabHostProps {
   onPatientSaved?: (pid: string) => void;
   /* view: the shared composer pane over the workspace's canvas */
   measureReports: Array<Record<string, unknown>> | null;
+  /** The workspace's loaded resources — what a `dataset` View reads (the worker stages `resources` from it). */
+  dataset?: DatasetSpec | null;
   /** The session's MeasureReports are about to be replaced by a CQL evaluation (a report-reading View waits). */
   reportsPending?: boolean;
   /** The loaded data's resource types with counts — what a View's "reads" dropdown offers. */
@@ -135,6 +137,7 @@ export function TabHost(p: TabHostProps) {
         <ComposerPane
           entry={storedView}
           measureReports={p.measureReports}
+          dataset={p.dataset ?? null}
           reportsPending={p.reportsPending}
           resourceTypeCounts={p.resourceTypeCounts ?? []}
           reportsProvenance={p.reportsProvenance ?? null}
