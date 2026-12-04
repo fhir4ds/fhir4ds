@@ -27,7 +27,11 @@ recorded), **known issues**, and **upgrade** notes.
   and *Query…*, and in the Viewing Room *Add Query from Library…* as well. In
   the CQL Cleanroom a caret beside the `+` holds the imports — *Import View
   .json…* and *Add Query from Library…* — so adding and importing are two
-  controls on one line. A Query has a name, its SQL and the Views and Queries it depends on,
+  controls on one line. Adding adds exactly the one View or Query you asked
+  for: a new Query starts as `SELECT 1 AS one` with nothing behind it, and you
+  choose what it reads in its *Depends on* list (the CQL Cleanroom no longer
+  puts a starter set of Views beside a Query you add; what it opens with comes
+  from the measure or example you loaded). A Query has a name, its SQL and the Views and Queries it depends on,
   chosen from a list rather than typed. A dependency cycle, a missing dependency or a name that is not a valid
   table name is refused with a message that names the View or Query.
 - **Errors and warnings appear in the results.** A View or Query that cannot
@@ -102,7 +106,12 @@ recorded), **known issues**, and **upgrade** notes.
   statements) **and**, under it, *How this ran*: the three steps, exactly as
   the Viewing Room shows them in the same place. **CQL** and **AST** are
   unchanged. Every View now has this one editor and this one output: there is
-  no separate editor and results area per View any more.
+  no separate editor and results area per View any more. A load settles on one
+  result: while a View or Query is queued or running — including while it waits
+  for the measure's reports — the console shows that View or Query, so the
+  measure's own table never appears first and is replaced a moment later. And
+  the editor tab above it is named after the View or Query you are looking at,
+  following a rename and a switch between them.
 - **What a View reads is a choice in the View.** Its **Reads** control lists
   every resource type the loaded data holds, with how many there are, plus one
   **MeasureReport** choice; picking one makes the View read it (the Viewing

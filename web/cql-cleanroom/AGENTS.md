@@ -133,9 +133,21 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   `sqlquery-add-query-library`). "+"'s disabled reason is both its `title` and an `aria-describedby`
   description; the caret stays enabled (importing is a file operation) and only its Library item
   inherits the reason.
-  The FIRST Query on a canvas with no Query seeds the starter (`web/cql-cleanroom/src/lib/composeStarter.ts`
-  via `seedStarterCanvas`), reusing a View that already holds the same definition (the demo workspace's
-  own `reports` View).
+  **"+" adds EXACTLY the one node it names (owner batch 3, 2026-12-04).** It used to seed the starter
+  composition — a `reports` View, a `patients` View and the Query over them
+  (`lib/composeStarter.ts` via `seedStarterCanvas`) — on the FIRST `+ → Query…`, so one click grew the
+  canvas by three nodes (owner: "why does adding a query automatically add reports and patients
+  views?"). `composeStarter.ts` and `seedStarterCanvas` are DELETED, not disabled: nothing seeds on a
+  manual add, and nothing needs to on a LOAD either — every load already ships its first View (an
+  example package carries `MeasureReportPopulations`; a reset/fresh workspace starts from the
+  measure-derived `reports` View built in the reset handler). `+ → View…` keeps R28's promise (one View,
+  its ViewDefinition seeded from the measure, reading the CQL output); `+ → Query…` adds one Query with
+  `SELECT 1 AS one`, no dependencies, and the dependency picker in its bar. Journeys 55 and 27 pin it.
+  **The main-area tab names the node it shows.** The editor tab is the workspace's one canvas, but what
+  it displays is the node the drawer opened on it, so `composeTabLabel`/`composeTabTitle`
+  (`lib/navSections.ts`) label it with the ACTIVE node's own label and put the kind in its tooltip and
+  accessible name (`View patients`, `Query adults`). It follows a rename and a node switch because both
+  write `entry.activeNode`. Journey 56 pins it.
 - **The console is the only output surface (R30).** Its tabs are **Results | SQL | CQL | AST** for a
   CQL evaluation AND for a View/Query run, showing whichever ran LAST (the App's `composeRun` +
   `lastRunKind`): Results = the shared notice + `ResultsTable` + the composer's `compose-status` line;
@@ -143,6 +155,18 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   (`HowItRan`, the same component the viewing room renders under its SQL tab — the separate
   "How this ran" tab is GONE, owner review 2026-12-04; a CQL run has no steps, so nothing is added).
   A node run switches the console to Results when the kind changes or the run failed.
+  **One load, one settled result (owner batch 3, 2026-12-04 — "why does it flash the measure results
+  still?").** "Whichever ran last" alone showed two states on every load that had a View open: the CQL
+  evaluation's 10-row measure table landed first (measured at 25.8 s), then the View's 62 rows replaced
+  it (27.9 s). The composer reports `onRunPending` — a run for the open node is QUEUED (its debounce is
+  ticking), WAITING for `reportsPending` to clear, or IN FLIGHT — and for that window
+  `consoleRunKind(lastRunKind, nodeRunPending)` (`lib/consoleDisplay.ts`) makes the console show the
+  NODE, never the evaluation. The evaluation's rows still exist (`evalResult`) for the Views to read;
+  only their DISPLAY waits, and there is no display delay. `pendingRunEnvelope` keeps `data-running`
+  honest through the wait (queued/waiting/in-flight) so the line never claims the node is idle. With no
+  View or Query open nothing is pending and the evaluation renders once. Journey 57 attaches a
+  MutationObserver to the console's Results area through a load and asserts the measure table never
+  renders and exactly ONE settled result appears (with the timeline in the assertion message).
 - **The classic View pane is GONE (R28).** `ViewPane.tsx`, `ViewOutput.tsx` and `VdForm.tsx` are
   deleted with their CSS (and `lib/vdForm.ts`): every ViewDefinition is a View of the workspace now, and
   the shared pane's editor for a View IS its ViewDefinition JSON. The old pane's R20 waiting line is the
