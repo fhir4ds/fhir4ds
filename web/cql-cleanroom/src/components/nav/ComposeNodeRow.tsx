@@ -3,12 +3,18 @@ import type { NavItem } from "../../lib/navSections";
 import { COMPOSE_SOURCE_LABELS } from "../../lib/navSections";
 
 /**
- * R24 (0.0.28): one NODE of a composition as a row of the Views drawer — the
- * Cleanroom's composer tabs live in the LEFT pane, so this row is what the
- * viewing room's tab is: a View/Query badge, the name, what a View reads, and
- * the open node marked as selected. The test ids are the canvas's own
- * (`sqlquery-tab-view-<label>` / `sqlquery-tab-query-<label>`): the journeys'
- * promise "I pick a node" is the same, its place moved.
+ * R24 (0.0.28): one View or Query as a row of the drawer — the Cleanroom's
+ * composer surface lives in the LEFT pane, so this row is what the viewing
+ * room's tab is: the node's NAME, the open one marked as selected. The test ids
+ * are the canvas's own (`sqlquery-tab-view-<label>` /
+ * `sqlquery-tab-query-<label>`): the journeys' promise "I pick a node" is the
+ * same, its place moved.
+ *
+ * 2026-12-04 review: the row looks like every other drawer row — same height,
+ * same type scale, same hover/selected treatment, the name on the LEFT and no
+ * badge or type text (the two lists already say Views and Queries). The KIND
+ * and what a View reads live in the row's accessible name and its tooltip, and
+ * what it reads is also a control of its own in the pane (`Reads`).
  *
  * A11Y (T4c, RV-T4C-07): the drawer's Views and Queries are a SINGLE-SELECT
  * LISTBOX — the list of the workspace's Views and Queries, one of which the main
@@ -62,7 +68,8 @@ export function ComposeNodeRow({
   const sourceKey: ComposeSource | null = source === "dataset" || source === "measureReports" ? source : null;
   const testId = `sqlquery-tab-${kind}-${label}`;
   const words = kind === "query" ? "Query" : "View";
-  const title = kind === "view" ? `View — ${sourceKey ? COMPOSE_SOURCE_LABELS[sourceKey] : "source unset"}` : "Query";
+  const reads = kind === "view" ? (sourceKey ? COMPOSE_SOURCE_LABELS[sourceKey] : "source unset") : null;
+  const title = reads ? `${words} ${label} — reads ${reads}` : `${words} ${label}`;
   return (
     <div
       className={`compose-node-row${item.entry ? " active" : ""}`}
@@ -122,9 +129,7 @@ export function ComposeNodeRow({
             data-source={kind === "view" ? (source ?? "") : undefined}
             title={title}
           >
-            <span className={`sqlquery-tab-kind sqlquery-tab-kind-${kind}`}>{words}</span>
             <span className="nav-item-label">{label}</span>
-            {kind === "view" ? <span className="sqlquery-tab-source">{sourceKey ? COMPOSE_SOURCE_LABELS[sourceKey] : "source unset"}</span> : null}
           </button>
           <button type="button" className="compose-node-remove" onClick={onRemove} disabled={disabled} title={`Remove ${words} ${label}`} aria-label={`Remove ${words} ${label}`} data-testid={`sqlquery-remove-${label}`}>
             ×

@@ -2204,31 +2204,8 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
 }
 
 /* ---------- The composition canvas (Amendment 4): one + menu, Depends on, the footer status ---------- */
-.sqlquery-tab-kind {
-  display: inline-block;
-  margin-right: 4px;
-  padding: 0 5px;
-  border-radius: 3px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  vertical-align: 1px;
-}
-
-.sqlquery-tab-kind-query {
-  color: #58a6ff;
-  background: rgba(88, 166, 255, 0.16);
-}
-
-.sqlquery-tab-kind-view {
-  color: #3fb950;
-  background: rgba(63, 185, 80, 0.16);
-}
-
-.sqlquery-tab-kind-missing {
-  color: var(--err, #f85149);
-  background: rgba(248, 81, 73, 0.2);
-}
+/* 2026-12-04: a View's / Query's drawer row shows the NAME only (the list's heading says which kind
+   it is; the kind and what a View reads are the row's accessible name and tooltip). */
 
 /* The "+" menu's anchor (the Views drawer's toolbar, R24). */
 /* v8→v9 (R29): the one-time notice about what the fold of the stored Views and
@@ -2384,33 +2361,22 @@ button.sqlquery-add-item:focus-visible {
   color: #5d6f8a;
   cursor: not-allowed;
 }
-/* One node: its tab (badge, name, what a View reads) and its × remove; indented under the composition's row. */
+/* One View or Query row: the SAME box as every other drawer row (R29 flattened the lists, so the
+   old 10px indent under a parent row is gone). Its own remove control sits at the right edge. */
 .compose-node-row {
   display: flex;
   align-items: center;
-  gap: 2px;
-  margin-left: 10px;
 }
 .compose-node-row .compose-node-tab {
   flex: 1;
   min-width: 0;
 }
 .compose-node-tab .nav-item-label {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: none;
-}
-.compose-node-tab .sqlquery-tab-source {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #5d6f8a;
-  font-size: 10px;
-}
-.compose-node-tab.active .sqlquery-tab-source {
-  color: #8fa3bf;
 }
 .compose-node-row .compose-node-remove {
   flex: none;
@@ -2442,12 +2408,6 @@ button.sqlquery-add-item:focus-visible {
 }
 .compose-node-row .compose-node-rename input[aria-invalid="true"] {
   border-color: var(--err, #f85149);
-}
-
-.sqlquery-tab-source {
-  font-size: 10px;
-  opacity: 0.75;
-  margin-left: 4px;
 }
 
 /* "How this ran" (under the SQL tab, feature plan §6.7 d): information, not a diagnostic. */

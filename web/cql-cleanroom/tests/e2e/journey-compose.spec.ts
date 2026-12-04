@@ -1565,21 +1565,26 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     relatedArtifact: dependsOn.map((d) => ({ type: "depends-on", ...d })),
   });
 
-  test("38: the Views drawer lists a composition's Views and Queries with badges; I pick one and the main area shows it; there is no second tab strip in the main area (R24)", async ({ page }) => {
+  test("38: the Views drawer lists a composition's Views and Queries by name; I pick one and the main area shows it; there is no second tab strip in the main area (R24)", async ({ page }) => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     const rows = await openCompositionRows(page);
     await expect(rows).toHaveCount(3);
     // In the LEFT pane: every node row is inside the nav rail, under its composition's row.
     expect(await rows.evaluateAll((els) => els.every((el) => el.closest('[data-testid="nav-rail"]') !== null))).toBe(true);
-    // View / Query badges, and what each View reads — the canvas's words, never the exported files'.
-    await expect(rows.nth(0).locator(".sqlquery-tab-kind")).toHaveText("View");
-    await expect(rows.nth(1).locator(".sqlquery-tab-kind")).toHaveText("View");
-    await expect(rows.nth(2).locator(".sqlquery-tab-kind")).toHaveText("Query");
-    await expect(tab(page, "reports")).toContainText("reports");
-    await expect(tab(page, "reports")).toContainText("MeasureReports");
-    await expect(tab(page, "patients")).toContainText("Dataset resources");
-    await expect(entryTab(page)).toContainText(ENTRY);
+    // 2026-12-04 review: each row is the NAME only — no badge, no type text (the two lists say
+    // Views and Queries). The kind and what a View reads are the row's accessible name and its
+    // tooltip, and the read itself is the pane's own `Reads` control.
+    await expect(rows.nth(0).locator(".nav-item-label")).toHaveText("reports");
+    await expect(rows.nth(1).locator(".nav-item-label")).toHaveText("patients");
+    await expect(rows.nth(2).locator(".nav-item-label")).toHaveText(ENTRY);
+    await expect(rows.nth(0)).toHaveAttribute("data-kind", "view");
+    await expect(rows.nth(2)).toHaveAttribute("data-kind", "query");
+    await expect(tab(page, "reports")).toHaveAttribute("aria-label", "View reports");
+    await expect(tab(page, "reports")).toHaveAttribute("title", /reads MeasureReports \(CQL output\)/);
+    await expect(tab(page, "patients")).toHaveAttribute("title", /reads Dataset resources/);
+    await expect(entryTab(page)).toHaveText(ENTRY);
+    await expect(entryTab(page)).toHaveAttribute("aria-label", `Query ${ENTRY}`);
     // The main area repeats no node tab strip: no strip, no node tabs, no "+" of its own.
     await expect(page.getByTestId("compose-tabs")).toHaveCount(0);
     await expect(pane(page).getByRole("tablist", { name: /views and queries/i })).toHaveCount(0);

@@ -156,8 +156,6 @@ export function DrawerRow({
           {item.pill}
         </span>
       )}
-      {/* R31: a resource type one of the workspace's Views reads — a quiet marker, never the only signal. */}
-      {item.read && <span className="nav-item-read" role="img" aria-label="read by a View" title="a View reads this" />}
       {item.changed && <span className="ws-file-dot" role="img" aria-label="changed on disk" />}
       {item.entry && <span className="rail-badge entry" aria-label="active" />}
       {item.error && <span className="rail-badge err" aria-label="error" />}
