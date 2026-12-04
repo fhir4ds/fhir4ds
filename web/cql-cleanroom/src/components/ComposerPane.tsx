@@ -109,6 +109,22 @@ const NODE_ROW_CAP = 5000;
 /** The canvas's own debounce when the CQL recalc is off. */
 const DEFAULT_RECALC_MS = 800;
 
+/**
+ * How long a View that reads the MeasureReports waits for an evaluation that is in flight before it
+ * runs anyway and answers for itself (owner batch 3, 2026-12-04).
+ *
+ * The wait exists so a load cannot flash a false `measure_reports_missing` (owner batch 2): the
+ * evaluation publishes in ~16 s on the cms125 example, measured. But a wait with no floor is a
+ * promise that can never be kept — an evaluation whose request is never answered (a dropped worker
+ * message, a dead engine) would leave the View waiting forever, saying "Not run yet." instead of
+ * the truth. After this long the run happens regardless: if the reports really are absent the notice
+ * says exactly that, and if the evaluation was merely slow it has published by then.
+ *
+ * ONE deadline per wait (see `reportsWaitSince`): switching the node or editing does NOT restart it,
+ * or a user moving around the drawer could postpone the answer for ever.
+ */
+const REPORTS_WAIT_MS = 60_000;
+
 /** The document as text (the pane's source of truth); a persisted `compose: 1` document is read through the migration. */
 function documentTextOf(resource: Record<string, unknown> | null | undefined): string {
   if (!resource) return "";
@@ -245,6 +261,10 @@ export function ComposerPane({
   const busy = useRef(false);
   /** A change that arrived while a run was in flight: one more run follows, never a dropped edit. */
   const pending = useRef(false);
+  /** When THIS wait for the MeasureReports began (null: not waiting). The deadline is measured from here. */
+  const reportsWaitSince = useRef<number | null>(null);
+  /** The report wait has run out (see `REPORTS_WAIT_MS`): the node runs and answers for itself. */
+  const [reportsWaitExpired, setReportsWaitExpired] = useState(false);
 
   const unavailable = composeUnavailable ?? (connected ? "Views and Queries run in the browser. They are not available while the Cleanroom is connected to a server." : null);
   const canRun = doc !== null && doc.nodes.length > 0 && unavailable === null;
@@ -283,17 +303,25 @@ export function ComposerPane({
     // Owner batch 3 (2026-12-04): the SAME window is what the console must not fill with the CQL
     // evaluation's rows — a node run is queued (below) or waiting for those reports (the branch
     // above), so the App is told either way and shows this node, not the evaluation, until it lands.
-    if (reportsPending && targetReadsMeasureReports) {
+    if (reportsPending && targetReadsMeasureReports && !reportsWaitExpired) {
       onRunPending?.(true);
-      return;
+      // The wait has a floor, measured from when the wait began — a re-render (a node switch, an
+      // edit) reschedules only the REMAINING time, it does not hand out a fresh minute.
+      if (reportsWaitSince.current === null) reportsWaitSince.current = Date.now();
+      const remaining = REPORTS_WAIT_MS - (Date.now() - reportsWaitSince.current);
+      const t = setTimeout(() => setReportsWaitExpired(true), Math.max(0, remaining));
+      return () => clearTimeout(t);
     }
+    // Not waiting any more (the reports arrived): the next wait starts from zero.
+    if (!reportsPending) reportsWaitSince.current = null;
+    if (!reportsPending && reportsWaitExpired) setReportsWaitExpired(false);
     setPhase("scheduled");
     onRunPending?.(true);
     const t = setTimeout(() => void runRef.current(), delay);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     // `stale` is a dependency in its own right: when the data outgrows the reports, the node re-runs and the warning shows.
-  }, [docJson, measureReportsJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay, reportsPending, targetReadsMeasureReports]);
+  }, [docJson, measureReportsJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay, reportsPending, targetReadsMeasureReports, reportsWaitExpired]);
 
   // A pane that goes away (its tab closed) leaves no run behind to wait for.
   useEffect(() => () => onRunPending?.(false), []); // eslint-disable-line react-hooks/exhaustive-deps
