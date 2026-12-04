@@ -385,10 +385,17 @@ def conceptmap_nodes(pin: dict[str, Any]) -> list[dict]:
         + "\n"
         + f"FROM read_parquet({_sql_literal(pin['file_url'])})\n"
         ")\n"
-        f"SELECT\n{listed}\nFROM server_map\n"
-        "UNION ALL\n"
-        f"SELECT\n{listed}\nFROM \"{DATASET_CONCEPTMAP_TABLE}\" AS d\n"
-        "ANTI JOIN server_map ON server_map.source_system = d.source_system AND server_map.concept_code = d.concept_code\n"
+        # DISTINCT (2026-12-04, the Cleanroom's OMOP example found it): the map is a LOOKUP, and a lookup must
+        # not answer twice for one code. A dataset holding more than one ConceptMap — the Cleanroom example's
+        # three data files each carry one, and two of them map the same codes — otherwise fans out every
+        # dependent join (measured there: 25 patients became 50 `person` rows). Two maps that map one code to
+        # DIFFERENT concepts still show both rows: that is a data question, not a duplicate.
+        "SELECT DISTINCT *\nFROM (\n"
+        f"    SELECT\n{listed}\n    FROM server_map\n"
+        "    UNION ALL\n"
+        f"    SELECT\n{listed}\n    FROM \"{DATASET_CONCEPTMAP_TABLE}\" AS d\n"
+        "    ANTI JOIN server_map ON server_map.source_system = d.source_system AND server_map.concept_code = d.concept_code\n"
+        ") AS m\n"
     )
     nodes = [
         {

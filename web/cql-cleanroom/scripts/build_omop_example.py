@@ -6,20 +6,25 @@ data) into cql cleanroom making one of the omop tables the default?" So this
 script writes ONE bundled example that holds the WHOLE OMOP mapping — every
 ViewDefinition in the wheel source ``fhir4ds/viewdef/resources/omop`` and every
 SQLQuery the manifest names — as the Views and Queries of the workspace's one
-canvas, plus the FHIR resources the views read.
+canvas, over the data it declares.
 
 What the zip holds (a MADiE-layout package, the shape ``lib/madiePackage.ts``
 reads):
 
-    resources/extras/compose.json   {"document": <v3 composition>, "activeNode": "drug_exposure"}
-    tests/omop/<n>-<Type>-<id>.json the example's FHIR resources (one file each; ~1 MB total)
+    resources/extras/compose.json   {"document": <v3 composition>, "activeNode": "drug_exposure",
+                                     "remoteData": [<NDJSON urls>]}
     omop-example.md                 what the example is and what it needs (never read by the app)
 
-Why the resources ride as ``tests/<case>/*.json``: the package loader already
-turns those into the workspace dataset (``madiePackage.ts`` step 8), which is
-the ``resources`` table every View of this example reads. There is NO ConceptMap
-resource among them (stripped at generation time): the concept map comes from
-the terminology demo server (R23), never from a snapshot in the repo.
+**NO DATA IS BUNDLED** (owner, 2026-12-04: "we want it to work like the viewing
+room and get the data from the hf repo … we can't bundle the data in the wasm
+because it will be on our site"). The example declares the SAME three NDJSON
+files the viewing room's OMOP samples read, from the SAME public Hugging Face
+dataset (``OMOP_DATA_BASE`` below, checked against that app's
+``src/lib/samples.ts`` by ``fhir4ds/sqlquery/tests/test_omop_cleanroom_example.py``),
+and the app fetches them at load time (``lib/remoteDataset.ts``). ~10 MB of FHIR
+resources would otherwise ride in the app bundle that fhir4ds.com serves.
+
+The concept map is the terminology demo server's (R23), never bundled either.
 
 Labels are TABLE NAMES, because a label is the table name a Query reads:
 ``person_source``, ``visit_occurrence_source``, …, ``dataset_conceptmap`` for the
@@ -79,9 +84,16 @@ REPO = HERE.parents[2]
 OMOP = REPO / "fhir4ds" / "viewdef" / "resources" / "omop"
 EXAMPLE_NAME = "omop-workspace"
 OUT = HERE.parents[0] / "public" / "examples" / f"{EXAMPLE_NAME}.zip"
-# The fixtures: the FHIR resources the viewing room ships for its OMOP samples. The union, deduplicated by
-# (resourceType, id) — NOT the 9 MB Hugging Face dataset, and NOT a copy under web/: these are the repo's own.
-FIXTURE_SAMPLES = REPO / "web" / "viewing-room" / "public" / "samples"
+# The public Hugging Face dataset the viewing room's OMOP samples read (web/viewing-room/src/lib/samples.ts
+# OMOP_DATA_BASE + the per-sample `remoteResources` names). Declared here, never downloaded: the browser fetches
+# these at load time. One base and three names, copied from that file and checked against it by the pytest, so
+# the two apps cannot drift.
+OMOP_DATA_BASE = "https://huggingface.co/datasets/fhir4ds/omop-demo/resolve/main"
+OMOP_DATA_FILES = (
+    "patient-resources.ndjson",
+    "encounter-resources.ndjson",
+    "medication-resources.ndjson",
+)
 # R23: ONE pin for both apps (the viewing room writes it, this script reads and can re-pin it).
 PIN = REPO / "web" / "viewing-room" / "scripts" / "omop_concept_map_pin.json"
 DESCRIPTOR_URL = "https://fhir4ds-terminology-demo-server.hf.space/athena/concept-map"
@@ -95,8 +107,6 @@ MD5 = re.compile(r"^[0-9a-f]{32}$")
 SQL_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 # A table the SQL reads, as today's manifest path wrote it: `omop.<name>`, optionally quoted.
 QUALIFIED = re.compile(r"\bomop\s*\.\s*\"?([A-Za-z_][A-Za-z0-9_]*)\"?", re.IGNORECASE)
-# The resources are FHIR only: the concept map comes from the server (R23), so a ConceptMap resource is stripped.
-STRIPPED_RESOURCE_TYPES = ("ConceptMap",)
 # Fixed zip metadata: two runs of an unchanged example must be BYTE-identical (`--check` compares bytes).
 ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)
 ZIP_MODE = 0o644 << 16
@@ -190,43 +200,17 @@ def _read_tables(sql: str, tables: dict[str, str], what: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------------------------------
-# The fixtures (FHIR resources only — no concept-map snapshot)
+# The data the example declares (fetched by the app, never bundled)
 # --------------------------------------------------------------------------------------------------
 
 
-def _fixtures() -> list[dict]:
-    """The union of the viewing room's OMOP sample resources, deduplicated by (resourceType, id).
+def remote_data_urls() -> list[str]:
+    """The NDJSON files the example's data lives in, in the order they are read.
 
-    Sorted by (resourceType, id) so the zip is byte-reproducible whatever order the sample files are in.
-    A ConceptMap resource is STRIPPED and counted: R23's map is the server's, and a snapshot in the
-    example would silently answer for a release the example does not pin.
+    The SAME public dataset and the SAME three file names the viewing room's OMOP samples read. The app
+    fetches them at load time; nothing large ships in this package or in the app bundle.
     """
-    seen: dict[tuple[str, str], dict] = {}
-    stripped: set[tuple[str, str]] = set()
-    files = sorted(FIXTURE_SAMPLES.glob("omop-*/resources.ndjson"))
-    if not files:
-        raise SystemExit(f"build_omop_example: no OMOP sample fixtures under {FIXTURE_SAMPLES}")
-    for path in files:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            resource = json.loads(line)
-            kind = resource.get("resourceType")
-            ident = resource.get("id")
-            if not isinstance(kind, str) or not kind or not isinstance(ident, str) or not ident:
-                raise SystemExit(
-                    f"build_omop_example: {path} holds a resource without resourceType/id"
-                )
-            if kind in STRIPPED_RESOURCE_TYPES:
-                stripped.add((kind, ident))
-                continue
-            seen[(kind, ident)] = resource
-    if stripped:
-        print(
-            f"stripped   {len(stripped)} ConceptMap resource(s): the concept map is the server's (R23), never a snapshot here"
-        )
-    return [seen[key] for key in sorted(seen)]
+    return [f"{OMOP_DATA_BASE}/{name}" for name in OMOP_DATA_FILES]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -475,10 +459,17 @@ def conceptmap_query_sql(pin: dict[str, Any]) -> str:
         + "\n"
         + f"FROM read_parquet({_sql_literal(pin['file_url'])})\n"
         ")\n"
-        f"SELECT\n{listed}\nFROM server_map\n"
-        "UNION ALL\n"
-        f'SELECT\n{listed}\nFROM "{DATASET_CONCEPTMAP_TABLE}" AS d\n'
-        "ANTI JOIN server_map ON server_map.source_system = d.source_system AND server_map.concept_code = d.concept_code\n"
+        # DISTINCT: the map is a LOOKUP, and a lookup must not answer twice for one code. A workspace whose
+        # dataset holds more than one ConceptMap (the example's three data files each carry one, and two of
+        # them map the same codes) otherwise fans out every dependent join — measured: 25 patients became 50
+        # `person` rows. Two maps that map one code to DIFFERENT concepts still show both rows (that is a data
+        # question, not a duplicate).
+        "SELECT DISTINCT *\nFROM (\n"
+        f"    SELECT\n{listed}\n    FROM server_map\n"
+        "    UNION ALL\n"
+        f'    SELECT\n{listed}\n    FROM "{DATASET_CONCEPTMAP_TABLE}" AS d\n'
+        "    ANTI JOIN server_map ON server_map.source_system = d.source_system AND server_map.concept_code = d.concept_code\n"
+        ") AS m\n"
     )
 
 
@@ -589,42 +580,40 @@ def build_document(pin: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_files(pin: dict[str, Any]) -> dict[str, bytes]:
-    """Every file of the zip: the composition extras, the FHIR resources, and the example's own note."""
+    """Every file of the zip: the composition extras (with the data it declares) and the example's note."""
     document = build_document(pin)
+    remote = remote_data_urls()
     files: dict[str, bytes] = {
         # The extras carrier the Cleanroom's package loader reads (lib/madiePackage.ts): the workspace's one
-        # canvas plus the node it opens on. NOT a MADiE concept — a cleanroom extra, like view-*/parameters.json.
+        # canvas, the node it opens on, and the data files it reads. NOT a MADiE concept — a cleanroom extra,
+        # like view-*/parameters.json.
         "resources/extras/compose.json": (
             json.dumps(
-                {"document": document, "activeNode": DEFAULT_NODE}, ensure_ascii=False, indent=2
+                {"document": document, "activeNode": DEFAULT_NODE, "remoteData": remote},
+                ensure_ascii=False,
+                indent=2,
             )
             + "\n"
         ).encode("utf-8"),
     }
-    resources = _fixtures()
-    width = max(3, len(str(len(resources))))
-    for index, resource in enumerate(resources, start=1):
-        kind = str(resource["resourceType"])
-        ident = str(resource["id"])
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", ident)
-        name = f"tests/omop/{str(index).zfill(width)}-{kind}-{safe}.json"
-        files[name] = (
-            json.dumps(resource, ensure_ascii=False, separators=(",", ":")) + "\n"
-        ).encode("utf-8")
-    files["omop-example.md"] = _note(document, len(resources)).encode("utf-8")
+    files["omop-example.md"] = _note(document, remote).encode("utf-8")
     return files
 
 
-def _note(document: dict[str, Any], resource_count: int) -> str:
+def _note(document: dict[str, Any], remote: list[str]) -> str:
     """What the example is, for a person who unzips it (the app never reads this file)."""
     views = [n["label"] for n in document["nodes"] if n["kind"] == "view"]
     queries = [n["label"] for n in document["nodes"] if n["kind"] == "query"]
     source = document["sources"][0]
     return (
         "# OMOP (all tables) — CQL Cleanroom example\n\n"
-        f"Every table the fhir4ds OMOP mapping produces: {len(views)} Views and {len(queries)} Queries, "
-        f"over {resource_count} FHIR resources. The Cleanroom opens on `{DEFAULT_NODE}`.\n\n"
-        "## It needs the terminology demo server\n\n"
+        f"Every table the fhir4ds OMOP mapping produces: {len(views)} Views and {len(queries)} Queries. "
+        f"The Cleanroom opens on `{DEFAULT_NODE}`.\n\n"
+        "## The data is fetched, not bundled\n\n"
+        "This package carries no FHIR resources: it declares the files below, and the app reads them at load\n"
+        "time from the public Hugging Face dataset — the same one the Viewing Room's OMOP samples read.\n\n"
+        + "".join(f"- {url}\n" for url in remote)
+        + "\n## It needs the terminology demo server\n\n"
         "`omop_conceptmap` reads the Athena concept map from\n"
         f"{DESCRIPTOR_URL}\n"
         f"(release {source['release']}, {source['row_count']} rows, md5 {source['md5']}).\n"

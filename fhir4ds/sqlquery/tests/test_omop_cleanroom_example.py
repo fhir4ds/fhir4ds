@@ -97,24 +97,34 @@ def _library_sql(name: str) -> str:
 
 
 def _example() -> dict[str, Any]:
-    """The example as the Cleanroom's package loader sees it: the canvas, its node it opens on, its resources."""
+    """The example as the Cleanroom's package loader sees it: the canvas, the node it opens on, the data URLs."""
     assert EXAMPLE.is_file(), (
         f"{EXAMPLE} is missing — run python3 web/cql-cleanroom/scripts/build_omop_example.py"
     )
     with zipfile.ZipFile(EXAMPLE) as archive:
         names = archive.namelist()
         extras = json.loads(archive.read("resources/extras/compose.json").decode("utf-8"))
-        resources = [
-            json.loads(archive.read(name).decode("utf-8"))
-            for name in sorted(names)
-            if name.startswith("tests/") and name.endswith(".json")
-        ]
     return {
         "document": extras["document"],
         "activeNode": extras.get("activeNode"),
-        "resources": resources,
+        "remoteData": extras.get("remoteData") or [],
         "names": names,
     }
+
+
+def _local_fixtures() -> list[dict[str, Any]]:
+    """What THESE tests stage: the viewing room's committed sample resources (small, offline, deterministic).
+
+    NOT where the app gets its data — the app fetches the Hugging Face files the example declares.
+    """
+    resources: dict[tuple, dict[str, Any]] = {}
+    for path in sorted(VIEWING_ROOM_SAMPLES.glob("omop-*/resources.ndjson")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            resource = json.loads(line)
+            resources[(resource["resourceType"], resource["id"])] = resource
+    return [resources[key] for key in sorted(resources)]
 
 
 def _pin() -> dict[str, Any]:
@@ -230,15 +240,12 @@ def test_the_concept_map_is_the_pinned_server_file_and_never_a_snapshot():
         "the supplement is an anti-join, never a hardcoded pair list"
     )
     assert server["sql"].count("https://") == 1, "one URL, and it is the pinned file"
-    # No ConceptMap resource rides along: the map is the server's.
-    concept_maps = [
-        resource
-        for resource in example["resources"]
-        if resource.get("resourceType") == "ConceptMap"
-    ]
-    assert concept_maps == [], (
-        f"the example ships {len(concept_maps)} ConceptMap resource(s); the map comes from the server"
+    # No FHIR resource rides along at all — not the data, and not a ConceptMap snapshot.
+    assert example["remoteData"], (
+        "the example declares no data files: its Views would read an empty dataset"
     )
+    bundled = [name for name in example["names"] if name.startswith("tests/")]
+    assert not bundled, "the example still bundles resources: " + ", ".join(bundled)
     # …and the map file itself is neither committed nor shipped next to the app.
     assert not list(REPO.glob("web/cql-cleanroom/public/**/*.parquet")), (
         "the concept map must never be under public/"
@@ -273,23 +280,30 @@ def test_the_concept_map_node_is_the_same_body_the_viewing_room_writes():
     assert _conceptmap_node_sql(nodes[SERVER_TABLE]) == _conceptmap_node_sql(other)
 
 
-def test_the_example_s_fixtures_are_the_viewing_room_s_omop_resources_minus_the_concept_map():
-    example = _example()
-    seen: dict[tuple, dict[str, Any]] = {}
-    for path in sorted(VIEWING_ROOM_SAMPLES.glob("omop-*/resources.ndjson")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            resource = json.loads(line)
-            if resource.get("resourceType") == "ConceptMap":
-                continue
-            seen[(resource["resourceType"], resource["id"])] = resource
-    got = {(r["resourceType"], r["id"]): r for r in example["resources"]}
-    assert set(got) == set(seen), (
-        f"the example's resources are not the OMOP samples' union: missing {sorted(set(seen) - set(got))[:5]}, "
-        f"extra {sorted(set(got) - set(seen))[:5]}"
+def test_the_example_declares_the_viewing_room_s_own_dataset_files():
+    """The app's data source, pinned against the viewing room's: one base URL and the same three file names.
+
+    The example carries no data (owner, 2026-12-04); it declares the public Hugging Face files, and this
+    test reads them out of ``web/viewing-room/src/lib/samples.ts`` so the two apps cannot drift.
+    """
+    remote = _example()["remoteData"]
+    samples = (REPO / "web" / "viewing-room" / "src" / "lib" / "samples.ts").read_text(
+        encoding="utf-8"
     )
-    assert len(got) == 996, len(got)
+    base = re.search(r'OMOP_DATA_BASE\s*=\s*"([^"]+)"', samples)
+    assert base is not None, "the viewing room's samples.ts no longer names OMOP_DATA_BASE"
+    names = [
+        "patient-resources.ndjson",
+        "encounter-resources.ndjson",
+        "medication-resources.ndjson",
+    ]
+    for name in names:
+        assert f'"{name}"' in samples, f"the viewing room no longer reads {name}"
+    assert remote == [f"{base.group(1)}/{name}" for name in names], remote
+    # The package itself carries the document and its note, nothing else — no data, no map.
+    assert sorted(_example()["names"]) == ["omop-example.md", "resources/extras/compose.json"], (
+        _example()["names"]
+    )
 
 
 # --------------------------------------------------------------------------------------------------
@@ -423,13 +437,18 @@ def _run_node(con, document: dict[str, Any], label: str) -> list[tuple]:
 
 @pytest.mark.parametrize("label", sorted(EXPECTED_ROWS))
 def test_the_example_answers_rows_for_the_tables_its_fixtures_cover(label: str):
-    """drug_exposure / person / visit_occurrence answer the rows the viewing room's samples pin."""
+    """drug_exposure / person / visit_occurrence answer the rows the viewing room's samples pin.
+
+    Staged from the LOCAL sample corpus (this module's docstring): these numbers are about the
+    composition, not about the Hugging Face data the browser fetches.
+    """
     _server_file()
-    example = _example()
+    document = _example()["document"]
+    fixtures = _local_fixtures()
     con = _connection(http=True)
-    _stage(con, example["resources"])
-    rows = _run_node(con, example["document"], label)
-    print(f"{label}: {len(rows)} rows from the example's own {len(example['resources'])} resources")
+    _stage(con, fixtures)
+    rows = _run_node(con, document, label)
+    print(f"{label}: {len(rows)} rows from the {len(fixtures)} local fixtures these tests stage")
     assert len(rows) == EXPECTED_ROWS[label], (
         f"{label}: {len(rows)} rows, expected {EXPECTED_ROWS[label]}"
     )
@@ -437,12 +456,12 @@ def test_the_example_answers_rows_for_the_tables_its_fixtures_cover(label: str):
 
 @pytest.mark.parametrize("label", EMPTY_TABLES)
 def test_a_table_with_no_fixture_answers_no_rows_not_an_error(label: str):
-    """Six of the mapping's tables have no resource among the shipped fixtures: they answer 0 rows."""
+    """Six of the mapping's tables have no resource among these fixtures: they answer 0 rows."""
     _server_file()
-    example = _example()
+    document = _example()["document"]
     con = _connection(http=True)
-    _stage(con, example["resources"])
-    assert _run_node(con, example["document"], label) == []
+    _stage(con, _local_fixtures())
+    assert _run_node(con, document, label) == []
 
 
 def test_the_example_answers_what_the_viewing_room_s_sample_answers():

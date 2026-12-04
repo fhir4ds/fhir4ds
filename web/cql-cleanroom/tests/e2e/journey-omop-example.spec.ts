@@ -2,18 +2,29 @@
  * The OMOP example (2026-12-04, owner: "can we add all of the omop views/queries (and athena data) into
  * cql cleanroom making one of the omop tables the default?").
  *
- * One bundled example holds the WHOLE OMOP mapping — every ViewDefinition of the wheel source and every
- * SQLQuery the manifest names — as the Views and Queries of the workspace's one canvas, over the FHIR
- * resources the viewing room's OMOP samples ship. It opens on `drug_exposure` (its `activeNode`), and the
- * concept map it joins comes from the terminology demo server (R23), never from a snapshot in the package.
+ * One example holds the WHOLE OMOP mapping — every ViewDefinition of the wheel source and every SQLQuery
+ * the manifest names — as the Views and Queries of the workspace's one canvas. It opens on `drug_exposure`
+ * (its `activeNode`).
  *
- * THE SERVER'S ORIGIN ALLOW-LIST is fhir4ds.com, localhost:3000 and the dev ports 5177 / 5190 / 5191 — not
- * whatever port a session happens to run on. On any other port the engine's read is answered 403 by the
- * server, so `omop_conceptmap` fails with a notice naming the node and the URL (that is the last test
- * here). To measure the ROWS, run with `R23_RELAY_PARQUET=1`: `tests/e2e/terminologyServer.ts` then
- * answers the engine's requests from the harness's own client (no Origin), which exercises httpfs, the
- * range reads and the app but NOT the server's origin policy. The relay is the viewing room's own module —
- * one implementation, one pinned URL.
+ * WHERE THE DATA COMES FROM — this is the point of these tests:
+ *
+ *  - the FHIR resources are NOT in the app bundle (owner, 2026-12-04: "we want it to work like the viewing
+ *    room and get the data from the hf repo … we can't bundle the data in the wasm because it will be on our
+ *    site"). The example declares the SAME three NDJSON files the viewing room's OMOP samples read, from the
+ *    public `fhir4ds/omop-demo` Hugging Face dataset, and the app fetches them at load time (~10 MB);
+ *  - the concept map is the terminology demo server's (R23), never bundled.
+ *
+ * The demo server's allow-list is fhir4ds.com, localhost:3000 and the dev ports 5177 / 5190 / 5191 — not
+ * whatever port a session runs on. On any other port the engine's read of the map is answered 403, so
+ * `omop_conceptmap` fails with a notice naming the node and the URL (the last test here). To measure ROWS,
+ * run with `R23_RELAY_PARQUET=1`: `tests/e2e/terminologyServer.ts` then answers the engine's requests to the
+ * pinned file from the harness's own client (no Origin), which exercises httpfs, the range reads and the app
+ * but NOT the server's origin policy.
+ *
+ * The Hugging Face fetch is REAL here (no relay, no mock). If this environment cannot reach it, the data
+ * tests SKIP with that exact reason — the fetch/parse logic is covered either way by
+ * `tests/unit/remoteDataset.test.ts` (small mocked bodies: order, de-duplication, conflicts, a URL that
+ * fails naming the URL, an unparsable line naming the file and line).
  */
 
 import { expect, test, type Page } from "@playwright/test";
@@ -22,35 +33,46 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { relayTerminologyMap } from "./terminologyServer";
 
-const STEP_TIMEOUT = 180_000;
+const STEP_TIMEOUT = 240_000;
 const EXAMPLE = "omop-workspace";
 const DEFAULT_NODE = "drug_exposure";
 
-/** The rows the viewing room's samples pin for the tables the shipped fixtures cover. */
-const ROWS: Record<string, number> = { drug_exposure: 524, person: 8, visit_occurrence: 464, condition_occurrence: 0 };
+/** The rows the dataset the example declares answers (measured 2026-12-04 against HF `main`, 2772 resources). */
+const ROWS: Record<string, number> = { drug_exposure: 1461, person: 25, visit_occurrence: 1284, condition_occurrence: 0 };
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, "../../../..");
 const PIN = JSON.parse(
   readFileSync(path.join(REPO_ROOT, "web/viewing-room/scripts/omop_concept_map_pin.json"), "utf8"),
 ) as { file_url: string; release: string };
+
+/** The three data files the example declares (the viewing room's own names). */
+const DATA_FILES = ["patient-resources.ndjson", "encounter-resources.ndjson", "medication-resources.ndjson"];
+const DATA_URLS = DATA_FILES.map(
+  (name) => `https://huggingface.co/datasets/fhir4ds/omop-demo/resolve/main/${name}`,
+);
 
 const row = (page: Page, kind: "view" | "query", label: string) => page.getByTestId(`sqlquery-tab-${kind}-${label}`);
 const status = (page: Page) => page.getByTestId("compose-status");
 const line = (page: Page) => page.getByTestId("compose-status-line");
 const tableRows = (page: Page) => page.getByTestId("output-table").locator("tbody tr");
 
-/**
- * Load the example and wait for the canvas to open on its default node.
- *
- * Every table of this example joins the concept map, so a run needs the map: on a port the server does
- * not allow, run these with `R23_RELAY_PARQUET=1` (see this spec's header) — the relay is installed
- * before the first request, and is a no-op on an allowed origin.
- */
+/** Can this environment reach the Hugging Face dataset the example declares? */
+async function hfReachable(page: Page): Promise<boolean> {
+  try {
+    const response = await page.request.get(DATA_URLS[0], { headers: { Range: "bytes=0-0" }, timeout: 30_000 });
+    return response.ok() || response.status() === 206;
+  } catch {
+    return false;
+  }
+}
+
+/** Load the example and wait for the canvas to open on its default node. */
 async function openExample(page: Page, url = `/?example=${EXAMPLE}`): Promise<void> {
-  test.setTimeout(600_000);
+  test.setTimeout(900_000);
   await page.goto(url);
   await page.waitForSelector(".version-badge", { timeout: 240_000 });
-  await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: 180_000 });
+  await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: 300_000 });
 }
 
 /** Wait for a run of `label` to settle, and return its status. */
@@ -78,11 +100,17 @@ async function runNode(page: Page, kind: "view" | "query", label: string): Promi
   return settled(page, label);
 }
 
-test("the OMOP example opens on drug_exposure: every table is a View or a Query, and it answers rows", async ({ page }) => {
+test("the OMOP example fetches its data, opens on drug_exposure, and every table is a View or a Query", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
   await relayTerminologyMap(page);
   await openExample(page);
 
-  // The canvas is the workspace's one set of Views and Queries: 14 Views and 10 Queries, all listed flat.
+  // The data came over the network: the three declared files, and NO resource rode in the package.
+  const note = (await page.getByTestId("status-note").textContent()) ?? "";
+  expect(note).toContain("from 3 data files");
+
+  // The canvas is the workspace's one set of Views and Queries: 14 Views and 10 Queries, listed flat.
   const nodes = page.locator('[role="option"][data-testid^="sqlquery-tab-"]');
   await expect(nodes).toHaveCount(24);
   for (const label of [
@@ -121,30 +149,33 @@ test("the OMOP example opens on drug_exposure: every table is a View or a Query,
   // The default node is the example's own `activeNode` — drug_exposure — and it is what ran.
   await expect(row(page, "query", DEFAULT_NODE)).toHaveAttribute("aria-selected", "true");
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  await expect(line(page)).toHaveText(new RegExp(`^Query ${DEFAULT_NODE} · 524 rows · ran [\\d.]+ s$`), { timeout: STEP_TIMEOUT });
+  await expect(line(page)).toHaveText(new RegExp(`^Query ${DEFAULT_NODE} · ${ROWS[DEFAULT_NODE]} rows · ran`), {
+    timeout: STEP_TIMEOUT,
+  });
   await expect(page.getByTestId("output-table")).toBeVisible();
-  expect(await tableRows(page).count()).toBeGreaterThan(0);
 
   // A clean load says nothing and shows ONE settled result: no notice block, no engine diagnostic.
   await expect(page.getByTestId("compose-notice")).toHaveCount(0);
   await expect(page.getByTestId("console-error")).toHaveCount(0);
 });
 
-test("every table's Query runs: person and visit_occurrence answer rows, a table with no fixture answers none", async ({ page }) => {
+test("every table's Query runs on the fetched data: person and visit_occurrence answer rows, a table with no resource answers none", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   await relayTerminologyMap(page);
   await openExample(page);
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
   for (const label of ["person", "visit_occurrence", "condition_occurrence"]) {
     expect(await runNode(page, "query", label)).toBe("ok");
-    await expect(line(page)).toHaveText(new RegExp(`^Query ${label} · ${ROWS[label]} rows · ran`), { timeout: STEP_TIMEOUT });
-    // The rows are on screen; a table the shipped fixtures do not cover answers NO rows — an answer, not
-    // an error and not a notice.
+    await expect(line(page)).toHaveText(new RegExp(`^Query ${label} · ${ROWS[label]} rows · ran`), {
+      timeout: STEP_TIMEOUT,
+    });
     expect(await tableRows(page).count()).toBe(ROWS[label]);
     await expect(page.getByTestId("compose-notice")).toHaveCount(0);
   }
 });
 
 test("the example is in the picker under its own name, and loading it from there is the same example", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   // Boot the DEFAULT example, then pick the OMOP one from File ▸ Recent Workspaces — the registry path.
   await page.goto("/");
   await page.waitForSelector(".version-badge", { timeout: 240_000 });
@@ -160,9 +191,11 @@ test("the example is in the picker under its own name, and loading it from there
 });
 
 test("the concept map is read from the pinned server file", async ({ page }) => {
-  // The relay answers the engine's requests to the pinned file (see this spec's header): it does not
-  // exercise the server's origin policy, only the read, the engine and the app.
-  test.skip(process.env.R23_RELAY_PARQUET !== "1", "the terminology demo server allows only fhir4ds.com, localhost:3000 and ports 5177/5190/5191; set R23_RELAY_PARQUET=1 to measure the rows on another port");
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  test.skip(
+    process.env.R23_RELAY_PARQUET !== "1",
+    "the terminology demo server allows only fhir4ds.com, localhost:3000 and ports 5177/5190/5191; set R23_RELAY_PARQUET=1 to measure the rows on another port",
+  );
   await relayTerminologyMap(page);
   await openExample(page);
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
@@ -183,6 +216,7 @@ test("the concept map is read from the pinned server file", async ({ page }) => 
 });
 
 test("without the server the concept map fails BY NAME — there is no fallback to a partial map", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   // The server's own answer for a disallowed origin: a 403 for the file.
   await page.route(PIN.file_url, (route) => route.fulfill({ status: 403, body: "forbidden" }));
   await openExample(page);
@@ -194,4 +228,18 @@ test("without the server the concept map fails BY NAME — there is no fallback 
   expect(text).toContain(PIN.release); // and the pinned file it tried to read
   // A failed run never shows an empty table as if it were an answer.
   await expect(line(page)).not.toHaveText(/· 0 rows · ran/);
+});
+
+test("a data file that cannot be read fails the load BY NAME, and nothing is swapped in", async ({ page }) => {
+  // One of the three declared files answers 500: the load must name it and leave the workspace alone — no
+  // partial dataset, and no silent fall back to anything.
+  await page.route(DATA_URLS[1], (route) => route.fulfill({ status: 500, body: "boom" }));
+  await page.goto(`/?example=${EXAMPLE}`);
+  await page.waitForSelector(".version-badge", { timeout: 240_000 });
+  const note = page.getByTestId("status-note");
+  await expect(note).toContainText("example load failed", { timeout: STEP_TIMEOUT });
+  await expect(note).toContainText(DATA_URLS[1]);
+  await expect(note).toContainText("HTTP 500");
+  // The canvas never got the example's nodes: nothing was swapped in from a half-read dataset.
+  await expect(page.locator('[role="option"][data-testid="sqlquery-tab-query-drug_exposure"]')).toHaveCount(0);
 });

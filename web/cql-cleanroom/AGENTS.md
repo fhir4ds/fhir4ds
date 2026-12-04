@@ -286,45 +286,59 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   66 MeasureReports → 66 rows (`patient_id, initial_population, denominator,
   denominator_exclusion, numerator, birth_date, gender`).
 
-## The OMOP example: every table, one bundled workspace (2026-12-04)
+## The OMOP example: every table, data fetched from HF (2026-12-04)
 
-- **What it is.** `public/examples/omop-workspace.zip` — the workspace's whole canvas in one
-  package: the 14 ViewDefinitions of the wheel source `fhir4ds/viewdef/resources/omop` (labelled
-  with the TABLE each Query reads, so `drug_exposure__medication_request`, and
-  `dataset_conceptmap` for the ConceptMap View) and the manifest's 9 SQLQueries (labelled with
-  their table names) plus R23's `omop_conceptmap` QUERY, plus the 996 FHIR resources the viewing
-  room's OMOP samples ship. It opens on `drug_exposure`. Generated ONLY by
-  `scripts/build_omop_example.py` (never hand-edit the zip): `--check` compares bytes against the
-  pin, `--check --offline` skips the server question, `--update-pin` re-pins. The pin is the
-  VIEWING ROOM's `scripts/omop_concept_map_pin.json` — one pin for both apps.
-- **The concept map is the terminology demo server's** (R23), never a snapshot: ConceptMap
-  resources are STRIPPED at generation time, and the map file is never committed, packaged or put
-  under `public/`. The example therefore NEEDS that server reachable and its origin allowed
-  (fhir4ds.com, localhost:3000, 5177/5190/5191). Without it the run fails naming
-  `omop_conceptmap` and the file URL; there is no fallback to a partial map. On any other port run
-  the journeys with `R23_RELAY_PARQUET=1` (`tests/e2e/terminologyServer.ts`, which reads the URL
-  from the pin) — the relay does NOT exercise the server's origin policy.
+- **What it is.** `public/examples/omop-workspace.zip` (~6 KB) — the workspace's whole canvas in one
+  package: the 14 ViewDefinitions of the wheel source `fhir4ds/viewdef/resources/omop` (labelled with the
+  TABLE each Query reads, so `drug_exposure__medication_request`, and `dataset_conceptmap` for the
+  ConceptMap View) and the manifest's 9 SQLQueries (labelled with their table names) plus R23's
+  `omop_conceptmap` QUERY. It opens on `drug_exposure`. Generated ONLY by
+  `scripts/build_omop_example.py` (never hand-edit the zip): `--check` compares bytes against the pin,
+  `--check --offline` skips the server question, `--update-pin` re-pins. The pin is the VIEWING ROOM's
+  `scripts/omop_concept_map_pin.json` — one pin for both apps.
+- **NO DATA IS BUNDLED** (owner, 2026-12-04: "We want it to work like the viewing room and get the data
+  from the hf repo … we can't bundle the data in the wasm because it will be on our site"). The package
+  carries the document and a note — no `tests/` resources at all. It declares `remoteData`: the SAME base
+  (`https://huggingface.co/datasets/fhir4ds/omop-demo/resolve/main`) and the SAME three file names the
+  viewing room's samples read (`patient-`, `encounter-`, `medication-resources.ndjson`, ~10 MB,
+  2772 resources after the union). `lib/remoteDataset.ts` fetches and parses them at LOAD time and reports
+  progress in the status note; **all-or-nothing**: every file is fetched and parsed before anything is
+  swapped, a failure names the URL (`HTTP <status>` / the parse error with its line) and the previous
+  workspace stays untouched, and there is NO fallback to bundled data because there is none. The union is
+  de-duplicated by `(resourceType, id)` and two files that DISAGREE about one resource are an error, not a
+  silent pick. The pytest pins the declared URLs against `web/viewing-room/src/lib/samples.ts`, so the two
+  apps cannot drift; the journey skips ONLY with "HF unreachable" in its reason, and the fetch/parse logic
+  is unit-tested with mocked bodies either way.
+- **The concept map is the terminology demo server's** (R23), never a snapshot: the map file is never
+  committed, packaged or put under `public/`. Its Query is `SELECT DISTINCT *` over (server map UNION ALL
+  dataset supplement): a dataset holding more than one ConceptMap (this example's three files each carry
+  one, and two of them map the same codes) otherwise fanned out every dependent join — measured, 25
+  patients became 50 `person` rows. The same DISTINCT lives in the viewing room's generator (its samples'
+  rows are unchanged; the two bodies stay equal, which the pytest asserts).
 - **A canvas-only example is a package with NO library** (`resources/extras/compose.json` =
-  `{document, activeNode}`; `lib/madiePackage.ts::readExampleComposition`). `loadExample` applies
-  it, opens the named node, and — because nothing could ever evaluate — skips the measure, the
-  parameters and the entry library tab. `active`/`mainLib`/`runLib` are `undefined` in that state
-  by TYPE (`WorkspaceLibrary | undefined`), which is why every consumer either handles it or the
-  type checker says so; `main` stays an empty `LibraryText` so the CQL surface degrades rather
-  than crashing. Do not restore an `libraries[0]` assumption.
+  `{document, activeNode, remoteData}`; `lib/madiePackage.ts::readExampleComposition`). `loadExample`
+  applies it, opens the named node, and — because nothing could ever evaluate — skips the measure, the
+  parameters and the entry library tab. `active`/`mainLib`/`runLib` are `undefined` in that state by TYPE
+  (`WorkspaceLibrary | undefined`), so every consumer either handles it or the type checker says so; `main`
+  stays an empty `LibraryText` so the CQL surface degrades rather than crashing. Do not restore an
+  `libraries[0]` assumption. An empty buffer is "nothing to parse", not an engine error (`EditorPane`).
 - **A run whose Views read the DATASET must send the dataset.** `resources` exists only after
-  `loadIntoDuckDB`, which used to run on every `evaluate_library` and nowhere else — so a
-  workspace that is never evaluated had no `resources` table and every View answered 0 rows.
-  `composeRun.ts` now attaches `dataset` to the `compose_sqlquery` request when the run's source
-  plan names `dataset` (never for a MeasureReports run), and the worker stages it in the same
-  `stage()` step the reports use.
+  `loadIntoDuckDB`, which used to run on every `evaluate_library` and nowhere else — so a workspace that is
+  never evaluated had no `resources` table and every View answered 0 rows. `composeRun.ts` now attaches
+  `dataset` to the `compose_sqlquery` request when the run's source plan names `dataset` (never for a
+  MeasureReports run), and the worker stages it in the same `stage()` step the reports use.
 - **The 5,000-row cap is the ENGINE's** (`NODE_ROW_CAP` in `lib/composeRun.ts`, applied in
-  `cleanroom.worker.ts::composeEngine.query` as `SELECT * FROM (<sql>) LIMIT cap+1`): the
-  concept-map node answers 3.3 million rows, and materializing that as one JSON string died with
-  `Invalid string length` before the app could cap anything. The app still truncates and warns
-  (`Showing the first 5000 rows`), which is why the engine fetches ONE row past the cap.
-- **Tests.** `tests/unit/omopExample.test.ts` (the committed zip as the app reads it: 14 View/10
-  Query/unique labels/no `omop.`/pin/sources/no ConceptMap), `tests/e2e/journey-omop-example.spec.ts`
-  (loads, lists, `drug_exposure` default + 524 rows, person 8 / visit_occurrence 464 /
-  condition_occurrence 0, the picker label, the pinned-file read and the by-name failure), and
-  `fhir4ds/sqlquery/tests/test_omop_cleanroom_example.py` (node mapping, the SQL is the wheel's
-  own, desktop DuckDB rows, and row-for-row equality with the viewing room's samples).
+  `cleanroom.worker.ts::composeEngine.query` as `SELECT * FROM (<sql>) LIMIT cap+1`): the concept-map node
+  answers 3.3 million rows, and materializing that as one JSON string died with `Invalid string length`
+  before the app could cap anything. The app still truncates and warns (`Showing the first 5000 rows`),
+  which is why the engine fetches ONE row past the cap.
+- **Tests.** `tests/unit/omopExample.test.ts` (the committed zip as the app reads it: 24 nodes, unique
+  labels, no `omop.`, the declared HF URLs == the viewing room's, the pin's `sources`, no bundled
+  resources), `tests/unit/remoteDataset.test.ts` (mocked bodies: order, de-duplication, conflicts, a URL
+  that fails naming itself, a bad line naming file+line, and NO progress after a failure),
+  `tests/e2e/journey-omop-example.spec.ts` (the real fetch: loads, lists 24 nodes, `drug_exposure` default
+  + 1461 rows, `person` 25 / `visit_occurrence` 1284 / `condition_occurrence` 0, the picker label, the
+  pinned-file read, the by-name failure, and a 500 data file failing the load by name with nothing swapped
+  in), and `fhir4ds/sqlquery/tests/test_omop_cleanroom_example.py` (node mapping, the SQL is the wheel's
+  own, the declared URLs vs samples.ts, and desktop-DuckDB rows over its OWN small local fixtures — it is
+  about planning, not the app's data source).

@@ -20,6 +20,7 @@
  */
 
 import { unzipSync } from "fflate";
+import { readRemoteData } from "./remoteDataset";
 
 /**
  * A whole canvas shipped as an example extra (`resources/extras/compose.json`).
@@ -39,6 +40,13 @@ import { unzipSync } from "fflate";
 export interface ExampleComposition {
   document: Record<string, unknown>;
   activeNode: string | null;
+  /**
+   * The NDJSON files the example's data lives in — absolute URLs, fetched at LOAD time
+   * (`lib/remoteDataset.ts`). The OMOP example reads them from the public `fhir4ds/omop-demo`
+   * Hugging Face dataset, the same files the viewing room's OMOP samples read, because the data
+   * cannot ship in the app bundle. `null` when the example carries its data in the package.
+   */
+  remoteData: string[] | null;
 }
 
 export interface MadiePackage {
@@ -78,7 +86,7 @@ export function readExampleComposition(value: unknown, at: string): ExampleCompo
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${at}: must be an object with a "document" and an "activeNode"`);
   }
-  const envelope = value as { document?: unknown; activeNode?: unknown };
+  const envelope = value as { document?: unknown; activeNode?: unknown; remoteData?: unknown };
   const document = envelope.document;
   if (!document || typeof document !== "object" || Array.isArray(document)) {
     throw new Error(`${at}: "document" must be the Views and Queries document`);
@@ -100,6 +108,7 @@ export function readExampleComposition(value: unknown, at: string): ExampleCompo
   return {
     document: document as Record<string, unknown>,
     activeNode: typeof activeNode === "string" ? activeNode : null,
+    remoteData: readRemoteData(envelope.remoteData, at),
   };
 }
 

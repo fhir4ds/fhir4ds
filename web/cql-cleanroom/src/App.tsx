@@ -34,6 +34,7 @@ import { coerceParam, detectParams, joinInterval } from "./lib/params";
 import { materializeMeasureReports } from "./lib/measureReports";
 import { extractCqlSymbols } from "./lib/cqlSymbols";
 import { importMadiePackage } from "./lib/madiePackage";
+import { fetchNdjsonResources } from "./lib/remoteDataset";
 import { exportMadiePackage } from "./lib/madieExport";
 import {
   buildShareUrl,
@@ -1195,6 +1196,22 @@ export default function App() {
       if (!pkg.libraries.length && !canvasOnly) {
         throw new Error(pkg.warnings[0] ?? "no libraries in example zip");
       }
+      // An example may DECLARE its data instead of carrying it (the OMOP example reads the public
+      // `fhir4ds/omop-demo` Hugging Face dataset — the data cannot ship in the bundle). Everything is
+      // fetched and parsed BEFORE anything is swapped in: a load that fails half way leaves the previous
+      // workspace exactly as it was, and there is no fallback to bundled data because there is none.
+      const remoteFiles = pkg.extras.compose?.remoteData ?? null;
+      let remoteResources: Array<Record<string, unknown>> | null = null;
+      if (remoteFiles && remoteFiles.length) {
+        setStatusNote(`loading example ${example}: reading its ${remoteFiles.length} data file(s)…`);
+        remoteResources = await fetchNdjsonResources(remoteFiles, {
+          onProgress: ({ done, total, url }) =>
+            setStatusNote(
+              `loading example ${example}: read ${done} of ${total} data files (${url.split("/").pop() ?? url})`,
+            ),
+        });
+        setStatusNote(`loading example ${example}: read its ${remoteFiles.length} data files, placing them in the workspace…`);
+      }
       const nextLibs = withLibraryIds(pkg.libraries);
       setLibraries(nextLibs);
       setActiveTab(0);
@@ -1231,7 +1248,8 @@ export default function App() {
         setActiveMeasureId(msrId);
       }
       setTerminology({ valuesets: pkg.valuesets });
-      const resources = pkg.tests.flatMap((t) => t.resources);
+      // The declared remote files when the example has them, else whatever the package carries.
+      const resources = remoteResources ?? pkg.tests.flatMap((t) => t.resources);
       setDataset(resources.length ? { resources } : null);
       // eCQM reporting period default (fixture-encoded 2026 calendar
       // year — matches the example workspaces' expected MeasureReports).
@@ -1326,7 +1344,9 @@ export default function App() {
         : 0;
       setStatusNote(
         canvasOnly
-          ? `loaded example ${example}: ${nodeCount} Views and Queries, ${resources.length} data resources`
+          ? `loaded example ${example}: ${nodeCount} Views and Queries, ${resources.length} resources${
+              remoteFiles && remoteFiles.length ? ` from ${remoteFiles.length} data files` : ""
+            }`
           : `loaded example ${example}: ${pkg.libraries.length} libraries, ${resources.length} test resources`,
       );
     } catch (e) {
