@@ -42,16 +42,16 @@ import { staleSqlSentence, statusLine } from "../../../shared/compose/composeSta
  * run (the shared composer pane, which renders its editor alone in this app)
  * lands in the SAME Results tab, through the SAME components the viewing room
  * uses — `ComposeNotice` above the table, `ResultsTable`, the composer's status
- * line — and its SQL and three steps fill the SQL and "How this ran" tabs. The
- * tabs show whichever ran LAST (a CQL evaluation or a View/Query), and each tab
- * says which it is showing.
+ * line — and the SQL tab carries the statement AND the run's three steps
+ * ("How this ran"), exactly as the viewing room's SQL tab does (2026-12-04
+ * review: the separate "How this ran" tab is gone). The tabs show whichever ran
+ * LAST (a CQL evaluation or a View/Query), and each tab says which it is showing.
  */
 
 export type ConsoleTab =
   | "results"
   | "defines"
   | "sql"
-  | "how"
   | "ast"
   | "cql"
   | "mr"
@@ -81,11 +81,11 @@ const CONTEXT_TABS: Record<ConsoleContext, Array<{ id: ConsoleTab; label: string
   // output (S23-1 all-defines doctrine); the measure surface is
   // MeasureReport + Funnel only.
   // R30: one set of tabs for a CQL evaluation AND for a View or Query run —
-  // "How this ran" is the composer's three steps, empty for a CQL run.
+  // the run's three steps ("How this ran") are under the SQL tab, exactly as in the
+  // viewing room (the owner's 2026-12-04 review: no separate tab for them).
   library: [
     { id: "results", label: "Results" },
     { id: "sql", label: "SQL" },
-    { id: "how", label: "How this ran" },
     { id: "cql", label: "CQL" },
     { id: "ast", label: "AST" },
   ],
@@ -94,11 +94,10 @@ const CONTEXT_TABS: Record<ConsoleContext, Array<{ id: ConsoleTab; label: string
     { id: "funnel", label: "Funnel" },
   ],
   // S31/R30: a View or a Query runs on the composer's canvas, and its rows are
-  // the console's Results — the same five tabs, whichever ran last.
+  // the console's Results — the same four tabs, whichever ran last.
   view: [
     { id: "results", label: "Results" },
     { id: "sql", label: "SQL" },
-    { id: "how", label: "How this ran" },
     { id: "cql", label: "CQL" },
     { id: "ast", label: "AST" },
   ],
@@ -655,20 +654,18 @@ export function ResultsConsole({
             Run an evaluation to see its translation SQL.
           </p>
         )}
-      </div>
-
-      <div
-        className="tab-panel"
-        hidden={activeTab !== "how"}
-        data-testid="console-panel-how"
-      >
+        {/* R30 + the owner's 2026-12-04 review: the composer's three steps and cache counters are
+            INFORMATION under the SQL that produced the rows — the same `HowItRan` the viewing room
+            renders under its SQL tab, one implementation, no fifth tab. A CQL evaluation has no
+            composer steps, so nothing is added for it. */}
         {showingNode ? (
-          <HowItRan steps={nodeRun?.steps ?? null} runSeq={nodeRun?.seq ?? 0} viewKinds={nodeRun?.viewKinds ?? []} queryLabel={nodeRun?.status?.node?.kind === "query" ? nodeRun.status.node.label : undefined} />
-        ) : (
-          <p className="pane-hint" data-testid="console-how-empty">
-            How this ran describes a View or Query run: its three steps — generate the SQL, create the views, execute the query. The last run was a CQL evaluation, whose SQL is on the SQL tab.
-          </p>
-        )}
+          <HowItRan
+            steps={nodeRun?.steps ?? null}
+            runSeq={nodeRun?.seq ?? 0}
+            viewKinds={nodeRun?.viewKinds ?? []}
+            queryLabel={nodeRun?.status?.node?.kind === "query" ? nodeRun.status.node.label : undefined}
+          />
+        ) : null}
       </div>
 
       <div

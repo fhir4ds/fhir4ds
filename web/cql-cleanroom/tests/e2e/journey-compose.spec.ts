@@ -15,14 +15,16 @@
  * View or a Query; NO Run button — a tab change or an edit runs the active
  * node by itself; the run's status is one line in the results FOOTER
  * (`compose-status`, `data-run-seq`). The steps and the counters live under the
- * SQL tab ("How this ran", always rendered, hidden by the tab): every read
- * of them is preceded by `reveal(page)`.
+ * SQL tab, with "How this ran" (2026-12-04: no separate tab — the steps render
+ * under the SQL, exactly as the viewing room does): every read of them is
+ * preceded by `reveal(page)`.
  *
  * R24 (owner clarification 2026-12-03): in the Cleanroom the composer's
  * NODE TABS live in the LEFT pane. A composition's Views and Queries are rows
- * of the Views drawer (View/Query badges, the View's source, its + Node menu);
- * picking one opens the composition in the MAIN area on that node, and the
- * main area repeats no tab strip. The journeys' promise "I pick a node" is
+ * of the Views drawer (2026-12-04: the NAME only, like every other drawer row —
+ * the kind and what a View reads are the row's accessible name/tooltip, and the
+ * read is the pane's `Reads` control); picking one opens the composition in the
+ * MAIN area on that node, and the main area repeats no tab strip. The journeys' promise "I pick a node" is
  * the same — the node is picked in the drawer now (the rows keep the canvas's
  * test ids: `sqlquery-tab-view-<label>` / `sqlquery-tab-query-<label>`).
  * Renaming and removing a node happen in the drawer too.
@@ -57,12 +59,13 @@ const line = (page: Page) => page.getByTestId("compose-status-line");
 const ENTRY = "reports_with_demographics";
 const entryTab = (page: Page) => page.getByTestId(`sqlquery-tab-query-${ENTRY}`);
 /**
- * R30: the console has ONE output surface in five tabs. The three steps and the
- * counters are the "How this ran" tab; the SQL tab shows the SQL itself (the
- * generated CREATE VIEW statements then the executed statement).
+ * R30: the console has ONE output surface in four tabs (Results | SQL | CQL | AST).
+ * The SQL tab shows the SQL itself (the generated CREATE VIEW statements then the
+ * executed statement) AND — the owner's 2026-12-04 review — the run's three steps
+ * and cache counters under it, exactly as the viewing room does.
  */
-const reveal = (page: Page) => page.getByTestId("console-tab-how").click();
-/** The SQL tab: the statements Generate produced, then the one Execute ran. */
+const reveal = (page: Page) => page.getByTestId("console-tab-sql").click();
+/** The SQL tab (the same surface: the steps are under the SQL). */
 const revealSql = (page: Page) => page.getByTestId("console-tab-sql").click();
 /** The notice block above the table: every error or warning of the last run (never rendered on a clean run). */
 const notice = (page: Page) => page.getByTestId("compose-notice");
@@ -274,18 +277,23 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await evaluatedWorkspace(page);
     await addComposition(page);
 
-    await expect(tab(page, "reports")).toContainText("reports");
-    await expect(tab(page, "reports")).toContainText("MeasureReports");
+    // 2026-12-04 review: a drawer row is the NAME only — the same box every other drawer row is —
+    // because the two lists already say Views and Queries. The kind, and what a View reads, are the
+    // row's accessible name and its tooltip; the read itself is the pane's own `Reads` control.
+    await expect(tab(page, "reports")).toHaveText("reports");
+    await expect(tab(page, "reports")).toHaveAttribute("aria-label", "View reports");
+    await expect(tab(page, "reports")).toHaveAttribute("title", /reads MeasureReports \(CQL output\)/);
     expect(await tab(page, "reports").getAttribute("data-source")).toBe("measureReports");
-    await expect(tab(page, "patients")).toContainText("patients");
-    await expect(tab(page, "patients")).toContainText("Dataset resources");
+    await expect(tab(page, "patients")).toHaveText("patients");
+    await expect(tab(page, "patients")).toHaveAttribute("title", /reads Dataset resources/);
     expect(await tab(page, "patients").getAttribute("data-source")).toBe("dataset");
-    // R27/R28: a View says which table it reads (the row carries it); the old "MeasureReports only" doctrine is gone.
-    await expect(page.getByTestId("sqlquery-doctrine")).toContainText("says which on its row");
+    // No badge, no type text inside the row, and no prose block above the pane: the control says it.
+    await expect(tab(page, "patients").locator("span")).toHaveCount(1);
+    await expect(page.getByTestId("sqlquery-doctrine")).toHaveCount(0);
     await expectActiveEditor(page, /FROM reports r[\s\S]*LEFT JOIN patients p/);
     // Every tab is a View or a Query, and the entry Query's tab is the one that opens.
     await expect(entryTab(page)).toHaveAttribute("aria-selected", "true");
-    await expect(entryTab(page)).toContainText("Query");
+    await expect(entryTab(page)).toHaveAttribute("aria-label", `Query ${ENTRY}`);
     expect(await runOn(page, "sql")).toBe("ok");
     await revealSql(page);
     const sql = (await page.getByTestId("sql-view").innerText()).replace(/\s+/g, " ");
@@ -708,7 +716,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     // "+SQL": a composition over those reports runs; it does not refuse.
     await addComposition(page);
     // R30: the canvas runs its node by itself the moment it opens — whatever the CQL recalc setting
-    // says — so "How this ran" describes THIS run and never the placeholder.
+    // says — so the run's steps (under the SQL tab) describe THIS run and never the placeholder.
     expect(await firstRun(page)).toBe("ok");
     await expect(page.getByTestId("compose-how-it-ran")).not.toContainText("Not run yet");
     // The canvas runs its node by itself, whatever the CQL recalc setting says.
@@ -892,7 +900,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(runLine(page)).toHaveAttribute("data-target", "reports");
   });
 
-  test("22: there is no Diagnostics tab; the steps are hidden until I open How this ran; a clean run shows no notice block at all (CR-22, reworded)", async ({ page }) => {
+  test("22: there is no Diagnostics tab; the steps are hidden under the SQL tab until I open it; a clean run shows no notice block at all (CR-22, reworded)", async ({ page }) => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     expect(await firstRun(page)).toBe("ok");
@@ -906,13 +914,13 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(page.getByTestId("compose-how-it-ran")).toBeHidden();
     await expect(report(page)).toBeHidden();
     await expect(page.getByTestId("compose-create-list")).toBeHidden();
-    // The steps are text on the "How this ran" tab, never buttons or tabs (R17).
+    // The steps are text under the SQL tab (2026-12-04: no separate tab), never buttons or tabs (R17).
     await expect(page.getByTestId("compose-how-it-ran").locator("button")).toHaveCount(0);
     await expect(runLine(page)).toBeVisible();
     await expect(notice(page)).toHaveCount(0);
     await noDiagnosticsTab(page);
 
-    // On "How this ran": the three steps in order; nothing of it is a diagnostic.
+    // Under the SQL tab: the three steps in order; nothing of it is a diagnostic.
     await reveal(page);
     await expect(page.getByTestId("compose-how-it-ran")).toBeVisible();
     const y = async (id: string) => (await page.getByTestId(id).boundingBox())!.y;
@@ -1902,13 +1910,14 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(page.getByTestId("results-table")).toBeVisible({ timeout: STEP_TIMEOUT });
     await expect(page.getByTestId("compose-status")).toHaveCount(0);
     await expect(page.getByTestId("console-node-results")).toHaveCount(0);
-    // The SQL tab follows the evaluation, and "How this ran" says the last run was a CQL evaluation.
+    // The SQL tab follows the evaluation and says so; a CQL run has no composer steps, so
+    // nothing about "how this ran" appears under its SQL (2026-12-04: one tab, not two).
     await revealSql(page);
     await expect(page.getByTestId("console-sql-what")).toContainText("CQL evaluation");
     await expect(page.getByTestId("sql-viewer")).toBeVisible();
     await expect(page.getByTestId("console-sql-stale")).toHaveCount(0);
-    await reveal(page);
-    await expect(page.getByTestId("console-how-empty")).toContainText("The last run was a CQL evaluation");
+    await expect(page.getByTestId("compose-how-it-ran")).toHaveCount(0);
+    await expect(page.getByTestId("console-tab-how")).toHaveCount(0);
 
     // And back: a View/Query run takes the console again.
     await page.getByTestId("sqlquery-tab-view-patients").click();
