@@ -303,6 +303,32 @@ export function composeActiveLabel(doc: { nodes: Array<{ label: string }> }, act
 }
 
 /**
+ * The name the workspace's Views-and-Queries editor tab shows — the ACTIVE node's own label, exactly
+ * (owner batch 3, 2026-12-04: "why does the tab name not match the view name?"). The tab shows the
+ * View or Query in the main area, not the canvas, so it must be named after that node. With no node to
+ * show (a canvas that did not parse) it falls back to the stored name, and then to the id.
+ */
+export function composeTabLabel(
+  doc: { nodes: Array<{ label: string }> } | null,
+  activeNode: string | undefined,
+  canvasName: string | undefined,
+  fallbackId: string,
+): string {
+  const active = doc ? composeActiveLabel(doc, activeNode) : null;
+  return active ?? canvasName ?? fallbackId;
+}
+
+/** The tooltip/accessible name of that tab: the node's KIND and its label (`View patients`, `Query adults`). */
+export function composeTabTitle(
+  doc: { nodes: Array<{ label: string; kind: string }> } | null,
+  activeNode: string | undefined,
+): string | null {
+  const label = doc ? composeActiveLabel(doc, activeNode) : null;
+  const node = label && doc ? doc.nodes.find((n) => n.label === label) : null;
+  return node ? `${node.kind === "query" ? "Query" : "View"} ${node.label}` : null;
+}
+
+/**
  * S6 disk-provenance merge — /api/fs/list file entries flow into the TYPE
  * drawers. NavItem gains `onDisk?: boolean` (renders an "on disk" chip)
  * and `changed?: boolean` (watcher badge relocates onto these rows —

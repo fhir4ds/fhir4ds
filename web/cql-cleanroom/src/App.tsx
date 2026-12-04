@@ -68,6 +68,8 @@ import { NativeClickButton } from "./components/NativeClickButton";
 import { ResourceContextMenu } from "./components/nav/ResourceContextMenu";
 import type { ContextMenuState } from "./components/nav/ResourceContextMenu";
 import {
+  composeTabLabel,
+  composeTabTitle,
   expectedItems,
   filterItems,
   libraryItems,
@@ -4199,6 +4201,8 @@ export default function App() {
 
   // Editor tab bookkeeping (labels + active kind) for the strip + host.
   const tabLabels: Record<string, string> = {};
+  /** Owner batch 3: a View/Query tab's tooltip names the KIND as well as the node (`View populations`). */
+  const tabTitles: Record<string, string> = {};
   for (const t of editorTabs) {
     switch (t.kind) {
       case "library":
@@ -4238,10 +4242,26 @@ export default function App() {
       case "patient":
         tabLabels[t.id] = `Patient ${t.resourceId}`;
         break;
-      case "view":
-        tabLabels[t.id] =
-          viewDefs.find((v) => v.id === t.resourceId)?.name || t.resourceId;
+      case "view": {
+        /**
+         * Owner batch 3 (2026-12-04) — "why does the tab name not match the view name?".
+         *
+         * This tab is the workspace's ONE canvas, but what it shows is the node the drawer opened on
+         * it (`activeNode`) — the View or Query in the main area. Labelling the tab with the canvas
+         * ("Views and Queries", or a stored document name) named something the user was not looking
+         * at. The label is the ACTIVE node's own label, exactly; it follows a rename because the
+         * rename writes both the node and `activeNode`, and switching nodes writes `activeNode`.
+         * With no node to show (a canvas that did not parse) it falls back to the canvas's name.
+         */
+        const canvas = viewDefs.find((v) => v.id === t.resourceId) ?? null;
+        const doc = canvas ? canvasDocument(canvas) : null;
+        tabLabels[t.id] = composeTabLabel(doc, canvas?.activeNode, canvas?.name, t.resourceId);
+        // The kind is not decoration: a Query and a View can share a name's shape, and the pane's bar
+        // says `Query …` / `View …` too — the tab's tooltip and accessible name say the same.
+        const title = composeTabTitle(doc, canvas?.activeNode);
+        if (title) tabTitles[t.id] = title;
         break;
+      }
       case "test": {
         const m = /^row-(\d+)$/.exec(t.resourceId);
         if (m) {
@@ -5018,6 +5038,7 @@ export default function App() {
             tabs={editorTabs}
             activeId={activeEditorTabId}
             labels={tabLabels}
+            titles={tabTitles}
             onSelect={(id) => {
               setActiveEditorTabId(id as TabId);
               // S5 fix: tab-bar library selections must drive the same

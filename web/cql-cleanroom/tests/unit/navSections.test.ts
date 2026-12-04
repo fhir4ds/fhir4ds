@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  composeTabLabel,
+  composeTabTitle,
   expectedItems,
   filterItems,
   libraryItems,
@@ -198,5 +200,46 @@ describe("canvasItems — the workspace's Views and Queries, flat", () => {
     );
     expect(views.map((v) => v.label)).toEqual(["a"]);
     expect(queries).toHaveLength(1);
+  });
+});
+
+/**
+ * Owner batch 3 (2026-12-04): "why does the tab name not match the view name?" — the
+ * workspace's Views-and-Queries editor tab shows the ACTIVE node, so it is named after that
+ * node, exactly, and follows the stored active node when it changes (a rename, a tab switch).
+ */
+describe("the Views-and-Queries editor tab is named after the node it shows", () => {
+  const doc = {
+    nodes: [
+      { label: "reports", kind: "view" },
+      { label: "patients", kind: "view" },
+      { label: "adults", kind: "query" },
+    ],
+  };
+
+  it("names the ACTIVE node, not the canvas", () => {
+    expect(composeTabLabel(doc, "patients", "Views and Queries", "vd_1")).toBe("patients");
+    expect(composeTabLabel(doc, "adults", "Views and Queries", "vd_1")).toBe("adults");
+  });
+
+  it("follows a rename and a node switch (the stored active node is the only input)", () => {
+    const renamed = { nodes: doc.nodes.map((n) => (n.label === "patients" ? { ...n, label: "people" } : n)) };
+    expect(composeTabLabel(renamed, "people", "Views and Queries", "vd_1")).toBe("people");
+    expect(composeTabLabel(renamed, "reports", "Views and Queries", "vd_1")).toBe("reports");
+  });
+
+  it("falls back to the last node (the entry), then to the stored name, then to the id", () => {
+    expect(composeTabLabel(doc, undefined, "Views and Queries", "vd_1")).toBe("adults");
+    // A stored active node the document no longer has is not a name: the entry is.
+    expect(composeTabLabel(doc, "gone", "Views and Queries", "vd_1")).toBe("adults");
+    // A canvas that did not parse has no node to name.
+    expect(composeTabLabel(null, undefined, "Views and Queries", "vd_1")).toBe("Views and Queries");
+    expect(composeTabLabel({ nodes: [] }, undefined, undefined, "vd_1")).toBe("vd_1");
+  });
+
+  it("says the kind in the tab's tooltip, like the pane's own bar", () => {
+    expect(composeTabTitle(doc, "adults")).toBe("Query adults");
+    expect(composeTabTitle(doc, "patients")).toBe("View patients");
+    expect(composeTabTitle({ nodes: [] }, undefined)).toBeNull();
   });
 });

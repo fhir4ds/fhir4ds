@@ -954,6 +954,17 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     const reported = (await reportsCount(page))!;
+    // The canvas opens on the entry Query and runs it: WAIT for that run before switching, or the
+    // `patients` run would be the composition's FIRST run (it regenerates its own View) instead of
+    // the re-run this journey is about. A tab switch cancels a run that is still behind the debounce.
+    await expect
+      .poll(async () => {
+        const seq = Number(await runLine(page).getAttribute("data-run-seq"));
+        return seq > 0 && (await runLine(page).getAttribute("data-target")) === ENTRY;
+      }, { timeout: STEP_TIMEOUT })
+      .toBe(true);
+    await expect(runLine(page)).toHaveAttribute("data-status", /^(ok|failed)$/, { timeout: STEP_TIMEOUT });
+
     expect(await runOn(page, "patients")).toBe("ok");
 
     // Its columns, its row count — the dataset's patients, not the report's rows.
@@ -1688,9 +1699,10 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(entryTab(page)).toHaveAttribute("aria-selected", "false");
     await expect(page.getByTestId("compose-view-label")).toHaveValue("patients");
     await expect(runLine(page)).toHaveAttribute("data-kind", "view");
-    // The composition is the main area's open editor tab (R29: one canvas per workspace, named for
-    // what it holds — the per-document tab of an earlier round is gone).
-    await expect(page.getByRole("tab", { name: "Views and Queries" })).toHaveAttribute("aria-selected", "true");
+    // The composition is the main area's open editor tab (R29: one canvas per workspace). Owner
+    // batch 3 (2026-12-04): that tab is named after the NODE it shows, exactly — here the `patients`
+    // View, which is what the main area has just been switched to.
+    await expect(page.getByRole("tab", { name: "View patients" })).toHaveAttribute("aria-selected", "true");
     // And back: the entry Query is one click away, in the same place.
     expect(await nextRun(page, () => entryTab(page).click(), ENTRY)).toBe("ok");
     await expect(page.getByTestId("compose-view-label")).toHaveValue(ENTRY);
@@ -2516,4 +2528,40 @@ test("55: '+' adds exactly one node — no reports, no patients — and a load s
   await page.click('[data-testid="example-workspace-cms125-workspace"]');
   await expect(page.getByTestId("sqlquery-tab-view-MeasureReportPopulations")).toBeVisible({ timeout: 120_000 });
   await expect(nodes).toHaveCount(1);
+});
+
+/**
+ * 56. Owner batch 3, defect 2 — "why does the tab name not match the view name?".
+ *
+ * The main area's tab showed the stored canvas name ("Views and Queries" / a saved document name)
+ * while the main area showed one node of it. The tab is the ACTIVE node's label, exactly, and follows
+ * a rename (from the drawer, where renaming happens) and a node switch.
+ */
+test("56: the main area's tab is named after the node it shows, and follows a rename and a node switch (owner batch 3, 2026-12-04)", async ({ page }) => {
+  await evaluatedWorkspace(page);
+  await addComposition(page);
+  expect(await firstRun(page)).toBe("ok");
+  const canvasTab = page.locator('[data-testid^="editor-tab-view-"]');
+  const tabName = canvasTab.locator(".editor-tab-label");
+  const tabButton = canvasTab.locator(".editor-tab-btn");
+
+  // Opened on the composition's entry Query: the tab says so, not "Views and Queries".
+  await expect(tabName).toHaveText(ENTRY);
+  await expect(tabButton).toHaveAttribute("aria-label", `Query ${ENTRY}`);
+
+  // I pick a View in the drawer: the tab follows the node the main area shows.
+  expect(await nextRun(page, () => tab(page, "patients").click(), "patients")).toBe("ok");
+  await expect(tabName).toHaveText("patients");
+  await expect(tabButton).toHaveAttribute("aria-label", "View patients");
+
+  // I rename it in the rail (the drawer): the tab follows immediately, with no reload.
+  await renameView(page, "patients", "people");
+  await expect(tabName).toHaveText("people");
+  await expect(tabButton).toHaveAttribute("aria-label", "View people");
+
+  // And switching nodes again follows again — both directions.
+  await tab(page, "reports").click();
+  await expect(tabName).toHaveText("reports");
+  await entryTab(page).click();
+  await expect(tabName).toHaveText(ENTRY);
 });
