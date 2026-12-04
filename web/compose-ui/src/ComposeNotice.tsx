@@ -32,7 +32,7 @@ export function ComposeNotice({ diagnostics, node }: { diagnostics: NoticeDiagno
         {diagnostics.map((d, i) => {
           const severity = severityOf(d);
           return (
-            <li key={i} className={`diagnostic-card compose-notice-row${severity === "warning" ? " compose-notice-warning" : ""}`} data-testid="compose-notice-row" data-severity={severity}>
+            <li key={i} className={`compose-diagnostic-card diagnostic-card compose-notice-row${severity === "warning" ? " compose-notice-warning" : ""}`} data-testid="compose-notice-row" data-severity={severity}>
               <strong>{severity}</strong> · {d.code} — {d.message}
             </li>
           );

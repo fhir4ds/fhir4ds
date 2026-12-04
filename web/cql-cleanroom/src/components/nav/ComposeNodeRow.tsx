@@ -10,14 +10,13 @@ import { COMPOSE_SOURCE_LABELS } from "../../lib/navSections";
  * (`sqlquery-tab-view-<label>` / `sqlquery-tab-query-<label>`): the journeys'
  * promise "I pick a node" is the same, its place moved.
  *
- * A11Y (T4c): the drawer's node rows are a SINGLE-SELECT LISTBOX — the list of
- * this composition's nodes, one of which the main area shows — so the row is
- * `role="option"` with `aria-selected`, and the rows are wrapped, together, in
- * one `role="listbox"` (`ComposeNodeList`, NavRail). They were `role="tab"`
- * with no tablist ancestor (invalid ARIA: a tab must live in a tablist, and the
- * main area no longer has one — R24 removed the strip), which is what this
- * replaces. ArrowUp/ArrowDown move between the options; Enter/Space opens one
- * (the button's own activation), Escape leaves the list.
+ * A11Y (T4c, RV-T4C-07): the drawer's Views and Queries are a SINGLE-SELECT
+ * LISTBOX — the list of the workspace's Views and Queries, one of which the main
+ * area shows — so a row is `role="option"` with `aria-selected`, and the rows
+ * are wrapped, together, in one `role="listbox"` (`ComposeNodeList`, NavRail).
+ * They were `role="tab"` with no tablist ancestor (invalid ARIA). The list is
+ * ONE tab stop (roving tabindex: only the open row is tabbable, the arrows move
+ * focus, Enter/Space opens the focused row, Escape goes back to the list).
  *
  * Renaming happens HERE, where the name is shown (R24): right-click →
  * Rename, or double-click. The input keeps the canvas's ids
@@ -108,6 +107,8 @@ export function ComposeNodeRow({
             type="button"
             role="option"
             aria-selected={item.entry === true}
+            // Roving tabindex: the open row is the list's single tab stop.
+            tabIndex={item.entry === true ? 0 : -1}
             aria-label={`${words} ${label}`}
             className={`nav-item compose-node-tab${item.entry ? " active" : ""}`}
             onClick={onSelect}
@@ -147,16 +148,25 @@ export function ComposeNodeRow({
 export function ComposeNodeList({ label, children }: { label: string; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Escape") return;
-    if (e.key === "Escape") {
-      (ref.current?.querySelector('[role="option"]') as HTMLElement | null)?.focus();
-      return;
-    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Escape" && e.key !== "Home" && e.key !== "End") return;
     const options = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
     if (options.length === 0) return;
-    const at = options.indexOf(document.activeElement as HTMLElement);
-    const next = e.key === "ArrowDown" ? Math.min(options.length - 1, at + 1) : Math.max(0, at <= 0 ? 0 : at - 1);
+    if (e.key === "Escape") {
+      // The list's single tab stop is the open row.
+      (ref.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]') ?? options[0])?.focus();
+      return;
+    }
     e.preventDefault();
+    const at = options.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Home") {
+      options[0].focus();
+      return;
+    }
+    if (e.key === "End") {
+      options[options.length - 1].focus();
+      return;
+    }
+    const next = e.key === "ArrowDown" ? Math.min(options.length - 1, at + 1) : Math.max(0, at <= 0 ? 0 : at - 1);
     options[at < 0 ? 0 : next]?.focus();
   };
   return (

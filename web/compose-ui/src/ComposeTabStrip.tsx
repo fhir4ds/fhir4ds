@@ -22,6 +22,7 @@ import { isQueryNode, isViewNode, type ComposeNode } from "../../shared/compose/
 import { NODE_KIND_LABEL, type NodeKind } from "../../shared/compose/composeStatus";
 import { getPortalHost } from "../../shared/compose/portalHost";
 import { useAnchoredMenu } from "./useAnchoredMenu";
+import { ComposeAddItems } from "./ComposeAddItems";
 
 export const kindOf = (node: ComposeNode): NodeKind => (isQueryNode(node) ? "query" : "view");
 
@@ -71,9 +72,9 @@ export function ComposeTabStrip({ nodes, activeLabel, onActiveLabelChange, onAdd
             return (
               <button
                 key={label}
-                id={`vr-compose-tab-${i}`}
+                id={`compose-tab-${i}`}
                 role="tab"
-                aria-controls="vr-compose-panel"
+                aria-controls="compose-panel"
                 aria-selected={isActive}
                 aria-label={`${NODE_KIND_LABEL[kind]} ${label}`}
                 className={`compose-tab-kind-${kind}${isActive ? " active" : ""}`}
@@ -116,17 +117,14 @@ export function ComposeTabStrip({ nodes, activeLabel, onActiveLabelChange, onAdd
               style={addMenu.style}
               onKeyDown={(e) => addMenu.onKeyDown(e)}
             >
-              <button type="button" role="menuitem" className="compose-add-item" onClick={() => choose(onAddView)} data-testid="compose-add-view" ref={addMenu.firstItem}>
-                Add View…
-              </button>
-              <button type="button" role="menuitem" className="compose-add-item" onClick={() => choose(onAddQuery)} data-testid="compose-add-query">
-                Add Query…
-                <span className="compose-add-hint">over the Views and Queries it depends on</span>
-              </button>
-              <button type="button" role="menuitem" className="compose-add-item" onClick={() => choose(onAddQueryFromLibrary)} data-testid="compose-add-query-from-library">
-                Add Query from Library…
-                <span className="compose-add-hint">a new Query, opened on its JSON — paste the Library there</span>
-              </button>
+              {/* R26: the three choices are the SHARED list — the Cleanroom's drawer opens the same menu. */}
+              <ComposeAddItems
+                ids={{ view: "compose-add-view", query: "compose-add-query", library: "compose-add-query-from-library" }}
+                itemClassName="compose-add-item"
+                hintClassName="compose-add-hint"
+                firstItemRef={addMenu.firstItem}
+                onChoose={(kind) => choose(kind === "view" ? onAddView : kind === "query" ? onAddQuery : onAddQueryFromLibrary)}
+              />
             </div>,
             getPortalHost(),
           )

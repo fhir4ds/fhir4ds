@@ -2233,6 +2233,19 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
 /* The "+" menu's anchor (the Views drawer's toolbar, R24). */
 /* v8→v9 (R29): the one-time notice about what the fold of the stored Views and
    Queries had to leave out — information, not an error, with its own dismissal. */
+/* Assistive-technology only: a sentence that has no visible place (RV-T4C-07). */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* R31: "a View reads this type" — a quiet dot, named for assistive technology. */
 .nav-item-read {
   flex: none;

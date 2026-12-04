@@ -27,7 +27,7 @@
   padding: 0;
 }
 
-.diagnostic-card {
+.compose-diagnostic-card {
   border: 1px solid var(--cui-border);
   border-left: 3px solid var(--cui-err);
   border-radius: 6px;
@@ -39,7 +39,7 @@
   word-break: break-word;
 }
 
-.diagnostic-card.compose-notice-warning {
+.compose-diagnostic-card.compose-notice-warning {
   border-left-color: var(--cui-warn);
 }
 
@@ -185,20 +185,20 @@
   background: var(--cui-bg-panel);
 }
 
-.table-wrap {
+.compose-table-wrap {
   overflow: auto;
   max-height: 100%;
 }
 
-table.results {
+table.compose-results {
   border-collapse: collapse;
   font-size: 13px;
   font-family: ui-monospace, "Cascadia Code", monospace;
   width: 100%;
 }
 
-table.results th,
-table.results td {
+table.compose-results th,
+table.compose-results td {
   border: 1px solid var(--cui-border);
   padding: 4px 10px;
   text-align: left;
@@ -206,14 +206,14 @@ table.results td {
   white-space: nowrap;
 }
 
-table.results th {
+table.compose-results th {
   background: var(--cui-bg-panel);
   position: sticky;
   top: 0;
   z-index: 1;
 }
 
-table.results td .null-chip {
+table.compose-results td .compose-null-chip {
   display: inline-block;
   background: var(--cui-null-chip);
   color: #fff;
@@ -224,18 +224,18 @@ table.results td .null-chip {
   letter-spacing: 0.05em;
 }
 
-table.results td .json-cell {
+table.compose-results td .compose-json-cell {
   white-space: pre-wrap;
   color: var(--cui-accent);
 }
 
-.row-count {
+.compose-row-count {
   color: var(--cui-text-muted);
   font-size: 12px;
   padding: 4px 2px;
 }
 
-.empty-hint {
+.compose-empty-hint {
   color: var(--cui-text-muted);
   font-size: 13px;
   padding: 16px;
@@ -245,7 +245,7 @@ table.results td .json-cell {
 }
 
 /* ---------- SQL tab ---------- */
-pre.sql-view {
+pre.compose-sql-view {
   margin: 0;
   padding: 12px;
   font-family: ui-monospace, "Cascadia Code", monospace;

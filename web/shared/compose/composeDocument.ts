@@ -656,11 +656,9 @@ export function serializeComposeDocument(doc: ComposeDocument): string {
  * rule, and no two nodes under one label (two editors would write one table).
  */
 export function nodeLabelProblem(label: string, nodes: ReadonlyArray<ComposeNode>, index: number): string | null {
-  const own = composeLabelProblem(label);
-  if (own) return own;
-  return nodes.some((other, j) => j !== index && other.label === label)
-    ? `Another node is already called "${label}" — each node needs its own label (it is a table name).`
-    : null;
+  // ONE rule, one sentence (RV-T4C-08): the pane's label box and a drawer's rename
+  // ask the same question, so it is answered by the same function.
+  return composeRenameProblem({ compose: 3, name: "", nodes: [...nodes] }, index, label);
 }
 
 /** A dependency badge's kind word: the node's kind, or `Gone` for a label that names no node any more (it can still be removed). */

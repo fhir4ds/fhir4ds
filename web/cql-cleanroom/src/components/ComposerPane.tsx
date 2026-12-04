@@ -82,6 +82,15 @@ export interface ComposerPaneProps {
   onRunResult: (envelope: RunEnvelope) => void;
 }
 
+/**
+ * RV-T4C-03: the console renders node rows with the SHARED table, which has no
+ * pager (the retired View pane's `PaginatedTable` went with it). A View over a
+ * large workspace is one row per patient, so the run is capped the way the
+ * viewing room's engine caps its result — and it SAYS so, in the notice block,
+ * never a silent cut.
+ */
+const NODE_ROW_CAP = 5000;
+
 /** The canvas's own debounce when the CQL recalc is off. */
 const DEFAULT_RECALC_MS = 800;
 
@@ -185,6 +194,16 @@ export function ComposerPane({
   const activeIndex = target?.index ?? -1;
 
   const activeNodeLabel = useActiveNodeLabel(entry, doc, target);
+  /**
+   * RV-T4C-05: the shared 0-row hint names the resource the View on screen reads.
+   * A Query reads whatever its dependencies read — several types — so it passes
+   * none (the hint then says only that no resource matched).
+   */
+  const vdResource = useMemo(() => {
+    const node = doc && activeNodeLabel ? doc.nodes.find((n) => n.label === activeNodeLabel) : undefined;
+    const resource = node && isViewNode(node) ? node.viewDefinition.resource : undefined;
+    return typeof resource === "string" && resource !== "" ? resource : null;
+  }, [doc, activeNodeLabel]);
 
   // The envelope is the APP's (the console shows it); a run in progress is this pane's.
   const latestRun = useRef(run);
@@ -238,6 +257,17 @@ export function ComposerPane({
       env = thrownRun(null, composeTargetOfNode(node), node.label, e instanceof Error ? e.message : String(e)) as unknown as ComposeSqlQueryResult;
     }
     const elapsedMs = performance.now() - started;
+    // A very large result is capped, and the cap is one warning in the notice above the table.
+    if ((env.rows ?? []).length > NODE_ROW_CAP) {
+      env = {
+        ...env,
+        rows: (env.rows ?? []).slice(0, NODE_ROW_CAP),
+        diagnostics: [
+          ...(env.diagnostics ?? []),
+          { code: "rows_truncated", severity: "warning", message: `Showing the first ${NODE_ROW_CAP} rows; the result is larger.` },
+        ],
+      };
+    }
     // A failed run never yields an empty table: the last good rows stay, named by the footer.
     const executed = env.steps?.execute.status === "ok";
     const rowCount = (env.rows ?? []).length;
@@ -328,7 +358,7 @@ export function ComposerPane({
           // R30: the console is the only place results appear in this app.
           showOutput={false}
           unavailable={unavailable}
-          vdResource={null}
+          vdResource={vdResource}
           nodeBarExtra={(node) =>
             isViewNode(node) ? (
               <label>

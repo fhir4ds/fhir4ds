@@ -721,7 +721,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(page.getByTestId("compose-step-generate")).toContainText("0 reused · 5 regenerated + query · planner calls: 1");
     await expect(report(page)).toContainText("First run · 0 reused · 5 regenerated + query · planner calls: 1 · CREATE statements: 5 · dropped: 0");
     await expect(notice(page)).toHaveCount(0);
-    await expect(page.locator(".diagnostic-card")).toHaveCount(0);
+    await expect(page.locator(".compose-diagnostic-card")).toHaveCount(0);
   });
 
   test("23: a Query built on a View, run from its tab, is refreshed when the View below it changes (VR-23)", async ({ page }) => {
@@ -1076,8 +1076,8 @@ test.describe("Composition canvas — viewing room", () => {
     expect(chrome).not.toMatch(/SQLView|SQLQuery|ViewDefinition|\bVD\b/);
     await page.getByTestId("compose-add").click();
     await expect(addMenu(page)).not.toContainText(/SQLView|SQLQuery|ViewDefinition|\bVD\b/);
-    await expect(page.getByTestId("compose-add-view")).toHaveText("Add View…");
-    await expect(page.getByTestId("compose-add-query")).toHaveText(/Add Query…/);
+    await expect(page.getByTestId("compose-add-view")).toHaveText("View…");
+    await expect(page.getByTestId("compose-add-query")).toHaveText(/^Query…/);
     await page.keyboard.press("Escape");
     await tab(page, ENTRY).click();
     await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: ROW_TIMEOUT });
@@ -1105,7 +1105,7 @@ test.describe("Composition canvas — viewing room", () => {
     await page.keyboard.press("Enter");
     await expect(addMenu(page)).toBeVisible();
     await expect(add).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByRole("menuitem", { name: "Add View…" })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: "View…" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(addMenu(page)).toHaveCount(0);
     await expect(add).toHaveAttribute("aria-expanded", "false");
@@ -1113,11 +1113,11 @@ test.describe("Composition canvas — viewing room", () => {
 
     // Space opens; ↓ moves; Enter chooses — a VIEW is added, its tab opens, and it runs.
     await page.keyboard.press("Space");
-    await expect(page.getByRole("menuitem", { name: "Add View…" })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: "View…" })).toBeFocused();
     await page.keyboard.press("ArrowDown");
-    await expect(page.getByRole("menuitem", { name: /Add Query…/ })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: /^Query…/ })).toBeFocused();
     await page.keyboard.press("ArrowUp");
-    await expect(page.getByRole("menuitem", { name: "Add View…" })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: "View…" })).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowUp");
     let before = await runSeq(page);
@@ -1445,7 +1445,7 @@ test.describe("Composition canvas — viewing room", () => {
   test("45: the results area shows no resource summary line, and there is no composition header (VR-45, R8 + R9)", async ({ page }) => {
     await firstRun(page);
     // The row count says "66 rows" and nothing about loaded types.
-    await expect(page.getByTestId("output-table").locator(".row-count")).toHaveText(/^66 rows$/);
+    await expect(page.getByTestId("output-table").locator(".compose-row-count")).toHaveText(/^66 rows$/);
     await expect(page.getByTestId("output-table")).not.toContainText(/types:/);
     // The section is still named for a screen reader; its header text is gone (the tabs are the navigation).
     await expect(page.locator('section[aria-label="Views and Queries"]')).toHaveCount(1);
@@ -1892,7 +1892,7 @@ test("54: OMOP medications has eight tabs — they all show at once, on as many 
     expect(open.bg).not.toBe("rgba(0, 0, 0, 0)");
     expect(open.radius).toBe("6px");
   }
-  // + still opens its menu beside it, whole on screen; Enter on "Add Query…" adds the tab.
+  // + still opens its menu beside it, whole on screen; Enter on "Query…" adds the tab.
   await tab(page, "drug_exposure_omop").click();
   await expect(runLine(page)).toHaveAttribute("data-target", "drug_exposure_omop", { timeout: ROW_TIMEOUT });
   const add = page.getByTestId("compose-add");

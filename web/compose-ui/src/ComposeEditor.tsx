@@ -46,7 +46,7 @@ import {
   newComposeQuery,
   newComposeView,
   nodeLabelProblem,
-  resourceForLabel,
+  renameComposeNode,
   serializeComposeDocument,
   type ComposeDocument,
   type ComposeNode,
@@ -292,11 +292,9 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     commit((d) => {
       const node = d.nodes[index];
       if (!node) return;
-      const before = node.label;
-      node.label = label;
-      node.resource = resourceForLabel(node, label);
-      // A dependency names a node by its label: every node that depends on this one follows the rename.
-      for (const other of d.nodes) if (isQueryNode(other)) other.dependsOn = other.dependsOn.map((l) => (l === before ? label : l));
+      // ONE rename rule (RV-T4C-08): the shared model carries the label onto the
+      // canonical and takes every Query that depends on this one with it.
+      renameComposeNode(d, node, label);
     });
     // The open tab follows the node it was on, under its new name.
     if (index === activeIndex) setActive(label);
@@ -418,6 +416,9 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
   // A dependency that names no node any more (the node was removed or renamed): still ticked, so it
   // can be unticked here — the JSON view is not the only way out of a dangling label.
   const missing = activeQuery ? activeQuery.dependsOn.filter((label) => !nodes.some((n) => n.label === label) && matches(label)) : [];
+
+  /** RV-T4C-06: does this app mount the tab strip (the viewing room) or list its Views and Queries elsewhere (the Cleanroom)? */
+  const hasTabs = tabs !== undefined && tabs !== null;
 
   return (
     <div className="compose-editor-container editor-container" style={{ flex: editorFlex }} data-testid="compose-editor">
@@ -627,7 +628,17 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
           </button>
         </div>
       ) : null}
-      <div id="vr-compose-panel" role="tabpanel" aria-labelledby={activeIndex >= 0 ? `vr-compose-tab-${activeIndex}` : undefined} className="compose-editor-host">
+      {/* RV-T4C-06: a TAB PANEL only when this app mounts the tab strip that owns it
+          (the viewing room). The Cleanroom lists its Views and Queries in its drawer, so
+          there is no tab for this panel to belong to — it is a labelled region, not a
+          panel pointing at an id that does not exist. */}
+      <div
+        id="compose-panel"
+        className="compose-editor-host"
+        {...(hasTabs
+          ? { role: "tabpanel", "aria-labelledby": activeIndex >= 0 ? `compose-tab-${activeIndex}` : undefined }
+          : { role: "group", "aria-label": "The View or Query you picked" })}
+      >
         {nodes.length === 0 ? (
           <div className="compose-empty" data-testid="compose-empty">
             Add a View or a Query

@@ -76,9 +76,9 @@ export function useAnchoredMenu(
   useEffect(() => {
     if (!open) return;
     const onPointer = (e: PointerEvent) => {
-      const target = e.target instanceof Node ? e.target : null;
-      const inside = (el: Element | null) => !!el?.closest(`[data-testid="${testId}"]`);
-      if (inside(target as Element | null) || (target && anchor.current?.contains(target))) return;
+      // A pointer event can target a TEXT node (never an Element): `closest()` only exists on Element.
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest(`[data-testid="${testId}"]`) || (target && anchor.current?.contains(target))) return;
       close();
     };
     // Any scroll (the page, a pane, an editor) can move the anchor: follow it; close only when it left the viewport.
