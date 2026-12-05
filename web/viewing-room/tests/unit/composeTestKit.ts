@@ -42,6 +42,7 @@ import {
   type ComposeTarget,
   type Diagnostic,
   type RemoteSourceInput,
+  type SessionTablesInput,
   type StopAfter,
 } from "../../../shared/compose/composeSteps";
 
@@ -251,6 +252,8 @@ export interface RunOptions {
   library?: Record<string, unknown>;
   /** The app's table-per-file hook (a run over a document that declares `sources`). */
   remote?: RemoteSourceInput;
+  /** The app's held-table hook (a run whose session holds plan views as tables). */
+  sessionTables?: SessionTablesInput;
 }
 
 export class Harness {
@@ -292,6 +295,7 @@ export class Harness {
       // A Query target's envelope label is the word "SQLQuery"; a run names the node a person knows.
       target_name: node.kind === "query" ? node.label : undefined,
       remote: opts.remote,
+      session_tables: opts.sessionTables,
       lintToDiagnostic: (item): Diagnostic => ({ code: "unsupported_feature", severity: "warning", message: `${item.message} (line ${item.line})` }),
     });
   }

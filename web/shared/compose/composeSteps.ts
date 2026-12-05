@@ -698,6 +698,26 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         return envelope;
       }
     }
+    // A label cannot be a TABLE and a VIEW at once, and `CREATE OR REPLACE VIEW` cannot replace a
+    // table (DuckDB: "Existing object … is of type Table"). A label this session HELD as a table that
+    // this run's plan does not hold is no longer session-stable — the View now reads the session's
+    // MeasureReports, say — so the held table is released BEFORE the CREATE: the run answers from the
+    // definition it planned, never from the previous shape. Counted in `dropped`, like a retired view.
+    if (input.session_tables && heldBefore.has(view.label)) {
+      try {
+        if (await input.session_tables.release?.(view.label)) create.dropped.push(view.label);
+      } catch (err) {
+        create.status = "failed";
+        create.failed = { label: view.label, resource: view.resource, error_type: "SessionTableFailed" };
+        envelope.ok = false;
+        envelope.diagnostics.push({
+          code: "compose_session_table_failed",
+          severity: "error",
+          message: `"${view.label}" is held as a session table and could not be released (${engineMessage(err)}), so it cannot be re-created as a view; "${targetLabel}" stops rather than answering from the previous shape.`,
+        });
+        return envelope;
+      }
+    }
     const held = cache.engineGet(view.label, blockKey);
     // Reuse iff a cacheable plan created this very statement for this block
     // here and the engine still answers for it (identity + presence, INV-5).

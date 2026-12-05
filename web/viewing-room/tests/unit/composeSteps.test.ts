@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from "vitest";
 import { ComposeCache, computeKeys } from "../../../shared/compose/composeCache";
-import { composeReportLine, readComposeTarget, runComposeSteps } from "../../../shared/compose/composeSteps";
+import { composeReportLine, readComposeTarget, runComposeSteps, type SessionTablesInput } from "../../../shared/compose/composeSteps";
 import type { ComposeDocument, ComposeNode, ComposeQueryNode, ComposeViewNode } from "../../../shared/compose/composeDocument";
 import { composeNodeDependencies, composeNodeLibrary } from "../../../shared/compose/composeDocument";
 import { answer, clone, createStatements, entryQuery, FakeEngine, FakePlanner, FIXTURE_DOCUMENT, fixtureTables, Harness, v2Like } from "./composeTestKit";
@@ -740,5 +740,60 @@ describe("the target — the node the user is on (§6.7 b, c; S-20, S-21)", () =
     expect(query.steps.generate.regenerated).toEqual(["observations"]);
     expect(query.steps.generate.views.find((v) => v.label === "observations")!.create_sql).toContain("status");
     expect(answer(query)).toEqual(answer(await h.cold(doc)));
+  });
+});
+
+/**
+ * A session table and a view cannot share a name (owner, 2026-12-04 — the OMOP map is held as a
+ * table). DuckDB refuses `CREATE OR REPLACE VIEW` over a table, so a label the session HELD that
+ * this run's plan does NOT hold must be released BEFORE the CREATE — the run answers from the
+ * definition it planned. Found by cleanroom journey 52: switching a View's Reads from the dataset
+ * to the CQL output made it session-unstable and every later run failed with
+ * "Existing object … is of type Table, trying to replace with type View".
+ */
+describe("a label the session held as a table, that this run's plan makes a view", () => {
+  it("releases the held table first, counts it in `dropped`, and the run succeeds", async () => {
+    const h = new Harness();
+    const tables = new Set<string>();
+    let reusable = true;
+    const sessionTables: SessionTablesInput = {
+      reusable: () => reusable,
+      hold: async ({ label }) => {
+        const status = tables.has(label) ? "reused" : "held";
+        tables.add(label);
+        // The real hold runs `DROP VIEW IF EXISTS` then `CREATE TABLE`: the name now answers a table.
+        h.engine.held.set(label, "<table>");
+        return { status, rows: 1 };
+      },
+      held: () => [...tables],
+      release: async (label) => tables.delete(label),
+    };
+    // The engine refuses a view under a name it holds as a TABLE — DuckDB's own error.
+    const exec = h.engine.exec;
+    h.engine.exec = async (sql: string) => {
+      const m = /^CREATE OR REPLACE VIEW "([^"]+)" AS /.exec(sql);
+      if (m && tables.has(m[1])) {
+        throw new Error(`Catalog Error: Existing object ${m[1]} is of type Table, trying to replace with type View`);
+      }
+      return exec(sql);
+    };
+    const target = { kind: "view", index: 0 } as const;
+
+    const first = await h.run(FIXTURE_DOCUMENT, "create", { target, sessionTables });
+    expect(first.ok).toBe(true);
+    expect(first.session_tables).toEqual([{ label: "patients", status: "held", rows: 1 }]);
+    expect(tables.has("patients")).toBe(true);
+
+    // The View is no longer session-stable (in the Cleanroom: it now reads the CQL output) and its
+    // definition changed — so this run plans a VIEW under the name the session holds as a table.
+    reusable = false;
+    const doc = clone(FIXTURE_DOCUMENT);
+    (view(doc, "patients").viewDefinition as { where: unknown }).where = { path: "gender", expr: "'female'" };
+    const second = await h.run(doc, "create", { target, sessionTables });
+    expect(second.ok).toBe(true);
+    expect(second.steps.create.dropped).toEqual(["patients"]);
+    expect(tables.has("patients")).toBe(false);
+    expect(second.session_tables).toBeUndefined();
+    expect(h.engine.held.has("patients")).toBe(true);
   });
 });
