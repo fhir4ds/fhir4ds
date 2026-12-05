@@ -12,6 +12,7 @@
 
 import { isViewNode, type ComposeDocument, type ComposeNode } from "../../../shared/compose/composeDocument";
 import { nodeName, NODE_KIND_LABEL, type NodeRef } from "../../../shared/compose/composeStatus";
+import { readsDeclaredRemoteSource } from "../../../shared/compose/composeSteps";
 
 /** A resource type and how many resources of it the loaded dataset holds. */
 export interface TypeCount {
@@ -20,12 +21,21 @@ export interface TypeCount {
 }
 
 /**
- * The resource types a node reads: a View's own `resource`, and for a Query the types of every View it
- * reaches through its dependencies (a Query reads no resource type of its own).
+ * The resource types a node NEEDS to answer: a View's own `resource`, and for a Query the types of every
+ * View it reaches through its dependencies (a Query reads no resource type of its own).
+ *
+ * A Query that reads a DECLARED remote file (`doc.sources`) is answered BY that file, and the dataset
+ * Views it unions in are supplements — so the walk stops there. The "Analytics on FHIR Demo" is why
+ * (owner batch 5, 2026-12-05): its concept map is `omop_conceptmap`, a server-backed Query over
+ * `dataset_conceptmap`, and the CMS125 package carries no ConceptMap. Walking through it made every
+ * map-joined node with 0 rows say "This dataset has no ConceptMap resource (0 loaded), so Query
+ * measurement answers no rows." — blaming a supplement for an answer the server map gives, and reading
+ * as if the empty `dataset_conceptmap` had disabled the concept ids.
  */
 export function nodeResourceTypes(doc: ComposeDocument, label: string): string[] {
   const out = new Set<string>();
   const seen = new Set<string>();
+  const remoteUrls = (doc.sources ?? []).map((source) => source.url);
   const walk = (at: string) => {
     if (seen.has(at)) return;
     seen.add(at);
@@ -36,6 +46,7 @@ export function nodeResourceTypes(doc: ComposeDocument, label: string): string[]
       if (resource) out.add(resource);
       return;
     }
+    if (readsDeclaredRemoteSource(node.sql, remoteUrls)) return;
     for (const dep of node.dependsOn ?? []) walk(dep);
   };
   walk(label);

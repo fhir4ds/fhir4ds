@@ -99,3 +99,69 @@ describe("emptyResultReason", () => {
     expect(emptyResultReason({ ...base, node: null, rowCount: 0 })).toBeNull();
   });
 });
+
+/**
+ * The "Analytics on FHIR Demo" shape (owner batch 5, 2026-12-05). Its concept map is `omop_conceptmap`,
+ * a Query that reads a DECLARED remote file (`doc.sources`) and, on this dataset, has no supplement at
+ * all: the CMS125 package carries no ConceptMap. Walking through it made every map-joined node with 0
+ * rows claim "no ConceptMap resource (0 loaded)" — blaming a supplement for an answer the SERVER gives,
+ * and reading (correctly, from the owner's seat) as if the empty dataset ConceptMap had disabled the
+ * concept ids. A remote-backed Query is answered by its file; the dataset Views it unions in are
+ * supplements, never requirements.
+ */
+const serverMapUrl = "https://example.org/athena/concept-map/2026.11.16.1.parquet";
+const serverDoc: ComposeDocument = {
+  compose: 3,
+  name: "Analytics on FHIR Demo",
+  nodes: [
+    { kind: "view", label: "measurement_source", resource: "https://example.org/ViewDefinition/m", viewDefinition: { name: "m", resource: "Observation", select: [] } },
+    { kind: "view", label: "condition_occurrence_source", resource: "https://example.org/ViewDefinition/c", viewDefinition: { name: "c", resource: "Condition", select: [] } },
+    { kind: "query", label: "omop_conceptmap", resource: "https://example.org/SQLQuery/cm", sql: `SELECT 1 FROM read_parquet('${serverMapUrl}')`, dependsOn: [] },
+    { kind: "query", label: "condition_occurrence", resource: "https://example.org/SQLQuery/co", sql: "SELECT 1", dependsOn: ["condition_occurrence_source", "omop_conceptmap"] },
+    { kind: "query", label: "measurement", resource: "https://example.org/SQLQuery/me", sql: "SELECT 1", dependsOn: ["measurement_source", "omop_conceptmap"] },
+  ],
+  sources: [{ url: serverMapUrl, release: "2026.11.16.1", md5: "be0e4f71defd4840575c0a7f58c3e516", row_count: 3345294, size_bytes: 26997271, used_by: ["omop_conceptmap"] }],
+};
+/** CMS125: no ConceptMap at all, 15 Observations, 24 Conditions. */
+const cms125 = [
+  { type: "Patient", count: 66 },
+  { type: "Condition", count: 24 },
+  { type: "Observation", count: 15 },
+];
+
+describe("a remote-backed concept map is not a dataset requirement", () => {
+  it("does not report the ConceptMap a server-backed map reads", () => {
+    expect(nodeResourceTypes(serverDoc, "condition_occurrence")).toEqual(["Condition"]);
+    expect(nodeResourceTypes(serverDoc, "omop_conceptmap")).toEqual([]);
+  });
+
+  it("explains a 0-row map-joined Query by what it read, never by the absent ConceptMap", () => {
+    const reason = emptyResultReason({
+      doc: serverDoc,
+      counts: cms125,
+      datasetLoaded: true,
+      failed: false,
+      node: { kind: "query", label: "measurement" },
+      rowCount: 0,
+    });
+    expect(reason).toBe("Query measurement read Observation 15 and no row matched.");
+    expect(reason).not.toContain("ConceptMap");
+  });
+
+  it("still names a type the node really requires and the dataset lacks", () => {
+    expect(
+      emptyResultReason({
+        doc: serverDoc,
+        counts: [{ type: "Observation", count: 15 }, { type: "ConceptMap", count: 0 }],
+        datasetLoaded: true,
+        failed: false,
+        node: { kind: "query", label: "condition_occurrence" },
+        rowCount: 0,
+      }),
+    ).toBe("This dataset has no Condition resource (0 loaded), so Query condition_occurrence answers no rows.");
+  });
+
+  it("keeps walking into a Query with no declared remote file (the OMOP example's own map)", () => {
+    expect(nodeResourceTypes(doc, "person").sort()).toEqual(["ConceptMap", "Patient"]);
+  });
+});

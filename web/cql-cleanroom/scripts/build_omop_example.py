@@ -239,7 +239,9 @@ OBSERVED_SYSTEMS: dict[tuple[str, str], list[str]] = {
 # `LEFT JOIN omop.omop_conceptmap AS cm` in the manifest's own spelling, and `LEFT JOIN "omop_conceptmap"
 # AS cm` in the labelled SQL the example ships — the same join, before and after the label rewrite.
 MAP_JOIN = re.compile(
-    r"^\s*LEFT\s+JOIN\s+(?:omop\.|\")" + CONCEPTMAP_TABLE + r"\"?\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$",
+    r"^\s*LEFT\s+JOIN\s+(?:omop\.|\")"
+    + CONCEPTMAP_TABLE
+    + r"\"?\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$",
     re.IGNORECASE,
 )
 ON_LINE = re.compile(r"^\s*(ON|AND)\s", re.IGNORECASE)
@@ -265,7 +267,9 @@ def _source_stems(sql: str, local_alias: str, tables: dict[str, str]) -> list[st
     table of the mapping (`omop.<name>`) or one of the query's own WITH clauses (`drug_exposure` unions
     its five Views through one)."""
     source = re.search(
-        r"\bFROM\s+\"?([A-Za-z_][A-Za-z0-9_.]*)\"?\s+AS\s+" + re.escape(local_alias) + r"\b", sql, re.IGNORECASE
+        r"\bFROM\s+\"?([A-Za-z_][A-Za-z0-9_.]*)\"?\s+AS\s+" + re.escape(local_alias) + r"\b",
+        sql,
+        re.IGNORECASE,
     )
     if source is None:
         raise SystemExit(
@@ -294,7 +298,9 @@ def _source_stems(sql: str, local_alias: str, tables: dict[str, str]) -> list[st
 def _named_systems(stem: str, column: str) -> list[str]:
     """The `%<name>` code systems the View's own expression for `column` names, in its order."""
     view = _view_json(stem)
-    constants = {str(c["name"]): str(c.get("valueString") or "") for c in view.get("constant") or []}
+    constants = {
+        str(c["name"]): str(c.get("valueString") or "") for c in view.get("constant") or []
+    }
     paths: list[str] = []
 
     def walk(select: list[dict]) -> None:
@@ -388,7 +394,9 @@ def apply_concept_map_system_filters(sql: str, sets: dict[str, list[str]]) -> st
         if not systems:
             continue
         block = [j for j in range(index + 1, len(lines)) if ON_LINE.match(lines[j])]
-        block = block[: next((n for n in range(len(block)) if block[n] != index + 1 + n), len(block))]
+        block = block[
+            : next((n for n in range(len(block)) if block[n] != index + 1 + n), len(block))
+        ]
         if not block:
             raise SystemExit(
                 f"build_omop_example: the concept-map join as {alias!r} has no ON clause this generator can read"
@@ -645,8 +653,81 @@ def vocabulary_expression(
     return f"CASE\n{whens}\n    ELSE {server_system}\nEND"
 
 
-def conceptmap_query_sql(pin: dict[str, Any]) -> str:
-    """The ``omop_conceptmap`` Query body: the pinned server Parquet, plus the dataset rows the server lacks."""
+# --------------------------------------------------------------------------------------------------
+# The FHIR-vocabulary anchors: the OMOP concepts the AthenA map cannot express (owner batch 5, 2026-12-05)
+# --------------------------------------------------------------------------------------------------
+#
+# Every OMOP table joins the concept map on (code, system). Three of those joins are on **FHIR
+# vocabularies**, not on a source code system: ``administrative-gender`` (person.gender_concept_id),
+# ``v3-ActCode`` (visit_occurrence.visit_concept_id) and ``condition-category``
+# (condition_occurrence.condition_type_concept_id). An OMOP *standard concept* for one of those codes is
+# a vocabulary fact, not a source→concept mapping, so the pinned AthenA map holds NO row for them
+# (measured 2026-12-05 against release 2026.11.16.1: 'female', 'male', 'AMB', 'encounter-diagnosis' and
+# 'problem-list-item' all answer 0 rows, and the server's 11 source systems are NDC, SNOMED, RxNorm,
+# LOINC, ICD-10-PCS/-CM/-9/-10, HCPCS, ATC and CVX).
+#
+# The OMOP example's DATA supplies them, as the ``fhir4ds-omop-supplements`` ConceptMap those three
+# NDJSON files carry (``group.source`` = the FHIR system, ``element.code`` → ``target.code`` = the OMOP
+# concept). A workspace whose dataset is something else — the "Analytics on FHIR Demo" is the CMS125
+# package, which carries no ConceptMap at all — therefore had no source for those three columns and
+# they all came back 0.
+#
+# So an app may pass these anchors to ``build_document``: the map then carries them itself, and the
+# columns populate. The rows are NOT invented here: they are exactly what the ``dataset_conceptmap``
+# View yields for that ConceptMap (``conceptmap-view.json`` run over the resource, 2026-12-05), which
+# ``fhir4ds/sqlquery/tests/test_analytics_demo_example.py`` re-derives from the committed resource on
+# every run — if either side moves, that test fails.
+#
+# Order per row: (source_system, concept_code, concept_id). ``vocabulary_id`` is the source system (the
+# View's own fallback: it names no vocabulary for any of these three systems) and ``equivalence`` is the
+# map's ``equivalent``.
+FHIR_VOCABULARY_ANCHORS: tuple[tuple[str, str, str], ...] = (
+    ("http://hl7.org/fhir/administrative-gender", "male", "8507"),
+    ("http://hl7.org/fhir/administrative-gender", "female", "8532"),
+    ("http://terminology.hl7.org/CodeSystem/v3-ActCode", "IMP", "9201"),
+    ("http://terminology.hl7.org/CodeSystem/v3-ActCode", "AMB", "9202"),
+    ("http://terminology.hl7.org/CodeSystem/v3-ActCode", "EMER", "9203"),
+    ("http://terminology.hl7.org/CodeSystem/condition-category", "problem-list-item", "38000245"),
+    ("http://terminology.hl7.org/CodeSystem/condition-category", "encounter-diagnosis", "43542353"),
+)
+ANCHOR_EQUIVALENCE = "equivalent"
+
+
+def _anchors_cte(anchors: tuple[tuple[str, str, str], ...]) -> str:
+    """The ``fhir_vocabulary`` CTE: the anchors as rows of the map's own shape."""
+    values = ",\n".join(
+        f"        ({_sql_literal(system)}, {_sql_literal(system)}, {_sql_literal(code)}, "
+        f"{_sql_literal(concept)}, CAST(NULL AS VARCHAR), {_sql_literal(ANCHOR_EQUIVALENCE)})"
+        for system, code, concept in anchors
+    )
+    return (
+        ",\nfhir_vocabulary AS (\n"
+        "    SELECT * FROM (VALUES\n"
+        f"{values}\n"
+        "    ) AS a(vocabulary_id, source_system, concept_code, concept_id, concept_name, equivalence)\n"
+        ")"
+    )
+
+
+def conceptmap_query_sql(
+    pin: dict[str, Any],
+    anchors: tuple[tuple[str, str, str], ...] = (),
+    *,
+    dataset_supplement: bool = True,
+) -> str:
+    """The ``omop_conceptmap`` Query body: the pinned server Parquet, plus the supplement the dataset adds.
+
+    ``dataset_supplement`` is the dataset's own ConceptMap arm. It is FALSE for a workspace whose dataset
+    carries no ConceptMap at all (the "Analytics on FHIR Demo": the CMS125 package has none, so the arm
+    could only ever be empty AND its ``dataset_conceptmap`` View would be a node that always answers 0
+    rows — owner batch 5, 2026-12-05: "i only see one visible omop conceptmap view named data_conceptmap
+    and it has no filters"). A workspace without the arm never reads ``dataset_conceptmap``, so it does
+    not depend on that node either.
+
+    ``anchors`` adds the FHIR-vocabulary rows (``FHIR_VOCABULARY_ANCHORS``) for a workspace whose dataset
+    carries no ConceptMap of its own. They are ANTI-joined against the server map exactly like the dataset
+    supplement is, so a server release that ever ships one of these codes wins and nothing is duplicated.
+    """
     view = _view_json("conceptmap-view")
     columns = _view_columns(view["select"], [])
     server_columns = {
@@ -674,17 +755,45 @@ def conceptmap_query_sql(pin: dict[str, Any]) -> str:
             # concept_name / equivalence: the server file carries none, so the node says NULL rather than invent one.
             projection.append(f"    NULL::VARCHAR AS {column}")
     listed = ",\n".join(f"    {column}" for column in columns)
+    anchor_arm = ""
+    anchor_note = ""
+    if anchors:
+        anchor_arm = (
+            "    UNION ALL\n"
+            f"    SELECT\n{listed}\n"
+            "    FROM fhir_vocabulary AS f\n"
+            "    ANTI JOIN server_map ON server_map.source_system = f.source_system AND server_map.concept_code = f.concept_code\n"
+        )
+        anchor_note = (
+            f"-- plus {len(anchors)} FHIR-vocabulary anchors (the OMOP standard concepts above), ANTI-joined\n"
+            "-- against the server map, so a server release that ever ships one of these codes wins.\n"
+        )
+    # The header comments: the same text the OMOP example always wrote when it keeps its dataset
+    # supplement (a byte-identical rebuild of that example depends on it), and a discoverable one for a
+    # workspace whose dataset has no ConceptMap of its own (the map is then the ONLY concept-map node).
+    if dataset_supplement:
+        header = (
+            "-- omop_conceptmap: the OMOP concept map from the terminology demo server\n"
+            f"-- (Athena release {pin['release']}, {pin['row_count']} rows, md5 {pin['md5']}),\n"
+            "-- plus the rows of the dataset's own ConceptMap for the (system, code) pairs\n"
+            "-- the server map does not hold. Generated by web/cql-cleanroom/scripts/build_omop_example.py.\n"
+        )
+    else:
+        header = (
+            "-- omop_conceptmap: the Athena concept map from the terminology demo server —\n"
+            "-- every system this example uses: the server's source-code map, plus the FHIR\n"
+            "-- vocabularies an AthenA map cannot express (gender, encounter class, condition category)\n"
+            f"-- (Athena release {pin['release']}, {pin['row_count']} rows, md5 {pin['md5']}).\n"
+            "-- This workspace's data carries no ConceptMap, so there is no dataset supplement and no\n"
+            "-- dataset_conceptmap node. Generated by web/cql-cleanroom/scripts/build_omop_example.py.\n"
+        )
     return (
-        "-- omop_conceptmap: the OMOP concept map from the terminology demo server\n"
-        f"-- (Athena release {pin['release']}, {pin['row_count']} rows, md5 {pin['md5']}),\n"
-        "-- plus the rows of the dataset's own ConceptMap for the (system, code) pairs\n"
-        "-- the server map does not hold. Generated by web/cql-cleanroom/scripts/build_omop_example.py.\n"
-        "WITH server_map AS (\n"
+        header + anchor_note + "WITH server_map AS (\n"
         "SELECT\n"
         + ",\n".join(projection)
         + "\n"
         + f"FROM read_parquet({_sql_literal(pin['file_url'])})\n"
-        ")\n"
+        ")" + (_anchors_cte(anchors) if anchors else "") + "\n"
         # DISTINCT: the map is a LOOKUP, and a lookup must not answer twice for one code. A workspace whose
         # dataset holds more than one ConceptMap (the example's three data files each carry one, and two of
         # them map the same codes) otherwise fans out every dependent join — measured: 25 patients became 50
@@ -692,10 +801,15 @@ def conceptmap_query_sql(pin: dict[str, Any]) -> str:
         # question, not a duplicate).
         "SELECT DISTINCT *\nFROM (\n"
         f"    SELECT\n{listed}\n    FROM server_map\n"
-        "    UNION ALL\n"
-        f'    SELECT\n{listed}\n    FROM "{DATASET_CONCEPTMAP_TABLE}" AS d\n'
-        "    ANTI JOIN server_map ON server_map.source_system = d.source_system AND server_map.concept_code = d.concept_code\n"
-        ") AS m\n"
+        + (
+            "    UNION ALL\n"
+            f'    SELECT\n{listed}\n    FROM "{DATASET_CONCEPTMAP_TABLE}" AS d\n'
+            "    ANTI JOIN server_map ON server_map.source_system = d.source_system AND server_map.concept_code = d.concept_code\n"
+            if dataset_supplement
+            else ""
+        )
+        + anchor_arm
+        + ") AS m\n"
     )
 
 
@@ -729,8 +843,21 @@ def _query_node(label: str, sql: str, depends_on: list[str]) -> dict[str, Any]:
     }
 
 
-def build_document(pin: dict[str, Any]) -> dict[str, Any]:
-    """The one composition: every View of the mapping, then every Query (including the server concept map)."""
+def build_document(
+    pin: dict[str, Any],
+    *,
+    fhir_vocabulary_anchors: tuple[tuple[str, str, str], ...] = (),
+    dataset_supplement: bool = True,
+) -> dict[str, Any]:
+    """The one composition: every View of the mapping, then every Query (including the server concept map).
+
+    ``fhir_vocabulary_anchors`` is passed through to the ``omop_conceptmap`` node — the examples that ship
+    it are the ones whose dataset carries no ConceptMap of its own (``FHIR_VOCABULARY_ANCHORS`` says why).
+    ``dataset_supplement=False`` says the same about the dataset's ConceptMap ARM: a workspace whose data
+    has no ConceptMap ships neither the arm nor the ``dataset_conceptmap`` View it reads (a node that can
+    only ever answer 0 rows). This generator passes neither, so its own example is byte-identical to what
+    it always wrote.
+    """
     manifest = _manifest()
     _refuse_what_has_no_node(manifest)
     tables = _tables(manifest)
@@ -741,6 +868,11 @@ def build_document(pin: dict[str, Any]) -> dict[str, Any]:
     #    reads the server's map and every dependent SQL already names that.
     for stem in manifest["views"]:
         label = DATASET_CONCEPTMAP_TABLE if stem == "conceptmap-view" else label_by_stem[stem]
+        # A workspace whose data carries no ConceptMap ships neither the supplement arm nor this View
+        # (owner batch 5, 2026-12-05: the View can only ever answer 0 rows there, and it reads as if the
+        # concept ids depended on it).
+        if stem == "conceptmap-view" and not dataset_supplement:
+            continue
         if not SQL_NAME.match(label):
             raise SystemExit(f"build_omop_example: the table name {label!r} is not a sql-name")
         nodes.append(_view_node(label, _view_json(stem)))
@@ -756,7 +888,9 @@ def build_document(pin: dict[str, Any]) -> dict[str, Any]:
         labelled = QUALIFIED.sub(lambda m: f'"{label_by_table[m.group(1)]}"', sql)
         # The systems are derived from the MANIFEST's own spelling (`FROM omop.<table> AS x`), then the
         # filter is applied to the labelled SQL the example ships — one join either way.
-        filtered = apply_concept_map_system_filters(labelled, concept_map_system_sets(sql, tables, table))
+        filtered = apply_concept_map_system_filters(
+            labelled, concept_map_system_sets(sql, tables, table)
+        )
         nodes.append(
             _query_node(
                 table,
@@ -766,7 +900,13 @@ def build_document(pin: dict[str, Any]) -> dict[str, Any]:
         )
     # 3. The server concept map as the Query R23 designed, under the label the dependent SQL already reads.
     nodes.append(
-        _query_node(CONCEPTMAP_TABLE, conceptmap_query_sql(pin), [DATASET_CONCEPTMAP_TABLE])
+        _query_node(
+            CONCEPTMAP_TABLE,
+            conceptmap_query_sql(
+                pin, fhir_vocabulary_anchors, dataset_supplement=dataset_supplement
+            ),
+            [DATASET_CONCEPTMAP_TABLE] if dataset_supplement else [],
+        )
     )
 
     labels = [node["label"] for node in nodes]

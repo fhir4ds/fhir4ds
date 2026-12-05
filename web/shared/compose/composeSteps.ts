@@ -233,6 +233,16 @@ export function unsubstitutedRemoteReads(sql: string, urls: readonly string[]): 
   return urls.filter((url) => sql.includes(url));
 }
 
+/**
+ * Does `sql` read one of the document's DECLARED remote files (`sources`)? Then its rows come from that
+ * file, and any dataset View it unions in is a SUPPLEMENT (owner batch 5, 2026-12-05: an empty
+ * `dataset_conceptmap` must not read as the reason a Query answers no rows, because the server map
+ * answers without it).
+ */
+export function readsDeclaredRemoteSource(sql: string, urls: readonly string[]): boolean {
+  return unsubstitutedRemoteReads(sql, urls).length > 0;
+}
+
 export interface ComposeStepsEnvelope {
   schema: 1;
   ok: boolean;
