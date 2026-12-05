@@ -95,6 +95,10 @@ export const PINNED_EXAMPLES: RecentWorkspace[] = [
   // 2026-12-04: the OMOP example — every table the mapping produces, opening on drug_exposure. Its concept
   // map comes from the terminology demo server, so it needs that server to be reachable (R23).
   { name: "omop-workspace", path: "examples/omop-workspace" },
+  // Owner batch 4 (release 0.0.28): the DEMO workspace — the CMS125 measure AND every OMOP table over the
+  // CMS125 test data it already carries. It declares no remote data (unlike omop-workspace) and opens on the
+  // measure's population View, so a boot needs no terminology server; the OMOP tables need it when clicked.
+  { name: "analytics-on-fhir-demo", path: "examples/analytics-on-fhir-demo" },
 ];
 
 export function loadRecents(): RecentWorkspace[] {

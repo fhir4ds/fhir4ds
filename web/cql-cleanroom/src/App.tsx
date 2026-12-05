@@ -434,6 +434,7 @@ const EX_LABELS: Record<string, string> = {
   "cms69-workspace": "CMS69 BMI Screening (real eCQM)",
   "cms125-workspace": "CMS125 Breast Cancer Screening (real eCQM)",
   "omop-workspace": "OMOP (all tables)",
+  "analytics-on-fhir-demo": "Analytics on FHIR Demo",
 };
 const exLabel = (name: string) => EX_LABELS[name] ?? name;
 
@@ -1240,11 +1241,17 @@ export default function App() {
       // library in the NEW workspace answers) must go: it is what made the editor parse an empty buffer at
       // every OMOP example load. The Views drawer becomes the open section, where the example's nodes are.
       // Every other example keeps the tabs it had (a load re-runs the View the user already has open).
+      //
+      // Owner batch 4 (2026-12-04): a package that ships a canvas OPENS ON ITS DEFAULT NODE even when it
+      // also carries libraries (the "Analytics on FHIR Demo": CMS125's measure AND the OMOP tables). That
+      // is what "the example opens on MeasureReportPopulations" means — a default node nobody sees is not
+      // a default. The library tabs stay (the CQL surface is one click away), and the measure still
+      // evaluates, so a View over the MeasureReports answers.
       if (canvasOnly) {
         setEditorTabs([]);
         setActiveEditorTabId(null);
-        setNavPanel("views");
       }
+      if (pkg.extras.compose) setNavPanel("views");
       const msrId = newMeasureId([]);
       if (canvasOnly) {
         setMeasures([]);
@@ -1333,9 +1340,11 @@ export default function App() {
             activeNode,
           },
         ]);
-        // A canvas-only example has no library to land on, so its canvas IS the main area: open it on the
-        // node the example names (the default node is part of the example, not a special case here).
-        if (canvasOnly) openEditorTab("view", canvasNow.id);
+        // A package that ships a canvas opens ON it, on the node the example names (the default node is a
+        // property of the example, not a special case here). For a canvas-only package there is no library
+        // to land on; for one that also carries libraries (the Analytics on FHIR Demo) the canvas is still
+        // what the workspace is FOR, and the library tabs are one click away.
+        openEditorTab("view", canvasNow.id);
         if (pkg.extras.views.length) {
           // Never silently: a package carrying both carriers opens the canvas and SAYS the rest was ignored.
           setViewsNotice({
@@ -1363,12 +1372,16 @@ export default function App() {
       const nodeCount = pkg.extras.compose
         ? (pkg.extras.compose.document.nodes as unknown[]).length
         : 0;
+      // A package that ships a canvas says so, whichever half it also carries (owner batch 4: the
+      // Analytics on FHIR Demo has BOTH the CMS125 measure and the 25 Views and Queries, and the note
+      // used to name only the libraries — a reader could not tell the canvas had loaded).
+      const canvasPart = nodeCount ? `, ${nodeCount} Views and Queries` : "";
       setStatusNote(
         canvasOnly
           ? `loaded example ${example}: ${nodeCount} Views and Queries, ${resources.length} resources${
               remoteFiles && remoteFiles.length ? ` from ${remoteFiles.length} data files` : ""
             }`
-          : `loaded example ${example}: ${pkg.libraries.length} libraries, ${resources.length} test resources`,
+          : `loaded example ${example}: ${pkg.libraries.length} libraries${canvasPart}, ${resources.length} test resources`,
       );
     } catch (e) {
       setStatusNote(`example load failed: ${e instanceof Error ? e.message : String(e)}`);
