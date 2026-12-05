@@ -137,9 +137,13 @@ def build_document(pin: dict[str, Any]) -> dict[str, Any]:
         }
     )
     if missing:
-        raise SystemExit(f"build_analytics_demo: a Query depends on labels this example lacks: {missing}")
+        raise SystemExit(
+            f"build_analytics_demo: a Query depends on labels this example lacks: {missing}"
+        )
     if DEFAULT_NODE not in labels:
-        raise SystemExit(f"build_analytics_demo: the default node {DEFAULT_NODE!r} is not a node of this example")
+        raise SystemExit(
+            f"build_analytics_demo: the default node {DEFAULT_NODE!r} is not a node of this example"
+        )
     return {
         **document,
         "name": DOCUMENT_NAME,
@@ -157,7 +161,10 @@ def build_files(pin: dict[str, Any]) -> dict[str, bytes]:
     files = {
         **cms125,
         COMPOSE: (
-            json.dumps({"document": document, "activeNode": DEFAULT_NODE}, ensure_ascii=False, indent=2) + "\n"
+            json.dumps(
+                {"document": document, "activeNode": DEFAULT_NODE}, ensure_ascii=False, indent=2
+            )
+            + "\n"
         ).encode("utf-8"),
     }
     files[f"{EXAMPLE_NAME}.md"] = _note(document).encode("utf-8")

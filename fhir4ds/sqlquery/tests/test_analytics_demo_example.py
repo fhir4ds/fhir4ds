@@ -102,7 +102,9 @@ def test_the_generator_would_write_exactly_the_committed_example():
         text=True,
         check=False,
     )
-    assert result.returncode == 0, f"--check --offline reported a drift:\n{result.stdout}{result.stderr}"
+    assert result.returncode == 0, (
+        f"--check --offline reported a drift:\n{result.stdout}{result.stderr}"
+    )
 
 
 def test_the_cms125_package_rides_along_byte_for_byte():
@@ -128,7 +130,9 @@ def test_the_cms125_half_is_complete():
         names = archive.namelist()
     assert len([n for n in names if n.startswith("resources/library-")]) == 10
     assert len([n for n in names if n.startswith("resources/measure-")]) == 1
-    assert any("CMS125FHIRBreastCancerScreening" in n for n in names if n.startswith("resources/measure-"))
+    assert any(
+        "CMS125FHIRBreastCancerScreening" in n for n in names if n.startswith("resources/measure-")
+    )
     assert len([n for n in names if n.startswith("resources/valueset-")]) == 32
     assert len([n for n in names if n.startswith("cql/")]) == 10
     cases = {n.split("/")[1] for n in names if n.startswith("tests/")}
@@ -148,7 +152,9 @@ def test_every_omop_view_and_query_is_a_node_of_the_same_canvas():
     nodes = document["nodes"]
     labels = [node["label"] for node in nodes]
     assert len(labels) == len(set(labels)), f"labels are not unique: {labels}"
-    assert labels[0] == DEFAULT_NODE, "the measure's View is the first node, so the canvas opens on it"
+    assert labels[0] == DEFAULT_NODE, (
+        "the measure's View is the first node, so the canvas opens on it"
+    )
     assert len(nodes) == 25, len(nodes)  # 1 measure View + 14 OMOP Views + 10 OMOP Queries
 
     manifest = _manifest()
@@ -162,7 +168,9 @@ def test_every_omop_view_and_query_is_a_node_of_the_same_canvas():
     assert len({node["resource"] for node in nodes}) == len(nodes)
     for node in nodes:
         for dependency in node.get("dependsOn") or []:
-            assert dependency in labels, f"{node['label']} depends on {dependency}, which this example lacks"
+            assert dependency in labels, (
+                f"{node['label']} depends on {dependency}, which this example lacks"
+            )
 
 
 def test_the_omop_nodes_are_the_omop_examples_own(dict_is_not_sql=None):
@@ -233,7 +241,9 @@ def test_the_data_is_the_cms125_test_data_and_nothing_is_fetched():
             kind = resource.get("resourceType")
             resources[kind] = resources.get(kind, 0) + 1
     for kind, count in RESOURCE_COUNTS.items():
-        assert resources.get(kind) == count, f"{kind}: {resources.get(kind)} in the package, {count} expected"
+        assert resources.get(kind) == count, (
+            f"{kind}: {resources.get(kind)} in the package, {count} expected"
+        )
     # MeasureReport resources are the expected results, not clinical data for the OMOP Views.
     assert resources.get("MeasureReport") == 66, resources.get("MeasureReport")
     # DeviceUsage (what device_exposure reads) is NOT in this data — the browser journey pins that
