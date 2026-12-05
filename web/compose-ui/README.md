@@ -65,7 +65,11 @@ slot, the node bar (label, the app's `nodeBarExtra`, SQL | JSON, "Depends on"
 picker + the label-only chips), the node's editor, and — when `showOutput` is
 true, the default — the code | output boundary (measured limits), the output
 (`ResultsTable` with `ComposeNotice` above it, or `SqlView` + `HowItRan`) and
-the results-footer status line. `ComposeTabStrip` is a standalone controlled
+the results-footer status line, and `ResultsTable` **pages** a node's result through `PagingBar`
+(`RESULT_PAGE_SIZE` = 10 rows, the same size the CQL Cleanroom's tables page at — one constant in
+`web/shared/compose/paging.ts`; prev/next + first/last, `1–10 of 1,461` and `page 1 of 147`, Home/End
+and the arrow keys while the pager has focus, every control disabled on a one-page result).
+`ComposeTabStrip` is a standalone controlled
 component so an app can mount it above the pane — or, like the CQL Cleanroom,
 not at all: it lists its Views and Queries in its drawer and passes
 `showOutput={false}`, because ITS console is the only place results appear and

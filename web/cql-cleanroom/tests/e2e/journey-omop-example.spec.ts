@@ -56,6 +56,24 @@ const row = (page: Page, kind: "view" | "query", label: string) => page.getByTes
 const status = (page: Page) => page.getByTestId("compose-status");
 const line = (page: Page) => page.getByTestId("compose-status-line");
 const tableRows = (page: Page) => page.getByTestId("output-table").locator("tbody tr");
+/**
+ * A node's result PAGES (owner batch 5, 2026-12-05): the table shows one page — `RESULT_PAGE_SIZE` = 10,
+ * the same size the CQL/measure tables page at — and the pager names the WHOLE result. Both are
+ * asserted, so a truncated result cannot read as a small one.
+ */
+const PAGE_ROWS = 10;
+async function expectResultRows(page: Page, total: number): Promise<void> {
+  const shown = Math.min(total, PAGE_ROWS);
+  await expect(tableRows(page)).toHaveCount(shown, { timeout: STEP_TIMEOUT });
+  if (total === 0) {
+    // An empty result has no table and no pager: its reason sentence is the answer (pinned elsewhere).
+    await expect(page.getByTestId("output-table-pager")).toHaveCount(0);
+    return;
+  }
+  await expect(page.getByTestId("output-table-range")).toHaveText(`1–${shown} of ${total.toLocaleString("en-US")}`, {
+    timeout: STEP_TIMEOUT,
+  });
+}
 
 /** Can this environment reach the Hugging Face dataset the example declares? */
 async function hfReachable(page: Page): Promise<boolean> {
@@ -181,7 +199,7 @@ test("the example's data files are read ONCE per load, and a node run reads noth
 
   // A node run reads no data file again: the workspace holds the dataset, and nothing re-fetches it.
   expect(await runNode(page, "query", "person")).toBe("ok");
-  expect(await tableRows(page).count()).toBe(ROWS.person);
+  await expectResultRows(page, ROWS.person);
   expect(reads).toHaveLength(DATA_URLS.length);
 
   // Loading the SAME example again reuses the session's parsed dataset: the workspace is swapped, the node
@@ -208,7 +226,7 @@ test("every table's Query runs on the fetched data: person and visit_occurrence 
     await expect(line(page)).toHaveText(new RegExp(`^Query ${label} · ${ROWS[label]} rows · ran`), {
       timeout: STEP_TIMEOUT,
     });
-    expect(await tableRows(page).count()).toBe(ROWS[label]);
+    await expectResultRows(page, ROWS[label]);
     await expect(page.getByTestId("compose-notice")).toHaveCount(0);
   }
 });
@@ -232,7 +250,7 @@ test("a table this dataset has no resources for says WHICH resource is missing",
 
   // A populated node shows rows and therefore NO such sentence.
   expect(await runNode(page, "query", "person")).toBe("ok");
-  expect(await tableRows(page).count()).toBe(ROWS.person);
+  await expectResultRows(page, ROWS.person);
   await expect(page.getByTestId("empty-result-reason")).toHaveCount(0);
 });
 
@@ -309,7 +327,13 @@ test("the concept map is read from the pinned server file", async ({ page }) => 
   expect(await runNode(page, "query", "omop_conceptmap")).toBe("ok");
   expect(requested.length).toBe(readsAfterLoad);
   await expect(line(page)).toHaveText(/^Query omop_conceptmap · \d[\d,]* rows · ran/, { timeout: STEP_TIMEOUT });
-  expect(await tableRows(page).count()).toBeGreaterThan(0);
+  // The capped result PAGES like every other one (owner batch 5, 2026-12-05): the table shows one page
+  // and the pager names all 5,000 — the cap and the page are two different facts.
+  await expect(tableRows(page)).toHaveCount(PAGE_ROWS, { timeout: STEP_TIMEOUT });
+  await expect(page.getByTestId("output-table-range")).toHaveText("1–10 of 5,000");
+  await expect(page.getByTestId("output-table-page")).toHaveText("page 1 of 500");
+  await page.getByTestId("output-table-last").click();
+  await expect(page.getByTestId("output-table-range")).toHaveText("4,991–5,000 of 5,000");
   await expect(page.getByTestId("compose-notice")).toContainText(/first 5000 rows/);
 });
 
@@ -381,7 +405,7 @@ test("a run in flight shows a spinner and the node it is running — for a slow 
   await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: 300_000 });
   await expect(page.getByTestId("compose-spinner")).toHaveAttribute("aria-label", `Running Query ${DEFAULT_NODE}…`, { timeout: STEP_TIMEOUT });
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  await expect(tableRows(page)).toHaveCount(ROWS[DEFAULT_NODE], { timeout: STEP_TIMEOUT });
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
   const slow = await seen();
   expect(slow.running).toContain(`Running Query ${DEFAULT_NODE}…`);
   // No intermediate prose while it ran: neither hedge was ever on screen.
@@ -397,7 +421,7 @@ test("a run in flight shows a spinner and the node it is running — for a slow 
   await row(page, "query", "person").click();
   await expect.poll(async () => Number(await status(page).getAttribute("data-run-seq")), { timeout: STEP_TIMEOUT }).toBeGreaterThan(before);
   expect(await settled(page, "person")).toBe("ok");
-  await expect(tableRows(page)).toHaveCount(ROWS.person, { timeout: STEP_TIMEOUT });
+  await expectResultRows(page, ROWS.person);
   const fast = await seen();
   expect(fast.running, "the fast node never showed the spinner").toContain("Running Query person…");
   expect(fast.prose).toEqual([]);
@@ -415,7 +439,7 @@ test("the concept map is built once per session, and every later node reads the 
   await relayTerminologyMap(page);
   await openExample(page);
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  await expect(tableRows(page)).toHaveCount(ROWS[DEFAULT_NODE], { timeout: STEP_TIMEOUT });
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
   const held = page.getByTestId("compose-session-table-omop_conceptmap");
   await expect(held).toHaveAttribute("data-status", "held");
   await expect(held).toContainText("as a session table");
@@ -423,7 +447,7 @@ test("the concept map is built once per session, and every later node reads the 
 
   // A second node reads the SAME map table: no rebuild, and it says so.
   expect(await runNode(page, "query", "visit_occurrence")).toBe("ok");
-  await expect(tableRows(page)).toHaveCount(ROWS.visit_occurrence, { timeout: STEP_TIMEOUT });
+  await expectResultRows(page, ROWS.visit_occurrence);
   await expect(held).toHaveAttribute("data-status", "reused");
   await expect(held).toContainText("reused for this session");
 });

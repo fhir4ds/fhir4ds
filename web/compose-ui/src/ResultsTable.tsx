@@ -10,7 +10,10 @@
  * changes: the chrome is this component's.
  */
 
+import { useEffect, useState } from "react";
 import { Spinner } from "./Spinner";
+import { PagingBar } from "./PagingBar";
+import { pageOf, rowsOfPage } from "../../shared/compose/paging";
 import { runningLine, type NodeRef } from "../../shared/compose/composeStatus";
 
 interface Props {
@@ -54,6 +57,15 @@ function Cell({ value }: { value: unknown }) {
 }
 
 export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, running = false, runningNode = null, testId = "output-table", cellClassName }: Props) {
+  // The pager (owner batch 5, 2026-12-05): the rows a run returned are ONE result, shown a page at a
+  // time at the same size the app's CQL and measure tables use. A new run (a new `ranAt`) starts at
+  // page 1 — a page 3 of the last node's result means nothing for this one — and a page that no longer
+  // exists (a smaller result) is clamped by `pageOf`.
+  const [page, setPage] = useState(0);
+  useEffect(() => {
+    setPage(0);
+  }, [ranAt]);
+  const view = pageOf(rows.length, page);
   // A run is in flight whose result is NOT the one on screen (`running` is the app's answer to that:
   // `pendingOf` in composeStatus — nothing landed yet, or the rows below belong to another node). The
   // rows on screen are somebody else's answer, so they are cleared and the app's own spinner stands in
@@ -90,26 +102,29 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = n
           )}
         </div>
       ) : (
-        <table className="compose-results results">
-          <thead>
-            <tr>
-              {columns.map((c) => (
-                <th key={c}>{c}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, i) => (
-              <tr key={i}>
+        <>
+          <table className="compose-results results">
+            <thead>
+              <tr>
                 {columns.map((c) => (
-                  <td key={c} className={cellClassName?.(c, row) ?? undefined}>
-                    <Cell value={row[c]} />
-                  </td>
+                  <th key={c}>{c}</th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rowsOfPage(rows, view).map((row, i) => (
+                <tr key={`${view.page}-${i}`} data-row={view.start + i}>
+                  {columns.map((c) => (
+                    <td key={c} className={cellClassName?.(c, row) ?? undefined}>
+                      <Cell value={row[c]} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <PagingBar testId={testId} view={view} rowCount={rows.length} onPage={setPage} />
+        </>
       )}
     </div>
   );

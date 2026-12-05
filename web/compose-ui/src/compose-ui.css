@@ -898,3 +898,48 @@ button.compose-export:hover {
 .compose-run-note {
   margin: 0;
 }
+
+/* The pager under a node's rows (owner batch 5, 2026-12-05): the CQL Cleanroom's own pager grammar
+   (`‹ prev` · `1–10 of 1,461` · `next ›`), in the shared package so both apps page identically. It is
+   sticky to the left edge because the table scrolls horizontally: the controls stay reachable while the
+   columns move. Every control is disabled (not hidden) with one page, so a small result still says
+   `page 1 of 1`. */
+.compose-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--cui-text-muted);
+  border-top: 1px solid var(--cui-border);
+  position: sticky;
+  left: 0;
+}
+
+.compose-pager button {
+  background: var(--cui-bg-panel);
+  color: var(--cui-text);
+  border: 1px solid var(--cui-border);
+  border-radius: 6px;
+  padding: 1px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.compose-pager button:hover:not(:disabled) {
+  border-color: var(--cui-accent);
+}
+
+.compose-pager button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.compose-pager button:focus-visible {
+  outline: 2px solid var(--cui-accent);
+  outline-offset: 1px;
+}
+
+.compose-pager-page {
+  margin-left: auto;
+}

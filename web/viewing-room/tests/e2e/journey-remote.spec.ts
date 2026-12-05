@@ -11,6 +11,7 @@
 import { test, expect } from "@playwright/test";
 // R23: relays the pinned concept-map file ONLY when R23_RELAY_PARQUET=1 (a dev port the server does not allow).
 import { relayTerminologyMap } from "./terminologyServer";
+import { allResultCells, expectResultRows } from "./resultRows";
 test.beforeEach(async ({ page }) => {
   await relayTerminologyMap(page);
 });
@@ -33,7 +34,7 @@ test("journey: OMOP samples load the full Hugging Face datasets by default", asy
   // Default OMOP sample = the raw person reshape over the 25-patient
   // cohort: source ids only, no concept ids yet.
   const table = page.getByTestId("output-table");
-  await expect(table.locator("tbody tr")).toHaveCount(25, { timeout: 120_000 });
+  await expectResultRows(table, 25, 120_000);
   await expect(table).toContainText("person_source_value");
 
   // The person SQLQuery completes it: joined to the map, integer key,
@@ -43,12 +44,10 @@ test("journey: OMOP samples load the full Hugging Face datasets by default", asy
   await expect(
     table.locator("thead th", { hasText: "gender_concept_id" }),
   ).toHaveCount(1, { timeout: 240_000 });
-  await expect(table.locator("tbody tr")).toHaveCount(25, { timeout: 60_000 });
-  const personCells = await table.locator("tbody tr").evaluateAll((rows) =>
-    rows.map((r) =>
-      [...r.querySelectorAll("td")].map((td) => td.textContent?.trim() ?? ""),
-    ),
-  );
+  await expectResultRows(table, 25, 60_000);
+  // The result PAGES (owner batch 5, 2026-12-05): every row, page by page, so the claims below are
+  // about the whole result exactly as they were when the table showed all of it at once.
+  const personCells = await allResultCells(table);
   const heads = await table.locator("thead th").evaluateAll((ths) =>
     ths.map((t) => t.textContent?.trim() ?? ""),
   );
@@ -73,17 +72,13 @@ test("journey: OMOP samples load the full Hugging Face datasets by default", asy
   await expect(table.locator("thead th", { hasText: "drug_concept_id" })).toHaveCount(1, {
     timeout: 240_000,
   });
-  await expect(table.locator("tbody tr")).toHaveCount(1461, { timeout: 240_000 });
+  await expectResultRows(table, 1461, 240_000);
   const medHeads = await table.locator("thead th").evaluateAll((ths) =>
     ths.map((t) => t.textContent?.trim() ?? ""),
   );
   const medIdIdx = medHeads.indexOf("person_id");
   const conceptIdx2 = medHeads.indexOf("drug_concept_id");
-  const meds = await table.locator("tbody tr").evaluateAll((rows) =>
-    rows.map((r) =>
-      [...r.querySelectorAll("td")].map((td) => td.textContent?.trim() ?? ""),
-    ),
-  );
+  const meds = await allResultCells(table);
   // Every drug concept resolves through the single ConceptMap (RxNorm + CVX).
   expect(meds.filter((c) => c[conceptIdx2] && c[conceptIdx2] !== "0").length).toBe(1461);
   // ... and every person_id is one of the person rows (the FK holds).

@@ -1,9 +1,14 @@
 /**
  * The "Analytics on FHIR Demo" workspace (owner batch 4, release 0.0.28): ONE bundled example holding
  * the CMS125 workspace (its 10 libraries, its Measure, its 32 value sets, its 66 test cases) AND every
- * OMOP CDM table the fhir4ds mapping produces (14 Views + 10 Queries, `omop_conceptmap` among them,
+ * OMOP CDM table the fhir4ds mapping produces (13 Views + 10 Queries, `omop_conceptmap` among them,
  * reading the pinned terminology-server map) — over the CMS125 test data the package already carries.
  * Nothing is fetched: unlike `omop-workspace` this example declares no `remoteData`.
+ *
+ * It carries NO `dataset_conceptmap` View and its map has no dataset supplement (owner batch 5,
+ * 2026-12-05): the CMS125 package holds no ConceptMap resource, so that View could only ever answer 0
+ * rows, and it read as if the concept ids depended on it. The map is `omop_conceptmap` in the QUERIES
+ * group: the pinned AthenA file plus the FHIR-vocabulary anchors, so the concept-id columns populate.
  *
  * What these journeys promise, in the owner's words:
  *
@@ -32,6 +37,8 @@ const LABEL = "Analytics on FHIR Demo";
 /** The node the example opens on, and the rows it answers on this dataset (the measure's 66 reports). */
 const DEFAULT_NODE = "MeasureReportPopulations";
 const DEFAULT_ROWS = 66;
+/** A node's result pages at the app's own page size (RESULT_PAGE_SIZE), so the table shows this many. */
+const PAGE_ROWS = 10;
 /**
  * Row counts per OMOP table on the CMS125 test data (measured 2026-12-04 in chromium through the relay;
  * the zeros are honest answers, not errors — each says why in the results area).
@@ -47,9 +54,8 @@ const OMOP_ROWS: Record<string, number> = {
   observation: 15,
   death: 0,
 };
-/** The OMOP nodes of the canvas: 14 Views (the ConceptMap one labelled `dataset_conceptmap`) + 10 Queries. */
+/** The OMOP nodes of the canvas: 13 Views + 10 Queries. There is no `dataset_conceptmap` node. */
 const OMOP_VIEWS = [
-  "dataset_conceptmap",
   "person_source",
   "visit_occurrence_source",
   "condition_occurrence_source",
@@ -104,7 +110,7 @@ async function openExample(page: Page, url = `/?example=${EXAMPLE}`): Promise<vo
 test("the demo loads as one workspace: the CMS125 measure side and every OMOP table", async ({ page }) => {
   await openExample(page);
   // The load's own note names BOTH halves: the libraries AND the Views and Queries.
-  await expect(note(page)).toContainText("10 libraries, 25 Views and Queries, 206 test resources");
+  await expect(note(page)).toContainText("10 libraries, 24 Views and Queries, 206 test resources");
 
   // The registry label a person reads (File ▸ Recent Workspaces).
   await page.getByTestId("file-menu").click();
@@ -127,16 +133,20 @@ test("the demo loads as one workspace: the CMS125 measure side and every OMOP ta
   await expect(sectionCount(page, "tests")).toHaveText("206");
   await expect(page.getByTestId("dataset-tree")).toBeVisible();
 
-  // The canvas: 25 nodes — the measure's own View, 14 OMOP Views, 10 OMOP Queries.
+  // The canvas: 24 nodes — the measure's own View, 13 OMOP Views, 10 OMOP Queries.
   await openDrawer(page, "views");
   for (const label of OMOP_VIEWS) await expect(row(page, "view", label)).toHaveCount(1);
   for (const label of OMOP_QUERIES) await expect(row(page, "query", label)).toHaveCount(1);
   await expect(row(page, "view", DEFAULT_NODE)).toHaveCount(1);
+  // The dataset's own ConceptMap is NOT a node here — the map is the Query (and only the Query).
+  await expect(row(page, "view", "dataset_conceptmap")).toHaveCount(0);
 
   // …and it OPENS on the default node, whose rows are on this data (not 0, not an error).
   await expect(status(page)).toHaveAttribute("data-target", DEFAULT_NODE, { timeout: STEP_TIMEOUT });
   await expect(line(page)).toContainText(`View ${DEFAULT_NODE} · ${DEFAULT_ROWS} rows · ran`, { timeout: STEP_TIMEOUT });
-  await expect(tableRows(page)).toHaveCount(DEFAULT_ROWS, { timeout: STEP_TIMEOUT });
+  // The result PAGES at the app's page size (owner batch 5): 10 rows here, and the pager names all 66.
+  await expect(tableRows(page)).toHaveCount(PAGE_ROWS, { timeout: STEP_TIMEOUT });
+  await expect(page.getByTestId("output-table-range")).toHaveText(`1–${PAGE_ROWS} of ${DEFAULT_ROWS}`);
   await expect(page.getByTestId("compose-notice")).toHaveCount(0);
 });
 
@@ -152,6 +162,7 @@ test("a zero-row OMOP table says WHY it has no rows on this data", async ({ page
   await expect(reason).toContainText("no DeviceUsage resource (0 loaded)", { timeout: STEP_TIMEOUT });
   await expect(reason).toContainText("device_exposure answers no rows");
   await expect(page.getByTestId("compose-notice")).toHaveCount(0);
+
 });
 
 test("an OMOP table over the CMS125 data answers rows (the concept map from the pinned server)", async ({ page }) => {
@@ -167,10 +178,95 @@ test("an OMOP table over the CMS125 data answers rows (the concept map from the 
   await row(page, "query", "person").click();
   await expect(status(page)).toHaveAttribute("data-target", "person", { timeout: STEP_TIMEOUT });
   await expect(line(page)).toContainText(`Query person · ${OMOP_ROWS.person} rows · ran`, { timeout: STEP_TIMEOUT });
-  await expect(tableRows(page)).toHaveCount(OMOP_ROWS.person, { timeout: STEP_TIMEOUT });
+  await expect(tableRows(page)).toHaveCount(PAGE_ROWS, { timeout: STEP_TIMEOUT });
+  await expect(page.getByTestId("output-table-range")).toHaveText(`1–${PAGE_ROWS} of ${OMOP_ROWS.person}`);
 
   // The map Query itself reads the PINNED release, and says the result was capped (3.3 M rows).
   await row(page, "query", "omop_conceptmap").click();
   await expect(status(page)).toHaveAttribute("data-target", "omop_conceptmap", { timeout: STEP_TIMEOUT });
   await expect(page.getByTestId("compose-notice")).toContainText("rows_truncated", { timeout: STEP_TIMEOUT });
+});
+
+/**
+ * Owner batch 5, 2026-12-05: "it looks like the dataset_conceptmap has no results and as a result none
+ * of the concept id columns populate in the queries."
+ *
+ * The concept ids DO populate, and they populate from the ONE concept-map node this canvas has:
+ * `omop_conceptmap` in the Queries group — the pinned AthenA map plus the FHIR-vocabulary anchors
+ * (gender, encounter class, condition category) that no AthenA source-code map can express. The CMS125
+ * package holds no ConceptMap resource, so the canvas ships no `dataset_conceptmap` View at all (it could
+ * only ever answer 0 rows) and the map carries no dataset supplement.
+ */
+test("the concept ids populate from the one concept map — person, encounter class and condition category", async ({ page }) => {
+  const mapReachable = await page
+    .request.get(PIN.file_url, { headers: { Range: "bytes=0-0" }, timeout: 30_000 })
+    .then((r) => r.ok() || r.status() === 206)
+    .catch(() => false);
+  test.skip(!mapReachable, `terminology server unreachable: ${PIN.file_url} did not answer`);
+  await relayTerminologyMap(page);
+  await openExample(page);
+  await expect(line(page)).toContainText("ran", { timeout: STEP_TIMEOUT });
+  await openDrawer(page, "views");
+
+  /** Open one node and wait for ITS settled run (the status element names the node and says it is done). */
+  const runNode = async (label: string): Promise<"ok" | "failed"> => {
+    await row(page, "query", label).click();
+    await expect
+      .poll(
+        async () => {
+          const el = status(page);
+          return [await el.getAttribute("data-target"), await el.getAttribute("data-pending"), await el.getAttribute("data-status")].join("|");
+        },
+        { timeout: STEP_TIMEOUT },
+      )
+      .toBe(`${label}|false|ok`);
+    return "ok";
+  };
+
+  /** The first page's values of one column, by that column's own header index. */
+  const column = async (label: string, name: string): Promise<string[]> => {
+    const index = (await page.getByTestId("output-table").locator("thead th").allInnerTexts()).indexOf(name);
+    expect(index, `${label} has no column ${name}`).toBeGreaterThanOrEqual(0);
+    return page
+      .getByTestId("output-table")
+      .locator(`tbody tr td:nth-child(${index + 1})`)
+      .allInnerTexts();
+  };
+
+  // person: the FHIR gender resolves to the OMOP standard concept, not 0.
+  expect(await runNode("person")).toBe("ok");
+  await expect(line(page)).toContainText(`Query person · ${OMOP_ROWS.person} rows · ran`, { timeout: STEP_TIMEOUT });
+  const genders = await column("person", "gender_concept_id");
+  expect(genders).toHaveLength(PAGE_ROWS);
+  expect(new Set(genders).size).toBeGreaterThan(0);
+  for (const value of genders) expect(["8507", "8532"]).toContain(value.trim());
+
+  // visit_occurrence: encounter class AMB → 9202.
+  expect(await runNode("visit_occurrence")).toBe("ok");
+  await expect(line(page)).toContainText(`Query visit_occurrence · ${OMOP_ROWS.visit_occurrence} rows · ran`, { timeout: STEP_TIMEOUT });
+  for (const value of await column("visit_occurrence", "visit_concept_id")) expect(value.trim()).toBe("9202");
+
+  // condition_occurrence: the SNOMED code from the server map, the category from the anchors.
+  expect(await runNode("condition_occurrence")).toBe("ok");
+  await expect(line(page)).toContainText(`Query condition_occurrence · ${OMOP_ROWS.condition_occurrence} rows · ran`, { timeout: STEP_TIMEOUT });
+  const conditions = await column("condition_occurrence", "condition_concept_id");
+  for (const value of conditions) expect(Number(value)).toBeGreaterThan(0);
+  for (const value of await column("condition_occurrence", "condition_type_concept_id")) {
+    expect(["38000245", "43542353"]).toContain(value.trim());
+  }
+
+  // A map-joined table that answers 0 rows never blames the ConceptMap it does not need (owner batch 5,
+  // 2026-12-05): the concept map is the server-backed QUERY, so `measurement` reports what it READ, not a
+  // missing resource a dataset supplement would have provided.
+  expect(await runNode("measurement")).toBe("ok");
+  await expect(line(page)).toContainText("Query measurement · 0 rows · ran", { timeout: STEP_TIMEOUT });
+  const measurementReason = page.getByTestId("empty-result-reason");
+  await expect(measurementReason).toContainText("read Observation 15 and no row matched", { timeout: STEP_TIMEOUT });
+  await expect(measurementReason).not.toContainText("ConceptMap");
+
+  // And the map itself is the only concept-map node: the QUERY, with the whole result paged.
+  await expect(row(page, "view", "dataset_conceptmap")).toHaveCount(0);
+  await row(page, "query", "omop_conceptmap").click();
+  await expect(status(page)).toHaveAttribute("data-target", "omop_conceptmap", { timeout: STEP_TIMEOUT });
+  await expect(page.getByTestId("output-table-range")).toHaveText("1–10 of 5,000", { timeout: STEP_TIMEOUT });
 });

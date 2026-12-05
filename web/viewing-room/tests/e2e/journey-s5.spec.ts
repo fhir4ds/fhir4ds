@@ -9,6 +9,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { expectResultRows } from "./resultRows";
 
 test("journey: default sample is the reference playground's patient set", async ({ page }) => {
   await page.goto("/?data=local");
@@ -17,7 +18,7 @@ test("journey: default sample is the reference playground's patient set", async 
   // The reference bundles 25 Synthea patients; the default VD (reference's
   // own) yields one row per name (35). Pin the Bechtelar572 maiden name.
   const table = page.getByTestId("output-table");
-  await expect(table.locator("tbody tr")).toHaveCount(35, { timeout: 60_000 });
+  await expectResultRows(table, 35, 60_000);
   await expect(table).toContainText("Bechtelar572");
   await expect(table).toContainText("Cole117");
   // Reference VD columns: id / birthDate / last_name / first_name.
@@ -29,7 +30,7 @@ test("journey: editing the VD recalcs automatically — no button press", async 
   await page.goto("/?data=local");
   await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 120_000 });
   const table = page.getByTestId("output-table");
-  await expect(table.locator("tbody tr")).toHaveCount(35, { timeout: 60_000 });
+  await expectResultRows(table, 35, 60_000);
 
   // Change the VD to a single-column view; WITHOUT clicking Run, the output
   // updates after the debounce.
@@ -43,7 +44,7 @@ test("journey: editing the VD recalcs automatically — no button press", async 
     );
   });
   await expect(table.locator("thead th")).toHaveText(["id"], { timeout: 15_000 });
-  await expect(table.locator("tbody tr")).toHaveCount(25, { timeout: 15_000 });
+  await expectResultRows(table, 25, 15_000);
 
   // Rapid multi-edits collapse to the final state only: type a sequence of
   // changes quickly, then assert ONLY the last one's result.
@@ -55,13 +56,13 @@ test("journey: editing the VD recalcs automatically — no button press", async 
     }, col);
   }
   await expect(table.locator("thead th")).toHaveText(["id"], { timeout: 15_000 });
-  await expect(table.locator("tbody tr")).toHaveCount(25, { timeout: 15_000 });
+  await expectResultRows(table, 25, 15_000);
 });
 
 test("journey: Browse tab groups resources by type and highlights the VD target", async ({ page }) => {
   await page.goto("/?data=local");
   await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 120_000 });
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35, { timeout: 60_000 });
+  await expectResultRows(page.getByTestId("output-table"), 35, 60_000);
 
   // Switch to Browse: resources grouped by type.
   await page.getByRole("tab", { name: "Browse" }).click();

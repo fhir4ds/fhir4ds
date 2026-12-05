@@ -10,6 +10,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { expectResultRows } from "./resultRows";
 
 test("journey: the app opens on the Browse tab with resources grouped, no clicks", async ({ page }) => {
   await page.goto("/?data=local");
@@ -37,11 +38,11 @@ test("journey: no Run button — auto-recalc is the only run path", async ({ pag
 
   // Output still renders (auto-run on load) and edits still recalc.
   const table = page.getByTestId("output-table");
-  await expect(table.locator("tbody tr")).toHaveCount(35, { timeout: 60_000 });
+  await expectResultRows(table, 35, 60_000);
   await page.evaluate(() => {
     (window as any).__vrVdEditor.setValue(
       JSON.stringify({ resource: "Patient", select: [{ column: [{ name: "id", path: "id" }] }] }, null, 2),
     );
   });
-  await expect(table.locator("tbody tr")).toHaveCount(25, { timeout: 15_000 });
+  await expectResultRows(table, 25, 15_000);
 });

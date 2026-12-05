@@ -99,6 +99,28 @@ const renameView = (page: Page, label: string, to: string) => renameNode(page, "
 const tableRows = (page: Page) => page.getByTestId("output-table").locator("tbody tr");
 
 /**
+ * A node's result is PAGED (owner batch 5, 2026-12-05 — "make the view/query results pagable like the
+ * other section results"). The table shows ONE page (`RESULT_PAGE_SIZE` = 10, the same size the CQL and
+ * measure tables page at) and the pager names the WHOLE result, so a truncated result can never read as
+ * a small one: every assertion below checks both the page and the total.
+ */
+const RESULTS_PER_PAGE = 10;
+const resultRange = (page: Page) => page.getByTestId("output-table-range");
+/** How many rows the result HAS — the pager's own total, never the page's row count. */
+async function resultTotal(page: Page): Promise<number> {
+  const text = (await resultRange(page).textContent()) ?? "";
+  const match = /of ([\d,]+)\s*$/.exec(text.trim());
+  return Number((match?.[1] ?? "0").replace(/,/g, ""));
+}
+async function expectResultRows(page: Page, total: number): Promise<void> {
+  const shown = Math.min(total, RESULTS_PER_PAGE);
+  await expect(tableRows(page)).toHaveCount(shown, { timeout: STEP_TIMEOUT });
+  await expect(resultRange(page)).toHaveText(`${total === 0 ? "0" : `1–${shown}`} of ${total.toLocaleString("en-US")}`, {
+    timeout: STEP_TIMEOUT,
+  });
+}
+
+/**
  * T4c (R21/R24): the MAIN area is the SHARED pane (`@fhir4ds/compose-ui`) — its editors are Monaco,
  * not a textarea — so a journey types through the pane's own `editorState` hooks, which the app
  * publishes: `__crComposeEditors` (keyed `node:<i>` for a node's own editor, `node:<i>:json` for a
@@ -764,11 +786,11 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect.poll(async () => status(page, "execute"), { timeout: STEP_TIMEOUT }).toBe("ok");
     expect(await status(page, "generate")).toBe("ok");
     expect(await status(page, "create")).toBe("ok");
-    await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+    await expectResultRows(page, 66);
     const header = (await page.getByTestId("output-table").locator("thead").innerText()).replace(/\s+/g, " ");
     for (const column of ["patient_id", "initial_population", "denominator", "numerator", "birth_date", "gender"]) expect(header).toContain(column);
     const ids = await page.getByTestId("output-table").locator("tbody tr td:first-child").allInnerTexts();
-    expect(new Set(ids).size).toBe(66);
+    expect(new Set(ids).size).toBe(ids.length);
     await expect(report(page)).toContainText("First run");
     await expect(report(page)).toContainText("planner calls: 1");
     await expect(report(page)).toContainText("CREATE statements: 2");
@@ -780,7 +802,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(report(page)).toContainText("2 reused");
     await expect(report(page)).toContainText("planner calls: 0");
     await expect(report(page)).toContainText("CREATE statements: 0");
-    await expect(tableRows(page)).toHaveCount(66);
+    await expectResultRows(page, 66);
   });
 
   test("17: with auto-recalc off, the Run button publishes the measure's MeasureReports — +SQL runs instead of saying none exist", async ({ page }) => {
@@ -821,7 +843,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     expect(await status(page, "generate")).toBe("ok");
     expect(await status(page, "create")).toBe("ok");
     await expect(noticeRow(page, "measure_reports_missing")).toHaveCount(0);
-    await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+    await expectResultRows(page, 66);
   });
 
   test("18: with auto-recalc on, the MeasureReports are the Run button's — edit CQL, Run, +SQL shows no stale banner", async ({ page }) => {
@@ -879,7 +901,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect.poll(async () => status(page, "execute"), { timeout: STEP_TIMEOUT }).toBe("ok");
     await expect(noticeRow(page, "measure_reports_stale")).toHaveCount(0);
     await expect(noticeRow(page, "measure_reports_missing")).toHaveCount(0);
-    await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+    await expectResultRows(page, 66);
     // The heartbeat DID ask to re-evaluate after the edit (recalc is on); it
     // was held back, so nothing but Run could have produced these reports.
     expect(await page.evaluate(() => (window as any).__heartbeatGate.evaluateLibrary as number)).toBeGreaterThanOrEqual(2);
@@ -971,7 +993,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     const header = (await page.getByTestId("output-table").locator("thead").innerText()).split(/\s+/).filter(Boolean);
     expect(header).toEqual(["patient_id", "patient_ref", "family", "birth_date", "gender"]);
     expect(header).not.toContain("initial_population");
-    const count = await tableRows(page).count();
+    const count = await resultTotal(page);
     expect(count).toBeGreaterThan(0);
     await expect(line(page)).toHaveText(new RegExp(`^View patients · ${count} rows · ran [\\d.]+ s$`));
     await expect(runLine(page)).toHaveAttribute("data-target", "patients");
@@ -984,7 +1006,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
 
     // Back on the entry Query's tab: the joined report, one row per MeasureReport.
     expect(await runOn(page, "sql")).toBe("ok");
-    await expect(tableRows(page)).toHaveCount(reported, { timeout: STEP_TIMEOUT });
+    await expectResultRows(page, reported);
     await expect(line(page)).toHaveText(new RegExp(`^Query ${ENTRY} · ${reported} rows · ran [\\d.]+ s$`));
   });
 
@@ -995,7 +1017,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(noticeRow(page, "measure_reports_stale")).toHaveCount(0);
 
     expect(await runOn(page, "reports")).toBe("ok");
-    await expect(tableRows(page)).toHaveCount((await reportsCount(page))!, { timeout: STEP_TIMEOUT });
+    await expectResultRows(page, (await reportsCount(page))!);
     await expect(runLine(page)).toHaveAttribute("data-target", "reports");
     await expect(noticeRow(page, "measure_reports_stale")).toHaveCount(0);
 
@@ -1042,7 +1064,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     expect(await runOn(page, "sql")).toBe("ok");
-    const goodRows = await tableRows(page).count();
+    const goodRows = await resultTotal(page);
 
     // Break the view the tab is on: a column type FHIR does not have.
     await tab(page, "patients").click();
@@ -1061,7 +1083,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     expect(await status(page, "execute")).toBe("not_run");
     // The footer says whose the rows are; the table is where it was, with its last good rows.
     await page.getByTestId("console-tab-results").click();
-    await expect(tableRows(page)).toHaveCount(goodRows);
+    await expectResultRows(page, goodRows);
   });
 
   test("24: a label the rules refuse is named at the input and never reaches a run — the node I am on keeps its name (CR-24, reworded for the canvas)", async ({ page }) => {
@@ -1097,7 +1119,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await addComposition(page);
     expect(await runOn(page, "sql")).toBe("ok");
     const reported = (await reportsCount(page)) as number;
-    await expect(tableRows(page)).toHaveCount(reported, { timeout: STEP_TIMEOUT });
+    await expectResultRows(page, reported);
     await expect(line(page)).not.toContainText("last successful run");
 
     // Break a VIEW; its run fails, and the table still shows the Query's rows.
@@ -1106,7 +1128,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     patients.select[0].column.push({ name: "nope", path: "id", type: "not-a-fhir-type" });
     expect(await nextRun(page, () => setActiveEditorText(page, JSON.stringify(patients, null, 2)))).toBe("failed");
     await page.getByTestId("console-tab-results").click();
-    await expect(tableRows(page)).toHaveCount(reported);
+    await expectResultRows(page, reported);
     // One place, the footer: the failure, then whose the rows are.
     await expect(page.getByTestId("compose-stale-rows")).toHaveCount(0);
     await expect(line(page)).toHaveText(`View patients could not run. The table shows ${reported} rows from the last successful run of Query ${ENTRY}.`);
@@ -1140,7 +1162,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await addComposition(page);
     expect(await runOn(page, "sql")).toBe("ok");
     const reported = (await reportsCount(page)) as number;
-    await expect(tableRows(page)).toHaveCount(reported, { timeout: STEP_TIMEOUT });
+    await expectResultRows(page, reported);
     await reveal(page);
     await expect(page.getByTestId("compose-step-execute")).toHaveText(new RegExp(`^③ Execute — ok · ${reported} rows · Query ${ENTRY}$`));
 
@@ -1159,7 +1181,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(report(page)).toContainText("planner calls: 0");
     // The last good rows stay, labelled as the previous run's.
     await page.getByTestId("console-tab-results").click();
-    await expect(tableRows(page)).toHaveCount(reported);
+    await expectResultRows(page, reported);
     await expect(page.getByTestId("compose-stale-rows")).toHaveCount(0);
   });
 
@@ -1937,7 +1959,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await addComposition(page);
     expect(await runOn(page, "sql")).toBe("ok");
     const reported = (await reportsCount(page)) as number;
-    await expect(tableRows(page)).toHaveCount(reported, { timeout: STEP_TIMEOUT });
+    await expectResultRows(page, reported);
 
     // A SUCCESSFUL run: the header names this run, the statement is this run's.
     await revealSql(page);
@@ -2339,7 +2361,8 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
       .poll(
         async () => {
           const ids = await page.getByTestId("output-table").locator("tbody tr td:first-child").allInnerTexts();
-          return ids.length === 66 && ids.every((id) => /^Patient\//.test(id));
+          const range = await page.getByTestId("output-table-range").textContent();
+          return ids.length > 0 && ids.every((id) => /^Patient\//.test(id)) && /of 66$/.test((range ?? "").trim());
         },
         { timeout: STEP_TIMEOUT },
       )
@@ -2457,7 +2480,10 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
         }
         const status = document.querySelector('[data-testid="compose-status"]');
         once(flash.seqs, status?.getAttribute("data-run-seq") ?? "");
-        const rows = document.querySelectorAll('[data-testid="output-table"] tbody tr').length;
+        // The result's SIZE is the pager's total (owner batch 5, 2026-12-05: the table shows ONE page,
+        // `1–10 of 66`); reading `tbody tr` would measure the page, not the answer.
+        const range = document.querySelector('[data-testid="output-table-range"]')?.textContent ?? "";
+        const rows = Number(/of ([\d,]+)\s*$/.exec(range.trim())?.[1]?.replace(/,/g, "") ?? 0);
         if (flash.rowCounts.at(-1) !== rows) flash.rowCounts.push(rows);
       };
       const start = () => {
@@ -2475,7 +2501,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await page.click('[data-testid="cell-view-toggle"]');
     await openViewsDrawer(page);
     await tab(page, "MeasureReportPopulations").click();
-    await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+    await expectResultRows(page, 66);
     await page.waitForTimeout(3_000);
 
     const flash = await page.evaluate(() => (window as unknown as { __loadFlash: { alerts: string[]; notices: string[]; seqs: string[]; rowCounts: number[] } }).__loadFlash);
@@ -2599,7 +2625,14 @@ test("57: a load settles ONE result — the console never shows the measure's ro
       const panel = document.querySelector('[data-testid="console-panel-results"]');
       const evalTable = panel?.querySelector('[data-testid="results-table"]') ?? null;
       const nodeTable = document.querySelector('[data-testid="console-node-results"] [data-testid="output-table"]') ?? null;
-      const rows = (el: Element | null) => (el ? el.querySelectorAll("tbody tr").length : null);
+      // A node's result PAGES (owner batch 5, 2026-12-05): its SIZE is the pager's total (`1–10 of 62`),
+      // never the page's row count. The CQL results table has no such pager here, so it falls back.
+      const rows = (el: Element | null) => {
+        if (!el) return null;
+        const range = el.querySelector('[data-testid="output-table-range"]')?.textContent ?? "";
+        const total = /of ([\d,]+)\s*$/.exec(range.trim())?.[1];
+        return total ? Number(total.replace(/,/g, "")) : el.querySelectorAll("tbody tr").length;
+      };
       const record = {
         at: Math.round(performance.now() - t0),
         evalRows: rows(evalTable),
@@ -2624,7 +2657,7 @@ test("57: a load settles ONE result — the console never shows the measure's ro
   await page.waitForFunction(() => (document.querySelector(".status-note")?.textContent ?? "").includes("loaded example"), undefined, { timeout: 90_000 });
   await openViewsDrawer(page);
   await tab(page, "MeasureReportPopulations").click();
-  await expect(tableRows(page)).toHaveCount(66, { timeout: STEP_TIMEOUT });
+  await expectResultRows(page, 66);
   await page.waitForTimeout(1_000);
   // Everything from HERE on is the load under test: a second example, with the View open.
   await page.evaluate(() => {
@@ -2633,7 +2666,7 @@ test("57: a load settles ONE result — the console never shows the measure's ro
   await page.click('[data-testid="file-menu"]');
   await page.hover('[data-testid="file-recent"]');
   await page.click('[data-testid="example-workspace-cms69-workspace"]');
-  await expect(tableRows(page)).toHaveCount(62, { timeout: STEP_TIMEOUT });
+  await expectResultRows(page, 62);
   await page.waitForTimeout(3_000);
 
   type LoadState = { at: number; evalRows: number | null; nodeRows: number | null; line: string | null; note: string | null };
@@ -2655,4 +2688,141 @@ test("57: a load settles ONE result — the console never shows the measure's ro
   expect(settlements.length, `more than one settled result after the load (${settlements.map((s) => `${s.at}ms:${s.nodeRows}`).join(", ")}):\n${timeline}`).toBe(1);
   // 3) And the node owns the console, named by its own status line.
   expect(settled[settled.length - 1].line, `the settled status line:\n${timeline}`).toMatch(/^View MeasureReportPopulations · 62 rows · ran [\d.]+ s$/);
+});
+
+/* ---------------------------------------------------------------- paging (owner batch 5, 2026-12-05) -- */
+
+/**
+ * Owner, 2026-12-05: "can you make the view/query results pagable like the other section results?"
+ *
+ * A node's result used to show every row it returned (up to the composer's 5,000-row cap) in one table,
+ * while the CQL evaluation and the measure tables paged at `RESULT_PAGE_SIZE`. It pages now: the SAME
+ * control, the same page size (one const, `web/shared/compose/paging.ts`), prev/next AND first/last,
+ * the keyboard, and a pager line that names the whole result (`1–10 of 1,461` · `page 1 of 147`).
+ *
+ * The rows are the QUERY's own (`SELECT … FROM range(1461)`), so these journeys need no dataset, no
+ * concept map and no network: what is under test is the pager, not the mapping.
+ */
+test.describe("SQLQuery composition — a node's results page like every other table", () => {
+  const LARGE = "many_rows";
+  /** A Query of exactly `n` rows, added through the pane's document hook (no dependency to build). */
+  /**
+   * Open one of the added Queries and WAIT for its own settled run (the status element names the node,
+   * says no run is pending, and carries the settled status) — a run that was in flight when the click
+   * landed is never mistaken for this node's answer.
+   */
+  async function openQuery(page: Page, label: string): Promise<void> {
+    await page.getByTestId(`sqlquery-tab-query-${label}`).click();
+    await expect
+      .poll(
+        async () => {
+          const el = page.getByTestId("compose-status");
+          return [await el.getAttribute("data-target"), await el.getAttribute("data-pending"), await el.getAttribute("data-status")].join("|");
+        },
+        { timeout: STEP_TIMEOUT },
+      )
+      .toBe(`${label}|false|ok`);
+  }
+
+  async function addRowQuery(page: Page, label: string, n: number): Promise<void> {
+    await page.evaluate(
+      ({ label, n }) => {
+        const w = window as unknown as { __crComposeDocument?: () => string; __crComposeSetDocument?: (next: string) => void };
+        if (!w.__crComposeDocument || !w.__crComposeSetDocument) throw new Error("the pane has not published its document hooks");
+        type Node = { kind: string; label: string };
+        const doc = JSON.parse(w.__crComposeDocument()) as { nodes: Node[] };
+        if (!doc.nodes.some((node) => node.label === label)) {
+          doc.nodes.push({
+            kind: "query",
+            label,
+            resource: `https://example.org/SQLQuery/${label}`,
+            sql: `SELECT i AS n, 'row ' || i AS label FROM range(1, ${n + 1}) AS t(i)`,
+            dependsOn: [],
+          } as Node);
+        }
+        w.__crComposeSetDocument(`${JSON.stringify(doc, null, 2)}\n`);
+      },
+      { label, n },
+    );
+    await expect(page.getByTestId(`sqlquery-tab-query-${label}`)).toBeVisible({ timeout: 15_000 });
+    await openQuery(page, label);
+  }
+
+  test("58: a 1,461-row result pages — page 1 → next → last, with the pager naming the whole result", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    await addRowQuery(page, LARGE, 1461);
+
+    // Page 1: ten rows, and the pager names all 1,461 (the row COUNT is never the page's).
+    await expect(tableRows(page)).toHaveCount(RESULTS_PER_PAGE, { timeout: STEP_TIMEOUT });
+    await expect(resultRange(page)).toHaveText("1–10 of 1,461");
+    await expect(page.getByTestId("output-table-page")).toHaveText("page 1 of 147");
+    await expect(page.getByTestId("output-table-prev")).toBeDisabled();
+    await expect(page.getByTestId("output-table-first")).toBeDisabled();
+    await expect(page.getByTestId("output-table-next")).toBeEnabled();
+
+    // NEXT: the second page's rows, in order.
+    await page.getByTestId("output-table-next").click();
+    await expect(resultRange(page)).toHaveText("11–20 of 1,461");
+    await expect(page.getByTestId("output-table-page")).toHaveText("page 2 of 147");
+    await expect(page.getByTestId("output-table").locator("tbody tr td:first-child").first()).toHaveText("11");
+    await expect(page.getByTestId("output-table-prev")).toBeEnabled();
+
+    // LAST: the partial final page, and next/last are disabled there.
+    await page.getByTestId("output-table-last").click();
+    // 147 pages: the last one holds the single remaining row (146 pages of ten, then row 1,461).
+    await expect(resultRange(page)).toHaveText("1,461–1,461 of 1,461");
+    await expect(page.getByTestId("output-table-page")).toHaveText("page 147 of 147");
+    await expect(tableRows(page)).toHaveCount(1, { timeout: STEP_TIMEOUT });
+    await expect(page.getByTestId("output-table-next")).toBeDisabled();
+    await expect(page.getByTestId("output-table-last")).toBeDisabled();
+
+    // …and back to the first page.
+    await page.getByTestId("output-table-first").click();
+    await expect(resultRange(page)).toHaveText("1–10 of 1,461");
+    await expect(page.getByTestId("output-table-first")).toBeDisabled();
+  });
+
+  test("59: the pager is keyboard operable — End, Home and the arrows move the page from the pager itself", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    await addRowQuery(page, LARGE, 1461);
+
+    await page.getByTestId("output-table-next").focus();
+    await page.keyboard.press("End");
+    await expect(resultRange(page)).toHaveText("1,461–1,461 of 1,461");
+    await page.keyboard.press("Home");
+    await expect(resultRange(page)).toHaveText("1–10 of 1,461");
+    await page.keyboard.press("ArrowRight");
+    await expect(resultRange(page)).toHaveText("11–20 of 1,461");
+    await page.keyboard.press("ArrowLeft");
+    await expect(resultRange(page)).toHaveText("1–10 of 1,461");
+    // The buttons are ordinary buttons: focus + Enter/Space page too.
+    await page.getByTestId("output-table-next").focus();
+    await page.keyboard.press("Enter");
+    await expect(resultRange(page)).toHaveText("11–20 of 1,461");
+    await page.keyboard.press("Space");
+    await expect(resultRange(page)).toHaveText("21–30 of 1,461");
+  });
+
+  test("60: a small result is ONE page, and the pager says so with every control disabled", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    await addRowQuery(page, "few_rows", 8);
+
+    await expect(tableRows(page)).toHaveCount(8, { timeout: STEP_TIMEOUT });
+    await expect(resultRange(page)).toHaveText("1–8 of 8");
+    await expect(page.getByTestId("output-table-page")).toHaveText("page 1 of 1");
+    for (const control of ["first", "prev", "next", "last"]) {
+      await expect(page.getByTestId(`output-table-${control}`)).toBeDisabled();
+    }
+    // The ROW-COUNT line still states the result's size (it is not the page's count).
+    await expect(page.getByTestId("output-table").locator(".compose-row-count")).toHaveText("8 rows");
+    // A new run starts at page 1: page through the big result, switch back to the small one.
+    await addRowQuery(page, LARGE, 1461);
+    await page.getByTestId("output-table-last").click();
+    await expect(resultRange(page)).toHaveText("1,461–1,461 of 1,461");
+    await openQuery(page, "few_rows");
+    await expect(resultRange(page)).toHaveText("1–8 of 8");
+  });
 });

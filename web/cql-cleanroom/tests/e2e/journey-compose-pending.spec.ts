@@ -153,7 +153,9 @@ async function openTwoNodeWorkspace(page: Page): Promise<void> {
   await page.getByTestId(`sqlquery-tab-query-${ENTRY}`).click();
   await expect(page.getByTestId("compose-status")).toHaveAttribute("data-target", ENTRY, { timeout: STEP_TIMEOUT });
   await expect(page.getByTestId("compose-status-line")).toContainText("ran", { timeout: STEP_TIMEOUT });
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(66, { timeout: STEP_TIMEOUT });
+  // 66 rows, PAGED (owner batch 5, 2026-12-05): page 1 shows the first 10, the pager names all 66.
+  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(10, { timeout: STEP_TIMEOUT });
+  await expect(page.getByTestId("output-table-range")).toHaveText("1–10 of 66", { timeout: STEP_TIMEOUT });
 }
 
 test("switching nodes never shows the previous node's status line", async ({ page }) => {

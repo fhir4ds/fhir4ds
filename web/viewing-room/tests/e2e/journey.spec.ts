@@ -6,6 +6,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { expectResultRows } from "./resultRows";
 
 test("journey: default sample boots, auto-runs, and renders patient rows", async ({ page }) => {
   await page.goto("/?data=local");
@@ -25,7 +26,7 @@ test("journey: default sample boots, auto-runs, and renders patient rows", async
   // (25 Synthea patients, 35 name rows; S5 reference alignment).
   const table = page.getByTestId("output-table");
   await expect(table).toBeVisible({ timeout: 30_000 });
-  await expect(table.locator("tbody tr")).toHaveCount(35, { timeout: 30_000 });
+  await expectResultRows(table, 35, 30_000);
   await expect(table).toContainText("Bechtelar572");
 
   // SQL tab shows the verbatim generated SQL.

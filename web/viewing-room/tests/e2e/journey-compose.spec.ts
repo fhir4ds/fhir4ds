@@ -27,6 +27,7 @@ import { readFileSync, mkdtempSync, writeFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { expectResultRows } from "./resultRows";
 
 const COMPOSE = "/?data=local&sample=compose-cms125";
 // R23: on a port the terminology server allows (5177, the committed config) this installs nothing.
@@ -1252,7 +1253,7 @@ test.describe("Composition canvas — viewing room", () => {
     await page.goto("/?data=local&sample=patient-demographics");
     await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
     await expect(runText(page)).toHaveText(/^View view · 35 rows/, { timeout: ROW_TIMEOUT });
-    await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35);
+    await expectResultRows(page.getByTestId("output-table"), 35);
   });
 
   test("42: a single-view sample opens on the canvas and shows the same rows as before (VR-42)", async ({ page }) => {
@@ -1263,7 +1264,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(1);
     await expect(page.getByRole("tab", { name: "View view", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect(runText(page)).toHaveText(/^View view · 35 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
-    await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35);
+    await expectResultRows(page.getByTestId("output-table"), 35);
     const header = await page.getByTestId("output-table").locator("thead").innerText();
     for (const column of ["id", "birthDate", "last_name", "first_name"]) expect(header).toContain(column);
     // The node's JSON tab IS the file that was loaded.

@@ -6,6 +6,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { expectResultRows } from "./resultRows";
 
 /** Set the VD editor content via the app's editor test hook (Monaco
  *  auto-closing brackets make keyboard-typed JSON non-deterministic).
@@ -20,13 +21,13 @@ async function setVdEditor(page: import("@playwright/test").Page, text: string) 
 test("journey: editing the VD and re-running reflects the edit", async ({ page }) => {
   await page.goto("/?data=local");
   await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 120_000 });
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35, { timeout: 60_000 });
+  await expectResultRows(page.getByTestId("output-table"), 35, 60_000);
 
   await setVdEditor(page, JSON.stringify({
     resource: "Patient",
     select: [{ column: [{ name: "id", path: "getResourceKey()" }] }],
   }));
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(25, { timeout: 15_000 });
+  await expectResultRows(page.getByTestId("output-table"), 25, 15_000);
   // The edited view has exactly one data column: id (no gender).
   await expect(page.getByTestId("output-table").locator("thead th")).toHaveCount(1);
   await expect(page.getByTestId("output-table")).toContainText("269a6a02");
@@ -38,7 +39,7 @@ test("journey: invalid VD shows typed diagnostics, never a blank screen", async 
   // Let the default sample's first run settle before editing (its
   // load-completion callback runs with the SAMPLE text and would otherwise
   // race the edit).
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35, { timeout: 60_000 });
+  await expectResultRows(page.getByTestId("output-table"), 35, 60_000);
 
   // Break the VD structurally (missing select): auto-recalc surfaces typed
   // diagnostics within the debounce window.
@@ -53,19 +54,19 @@ test("journey: invalid VD shows typed diagnostics, never a blank screen", async 
   await expect(notice).toContainText(/select/i);
   await expect(page.getByRole("tab", { name: /Diagnostics/ })).toHaveCount(0);
   expect(await page.locator("#vr-tab-table").getAttribute("aria-selected")).toBe("true");
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35);
+  await expectResultRows(page.getByTestId("output-table"), 35);
 
   // Non-JSON text: the node's editor says so inline and commits nothing (still not a blank screen).
   await setVdEditor(page, "not json at all {");
   await expect(page.getByTestId("compose-json-error")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("compose-json-error")).toContainText("Not valid JSON");
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35);
+  await expectResultRows(page.getByTestId("output-table"), 35);
 });
 
 test("journey: wrong-resourceType input yields the 0-rows hint", async ({ page }) => {
   await page.goto("/?data=local");
   await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 120_000 });
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35, { timeout: 60_000 });
+  await expectResultRows(page.getByTestId("output-table"), 35, 60_000);
 
   // Replace the resources with Observations (VD targets Patient).
   // Browse is the default tab — switch to Editor to edit the resources.

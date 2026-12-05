@@ -8,6 +8,7 @@
 import { test, expect } from "@playwright/test";
 // R23: relays the pinned concept-map file ONLY when R23_RELAY_PARQUET=1 (a dev port the server does not allow).
 import { relayTerminologyMap } from "./terminologyServer";
+import { expectResultRows } from "./resultRows";
 test.beforeEach(async ({ page }) => {
   await relayTerminologyMap(page);
 });
@@ -33,7 +34,7 @@ const SAMPLE_ROWS: Record<string, number> = {
 test("journey: every gallery sample loads and renders its rows", async ({ page }) => {
   await page.goto("/?data=local");
   await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 120_000 });
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(35, { timeout: 60_000 });
+  await expectResultRows(page.getByTestId("output-table"), 35, 60_000);
 
   const gallery = page.locator("header select");
   const options = await gallery.locator("option").all();
@@ -53,9 +54,7 @@ test("journey: every gallery sample loads and renders its rows", async ({ page }
     expect(expected, `sample ${slug} has a row expectation`).toBeGreaterThan(0);
     await page.waitForTimeout(1_500);
     await gallery.selectOption(slug!);
-    await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(expected, {
-      timeout: 60_000,
-    });
+    await expectResultRows(page.getByTestId("output-table"), expected, 60_000);
   }
 });
 
