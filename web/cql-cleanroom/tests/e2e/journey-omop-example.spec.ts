@@ -159,6 +159,42 @@ test("the OMOP example fetches its data, opens on drug_exposure, and every table
   await expect(page.getByTestId("console-error")).toHaveCount(0);
 });
 
+test("the example's data files are read ONCE per load, and a node run reads nothing again", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  // Owner, 2026-12-04: "im getting 0 rows … it is also very slow to execute each one". Measured before this
+  // rule: the three files were fetched TWICE on every boot (React StrictMode mounts the app twice, so
+  // `loadExample` ran twice and read 10 MB twice), and the owner counted FOUR across a session (a boot that
+  // reloads once, e.g. the COOP/COEP service worker installing, doubles that again).
+  await relayTerminologyMap(page);
+  const reads: string[] = [];
+  page.on("response", (response) => {
+    const url = response.url();
+    for (const declared of DATA_URLS) if (url === declared) reads.push(declared);
+  });
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  // ONE read of each declared file — not six.
+  expect(reads.filter((u) => u === DATA_URLS[0])).toHaveLength(1);
+  expect(reads.filter((u) => u === DATA_URLS[1])).toHaveLength(1);
+  expect(reads.filter((u) => u === DATA_URLS[2])).toHaveLength(1);
+  expect(reads).toHaveLength(DATA_URLS.length);
+
+  // A node run reads no data file again: the workspace holds the dataset, and nothing re-fetches it.
+  expect(await runNode(page, "query", "person")).toBe("ok");
+  expect(await tableRows(page).count()).toBe(ROWS.person);
+  expect(reads).toHaveLength(DATA_URLS.length);
+
+  // Loading the SAME example again reuses the session's parsed dataset: the workspace is swapped, the node
+  // runs again, and NOT ONE file is read a second time (`datasetIdentity` keys the session's copy).
+  const before = Number(await status(page).getAttribute("data-run-seq"));
+  await page.getByTestId("file-menu").click();
+  await page.hover('[data-testid="file-recent"]');
+  await page.getByTestId(`example-workspace-${EXAMPLE}`).click();
+  await expect.poll(async () => Number(await status(page).getAttribute("data-run-seq")), { timeout: STEP_TIMEOUT }).toBeGreaterThan(before);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  expect(reads).toHaveLength(DATA_URLS.length);
+});
+
 test("every table's Query runs on the fetched data: person and visit_occurrence answer rows, a table with no resource answers none", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   await relayTerminologyMap(page);

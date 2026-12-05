@@ -14,6 +14,13 @@
  * The union is de-duplicated by `(resourceType, id)` — the three OMOP files carry the SAME patients —
  * and a duplicate whose content DIFFERS is an error, not a silent pick: the files disagreeing about a
  * resource is something a person has to know.
+ *
+ * READ ONCE PER DATASET IDENTITY (owner, 2026-12-04: "im getting 0 rows from any of the omop views/queries.
+ * it is also very slow to execute each one" — measured: the three files were fetched TWICE on every boot).
+ * A dataset is identified by the files it declares (`datasetIdentity`): the FIRST call for an identity
+ * fetches, a call made while that fetch is in flight JOINS it (one request per file, one parse), and a
+ * later call for the same identity on the same page session is answered from the parsed union. Nothing is
+ * persisted across page loads — a reload is a new session and re-reads the data it declares.
  */
 
 /** One file, while it is being read (for the load's progress line). */
@@ -88,14 +95,60 @@ export function parseNdjson(text: string, url: string): Array<Record<string, unk
  * Fetch every file and return ONE resource list: parsed, de-duplicated by `(resourceType, id)`, in the
  * order the example declared the files. REJECTS (nothing returned, nothing swapped) when a file cannot
  * be read, when a line is not a resource, or when two files disagree about one resource.
+ *
+ * ONE READ PER DATASET IDENTITY: an identical call made while a read is in flight joins it, and a repeat
+ * call after it finished is answered from the parsed union — no second download, no second parse, and no
+ * progress replay. Only a FAILED read is forgotten (a retry must be able to read again).
  */
 export async function fetchNdjsonResources(
   urls: readonly string[],
   options: RemoteNdjsonOptions = {},
 ): Promise<Array<Record<string, unknown>>> {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const total = urls.length;
   if (total === 0) throw new Error("fetchNdjsonResources: no URLs to read");
+  const identity = datasetIdentity(urls);
+  const alreadyRead = remoteDatasetReads.get(identity);
+  if (alreadyRead) return alreadyRead;
+  const running = remoteDatasetReadsInFlight.get(identity);
+  if (running) return running;
+  const read = readDataset(urls, options)
+    .then((resources) => {
+      remoteDatasetReads.set(identity, resources);
+      return resources;
+    })
+    .finally(() => {
+      remoteDatasetReadsInFlight.delete(identity);
+    });
+  remoteDatasetReadsInFlight.set(identity, read);
+  return read;
+}
+
+/**
+ * The identity of a declared dataset: the files it names, in the order it names them. Two examples that
+ * declare the same files are the same dataset; a different list (a file added, removed or replaced) is a
+ * different one and is read on its own.
+ */
+export function datasetIdentity(urls: readonly string[]): string {
+  return JSON.stringify([...urls]);
+}
+
+/** Parsed unions by dataset identity, and the reads still in flight (one entry each). */
+const remoteDatasetReads = new Map<string, Array<Record<string, unknown>>>();
+const remoteDatasetReadsInFlight = new Map<string, Promise<Array<Record<string, unknown>>>>();
+
+/** Forget every read: a test seam, so one test's bodies cannot answer another's. */
+export function resetRemoteDatasetCache(): void {
+  remoteDatasetReads.clear();
+  remoteDatasetReadsInFlight.clear();
+}
+
+/** The read itself: every file, parsed, de-duplicated. Only ever runs once per identity. */
+async function readDataset(
+  urls: readonly string[],
+  options: RemoteNdjsonOptions,
+): Promise<Array<Record<string, unknown>>> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const total = urls.length;
   let done = 0;
   /**
    * Once ONE file has failed the load is over, and the files still in flight must stop reporting progress.

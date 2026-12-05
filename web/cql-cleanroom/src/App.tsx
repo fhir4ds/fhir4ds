@@ -1159,7 +1159,22 @@ export default function App() {
   // workspaces (one loader everywhere — importMadiePackage). The bespoke
   // 4-file fetch bundle (main.cql/measure.json/valuesets.json/
   // dataset.ndjson) is RETIRED.
-  const loadExample = async (example: string) => {
+  // One load per example at a time (owner, 2026-12-04: the OMOP example was loaded twice on every boot).
+  // The mount effect below runs twice under React StrictMode, and any second caller (a double click, the
+  // web component, a re-render that reaches it) would swap the same workspace again: two loads of the zip,
+  // two reads of every data file and two state swaps, which is what the owner measured as slowness. A
+  // second request for an example already loading JOINS the first; when it settles the entry is gone, so a
+  // deliberate re-load (a failed load, or the same example later) still runs.
+  const exampleLoadsRef = useRef(new Map<string, Promise<void>>());
+  const loadExample = (example: string): Promise<void> => {
+    const running = exampleLoadsRef.current.get(example);
+    if (running) return running;
+    const started = loadExampleOnce(example).finally(() => exampleLoadsRef.current.delete(example));
+    exampleLoadsRef.current.set(example, started);
+    return started;
+  };
+
+  const loadExampleOnce = async (example: string) => {
     exampleBootRef.current = true;
     // The reports belong to the inputs that produced them. An example REPLACES those inputs, so
     // keeping the previous example's reports would let a View answer with the old workspace's

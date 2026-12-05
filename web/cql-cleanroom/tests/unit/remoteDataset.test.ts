@@ -7,12 +7,14 @@
  * is covered whether or not the network (or the Hugging Face dataset) is reachable.
  */
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   RemoteDatasetError,
+  datasetIdentity,
   fetchNdjsonResources,
   parseNdjson,
   readRemoteData,
+  resetRemoteDatasetCache,
 } from "../../src/lib/remoteDataset";
 
 const PATIENTS = [
@@ -41,6 +43,9 @@ function mockedFetch(bodies: Record<string, string>): { fetchImpl: typeof fetch;
 }
 
 describe("fetchNdjsonResources", () => {
+  // The read cache is per PAGE SESSION (that is the point); each test is a new session.
+  beforeEach(() => resetRemoteDatasetCache());
+
   it("reads every declared file and returns ONE list, in the declared order", async () => {
     const { fetchImpl, calls } = mockedFetch({ [URL_A]: PATIENTS, [URL_B]: ENCOUNTERS });
     const progress: string[] = [];
@@ -111,6 +116,51 @@ describe("fetchNdjsonResources", () => {
     await expect(fetchNdjsonResources([URL_A], { fetchImpl })).rejects.toThrow(
       new RegExp(`${URL_A} could not be read \\(Failed to fetch\\)`),
     );
+  });
+});
+
+/**
+ * ONE READ PER DATASET IDENTITY (owner, 2026-12-04: the three files were fetched twice on every boot — two
+ * full loads of a 10 MB dataset, which is also what made the example slow).
+ */
+describe("fetchNdjsonResources — one read per dataset identity", () => {
+  beforeEach(() => resetRemoteDatasetCache());
+
+  it("joins a read already in flight instead of starting a second one", async () => {
+    const { fetchImpl, calls } = mockedFetch({ [URL_A]: PATIENTS, [URL_B]: ENCOUNTERS });
+    // The boot this pins: React StrictMode mounts the app twice, so two calls are made at the same instant.
+    const [first, second] = await Promise.all([
+      fetchNdjsonResources([URL_A, URL_B], { fetchImpl }),
+      fetchNdjsonResources([URL_A, URL_B], { fetchImpl }),
+    ]);
+    expect(calls).toEqual([URL_A, URL_B]);
+    expect(second).toBe(first);
+  });
+
+  it("answers a later call for the same files from the parsed union, with no request", async () => {
+    const { fetchImpl, calls } = mockedFetch({ [URL_A]: PATIENTS, [URL_B]: ENCOUNTERS });
+    const first = await fetchNdjsonResources([URL_A, URL_B], { fetchImpl });
+    const again = await fetchNdjsonResources([URL_A, URL_B], { fetchImpl });
+    expect(calls).toEqual([URL_A, URL_B]);
+    expect(again).toBe(first);
+  });
+
+  it("reads again for a DIFFERENT dataset: one file more is another dataset", async () => {
+    const URL_C = "https://example.test/medication-resources.ndjson";
+    const { fetchImpl, calls } = mockedFetch({ [URL_A]: PATIENTS, [URL_B]: ENCOUNTERS, [URL_C]: PATIENTS });
+    await fetchNdjsonResources([URL_A, URL_B], { fetchImpl });
+    await fetchNdjsonResources([URL_A, URL_B, URL_C], { fetchImpl });
+    expect(calls).toEqual([URL_A, URL_B, URL_A, URL_B, URL_C]);
+    expect(datasetIdentity([URL_A, URL_B])).not.toBe(datasetIdentity([URL_A, URL_B, URL_C]));
+  });
+
+  it("forgets a FAILED read, so a retry is a real retry", async () => {
+    const broken = mockedFetch({ [URL_A]: PATIENTS }); // URL_B 404s
+    await expect(fetchNdjsonResources([URL_A, URL_B], { fetchImpl: broken.fetchImpl })).rejects.toThrow(/HTTP 404/);
+    const working = mockedFetch({ [URL_A]: PATIENTS, [URL_B]: ENCOUNTERS });
+    const resources = await fetchNdjsonResources([URL_A, URL_B], { fetchImpl: working.fetchImpl });
+    expect(resources).toHaveLength(3);
+    expect(working.calls).toEqual([URL_A, URL_B]);
   });
 });
 
