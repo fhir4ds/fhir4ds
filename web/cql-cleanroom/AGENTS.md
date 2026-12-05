@@ -355,10 +355,28 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   - The run REPORT says where the bytes came from: `HowItRan` renders one `compose-remote-source` line under
     ③ Execute — "… — from network (verified against the pin), and later runs of this session reuse it" /
     "… — from cache (verified against the pin), …" / "… — reused for this session", plus any cache note.
-  - Measured (chromium, 2026-12-05, one context: cold → warm → cache-cleared): first load 29.0 s to
-    `drug_exposure`'s answer with **1** parquet request, warm reload 28.7 s with **0**, cache-cleared
-    reload 29.2 s with 1; **1461 rows every time**, and the map's `SELECT DISTINCT` view (~26 s engine) is
-    what dominates all three. Batch 5's measurement stands: map reads across 8 node runs 14 → 2.
+  - **The FIRST run of a session is the one that builds the session tables, and the app now says so**: each
+    `compose-session-table-<label>` line carries that table's own build cost — "Held omop_conceptmap
+    (3,345,301 rows) as a session table — precomputed once in 1.8 s; later runs of this session read the
+    table" — because the node's `ran X s` is the RUN's time and would otherwise leave a 27-second first run
+    unexplained. Attributed by measurement (2026-12-05, instrumented worker, `?example=omop-workspace`):
+    `dataset_conceptmap` **16.3 s** (108,690 rows of FHIRPath flattening over the dataset's ConceptMaps),
+    `omop_conceptmap` **1.8 s** (the `SELECT DISTINCT` + supplement union + anti-join over 3.3 M rows),
+    the five `drug_exposure__*` source views 0.6 s, the transfer + verify 2.9 s, and the raw
+    `CREATE TABLE … AS SELECT * FROM read_parquet('<registered>')` **6 ms**. So the map's dedup is NOT the
+    first-load cost, and no reader re-deduplicates anything: readers read the held table (0.2–0.3 s).
+  - Measured steady state (chromium, 2026-12-05, one context: cold → warm → cache-cleared): first load
+    29.0 s wall to `drug_exposure`'s answer with **1** parquet request; warm reload 28.7 s with **0**
+    requests; cache-cleared reload 29.2 s with 1 — 1461 rows every time. Every node AFTER the build:
+    person 0.2 s / visit_occurrence 0.3 s / condition 0.2 / procedure 0.2 / drug_exposure 0.2 /
+    measurement 0.2 / observation 0.2 / death 0.2, `omop_conceptmap` (capped 5,000) 1.5 s — measured
+    identically on the pre-change snapshot, so nothing regressed. Analytics demo: 66 / 74 / 24 / 10 / 8 / 0
+    / 15 rows, its first map-reading node 5.7 s before and 5.6 s after, every later node 0.0–0.2 s.
+    Batch 5's measurement stands: map reads across 8 node runs 14 → 2.
+  - Guards against the per-query re-dedup creeping back: `web/viewing-room/tests/unit/composeMapOnce.test.ts`
+    (the statement a READER executes carries no `DISTINCT`, `read_parquet` or `UNION` and names the held
+    table; the map's build runs exactly once across two runs and reads the verified copy, never the URL) and
+    journey *"a map-reading node's steady-state run is fast"* (steady-state `ran` under 5 s on three nodes).
   - The viewing room does NOT pass `remote` (its R23 measurement chose the lazy read, and it loads `httpfs`
     for it); its SQL runs verbatim and it claims no source step. Do not "fix" it by copying this without
     redoing that measurement. The Cleanroom no longer depends on DuckDB's HTTP filesystem for a declared

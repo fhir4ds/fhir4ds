@@ -123,11 +123,17 @@ export function fileSize(bytes: number): string {
  * many rows it has, and whether this run built it or read it. The map node's `SELECT DISTINCT` over 3.3 M
  * rows is the work this names — once per session, never once per query.
  */
-export function sessionTableLine(table: { label: string; status: string; rows: number }): string {
+/**
+ * One visible line per plan view the run read as a session TABLE (owner, 2026-12-04: "precompute the
+ * remote map ONCE, not per query"; owner, 2026-12-05: the first run of a session is the slow one and the
+ * app must SAY why). So a build states its own cost — `precomputed once in 26.4 s` — and every later run
+ * says the table was reused: the run's status line is the run's, and this line is the one-time work's.
+ */
+export function sessionTableLine(table: { label: string; status: string; rows: number; ms?: number }): string {
   const what = `${table.label} (${rows(table.rows)})`;
-  return table.status === "held"
-    ? `Held ${what} as a session table — built once, and later runs of this session read the table`
-    : `Held ${what} as a session table — reused for this session`;
+  if (table.status !== "held") return `Held ${what} as a session table — reused for this session`;
+  const took = typeof table.ms === "number" && Number.isFinite(table.ms) ? ` in ${(table.ms / 1000).toFixed(1)} s` : "";
+  return `Held ${what} as a session table — precomputed once${took}; later runs of this session read the table`;
 }
 
 /**

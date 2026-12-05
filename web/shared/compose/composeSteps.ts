@@ -292,6 +292,12 @@ export interface SessionTableViewReport {
   label: string;
   status: "held" | "reused";
   rows: number;
+  /**
+   * How long THIS run spent building it, when it did (`status: "held"`): the one-time cost of the
+   * deduplicated, supplement-merged map — the number that explains why the first run of a session is
+   * slow and every later one is not (owner, 2026-12-05). Absent for a reused table.
+   */
+  ms?: number;
 }
 
 /**
@@ -308,7 +314,7 @@ export interface SessionTablesInput {
   /** Whether this planned view may be held (the app's rule: session-stable inputs only). */
   reusable: (view: { label: string; sql: string; signature: string }) => boolean;
   /** Hold it — created now, or already held for this session with this signature. A THROW stops the run. */
-  hold: (view: { label: string; sql: string; signature: string }) => Promise<{ status: "held" | "reused"; rows: number }>;
+  hold: (view: { label: string; sql: string; signature: string }) => Promise<{ status: "held" | "reused"; rows: number; ms?: number }>;
   /** The labels this session currently holds (a document that drops a node leaves no table behind). */
   held?: () => string[];
   /** Drop one held table. `true` when it was held and is now gone. */
@@ -719,7 +725,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
           create.create_statements += 1;
           create.created_labels.push(view.label);
         }
-        sessionTables.push({ label: view.label, status: held.status, rows: held.rows });
+        sessionTables.push({ label: view.label, status: held.status, rows: held.rows, ms: held.ms });
         continue;
       } catch (err) {
         // Never silent: the run stops with the view named, exactly as a failed CREATE does.

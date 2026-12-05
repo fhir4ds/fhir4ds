@@ -655,16 +655,66 @@ test("the concept map is built once per session, and every later node reads the 
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   await relayTerminologyMap(page);
   await openExample(page);
+  // The FIRST run of a session is the one that BUILDS the deduplicated map, so it is the slow one — and
+  // the run says so, with the build's own cost (`precomputed once in 26.4 s`), instead of leaving a
+  // 26-second "ran" figure unexplained on the node.
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
   await expectResultRows(page, ROWS[DEFAULT_NODE]);
   const held = page.getByTestId("compose-session-table-omop_conceptmap");
   await expect(held).toHaveAttribute("data-status", "held");
   await expect(held).toContainText("as a session table");
-  await expect(held).toContainText("built once");
+  await expect(held).toContainText(/precomputed once in \d+\.\d s/);
 
   // A second node reads the SAME map table: no rebuild, and it says so.
   expect(await runNode(page, "query", "visit_occurrence")).toBe("ok");
   await expectResultRows(page, ROWS.visit_occurrence);
   await expect(held).toHaveAttribute("data-status", "reused");
   await expect(held).toContainText("reused for this session");
+});
+
+/**
+ * Owner, 2026-12-05: "the populated nodes must be back at the pre-regression numbers" — and the risk this
+ * guards is that the map's `SELECT DISTINCT` / supplement union / anti-join creeps back into every reader,
+ * which looks identical from outside (same rows, same report) and only shows up as ~25 s per query.
+ *
+ * WHY 5 s IS SAFE ON CI: the measured steady-state cost of every map-reading node on this host is 0.2–0.3 s
+ * (nine nodes, cold and warm), i.e. the ceiling leaves ~17× headroom on the slowest one; a CI box several
+ * times slower still passes, while a re-deduplicated map (≈20–30 s here) cannot. A build is deliberately
+ * NOT asserted against this number: it is a session-sized operation (26.4 s measured) that no threshold
+ * can separate from a loaded machine — it is pinned by the `compose-session-table` line and by
+ * `tests/unit/composeMapOnce.test.ts` instead.
+ */
+test("a map-reading node's steady-state run is fast — the map is not re-deduplicated per query", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  test.skip(process.env.R23_RELAY_PARQUET !== "1", "set R23_RELAY_PARQUET=1 to measure the rows on another port");
+  await relayTerminologyMap(page);
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok"); // the session's one build happens here
+  const ranSeconds = async (): Promise<number> => {
+    const text = (await line(page).textContent()) ?? "";
+    const match = /ran ([\d.]+) s/.exec(text);
+    expect(match, `the status line says no time: ${text}`).not.toBeNull();
+    return Number(match![1]);
+  };
+  const built = await ranSeconds();
+  await expect(page.getByTestId("compose-session-table-omop_conceptmap")).toHaveAttribute("data-status", "held");
+
+  // The SAME node again: the table is held, so this is the steady state every later run sees.
+  expect(await runNode(page, "query", DEFAULT_NODE)).toBe("ok");
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
+  await expect(page.getByTestId("compose-session-table-omop_conceptmap")).toHaveAttribute("data-status", "reused");
+  const steady = await ranSeconds();
+  expect(steady, `Query ${DEFAULT_NODE} took ${steady} s with the map held (the build took ${built} s)`).toBeLessThan(5);
+
+  // …and the other populated nodes are in the same class.
+  for (const label of ["person", "visit_occurrence"] as const) {
+    expect(await runNode(page, "query", label)).toBe("ok");
+    await expectResultRows(page, ROWS[label]);
+    const seconds = await ranSeconds();
+    expect(seconds, `Query ${label} took ${seconds} s with the map held`).toBeLessThan(5);
+  }
+  test.info().annotations.push({
+    type: "timing",
+    description: `map build on the first run ${built} s; steady-state runs: ${DEFAULT_NODE} ${steady} s, person/visit_occurrence < 5 s`,
+  });
 });

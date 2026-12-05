@@ -71,7 +71,7 @@ let remoteSourceSession: string | null = null;
  * ONCE, not per query"). `signature` is what the row depends on — its SQL and its dependencies' SQL —
  * so an edited ViewDefinition rebuilds instead of answering stale rows; a new session drops them all.
  */
-const sessionTableViewTables = new Map<string, { signature: string; rows: number }>();
+const sessionTableViewTables = new Map<string, { signature: string; rows: number; ms?: number }>();
 
 /** The tables THIS APP owns, by name: a plan view may never be held under one of them. */
 const APP_OWNED_TABLES = new Set([DATASET_TABLE, COMPOSE_REPORTS_TABLE]);
@@ -850,11 +850,14 @@ async function holdSessionView(view: {
   label: string;
   sql: string;
   signature: string;
-}): Promise<{ status: "held" | "reused"; rows: number }> {
+}): Promise<{ status: "held" | "reused"; rows: number; ms?: number }> {
   await initDuckDB();
   const held = sessionTableViewTables.get(view.label);
   if (held && held.signature === view.signature) return { status: "reused", rows: held.rows };
   const label = view.label.replace(/"/g, '""');
+  // The build is ONE statement, and its cost is reported (`… precomputed once in 26.4 s`): it is the
+  // reason the first run of a session is slow and every later run of the same node is not.
+  const started = performance.now();
   // A VIEW of the same name from an earlier run cannot coexist with a table — but a table this session
   // already holds under that name can (its signature changed, so it is rebuilt). Only ask the engine for
   // a view when we are not the owner of that name.
@@ -865,8 +868,9 @@ async function holdSessionView(view: {
   };
   const [row] = await counted.toArray();
   const rows = Number(row?.n ?? 0);
-  sessionTableViewTables.set(view.label, { signature: view.signature, rows });
-  return { status: "held", rows };
+  const ms = Math.round(performance.now() - started);
+  sessionTableViewTables.set(view.label, { signature: view.signature, rows, ms });
+  return { status: "held", rows, ms };
 }
 
 /**
