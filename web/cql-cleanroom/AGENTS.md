@@ -309,6 +309,48 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   silent pick. The pytest pins the declared URLs against `web/viewing-room/src/lib/samples.ts`, so the two
   apps cannot drift; the journey skips ONLY with "HF unreachable" in its reason, and the fetch/parse logic
   is unit-tested with mocked bodies either way.
+- **The data is read ONCE per dataset identity, and the example loads once per request** (owner,
+  2026-12-04: "im getting 0 rows from any of the omop views/queries. it is also very slow to execute each
+  one"). Two halves, both load-bearing:
+  - `lib/remoteDataset.ts` keys a read on `datasetIdentity(urls)` and keeps the parsed union for the page
+    session: a call that arrives while a read is IN FLIGHT joins it, a later call for the same files is
+    answered from memory, and only a FAILED read is forgotten (a retry must read again). Before this, every
+    boot fetched the three files twice — React StrictMode mounts the app twice, so `loadExample` ran twice
+    and read 10 MB twice (measured: 6 responses for 3 files on the dev server, 3 on a production build).
+  - `App.tsx` wraps `loadExample` in a per-example in-flight map (`exampleLoadsRef`), so a second request for
+    an example already loading JOINS the first instead of swapping the same workspace twice. Journey
+    `journey-omop-example.spec.ts` counts responses with `page.on("response")`: exactly 3 for a cold load,
+    still 3 after a node run, still 3 after re-loading the same example (a reload is a new page session and
+    re-reads; that is stated, not hidden).
+- **A remote file the document declares is materialised ONCE per session, visibly** (owner, 2026-12-04:
+  "the 27 MB concept-map Parquet was re-read on every run"). `read_parquet('<url>')` inside a view is a LAZY
+  read, so every run of every dependent node re-downloaded 27 MB. Now:
+  - `compose_sqlquery` carries `remote_session` (the App's `datasetSessionEpoch`, bumped whenever the
+    dataset changes — and a new example load is a new dataset). The worker keeps one table per
+    `(url, release, md5)` (`__cr_remote_<file>_<hash>`) and DROPS them all when the session changes, so one
+    workspace's copy never answers another's question.
+  - Before CREATE, the shared reducer materialises every declared source the run's SQL reads
+    (`web/shared/compose/composeSteps.ts` `StepInput.remote`) and substitutes that table for the URL in the
+    SQL it HANDS THE ENGINE — `substituteRemoteReads` replaces only `read_parquet('<declared url>')`, and
+    `unsubstitutedRemoteReads` STOPS the run with `compose_remote_read_unsupported` if a declared URL survives
+    (another reader form would otherwise be re-read every run while the report claimed otherwise).
+  - It is a VISIBLE step: the SQL tab shows the substituted SQL (the table name), and `HowItRan` renders one
+    `compose-remote-source` line under ③ Execute — "Loaded remote source omop_conceptmap (2026.11.16.1,
+    27.0 MB) — reused for this session" (or "read once, and later runs of this session reuse it").
+  - Measured (chromium, relay for the map, same probe before/after): map reads across 8 node runs 14 → 2
+    (both on the first run), `person` 3.2 s → 0.7 s, `visit_occurrence` 20.4 s → 17.0 s, `drug_exposure`
+    re-run 20.6 s → 16.7 s; rows unchanged (1461 / 25 / 1284 / 0 / 1143 / 5000-capped). The remaining time
+    is the 3.3 M-row view itself, not a read.
+  - The viewing room does NOT pass `remote` (its R23 measurement chose the lazy read); its SQL runs verbatim
+    and it claims no source step. Do not "fix" it by copying this without redoing that measurement.
+- **A zero-row answer says WHY** (`lib/emptyResult.ts`, owner: "im getting 0 rows from any of the omop
+  views/queries" — and nothing on screen said why). The sentence is derived from the loaded dataset's
+  resource-type counts (the ones the Reads control shows) and the resource types the node reads (a View's
+  own `resource`; a Query's, through its dependencies): "This dataset has no Condition resource (0 loaded),
+  so Query condition_occurrence answers no rows."; when every type it reads IS loaded it says what it read
+  and that nothing matched; nothing is shown for a row-bearing or a FAILED run (a failure has its notice).
+  It renders in the shared `ResultsTable`'s `empty-hint` (`empty-result-reason`), and the generic hedge is
+  what the viewing room still shows.
 - **The concept map is the terminology demo server's** (R23), never a snapshot: the map file is never
   committed, packaged or put under `public/`. Its Query is `SELECT DISTINCT *` over (server map UNION ALL
   dataset supplement): a dataset holding more than one ConceptMap (this example's three files each carry

@@ -85,13 +85,21 @@ recorded), **known issues**, and **upgrade** notes.
   public `fhir4ds/omop-demo` Hugging Face dataset (about 10 MB, 25 patients'
   Synthea cohort), so the app you download stays small. Everything is read and
   checked before the workspace changes: one file that cannot be read fails the
-  load, naming its URL, and leaves the previous workspace as it was. The concept
+  load, naming its URL, and leaves the previous workspace as it was. The three
+  files are read **once** and the parsed dataset is kept for the session, so
+  opening a table — or loading the example again — downloads nothing. The concept
   map is the **terminology demo server's** — the same pinned release the Viewing
-  Room's OMOP samples read — so this example needs that server to be reachable:
-  when it is not, `omop_conceptmap` fails and the notice names that Query and the
-  file's URL, and no table quietly answers with a partial map. Neither the data
-  nor the map is ever shipped in the package, in the app bundle, or served next
-  to the app.
+  Room's OMOP samples read — and it is copied into the browser's engine **once per
+  session**: every later run reads that copy instead of the 27 MB file, the SQL
+  tab names the table it read, and a line under *How this ran* says so ("Loaded
+  remote source omop_conceptmap (…, 27.0 MB) — reused for this session"). This
+  example needs that server to be reachable: when it is not, `omop_conceptmap`
+  fails and the notice names that Query and the file's URL, and no table quietly
+  answers with a partial map. Neither the data nor the map is ever shipped in the
+  package, in the app bundle, or served next to the app. A table that answers **0
+  rows** now says why, from the dataset's own counts — "This dataset has no
+  Condition resource (0 loaded), so Query condition_occurrence answers no rows." —
+  instead of leaving an empty table unexplained.
 - **Room for the code or the rows, in both apps.** The boundary between the
   code editor and the output is draggable, and the arrow keys move it when it
   has focus. A canvas with many Views and Queries wraps its tabs onto further
