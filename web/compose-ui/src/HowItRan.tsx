@@ -65,6 +65,11 @@ export function HowItRan({ steps, runSeq, viewKinds, queryLabel }: { steps: Comp
               {source.line}
             </div>
           ))}
+          {ran.sessionTables.map((table) => (
+            <div className="compose-session-table" data-testid={`compose-session-table-${table.label}`} data-status={table.status} key={table.label}>
+              {table.line}
+            </div>
+          ))}
           <div className="compose-cache-report" data-testid="compose-cache-report" data-first-run={String(ran.firstRun)} data-run-seq={runSeq}>
             {ran.report}
           </div>

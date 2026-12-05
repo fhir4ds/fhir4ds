@@ -99,6 +99,12 @@ export interface HowItRan {
    * 2026-12-04 — the once-per-session read is a step a person can see, not an invisible optimisation).
    */
   sources: Array<{ url: string; status: "materialised" | "reused"; line: string }>;
+  /**
+   * One visible line per plan view the run held as a session TABLE (owner, 2026-12-04): the expensive
+   * dependency work — a deduplicated, supplement-merged concept map, a source View over the loaded
+   * data — happens once and later runs read the table.
+   */
+  sessionTables: Array<{ label: string; status: "held" | "reused"; line: string }>;
   /** `compose-cache-report`: the one report line, text unchanged. */
   report: string;
   firstRun: boolean;
@@ -110,6 +116,18 @@ export function fileSize(bytes: number): string {
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
   if (bytes >= 1000) return `${(bytes / 1000).toFixed(1)} kB`;
   return `${bytes} B`;
+}
+
+/**
+ * What the run says about one session table (owner, 2026-12-04): which View or Query the table holds, how
+ * many rows it has, and whether this run built it or read it. The map node's `SELECT DISTINCT` over 3.3 M
+ * rows is the work this names — once per session, never once per query.
+ */
+export function sessionTableLine(table: { label: string; status: string; rows: number }): string {
+  const what = `${table.label} (${rows(table.rows)})`;
+  return table.status === "held"
+    ? `Held ${what} as a session table — built once, and later runs of this session read the table`
+    : `Held ${what} as a session table — reused for this session`;
 }
 
 /**
@@ -158,6 +176,7 @@ export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [],
       )}`,
     },
     sources: (steps.sources ?? []).map((source) => ({ url: source.url, status: source.status, line: remoteSourceLine(source) })),
+    sessionTables: (steps.session_tables ?? []).map((t) => ({ label: t.label, status: t.status, line: sessionTableLine(t) })),
     report: composeReportLine(steps),
     firstRun: steps.cache.first_run,
   };

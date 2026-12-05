@@ -246,6 +246,41 @@ export interface ComposeStepsEnvelope {
   diagnostics: Diagnostic[];
   /** The remote files this run read through a table (absent when it read none). */
   sources?: RemoteSourceReport[];
+  /**
+   * The plan views this run read as SESSION TABLES (owner, 2026-12-04: "precompute the remote map
+   * ONCE, not per query"). `held` = this run built it, `reused` = it was already built for this
+   * session — the expensive, session-stable dependency work (a deduplicated concept map, a source
+   * View over the loaded data) therefore happens once, and every run after it reads a table.
+   */
+  session_tables?: SessionTableViewReport[];
+}
+
+/** One planned view read from a session table, as the run reports it. */
+export interface SessionTableViewReport {
+  label: string;
+  status: "held" | "reused";
+  rows: number;
+}
+
+/**
+ * The app's session-table hook (owner, 2026-12-04: the map was rebuilt by every query; "precompute it
+ * ONCE"). A planned dependency whose content is a function of the SESSION (a declared remote file, the
+ * loaded data) is held as a plain TABLE once, and every later run reads it — the map's `SELECT DISTINCT`
+ * and its supplement anti-join happen once, not once per query.
+ *
+ * `signature` is what makes that safe: the view's own SQL plus the signatures of every planned label its
+ * SQL names, in plan (dependency) order. An edited ViewDefinition, a new remote release or a new dataset
+ * (the app's session key) changes it, so a stale table is never read — the app rebuilds instead.
+ */
+export interface SessionTablesInput {
+  /** Whether this planned view may be held (the app's rule: session-stable inputs only). */
+  reusable: (view: { label: string; sql: string; signature: string }) => boolean;
+  /** Hold it — created now, or already held for this session with this signature. A THROW stops the run. */
+  hold: (view: { label: string; sql: string; signature: string }) => Promise<{ status: "held" | "reused"; rows: number }>;
+  /** The labels this session currently holds (a document that drops a node leaves no table behind). */
+  held?: () => string[];
+  /** Drop one held table. `true` when it was held and is now gone. */
+  release?: (label: string) => Promise<boolean>;
 }
 
 export type { ComposePlanner };
@@ -288,6 +323,13 @@ export interface StepInput {
    * R23) and no source step is claimed.
    */
   remote?: RemoteSourceInput;
+  /**
+   * The app's SESSION TABLE hook (owner, 2026-12-04). Present: the plan's dependencies that the app
+   * calls session-stable are held as plain TABLES once per session and read as tables by every later
+   * run (`envelope.session_tables`). Absent: every run re-creates each dependency as a VIEW, exactly as
+   * before (the viewing room passes nothing — its resources text changes with no session identity).
+   */
+  session_tables?: SessionTablesInput;
   /**
    * The ACTIVE node's own label (`composeTargetLabel` says "SQLQuery" for a Query target): what a run
    * names when it reports, so "the node that reads this file" is the person's own name for it.
@@ -556,6 +598,12 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     return envelope;
   }
 
+  /**
+   * The labels the session currently holds as tables. A label this composition no longer plans must leave
+   * NOTHING behind: its view (below) and, when the session held it as a table, that table too — otherwise
+   * the old shape keeps answering under that name.
+   */
+  const heldBefore = new Set(input.session_tables?.held?.() ?? []);
   // Retired labels: THIS composition's, no longer planned by the document.
   // Never on a view run (B-3): its plan is ONE block and cannot say which of
   // the composition's other labels are retired; a Query run does.
@@ -580,12 +628,76 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   }
   }
 
+  if (input.session_tables && !viewTarget) {
+    const plannedNow = new Set([...labels, ...(input.document_labels ?? [])]);
+    for (const label of heldBefore) {
+      if (plannedNow.has(label)) continue;
+      try {
+        // A document that dropped a node is a normal edit: the table goes, counted in `dropped` like a
+        // retired view, and nothing is announced. Only a table that will NOT go is a warning.
+        if (await input.session_tables.release?.(label)) create.dropped.push(label);
+      } catch (err) {
+        envelope.diagnostics.push({
+          code: "compose_session_table_dropped",
+          severity: "warning",
+          message: `The session table "${label}" could not be dropped (${engineMessage(err)}); it may still answer under that name.`,
+        });
+      }
+    }
+  }
   create.status = "ok";
   /** This composition's engine record(s) under a label, if any: only those are ever dropped (unit S-23 / probe R3). */
   const ours = (label: string): Array<[string, EngineMapRecord]> =>
     [...cache.engineEntries()].filter(([l, record]) => l === label && record.compositionId === composition_id);
+  /**
+   * What a held session table's content depends on (owner, 2026-12-04): the view's own SQL plus, for
+   * every planned label its SQL NAMES, that label's signature. The plan is in dependency order, so a
+   * signature only ever folds in signatures already computed. An edited ViewDefinition anywhere in the
+   * chain changes the chain's signatures, so a held table is rebuilt instead of answering stale rows.
+   */
+  const signatures = new Map<string, string>();
+  for (const { view } of planViews) {
+    const inherited = planViews
+      .filter((other) => other.view.label !== view.label && view.sql.includes(quoteIdentifier(other.view.label)))
+      .map((other) => signatures.get(other.view.label) ?? "");
+    signatures.set(view.label, `${view.sql}\u0000${inherited.join("\u0001")}`);
+  }
+  const sessionTables: SessionTableViewReport[] = [];
   for (const [position, { view, blockKey }] of planViews.entries()) {
     const createSql = createSqlFor(view.create_sql);
+    // A session-stable dependency is HELD as a table once (the app decides from its session key and
+    // the signature) and read as a table by every later run — the expensive work of a deduplicated
+    // concept map or a source View over the loaded data happens once per session, not once per query.
+    const hold = input.session_tables;
+    const signature = signatures.get(view.label) ?? "";
+    if (hold && hold.reusable({ label: view.label, sql: view.sql, signature })) {
+      try {
+        const held = await hold.hold({ label: view.label, sql: createSqlFor(view.sql), signature });
+        const columns = await engine.probeColumns(view.columns_sql);
+        create.created.push({ label: view.label, columns });
+        if (held.status === "reused") {
+          if (!create.reused.includes(view.label)) create.reused.push(view.label);
+        } else {
+          // The table was CREATED by this run: one CREATE statement, counted and listed like any other —
+          // "an unchanged re-run issues zero CREATE statements" keeps meaning exactly that.
+          create.create_statements += 1;
+          create.created_labels.push(view.label);
+        }
+        sessionTables.push({ label: view.label, status: held.status, rows: held.rows });
+        continue;
+      } catch (err) {
+        // Never silent: the run stops with the view named, exactly as a failed CREATE does.
+        create.status = "failed";
+        create.failed = { label: view.label, resource: view.resource, error_type: "SessionTableFailed" };
+        envelope.ok = false;
+        envelope.diagnostics.push({
+          code: "compose_session_table_failed",
+          severity: "error",
+          message: `"${view.label}" could not be held as a session table (${engineMessage(err)}); so "${targetLabel}" stops rather than answering from a partial one.`,
+        });
+        return envelope;
+      }
+    }
     const held = cache.engineGet(view.label, blockKey);
     // Reuse iff a cacheable plan created this very statement for this block
     // here and the engine still answers for it (identity + presence, INV-5).
@@ -650,6 +762,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
       return envelope;
     }
   }
+  if (sessionTables.length > 0) envelope.session_tables = sessionTables;
   if (stop_after === "create") return envelope;
 
   // ---- EXECUTE -----------------------------------------------------------

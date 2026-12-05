@@ -100,6 +100,26 @@ recorded), **known issues**, and **upgrade** notes.
   rows** now says why, from the dataset's own counts — "This dataset has no
   Condition resource (0 loaded), so Query condition_occurrence answers no rows." —
   instead of leaving an empty table unexplained.
+- **A run in flight says so.** Both apps' results area shows a small spinner and one
+  line naming what is running — "Running Query visit_occurrence…" — instead of
+  *Run the view to see results.* / *Not run yet.* while a run is on its way. It is
+  the run's own state, not a delay: the line appears for a node switch whose answer
+  takes a fraction of a second, and for the slow OMOP tables it replaces the
+  half-minute of "nothing has run" that used to sit there. A settled result replaces
+  it, and *Not run yet.* is kept for the one case it describes: a node nobody has
+  run and nothing is running.
+- **The OMOP example reads only the concept map it can use, and builds it once.**
+  Every Query used to deduplicate the whole 3.3 M-row concept map (and merge its
+  supplement from the dataset's own ConceptMap) *per run*. The demo now holds the
+  finished, deduplicated map as a table in the browser's engine, built by the first
+  run that needs it and read by every run after: a table answers in a fraction of a
+  second instead of 17–37 s, and the row counts are unchanged (1,461 / 25 / 1,284 …).
+  Each table's join also names the code **systems** it can match — `drug_exposure`
+  RxNorm and CVX, `measurement`/`observation` LOINC and SNOMED, `condition_occurrence`
+  SNOMED, ICD-10-CM and ICD-10, and so on — never a code filter, so any code in those
+  systems still resolves dynamically from the map. The systems are derived from each
+  Query and its source View, and the derivation is stated beside the generator.
+  *How this ran* names what was built and what was reused.
 - **Room for the code or the rows, in both apps.** The boundary between the
   code editor and the output is draggable, and the arrow keys move it when it
   has focus. A canvas with many Views and Queries wraps its tabs onto further

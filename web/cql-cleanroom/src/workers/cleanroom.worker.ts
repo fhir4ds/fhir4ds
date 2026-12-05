@@ -57,6 +57,15 @@ const composeCache = new ComposeCache();
  */
 const remoteSourceTables = new Map<string, { table: string; rows: number }>();
 let remoteSourceSession: string | null = null;
+/**
+ * The plan views this session holds as plain TABLES (owner, 2026-12-04: "precompute the remote map
+ * ONCE, not per query"). `signature` is what the row depends on — its SQL and its dependencies' SQL —
+ * so an edited ViewDefinition rebuilds instead of answering stale rows; a new session drops them all.
+ */
+const sessionTableViewTables = new Map<string, { signature: string; rows: number }>();
+
+/** The tables THIS APP owns, by name: a plan view may never be held under one of them. */
+const APP_OWNED_TABLES = new Set([DATASET_TABLE, COMPOSE_REPORTS_TABLE]);
 let bootFailed: string | null = null; // REV-C1-001: last boot error; cleared on retry
 // Early capability calls WAIT for boot instead of racing it: pyodide
 // sync runPython during an in-flight runPythonAsync crashes natively.
@@ -551,7 +560,15 @@ json.dumps(_r.to_dict())
   return { id: msg.id, type: msg.type, ok: true, envelope: envelopeJson } as WorkerResponse;
 }
 
+/**
+ * The dataset last staged into `resources` — its exact JSON. Staging 2,772 resources as one giant INSERT is
+ * seconds of DuckDB-WASM work, and every run that reads the dataset used to repeat it: the table it fills
+ * is the same table, with the same rows (owner's "under 1 second": this was most of what was left).
+ */
+let stagedDataset: string | null = null;
+
 async function loadIntoDuckDB(ds: DatasetSpec): Promise<void> {
+  const signature = JSON.stringify(ds);
   const rows: Array<{ patient_ref: string | null; resourceType: string; id: string | null; resource: unknown }> = [];
   for (const r of ds.resources ?? []) {
     const rt = typeof (r as any).resourceType === "string" ? (r as any).resourceType : null;
@@ -576,6 +593,10 @@ async function loadIntoDuckDB(ds: DatasetSpec): Promise<void> {
     });
   }
   await initDuckDB();
+  // The SAME dataset is already in the table: staging it again would re-write identical rows (and re-seed
+  // the same ValueSets). A different dataset — or a page's first load — stages in full.
+  if (stagedDataset === signature) return;
+  stagedDataset = signature;
   if (rows.length) {
     // Fresh dataset per load: clear prior rows so runs are deterministic.
     const stmts = [
@@ -760,6 +781,64 @@ async function dropRemoteSourceTables(): Promise<void> {
 }
 
 /**
+ * Release ONE held table: the document no longer holds that View or Query, so nothing may answer under the
+ * name. `true` when it was held (and is now gone).
+ */
+async function releaseSessionView(label: string): Promise<boolean> {
+  if (!sessionTableViewTables.has(label)) return false;
+  sessionTableViewTables.delete(label);
+  await initDuckDB();
+  await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${label.replace(/"/g, '""')}"`);
+  return true;
+}
+
+/** Drop every table this session held for a plan view — a new session never reads the old one's copies. */
+async function dropSessionViewTables(): Promise<void> {
+  if (sessionTableViewTables.size === 0) return;
+  await initDuckDB();
+  for (const label of [...sessionTableViewTables.keys()]) {
+    try {
+      await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${label.replace(/"/g, '""')}"`);
+    } catch (err) {
+      console.warn(`[session table] could not drop "${label}": ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  sessionTableViewTables.clear();
+}
+
+/**
+ * Hold one plan view as a plain TABLE for this session (owner, 2026-12-04 — the concept map was
+ * deduplicated and supplement-merged by EVERY query, over 3.3M rows).
+ *
+ * The table's content is the view's own SQL, run ONCE. `signature` covers that SQL plus every planned
+ * dependency's (the reducer folds them in plan order), so a changed ViewDefinition, a new remote
+ * release or a new dataset rebuilds rather than serving a stale answer — the same rule the SQL cache
+ * obeys (a stale hit is a wrong answer, never a speed-up).
+ */
+async function holdSessionView(view: {
+  label: string;
+  sql: string;
+  signature: string;
+}): Promise<{ status: "held" | "reused"; rows: number }> {
+  await initDuckDB();
+  const held = sessionTableViewTables.get(view.label);
+  if (held && held.signature === view.signature) return { status: "reused", rows: held.rows };
+  const label = view.label.replace(/"/g, '""');
+  // A VIEW of the same name from an earlier run cannot coexist with a table — but a table this session
+  // already holds under that name can (its signature changed, so it is rebuilt). Only ask the engine for
+  // a view when we are not the owner of that name.
+  if (!held) await runSqlOnDuckDBRaw(`DROP VIEW IF EXISTS "${label}"`);
+  await runSqlOnDuckDBRaw(`CREATE OR REPLACE TABLE "${label}" AS ${view.sql}`);
+  const counted = (await runSqlOnDuckDBRaw(`SELECT count(*) AS n FROM "${label}"`)) as {
+    toArray: () => Promise<Array<{ n: unknown }>>;
+  };
+  const [row] = await counted.toArray();
+  const rows = Number(row?.n ?? 0);
+  sessionTableViewTables.set(view.label, { signature: view.signature, rows });
+  return { status: "held", rows };
+}
+
+/**
  * Materialise ONE declared remote file into a table, once per session.
  *
  * `read_parquet(url)` in a view is LAZY: DuckDB re-reads the file whenever the view is queried, which for
@@ -853,6 +932,7 @@ async function composeAndRun(
   // A DIFFERENT session (the workspace or its data changed) never reads the previous one's copies.
   if (remoteSourceSession !== remoteSession) {
     await dropRemoteSourceTables();
+    await dropSessionViewTables();
     remoteSourceSession = remoteSession;
   }
   const provenance = requested.provenance;
@@ -907,6 +987,19 @@ async function composeAndRun(
     // A declared remote file is read ONCE per session into a table, and the run's SQL names that table
     // (owner, 2026-12-04). The report says which run read it (`envelope.sources` → "How this ran").
     remote: { declared: doc.sources ?? [], materialise: materialiseRemoteSource },
+    // The session-stable dependencies (a source View over the loaded data, the deduplicated concept map)
+    // are held as tables once and read as tables by every later run. A view that reads the session's
+    // MeasureReports is NEVER held: those change without a session change.
+    session_tables: {
+      // Two rules, both about SESSION IDENTITY — never about speed:
+      //  - a view that reads the session's MeasureReports is never held: those change without a session change;
+      //  - a label the app's own tables own ("resources", the reports table, a remote copy) is never held: the
+      //    plan's own CREATE has to be the thing that refuses that name, loudly, as it always did.
+      reusable: (view) => !view.sql.includes(COMPOSE_REPORTS_TABLE) && !APP_OWNED_TABLES.has(view.label),
+      hold: holdSessionView,
+      held: () => [...sessionTableViewTables.keys()],
+      release: releaseSessionView,
+    },
     target_name: targetLabel,
   });
   if (needsReports && provenance) {

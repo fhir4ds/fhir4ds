@@ -184,6 +184,232 @@ def _labels(manifest: dict, tables: dict[str, str]) -> tuple[dict[str, str], dic
     return label_by_table, label_by_stem
 
 
+# --------------------------------------------------------------------------------------------------
+# Per-table concept-map reads (owner, 2026-12-04: "read only the code systems that table can use")
+# --------------------------------------------------------------------------------------------------
+#
+# Every OMOP Query joins the concept map on (code, system). A table can only ever match the systems its
+# own source column can hold, so each join gets a SYSTEM filter — never a code filter: any code within
+# those systems still resolves dynamically, from the map.
+#
+# The set is DERIVED, not written down per table:
+#   1. the literal the join itself names (`person` joins on `cm.source_system = '<uri>'`), else
+#   2. the systems the source View's own expression for that column names — its `%<name>_uri`
+#      constants, which are the codings it prefers, plus
+#   3. the systems its FALLBACK can emit (`code.coding.system.first()`, which is any system in the
+#      data) — enumerated from the data the example ships, below.
+#
+# WHERE (3) COMES FROM (measured 2026-12-04 on the three declared NDJSON files, 2823 resources):
+#   Encounter.class.system             -> http://terminology.hl7.org/CodeSystem/v3-ActCode (1284/1284)
+#   MedicationRequest.medication       -> http://www.nlm.nih.gov/research/umls/rxnorm    (1143/1143)
+#   Immunization.vaccineCode.system    -> http://hl7.org/fhir/sid/cvx                     (318/318)
+#   the dataset's ConceptMaps source   -> administrative-gender, v3-ActCode, condition-category,
+#                                         rxnorm, cvx  (the supplement answers these; the server map
+#                                         holds none of the first three, so the join needs them)
+#   Condition / Procedure / Observation / DeviceUsage: no resource of that type is in the data, so their
+#   sets are the View's own named systems only.
+#
+# The filter is a SUPERSET of what the mapping can resolve today, and it is exact for the shipped data:
+# a code in a system that is NOT listed is not searched (its concept id falls back to 0) while the ROW
+# COUNT never changes — the joins are LEFT JOINs. Re-measure (3) when the dataset changes.
+OBSERVED_SYSTEMS: dict[tuple[str, str], list[str]] = {
+    ("visit-occurrence-source-view", "source_system"): [
+        "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+    ],
+    ("condition-occurrence-source-view", "category_source_system"): [
+        "http://terminology.hl7.org/CodeSystem/condition-category",
+    ],
+    ("drug-exposure-medication-request-source-view", "source_system"): [
+        "http://www.nlm.nih.gov/research/umls/rxnorm",
+    ],
+    ("drug-exposure-medication-statement-source-view", "source_system"): [
+        "http://www.nlm.nih.gov/research/umls/rxnorm",
+    ],
+    ("drug-exposure-medication-administration-source-view", "source_system"): [
+        "http://www.nlm.nih.gov/research/umls/rxnorm",
+    ],
+    ("drug-exposure-medication-dispense-source-view", "source_system"): [
+        "http://www.nlm.nih.gov/research/umls/rxnorm",
+    ],
+    ("drug-exposure-immunization-source-view", "source_system"): [
+        "http://hl7.org/fhir/sid/cvx",
+    ],
+}
+# The two clauses a map join can carry. `LEFT JOIN omop.omop_conceptmap AS <alias>` opens it.
+# `LEFT JOIN omop.omop_conceptmap AS cm` in the manifest's own spelling, and `LEFT JOIN "omop_conceptmap"
+# AS cm` in the labelled SQL the example ships — the same join, before and after the label rewrite.
+MAP_JOIN = re.compile(
+    r"^\s*LEFT\s+JOIN\s+(?:omop\.|\")" + CONCEPTMAP_TABLE + r"\"?\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$",
+    re.IGNORECASE,
+)
+ON_LINE = re.compile(r"^\s*(ON|AND)\s", re.IGNORECASE)
+# `<alias>.source_system = '<uri>'` — the join names the system itself.
+MAP_SYSTEM_LITERAL = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\.source_system\s*=\s*'([^']+)'")
+# `<x>.source_system = <alias>.source_system` — the join compares the source column with the map's.
+SOURCE_SYSTEM_COLUMN = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\.source_system"
+)
+
+
+def _cte_body(sql: str, name: str) -> str | None:
+    """The body of `WITH <name> AS ( ... )` — up to the line that closes it (the queries are written that way)."""
+    start = re.search(r"\b" + re.escape(name) + r"\s+AS\s*\(", sql)
+    if not start:
+        return None
+    end = sql.find("\n)", start.end())
+    return sql[start.end() : end if end >= 0 else len(sql)]
+
+
+def _source_stems(sql: str, local_alias: str, tables: dict[str, str]) -> list[str]:
+    """The View stems behind one local alias: `FROM <source> AS <alias>`, where `<source>` is either a
+    table of the mapping (`omop.<name>`) or one of the query's own WITH clauses (`drug_exposure` unions
+    its five Views through one)."""
+    source = re.search(
+        r"\bFROM\s+\"?([A-Za-z_][A-Za-z0-9_.]*)\"?\s+AS\s+" + re.escape(local_alias) + r"\b", sql, re.IGNORECASE
+    )
+    if source is None:
+        raise SystemExit(
+            f"build_omop_example: the concept-map join reads {local_alias!r}, which this query never declares "
+            "(no `FROM … AS " + local_alias + "`); this generator cannot derive its code systems"
+        )
+    name = source.group(1).split(".")[-1]
+    if name in tables:
+        return [tables[name]]
+    body = _cte_body(sql, name)
+    if body is None:
+        raise SystemExit(
+            f"build_omop_example: the concept-map join reads {local_alias!r} from {name!r}, which is neither a table "
+            "of the mapping nor one of the query's own WITH clauses; this generator cannot derive its code systems"
+        )
+    stems = [m.group(1) for m in QUALIFIED.finditer(body)]
+    unknown = [called for called in stems if called not in tables]
+    if unknown or not stems:
+        raise SystemExit(
+            f"build_omop_example: the WITH clause {name!r} reads {unknown or 'nothing'}, which the mapping does not "
+            "produce; this generator cannot derive its code systems"
+        )
+    return [tables[called] for called in dict.fromkeys(stems)]
+
+
+def _named_systems(stem: str, column: str) -> list[str]:
+    """The `%<name>` code systems the View's own expression for `column` names, in its order."""
+    view = _view_json(stem)
+    constants = {str(c["name"]): str(c.get("valueString") or "") for c in view.get("constant") or []}
+    paths: list[str] = []
+
+    def walk(select: list[dict]) -> None:
+        for item in select:
+            for col in item.get("column") or []:
+                if col.get("name") == column:
+                    paths.append(str(col.get("path") or ""))
+            walk(item.get("select") or [])
+
+    walk(view["select"])
+    systems: list[str] = []
+    for path in paths:
+        for name in re.findall(r"%([A-Za-z][A-Za-z0-9_]*)", path):
+            if name in constants and constants[name].startswith(("http://", "https://", "urn:")):
+                if constants[name] not in systems:
+                    systems.append(constants[name])
+    return systems
+
+
+def concept_map_system_sets(sql: str, tables: dict[str, str], what: str) -> dict[str, list[str]]:
+    """For each concept-map join in `sql`, the code systems that join can match — `{alias: [system, …]}`.
+
+    Empty (no map join) for a table that reads no concept. A join whose systems cannot be derived is a
+    REFUSAL: a silent whole-map read is exactly what this replaced.
+    """
+    lines = sql.splitlines()
+    sets: dict[str, list[str]] = {}
+    for index, line in enumerate(lines):
+        head = MAP_JOIN.match(line)
+        if not head:
+            continue
+        alias = head.group(1)
+        block: list[str] = []
+        for later in lines[index + 1 :]:
+            if not ON_LINE.match(later):
+                break
+            block.append(later)
+        joined = "\n".join(block)
+        literal = next(
+            (m.group(2) for m in MAP_SYSTEM_LITERAL.finditer(joined) if m.group(1) == alias), None
+        )
+        if literal is not None:
+            sets[alias] = [literal]
+            continue
+        column = next(
+            (
+                (m.group(1), m.group(2))
+                for m in SOURCE_SYSTEM_COLUMN.finditer(joined)
+                if m.group(3) == alias
+            ),
+            None,
+        )
+        if column is None:
+            raise SystemExit(
+                f"build_omop_example: {what} joins {CONCEPTMAP_TABLE} as {alias!r} on something that is neither a "
+                f"system literal nor a source_system column: {joined.strip()!r}"
+            )
+        local_alias, field = column
+        systems: list[str] = []
+        for stem in _source_stems(sql, local_alias, tables):
+            for system in [*_named_systems(stem, field), *OBSERVED_SYSTEMS.get((stem, field), [])]:
+                if system not in systems:
+                    systems.append(system)
+        if not systems:
+            raise SystemExit(
+                f"build_omop_example: {what} joins {CONCEPTMAP_TABLE} as {alias!r} on {local_alias}.{field}, and no "
+                "code system could be derived for it (the View names none and the data observation is empty). "
+                "Measure the field and add it to OBSERVED_SYSTEMS — never fall back to the whole map silently."
+            )
+        sets[alias] = systems
+    return sets
+
+
+def apply_concept_map_system_filters(sql: str, sets: dict[str, list[str]]) -> str:
+    """`sql` with `AND <alias>.source_system IN (…)` appended to each concept-map join's ON clause.
+
+    A SYSTEM filter, never a code filter: every code in those systems still resolves dynamically. A join
+    that already names its system as a literal (`person` does) keeps that equality and gains nothing —
+    writing the same condition twice would be noise, not a filter.
+    """
+    if not sets:
+        return sql
+    lines = sql.splitlines()
+    inserts: dict[int, list[str]] = {}
+    for index, line in enumerate(lines):
+        head = MAP_JOIN.match(line)
+        if not head:
+            continue
+        alias = head.group(1)
+        systems = sets.get(alias)
+        if not systems:
+            continue
+        block = [j for j in range(index + 1, len(lines)) if ON_LINE.match(lines[j])]
+        block = block[: next((n for n in range(len(block)) if block[n] != index + 1 + n), len(block))]
+        if not block:
+            raise SystemExit(
+                f"build_omop_example: the concept-map join as {alias!r} has no ON clause this generator can read"
+            )
+        joined = "\n".join(lines[j] for j in block)
+        if any(m.group(1) == alias for m in MAP_SYSTEM_LITERAL.finditer(joined)):
+            continue
+        inserts[max(block)] = _system_filter_lines(systems, alias)
+    out: list[str] = []
+    for index, line in enumerate(lines):
+        out.append(line)
+        if index in inserts:
+            out.extend(inserts[index])
+    return "\n".join(out)
+
+
+def _system_filter_lines(systems: list[str], alias: str) -> list[str]:
+    listed = ", ".join(_sql_literal(system) for system in systems)
+    return [f"      AND {alias}.source_system IN ({listed})"]
+
+
 def _read_tables(sql: str, tables: dict[str, str], what: str) -> list[str]:
     """The tables the SQL reads, in order of first use; each must be a table the example holds a node for."""
     read: list[str] = []
@@ -524,10 +750,17 @@ def build_document(pin: dict[str, Any]) -> dict[str, Any]:
             raise SystemExit(f"build_omop_example: the table name {table!r} is not a sql-name")
         _title, sql = _library(library_file)
         read = _read_tables(sql, tables, table)
+        # Owner, 2026-12-04: a table reads only the code systems IT can use — a SYSTEM filter on each
+        # concept-map join, derived from the join and the source View's own expression (never a guess and
+        # never a code filter: any code within those systems still resolves dynamically).
+        labelled = QUALIFIED.sub(lambda m: f'"{label_by_table[m.group(1)]}"', sql)
+        # The systems are derived from the MANIFEST's own spelling (`FROM omop.<table> AS x`), then the
+        # filter is applied to the labelled SQL the example ships — one join either way.
+        filtered = apply_concept_map_system_filters(labelled, concept_map_system_sets(sql, tables, table))
         nodes.append(
             _query_node(
                 table,
-                QUALIFIED.sub(lambda m: f'"{label_by_table[m.group(1)]}"', sql),
+                filtered,
                 [label_by_table[name] for name in read],
             )
         )

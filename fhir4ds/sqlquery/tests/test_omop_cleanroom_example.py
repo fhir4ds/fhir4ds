@@ -259,13 +259,88 @@ def test_the_concept_map_is_the_pinned_server_file_and_never_a_snapshot():
     assert tracked.stdout.strip() == "", f"a parquet file is committed: {tracked.stdout.strip()}"
 
 
+def _generator():
+    """The example's generator, imported: ONE implementation of the label rewrite and the system filter.
+
+    Re-implementing either rule here would let the test and the shipped SQL drift — and the shipped SQL is
+    what the browser runs. The module is a script, so it is loaded by path.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_omop_example", GENERATOR)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_the_example_s_sql_is_the_wheel_source_s_own():
-    """Every Query body is the manifest Library's SQL with ONLY the label rewrite — no hand-written SQL."""
+    """Every Query body is the manifest Library's SQL: the label rewrite, and the DERIVED system filter.
+
+    Nothing hand-written: the concept-map join's system filter is derived from the join and the source
+    View's own expression (owner, 2026-12-04: "read only the code systems that table can use"), by the
+    same functions the generator ships with.
+    """
+    generator = _generator()
     manifest = _manifest()
+    tables = generator._tables(manifest)
+    label_by_table, _ = generator._labels(manifest, tables)
     nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
     for table, library_file in manifest["sql_queries"].items():
         library_sql = _library_sql(library_file)
-        assert QUALIFIED.sub(lambda m: f'"{m.group(1)}"', library_sql) == nodes[table]["sql"], table
+        labelled = QUALIFIED.sub(lambda m: f'"{label_by_table[m.group(1)]}"', library_sql)
+        expected = generator.apply_concept_map_system_filters(
+            labelled, generator.concept_map_system_sets(library_sql, tables, table)
+        )
+        assert expected == nodes[table]["sql"], table
+
+
+def test_each_table_reads_only_the_code_systems_it_can_use():
+    """The owner's list, derived (never guessed): a SYSTEM filter on every concept-map join, no code filter.
+
+    Derivation, per join: the literal the join names, else the code systems the source View's own
+    expression names, plus the systems its fallback can emit — measured on the dataset the example
+    declares (``OBSERVED_SYSTEMS`` in the generator, with the measurement and its date in the comment).
+    A table that reads no concept (device_exposure, death) has no join at all; the map node itself is the
+    map and is never filtered.
+    """
+    generator = _generator()
+    manifest = _manifest()
+    tables = generator._tables(manifest)
+    nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
+    expected_systems: dict[str, list[str]] = {
+        "person": ["http://hl7.org/fhir/administrative-gender"],
+        "visit_occurrence": ["http://terminology.hl7.org/CodeSystem/v3-ActCode"],
+        "condition_occurrence": [
+            "http://snomed.info/sct",
+            "http://hl7.org/fhir/sid/icd-10-cm",
+            "http://hl7.org/fhir/sid/icd-10",
+            "http://terminology.hl7.org/CodeSystem/condition-category",
+        ],
+        "procedure_occurrence": ["http://snomed.info/sct", "http://www.ama-assn.org/go/cpt"],
+        "drug_exposure": [
+            "http://www.nlm.nih.gov/research/umls/rxnorm",
+            "http://hl7.org/fhir/sid/cvx",
+        ],
+        "measurement": ["http://loinc.org", "http://snomed.info/sct"],
+        "observation": ["http://loinc.org", "http://snomed.info/sct"],
+    }
+    for table, library_file in manifest["sql_queries"].items():
+        systems = generator.concept_map_system_sets(_library_sql(library_file), tables, table)
+        listed = [system for group in systems.values() for system in group]
+        assert sorted(listed) == sorted(expected_systems.get(table, [])), table
+        # The shipped SQL carries exactly those systems, as an IN list at each join, and never a code test.
+        sql = nodes[table]["sql"]
+        for system in listed:
+            assert f"'{system}'" in sql, f"{table} does not filter on {system}"
+        if listed:
+            # A join that names ONE system keeps its equality (`person`); every other join gets the IN list.
+            assert re.search(r"AND \w+\.source_system (IN \(|=\s*')", sql), table
+            assert not re.search(r"\bconcept_code\s+IN\s*\(", sql), f"{table} filters CODES, not systems"
+    # The two tables that read no concept have no join; the map node is the map, unfiltered.
+    for label in ("device_exposure", "death"):
+        assert "omop_conceptmap\"" not in nodes[label]["sql"], label
+    assert "IN (" not in _conceptmap_node_sql(nodes[SERVER_TABLE])
 
 
 def test_the_concept_map_node_is_the_same_body_the_viewing_room_writes():

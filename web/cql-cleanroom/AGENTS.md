@@ -364,6 +364,46 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   (`WorkspaceLibrary | undefined`), so every consumer either handles it or the type checker says so; `main`
   stays an empty `LibraryText` so the CQL surface degrades rather than crashing. Do not restore an
   `libraries[0]` assumption. An empty buffer is "nothing to parse", not an engine error (`EditorPane`).
+- **A run in flight shows a spinner, not prose** (owner, 2026-12-04: "a pending run must show a spinner, not
+  prose"). The shared `ResultsTable` renders a spinner and ONE line — `Running Query visit_occurrence…` —
+  instead of "Run the view to see results." / "Not run yet." for as long as the run is in flight (the OMOP
+  tables used to sit there 15–35 s). The state is the run's OWN (`RunEnvelope.running` + `runningNode`, the
+  node the pending run targets), never a timer: the line shows for a node switch whose engine time is
+  0.2 s as well. One rule decides when (web/shared/compose/composeStatus.ts `pendingOf`): a RE-run of the
+  node whose rows are on screen keeps its settled line and rows (`data-running` says a run is going); a node
+  switch — or the first run — shows the running state, because the rows on screen are another node's
+  answer. `statusLine(ran, rowsFrom, pending)` renders the line in both apps and in the console's SQL tab;
+  `runningLine` owns the wording. Journey: `journey-omop-example.spec.ts` "a run in flight shows a spinner …".
+- **The concept map is held ONCE per session, as a table** (owner, 2026-12-04: "precompute the remote map
+  ONCE, not per query"). `StepInput.session_tables` (web/shared/compose/composeSteps.ts) lets an app hold a
+  plan view as a plain DuckDB TABLE: the worker's `holdSessionView` runs the view's SQL once,
+  `DROP VIEW IF EXISTS` + `CREATE OR REPLACE TABLE "<label>"`, and every later run that depends on it reads
+  the table — so the map's `SELECT DISTINCT` over 3.3 M rows and its supplement anti-join happen once, not
+  once per query. Gating and safety, all load-bearing:
+  - the worker's `reusable` rule is "the view's SQL does not read `__cleanroom_compose_reports`" — reports
+    change without a session change, so a view over them must never be held;
+  - the SIGNATURE the reducer computes per view is its SQL plus the signatures of every planned label its
+    SQL names (plan order is dependency order), so editing a ViewDefinition anywhere in the chain rebuilds
+    instead of answering stale rows (a stale hit is a wrong answer, never a speed-up);
+  - `remote_session` (the dataset epoch) drops every held table and the remote copies together;
+  - the run reports them (`envelope.session_tables` → one `compose-session-table-<label>` line under ③
+    Execute: "Held omop_conceptmap (3,345,294 rows) as a session table — built once, …" / "… reused for this
+    session"). A failure to hold stops the run with `compose_session_table_failed`, naming the view.
+  - **The viewing room passes no `session_tables`**: its resources text changes with no session identity, so
+    holding a view over it would serve stale rows. Its SQL runs as before.
+- **`loadIntoDuckDB` stages the dataset only when it CHANGED** (same card): the staging is a multi-second
+  INSERT of every resource, it ran on every dataset-reading run, and the table it fills is identical for an
+  unchanged dataset. `stagedDataset` (the exact `JSON.stringify(ds)`) short-circuits it; a new dataset — or
+  the page's first load — stages in full.
+- **Each OMOP Query reads only the code systems its table can use** (owner, 2026-12-04: "read only the code
+  systems that table can use … never a code filter"). The example's generator
+  (`scripts/build_omop_example.py`) appends `AND <alias>.source_system IN (…)` to every concept-map join,
+  derived — never guessed — from the join's own literal (`person`) or from the source View's expression
+  for that column (`%<name>_uri` constants) plus the systems its fallback can emit, measured on the shipped
+  dataset and recorded in `OBSERVED_SYSTEMS` with the date. `concept_map_system_sets` refuses (exit) a join
+  it cannot derive rather than reading the whole map silently, and
+  `fhir4ds/sqlquery/tests/test_omop_cleanroom_example.py` pins the derived sets per table and imports the
+  generator's own functions (one implementation, so the test and the shipped SQL cannot drift).
 - **A run whose Views read the DATASET must send the dataset.** `resources` exists only after
   `loadIntoDuckDB`, which used to run on every `evaluate_library` and nowhere else — so a workspace that is
   never evaluated had no `resources` table and every View answered 0 rows. `composeRun.ts` now attaches

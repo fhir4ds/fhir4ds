@@ -400,3 +400,26 @@ test("a run in flight shows a spinner and the node it is running — for a slow 
   await expect(page.getByTestId("results-running")).toHaveCount(0);
 });
 
+/**
+ * Owner, 2026-12-04: "precompute the remote map ONCE, not per query" — every Query used to rebuild the
+ * deduplicated map (`SELECT DISTINCT` over 3.3 M rows) and its supplement anti-join. The session now holds
+ * the map as a plain TABLE (`omop_conceptmap`), built by the first run that needs it, and later runs read
+ * it: the run says so under ③ Execute ("How this ran"), and the row counts never move.
+ */
+test("the concept map is built once per session, and every later node reads the table", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await relayTerminologyMap(page);
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  await expect(tableRows(page)).toHaveCount(ROWS[DEFAULT_NODE], { timeout: STEP_TIMEOUT });
+  const held = page.getByTestId("compose-session-table-omop_conceptmap");
+  await expect(held).toHaveAttribute("data-status", "held");
+  await expect(held).toContainText("as a session table");
+  await expect(held).toContainText("built once");
+
+  // A second node reads the SAME map table: no rebuild, and it says so.
+  expect(await runNode(page, "query", "visit_occurrence")).toBe("ok");
+  await expect(tableRows(page)).toHaveCount(ROWS.visit_occurrence, { timeout: STEP_TIMEOUT });
+  await expect(held).toHaveAttribute("data-status", "reused");
+  await expect(held).toContainText("reused for this session");
+});
