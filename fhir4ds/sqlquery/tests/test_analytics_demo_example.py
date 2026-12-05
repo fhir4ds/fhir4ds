@@ -173,7 +173,7 @@ def test_every_omop_view_and_query_is_a_node_of_the_same_canvas():
             )
 
 
-def test_the_omop_nodes_are_the_omop_examples_own(dict_is_not_sql=None):
+def test_the_omop_nodes_are_the_omop_examples_own():
     """The two examples' OMOP nodes are identical — one generator, so they cannot drift."""
     ours = {node["label"]: node for node in _nodes() if node["label"] != DEFAULT_NODE}
     with _zip(OMOP_EXAMPLE) as archive:
