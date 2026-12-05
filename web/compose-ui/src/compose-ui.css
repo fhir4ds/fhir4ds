@@ -185,6 +185,15 @@
   background: var(--cui-bg-panel);
 }
 
+/* A node's settled result: the scroll region and its footer row, as SIBLINGS — the pager is pinned
+   under the rows, never scrolled away with them, which is how the app's own results tables do it
+   (`web/cql-cleanroom/src/styles.css`: ".results-table-block .results-table-wrap { … }"). */
+.compose-results-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .compose-table-wrap {
   overflow: auto;
   max-height: 100%;
@@ -227,12 +236,6 @@ table.compose-results td .compose-null-chip {
 table.compose-results td .compose-json-cell {
   white-space: pre-wrap;
   color: var(--cui-accent);
-}
-
-.compose-row-count {
-  color: var(--cui-text-muted);
-  font-size: 12px;
-  padding: 4px 2px;
 }
 
 .compose-empty-hint {
@@ -721,11 +724,38 @@ button.compose-export:hover {
   font-size: 12px;
 }
 
-/* ---------- The run status: one quiet line in the results footer (plan §6.9 c) ---------- */
-.compose-status {
-  flex: none;
-  padding: 5px 10px;
+/* ---------- The results FOOTER: the pager and the run's statistics, ONE row (owner batch 6, 2026-12-05) ----
+
+   The other sections state a result's size in their pager row (`web/cql-cleanroom/src/styles.css`:
+   `.table-pager` — controls and range — with `.table-stats { margin-left: auto }` pushed to the right
+   edge: "Stats ride the pager row, right-aligned, pager typography"). A View or Query's results are
+   the same row, from the same pager component, with the run's own line in the statistics place:
+   `« first ‹ prev 1–10 of 66 next › last » page 1 of 7        Query person · 66 rows · ran 2.3 s`.
+
+   `.compose-status` keeps its role and its data attributes (the journeys' run signal) and is the
+   statistics slot, so nothing states the row count twice. It wraps inside the row when the sentence is
+   long (a failed run's "… could not run. The table shows 66 rows from the last successful run of …")
+   — the pager keeps its place and the sentence stays in the same footer. */
+.compose-results-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
   border-top: 1px solid var(--cui-border);
+}
+
+.compose-results-footer .compose-pager {
+  border-top: none;
+  padding: 4px 6px;
+}
+
+.compose-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  padding: 4px 6px;
+  text-align: right;
   font-family: var(--mono, monospace);
   font-size: 11px;
   color: var(--cui-text-muted);

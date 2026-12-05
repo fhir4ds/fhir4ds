@@ -33,9 +33,11 @@ stylesheet — nothing is fetched at runtime by the package:
 Every rule is namespaced `compose-*` — including the results chrome that used
 to be generic (`.table-wrap`, `table.results`, `.row-count`, `.empty-hint`,
 `.null-chip`, `.json-cell`, `pre.sql-view`, `.diagnostic-card` are now
-`.compose-table-wrap`, `table.compose-results`, `.compose-row-count`,
-`.compose-empty-hint`, `.compose-null-chip`, `.compose-json-cell`,
-`pre.compose-sql-view`, `.compose-diagnostic-card`; RV-T4C-04). The elements
+`.compose-table-wrap`, `table.compose-results`, `.compose-empty-hint`,
+`.compose-null-chip`, `.compose-json-cell`,
+`pre.compose-sql-view`, `.compose-diagnostic-card`; RV-T4C-04). The `.compose-row-count` line is gone
+(owner batch 6, 2026-12-05): a result's size is stated by the run's statistics in
+`.compose-results-footer`, the one footer row that also holds the pager. The elements
 still carry the generic class beside it, so an app's own legacy rule does not
 change — those legacy spellings are now the ONE place a future app class could
 collide, and neither app defines any of them today. Colour comes from the

@@ -1,18 +1,27 @@
 /**
- * Results table: NULL chips, JSON-array rendering for collection columns,
- * 0-row hint naming ViewDefinition.resource filtering (design §4). No
- * resource summary here (Amendment 5, R8): the row count is the row count.
+ * Results table: NULL chips, JSON-array rendering for collection columns, and ONE footer row under the
+ * table carrying the pager AND the run's statistics (owner batch 6, 2026-12-05 — the layout the app's
+ * CQL and measure tables already use). No separate row-count line and no resource summary (Amendment
+ * 5, R8): the size is the RESULT's size, stated once, in the footer's statistics (`Query person · 66
+ * rows · ran 2.3 s`) — the same number the pager pages (`1–10 of 66`).
  *
- * An app that renders this table OUTSIDE the composer (the Cleanroom's
- * classic View pane over MeasureReports: one View, its own results box) passes
- * `testId` for its journeys and `cellClassName` for its own cell decoration —
- * the Cleanroom keeps its run-to-run diff highlight that way. Nothing else
- * changes: the chrome is this component's.
+ * The footer itself is `ResultsFooter` (shared, one implementation for both apps), rendered in every
+ * state: a pending run (the spinner, whose line is empty and names the run in its accessible name), a
+ * zero-row answer (its `empty-result-reason` sentence above, the run's line below) and a settled run
+ * (pager + statistics together). The app hands the run's facts in as `footer`.
+ *
+ * The `testId` element is this node's settled RESULT BLOCK — the table's scroll region plus its footer
+ * row — so an app that scopes a lookup to it (`table.getByTestId("output-table-range")`) still finds
+ * the pager, exactly as before the merge.
+ *
+ * An app that renders this table OUTSIDE the composer (the Cleanroom's console) passes `testId` for
+ * its journeys and `cellClassName` for its own cell decoration — the Cleanroom keeps its run-to-run
+ * diff highlight that way. Nothing else changes: the chrome is this component's.
  */
 
 import { useEffect, useState } from "react";
 import { Spinner } from "./Spinner";
-import { PagingBar } from "./PagingBar";
+import { ResultsFooter, type ResultsFooterProps } from "./ResultsFooter";
 import { pageOf, rowsOfPage } from "../../shared/compose/paging";
 import { runningLine, type NodeRef } from "../../shared/compose/composeStatus";
 
@@ -41,6 +50,11 @@ interface Props {
   testId?: string;
   /** An app's own class for one cell (null/undefined: none) — the Cleanroom's diff cells. */
   cellClassName?: (column: string, row: Record<string, unknown>) => string | null | undefined;
+  /**
+   * The run this table shows, as the footer states it (required: a node's results always say which run
+   * they are and how big it is, in the same footer row as the pager — see `ResultsFooter`).
+   */
+  footer: Omit<ResultsFooterProps, "testId" | "pager">;
 }
 
 function Cell({ value }: { value: unknown }) {
@@ -56,7 +70,7 @@ function Cell({ value }: { value: unknown }) {
   return <span>{String(value)}</span>;
 }
 
-export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, running = false, runningNode = null, testId = "output-table", cellClassName }: Props) {
+export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, running = false, runningNode = null, testId = "output-table", cellClassName, footer }: Props) {
   // The pager (owner batch 5, 2026-12-05): the rows a run returned are ONE result, shown a page at a
   // time at the same size the app's CQL and measure tables use. A new run (a new `ranAt`) starts at
   // page 1 — a page 3 of the last node's result means nothing for this one — and a page that no longer
@@ -66,6 +80,8 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = n
     setPage(0);
   }, [ranAt]);
   const view = pageOf(rows.length, page);
+  const hasRows = rows.length > 0;
+
   // A run is in flight whose result is NOT the one on screen (`running` is the app's answer to that:
   // `pendingOf` in composeStatus — nothing landed yet, or the rows below belong to another node). The
   // rows on screen are somebody else's answer, so they are cleared and the app's own spinner stands in
@@ -73,36 +89,32 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = n
   // border (owner batch 4, 2026-12-04). The run's name lives on the spinner's accessible name, so
   // "which node is running" did not vanish with the text; the status element also carries
   // `data-pending-node`. A RE-run of the node on screen keeps its settled line and rows (`running` is
-  // false for it; `data-running` says a run is going).
+  // false for it; `data-running` says a run is going). No pager and no statistics land here: nothing
+  // has answered yet, so there is nothing to page and nothing to size.
   if (running) {
     return (
-      <div className="compose-running-state" data-testid="results-running">
-        <Spinner label={runningLine(runningNode)} />
-      </div>
+      <>
+        <div className="compose-running-state" data-testid="results-running">
+          <Spinner label={runningLine(runningNode)} />
+        </div>
+        <ResultsFooter {...footer} testId={testId} />
+      </>
     );
   }
   if (!ranAt) {
-    return <div className="compose-empty-hint empty-hint">Run the view to see results.</div>;
+    return (
+      <>
+        <div className="compose-empty-hint empty-hint">Run the view to see results.</div>
+        <ResultsFooter {...footer} testId={testId} />
+      </>
+    );
   }
   return (
-    <div className="compose-table-wrap table-wrap" data-testid={testId}>
-      <div className="compose-row-count row-count">
-        {rows.length} row{rows.length === 1 ? "" : "s"}
-      </div>
-      {rows.length === 0 ? (
-        <div className="compose-empty-hint empty-hint" data-testid="empty-hint">
-          {emptyReason ? (
-            <span data-testid="empty-result-reason">{emptyReason}</span>
-          ) : (
-            <>
-              0 rows — no resource matches the View&apos;s resource
-              {vdResource ? `="${vdResource}"` : ""}
-              , or the collections it selects are empty.
-            </>
-          )}
-        </div>
-      ) : (
-        <>
+    <div className="compose-results-block" data-testid={testId}>
+      {hasRows ? (
+        // The scroll region and the footer are SIBLINGS, like the app's own PaginatedTable: the pager
+        // is pinned under the rows and never scrolls away with them.
+        <div className="compose-table-wrap table-wrap">
           <table className="compose-results results">
             <thead>
               <tr>
@@ -123,9 +135,27 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = n
               ))}
             </tbody>
           </table>
-          <PagingBar testId={testId} view={view} rowCount={rows.length} onPage={setPage} />
-        </>
+        </div>
+      ) : (
+        <div className="compose-empty-hint empty-hint" data-testid="empty-hint">
+          {emptyReason ? (
+            <span data-testid="empty-result-reason">{emptyReason}</span>
+          ) : (
+            <>
+              0 rows — no resource matches the View&apos;s resource
+              {vdResource ? `="${vdResource}"` : ""}
+              , or the collections it selects are empty.
+            </>
+          )}
+        </div>
       )}
+      <ResultsFooter
+        {...footer}
+        testId={testId}
+        // The pager exists exactly when the result on screen has rows to page: a zero-row answer has
+        // nothing to page, and the 5,000-row cap is the engine's, not the pager's.
+        pager={hasRows ? { view, rowCount: rows.length, onPage: setPage } : null}
+      />
     </div>
   );
 }

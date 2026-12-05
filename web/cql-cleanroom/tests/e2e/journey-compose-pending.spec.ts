@@ -61,6 +61,9 @@ interface Sample {
   spinnerLabel: string | null;
   /** Any dashed-box hint in the node results (the composer's old loading box, or the settled 0-row hint). */
   hint: number;
+  /** The pager and the footer row that holds it with the run's statistics (owner batch 6). */
+  pager: number;
+  footer: number;
   /** The results console's own frame, which must not change between loading and loaded. */
   consoleHeight: number;
   rows: number;
@@ -90,6 +93,10 @@ async function watch(page: Page): Promise<void> {
         spinner: spinner ? 1 : 0,
         spinnerLabel: spinner?.getAttribute("aria-label") ?? null,
         hint: node ? node.querySelectorAll(".compose-empty-hint").length : 0,
+        // The pager and its footer (owner batch 6): a node that has not landed has neither — nothing to
+        // page and no size to state — so the pending state cannot keep the previous node's footer.
+        pager: node ? node.querySelectorAll('[data-testid="output-table-pager"]').length : 0,
+        footer: node ? node.querySelectorAll('[data-testid="output-table-footer"]').length : 0,
         consoleHeight: consoleEl ? Math.round(consoleEl.getBoundingClientRect().height) : -1,
         rows: document.querySelectorAll('[data-testid="output-table"] tbody tr').length,
       };
@@ -174,6 +181,10 @@ test("switching nodes never shows the previous node's status line", async ({ pag
     expect(s.text).toBe("");
     // The previous node's rows are cleared with the line (the choice: clear, do not caption).
     expect(s.rows).toBe(0);
+    // …and so is its footer's content: a run that has not landed has nothing to page and no size to
+    // state. The footer ROW stays (it holds the empty line and `data-pending-node`), without a pager.
+    expect(s.pager).toBe(0);
+    expect(s.footer).toBe(1);
   }
   // And at no instant AFTER the switch began did the line carry the node the user left. Before the
   // click the line legitimately names the Query — that is the state being left.
@@ -186,6 +197,11 @@ test("switching nodes never shows the previous node's status line", async ({ pag
   // The settled state names the node that ran.
   const settled = seen.filter((s) => s.pending === "false" && s.target === REPORTS);
   expect(settled.some((s) => s.text.startsWith(`View ${REPORTS} ·`)), JSON.stringify(seen.slice(-4))).toBe(true);
+  // …and it is a row-bearing result again, so its footer carries the pager with its statistics
+  // (owner batch 6: one footer row, both facts).
+  const last = seen[seen.length - 1];
+  expect(last.pager, `the settled footer has no pager: ${JSON.stringify(last)}`).toBe(1);
+  expect(last.footer).toBe(1);
 });
 
 test("a pending run is the app's own spinner, with no sentence and no dashed box", async ({ page }) => {
@@ -202,6 +218,8 @@ test("a pending run is the app's own spinner, with no sentence and no dashed box
     // The spinner IS the state: it carries the run's name for assistive tech, it does not print it.
     expect(s.spinnerLabel).toBe(`Running View ${REPORTS}…`);
     expect(s.hint).toBe(0);
+    // No pager and no statistics for a node that has not landed (owner batch 6 keeps that rule).
+    expect(s.pager).toBe(0);
   }
   // The results region's frame is the same height loading and loaded: nothing jumps.
   const frame = new Set(seen.map((s) => s.consoleHeight));

@@ -35,6 +35,10 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   `#vr-panel-table`, grammar in `web/shared/compose/composeStatus.ts`): `View patients · 66 rows · ran
   0.8 s` ("1 row"), `<Kind> <label> could not run`, and after a failure with rows on
   screen `<Kind> <label> could not run. The table shows N rows from the last successful run of View patients.` It
+  shares ONE footer row with the pager (owner batch 6, 2026-12-05: `web/compose-ui/src/ResultsFooter.tsx`
+  — `« first ‹ prev 1–10 of 66 next › last » page 1 of 7` on the left, the statistics right-aligned on the
+  same line, as the CQL Cleanroom's own tables state a result's size), and the row count is stated only
+  there (no `.compose-row-count` line above the table). It
   carries `data-run-seq` / `data-status` / `data-target` / `data-kind` / `data-running` — the journeys'
   only run signal. **While a run is pending whose result is not on screen the line is EMPTY** (owner
   batch 4, 2026-12-04: a switch between nodes showed the previous node's line until the new one finished,

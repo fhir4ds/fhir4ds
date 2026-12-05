@@ -99,6 +99,14 @@ const renameView = (page: Page, label: string, to: string) => renameNode(page, "
 const tableRows = (page: Page) => page.getByTestId("output-table").locator("tbody tr");
 
 /**
+ * WHAT THE TABLE SHOWS — its header and its rows, WITHOUT the results footer. The footer carries the
+ * run's own timing (`… ran 0.1 s`, owner batch 6, 2026-12-05: the pager and the statistics are one row
+ * under the table), which is a measurement of the run, never a property of the answer: comparing a
+ * result before and after a re-run must not pass or fail on it.
+ */
+const resultText = (page: Page) => page.getByTestId("output-table").locator("table").innerText();
+
+/**
  * A node's result is PAGED (owner batch 5, 2026-12-05 — "make the view/query results pagable like the
  * other section results"). The table shows ONE page (`RESULT_PAGE_SIZE` = 10, the same size the CQL and
  * measure tables page at) and the pager names the WHOLE result, so a truncated result can never read as
@@ -607,14 +615,14 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(report(page)).toContainText("2 regenerated + query");
     await expect(report(page)).toContainText("planner calls: 1");
     await expect(report(page)).toContainText("CREATE statements: 2");
-    const before = await page.getByTestId("output-table").innerText();
+    const before = await resultText(page);
 
     expect(await runStep(page, "execute")).toBe("ok");
     await expect(report(page)).toContainText("Re-run");
     await expect(report(page)).toContainText("2 reused");
     await expect(report(page)).toContainText("planner calls: 0");
     await expect(report(page)).toContainText("CREATE statements: 0");
-    expect(await page.getByTestId("output-table").innerText()).toBe(before);
+    expect(await resultText(page)).toBe(before);
   });
 
   test("14: renamed and removed views leave no stale table behind", async ({ page }) => {
@@ -705,7 +713,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await addComposition(page);
     expect(await runStep(page, "execute")).toBe("ok");
     await expect(tableRows(page).first()).toBeVisible({ timeout: STEP_TIMEOUT });
-    const before = await page.getByTestId("output-table").innerText();
+    const before = await resultText(page);
 
     // A new patient joins the dataset and the measure is RE-EVALUATED (the
     // CQL text changes by a comment, the auto-recalc runs it): the reports
@@ -724,7 +732,7 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await entryTab(page).click();
     await pane(page).scrollIntoViewIfNeeded();
     await expect
-      .poll(async () => page.getByTestId("output-table").innerText().catch(() => ""), { timeout: 400_000 })
+      .poll(async () => resultText(page).catch(() => ""), { timeout: 400_000 })
       .not.toBe(before);
     await reveal(page);
     await expect(report(page)).toContainText("planner calls: 0");
@@ -1982,6 +1990,13 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(page.getByTestId("console-sql-what")).toContainText(
       `View patients could not run. The table shows ${reported} rows from the last successful run of Query ${ENTRY}.`,
     );
+    // …and the results' OWN footer says the same sentence (owner batch 6, 2026-12-05): it is the footer's
+    // statistics slot, in the same row as the pager — which still pages the rows the sentence names.
+    const failedFooter = page.getByTestId("output-table-footer");
+    await expect(failedFooter.getByTestId("compose-status-line")).toHaveText(
+      `View patients could not run. The table shows ${reported} rows from the last successful run of Query ${ENTRY}.`,
+    );
+    await expect(failedFooter.getByTestId("output-table-pager")).toHaveCount(1);
     await expect(page.getByTestId("console-sql-stale")).toHaveText(
       `The SQL below is from the last successful run of Query ${ENTRY}.`,
     );
@@ -2816,13 +2831,71 @@ test.describe("SQLQuery composition — a node's results page like every other t
     for (const control of ["first", "prev", "next", "last"]) {
       await expect(page.getByTestId(`output-table-${control}`)).toBeDisabled();
     }
-    // The ROW-COUNT line still states the result's size (it is not the page's count).
-    await expect(page.getByTestId("output-table").locator(".compose-row-count")).toHaveText("8 rows");
+    // The SIZE is the result's, not the page's — stated in the footer's statistics (owner batch 6,
+    // 2026-12-05: the row count rides the pager row, it is not a second line above the table).
+    await expect(page.getByTestId("compose-status-line")).toHaveText(/^Query few_rows · 8 rows · ran \d+\.\d s$/);
+    await expect(page.locator(".compose-row-count")).toHaveCount(0);
     // A new run starts at page 1: page through the big result, switch back to the small one.
     await addRowQuery(page, LARGE, 1461);
     await page.getByTestId("output-table-last").click();
     await expect(resultRange(page)).toHaveText("1,461–1,461 of 1,461");
     await openQuery(page, "few_rows");
     await expect(resultRange(page)).toHaveText("1–8 of 8");
+  });
+
+  /**
+   * Owner batch 6, 2026-12-05: "can we put the number of rows and run stats (e.g. `Query person · 66
+   * rows · ran 2.3 s`) in the table footer along with the pager like the results for the other
+   * sections?" The other sections state a result's size in their pager row (the console's CQL and
+   * measure tables: `‹ prev · 1–10 of 66 · next ›` with the stats right-aligned on the same line). A
+   * View or Query's results are the same row, so both things are in ONE footer container — and the
+   * statistics name the run whose rows are on screen, which is the run the pager pages.
+   */
+  test("61: the pager and the run's statistics share ONE footer row — for a Query and for a View", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: STEP_TIMEOUT });
+    await expect(tableRows(page).first()).toBeVisible({ timeout: STEP_TIMEOUT });
+
+    const footer = page.getByTestId("output-table-footer");
+    // ONE footer container under the table (inside the node's result block), carrying BOTH.
+    await expect(footer).toHaveCount(1);
+    await expect(page.getByTestId("output-table").getByTestId("output-table-footer")).toHaveCount(1);
+    await expect(footer.getByTestId("output-table-pager")).toHaveCount(1);
+    await expect(footer.getByTestId("compose-status")).toHaveCount(1);
+    const reported = await resultTotal(page);
+    const queryLine = `Query ${ENTRY} · ${reported} rows · ran`;
+    await expect(footer.getByTestId("compose-status-line")).toContainText(queryLine);
+
+    // They sit on ONE line: the pager on the left, the statistics to its right, vertically aligned.
+    const pager = await footer.getByTestId("output-table-pager").boundingBox();
+    const stats = await footer.getByTestId("compose-status").boundingBox();
+    const row = await footer.boundingBox();
+    expect(pager && stats && row, "the footer, its pager and its statistics are on screen").toBeTruthy();
+    if (!pager || !stats || !row) return;
+    expect(Math.abs(pager.y - stats.y), "pager and statistics share a row").toBeLessThan(pager.height);
+    expect(stats.x, "the statistics are to the RIGHT of the pager").toBeGreaterThan(pager.x + pager.width - 1);
+    expect(stats.x + stats.width, "…inside the footer").toBeLessThanOrEqual(row.x + row.width + 1);
+
+    // Paging still works, in this footer, and the statistics keep naming the run the pages belong to
+    // (a result this workspace has is only 3 rows, so the pager starts on its one page…).
+    await expect(page.getByTestId("output-table-next")).toBeDisabled();
+    // …so page a result that HAS more than one page, in the same footer.
+    await addRowQuery(page, LARGE, 1461);
+    await expect(runLine(page)).toHaveAttribute("data-target", LARGE, { timeout: STEP_TIMEOUT });
+    await expect(runLine(page)).toHaveAttribute("data-pending", "false", { timeout: STEP_TIMEOUT });
+    await expect(footer.getByTestId("compose-status-line")).toHaveText(/^Query many_rows · 1461 rows · ran \d+\.\d s$/);
+    await expect(resultRange(page)).toHaveText("1–10 of 1,461");
+    await page.getByTestId("output-table-next").click();
+    await expect(resultRange(page)).toHaveText("11–20 of 1,461");
+    // The same run's statistics — paging is a view of it, not a new run.
+    await expect(footer.getByTestId("compose-status-line")).toHaveText(/^Query many_rows · 1461 rows · ran \d+\.\d s$/);
+
+    // A VIEW says its own kind, its size and its run time, in the same one footer row.
+    await tab(page, "patients").click();
+    await expect(runLine(page)).toHaveAttribute("data-target", "patients", { timeout: STEP_TIMEOUT });
+    await expect(footer.getByTestId("compose-status-line")).toHaveText(/^View patients · \d+ rows · ran \d+\.\d s$/);
+    await expect(footer.getByTestId("output-table-pager")).toHaveCount(1);
+    await expect(footer.getByTestId("output-table-range")).toContainText("of ");
   });
 });

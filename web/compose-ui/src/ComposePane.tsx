@@ -30,7 +30,7 @@ import { HowItRan } from "./HowItRan";
 import { ResultsTable } from "./ResultsTable";
 import { SqlView } from "./SqlView";
 import type { ComposeNode } from "../../shared/compose/composeDocument";
-import { pendingOf, statusLine } from "../../shared/compose/composeStatus";
+import { pendingOf } from "../../shared/compose/composeStatus";
 import type { ComposeEditorState, OutputTab, RunEnvelope } from "./types";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -226,29 +226,31 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
           <div className="compose-tab-panel tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"} data-testid="compose-out-table">
             {/* Errors and warnings of the last run, ABOVE the table — the cause is where the user is (R11). */}
             <ComposeNotice diagnostics={diagnostics} node={status?.node ?? null} />
-            <ResultsTable columns={run?.columns ?? []} rows={rows} ranAt={ranAt} vdResource={vdResource} running={running} runningNode={runningNode} />
-            {/* The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`). */}
-            <div
-              className="compose-status"
-              role="status"
-              data-testid="compose-status"
-              data-run-seq={seq}
-              data-status={status ? (status.ok ? "ok" : "failed") : "not_run"}
-              data-target={status?.node?.label ?? ""}
-              data-kind={status?.node?.kind ?? ""}
-              data-running={String(run?.running ?? false)}
-              /* Owner batch 4: a pending run whose result is not on screen is the spinner and NO
-                 sentence, so the line is empty; these say which run it is. */
-              data-pending={String(pending !== null)}
-              data-pending-node={pending?.node?.label ?? ""}
-            >
-              <span data-testid="compose-status-line">{statusLine(status, run?.rowsFrom ?? null, pending)}</span>
-              {status && !status.ok ? (
-                <span className="compose-rerun-hint" data-testid="compose-rerun-hint">
-                  {" "}· Press {isMac ? "⌘" : "Ctrl"}+Enter to run again
-                </span>
-              ) : null}
-            </div>
+            {/* The rows AND their footer: ONE row under the table with the pager and the run's statistics
+                (owner batch 6, 2026-12-05), the way the app's own results tables state a result's size.
+                The status element is the footer's statistics slot now, so it is rendered by the table (in
+                every state) and no longer as a second line below it. */}
+            <ResultsTable
+              columns={run?.columns ?? []}
+              rows={rows}
+              ranAt={ranAt}
+              vdResource={vdResource}
+              running={running}
+              runningNode={runningNode}
+              footer={{
+                status,
+                rowsFrom: run?.rowsFrom ?? null,
+                pending,
+                seq,
+                runInFlight: run?.running ?? false,
+                hint:
+                  status && !status.ok ? (
+                    <span className="compose-rerun-hint" data-testid="compose-rerun-hint">
+                      {" "}· Press {isMac ? "⌘" : "Ctrl"}+Enter to run again
+                    </span>
+                  ) : null,
+              }}
+            />
           </div>
           <div className="compose-tab-panel tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"} data-testid="compose-out-sql">
             <SqlView sql={run?.sql ?? null} />

@@ -147,6 +147,15 @@ test("the demo loads as one workspace: the CMS125 measure side and every OMOP ta
   // The result PAGES at the app's page size (owner batch 5): 10 rows here, and the pager names all 66.
   await expect(tableRows(page)).toHaveCount(PAGE_ROWS, { timeout: STEP_TIMEOUT });
   await expect(page.getByTestId("output-table-range")).toHaveText(`1–${PAGE_ROWS} of ${DEFAULT_ROWS}`);
+  // …and the pager and the run's statistics are ONE footer row (owner batch 6, 2026-12-05) — the size
+  // is stated once, by the statistics, which name the run the pager is paging.
+  const footer = page.getByTestId("output-table-footer");
+  await expect(footer.getByTestId("output-table-pager")).toHaveCount(1);
+  await expect(footer.getByTestId("compose-status")).toHaveCount(1);
+  await expect(footer.getByTestId("compose-status-line")).toHaveText(
+    new RegExp(`^View ${DEFAULT_NODE} · ${DEFAULT_ROWS} rows · ran \\d+\\.\\d s$`),
+  );
+  await expect(page.locator(".compose-row-count")).toHaveCount(0);
   await expect(page.getByTestId("compose-notice")).toHaveCount(0);
 });
 
@@ -161,6 +170,10 @@ test("a zero-row OMOP table says WHY it has no rows on this data", async ({ page
   const reason = page.getByTestId("empty-result-reason");
   await expect(reason).toContainText("no DeviceUsage resource (0 loaded)", { timeout: STEP_TIMEOUT });
   await expect(reason).toContainText("device_exposure answers no rows");
+  // Nothing to page, so no pager — the reason is above and the run's line is the footer's statistics.
+  const zeroFooter = page.getByTestId("output-table-footer");
+  await expect(zeroFooter.getByTestId("output-table-pager")).toHaveCount(0);
+  await expect(zeroFooter.getByTestId("compose-status-line")).toContainText("Query device_exposure · 0 rows · ran");
   await expect(page.getByTestId("compose-notice")).toHaveCount(0);
 
 });

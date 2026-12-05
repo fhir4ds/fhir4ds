@@ -507,25 +507,23 @@ export function ResultsConsole({
               // never "Run the view to see results." / "Not run yet." for the 15–35 s a slow node takes.
               running={nodePending !== null}
               runningNode={nodePending?.node ?? null}
+              /*
+               * The run's facts, as this console states them (owner batch 6, 2026-12-05): ONE footer row
+               * under the table — the pager and the run's statistics together, the layout this console's
+               * own CQL and measure tables use. `compose-status` is the footer's statistics slot, so it
+               * keeps its testid, its role and its data attributes (the journeys' run signal) and is no
+               * longer a second line below the table. Owner batch 4: while a run whose result is not on
+               * screen is pending the line is empty (the spinner is the state) and `data-pending*` say
+               * WHICH run that is, so nothing is unlabelled.
+               */
+              footer={{
+                status: nodeRun?.status ?? null,
+                rowsFrom: nodeRun?.rowsFrom ?? null,
+                pending: nodePending,
+                seq: nodeRun?.seq ?? 0,
+                runInFlight: nodeRun?.running ?? false,
+              }}
             />
-            <div
-              className="compose-status"
-              role="status"
-              data-testid="compose-status"
-              data-run-seq={nodeRun?.seq ?? 0}
-              data-status={nodeRun?.status ? (nodeRun.status.ok ? "ok" : "failed") : "not_run"}
-              data-target={nodeRun?.status?.node?.label ?? ""}
-              data-kind={nodeRun?.status?.node?.kind ?? ""}
-              data-running={String(nodeRun?.running ?? false)}
-              /* Owner batch 4: while a run whose result is not on screen is pending, the line is empty
-                 (the spinner is the state) and these say WHICH run that is, so nothing is unlabelled. */
-              data-pending={String(nodePending !== null)}
-              data-pending-node={nodePending?.node?.label ?? ""}
-            >
-              <span data-testid="compose-status-line">
-                {statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null, nodePending)}
-              </span>
-            </div>
           </div>
         ) : null}
         {showingNode ? null : (

@@ -218,7 +218,10 @@ let ENTRY = "";
 
 async function firstRun(page: Page): Promise<void> {
   await openComposition(page);
-  await expect(rows(page)).toHaveCount(66, { timeout: ROW_TIMEOUT });
+  // The RESULT's size, not the page's (owner batch 5, 2026-12-05: the shared table shows
+  // `RESULT_PAGE_SIZE` rows and the pager names the whole result — this `firstRun` still asserted 66
+  // `tbody tr` rows, which the pager made impossible, so every test opening through it was red).
+  await expectResultRows(page.getByTestId("output-table"), 66, ROW_TIMEOUT);
   await expect(report(page)).toContainText("First run", { timeout: ROW_TIMEOUT });
   await expect(report(page)).toContainText("CREATE statements: 5");
   // The default run is the entry Query's, because the LAST tab is the one that opens.
@@ -1447,8 +1450,13 @@ test.describe("Composition canvas — viewing room", () => {
   // ---- Amendment 5: the final UI round --------------------------------------
   test("45: the results area shows no resource summary line, and there is no composition header (VR-45, R8 + R9)", async ({ page }) => {
     await firstRun(page);
-    // The row count says "66 rows" and nothing about loaded types.
-    await expect(page.getByTestId("output-table").locator(".compose-row-count")).toHaveText(/^66 rows$/);
+    // The result's size says "66 rows" and nothing about loaded types — and it says it once, in the
+    // footer's statistics beside the pager (owner batch 6, 2026-12-05: no second row-count line above
+    // the table, the layout the app's other results sections use).
+    const footer = page.getByTestId("output-table-footer");
+    await expect(footer.getByTestId("compose-status-line")).toHaveText(/· 66 rows · ran \d+\.\d s$/);
+    await expect(footer.getByTestId("output-table-pager")).toHaveCount(1);
+    await expect(page.locator(".compose-row-count")).toHaveCount(0);
     await expect(page.getByTestId("output-table")).not.toContainText(/types:/);
     // The section is still named for a screen reader; its header text is gone (the tabs are the navigation).
     await expect(page.locator('section[aria-label="Views and Queries"]')).toHaveCount(1);
@@ -1460,7 +1468,9 @@ test.describe("Composition canvas — viewing room", () => {
     // The 0-rows hint has no "(loaded: …)" tail.
     await page.goto("/?data=local&sample=patient-demographics");
     await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
-    await expect(rows(page)).toHaveCount(35, { timeout: ROW_TIMEOUT });
+    // 35 rows is the RESULT's size; the table shows one page of them (owner batch 5's pager), so the
+    // assertion is the page PLUS the pager's total — a `toHaveCount(35)` on `tbody tr` predates it.
+    await expectResultRows(page.getByTestId("output-table"), 35, ROW_TIMEOUT);
     await page.getByRole("tab", { name: "Editor" }).click();
     await page.waitForFunction(() => Boolean((window as any).__vrResourcesEditor), null, { timeout: 30_000 });
     await page.evaluate(() => (window as any).__vrResourcesEditor.setValue('{"resourceType":"Observation","id":"o1","status":"final","code":{"text":"BP"}}\n'));

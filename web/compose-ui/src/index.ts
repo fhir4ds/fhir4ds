@@ -28,6 +28,8 @@ export { useAnchoredMenu } from "./useAnchoredMenu";
 export { ComposeNotice, severityOf } from "./ComposeNotice";
 export type { NoticeDiagnostic } from "./noticeTypes";
 export { ResultsTable } from "./ResultsTable";
+export { ResultsFooter } from "./ResultsFooter";
+export type { ResultsFooterProps, ResultsPage } from "./ResultsFooter";
 export { PagingBar } from "./PagingBar";
 export { Spinner } from "./Spinner";
 export { SqlView } from "./SqlView";

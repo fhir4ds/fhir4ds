@@ -171,6 +171,22 @@ test("the OMOP example fetches its data, opens on drug_exposure, and every table
     timeout: STEP_TIMEOUT,
   });
   await expect(page.getByTestId("output-table")).toBeVisible();
+  // The 1,461-row result pages, and its pager shares ONE footer row with the run's statistics
+  // (owner batch 6, 2026-12-05) — the size is stated by the statistics, which name this run.
+  const footer = page.getByTestId("output-table-footer");
+  await expect(footer.getByTestId("output-table-range")).toHaveText(`1–${PAGE_ROWS} of ${ROWS[DEFAULT_NODE].toLocaleString("en-US")}`);
+  await expect(footer.getByTestId("compose-status-line")).toHaveText(
+    new RegExp(`^Query ${DEFAULT_NODE} · ${ROWS[DEFAULT_NODE]} rows · ran \\d+(\\.\\d)? s$`),
+  );
+  await page.getByTestId("output-table-last").click();
+  await expect(footer.getByTestId("output-table-range")).toHaveText(
+    `${ROWS[DEFAULT_NODE].toLocaleString("en-US")}–${ROWS[DEFAULT_NODE].toLocaleString("en-US")} of ${ROWS[DEFAULT_NODE].toLocaleString("en-US")}`,
+  );
+  // Paging does not re-run anything: the same run's statistics are still there, in the same footer.
+  await expect(footer.getByTestId("compose-status-line")).toHaveText(
+    new RegExp(`^Query ${DEFAULT_NODE} · ${ROWS[DEFAULT_NODE]} rows · ran \\d+(\\.\\d)? s$`),
+  );
+  await page.getByTestId("output-table-first").click();
 
   // A clean load says nothing and shows ONE settled result: no notice block, no engine diagnostic.
   await expect(page.getByTestId("compose-notice")).toHaveCount(0);

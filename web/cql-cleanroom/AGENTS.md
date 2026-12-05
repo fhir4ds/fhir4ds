@@ -150,7 +150,8 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   write `entry.activeNode`. Journey 56 pins it.
 - **The console is the only output surface (R30).** Its tabs are **Results | SQL | CQL | AST** for a
   CQL evaluation AND for a View/Query run, showing whichever ran LAST (the App's `composeRun` +
-  `lastRunKind`): Results = the shared notice + `ResultsTable` + the composer's `compose-status` line;
+  `lastRunKind`): Results = the shared notice + `ResultsTable` (whose footer carries the pager AND the
+  composer's `compose-status` line, one row);
   SQL = the SQL that produced those rows plus a line naming the run, AND the run's three steps under it
   (`HowItRan`, the same component the viewing room renders under its SQL tab — the separate
   "How this ran" tab is GONE, owner review 2026-12-04; a CQL run has no steps, so nothing is added).
@@ -532,10 +533,27 @@ Owner: "can you make the view/query results pagable like the other section resul
   (`output-table-range` in a node's results). It is ALWAYS rendered for a row-bearing table and every
   control is DISABLED with one page (`page 1 of 1`), so a small result says so instead of having no pager.
   Keyboard: the buttons are buttons, and the group answers Home/End/ArrowLeft/ArrowRight/PageUp/PageDown.
-- **The row count is the RESULT's, never the page's** (`.compose-row-count` says `66 rows`, the pager says
-  `1–10 of 66`), and a new run starts at page 1 (`ranAt` effect). The 5,000-row cap and its notice are
-  untouched: the cap is what the engine fetched, the page is what the table shows.
-- **Journeys** (`journey-compose.spec.ts` 58/59/60, added as their own describe): a 1,461-row Query pages
+- **The row count is the RESULT's, never the page's**, and it is stated ONCE — by the run's statistics in
+  the results footer (`Query person · 66 rows · ran 2.3 s`, next to the pager's `1–10 of 66`; owner batch
+  6, 2026-12-05). There is no separate `.compose-row-count` line above the table any more: the footer row
+  carries both facts, the way every other results section of this app does. A new run starts at page 1
+  (`ranAt` effect). The 5,000-row cap and its notice are untouched: the cap is what the engine fetched,
+  the page is what the table shows.
+- **THE FOOTER (owner batch 6, 2026-12-05).** Owner: *"can we put the number of rows and run stats (e.g.
+  `Query person · 66 rows · ran 2.3 s`) in the table footer along with the pager like the results for the
+  other sections?"* The other sections are this app's CQL/measure tables (`PaginatedTable`): table →
+  `.table-pager` row (controls and range) with `.table-stats { margin-left: auto }` right-aligned on the
+  same line. A node's results now do the same, through ONE shared component
+  (`web/compose-ui/src/ResultsFooter.tsx`, both apps): `.compose-results-footer` = the pager (`PagingBar`)
+  + `compose-status` as the statistics slot, right-aligned, 11 px mono, one `border-top` on the row. The
+  status element keeps its testid/role/`data-*` attributes (the journeys' run signal) in EVERY state; it
+  is no longer a separate line below the table. A pending run has the footer but no pager and an empty
+  line (nothing landed: nothing to page, no size to state); a zero-row answer has the reason above and
+  the line below, no pager; a FAILED run keeps its "… could not run. The table shows N rows from the last
+  successful run of …" sentence in that slot, beside/under the pager that still pages those rows. The
+  `testId` element is now the whole settled block (table's scroll region + footer), so a scoped lookup
+  (`output-table` → `output-table-range`) still finds the pager.
+- **Journeys** (`journey-compose.spec.ts` 58/59/60/61, added as their own describe): a 1,461-row Query pages
   page 1 → next → last (`1,461–1,461 of 1,461`, the last page holds the single remaining row), the pager is
   keyboard operable, and an 8-row result is one page with every control disabled. The rows come from
   `SELECT … FROM range(1, 1462)`, so these need no dataset, no map and no network. `journey-omop-example`
