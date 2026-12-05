@@ -11,6 +11,7 @@ import {
   NO_NODES,
   nodeName,
   NOT_RUN_YET,
+  pendingOf,
   rows,
   runningLine,
   staleRowsSentence,
@@ -114,30 +115,50 @@ describe("How this ran names the node that ran (View / Query)", () => {
 });
 
 /**
- * Owner, 2026-12-04: "a pending run must show a spinner, not prose". The line is the shared one both
- * apps render (the spinner itself is the shared `ResultsTable`; the journeys prove the rendered
- * state) — `Not run yet.` is kept for exactly one state: no result, and nothing running.
+ * Owner batch 4 (2026-12-04): "when i switch between queries or views, it will show the
+ * compose-status-line from the prior query or view until it finishes running" and "the other sections
+ * just have the spinner with no text or a box". So a pending run whose result is NOT on screen shows
+ * the spinner and NO sentence: the line is empty, and it never carries the node the user left. The
+ * run's name lives on the spinner's accessible name (`runningLine`, the shared `ResultsTable`), which
+ * is why that function is still tested here.
  */
-describe("a pending run names what is running", () => {
+describe("a pending run is the spinner, and no sentence", () => {
   const visit: NodeRef = { kind: "query", label: "visit_occurrence" };
 
-  it("the running line uses the UI's words, and ends with an ellipsis", () => {
+  it("the running line names the run (it is the spinner's accessible name)", () => {
     expect(runningLine(visit)).toBe("Running Query visit_occurrence…");
     expect(runningLine({ kind: "view", label: "person_source" })).toBe("Running View person_source…");
     expect(runningLine(null)).toBe("Running…");
     expect(runningLine(visit)).not.toMatch(/SQLQuery|SQLView|ViewDefinition/);
   });
 
-  it("nothing landed yet: the running line, never Not run yet.", () => {
-    expect(statusLine(null, null, { node: visit })).toBe("Running Query visit_occurrence…");
+  it("nothing landed yet: no line at all, never Not run yet.", () => {
+    expect(statusLine(null, null, { node: visit })).toBe("");
     expect(statusLine(null, null, { node: visit })).not.toBe(NOT_RUN_YET);
     // Nobody has run anything and nothing is running: unchanged.
     expect(statusLine(null, null)).toBe(NOT_RUN_YET);
     expect(statusLine(null, null, null)).toBe(NOT_RUN_YET);
   });
 
-  it("a settled result keeps its own line while the next run is in flight (no blanking)", () => {
+  it("the previous node's settled line is never shown for a different node's run", () => {
     const settled = ok({ kind: "query", label: "person" }, 25, 700);
-    expect(statusLine(settled, { kind: "query", label: "person", rowCount: 25 }, { node: visit })).toBe("Query person · 25 rows · ran 0.7 s");
+    expect(statusLine(settled, { kind: "query", label: "person", rowCount: 25 }, { node: visit })).toBe("");
+  });
+
+  it("nor is the 'rows from the last successful run of …' sentence, which names the previous node", () => {
+    const failedRun = failed({ kind: "query", label: "person" });
+    const rowsFrom = { kind: "view" as const, label: "patients", rowCount: 66 };
+    // No run in flight: the sentence names the run whose rows are on screen (unchanged).
+    expect(statusLine(failedRun, rowsFrom)).toBe(
+      "Query person could not run. The table shows 66 rows from the last successful run of View patients.",
+    );
+    expect(statusLine(failedRun, rowsFrom, { node: visit })).toBe("");
+  });
+
+  it("a settled result keeps its own line while the SAME node re-runs (a re-run is not a switch)", () => {
+    const settled = ok({ kind: "query", label: "person" }, 25, 700);
+    // `pendingOf` answers null for a re-run — the app passes nothing, and the line stays.
+    expect(pendingOf({ running: true, runningNode: { kind: "query", label: "person" }, status: settled, rowsFrom: { kind: "query", label: "person", rowCount: 25 } })).toBeNull();
+    expect(statusLine(settled, { kind: "query", label: "person", rowCount: 25 }, null)).toBe("Query person · 25 rows · ran 0.7 s");
   });
 });

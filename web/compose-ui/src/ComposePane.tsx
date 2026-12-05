@@ -237,6 +237,10 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
               data-target={status?.node?.label ?? ""}
               data-kind={status?.node?.kind ?? ""}
               data-running={String(run?.running ?? false)}
+              /* Owner batch 4: a pending run whose result is not on screen is the spinner and NO
+                 sentence, so the line is empty; these say which run it is. */
+              data-pending={String(pending !== null)}
+              data-pending-node={pending?.node?.label ?? ""}
             >
               <span data-testid="compose-status-line">{statusLine(status, run?.rowsFrom ?? null, pending)}</span>
               {status && !status.ok ? (

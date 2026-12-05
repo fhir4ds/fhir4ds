@@ -244,12 +244,16 @@ table.compose-results td .compose-json-cell {
   margin: 8px;
 }
 
-/* A run in flight (owner, 2026-12-04): a spinner and ONE line naming what is running — the same
-   shared component in both apps, so the loading state cannot drift between them. */
-.compose-running {
+/* A run in flight (owner batch 4, 2026-12-04): the app's own spinner and NOTHING else. The dashed box
+   and its sentence were the composer's loading state alone — every other section of the app loads with
+   the bare spinner — so the results area is a bare spinner too. The run's name moved to the spinner's
+   accessible name (`runningLine`), never lost. No min-height here on purpose: the results panel is a
+   flex child of a fixed-height console/pane, so its height is the same before and after a run and
+   nothing jumps (measured — see the app notes); reserving extra space here would itself be the jump. */
+.compose-running-state {
   display: flex;
   align-items: center;
-  gap: 8px;
+  padding: 16px;
 }
 
 .compose-spinner {

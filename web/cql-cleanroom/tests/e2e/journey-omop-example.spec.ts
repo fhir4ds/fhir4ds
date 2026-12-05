@@ -344,10 +344,15 @@ test("a data file that cannot be read fails the load BY NAME, and nothing is swa
 
 /**
  * Owner, 2026-12-04: "a pending run must show a spinner, not prose". The slow OMOP nodes used to sit in
- * "Run the view to see results. / Not run yet." for 15–35 s. The results area now shows a spinner and ONE
- * line naming the run — for the SLOW run (the load's own `drug_exposure`, which builds the session's
- * tables) and for a FAST one (a node switch whose engine time is a fraction of a second). The state comes
- * from the run's own state, never from a timer, and the settled result replaces it: no intermediate prose.
+ * "Run the view to see results. / Not run yet." for 15–35 s. The results area now shows the app's own
+ * spinner — for the SLOW run (the load's own `drug_exposure`, which builds the session's tables) and for
+ * a FAST one (a node switch whose engine time is a fraction of a second). The state comes from the run's
+ * own state, never from a timer.
+ *
+ * Owner batch 4 (2026-12-04): the pending state is the spinner and NOTHING else — no sentence, no dashed
+ * box — so the run's name is the spinner's accessible name (`runningLine`) rather than visible text, and
+ * the status element carries `data-pending-node`. `journey-compose-pending.spec.ts` pins the same two
+ * rules on the fast CMS125 workspace.
  */
 test("a run in flight shows a spinner and the node it is running — for a slow node and a fast one", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
@@ -358,7 +363,7 @@ test("a run in flight shows a spinner and the node it is running — for a slow 
       const w = window as unknown as { __omopProbe: { running: string[]; prose: string[] } };
       w.__omopProbe = { running: [], prose: [] };
       const read = () => {
-        const running = document.querySelector('[data-testid="results-running-line"]')?.textContent;
+        const running = document.querySelector('[data-testid="compose-spinner"]')?.getAttribute("aria-label");
         if (running) w.__omopProbe.running.push(running);
         const area = document.querySelector('[data-testid="console-node-results"]')?.textContent ?? "";
         if (area.includes("Not run yet.") || area.includes("Run the view to see results.")) w.__omopProbe.prose.push(area.slice(0, 120));
@@ -374,8 +379,7 @@ test("a run in flight shows a spinner and the node it is running — for a slow 
   await page.waitForSelector(".version-badge", { timeout: 240_000 });
   await watch();
   await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: 300_000 });
-  await expect(page.getByTestId("results-running-line")).toHaveText(`Running Query ${DEFAULT_NODE}…`, { timeout: STEP_TIMEOUT });
-  await expect(page.getByTestId("compose-spinner")).toHaveCount(1);
+  await expect(page.getByTestId("compose-spinner")).toHaveAttribute("aria-label", `Running Query ${DEFAULT_NODE}…`, { timeout: STEP_TIMEOUT });
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
   await expect(tableRows(page)).toHaveCount(ROWS[DEFAULT_NODE], { timeout: STEP_TIMEOUT });
   const slow = await seen();
@@ -384,7 +388,7 @@ test("a run in flight shows a spinner and the node it is running — for a slow 
   expect(slow.prose).toEqual([]);
   // …and once it settled, the running state is gone and the rows are the answer.
   await expect(page.getByTestId("results-running")).toHaveCount(0);
-  await expect(page.getByTestId("results-running-line")).toHaveCount(0);
+  await expect(page.getByTestId("compose-spinner")).toHaveCount(0);
 
   // THE FAST ONE: a node switch. The engine answers in a fraction of a second, and the spinner still
   // appears (the state is the run's, not a delay) and is then replaced by that node's rows.

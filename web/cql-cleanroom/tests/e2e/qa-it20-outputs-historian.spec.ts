@@ -71,6 +71,10 @@ test("U5: a View's output is a named surface (no fabricated rows)", async ({ pag
     await rows.first().click({ timeout: 15_000 });
     await expect(page.getByTestId("compose-status")).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", /ok|failed|not_run/);
+    // Owner batch 4 (2026-12-04): it is still a NAMED surface, but the name is not a sentence — while
+    // the run is pending the results area is the app's spinner and the line is empty (`data-pending`),
+    // and once the run settles the line names the node that ran.
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-pending", "false", { timeout: 180_000 });
     await expect(page.getByTestId("compose-status-line")).not.toHaveText("");
     // A failed run says why in the notice; a clean one renders no notice at all.
     const notice = page.getByTestId("compose-notice");

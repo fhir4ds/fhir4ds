@@ -19,13 +19,14 @@ interface Props {
   ranAt: number | null;
   vdResource: string | null;
   /**
-   * A run is in flight and nothing has landed yet (owner, 2026-12-04). With `ranAt` null the table
-   * area shows a spinner and ONE line naming what is running, instead of the "Run the view to see
-   * results." prose — the slow OMOP nodes sit there for 15–35 s. The state comes from the app's own
-   * run state, never from a timer.
+   * A run is in flight whose result is NOT the one on screen (`pendingOf`): a node switch, or a first
+   * run. The results area then shows the app's own spinner and nothing else (owner batch 4,
+   * 2026-12-04: "show ONLY the app's standard spinner … no sentence, no dashed-border box" — the
+   * dashed box and its one-line sentence were the composer's loading state, unlike every other
+   * section of the app). The state comes from the app's own run state, never from a timer.
    */
   running?: boolean;
-  /** The node the pending run targets — what the running line names (`Running Query person…`). */
+  /** The node the pending run targets — the spinner's accessible name (`Running Query person…`). */
   runningNode?: NodeRef | null;
   /**
    * WHY a zero-row answer is empty, when the app knows it from data (the Cleanroom derives it from the
@@ -55,14 +56,16 @@ function Cell({ value }: { value: unknown }) {
 export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, running = false, runningNode = null, testId = "output-table", cellClassName }: Props) {
   // A run is in flight whose result is NOT the one on screen (`running` is the app's answer to that:
   // `pendingOf` in composeStatus — nothing landed yet, or the rows below belong to another node). The
-  // state, not a hedge: the rows on screen are somebody else's answer, so they are not shown as this
-  // one's. A RE-run of the node on screen keeps its settled line and rows (`running` is false for it;
-  // `data-running` says a run is going).
+  // rows on screen are somebody else's answer, so they are cleared and the app's own spinner stands in
+  // — the same element every other section of both apps loads with, with no sentence and no dashed
+  // border (owner batch 4, 2026-12-04). The run's name lives on the spinner's accessible name, so
+  // "which node is running" did not vanish with the text; the status element also carries
+  // `data-pending-node`. A RE-run of the node on screen keeps its settled line and rows (`running` is
+  // false for it; `data-running` says a run is going).
   if (running) {
     return (
-      <div className="compose-empty-hint empty-hint compose-running" data-testid="results-running" role="status">
-        <Spinner />
-        <span data-testid="results-running-line">{runningLine(runningNode)}</span>
+      <div className="compose-running-state" data-testid="results-running">
+        <Spinner label={runningLine(runningNode)} />
       </div>
     );
   }

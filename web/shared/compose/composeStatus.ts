@@ -64,7 +64,14 @@ export interface PendingRun {
   node: NodeRef | null;
 }
 
-/** "Running Query visit_occurrence…" — the one line a pending run shows. */
+/**
+ * "Running Query visit_occurrence…" — the accessible NAME of the pending run's spinner.
+ *
+ * It is no longer rendered as visible text (owner batch 4, 2026-12-04: "the composer's loading state has
+ * some text and a box with the dashed border … the other sections just have the spinner with no text or a
+ * box"). The line still names the run — the spinner's `aria-label`, the element's `title` and the status
+ * element's `data-pending-node` carry it — so a reader and a test can still say WHICH node is running.
+ */
 export function runningLine(node: NodeRef | null): string {
   return node ? `Running ${nodeName(node)}…` : "Running…";
 }
@@ -121,13 +128,28 @@ export function elapsed(seconds: number | null): string {
  * reason for a failure is never in this line: it is the notice block above
  * the table (both apps).
  *
- * `pending` is the run in flight when nothing has landed yet: the line then
- * names what is RUNNING instead of claiming nothing has run ("Not run yet." is
- * kept for a node that has never been run AND has no run pending). Once a
- * result has landed the settled line describes it — a re-run never blanks it.
+ * `pending` is the run in flight whose result is NOT the one on screen
+ * (`pendingOf`; null for a re-run of the node whose rows are shown). Then the
+ * line is EMPTY — the loading state is the standard spinner and no sentence
+ * (owner batch 4, 2026-12-04):
+ *
+ *   - item 1: the line used to keep the run-on-screen's settled text while
+ *     ANOTHER node ran ("Query person · 25 rows · ran 0.2 s" under a switch to
+ *     `visit_occurrence`), so the status box named a node the user had left.
+ *     The stale line — and the "rows from the last successful run of …"
+ *     sentence, which names the previous node too — is never shown for a
+ *     different node than the one pending;
+ *   - item 2: the owner asked for the app's own spinner with "no text", so the
+ *     sentence moved to the spinner's accessible name (`runningLine`), which is
+ *     the accessible name of the same element every other section loads with.
+ *
+ * A settled run keeps its line while a RE-run of it is in flight (`pending` is
+ * null then), and `Not run yet.` is kept for exactly one state: no result, and
+ * nothing running.
  */
 export function statusLine(ran: RunStatus | null, rowsFrom: RowsFrom | null, pending: PendingRun | null = null): string {
-  if (!ran) return pending ? runningLine(pending.node) : NOT_RUN_YET;
+  if (pending) return "";
+  if (!ran) return NOT_RUN_YET;
   if (!ran.node) return NO_NODES;
   if (ran.ok) return `${nodeName(ran.node)} · ${rows(ran.rowCount)} · ran ${elapsed(ran.elapsedMs === null ? null : ran.elapsedMs / 1000)}`;
   const failed = `${nodeName(ran.node)} ${COULD_NOT_RUN}`;

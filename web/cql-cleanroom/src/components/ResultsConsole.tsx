@@ -21,7 +21,7 @@ import type { Artifact } from "../lib/runDiff";
 import type { RunEntry } from "../state/workspace";
 import { formatRunTimestamp } from "../lib/runHistory";
 import { ComposeNotice, HowItRan, ResultsTable, SqlView, type RunEnvelope } from "@fhir4ds/compose-ui";
-import { pendingOf, staleSqlSentence, statusLine } from "../../../shared/compose/composeStatus";
+import { pendingOf, runningLine, staleSqlSentence, statusLine } from "../../../shared/compose/composeStatus";
 
 /**
  * REORG phase 6b — the console, now the single home for run OUTPUT.
@@ -517,6 +517,10 @@ export function ResultsConsole({
               data-target={nodeRun?.status?.node?.label ?? ""}
               data-kind={nodeRun?.status?.node?.kind ?? ""}
               data-running={String(nodeRun?.running ?? false)}
+              /* Owner batch 4: while a run whose result is not on screen is pending, the line is empty
+                 (the spinner is the state) and these say WHICH run that is, so nothing is unlabelled. */
+              data-pending={String(nodePending !== null)}
+              data-pending-node={nodePending?.node?.label ?? ""}
             >
               <span data-testid="compose-status-line">
                 {statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null, nodePending)}
@@ -649,9 +653,19 @@ export function ResultsConsole({
             RV-R31-01: the line is the SAME sentence the results footer shows (`statusLine` with
             `rowsFrom`), so a failed run names both the failure and the run whose rows/SQL are shown. */}
         <p className="console-run-line" data-testid="console-sql-what">
-          {showingNode
-            ? `${statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null, nodePending)}${nodeRun?.ranAt ? ` · ${formatRunTimestamp(nodeRun.ranAt)}` : ""}`
-            : `${main.name} · CQL evaluation${displayRun ? ` · ${formatRunTimestamp(displayRun.createdAt)}` : ""}`}
+          {showingNode ? (
+            nodePending ? (
+              /* Owner batch 4: the results line is empty while a different node runs (the spinner is
+                 the state), but the SQL tab must still say whose statement is below and which run is
+                 coming — an unlabelled statement from the node the user just left is exactly the
+                 stale presentation this batch removes. */
+              `${runningLine(nodePending.node)}${nodeRun?.rowsFrom ? ` ${staleSqlSentence(nodeRun.rowsFrom)}` : ""}`
+            ) : (
+              `${statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null, null)}${nodeRun?.ranAt ? ` · ${formatRunTimestamp(nodeRun.ranAt)}` : ""}`
+            )
+          ) : (
+            `${main.name} · CQL evaluation${displayRun ? ` · ${formatRunTimestamp(displayRun.createdAt)}` : ""}`
+          )}
         </p>
         {showingNode ? (
           // R30: the generated CREATE VIEW statements, then the statement that
