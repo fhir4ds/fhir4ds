@@ -507,6 +507,8 @@ export function ResultsConsole({
               // never "Run the view to see results." / "Not run yet." for the 15–35 s a slow node takes.
               running={nodePending !== null}
               runningNode={nodePending?.node ?? null}
+              // A remote file's transfer says what it is doing while it does it (owner, 2026-12-05).
+              progress={nodeRun?.progress ?? null}
               /*
                * The run's facts, as this console states them (owner batch 6, 2026-12-05): ONE footer row
                * under the table — the pager and the run's statistics together, the layout this console's
@@ -522,6 +524,7 @@ export function ResultsConsole({
                 pending: nodePending,
                 seq: nodeRun?.seq ?? 0,
                 runInFlight: nodeRun?.running ?? false,
+                progress: nodeRun?.progress ?? null,
               }}
             />
           </div>

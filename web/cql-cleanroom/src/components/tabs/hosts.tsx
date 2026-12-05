@@ -81,7 +81,7 @@ export interface TabHostProps {
   composeRun?: RunEnvelope | null;
   onComposeRun?: (envelope: RunEnvelope) => void;
   /** Owner batch 3: a run for the open node is queued/waiting/in flight (the console shows the node, not the evaluation). */
-  onComposeRunPending?: (pending: boolean, node?: NodeRef | null) => void;
+  onComposeRunPending?: (pending: boolean, node?: NodeRef | null, progress?: string | null) => void;
   /** Why composition is unavailable on this build, when it is. */
   composeUnavailable?: string | null;
 }

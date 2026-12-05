@@ -177,9 +177,11 @@ export interface ExecuteStep {
 
 /**
  * A remote file this run read through a TABLE instead of the lazy `read_parquet(url)` (owner,
- * 2026-12-04: "it is also very slow to execute each one" — a lazy view re-reads 27 MB on every run).
+ * 2026-12-04: "it is also very slow to execute each one" — a lazy view re-reads 27 MB on every run;
+ * owner, 2026-12-05: the app downloads it itself, verifies it, caches it and loads it into a table).
  * The app materialises a declared source ONCE per session (`StepInput.remote`); each run says which it
- * did here, and its SQL names the table it read (`substituteRemoteReads`).
+ * did here — including WHERE the bytes came from (`origin`) — and its SQL names the table it read
+ * (`substituteRemoteReads`).
  */
 export interface RemoteSourceReport {
   url: string;
@@ -187,6 +189,18 @@ export interface RemoteSourceReport {
   table: string;
   /** "materialised" = this run created it; "reused" = the session already held it. */
   status: "materialised" | "reused";
+  /**
+   * Where the bytes came from when this session created the table: OUR `fetch` of the pinned file
+   * ("network") or the browser cache, re-verified ("cache") — owner, 2026-12-05. Absent for a run that
+   * reused the session's table before this field existed (never for one this app made).
+   */
+  origin?: "cache" | "network";
+  /**
+   * Something about the read a person should see: a browser cache that could not be opened, read or
+   * written, or a damaged entry that was dropped and fetched again. Never a diagnostic — the run
+   * answered — but never silent either.
+   */
+  note?: string;
   /** The server's release the document declared (provenance, from the document). */
   release: string;
   size_bytes: number;
@@ -205,7 +219,15 @@ export interface RemoteSourceInput {
    * connection kept for the session). Called at most once per source per run, before CREATE.
    * A THROW is a typed failure of the run naming the file — never a silent fall-through to the URL.
    */
-  materialise: (source: ComposeRemoteSource) => Promise<{ table: string; status: "materialised" | "reused"; rows?: number }>;
+  materialise: (source: ComposeRemoteSource) => Promise<{
+    table: string;
+    status: "materialised" | "reused";
+    rows?: number;
+    /** "network" (we downloaded it) or "cache" (the browser cache held a verified copy). */
+    origin?: "cache" | "network";
+    /** Visibility for a cache that could not be used or a damaged entry — joined into the report line. */
+    notes?: string[];
+  }>;
 }
 
 /**
@@ -522,8 +544,10 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
 
   // ---- REMOTE SOURCES ----------------------------------------------------
   // A declared file the SQL of this run reads is materialised ONCE per session and read as a TABLE, so a
-  // lazy `read_parquet(url)` view does not re-read 27 MB on every run (owner, 2026-12-04). The run's SQL
-  // then NAMES the table (`substituteRemoteReads`) and the report says which it did (`envelope.sources`).
+  // lazy `read_parquet(url)` view does not re-read 27 MB on every run (owner, 2026-12-04). The app does the
+  // download itself — verified against the pin, cached by release + checksum (owner, 2026-12-05) — the run's
+  // SQL then NAMES the table (`substituteRemoteReads`), and the report says which it did and where the bytes
+  // came from (`envelope.sources`).
   const remoteTables = new Map<string, string>();
   const sources: RemoteSourceReport[] = [];
   const createSqlFor = (sql: string) => substituteRemoteReads(sql, remoteTables);
@@ -544,7 +568,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     for (const source of remote.declared) {
       const readers = reading.get(source.url);
       if (!readers) continue;
-      let held: { table: string; status: "materialised" | "reused"; rows?: number };
+      let held: { table: string; status: "materialised" | "reused"; rows?: number; origin?: "cache" | "network"; notes?: string[] };
       try {
         held = await remote.materialise(source);
       } catch (err) {
@@ -566,6 +590,8 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         url: source.url,
         table: held.table,
         status: held.status,
+        origin: held.origin,
+        note: held.notes && held.notes.length > 0 ? held.notes.join("; ") : undefined,
         release: source.release,
         size_bytes: source.size_bytes,
         rows: held.rows ?? source.row_count,

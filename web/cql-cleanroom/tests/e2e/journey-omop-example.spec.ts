@@ -32,6 +32,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { relayTerminologyMap } from "./terminologyServer";
+import { REMOTE_SOURCE_CACHE, remoteSourceCacheKey } from "../../../shared/compose/remoteSource";
+import { serveSlowParquet, type SlowParquet } from "./slowParquetServer";
 
 const STEP_TIMEOUT = 240_000;
 const EXAMPLE = "omop-workspace";
@@ -44,7 +46,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../../..");
 const PIN = JSON.parse(
   readFileSync(path.join(REPO_ROOT, "web/viewing-room/scripts/omop_concept_map_pin.json"), "utf8"),
-) as { file_url: string; release: string };
+) as { file_url: string; release: string; md5: string; size_bytes: number };
+
+/** The cache the app's remote sources live in, and the key it uses — imported, never re-spelled here. */
+const SOURCE_CACHE_NAME = REMOTE_SOURCE_CACHE;
+const SOURCE_CACHE_KEY = remoteSourceCacheKey({ url: PIN.file_url, release: PIN.release, md5: PIN.md5, size_bytes: PIN.size_bytes });
 
 /** The three data files the example declares (the viewing room's own names). */
 const DATA_FILES = ["patient-resources.ndjson", "encounter-resources.ndjson", "medication-resources.ndjson"];
@@ -313,44 +319,239 @@ test("the example is in the picker under its own name, and loading it from there
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
 });
 
-test("the concept map is read from the pinned server file", async ({ page }) => {
+/** The pinned file's own requests: what the app asked the server for (never DuckDB's range reads now). */
+const parquetRequests = (page: Page, into: string[]): void => {
+  page.on("request", (request) => {
+    if (/\.parquet(\?|$)/.test(request.url())) into.push(request.url());
+  });
+};
+
+/** Read the run's remote-source line (it lives under the console's SQL tab, "How this ran"), then put the
+ *  console back on Results so the next step sees the table. */
+async function sourceLines(page: Page): Promise<string[]> {
+  await page.getByTestId("console-tab-sql").click();
+  const lines = page.getByTestId("compose-remote-source");
+  await expect(lines.first()).toBeVisible({ timeout: STEP_TIMEOUT });
+  const texts = await lines.allTextContents();
+  await page.getByTestId("console-tab-results").click();
+  return texts;
+}
+
+/**
+ * Owner, 2026-12-05: "download remote data in JS and load it into a table, instead of letting DuckDB read
+ * the URL". The map is now fetched by the APP — streamed, with progress, verified against the pin's size
+ * and md5, cached by url + release + md5 — and only then registered with the engine as a file and copied
+ * into a table. This pins the visible half of that contract: ONE request for the pinned file, a run report
+ * that says the bytes came `from network` (verified), SQL that names the session's table and never the URL,
+ * and a second run of the map that costs no request at all.
+ */
+test("a declared remote file is downloaded and verified by the app, and the run says it came from network", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   test.skip(
     process.env.R23_RELAY_PARQUET !== "1",
     "the terminology demo server allows only fhir4ds.com, localhost:3000 and ports 5177/5190/5191; set R23_RELAY_PARQUET=1 to measure the rows on another port",
   );
-  // The listener is attached BEFORE the boot: the map is read once per SESSION now (owner, 2026-12-04 —
-  // the deduplicated table is built by the first run that needs it), so the read belongs to the load's own
-  // run, not to the node the test clicks afterwards.
+  // The listener is attached BEFORE the boot: the map's transfer belongs to the load's own run (the first
+  // run that reads the file is the one that downloads it).
   const requested: string[] = [];
-  page.on("request", (request) => {
-    if (/\.parquet(\?|$)/.test(request.url())) requested.push(request.url());
-  });
+  parquetRequests(page, requested);
   await relayTerminologyMap(page);
+  const started = Date.now();
   await openExample(page);
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  const loadMs = Date.now() - started;
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
 
-  // The engine asks the PINNED file, and only it — the release the generator pinned; the descriptor is
-  // never called by the browser.
-  expect(requested.length).toBeGreaterThan(0);
+  // ONE request, to the PINNED file: the app's own `fetch` (no DuckDB HTTP range read, no descriptor call).
+  expect(requested).toEqual([PIN.file_url]);
   expect(new Set(requested)).toEqual(new Set([PIN.file_url]));
-  const descriptor = PIN.file_url.slice(0, PIN.file_url.lastIndexOf("/"));
-  expect(requested.every((url) => url.startsWith(descriptor))).toBe(true);
 
-  // …and it answers: the map is 3.3 million rows, capped by the run (never a silent cut — the notice says so).
-  // A SECOND run of that node reads the session's TABLE: not one more request.
+  // The run report says where the bytes came from — and that they were verified against the pin.
+  const [source] = await sourceLines(page);
+  expect(source).toContain("omop_conceptmap");
+  expect(source).toContain(PIN.release);
+  expect(source).toContain("from network (verified against the pin)");
+
+  // …and the SQL the engine RAN reads the session's TABLE, never the URL. (The "① Generated" block above
+  // it is the generator's own text, which still reads `read_parquet('<url>')`: that is what was authored,
+  // and `substituteRemoteReads` is what the engine is handed — the ③ Executed statement is the evidence.)
+  await page.getByTestId("console-tab-sql").click();
+  const sql = (await page.getByTestId("sql-view").first().textContent()) ?? "";
+  expect(sql).toContain("-- ③ Executed");
+  const executed = sql.split("-- ③ Executed")[1] ?? "";
+  expect(executed).toContain("__cr_remote_");
+  expect(executed).not.toContain(PIN.file_url);
+  await page.getByTestId("console-tab-results").click();
+
+  // A second run of the map reads the session's table: not one more request.
   const readsAfterLoad = requested.length;
   expect(await runNode(page, "query", "omop_conceptmap")).toBe("ok");
   expect(requested.length).toBe(readsAfterLoad);
   await expect(line(page)).toHaveText(/^Query omop_conceptmap · \d[\d,]* rows · ran/, { timeout: STEP_TIMEOUT });
   // The capped result PAGES like every other one (owner batch 5, 2026-12-05): the table shows one page
   // and the pager names all 5,000 — the cap and the page are two different facts.
-  await expect(tableRows(page)).toHaveCount(PAGE_ROWS, { timeout: STEP_TIMEOUT });
+  await expect(tableRows(page)).toHaveCount(PAGE_ROWS);
   await expect(page.getByTestId("output-table-range")).toHaveText("1–10 of 5,000");
   await expect(page.getByTestId("output-table-page")).toHaveText("page 1 of 500");
   await page.getByTestId("output-table-last").click();
   await expect(page.getByTestId("output-table-range")).toHaveText("4,991–5,000 of 5,000");
   await expect(page.getByTestId("compose-notice")).toContainText(/first 5000 rows/);
+  test.info().annotations.push({
+    type: "timing",
+    description: `first load ${loadMs} ms to the default node's answer, ${requested.length} parquet request(s) for the whole session`,
+  });
+});
+
+/**
+ * Owner, 2026-12-05: the pending run must be able to say what it is DOING — `Downloading omop_concept_map ·
+ * 12.3 of 27.0 MB` (named by the node that reads it) — without turning the loading state back into prose
+ * (batch 4's rule). This serves the
+ * pinned bytes slowly so the transfer can actually be watched: the line appears beside the spinner, it
+ * counts up in MB, the run's own sentence stays the spinner's accessible name, and the status line stays
+ * empty throughout.
+ */
+test("a remote transfer says what it is doing, and how much, beside the spinner", async ({ browser, request }) => {
+  const fetched = await request.get(PIN.file_url, { timeout: 300_000 }).catch(() => null);
+  test.skip(!fetched || !fetched.ok(), `the pinned map could not be fetched for the slow server (${fetched?.status() ?? "no answer"})`);
+  const bytes = new Uint8Array(await fetched!.body());
+  const slow = await serveSlowParquet(bytes);
+  test.skip(typeof slow === "string", typeof slow === "string" ? slow : "");
+  const server = slow as SlowParquet;
+  // The pinned URL's request is answered by the throttled copy (both sides HTTPS, so the app's own fetch
+  // is unchanged: same URL, same origin, same CORS rules).
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  try {
+    await page.route(PIN.file_url, (route) => route.continue({ url: server.url }));
+    const seen: string[] = [];
+    const whileVisible: Array<{ progress: string; spinner: string | null; line: string; hints: number }> = [];
+    let done = false;
+    const watcher = (async () => {
+      while (!done) {
+        const progress = await page.getByTestId("compose-download-progress").textContent().catch(() => null);
+        if (progress) {
+          if (!seen.includes(progress)) seen.push(progress);
+          if (whileVisible.length < 200) {
+            whileVisible.push({
+              progress,
+              spinner: await page.getByTestId("compose-spinner").getAttribute("aria-label").catch(() => null),
+              line: (await page.getByTestId("compose-status-line").textContent().catch(() => null)) ?? "#missing",
+              hints: await page.locator(".compose-empty-hint").count().catch(() => -1),
+            });
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+    })();
+    await page.goto(`/?example=${EXAMPLE}`);
+    await page.waitForSelector(".version-badge", { timeout: 240_000 });
+    expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+    done = true;
+    await watcher;
+
+    // The transfer was watched: several distinct lines, each naming the file and its size.
+    expect(seen.length, `progress lines seen: ${JSON.stringify(seen)}`).toBeGreaterThan(1);
+    for (const line of seen) expect(line).toMatch(/^Downloading omop_conceptmap · \d+\.\d of 27\.0 MB$/);
+    // …and the amount GREW (a live count, not one frozen figure).
+    const amount = (line: string) => Number(/· (\d+\.\d) of/.exec(line)![1]);
+    expect(amount(seen[seen.length - 1])).toBeGreaterThan(amount(seen[0]));
+    // Beside the spinner, never instead of it: the run's name is unchanged, the line is empty, no hint.
+    for (const sample of whileVisible) {
+      expect(sample.spinner).toBe(`Running Query ${DEFAULT_NODE}…`);
+      expect(sample.line).toBe("");
+      expect(sample.hints).toBe(0);
+    }
+
+    // It was the throwaway server that answered, once, and the run then says where the bytes came from.
+    expect(server.requests).toBe(1);
+    await expectResultRows(page, ROWS[DEFAULT_NODE]);
+    expect((await sourceLines(page)).join(" ")).toContain("from network (verified against the pin)");
+  } finally {
+    await context.close();
+    await server.close();
+  }
+});
+
+/**
+ * The cache is an OPTIMISATION with a fixed key (`url + release + md5`), so a warm reload must not touch
+ * the network for the file at all — and must still answer the same rows. Measured, not assumed: the
+ * request counter is the evidence (zero), and the run report says `from cache`.
+ */
+test("a warm cache makes a reload cost ZERO parquet requests and answer the same rows", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  test.skip(process.env.R23_RELAY_PARQUET !== "1", "set R23_RELAY_PARQUET=1 to measure the rows on another port");
+  const requested: string[] = [];
+  parquetRequests(page, requested);
+  await relayTerminologyMap(page);
+  const firstStart = Date.now();
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
+  const firstMs = Date.now() - firstStart;
+  expect(requested.length).toBe(1); // the first load downloaded it (through the app's own fetch)
+  expect((await sourceLines(page)).join(" ")).toContain("from network");
+
+  // A real reload: a NEW session (the app holds nothing across pages) with the SAME browser cache.
+  const warmStart = Date.now();
+  await page.reload();
+  await page.waitForSelector(".version-badge", { timeout: 240_000 });
+  await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: STEP_TIMEOUT });
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  const warmMs = Date.now() - warmStart;
+  await expectResultRows(page, ROWS[DEFAULT_NODE]); // the same rows, not merely a successful run
+
+  // ZERO parquet requests: the session table was rebuilt from the cached bytes.
+  expect(requested.length).toBe(1);
+  const [source] = await sourceLines(page);
+  expect(source).toContain("from cache (verified against the pin)");
+  // Reported, never asserted: the clock belongs to the machine, the request count to the contract.
+  test.info().annotations.push({
+    type: "timing",
+    description: `first load ${firstMs} ms (download + build), warm reload ${warmMs} ms (cached bytes + build), ${requested.length} parquet request(s) in total`,
+  });
+});
+
+/**
+ * The cache is only ever an optimiser, so a DAMAGED entry must be detected and replaced — never used. The
+ * damage written here is the SAME LENGTH as the pinned file (27 MB of zeros), so only the md5 can tell it
+ * apart: exactly the check the pin exists for.
+ */
+test("a damaged cache entry is detected, dropped, and the file downloaded again", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  test.skip(process.env.R23_RELAY_PARQUET !== "1", "set R23_RELAY_PARQUET=1 to measure the rows on another port");
+  const requested: string[] = [];
+  parquetRequests(page, requested);
+  await relayTerminologyMap(page);
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
+  const readsAfterFirstLoad = requested.length;
+  expect(readsAfterFirstLoad).toBe(1);
+
+  // Write garbage under the key the APP uses (both the key and the cache's name are imported, so this
+  // cannot drift from the app): right length, wrong bytes.
+  const written = await page.evaluate(
+    async ({ cacheName, key, size }) => {
+      const cache = await caches.open(cacheName);
+      await cache.put(key, new Response(new Uint8Array(size), { headers: { "content-type": "application/octet-stream" } }));
+      const stored = await cache.match(key);
+      return stored ? (await stored.arrayBuffer()).byteLength : 0;
+    },
+    { cacheName: SOURCE_CACHE_NAME, key: SOURCE_CACHE_KEY, size: PIN.size_bytes },
+  );
+  expect(written).toBe(PIN.size_bytes);
+
+  await page.reload();
+  await page.waitForSelector(".version-badge", { timeout: 240_000 });
+  await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: STEP_TIMEOUT });
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
+
+  // It did NOT use the damaged bytes: it went back to the network, and it says why.
+  expect(requested.length).toBeGreaterThan(readsAfterFirstLoad);
+  const [source] = await sourceLines(page);
+  expect(source).toContain("damaged copy");
+  expect(source).toContain("from network");
 });
 
 test("without the server the concept map fails BY NAME — there is no fallback to a partial map", async ({ page }) => {

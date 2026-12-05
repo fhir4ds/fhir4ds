@@ -27,7 +27,8 @@ import type {
   WorkerResponse,
 } from "../lib/protocol";
 import { readMeasureReportsRequest, type MeasureReportsRequest } from "../lib/protocol";
-import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
+import { runSqlOnDuckDB, initDuckDB, engineGeneration, duckdbHandle } from "../lib/executor";
+import { downloadingLine, loadRemoteSource, type RemoteSourceOrigin } from "../../../shared/compose/remoteSource";
 import { composeNodeDependencies, composeNodeLibrary, validateComposeDocument, type ComposeDocument, type ComposeRemoteSource } from "../../../shared/compose/composeDocument";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { serialQueue } from "../../../shared/compose/serialQueue";
@@ -50,12 +51,20 @@ let wheelVersion = "";
 const composeCache = new ComposeCache();
 /**
  * Remote files materialised into a TABLE in this session (owner, 2026-12-04: the concept map was re-read
- * on every run — 27 MB per run for the map, because `read_parquet(url)` in a view is a LAZY read). The
- * table is created once per (url, release, md5) and reused by every later run; a DIFFERENT session (the
- * app's `remote_session`, bumped when the workspace/dataset changes) drops them, so one workspace's copy
- * never answers another's question.
+ * on every run — 27 MB per run for the map, because `read_parquet(url)` in a view is a LAZY read;
+ * owner, 2026-12-05: "download remote data in JS and load it into a table, instead of letting DuckDB
+ * read the URL").
+ *
+ * The bytes come from `loadRemoteSource` (web/shared/compose/remoteSource.ts): fetched by us with
+ * progress, VERIFIED against the pin's size and md5, cached by url + release + md5, and only then
+ * registered with the engine as a file and copied into a table. DuckDB never sees a URL for a declared
+ * source, so there is ONE way remote data arrives and it can be seen, checked and cached.
+ *
+ * The table is created once per (url, release, md5) and reused by every later run; a DIFFERENT session
+ * (the app's `remote_session`, bumped when the workspace/dataset changes) drops them, so one workspace's
+ * copy never answers another's question.
  */
-const remoteSourceTables = new Map<string, { table: string; rows: number }>();
+const remoteSourceTables = new Map<string, { table: string; rows: number; origin: RemoteSourceOrigin; notes: string[] }>();
 let remoteSourceSession: string | null = null;
 /**
  * The plan views this session holds as plain TABLES (owner, 2026-12-04: "precompute the remote map
@@ -80,6 +89,16 @@ function markBootDone(): void {
 async function waitForBoot(): Promise<void> {
   if (booted) return;
   await new Promise<void>((resolve) => bootWaiters.push(resolve));
+}
+
+/** Reports the transfer of a remote source to the app (`compose_progress`, on the run's request id). */
+type ReportProgress = (text: string | null) => void;
+
+/** What the app receives while a run downloads a declared remote file: `null` once the transfer is over. */
+interface ComposeProgressMessage {
+  id: number;
+  type: "compose_progress";
+  text: string | null;
 }
 
 // COMPOSE requests are served one at a time, in arrival order (the viewing room's
@@ -239,7 +258,19 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
           ),
         } as WorkerResponse;
       }
-      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id, target, msg.dataset ?? null, msg.remote_session ?? null);
+      const envelope = await composeAndRun(
+        msg.compose,
+        msg.measure_reports,
+        msg.stop_after,
+        msg.composition_id,
+        target,
+        msg.dataset ?? null,
+        msg.remote_session ?? null,
+        // A remote file is downloaded INSIDE this run (a handful of seconds for 27 MB), so the transfer
+        // reports its own progress to the app on the request's id — never a second message type the
+        // request/response pair would mistake for the answer.
+        (text) => self.postMessage({ id: msg.id, type: "compose_progress", text } satisfies ComposeProgressMessage),
+      );
       return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
     }
     case "evaluate_snippet":
@@ -841,28 +872,60 @@ async function holdSessionView(view: {
 /**
  * Materialise ONE declared remote file into a table, once per session.
  *
- * `read_parquet(url)` in a view is LAZY: DuckDB re-reads the file whenever the view is queried, which for
- * the OMOP concept map is 27 MB on every run (owner, 2026-12-04: "it is also very slow to execute each
- * one"). Copying it into a table once turns every later run into an in-memory read.
+ * The order is the point: our own `fetch` (streamed, so the pending run can say `Downloading … · 12.3 of
+ * 27.0 MB`), the pin's size and md5 verified, the Cache API consulted/stored by url + release + md5, and
+ * only then `registerFileBuffer` + `CREATE TABLE … AS SELECT * FROM read_parquet('<registered name>')`.
+ * A file that is not the pinned one stops the run (typed failure, no table, no partial read) and DuckDB
+ * is never given a URL for a declared source.
  */
 async function materialiseRemoteSource(
   source: ComposeRemoteSource,
-): Promise<{ table: string; status: "materialised" | "reused"; rows: number }> {
-  await initDuckDB();
+  progress?: (text: string | null) => void,
+): Promise<{ table: string; status: "materialised" | "reused"; rows: number; origin: RemoteSourceOrigin; notes: string[] }> {
   const key = `${source.url}|${source.release}|${source.md5}`;
   const known = remoteSourceTables.get(key);
-  if (known) return { table: known.table, status: "reused", rows: known.rows };
+  if (known) return { table: known.table, status: "reused", rows: known.rows, origin: known.origin, notes: known.notes };
+  await initDuckDB();
+  const name = source.used_by[0] ?? source.url.split("/").pop() ?? "the remote source";
+  let loaded: Awaited<ReturnType<typeof loadRemoteSource>>;
+  try {
+    loaded = await loadRemoteSource(
+      { url: source.url, release: source.release, md5: source.md5, size_bytes: source.size_bytes },
+      { onProgress: (p) => progress?.(downloadingLine(name, p)) },
+    );
+  } finally {
+    // The line belongs to the transfer: once it is over (success or failure) the pending state is the
+    // spinner again, and a failure's sentence comes from the envelope, not from a stale byte count.
+    progress?.(null);
+  }
+  // A cache we could not use is visible, never a quiet extra download.
+  for (const note of loaded.notes) console.warn(`[remote source] ${note}`);
+  const db = duckdbHandle()?.db;
+  if (!db) throw new Error("the engine is not available, so the remote source could not be registered");
   const table = remoteSourceTableName(source.url);
-  await runSqlOnDuckDBRaw(
-    `CREATE OR REPLACE TABLE "${table.replace(/"/g, '""')}" AS SELECT * FROM read_parquet('${source.url.replace(/'/g, "''")}')`,
-  );
+  const file = `${table}.parquet`;
+  // The bytes are the engine's input: registered under a name of OUR choosing, read once into a table,
+  // and then released (the table owns the data; holding the file too would double 27 MB in wasm memory).
+  await db.registerFileBuffer(file, loaded.bytes);
+  try {
+    await runSqlOnDuckDBRaw(
+      `CREATE OR REPLACE TABLE "${table.replace(/"/g, '""')}" AS SELECT * FROM read_parquet('${file.replace(/'/g, "''")}')`,
+    );
+  } finally {
+    try {
+      await db.dropFile(file);
+    } catch (err) {
+      // Not fatal — the table is built — but a file we cannot release is named, not forgotten.
+      console.warn(`[remote source] could not release "${file}" from the engine: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   const counted = (await runSqlOnDuckDBRaw(`SELECT count(*) AS n FROM "${table.replace(/"/g, '""')}"`)) as {
     toArray: () => Promise<Array<{ n: unknown }>>;
   };
   const [row] = await counted.toArray();
   const rows = Number(row?.n ?? source.row_count);
-  remoteSourceTables.set(key, { table, rows });
-  return { table, status: "materialised", rows };
+  remoteSourceTables.set(key, { table, rows, origin: loaded.origin, notes: loaded.notes });
+  return { table, status: "materialised", rows, origin: loaded.origin, notes: loaded.notes };
 }
 
 /**
@@ -889,6 +952,7 @@ async function composeAndRun(
   target: NodeTarget,
   dataset: DatasetSpec | null = null,
   remoteSession: string | null = null,
+  reportProgress?: ReportProgress,
 ): Promise<ComposeSqlQueryResult> {
   // The failure envelope names the node that could not run, like a successful one does:
   // the node's label, or its position when the node is gone — never a blank run line.
@@ -984,9 +1048,11 @@ async function composeAndRun(
         detail: `lint:${w.code}`,
         location: { start_line: w.line, start_column: 0, end_line: w.line },
       }) as unknown as ComposeSqlQueryResult["diagnostics"][number],
-    // A declared remote file is read ONCE per session into a table, and the run's SQL names that table
-    // (owner, 2026-12-04). The report says which run read it (`envelope.sources` → "How this ran").
-    remote: { declared: doc.sources ?? [], materialise: materialiseRemoteSource },
+    // A declared remote file is downloaded by US (verified against its pin), cached, and read ONCE per
+    // session from a table; the run's SQL names that table (owner, 2026-12-04 / 2026-12-05). The report
+    // says which run read it and whether the bytes came from the network or the browser cache
+    // (`envelope.sources` → "How this ran"), and the transfer's progress rides `reportProgress`.
+    remote: { declared: doc.sources ?? [], materialise: (source) => materialiseRemoteSource(source, reportProgress) },
     // The session-stable dependencies (a source View over the loaded data, the deduplicated concept map)
     // are held as tables once and read as tables by every later run. A view that reads the session's
     // MeasureReports is NEVER held: those change without a session change.

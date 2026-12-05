@@ -104,7 +104,12 @@ export interface ComposerPaneProps {
    * console from showing the CQL evaluation's rows first and this node's rows second (one load,
    * one settled result). Cleared when the run lands, when there is nothing to run, or on unmount.
    */
-  onRunPending?: (pending: boolean, node?: NodeRef | null) => void;
+  /**
+   * A run is pending (and, when it is, the node it targets). `progress` is what that run is doing with a
+   * size RIGHT NOW — a declared remote file's transfer — so an app that renders the results elsewhere
+   * (the Cleanroom's console) can show it beside the spinner; null when there is nothing to report.
+   */
+  onRunPending?: (pending: boolean, node?: NodeRef | null, progress?: string | null) => void;
 }
 
 /**
@@ -284,6 +289,13 @@ export function ComposerPane({
   latestRun.current = run;
   /** idle → scheduled (a run is behind the debounce) → running → idle. */
   const [phase, setPhase] = useState<"idle" | "scheduled" | "running">("idle");
+  /**
+   * What the run in flight is doing with a size right now — a declared remote file's transfer
+   * (`Downloading omop_concept_map · 12.3 of 27.0 MB`; owner, 2026-12-05). The worker reports it on the
+   * request's own id while it runs; the pending results area shows it beside the spinner, and it is
+   * cleared the moment the transfer ends (success or failure) so no stale byte count outlives it.
+   */
+  const [progress, setProgress] = useState<string | null>(null);
   const busy = useRef(false);
   /** A change that arrived while a run was in flight: one more run follows, never a dropped edit. */
   const pending = useRef(false);
@@ -354,6 +366,17 @@ export function ComposerPane({
   // A pane that goes away (its tab closed) leaves no run behind to wait for.
   useEffect(() => () => onRunPending?.(false, null), []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /**
+   * The transfer's own progress belongs to the PENDING run, so it travels up the channel that already
+   * reports the pending run (`onRunPending`) rather than a second one: the node is unchanged, only what it
+   * is doing moved. Nothing fires while the pane is idle, so a settled run never carries a byte count.
+   */
+  useEffect(() => {
+    if (phase === "idle") return;
+    onRunPending?.(true, pendingNode, progress);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, pendingNode, progress]);
+
   async function runNow(): Promise<void> {
     if (!doc || unavailable !== null) {
       // Nothing will run: no run is pending.
@@ -380,7 +403,15 @@ export function ComposerPane({
     try {
       // ONE transport (lib/composeRun.ts): the source rule, the MeasureReports checks and a
       // thrown request all come back as this run's envelope — never a silent empty result.
-      env = await runComposerNode(doc, { kind: "node", index }, { measureReports, reportsProvenance, dataset, remoteSession }, workerRequest, entry.id);
+      env = await runComposerNode(
+        doc,
+        { kind: "node", index },
+        { measureReports, reportsProvenance, dataset, remoteSession },
+        // The run's own progress rides the request (one transport, one id): the transfer says what it is
+        // doing while it does it, and the answer still arrives exactly once.
+        (msg) => workerRequest(msg, (p) => setProgress(p.text)),
+        entry.id,
+      );
     } catch (e) {
       // The transport answers failures; anything that still escapes is reported as THIS run's, by name.
       env = thrownRun(null, composeTargetOfNode(node), node.label, e instanceof Error ? e.message : String(e)) as unknown as ComposeSqlQueryResult;
@@ -416,6 +447,7 @@ export function ComposerPane({
       rowsFrom: executed ? { ...nodeRef, rowCount } : prev.rowsFrom,
       status: env.ok ? { node: nodeRef, ok: true, rowCount, elapsedMs } : { node: nodeRef, ok: false, elapsedMs },
     });
+    setProgress(null);
     busy.current = false;
     onBusy?.(false);
     if (pending.current) {
@@ -472,8 +504,13 @@ export function ComposerPane({
    * sit there for 15–35 s).
    */
   const envelope = useMemo<RunEnvelope>(
-    () => ({ ...run, running: phase !== "idle", runningNode: phase !== "idle" ? pendingNode : null }),
-    [run, phase, pendingNode],
+    () => ({
+      ...run,
+      running: phase !== "idle",
+      runningNode: phase !== "idle" ? pendingNode : null,
+      progress: phase !== "idle" ? progress : null,
+    }),
+    [run, phase, pendingNode, progress],
   );
 
   return (

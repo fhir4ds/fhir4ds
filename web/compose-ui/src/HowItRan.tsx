@@ -61,7 +61,7 @@ export function HowItRan({ steps, runSeq, viewKinds, queryLabel }: { steps: Comp
             {ran.execute.line}
           </div>
           {ran.sources.map((source) => (
-            <div className="compose-remote-source" data-testid="compose-remote-source" data-status={source.status} data-url={source.url} key={source.url}>
+            <div className="compose-remote-source" data-testid="compose-remote-source" data-status={source.status} data-origin={source.origin ?? ""} data-url={source.url} key={source.url}>
               {source.line}
             </div>
           ))}

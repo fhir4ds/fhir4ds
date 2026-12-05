@@ -99,7 +99,17 @@ describe("a run over a document that declares a remote source", () => {
     expect(first.sql).toContain(`"${TABLE}"`);
     expect(first.sql).not.toContain(URL);
     expect(first.sources).toEqual([
-      { url: URL, table: TABLE, status: "materialised", release: "2026.11.16.1", size_bytes: 26997271, rows: 33, labels: [FIXTURE_DOCUMENT.nodes.at(-1)!.label] },
+      {
+        url: URL,
+        table: TABLE,
+        status: "materialised",
+        origin: undefined,
+        note: undefined,
+        release: "2026.11.16.1",
+        size_bytes: 26997271,
+        rows: 33,
+        labels: [FIXTURE_DOCUMENT.nodes.at(-1)!.label],
+      },
     ]);
     // Nothing was diagnosed: this is a step of the run, not a problem with it.
     expect(first.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -118,8 +128,26 @@ describe("a run over a document that declares a remote source", () => {
       remoteSourceLine({ labels: ["omop_conceptmap"], release: "2026.11.16.1", size_bytes: 26997271, status: "reused" }),
     ).toBe("Loaded remote source omop_conceptmap (2026.11.16.1, 27.0 MB) — reused for this session");
     expect(
-      remoteSourceLine({ labels: ["omop_conceptmap"], release: "2026.11.16.1", size_bytes: 26997271, status: "materialised" }),
-    ).toContain("read once, and later runs of this session reuse it");
+      remoteSourceLine({ labels: ["omop_conceptmap"], release: "2026.11.16.1", size_bytes: 26997271, status: "materialised", origin: "network" }),
+    ).toContain("from network");
+  });
+
+  /**
+   * Owner, 2026-12-05: the app downloads a declared file itself (fetch → verify → cache → table), so the
+   * report must say whether these bytes came from the browser cache or from the network — and a cache
+   * that merely did not work must be visible on the line, never silent.
+   */
+  it("says whether the bytes came from the browser cache or the network, and repeats what the cache could not do", () => {
+    const base = { labels: ["omop_conceptmap"], release: "2026.11.16.1", size_bytes: 26997271, status: "materialised" as const };
+    expect(remoteSourceLine({ ...base, origin: "cache" })).toBe(
+      "Loaded remote source omop_conceptmap (2026.11.16.1, 27.0 MB) — from cache (verified against the pin), and later runs of this session reuse it",
+    );
+    expect(remoteSourceLine({ ...base, origin: "network" })).toBe(
+      "Loaded remote source omop_conceptmap (2026.11.16.1, 27.0 MB) — from network (verified against the pin), and later runs of this session reuse it",
+    );
+    expect(
+      remoteSourceLine({ ...base, origin: "network", note: "the browser cache is unavailable in this context, so this file is downloaded on every load" }),
+    ).toContain("· the browser cache is unavailable in this context");
   });
 
   it("does NOT materialise a declared file this run does not read", async () => {

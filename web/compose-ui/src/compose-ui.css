@@ -276,6 +276,22 @@ table.compose-results td .compose-json-cell {
   }
 }
 
+/* Owner, 2026-12-05: a pending run that is transferring a remote file says what and how much, INLINE
+   beside the spinner (`Downloading omop_concept_map · 12.3 of 27.0 MB`). Inline and 12px tall on
+   purpose: the pending row's height is the spinner's 12px plus the container's own padding, so the
+   results area is exactly as tall with a transfer as without one (no jump, the rule batch 4 set). */
+.compose-download-progress {
+  margin-left: 8px;
+  font-family: var(--cui-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 12px;
+  color: var(--cui-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .compose-spinner {
     animation-duration: 2.4s;

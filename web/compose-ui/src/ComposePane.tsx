@@ -237,11 +237,13 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
               vdResource={vdResource}
               running={running}
               runningNode={runningNode}
+              progress={run?.progress ?? null}
               footer={{
                 status,
                 rowsFrom: run?.rowsFrom ?? null,
                 pending,
                 seq,
+                progress: run?.progress ?? null,
                 runInFlight: run?.running ?? false,
                 hint:
                   status && !status.ok ? (

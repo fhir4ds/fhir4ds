@@ -489,6 +489,13 @@ export default function App() {
    * landed (`Running Query visit_occurrence…`) instead of the "Not run yet." prose.
    */
   const [nodeRunPendingNode, setNodeRunPendingNode] = useState<NodeRef | null>(null);
+  /**
+   * What that pending run is doing with a size, when it is doing something with one (owner, 2026-12-05):
+   * a declared remote file's transfer — `Downloading omop_concept_map · 12.3 of 27.0 MB`. Reported up by
+   * the composer beside the pending node (one channel, nothing new), shown beside the spinner in the
+   * console (which is where this app renders a node's results), and cleared when the transfer ends.
+   */
+  const [nodeRunProgress, setNodeRunProgress] = useState<string | null>(null);
   // Parameter values are GLOBAL (v7): keyed by CQL parameter name, not
   // by measure — the declarations belong to the primary library.
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
@@ -4681,7 +4688,11 @@ export default function App() {
       // reports, or in flight — so the status line's `data-running` never claims the node is idle.
       nodeRun={
         nodeRunPending
-          ? { ...pendingRunEnvelope(composeRun), runningNode: nodeRunPendingNode ?? composeRun.runningNode ?? null }
+          ? {
+              ...pendingRunEnvelope(composeRun),
+              runningNode: nodeRunPendingNode ?? composeRun.runningNode ?? null,
+              progress: nodeRunProgress ?? null,
+            }
           : composeRun
       }
       emptyReason={emptyNodeReason}
@@ -5453,10 +5464,12 @@ export default function App() {
               }
               composeRun={composeRun}
               onComposeRun={onComposeRun}
-              onComposeRunPending={(pending, node) => {
+              onComposeRunPending={(pending, node, progress) => {
                 setNodeRunPending(pending);
                 // The node the pending run targets, so the results area names it (never a timer).
                 setNodeRunPendingNode(pending ? (node ?? null) : null);
+                // …and what it is transferring, while it transfers it.
+                setNodeRunProgress(pending ? (progress ?? null) : null);
               }}
               measureReports={lastReports}
               reportsPending={reportsPending || exampleLoading}

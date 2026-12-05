@@ -41,6 +41,14 @@ export interface RunEnvelope {
    * whenever the user has not switched; a switched node always reports it.
    */
   runningNode?: NodeRef | null;
+  /**
+   * What the pending run is doing RIGHT NOW, when it is doing something with a size: a declared remote
+   * file's transfer (`Downloading omop_concept_map · 12.3 of 27.0 MB` — owner, 2026-12-05). Null when the
+   * run has nothing to report, which is every run that reads no remote file; the results area then shows
+   * the bare spinner it always showed (owner batch 4). The spinner's accessible name is NOT changed: it
+   * still names the run.
+   */
+  progress?: string | null;
   /** When the last run completed; null before the first (the table then says nothing ran). */
   ranAt: number | null;
   columns: string[];

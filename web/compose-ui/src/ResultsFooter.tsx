@@ -48,13 +48,18 @@ export interface ResultsFooterProps {
   seq: number;
   /** A run is in flight at all (queued, waiting for reports, or executing) — `data-running`. */
   runInFlight?: boolean;
+  /**
+   * What the pending run is doing with a size (a remote file's transfer) — `data-pending-progress`, so a
+   * reader (and a test) can say what the wait is for without the line itself carrying a sentence.
+   */
+  progress?: string | null;
   /** The pager; absent for a pending run and for a zero-row answer, which have nothing to page. */
   pager?: ResultsPage | null;
   /** An app's own extra after the line (the Cleanroom's "Press ⌘+Enter to run again"). */
   hint?: ReactNode;
 }
 
-export function ResultsFooter({ testId, status, rowsFrom, pending, seq, runInFlight = false, pager = null, hint = null }: ResultsFooterProps) {
+export function ResultsFooter({ testId, status, rowsFrom, pending, seq, runInFlight = false, progress = null, pager = null, hint = null }: ResultsFooterProps) {
   return (
     <div className="compose-results-footer" data-testid={`${testId}-footer`}>
       {pager ? <PagingBar testId={testId} view={pager.view} rowCount={pager.rowCount} onPage={pager.onPage} /> : null}
@@ -71,6 +76,7 @@ export function ResultsFooter({ testId, status, rowsFrom, pending, seq, runInFli
            so the line is empty; these say which run it is. */
         data-pending={String(pending !== null)}
         data-pending-node={pending?.node?.label ?? ""}
+        data-pending-progress={progress ?? ""}
       >
         <span data-testid="compose-status-line">{statusLine(status, rowsFrom, pending)}</span>
         {hint}

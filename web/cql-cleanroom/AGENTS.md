@@ -323,27 +323,46 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
     `journey-omop-example.spec.ts` counts responses with `page.on("response")`: exactly 3 for a cold load,
     still 3 after a node run, still 3 after re-loading the same example (a reload is a new page session and
     re-reads; that is stated, not hidden).
-- **A remote file the document declares is materialised ONCE per session, visibly** (owner, 2026-12-04:
-  "the 27 MB concept-map Parquet was re-read on every run"). `read_parquet('<url>')` inside a view is a LAZY
-  read, so every run of every dependent node re-downloaded 27 MB. Now:
+- **A remote file the document declares is DOWNLOADED BY THE APP, verified, cached, and materialised ONCE
+  per session** (owner, 2026-12-04: "the 27 MB concept-map Parquet was re-read on every run"; owner,
+  2026-12-05: "download remote data in JS and load it into a table, instead of letting DuckDB read the
+  URL"). There is ONE way a declared file arrives, and DuckDB never sees its URL:
+
+  1. **Fetch** — `web/shared/compose/remoteSource.ts::loadRemoteSource` fetches the pinned URL itself and
+     reads `response.body` through a reader, so the pending run can say what it is doing. Progress rides
+     the run's OWN request id (`compose_progress` messages; `workerRequest(msg, onProgress)` in
+     `components/BootOverlay.tsx`), is throttled to ~100 ms, and is cleared the moment the transfer ends.
+     The pending state renders it BESIDE the spinner (`compose-download-progress`), never in the status
+     line: `Downloading omop_conceptmap · 12.3 of 27.0 MB`. No total is invented — a response without a
+     `content-length` says only what has arrived (`… · 12.3 MB`).
+  2. **Verify** — byte length AND md5 against the document's pin (`md5.ts`, RFC 1321, own implementation
+     because Web Crypto has no MD5; vectors in `tests/unit/md5.test.ts`). A mismatch is a typed
+     `RemoteSourceError` naming the file and both values: the run stops, no table is built, and there is
+     no fallback to the URL.
+  3. **Cache** — the Cache API, key `url?fhir4ds_release=<release>&fhir4ds_md5=<md5>`
+     (`REMOTE_SOURCE_CACHE = "fhir4ds-remote-sources-v1"`). A hit costs ZERO requests and is RE-verified; a
+     damaged entry is dropped and re-downloaded; a cache that cannot be opened/read/written is a visible
+     note on the run report (`· the browser cache is unavailable …`). Never stale bytes, never silence.
+  4. **Table** — `db.registerFileBuffer(<table>.parquet, bytes)` + `CREATE TABLE … AS SELECT * FROM
+     read_parquet('<registered name>')`, then the registered file is released (the table owns the data).
+     The authored SQL keeps `read_parquet('<url>')`; `substituteRemoteReads` swaps in the table for the SQL
+     the ENGINE runs, and `unsubstitutedRemoteReads` STOPS the run (`compose_remote_read_unsupported`) if a
+     declared URL survives in another reader form.
   - `compose_sqlquery` carries `remote_session` (the App's `datasetSessionEpoch`, bumped whenever the
-    dataset changes — and a new example load is a new dataset). The worker keeps one table per
+    dataset changes — a new example load is a new dataset). The worker keeps one table per
     `(url, release, md5)` (`__cr_remote_<file>_<hash>`) and DROPS them all when the session changes, so one
-    workspace's copy never answers another's question.
-  - Before CREATE, the shared reducer materialises every declared source the run's SQL reads
-    (`web/shared/compose/composeSteps.ts` `StepInput.remote`) and substitutes that table for the URL in the
-    SQL it HANDS THE ENGINE — `substituteRemoteReads` replaces only `read_parquet('<declared url>')`, and
-    `unsubstitutedRemoteReads` STOPS the run with `compose_remote_read_unsupported` if a declared URL survives
-    (another reader form would otherwise be re-read every run while the report claimed otherwise).
-  - It is a VISIBLE step: the SQL tab shows the substituted SQL (the table name), and `HowItRan` renders one
-    `compose-remote-source` line under ③ Execute — "Loaded remote source omop_conceptmap (2026.11.16.1,
-    27.0 MB) — reused for this session" (or "read once, and later runs of this session reuse it").
-  - Measured (chromium, relay for the map, same probe before/after): map reads across 8 node runs 14 → 2
-    (both on the first run), `person` 3.2 s → 0.7 s, `visit_occurrence` 20.4 s → 17.0 s, `drug_exposure`
-    re-run 20.6 s → 16.7 s; rows unchanged (1461 / 25 / 1284 / 0 / 1143 / 5000-capped). The remaining time
-    is the 3.3 M-row view itself, not a read.
-  - The viewing room does NOT pass `remote` (its R23 measurement chose the lazy read); its SQL runs verbatim
-    and it claims no source step. Do not "fix" it by copying this without redoing that measurement.
+    workspace's copy never answers another's question. A dropped or un-droppable table is logged by name.
+  - The run REPORT says where the bytes came from: `HowItRan` renders one `compose-remote-source` line under
+    ③ Execute — "… — from network (verified against the pin), and later runs of this session reuse it" /
+    "… — from cache (verified against the pin), …" / "… — reused for this session", plus any cache note.
+  - Measured (chromium, 2026-12-05, one context: cold → warm → cache-cleared): first load 29.0 s to
+    `drug_exposure`'s answer with **1** parquet request, warm reload 28.7 s with **0**, cache-cleared
+    reload 29.2 s with 1; **1461 rows every time**, and the map's `SELECT DISTINCT` view (~26 s engine) is
+    what dominates all three. Batch 5's measurement stands: map reads across 8 node runs 14 → 2.
+  - The viewing room does NOT pass `remote` (its R23 measurement chose the lazy read, and it loads `httpfs`
+    for it); its SQL runs verbatim and it claims no source step. Do not "fix" it by copying this without
+    redoing that measurement. The Cleanroom no longer depends on DuckDB's HTTP filesystem for a declared
+    source at all — that is the point of the change.
 - **A zero-row answer says WHY** (`lib/emptyResult.ts`, owner: "im getting 0 rows from any of the omop
   views/queries" — and nothing on screen said why). The sentence is derived from the loaded dataset's
   resource-type counts (the ones the Reads control shows) and the resource types the node reads (a View's

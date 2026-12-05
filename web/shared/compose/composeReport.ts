@@ -98,7 +98,7 @@ export interface HowItRan {
    * `compose-remote-source`: one VISIBLE line per remote file the run read through a table (owner,
    * 2026-12-04 — the once-per-session read is a step a person can see, not an invisible optimisation).
    */
-  sources: Array<{ url: string; status: "materialised" | "reused"; line: string }>;
+  sources: Array<{ url: string; status: "materialised" | "reused"; origin?: "cache" | "network"; line: string }>;
   /**
    * One visible line per plan view the run held as a session TABLE (owner, 2026-12-04): the expensive
    * dependency work — a deduplicated, supplement-merged concept map, a source View over the loaded
@@ -135,11 +135,23 @@ export function sessionTableLine(table: { label: string; status: string; rows: n
  * read it or reused the session's copy. Owner's wording (2026-12-04): "Loaded remote source
  * omop_conceptmap (2026.11.16.1, 27.0 MB) — reused for this session".
  */
-export function remoteSourceLine(source: { labels: string[]; release: string; size_bytes: number; status: string }): string {
+/**
+ * One visible line per remote file the run read through a table — and, since 2026-12-05, WHERE the bytes
+ * came from: `from cache` (the browser cache held a copy, re-verified) or `from network` (this run
+ * downloaded it through our own fetch). Both are verified against the document's pin, which is the only
+ * way these bytes are allowed to reach the engine; `note` carries anything a person should see about the
+ * cache (unavailable, damaged entry dropped, write refused) so a cache that merely did not work is never
+ * invisible.
+ */
+export function remoteSourceLine(source: { labels: string[]; release: string; size_bytes: number; status: string; origin?: "cache" | "network"; note?: string }): string {
   const what = `${source.labels.join(", ")} (${source.release}, ${fileSize(source.size_bytes)})`;
-  return source.status === "reused"
-    ? `Loaded remote source ${what} — reused for this session`
-    : `Loaded remote source ${what} — read once, and later runs of this session reuse it`;
+  const line =
+    source.status === "reused"
+      ? `Loaded remote source ${what} — reused for this session`
+      : source.origin === "cache"
+        ? `Loaded remote source ${what} — from cache (verified against the pin), and later runs of this session reuse it`
+        : `Loaded remote source ${what} — from network (verified against the pin), and later runs of this session reuse it`;
+  return source.note ? `${line} · ${source.note}` : line;
 }
 
 export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [], queryLabel?: string): HowItRan {
@@ -175,7 +187,7 @@ export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [],
         queryLabel,
       )}`,
     },
-    sources: (steps.sources ?? []).map((source) => ({ url: source.url, status: source.status, line: remoteSourceLine(source) })),
+    sources: (steps.sources ?? []).map((source) => ({ url: source.url, status: source.status, origin: source.origin, line: remoteSourceLine(source) })),
     sessionTables: (steps.session_tables ?? []).map((t) => ({ label: t.label, status: t.status, line: sessionTableLine(t) })),
     report: composeReportLine(steps),
     firstRun: steps.cache.first_run,

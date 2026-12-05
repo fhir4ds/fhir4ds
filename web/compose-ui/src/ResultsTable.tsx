@@ -41,6 +41,13 @@ interface Props {
   /** The node the pending run targets — the spinner's accessible name (`Running Query person…`). */
   runningNode?: NodeRef | null;
   /**
+   * What the pending run is doing with a size (a remote file's transfer): rendered BESIDE the spinner,
+   * because a 27 MB download is the one pending state where "no sentence" would be a lie about what is
+   * happening (owner, 2026-12-05). Null — every run that reads no remote file — renders nothing, exactly
+   * as before.
+   */
+  progress?: string | null;
+  /**
    * WHY a zero-row answer is empty, when the app knows it from data (the Cleanroom derives it from the
    * loaded dataset's resource-type counts — owner, 2026-12-04: a 0-row table must say why). Absent or
    * null: the generic hint below, which names the View's resource and hedges about its collections.
@@ -70,7 +77,7 @@ function Cell({ value }: { value: unknown }) {
   return <span>{String(value)}</span>;
 }
 
-export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, running = false, runningNode = null, testId = "output-table", cellClassName, footer }: Props) {
+export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, running = false, runningNode = null, progress = null, testId = "output-table", cellClassName, footer }: Props) {
   // The pager (owner batch 5, 2026-12-05): the rows a run returned are ONE result, shown a page at a
   // time at the same size the app's CQL and measure tables use. A new run (a new `ranAt`) starts at
   // page 1 — a page 3 of the last node's result means nothing for this one — and a page that no longer
@@ -96,6 +103,11 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = n
       <>
         <div className="compose-running-state" data-testid="results-running">
           <Spinner label={runningLine(runningNode)} />
+          {progress ? (
+            <span className="compose-download-progress" data-testid="compose-download-progress" title={progress}>
+              {progress}
+            </span>
+          ) : null}
         </div>
         <ResultsFooter {...footer} testId={testId} />
       </>

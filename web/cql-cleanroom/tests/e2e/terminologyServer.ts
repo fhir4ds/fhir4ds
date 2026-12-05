@@ -23,33 +23,73 @@ export const TERMINOLOGY_MAP_URL = (
   }
 ).file_url;
 
+/**
+ * The pinned map's bytes, fetched ONCE per test process.
+ *
+ * Batch 7: the app now downloads the whole file itself (one 27 MB `fetch`, verified against the pin)
+ * instead of DuckDB issuing a handful of small range reads, so every test that loads the example pulls
+ * 27 MB across the network. Measured 2026-12-05: one such pull took 1.3 s and the next exceeded the API
+ * client's 30 s default — a harness flake that would make these journeys intermittent for a reason that
+ * has nothing to do with the app. The bytes are immutable (the pin is a release + its md5), so they are
+ * fetched once and reused; the timeout is generous for the FIRST fetch, which is the only real transfer.
+ */
+let pinnedMap: Promise<Uint8Array> | null = null;
+
+function mapBytes(page: Page): Promise<Uint8Array> {
+  pinnedMap ??= (async () => {
+    const response = await page.request.get(TERMINOLOGY_MAP_URL, { timeout: 300_000 });
+    if (!response.ok()) throw new Error(`the pinned concept map answered HTTP ${response.status()}`);
+    return new Uint8Array(await response.body());
+  })().catch((err: unknown) => {
+    pinnedMap = null; // a failed fetch is forgotten, so a retry can fetch again
+    throw err;
+  });
+  return pinnedMap;
+}
+
 export async function relayTerminologyMap(page: Page): Promise<void> {
   if (process.env.R23_RELAY_PARQUET !== "1") return;
   await page.route(TERMINOLOGY_MAP_URL, async (route) => {
     const req = route.request();
     const range = req.headers()["range"] as string | undefined;
-    let response;
+    let bytes: Uint8Array;
     try {
-      response = await page.request.get(TERMINOLOGY_MAP_URL, { headers: range ? { Range: range } : {} });
+      bytes = await mapBytes(page);
     } catch (err) {
       // The page closed under a read still in flight (the test ended): nothing to answer.
       if (page.isClosed()) return;
       throw err;
     }
-    if (!response.ok()) {
-      await route.fulfill({ status: response.status(), body: await response.text() });
-      return;
+    // A range read (DuckDB's HTTP filesystem, still used by the viewing room) is answered from the same
+    // bytes, so this relay keeps working whichever side asks.
+    if (range) {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range.trim());
+      if (match) {
+        const start = Number(match[1]);
+        const end = match[2] === "" ? bytes.length - 1 : Math.min(Number(match[2]), bytes.length - 1);
+        await route.fulfill({
+          status: 206,
+          headers: {
+            "access-control-allow-origin": new URL(page.url()).origin,
+            "access-control-expose-headers": "*",
+            "content-range": `bytes ${start}-${end}/${bytes.length}`,
+            "accept-ranges": "bytes",
+            "content-type": "application/vnd.apache.parquet",
+          },
+          body: Buffer.from(bytes.subarray(start, end + 1)),
+        });
+        return;
+      }
     }
-    const origin = new URL(page.url()).origin;
-    const headers = Object.fromEntries(
-      Object.entries(response.headers()).filter(
-        ([k]) => !k.startsWith("access-control-") && !["content-encoding", "content-length", "transfer-encoding"].includes(k),
-      ),
-    );
     await route.fulfill({
-      status: response.status(),
-      headers: { ...headers, "access-control-allow-origin": origin, "access-control-expose-headers": "*" },
-      body: await response.body(),
+      status: 200,
+      headers: {
+        "access-control-allow-origin": new URL(page.url()).origin,
+        "access-control-expose-headers": "*",
+        "content-type": "application/vnd.apache.parquet",
+        "content-length": String(bytes.length),
+      },
+      body: Buffer.from(bytes),
     });
   });
 }
