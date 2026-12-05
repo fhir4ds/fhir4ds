@@ -7,7 +7,7 @@
 
 import type { ComposeStepsEnvelope, NodeTarget } from "../../shared/compose/composeSteps";
 import type { ViewKinds } from "../../shared/compose/composeReport";
-import type { RowsFrom, RunStatus } from "../../shared/compose/composeStatus";
+import type { NodeRef, RowsFrom, RunStatus } from "../../shared/compose/composeStatus";
 import type { ComposeDocument, ComposeNode } from "../../shared/compose/composeDocument";
 
 export type { ComposeDocument, ComposeNode, NodeTarget, ComposeStepsEnvelope, ViewKinds, RowsFrom, RunStatus };
@@ -34,6 +34,13 @@ export interface RunEnvelope {
   seq: number;
   /** A run is requested and not completed yet (scheduled or in flight). */
   running: boolean;
+  /**
+   * The node the PENDING run targets (`running` true): what the results area names while nothing has
+   * landed yet — `Running Query visit_occurrence…` (owner, 2026-12-04). Null when no run is pending.
+   * An app that leaves it null falls back to the last landed run's node, which is the same node
+   * whenever the user has not switched; a switched node always reports it.
+   */
+  runningNode?: NodeRef | null;
   /** When the last run completed; null before the first (the table then says nothing ran). */
   ranAt: number | null;
   columns: string[];

@@ -21,7 +21,7 @@ import type { Artifact } from "../lib/runDiff";
 import type { RunEntry } from "../state/workspace";
 import { formatRunTimestamp } from "../lib/runHistory";
 import { ComposeNotice, HowItRan, ResultsTable, SqlView, type RunEnvelope } from "@fhir4ds/compose-ui";
-import { staleSqlSentence, statusLine } from "../../../shared/compose/composeStatus";
+import { pendingOf, staleSqlSentence, statusLine } from "../../../shared/compose/composeStatus";
 
 /**
  * REORG phase 6b — the console, now the single home for run OUTPUT.
@@ -413,6 +413,16 @@ export function ResultsConsole({
    * of putting this run's heading over the previous run's statement.
    */
   const nodeExecuted = nodeRun?.steps?.steps?.execute.status === "ok";
+  /**
+   * Owner, 2026-12-04: while a run is in flight the results area names it — unless the result on screen
+   * IS that node's (a re-run keeps the settled line and its rows; `data-running` says a run is going).
+   */
+  const nodePending = pendingOf({
+    running: nodeRun?.running ?? false,
+    runningNode: nodeRun?.runningNode ?? null,
+    status: nodeRun?.status ?? null,
+    rowsFrom: nodeRun?.rowsFrom ?? null,
+  });
 
   return (
     <section className="pane results-console" data-testid="results-console">
@@ -487,7 +497,17 @@ export function ResultsConsole({
         {showingNode ? (
           <div className="console-node-results" data-testid="console-node-results">
             <ComposeNotice diagnostics={nodeRun?.diagnostics ?? []} node={nodeRun?.status?.node ?? null} />
-            <ResultsTable columns={nodeRun?.columns ?? []} rows={nodeRun?.rows ?? []} ranAt={nodeRun?.ranAt ?? null} vdResource={vdResource} emptyReason={emptyReason} />
+            <ResultsTable
+              columns={nodeRun?.columns ?? []}
+              rows={nodeRun?.rows ?? []}
+              ranAt={nodeRun?.ranAt ?? null}
+              vdResource={vdResource}
+              emptyReason={emptyReason}
+              // Owner, 2026-12-04: a run in flight shows a spinner and the node it is running —
+              // never "Run the view to see results." / "Not run yet." for the 15–35 s a slow node takes.
+              running={nodePending !== null}
+              runningNode={nodePending?.node ?? null}
+            />
             <div
               className="compose-status"
               role="status"
@@ -498,7 +518,9 @@ export function ResultsConsole({
               data-kind={nodeRun?.status?.node?.kind ?? ""}
               data-running={String(nodeRun?.running ?? false)}
             >
-              <span data-testid="compose-status-line">{statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null)}</span>
+              <span data-testid="compose-status-line">
+                {statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null, nodePending)}
+              </span>
             </div>
           </div>
         ) : null}
@@ -628,7 +650,7 @@ export function ResultsConsole({
             `rowsFrom`), so a failed run names both the failure and the run whose rows/SQL are shown. */}
         <p className="console-run-line" data-testid="console-sql-what">
           {showingNode
-            ? `${nodeRun?.status ? statusLine(nodeRun.status, nodeRun.rowsFrom ?? null) : "Not run yet."}${nodeRun?.ranAt ? ` · ${formatRunTimestamp(nodeRun.ranAt)}` : ""}`
+            ? `${statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null, nodePending)}${nodeRun?.ranAt ? ` · ${formatRunTimestamp(nodeRun.ranAt)}` : ""}`
             : `${main.name} · CQL evaluation${displayRun ? ` · ${formatRunTimestamp(displayRun.createdAt)}` : ""}`}
         </p>
         {showingNode ? (

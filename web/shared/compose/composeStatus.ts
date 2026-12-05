@@ -54,6 +54,42 @@ export const NOT_RUN_YET = "Not run yet.";
 /** A well-shaped document with zero nodes: nothing there is to run. */
 export const NO_NODES = "Add a View or a Query.";
 
+/**
+ * A run of `node` is in flight (queued behind the debounce, waiting for the session's MeasureReports,
+ * or executing) and its result has not landed yet — owner, 2026-12-04: "a pending run must show a
+ * spinner, not prose". The slow OMOP nodes sit in this state for 15–35 s, and the results area used to
+ * say "Run the view to see results." / "Not run yet." for all of it.
+ */
+export interface PendingRun {
+  node: NodeRef | null;
+}
+
+/** "Running Query visit_occurrence…" — the one line a pending run shows. */
+export function runningLine(node: NodeRef | null): string {
+  return node ? `Running ${nodeName(node)}…` : "Running…";
+}
+
+/**
+ * What a run IN FLIGHT means for the results area: `null` when the result on screen is the one being
+ * re-run (a settled line and its rows stay; `data-running` says a run is going), else the run to name.
+ *
+ * A node SWITCH is the case this exists for: the rows on screen belong to the node the user just left,
+ * so the area names the node that is running instead of presenting the previous answer as this one
+ * (owner, 2026-12-04: a pending run shows a spinner, not prose).
+ */
+export function pendingOf(run: {
+  running: boolean;
+  runningNode?: NodeRef | null;
+  status: RunStatus | null;
+  rowsFrom: RowsFrom | null;
+}): PendingRun | null {
+  if (!run.running) return null;
+  const node = run.runningNode ?? run.status?.node ?? null;
+  const rows = run.rowsFrom;
+  const sameNode = !!rows && !!node && rows.label === node.label && rows.kind === node.kind;
+  return sameNode ? null : { node };
+}
+
 /** The failure, with no pointer: the viewing room shows the cause in the results themselves (Amendment 5, R11). */
 export const COULD_NOT_RUN = "could not run";
 
@@ -84,9 +120,14 @@ export function elapsed(seconds: number | null): string {
  * none). A failed run never claims the rows on screen: they are named. The
  * reason for a failure is never in this line: it is the notice block above
  * the table (both apps).
+ *
+ * `pending` is the run in flight when nothing has landed yet: the line then
+ * names what is RUNNING instead of claiming nothing has run ("Not run yet." is
+ * kept for a node that has never been run AND has no run pending). Once a
+ * result has landed the settled line describes it — a re-run never blanks it.
  */
-export function statusLine(ran: RunStatus | null, rowsFrom: RowsFrom | null): string {
-  if (!ran) return NOT_RUN_YET;
+export function statusLine(ran: RunStatus | null, rowsFrom: RowsFrom | null, pending: PendingRun | null = null): string {
+  if (!ran) return pending ? runningLine(pending.node) : NOT_RUN_YET;
   if (!ran.node) return NO_NODES;
   if (ran.ok) return `${nodeName(ran.node)} · ${rows(ran.rowCount)} · ran ${elapsed(ran.elapsedMs === null ? null : ran.elapsedMs / 1000)}`;
   const failed = `${nodeName(ran.node)} ${COULD_NOT_RUN}`;

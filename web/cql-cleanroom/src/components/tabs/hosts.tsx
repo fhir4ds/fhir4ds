@@ -4,7 +4,7 @@ import { ComposerPane } from "../ComposerPane";
 import type { DatasetSpec, ReportsProvenance } from "../../lib/protocol";
 import type { WorkspaceViewDefEntry } from "../../state/workspace";
 import type { ComposeDocument } from "../../../../shared/compose/composeDocument";
-import type { RunEnvelope } from "@fhir4ds/compose-ui";
+import type { NodeRef, RunEnvelope } from "@fhir4ds/compose-ui";
 import { ValuesetEditor } from "./ValuesetEditor";
 import type { LibraryClosure } from "../../lib/libraryGraph";
 import type { ParamBinding } from "../../lib/params";
@@ -81,7 +81,7 @@ export interface TabHostProps {
   composeRun?: RunEnvelope | null;
   onComposeRun?: (envelope: RunEnvelope) => void;
   /** Owner batch 3: a run for the open node is queued/waiting/in flight (the console shows the node, not the evaluation). */
-  onComposeRunPending?: (pending: boolean) => void;
+  onComposeRunPending?: (pending: boolean, node?: NodeRef | null) => void;
   /** Why composition is unavailable on this build, when it is. */
   composeUnavailable?: string | null;
 }

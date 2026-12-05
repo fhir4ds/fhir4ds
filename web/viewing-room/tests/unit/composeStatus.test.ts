@@ -12,6 +12,7 @@ import {
   nodeName,
   NOT_RUN_YET,
   rows,
+  runningLine,
   staleRowsSentence,
   staleSqlSentence,
   statusLine,
@@ -109,5 +110,34 @@ describe("How this ran names the node that ran (View / Query)", () => {
     const line = howItRan(envelope, kinds, "adults").execute.line;
     expect(line).toBe("③ Execute — ok · 1 row · Query adults");
     expect(line).not.toMatch(/SQLQuery|SQLView|ViewDefinition/);
+  });
+});
+
+/**
+ * Owner, 2026-12-04: "a pending run must show a spinner, not prose". The line is the shared one both
+ * apps render (the spinner itself is the shared `ResultsTable`; the journeys prove the rendered
+ * state) — `Not run yet.` is kept for exactly one state: no result, and nothing running.
+ */
+describe("a pending run names what is running", () => {
+  const visit: NodeRef = { kind: "query", label: "visit_occurrence" };
+
+  it("the running line uses the UI's words, and ends with an ellipsis", () => {
+    expect(runningLine(visit)).toBe("Running Query visit_occurrence…");
+    expect(runningLine({ kind: "view", label: "person_source" })).toBe("Running View person_source…");
+    expect(runningLine(null)).toBe("Running…");
+    expect(runningLine(visit)).not.toMatch(/SQLQuery|SQLView|ViewDefinition/);
+  });
+
+  it("nothing landed yet: the running line, never Not run yet.", () => {
+    expect(statusLine(null, null, { node: visit })).toBe("Running Query visit_occurrence…");
+    expect(statusLine(null, null, { node: visit })).not.toBe(NOT_RUN_YET);
+    // Nobody has run anything and nothing is running: unchanged.
+    expect(statusLine(null, null)).toBe(NOT_RUN_YET);
+    expect(statusLine(null, null, null)).toBe(NOT_RUN_YET);
+  });
+
+  it("a settled result keeps its own line while the next run is in flight (no blanking)", () => {
+    const settled = ok({ kind: "query", label: "person" }, 25, 700);
+    expect(statusLine(settled, { kind: "query", label: "person", rowCount: 25 }, { node: visit })).toBe("Query person · 25 rows · ran 0.7 s");
   });
 });

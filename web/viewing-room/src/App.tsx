@@ -361,6 +361,12 @@ export default function App() {
       (vdText !== run.ranWith.vd || resourcesText !== run.ranWith.res));
 
   const activeResource = activeResourceOf(vdText, runTarget);
+  /**
+   * The node a pending run targets — what the results area names while nothing has landed yet
+   * (owner, 2026-12-04: `Running Query person…` instead of "Not run yet."). It follows the tab the
+   * composer reports (the node the next run targets), so the name is the node being run.
+   */
+  const pendingNode = pendingNodeOf(vdText, runTarget);
   /** Why composition is unavailable on this build (the composer is disabled and says so); null when it is. */
   const composeUnavailable = bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null;
   /** The composition's nodes, for the tab strip (the pane reads the same text). */
@@ -534,7 +540,7 @@ export default function App() {
               activeLabel={activeLabel}
               onActiveLabelChange={setActiveLabel}
               onTargetChange={setRunTarget}
-              run={run}
+              run={run.running ? { ...run, runningNode: pendingNode } : run}
               outputTab={outputTab}
               onOutputTabChange={setOutputTab}
               unavailable={composeUnavailable}
@@ -566,6 +572,20 @@ export default function App() {
       )}
     </div>
   );
+}
+
+/**
+ * The node a pending run targets, as `{kind, label}` — the results area names it while the run is in
+ * flight (`Running Query person…`, owner 2026-12-04). It is the ACTIVE tab's node, or the last node
+ * before the composer has reported (the node the next run opens on), and it is never a guess: the
+ * same expression `doRun` uses to pick its target.
+ */
+function pendingNodeOf(text: string, target: NodeTarget | null): NodeRef | null {
+  const shape = shapeOf(text);
+  if (shape.mode !== "compose") return null;
+  const at = target?.index ?? shape.doc.nodes.length - 1;
+  const node = shape.doc.nodes[at];
+  return node ? { kind: isQueryNode(node) ? "query" : "view", label: node.label } : null;
 }
 
 /**

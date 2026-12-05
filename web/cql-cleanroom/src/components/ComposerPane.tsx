@@ -104,7 +104,7 @@ export interface ComposerPaneProps {
    * console from showing the CQL evaluation's rows first and this node's rows second (one load,
    * one settled result). Cleared when the run lands, when there is nothing to run, or on unmount.
    */
-  onRunPending?: (pending: boolean) => void;
+  onRunPending?: (pending: boolean, node?: NodeRef | null) => void;
 }
 
 /**
@@ -265,6 +265,19 @@ export function ComposerPane({
    * dependencies read — several types — so it passes none.
    */
   const vdResource = useMemo(() => viewResourceOfNode(doc, activeNodeLabel), [doc, activeNodeLabel]);
+  /**
+   * The node a pending run targets — what the results area names while nothing has landed yet
+   * (`Running Query person…`; owner, 2026-12-04). It is derived from the document and the target the
+   * pane reports, never from a timer, and it is reported UP with `onRunPending` so the console (which
+   * owns the results in this app) names the same node.
+   */
+  const pendingNode = useMemo<NodeRef | null>(() => {
+    if (!doc || doc.nodes.length === 0) return null;
+    const at = activeIndex >= 0 && activeIndex < doc.nodes.length ? activeIndex : doc.nodes.length - 1;
+    const node = doc.nodes[at];
+    if (!node) return null;
+    return { kind: isQueryNode(node) ? "query" : "view", label: node.label };
+  }, [doc, activeIndex]);
 
   // The envelope is the APP's (the console shows it); a run in progress is this pane's.
   const latestRun = useRef(run);
@@ -305,7 +318,7 @@ export function ComposerPane({
   useEffect(() => {
     if (!canRun) {
       // Nothing to run: no run is pending, so the console is the CQL evaluation's again.
-      onRunPending?.(false);
+      onRunPending?.(false, null);
       return;
     }
     // The false error, removed at its root (owner batch 2, 2026-12-04): a View over the MeasureReports
@@ -319,7 +332,7 @@ export function ComposerPane({
     // evaluation's rows — a node run is queued (below) or waiting for those reports (the branch
     // above), so the App is told either way and shows this node, not the evaluation, until it lands.
     if (reportsPending && targetReadsMeasureReports && !reportsWaitExpired) {
-      onRunPending?.(true);
+      onRunPending?.(true, pendingNode);
       // The wait has a floor, measured from when the wait began — a re-render (a node switch, an
       // edit) reschedules only the REMAINING time, it does not hand out a fresh minute.
       if (reportsWaitSince.current === null) reportsWaitSince.current = Date.now();
@@ -331,7 +344,7 @@ export function ComposerPane({
     if (!reportsPending) reportsWaitSince.current = null;
     if (!reportsPending && reportsWaitExpired) setReportsWaitExpired(false);
     setPhase("scheduled");
-    onRunPending?.(true);
+    onRunPending?.(true, pendingNode);
     const t = setTimeout(() => void runRef.current(), delay);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -339,18 +352,18 @@ export function ComposerPane({
   }, [docJson, measureReportsJson, datasetJson, reportsProvenance, reportsProvenance?.stale, canRun, activeIndex, delay, reportsPending, targetReadsMeasureReports, reportsWaitExpired]);
 
   // A pane that goes away (its tab closed) leaves no run behind to wait for.
-  useEffect(() => () => onRunPending?.(false), []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onRunPending?.(false, null), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function runNow(): Promise<void> {
     if (!doc || unavailable !== null) {
       // Nothing will run: no run is pending.
-      onRunPending?.(false);
+      onRunPending?.(false, null);
       return;
     }
     const index = targetRef.current?.index ?? doc.nodes.length - 1;
     const node = doc.nodes[index];
     if (!node) {
-      onRunPending?.(false);
+      onRunPending?.(false, null);
       return;
     }
     if (busy.current) {
@@ -414,7 +427,7 @@ export function ComposerPane({
     } else {
       setPhase("idle");
       // The result has landed: the console may go back to whichever ran last.
-      onRunPending?.(false);
+      onRunPending?.(false, null);
     }
   }
 
@@ -452,8 +465,16 @@ export function ComposerPane({
     w.__crComposeDocument = state.getDocument;
   }, []);
 
-  /** The run as the pane renders it: `running` covers "scheduled or in flight" (the debounce counts). */
-  const envelope = useMemo<RunEnvelope>(() => ({ ...run, running: phase !== "idle" }), [run, phase]);
+  /**
+   * The run as the pane renders it: `running` covers "scheduled or in flight" (the debounce counts),
+   * and `runningNode` names what that pending run targets — the results area says `Running Query
+   * person…` instead of "Not run yet." for the whole wait (owner, 2026-12-04: the slow OMOP nodes
+   * sit there for 15–35 s).
+   */
+  const envelope = useMemo<RunEnvelope>(
+    () => ({ ...run, running: phase !== "idle", runningNode: phase !== "idle" ? pendingNode : null }),
+    [run, phase, pendingNode],
+  );
 
   return (
     <section className="pane view-pane sqlquery-pane" data-testid="sqlquery-pane" data-composition={entry.id}>

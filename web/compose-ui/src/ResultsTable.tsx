@@ -10,11 +10,23 @@
  * changes: the chrome is this component's.
  */
 
+import { Spinner } from "./Spinner";
+import { runningLine, type NodeRef } from "../../shared/compose/composeStatus";
+
 interface Props {
   columns: string[];
   rows: Array<Record<string, unknown>>;
   ranAt: number | null;
   vdResource: string | null;
+  /**
+   * A run is in flight and nothing has landed yet (owner, 2026-12-04). With `ranAt` null the table
+   * area shows a spinner and ONE line naming what is running, instead of the "Run the view to see
+   * results." prose — the slow OMOP nodes sit there for 15–35 s. The state comes from the app's own
+   * run state, never from a timer.
+   */
+  running?: boolean;
+  /** The node the pending run targets — what the running line names (`Running Query person…`). */
+  runningNode?: NodeRef | null;
   /**
    * WHY a zero-row answer is empty, when the app knows it from data (the Cleanroom derives it from the
    * loaded dataset's resource-type counts — owner, 2026-12-04: a 0-row table must say why). Absent or
@@ -40,7 +52,20 @@ function Cell({ value }: { value: unknown }) {
   return <span>{String(value)}</span>;
 }
 
-export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, testId = "output-table", cellClassName }: Props) {
+export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, running = false, runningNode = null, testId = "output-table", cellClassName }: Props) {
+  // A run is in flight whose result is NOT the one on screen (`running` is the app's answer to that:
+  // `pendingOf` in composeStatus — nothing landed yet, or the rows below belong to another node). The
+  // state, not a hedge: the rows on screen are somebody else's answer, so they are not shown as this
+  // one's. A RE-run of the node on screen keeps its settled line and rows (`running` is false for it;
+  // `data-running` says a run is going).
+  if (running) {
+    return (
+      <div className="compose-empty-hint empty-hint compose-running" data-testid="results-running" role="status">
+        <Spinner />
+        <span data-testid="results-running-line">{runningLine(runningNode)}</span>
+      </div>
+    );
+  }
   if (!ranAt) {
     return <div className="compose-empty-hint empty-hint">Run the view to see results.</div>;
   }

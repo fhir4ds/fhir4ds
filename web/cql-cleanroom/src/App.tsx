@@ -104,7 +104,7 @@ import {
   newComposeView,
   validateComposeDocument,
 } from "../../shared/compose/composeDocument";
-import type { RunEnvelope } from "@fhir4ds/compose-ui";
+import type { NodeRef, RunEnvelope } from "@fhir4ds/compose-ui";
 import type { RunEntry, WorkspaceViewDefEntry } from "./state/workspace";
 import { RUN_HISTORY_CAP } from "./state/workspace";
 import type { RetiredDocument } from "./lib/canvas";
@@ -483,6 +483,11 @@ export default function App() {
    * state. If no node runs (no View/Query open), the evaluation is rendered once, as before.
    */
   const [nodeRunPending, setNodeRunPending] = useState(false);
+  /**
+   * Owner, 2026-12-04: the node that pending run targets. The results area names it while nothing has
+   * landed (`Running Query visit_occurrence…`) instead of the "Not run yet." prose.
+   */
+  const [nodeRunPendingNode, setNodeRunPendingNode] = useState<NodeRef | null>(null);
   // Parameter values are GLOBAL (v7): keyed by CQL parameter name, not
   // by measure — the declarations belong to the primary library.
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
@@ -4661,7 +4666,11 @@ export default function App() {
       onManualRun={appendManualRun}
       // Owner batch 3: `running` is honest through the whole wait — queued, waiting for the session's
       // reports, or in flight — so the status line's `data-running` never claims the node is idle.
-      nodeRun={nodeRunPending ? pendingRunEnvelope(composeRun) : composeRun}
+      nodeRun={
+        nodeRunPending
+          ? { ...pendingRunEnvelope(composeRun), runningNode: nodeRunPendingNode ?? composeRun.runningNode ?? null }
+          : composeRun
+      }
       emptyReason={emptyNodeReason}
       lastRunKind={consoleKind}
       vdResource={consoleVdResource}
@@ -5431,7 +5440,11 @@ export default function App() {
               }
               composeRun={composeRun}
               onComposeRun={onComposeRun}
-              onComposeRunPending={setNodeRunPending}
+              onComposeRunPending={(pending, node) => {
+                setNodeRunPending(pending);
+                // The node the pending run targets, so the results area names it (never a timer).
+                setNodeRunPendingNode(pending ? (node ?? null) : null);
+              }}
               measureReports={lastReports}
               reportsPending={reportsPending || exampleLoading}
               dataset={dataset}

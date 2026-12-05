@@ -244,6 +244,37 @@ table.compose-results td .compose-json-cell {
   margin: 8px;
 }
 
+/* A run in flight (owner, 2026-12-04): a spinner and ONE line naming what is running — the same
+   shared component in both apps, so the loading state cannot drift between them. */
+.compose-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.compose-spinner {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--cui-border);
+  border-top-color: var(--cui-accent, #8fb4e8);
+  border-radius: 50%;
+  animation: compose-spinner-rotate 0.8s linear infinite;
+}
+
+@keyframes compose-spinner-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compose-spinner {
+    animation-duration: 2.4s;
+  }
+}
+
 /* ---------- SQL tab ---------- */
 pre.compose-sql-view {
   margin: 0;
@@ -716,6 +747,17 @@ button.compose-export:hover {
   justify-content: center;
   color: var(--cui-text-muted);
   font-size: 12px;
+}
+
+/* A session table's line under ③ Execute (owner, 2026-12-04): the same quiet mono line as the run's
+   other provenance notes — the map is built once, and this says so. */
+.compose-session-table {
+  display: block;
+  flex: none;
+  padding: 3px 10px;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  color: var(--cui-text-muted);
 }
 
 .compose-cache-report,

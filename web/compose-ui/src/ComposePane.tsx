@@ -30,7 +30,7 @@ import { HowItRan } from "./HowItRan";
 import { ResultsTable } from "./ResultsTable";
 import { SqlView } from "./SqlView";
 import type { ComposeNode } from "../../shared/compose/composeDocument";
-import { statusLine } from "../../shared/compose/composeStatus";
+import { pendingOf, statusLine } from "../../shared/compose/composeStatus";
 import type { ComposeEditorState, OutputTab, RunEnvelope } from "./types";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -147,6 +147,20 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
   const diagnostics = run?.diagnostics ?? [];
   const seq = run?.seq ?? 0;
   const ranAt = run?.ranAt ?? null;
+  /**
+   * The run in flight, when nothing has landed yet: the results area names it
+   * (`Running Query person…`) instead of the "not run" prose. An app that does not report
+   * `runningNode` names the last landed run's node, which is the node on screen unless the user
+   * just switched (both apps report it — `RunEnvelope.runningNode`).
+   */
+  const pending = pendingOf({
+    running: run?.running ?? false,
+    runningNode: run?.runningNode ?? null,
+    status,
+    rowsFrom: run?.rowsFrom ?? null,
+  });
+  const running = pending !== null;
+  const runningNode = pending?.node ?? null;
 
   return (
     <>
@@ -212,7 +226,7 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
           <div className="compose-tab-panel tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"} data-testid="compose-out-table">
             {/* Errors and warnings of the last run, ABOVE the table — the cause is where the user is (R11). */}
             <ComposeNotice diagnostics={diagnostics} node={status?.node ?? null} />
-            <ResultsTable columns={run?.columns ?? []} rows={rows} ranAt={ranAt} vdResource={vdResource} />
+            <ResultsTable columns={run?.columns ?? []} rows={rows} ranAt={ranAt} vdResource={vdResource} running={running} runningNode={runningNode} />
             {/* The run's status: ONE quiet line under the table (plan §6.9 c) — the journeys' run signal (`data-run-seq`). */}
             <div
               className="compose-status"
@@ -224,7 +238,7 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
               data-kind={status?.node?.kind ?? ""}
               data-running={String(run?.running ?? false)}
             >
-              <span data-testid="compose-status-line">{statusLine(status, run?.rowsFrom ?? null)}</span>
+              <span data-testid="compose-status-line">{statusLine(status, run?.rowsFrom ?? null, pending)}</span>
               {status && !status.ok ? (
                 <span className="compose-rerun-hint" data-testid="compose-rerun-hint">
                   {" "}· Press {isMac ? "⌘" : "Ctrl"}+Enter to run again

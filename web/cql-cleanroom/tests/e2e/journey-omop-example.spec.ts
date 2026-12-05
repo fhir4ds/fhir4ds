@@ -186,11 +186,14 @@ test("the example's data files are read ONCE per load, and a node run reads noth
 
   // Loading the SAME example again reuses the session's parsed dataset: the workspace is swapped, the node
   // runs again, and NOT ONE file is read a second time (`datasetIdentity` keys the session's copy).
+  // A load CLEARS the console's envelope (owner batch 2: another measure's rows must not show through), so
+  // the run sequence RESTARTS at 0 and the re-run lands at 1. The wait is therefore "the sequence moved",
+  // never "it exceeded the old number".
   const before = Number(await status(page).getAttribute("data-run-seq"));
   await page.getByTestId("file-menu").click();
   await page.hover('[data-testid="file-recent"]');
   await page.getByTestId(`example-workspace-${EXAMPLE}`).click();
-  await expect.poll(async () => Number(await status(page).getAttribute("data-run-seq")), { timeout: STEP_TIMEOUT }).toBeGreaterThan(before);
+  await expect.poll(async () => Number(await status(page).getAttribute("data-run-seq")), { timeout: STEP_TIMEOUT }).not.toBe(before);
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
   expect(reads).toHaveLength(DATA_URLS.length);
 });
@@ -282,20 +285,29 @@ test("the concept map is read from the pinned server file", async ({ page }) => 
     process.env.R23_RELAY_PARQUET !== "1",
     "the terminology demo server allows only fhir4ds.com, localhost:3000 and ports 5177/5190/5191; set R23_RELAY_PARQUET=1 to measure the rows on another port",
   );
+  // The listener is attached BEFORE the boot: the map is read once per SESSION now (owner, 2026-12-04 —
+  // the deduplicated table is built by the first run that needs it), so the read belongs to the load's own
+  // run, not to the node the test clicks afterwards.
+  const requested: string[] = [];
+  page.on("request", (request) => {
+    if (/\.parquet(\?|$)/.test(request.url())) requested.push(request.url());
+  });
   await relayTerminologyMap(page);
   await openExample(page);
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
 
   // The engine asks the PINNED file, and only it — the release the generator pinned; the descriptor is
   // never called by the browser.
-  const requested: string[] = [];
-  page.on("request", (request) => {
-    if (/\.parquet(\?|$)/.test(request.url())) requested.push(request.url());
-  });
+  expect(requested.length).toBeGreaterThan(0);
+  expect(new Set(requested)).toEqual(new Set([PIN.file_url]));
+  const descriptor = PIN.file_url.slice(0, PIN.file_url.lastIndexOf("/"));
+  expect(requested.every((url) => url.startsWith(descriptor))).toBe(true);
 
   // …and it answers: the map is 3.3 million rows, capped by the run (never a silent cut — the notice says so).
+  // A SECOND run of that node reads the session's TABLE: not one more request.
+  const readsAfterLoad = requested.length;
   expect(await runNode(page, "query", "omop_conceptmap")).toBe("ok");
-  expect(requested).toContain(PIN.file_url);
+  expect(requested.length).toBe(readsAfterLoad);
   await expect(line(page)).toHaveText(/^Query omop_conceptmap · \d[\d,]* rows · ran/, { timeout: STEP_TIMEOUT });
   expect(await tableRows(page).count()).toBeGreaterThan(0);
   await expect(page.getByTestId("compose-notice")).toContainText(/first 5000 rows/);
@@ -329,3 +341,62 @@ test("a data file that cannot be read fails the load BY NAME, and nothing is swa
   // The canvas never got the example's nodes: nothing was swapped in from a half-read dataset.
   await expect(page.locator('[role="option"][data-testid="sqlquery-tab-query-drug_exposure"]')).toHaveCount(0);
 });
+
+/**
+ * Owner, 2026-12-04: "a pending run must show a spinner, not prose". The slow OMOP nodes used to sit in
+ * "Run the view to see results. / Not run yet." for 15–35 s. The results area now shows a spinner and ONE
+ * line naming the run — for the SLOW run (the load's own `drug_exposure`, which builds the session's
+ * tables) and for a FAST one (a node switch whose engine time is a fraction of a second). The state comes
+ * from the run's own state, never from a timer, and the settled result replaces it: no intermediate prose.
+ */
+test("a run in flight shows a spinner and the node it is running — for a slow node and a fast one", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await relayTerminologyMap(page);
+  /** Every running line and every line of the not-run prose the results area showed, from now on. */
+  const watch = async () => {
+    await page.evaluate(() => {
+      const w = window as unknown as { __omopProbe: { running: string[]; prose: string[] } };
+      w.__omopProbe = { running: [], prose: [] };
+      const read = () => {
+        const running = document.querySelector('[data-testid="results-running-line"]')?.textContent;
+        if (running) w.__omopProbe.running.push(running);
+        const area = document.querySelector('[data-testid="console-node-results"]')?.textContent ?? "";
+        if (area.includes("Not run yet.") || area.includes("Run the view to see results.")) w.__omopProbe.prose.push(area.slice(0, 120));
+      };
+      read();
+      new MutationObserver(read).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+  };
+  const seen = async () => page.evaluate(() => (window as unknown as { __omopProbe: { running: string[]; prose: string[] } }).__omopProbe);
+
+  // THE SLOW ONE: the node the example opens on, whose first run builds every session table it reads.
+  await page.goto(`/?example=${EXAMPLE}`);
+  await page.waitForSelector(".version-badge", { timeout: 240_000 });
+  await watch();
+  await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: 300_000 });
+  await expect(page.getByTestId("results-running-line")).toHaveText(`Running Query ${DEFAULT_NODE}…`, { timeout: STEP_TIMEOUT });
+  await expect(page.getByTestId("compose-spinner")).toHaveCount(1);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  await expect(tableRows(page)).toHaveCount(ROWS[DEFAULT_NODE], { timeout: STEP_TIMEOUT });
+  const slow = await seen();
+  expect(slow.running).toContain(`Running Query ${DEFAULT_NODE}…`);
+  // No intermediate prose while it ran: neither hedge was ever on screen.
+  expect(slow.prose).toEqual([]);
+  // …and once it settled, the running state is gone and the rows are the answer.
+  await expect(page.getByTestId("results-running")).toHaveCount(0);
+  await expect(page.getByTestId("results-running-line")).toHaveCount(0);
+
+  // THE FAST ONE: a node switch. The engine answers in a fraction of a second, and the spinner still
+  // appears (the state is the run's, not a delay) and is then replaced by that node's rows.
+  await watch();
+  const before = Number(await status(page).getAttribute("data-run-seq"));
+  await row(page, "query", "person").click();
+  await expect.poll(async () => Number(await status(page).getAttribute("data-run-seq")), { timeout: STEP_TIMEOUT }).toBeGreaterThan(before);
+  expect(await settled(page, "person")).toBe("ok");
+  await expect(tableRows(page)).toHaveCount(ROWS.person, { timeout: STEP_TIMEOUT });
+  const fast = await seen();
+  expect(fast.running, "the fast node never showed the spinner").toContain("Running Query person…");
+  expect(fast.prose).toEqual([]);
+  await expect(page.getByTestId("results-running")).toHaveCount(0);
+});
+
