@@ -152,6 +152,12 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   picking one opens that group and scrolls to it. It lists the same types the tree groups, so the
   index and the tree cannot disagree, and it replaces the summary sentence removed in Amendment 5
   (never revive that). `journey-s5` pins it.
+- **A node's result PAGES (owner batch 5, 2026-12-05).** `ResultsTable` shows one page of the rows the run
+  returned — `RESULT_PAGE_SIZE` = 10, the same constant the CQL Cleanroom's tables use — with the shared
+  `PagingBar` under it (`output-table-pager`: first/prev/`1–10 of 1,461`/next/last, `page 1 of 147`,
+  Home/End/arrows while it has focus; every control disabled when there is one page). This app's journeys
+  read a result's SIZE through `tests/e2e/resultRows.ts::expectResultRows(table, total)` (page rows AND the
+  pager's total) and, where a claim is about every row, `allResultCells(table)` walks the pages.
 - **The pane's editors are keyed by node LABEL, published by node INDEX** (`ComposeEditor.tsx`:
   `byLabel` + `editors.current`). An index-only map handed out a REMOVED node's disposed editor after a
   node was deleted, so a write through `__vrComposeEditors` went nowhere (silently) — found by the

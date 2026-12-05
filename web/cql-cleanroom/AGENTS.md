@@ -390,7 +390,7 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
     with no sentence/no dashed box/frame height) plus `journey-omop-example.spec.ts` (the slow and fast
     nodes, now reading the spinner's `aria-label`).
 - **A package that ships a canvas opens ON it, even when it also has libraries (owner batch 4).** The
-  "Analytics on FHIR Demo" carries the CMS125 measure AND a 25-node canvas, so `loadExample` opens the canvas
+  "Analytics on FHIR Demo" carries the CMS125 measure AND a 24-node canvas, so `loadExample` opens the canvas
   on `activeNode` for any package with `extras.compose` (before: only for canvas-ONLY packages, which meant a
   library-carrying example's default node was never shown). The library tabs stay, the measure still
   evaluates, and a View over the MeasureReports answers. Nothing else changes: `cms125-workspace` and
@@ -458,7 +458,7 @@ asserts the OMOP nodes are identical to `omop-workspace`'s).
 | part | what |
 |---|---|
 | the CQL side | the `cms125-workspace.zip` package **byte for byte**: 10 libraries, the Measure, 32 value sets, 66 test cases + 66 expected MeasureReports, 206 resources |
-| the canvas | `resources/extras/compose.json`: `MeasureReportPopulations` (first, `source: measureReports`) + the 14 OMOP Views + the 10 OMOP Queries = **25 nodes** |
+| the canvas | `resources/extras/compose.json`: `MeasureReportPopulations` (first, `source: measureReports`) + the 13 OMOP Views + the 10 OMOP Queries = **24 nodes** (no `dataset_conceptmap`: CMS125 carries no ConceptMap — see the batch-5 note below) |
 | dropped | `resources/extras/view-MeasureReportPopulations.json` — its View is a node of the canvas now; carrying both makes the app open one and warn about the other |
 | `remoteData` | **none**: the CMS125 test data IS the dataset. Only `omop_conceptmap` reaches the network (the pinned terminology-server map), as in `omop-workspace` |
 | `activeNode` | `MeasureReportPopulations` — 66 rows from the CQL evaluation, and it needs no terminology server, so the first screen answers |
@@ -483,12 +483,33 @@ data — the zeros are answers, and each says why in the results area:
 zero-row journey uses `device_exposure`: the promise is pinned with no network and no server allow-list.
 
 Tests: `tests/unit/analyticsExample.test.ts` (the app's own package loader: 10 libraries, 206 resources,
-25 nodes, `activeNode`, `source` per View, no `remoteData`, `validateComposeDocument` clean, registered in
-`PINNED_EXAMPLES`), `tests/e2e/journey-analytics-demo.spec.ts` (loads + note + picker label + the rail's
-counts + every OMOP node row + the default node's 66 rows + `device_exposure`'s reason + `person`/map with
-the relay), `fhir4ds/sqlquery/tests/test_analytics_demo_example.py` (`--check --offline` byte-clean, CMS125
+24 nodes, `activeNode`, `source` per View, no `remoteData`, no `dataset_conceptmap` node,
+`validateComposeDocument` clean, registered in `PINNED_EXAMPLES`), `tests/e2e/journey-analytics-demo.spec.ts`
+(loads + note + picker label + the rail's counts + every OMOP node row + the default node's 66 rows +
+`device_exposure`'s reason + `person`/map with the relay + **the concept ids**), and
+`fhir4ds/sqlquery/tests/test_analytics_demo_example.py` (`--check --offline` byte-clean, CMS125
 byte-identity, the canvas, the measure View == CMS125's own ViewDefinition, the pinned map, the resource
-counts).
+counts, the anchors, and the concept ids resolved offline from a local stand-in for the server file).
+
+**The demo has NO `dataset_conceptmap` and its map has no dataset supplement (owner batch 5, 2026-12-05).**
+The CMS125 package carries no ConceptMap resource, so that View could only ever answer 0 rows — and it
+read as if the concept ids depended on it (owner: "i only see one visible omop conceptmap view named
+data_conceptmap and it has no filters"). `build_document(..., dataset_supplement=False)` drops both the
+View node and the `omop_conceptmap` Query's supplement arm; the OMOP example keeps both (its HF data does
+carry ConceptMaps).
+
+**The demo's concept ids POPULATE from the map (same card).** The three joins on FHIR vocabularies —
+person.gender_concept_id (`administrative-gender`), visit_occurrence.visit_concept_id (`v3-ActCode`),
+condition_occurrence.condition_type_concept_id (`condition-category`) — could not resolve anywhere: an
+OMOP *standard concept* is a vocabulary fact, and the pinned AthenA file has NO row for those systems
+(measured 2026-12-05: 'female', 'male', 'AMB', 'encounter-diagnosis', 'problem-list-item' → 0 rows; its 11
+source systems are NDC, SNOMED, RxNorm, LOINC, ICD-10-*, HCPCS, ATC, CVX). The OMOP example's DATA supplies
+them as the `fhir4ds-omop-supplements` ConceptMap; the demo's has none, so
+`build_omop_example.FHIR_VOCABULARY_ANCHORS` (7 rows: 8507/8532, 9201/9202/9203, 38000245/43542353) rides
+the map Query as an ANTI-joined `fhir_vocabulary` arm — a server release that ever ships one of those codes
+wins. The rows are NOT invented: they are exactly what `conceptmap-view.json` yields for that ConceptMap,
+and `test_the_anchors_are_the_conceptmap_views_own_rows` re-derives them from
+`fhir4ds/sqlquery/tests/fixtures/omop-supplements-conceptmap.json` on every run.
 
 **The fresh-visit default is STILL `cms125-workspace`** (deliberate). Changing it is one line
 (`App.tsx`'s `?? "cms125-workspace"`), but a canvas-carrying example now opens its canvas instead of the
@@ -496,3 +517,29 @@ library tab, and 20+ e2e specs boot `/` and pin the cms125 boot contract (`bootT
 `[data-testid=cql-editor]`, the cell-view specs, the persistence specs). The demo is one click away in
 File ▸ Recent Workspaces and one URL away with `?example=analytics-on-fhir-demo`; promoting it to the front
 door is a demo decision, not a defect.
+
+## A node's results page like every other table (owner batch 5, 2026-12-05)
+
+Owner: "can you make the view/query results pagable like the other section results?"
+
+- **ONE page size, in `web/shared/compose/paging.ts`** (`RESULT_PAGE_SIZE = 10`, re-exported by
+  `@fhir4ds/compose-ui`). `ResultsTable` (shared, both apps) pages a node's result at that size, and the
+  Cleanroom's own `PaginatedTable` (CQL + measure tables) imports the same constant — a second pager with a
+  different step in the same console is the inconsistency this prevents. `example-autorecalc.spec.ts`
+  pins 10 rows on page 1 of the measure table.
+- **The pager** (`web/compose-ui/src/PagingBar.tsx`, rendered by `ResultsTable`): `« first` / `‹ prev` /
+  `1–10 of 1,461` / `next ›` / `last »` / `page 1 of 147`, test ids `${testId}-pager|first|prev|range|next|last|page`
+  (`output-table-range` in a node's results). It is ALWAYS rendered for a row-bearing table and every
+  control is DISABLED with one page (`page 1 of 1`), so a small result says so instead of having no pager.
+  Keyboard: the buttons are buttons, and the group answers Home/End/ArrowLeft/ArrowRight/PageUp/PageDown.
+- **The row count is the RESULT's, never the page's** (`.compose-row-count` says `66 rows`, the pager says
+  `1–10 of 66`), and a new run starts at page 1 (`ranAt` effect). The 5,000-row cap and its notice are
+  untouched: the cap is what the engine fetched, the page is what the table shows.
+- **Journeys** (`journey-compose.spec.ts` 58/59/60, added as their own describe): a 1,461-row Query pages
+  page 1 → next → last (`1,461–1,461 of 1,461`, the last page holds the single remaining row), the pager is
+  keyboard operable, and an 8-row result is one page with every control disabled. The rows come from
+  `SELECT … FROM range(1, 1462)`, so these need no dataset, no map and no network. `journey-omop-example`
+  pins that the 5,000-row CAPPED map pages too (`1–10 of 5,000` … `4,991–5,000 of 5,000`).
+- Every `tableRows(page)` row-count assertion in the compose journeys is now `expectResultRows(page, total)`
+  — it checks BOTH the page's row count and the pager's total, so a truncated result can never read as a
+  small one.

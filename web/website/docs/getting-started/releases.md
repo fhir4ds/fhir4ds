@@ -79,17 +79,26 @@ recorded), **known issues**, and **upgrade** notes.
   dataset: *Analytics on FHIR Demo*.** *File ▸ Recent Workspaces ▸ Analytics on
   FHIR Demo* — or `?example=analytics-on-fhir-demo` — opens the CMS125 breast
   cancer screening measure (its 10 libraries, its Measure, its 32 value sets,
-  its 66 test cases) **and** every OMOP table the mapping produces (the same 14
-  Views and 10 Queries as the OMOP example, `omop_conceptmap` included), over
-  the CMS125 test data the workspace already carries — **nothing is
-  downloaded**. It opens on *MeasureReportPopulations*, the measure's own
-  population counts (66 rows), so the first screen answers without the
-  terminology server; the OMOP tables are in the Views and Queries list and
+  its 66 test cases) **and** every OMOP table the mapping produces (13 Views and
+  10 Queries — the same mapping as the OMOP example, `omop_conceptmap`
+  included), over the CMS125 test data the workspace already carries —
+  **nothing is downloaded**. It opens on *MeasureReportPopulations*, the
+  measure's own population counts (66 rows), so the first screen answers without
+  the terminology server; the OMOP tables are in the Views and Queries list and
   need that server when you open one. On this data they answer 66 `person`, 74
   `visit_occurrence`, 24 `condition_occurrence`, 10 `procedure_occurrence`, 8
   `drug_exposure` and 15 `observation` rows, and `device_exposure`,
   `measurement` and `death` answer 0 rows and say why (this dataset holds no
-  `DeviceUsage` resource, for one).
+  `DeviceUsage` resource, for one). **Its concept ids populate**: the CMS125
+  package holds no ConceptMap of its own, so this workspace has no
+  `dataset_conceptmap` View (it could only ever answer 0 rows) and its one
+  concept map — the Query `omop_conceptmap`, in the **Queries** group — is the
+  pinned terminology-server file **plus seven FHIR-vocabulary anchors** (gender,
+  encounter class, condition category), the OMOP standard concepts no source-code
+  map can express. `person.gender_concept_id` answers 8507/8532,
+  `visit_occurrence.visit_concept_id` 9202, and
+  `condition_occurrence.condition_type_concept_id` 38000245/43542353, alongside
+  the SNOMED, RxNorm and LOINC ids the server map resolves.
 - **The CQL Cleanroom ships an OMOP example with every table in it.**
   *File ▸ Recent Workspaces ▸ OMOP (all tables)* — or
   `?example=omop-workspace` — opens a workspace whose Views and Queries are the
@@ -208,11 +217,16 @@ a capability change and not an addition:
   and the per-column form rows are gone; the JSON is the View. Validation is the
   same as before: an edit that is not a readable View stays in the editor with
   the reason until it is fixed or explicitly discarded.
-- **A View or Query run shows at most 5,000 rows.** The table says so in a
-  warning row above the rows (`Showing the first 5000 rows; the result is
-  larger.`) and the run's status line counts what is shown. Nothing is
-  re-queried or paged in the background, and a CQL evaluation's own console
-  still pages as it did.
+- **A View or Query run shows at most 5,000 rows, ten to a page.** The cap still
+  says so in a warning above the rows (`Showing the first 5000 rows; the result
+  is larger.`) and the run's status line still counts what came back; the rows are
+  now **paged**, exactly like the CQL evaluation and measure tables: `first` /
+  `prev` / `next` / `last`, `1–10 of 1,461` and `page 1 of 147`, and Home/End plus
+  the arrow keys while the pager has focus. The page size is the same number in
+  both sections (`RESULT_PAGE_SIZE`, 10 rows), so a result reads the same wherever
+  you see it. Paging is a view of the rows the run returned — nothing is
+  re-queried, and a result with one page says `page 1 of 1` with every control
+  disabled.
 - **The CQL Cleanroom's canvas IS the Viewing Room's right pane.** It is one
   shared surface, not two look-alikes: the same editor for SQL and JSON, the same
   dependency chips and picker, the same results table, SQL tab with *How this
