@@ -15,6 +15,12 @@ interface Props {
   rows: Array<Record<string, unknown>>;
   ranAt: number | null;
   vdResource: string | null;
+  /**
+   * WHY a zero-row answer is empty, when the app knows it from data (the Cleanroom derives it from the
+   * loaded dataset's resource-type counts — owner, 2026-12-04: a 0-row table must say why). Absent or
+   * null: the generic hint below, which names the View's resource and hedges about its collections.
+   */
+  emptyReason?: string | null;
   /** The table's test id (default `output-table`, the composer's). */
   testId?: string;
   /** An app's own class for one cell (null/undefined: none) — the Cleanroom's diff cells. */
@@ -34,7 +40,7 @@ function Cell({ value }: { value: unknown }) {
   return <span>{String(value)}</span>;
 }
 
-export function ResultsTable({ columns, rows, ranAt, vdResource, testId = "output-table", cellClassName }: Props) {
+export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, testId = "output-table", cellClassName }: Props) {
   if (!ranAt) {
     return <div className="compose-empty-hint empty-hint">Run the view to see results.</div>;
   }
@@ -45,9 +51,15 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, testId = "outpu
       </div>
       {rows.length === 0 ? (
         <div className="compose-empty-hint empty-hint" data-testid="empty-hint">
-          0 rows — no resource matches the View's resource
-          {vdResource ? `="${vdResource}"` : ""}
-          , or the collections it selects are empty.
+          {emptyReason ? (
+            <span data-testid="empty-result-reason">{emptyReason}</span>
+          ) : (
+            <>
+              0 rows — no resource matches the View&apos;s resource
+              {vdResource ? `="${vdResource}"` : ""}
+              , or the collections it selects are empty.
+            </>
+          )}
         </div>
       ) : (
         <table className="compose-results results">

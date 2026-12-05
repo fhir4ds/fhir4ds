@@ -35,6 +35,7 @@ import { materializeMeasureReports } from "./lib/measureReports";
 import { extractCqlSymbols } from "./lib/cqlSymbols";
 import { importMadiePackage } from "./lib/madiePackage";
 import { fetchNdjsonResources } from "./lib/remoteDataset";
+import { emptyResultReason } from "./lib/emptyResult";
 import { exportMadiePackage } from "./lib/madieExport";
 import {
   buildShareUrl,
@@ -3473,6 +3474,24 @@ export default function App() {
   useEffect(() => {
     setDatasetSessionEpoch((n) => n + 1);
   }, [dataset]);
+  /**
+   * Why the open node's table is empty (owner, 2026-12-04: "im getting 0 rows from any of the omop
+   * views/queries" — and the app said nothing). Derived from the loaded dataset's resource-type counts and
+   * the resource types the node reads, never from SQL text; null for a row-bearing run and for a FAILED one
+   * (a failure has its own notice).
+   */
+  const emptyNodeReason = useMemo(() => {
+    const node = composeRun?.status?.node ?? null;
+    const failed = composeRun?.status ? !composeRun.status.ok : true;
+    return emptyResultReason({
+      doc: canvasDocument(canvasOf(viewDefs) ?? null),
+      node,
+      rowCount: composeRun?.rows?.length ?? 0,
+      failed,
+      datasetLoaded: !!dataset,
+      counts: datasetTypeRows,
+    });
+  }, [composeRun, dataset, datasetTypeRows, viewDefs]);
   // Connected workspaces also hold ViewDefinition FILES on disk (S30): they are
   // listed after the canvas's own Views and Queries, under their own heading —
   // a file is not one of the workspace's Views until it is opened.
@@ -4643,6 +4662,7 @@ export default function App() {
       // Owner batch 3: `running` is honest through the whole wait — queued, waiting for the session's
       // reports, or in flight — so the status line's `data-running` never claims the node is idle.
       nodeRun={nodeRunPending ? pendingRunEnvelope(composeRun) : composeRun}
+      emptyReason={emptyNodeReason}
       lastRunKind={consoleKind}
       vdResource={consoleVdResource}
       verifyCompare={verifyCompare}

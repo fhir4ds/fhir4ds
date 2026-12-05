@@ -2048,6 +2048,11 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
    * reads. It was fixed in the pane and lost again when node rows moved into the
    * console (the console passed `null`), so the two apps disagreed about the same
    * state. Both now call one rule (`lib/canvas.ts:viewResourceOfNode`).
+   *
+   * 2026-12-04 (owner: "im getting 0 rows from any of the omop views/queries"):
+   * the hint is no longer a HEDGE. The Cleanroom knows the loaded dataset's
+   * resource-type counts (the Reads control shows them), so it says which resource
+   * is absent and how many it loaded (`lib/emptyResult.ts`).
    */
   test("48: a 0-row View result names the resource it reads — in the console, where the rows are (RV-R31-12)", async ({ page }) => {
     await evaluatedWorkspace(page);
@@ -2063,8 +2068,12 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     );
     await expect(page.getByTestId("empty-hint")).toHaveCount(1, { timeout: STEP_TIMEOUT });
     await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", "ok");
-    await expect(page.getByTestId("empty-hint")).toContainText('0 rows — no resource matches the View');
-    await expect(page.getByTestId("empty-hint")).toContainText('resource="Specimen"');
+    // The dataset holds no Specimen, and the hint says exactly that — naming the View ON SCREEN (its node
+    // label, the words the rail and the status line use) and the count it loaded.
+    const shown = await page.getByTestId("compose-status").getAttribute("data-target");
+    await expect(page.getByTestId("empty-result-reason")).toHaveText(
+      `This dataset has no Specimen resource (0 loaded), so View ${shown} answers no rows.`,
+    );
   });
 
   /**

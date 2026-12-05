@@ -210,6 +210,29 @@ test("every table's Query runs on the fetched data: person and visit_occurrence 
   }
 });
 
+test("a table this dataset has no resources for says WHICH resource is missing", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  // Owner, 2026-12-04: "im getting 0 rows from any of the omop views/queries" — with nothing on screen saying
+  // why. The dataset the example declares carries Patient, Encounter and medication resources only, so
+  // condition_occurrence answers 0 rows; the results area must SAY that, from the dataset's own counts.
+  await relayTerminologyMap(page);
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+
+  expect(await runNode(page, "query", "condition_occurrence")).toBe("ok");
+  await expect(line(page)).toHaveText(/^Query condition_occurrence · 0 rows · ran/, { timeout: STEP_TIMEOUT });
+  await expect(page.getByTestId("empty-result-reason")).toHaveText(
+    /^This dataset has no Condition resource \(0 loaded\), so Query condition_occurrence answers no rows\.$/,
+  );
+  // It is an ANSWER, not a complaint: no diagnostics block, no error.
+  await expect(page.getByTestId("compose-notice")).toHaveCount(0);
+
+  // A populated node shows rows and therefore NO such sentence.
+  expect(await runNode(page, "query", "person")).toBe("ok");
+  expect(await tableRows(page).count()).toBe(ROWS.person);
+  await expect(page.getByTestId("empty-result-reason")).toHaveCount(0);
+});
+
 test("the example is in the picker under its own name, and loading it from there is the same example", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   // Boot the DEFAULT example, then pick the OMOP one from File ▸ Recent Workspaces — the registry path.

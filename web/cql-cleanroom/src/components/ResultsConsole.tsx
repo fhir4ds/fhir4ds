@@ -132,6 +132,7 @@ export function ResultsConsole({
   nodeRun = null,
   lastRunKind = "cql",
   vdResource = null,
+  emptyReason = null,
 }: {
   /** S33: true while an evaluation is executing — the Results empty state
    *  shows a spinner instead of the static hint. */
@@ -191,6 +192,11 @@ export function ResultsConsole({
    * Null for a Query, which reads whatever its dependencies read.
    */
   vdResource?: string | null;
+  /**
+   * Why a zero-row answer is empty, derived by the App from the loaded dataset's resource-type counts and
+   * the resource types this node reads (`lib/emptyResult.ts`). Null when there is nothing to explain.
+   */
+  emptyReason?: string | null;
 }) {
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
@@ -481,7 +487,7 @@ export function ResultsConsole({
         {showingNode ? (
           <div className="console-node-results" data-testid="console-node-results">
             <ComposeNotice diagnostics={nodeRun?.diagnostics ?? []} node={nodeRun?.status?.node ?? null} />
-            <ResultsTable columns={nodeRun?.columns ?? []} rows={nodeRun?.rows ?? []} ranAt={nodeRun?.ranAt ?? null} vdResource={vdResource} />
+            <ResultsTable columns={nodeRun?.columns ?? []} rows={nodeRun?.rows ?? []} ranAt={nodeRun?.ranAt ?? null} vdResource={vdResource} emptyReason={emptyReason} />
             <div
               className="compose-status"
               role="status"
