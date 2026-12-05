@@ -73,6 +73,11 @@ export interface ComposerPaneProps {
   reportsPending?: boolean;
   /** The loaded data's resource types, with how many of each — the View's "reads" choices. */
   resourceTypeCounts?: Array<{ type: string; count: number }>;
+  /**
+   * The session a run's remote-file copies belong to (owner, 2026-12-04). The worker materialises a
+   * declared remote file ONCE per session and drops the copies when this changes.
+   */
+  remoteSession?: string;
   /** Where those reports came from; null when the measure was never evaluated. */
   reportsProvenance: ReportsProvenance | null;
   /** Why composition is unavailable on this build, when it is. */
@@ -146,6 +151,7 @@ export function ComposerPane({
   dataset = null,
   reportsPending = false,
   resourceTypeCounts = [],
+  remoteSession,
   reportsProvenance,
   composeUnavailable,
   onChange,
@@ -361,7 +367,7 @@ export function ComposerPane({
     try {
       // ONE transport (lib/composeRun.ts): the source rule, the MeasureReports checks and a
       // thrown request all come back as this run's envelope — never a silent empty result.
-      env = await runComposerNode(doc, { kind: "node", index }, { measureReports, reportsProvenance, dataset }, workerRequest, entry.id);
+      env = await runComposerNode(doc, { kind: "node", index }, { measureReports, reportsProvenance, dataset, remoteSession }, workerRequest, entry.id);
     } catch (e) {
       // The transport answers failures; anything that still escapes is reported as THIS run's, by name.
       env = thrownRun(null, composeTargetOfNode(node), node.label, e instanceof Error ? e.message : String(e)) as unknown as ComposeSqlQueryResult;

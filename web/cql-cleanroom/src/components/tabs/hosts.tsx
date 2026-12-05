@@ -59,6 +59,11 @@ export interface TabHostProps {
   reportsPending?: boolean;
   /** The loaded data's resource types with counts — what a View's "reads" dropdown offers. */
   resourceTypeCounts?: Array<{ type: string; count: number }>;
+  /**
+   * The session a run's remote-file copies belong to (owner, 2026-12-04): the worker drops them when it
+   * changes, so one workspace's copy of a remote file never answers another's question.
+   */
+  remoteSession?: string;
   /* REORG 6e: settings recalc delay passed through to the view. */
   recalcMs?: number;
   /* The workspace's canvas, when this is its tab. */
@@ -140,6 +145,7 @@ export function TabHost(p: TabHostProps) {
           dataset={p.dataset ?? null}
           reportsPending={p.reportsPending}
           resourceTypeCounts={p.resourceTypeCounts ?? []}
+          remoteSession={p.remoteSession}
           reportsProvenance={p.reportsProvenance ?? null}
           composeUnavailable={p.composeUnavailable ?? null}
           onChange={(doc) => p.onSqlQueryChange?.(doc)}

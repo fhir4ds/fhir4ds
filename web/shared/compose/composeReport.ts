@@ -94,9 +94,34 @@ export interface HowItRan {
   };
   /** `compose-step-execute` (`data-status` = execute.status). */
   execute: { status: StepStatus; line: string };
+  /**
+   * `compose-remote-source`: one VISIBLE line per remote file the run read through a table (owner,
+   * 2026-12-04 — the once-per-session read is a step a person can see, not an invisible optimisation).
+   */
+  sources: Array<{ url: string; status: "materialised" | "reused"; line: string }>;
   /** `compose-cache-report`: the one report line, text unchanged. */
   report: string;
   firstRun: boolean;
+}
+
+/** "27.0 MB" — a file size as a person reads it (decimal units, the ones the server's own descriptor uses). */
+export function fileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "unknown size";
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes >= 1000) return `${(bytes / 1000).toFixed(1)} kB`;
+  return `${bytes} B`;
+}
+
+/**
+ * What the run says about one remote source: the file's nodes, its release and size, and whether this run
+ * read it or reused the session's copy. Owner's wording (2026-12-04): "Loaded remote source
+ * omop_conceptmap (2026.11.16.1, 27.0 MB) — reused for this session".
+ */
+export function remoteSourceLine(source: { labels: string[]; release: string; size_bytes: number; status: string }): string {
+  const what = `${source.labels.join(", ")} (${source.release}, ${fileSize(source.size_bytes)})`;
+  return source.status === "reused"
+    ? `Loaded remote source ${what} — reused for this session`
+    : `Loaded remote source ${what} — read once, and later runs of this session reuse it`;
 }
 
 export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [], queryLabel?: string): HowItRan {
@@ -132,6 +157,7 @@ export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [],
         queryLabel,
       )}`,
     },
+    sources: (steps.sources ?? []).map((source) => ({ url: source.url, status: source.status, line: remoteSourceLine(source) })),
     report: composeReportLine(steps),
     firstRun: steps.cache.first_run,
   };

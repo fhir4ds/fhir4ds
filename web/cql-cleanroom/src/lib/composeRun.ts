@@ -80,6 +80,11 @@ export interface ComposerNodeInput {
    * them (the worker stages `resources` from it); a run over MeasureReports sends nothing.
    */
   dataset?: DatasetSpec | null;
+  /**
+   * Which session this run belongs to (owner, 2026-12-04). A declared remote file is read once per
+   * session into a table; the worker drops those tables when the session changes.
+   */
+  remoteSession?: string;
 }
 
 /** Does this run read the DATASET table (as opposed to the MeasureReports one)? */
@@ -138,7 +143,7 @@ export async function runComposerNode(
 
   let answer: unknown;
   try {
-    answer = await request({ type: "compose_sqlquery", compose: document, stop_after: "execute", target, composition_id: compositionId, measure_reports: measureReports, dataset });
+    answer = await request({ type: "compose_sqlquery", compose: document, stop_after: "execute", target, composition_id: compositionId, measure_reports: measureReports, dataset, remote_session: input.remoteSession ?? null });
   } catch (e) {
     return thrownRun(null, composeTarget, nodeLabel, e instanceof Error ? e.message : String(e)) as ComposeSqlQueryResult;
   }

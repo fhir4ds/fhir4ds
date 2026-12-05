@@ -41,6 +41,7 @@ import {
   type ComposeStepsEnvelope,
   type ComposeTarget,
   type Diagnostic,
+  type RemoteSourceInput,
   type StopAfter,
 } from "../../../shared/compose/composeSteps";
 
@@ -161,6 +162,11 @@ function view(label: string, resource: string, sql: string): PlannedViewJson {
 /** Test double for DuckDB-WASM: stores view bodies; a query returns one row per view it names. */
 export class FakeEngine implements ComposeEngine {
   held = new Map<string, string>();
+  /**
+   * Tables that exist outside the plan's views — what a materialised remote source is
+   * (owner, 2026-12-04): a query may read one, and it is not a view this plan created.
+   */
+  materialised = new Set<string>();
   /** Every statement handed to the engine, in order. */
   log: string[] = [];
   /** Extra rows the query returns — "the data", which no cache may hold. */
@@ -210,6 +216,10 @@ export class FakeEngine implements ComposeEngine {
     const labels = [...new Set(referenced)];
     const rows: Array<Record<string, unknown>> = [];
     for (const label of labels) {
+      if (this.materialised.has(label)) {
+        rows.push({ view: label, definition: "<materialised remote source>" });
+        continue;
+      }
       const body = this.held.get(label);
       if (body === undefined) throw new Error(`Catalog Error: Table with name ${label} does not exist!`);
       rows.push({ view: label, definition: body });
@@ -239,6 +249,8 @@ export interface RunOptions {
   deps?: Record<string, unknown>;
   /** Override the Library the run plans from (e.g. one that declares parameters). */
   library?: Record<string, unknown>;
+  /** The app's table-per-file hook (a run over a document that declares `sources`). */
+  remote?: RemoteSourceInput;
 }
 
 export class Harness {
@@ -277,6 +289,9 @@ export class Harness {
       planner: opts.planner ?? this.planner,
       engine: opts.engine ?? this.engine,
       target,
+      // A Query target's envelope label is the word "SQLQuery"; a run names the node a person knows.
+      target_name: node.kind === "query" ? node.label : undefined,
+      remote: opts.remote,
       lintToDiagnostic: (item): Diagnostic => ({ code: "unsupported_feature", severity: "warning", message: `${item.message} (line ${item.line})` }),
     });
   }

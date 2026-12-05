@@ -3464,6 +3464,15 @@ export default function App() {
   // them (2026-12-04 review: the resource types belong IN the control that reads them, so the
   // drawer keeps two lists, Views and Queries, and no Resources section).
   const datasetTypeRows = datasetTypeCounts(dataset?.resources ?? []);
+  /**
+   * The session a run's remote-file copies belong to (owner, 2026-12-04). A remote source is materialised
+   * ONCE per session; loading another workspace, or replacing the dataset, is a NEW session, and the
+   * worker drops the copies rather than answering the new workspace with the old one's data.
+   */
+  const [datasetSessionEpoch, setDatasetSessionEpoch] = useState(0);
+  useEffect(() => {
+    setDatasetSessionEpoch((n) => n + 1);
+  }, [dataset]);
   // Connected workspaces also hold ViewDefinition FILES on disk (S30): they are
   // listed after the canvas's own Views and Queries, under their own heading —
   // a file is not one of the workspace's Views until it is opened.
@@ -5406,6 +5415,7 @@ export default function App() {
               measureReports={lastReports}
               reportsPending={reportsPending || exampleLoading}
               dataset={dataset}
+              remoteSession={String(datasetSessionEpoch)}
               resourceTypeCounts={datasetTypeRows}
               reportsProvenance={reportsProvenanceForCompose}
               composeUnavailable={composeUnavailable}

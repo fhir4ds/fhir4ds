@@ -445,6 +445,12 @@ export type WorkerRequest =
        * 0 rows for every View and every Query.)
        */
       dataset?: DatasetSpec | null;
+      /**
+       * Identity of the SESSION the run belongs to (the app's token: it changes when the workspace or its
+       * data changes). The worker drops the tables holding remote files when it changes, so one
+       * workspace's copy of a remote source never answers another's question (owner, 2026-12-04).
+       */
+      remote_session?: string | null;
     };
 
 /** What a compose request says about the session's MeasureReports (what the pane sends). */

@@ -28,7 +28,7 @@ import type {
 } from "../lib/protocol";
 import { readMeasureReportsRequest, type MeasureReportsRequest } from "../lib/protocol";
 import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
-import { composeNodeDependencies, composeNodeLibrary, validateComposeDocument, type ComposeDocument } from "../../../shared/compose/composeDocument";
+import { composeNodeDependencies, composeNodeLibrary, validateComposeDocument, type ComposeDocument, type ComposeRemoteSource } from "../../../shared/compose/composeDocument";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
@@ -48,6 +48,15 @@ let wheelVersion = "";
  * persisted (feature plan §6.6 f).
  */
 const composeCache = new ComposeCache();
+/**
+ * Remote files materialised into a TABLE in this session (owner, 2026-12-04: the concept map was re-read
+ * on every run — 27 MB per run for the map, because `read_parquet(url)` in a view is a LAZY read). The
+ * table is created once per (url, release, md5) and reused by every later run; a DIFFERENT session (the
+ * app's `remote_session`, bumped when the workspace/dataset changes) drops them, so one workspace's copy
+ * never answers another's question.
+ */
+const remoteSourceTables = new Map<string, { table: string; rows: number }>();
+let remoteSourceSession: string | null = null;
 let bootFailed: string | null = null; // REV-C1-001: last boot error; cleared on retry
 // Early capability calls WAIT for boot instead of racing it: pyodide
 // sync runPython during an in-flight runPythonAsync crashes natively.
@@ -221,7 +230,7 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
           ),
         } as WorkerResponse;
       }
-      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id, target, msg.dataset ?? null);
+      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id, target, msg.dataset ?? null, msg.remote_session ?? null);
       return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
     }
     case "evaluate_snippet":
@@ -721,6 +730,62 @@ function wheelTag(): string {
   return `${__FHIR4DS_WHEEL_HASH__}‖${wheelVersion}`;
 }
 
+/** The table that holds one remote file for this session: deterministic, and safe as a bare identifier. */
+export function remoteSourceTableName(url: string): string {
+  let hash = 0;
+  for (let i = 0; i < url.length; i += 1) hash = (Math.imul(hash, 31) + url.charCodeAt(i)) >>> 0;
+  const base =
+    (url.split("/").pop() ?? "source")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 40) || "source";
+  return `__cr_remote_${base}_${hash.toString(16)}`;
+}
+
+/** Pinned tables are this session's; another session's are dropped before the run reads anything. */
+async function dropRemoteSourceTables(): Promise<void> {
+  if (remoteSourceTables.size === 0) return;
+  await initDuckDB();
+  for (const { table } of remoteSourceTables.values()) {
+    try {
+      await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${table.replace(/"/g, '""')}"`);
+    } catch (err) {
+      // A table we cannot drop is not silently forgotten: it is named, and the map forgets it anyway so
+      // the next run recreates it under the same name (CREATE OR REPLACE), never reads a stale copy.
+      console.warn(`[remote source] could not drop "${table}": ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  remoteSourceTables.clear();
+}
+
+/**
+ * Materialise ONE declared remote file into a table, once per session.
+ *
+ * `read_parquet(url)` in a view is LAZY: DuckDB re-reads the file whenever the view is queried, which for
+ * the OMOP concept map is 27 MB on every run (owner, 2026-12-04: "it is also very slow to execute each
+ * one"). Copying it into a table once turns every later run into an in-memory read.
+ */
+async function materialiseRemoteSource(
+  source: ComposeRemoteSource,
+): Promise<{ table: string; status: "materialised" | "reused"; rows: number }> {
+  await initDuckDB();
+  const key = `${source.url}|${source.release}|${source.md5}`;
+  const known = remoteSourceTables.get(key);
+  if (known) return { table: known.table, status: "reused", rows: known.rows };
+  const table = remoteSourceTableName(source.url);
+  await runSqlOnDuckDBRaw(
+    `CREATE OR REPLACE TABLE "${table.replace(/"/g, '""')}" AS SELECT * FROM read_parquet('${source.url.replace(/'/g, "''")}')`,
+  );
+  const counted = (await runSqlOnDuckDBRaw(`SELECT count(*) AS n FROM "${table.replace(/"/g, '""')}"`)) as {
+    toArray: () => Promise<Array<{ n: unknown }>>;
+  };
+  const [row] = await counted.toArray();
+  const rows = Number(row?.n ?? source.row_count);
+  remoteSourceTables.set(key, { table, rows });
+  return { table, status: "materialised", rows };
+}
+
 /**
  * Run a composition up to `stop_after` through the shared step runner.
  *
@@ -744,6 +809,7 @@ async function composeAndRun(
   compositionId: string,
   target: NodeTarget,
   dataset: DatasetSpec | null = null,
+  remoteSession: string | null = null,
 ): Promise<ComposeSqlQueryResult> {
   // The failure envelope names the node that could not run, like a successful one does:
   // the node's label, or its position when the node is gone — never a blank run line.
@@ -784,6 +850,11 @@ async function composeAndRun(
   }
 
   await waitForBoot();
+  // A DIFFERENT session (the workspace or its data changed) never reads the previous one's copies.
+  if (remoteSourceSession !== remoteSession) {
+    await dropRemoteSourceTables();
+    remoteSourceSession = remoteSession;
+  }
   const provenance = requested.provenance;
   // An evaluation's provenance means its reports are the array it produced
   // (readMeasureReportsRequest); nothing is staged when none is needed.
@@ -833,6 +904,10 @@ async function composeAndRun(
         detail: `lint:${w.code}`,
         location: { start_line: w.line, start_column: 0, end_line: w.line },
       }) as unknown as ComposeSqlQueryResult["diagnostics"][number],
+    // A declared remote file is read ONCE per session into a table, and the run's SQL names that table
+    // (owner, 2026-12-04). The report says which run read it (`envelope.sources` → "How this ran").
+    remote: { declared: doc.sources ?? [], materialise: materialiseRemoteSource },
+    target_name: targetLabel,
   });
   if (needsReports && provenance) {
     envelope.reports = { missing: false, stale: provenance.stale, evaluated_at: provenance.evaluated_at };

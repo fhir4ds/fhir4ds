@@ -35,6 +35,7 @@
  */
 
 import { computeKeys, type ComposeCache, type EngineMapRecord, type LintItem, type PlannedViewJson } from "./composeCache";
+import type { ComposeRemoteSource } from "./composeDocument";
 import type { ComposePlanner, FullPlan, PartsPlan, PlannerFailure } from "./composePython";
 
 export type StopAfter = "generate" | "create" | "execute";
@@ -174,6 +175,64 @@ export interface ExecuteStep {
   truncated?: boolean;
 }
 
+/**
+ * A remote file this run read through a TABLE instead of the lazy `read_parquet(url)` (owner,
+ * 2026-12-04: "it is also very slow to execute each one" — a lazy view re-reads 27 MB on every run).
+ * The app materialises a declared source ONCE per session (`StepInput.remote`); each run says which it
+ * did here, and its SQL names the table it read (`substituteRemoteReads`).
+ */
+export interface RemoteSourceReport {
+  url: string;
+  /** The table the run's SQL reads instead of the URL (quoted in the SQL as `"<table>"`). */
+  table: string;
+  /** "materialised" = this run created it; "reused" = the session already held it. */
+  status: "materialised" | "reused";
+  /** The server's release the document declared (provenance, from the document). */
+  release: string;
+  size_bytes: number;
+  /** Rows in the table (measured when the engine answers; the document's declaration otherwise). */
+  rows: number;
+  /** The nodes whose SQL of this run reads it. */
+  labels: string[];
+}
+
+/** What `StepInput.remote` needs of the app: the document's declaration, and a table per source. */
+export interface RemoteSourceInput {
+  /** The files the document declares (`doc.sources`). */
+  declared: readonly ComposeRemoteSource[];
+  /**
+   * The table that holds this file, created ONCE per session by the app (a DuckDB-WASM worker, a
+   * connection kept for the session). Called at most once per source per run, before CREATE.
+   * A THROW is a typed failure of the run naming the file — never a silent fall-through to the URL.
+   */
+  materialise: (source: ComposeRemoteSource) => Promise<{ table: string; status: "materialised" | "reused"; rows?: number }>;
+}
+
+/**
+ * The `read_parquet('<url>')` calls a run makes, replaced by the table that already holds the file.
+ * Only DECLARED URLs are replaced — a URL the document did not declare is left exactly as written.
+ */
+const READ_PARQUET_CALL = /\bread_parquet\s*\(\s*'([^']*)'\s*\)/gi;
+
+/** `"<name>"`, doubling any quote in it — the SQL identifier for a materialised source's table. */
+export function quoteIdentifier(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+/** `sql` with each declared URL's `read_parquet` call replaced by the table that holds it. */
+export function substituteRemoteReads(sql: string, tables: ReadonlyMap<string, string>): string {
+  if (tables.size === 0) return sql;
+  return sql.replace(READ_PARQUET_CALL, (whole: string, url: string) => {
+    const table = tables.get(url);
+    return table === undefined ? whole : quoteIdentifier(table);
+  });
+}
+
+/** The declared URLs still present in `sql` after substitution: the form this run could NOT replace. */
+export function unsubstitutedRemoteReads(sql: string, urls: readonly string[]): string[] {
+  return urls.filter((url) => sql.includes(url));
+}
+
 export interface ComposeStepsEnvelope {
   schema: 1;
   ok: boolean;
@@ -185,6 +244,8 @@ export interface ComposeStepsEnvelope {
   columns?: string[];
   rows?: Array<Record<string, unknown>>;
   diagnostics: Diagnostic[];
+  /** The remote files this run read through a table (absent when it read none). */
+  sources?: RemoteSourceReport[];
 }
 
 export type { ComposePlanner };
@@ -220,6 +281,18 @@ export interface StepInput {
    * `composeRemoteReads`). When Execute fails, the failure names them.
    */
   remote_reads?: Record<string, string[]>;
+  /**
+   * The app's table-per-file hook (owner, 2026-12-04). Present: a declared source this run reads is
+   * materialised ONCE per session and the run's SQL reads that table — visibly (`envelope.sources`, and
+   * the SQL itself names the table). Absent: the SQL runs verbatim (the viewing room's measured choice,
+   * R23) and no source step is claimed.
+   */
+  remote?: RemoteSourceInput;
+  /**
+   * The ACTIVE node's own label (`composeTargetLabel` says "SQLQuery" for a Query target): what a run
+   * names when it reports, so "the node that reads this file" is the person's own name for it.
+   */
+  target_name?: string;
 }
 
 function plannerDiag(d: PlannerFailure["diagnostic"] | undefined, fallback: string): Diagnostic {
@@ -390,8 +463,83 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   generate.lint = viewTarget ? [] : queryLint.map(input.lintToDiagnostic);
   envelope.diagnostics.push(...generate.lint);
   labels = planViews.map(({ view }) => view.label);
-  envelope.sql = [...planViews.map(({ view }) => view.create_sql), statement].join(";\n\n");
-  if (stop_after === "generate") return envelope;
+  if (stop_after === "generate") {
+    envelope.sql = [...planViews.map(({ view }) => view.create_sql), statement].join(";\n\n");
+    return envelope;
+  }
+
+  // ---- REMOTE SOURCES ----------------------------------------------------
+  // A declared file the SQL of this run reads is materialised ONCE per session and read as a TABLE, so a
+  // lazy `read_parquet(url)` view does not re-read 27 MB on every run (owner, 2026-12-04). The run's SQL
+  // then NAMES the table (`substituteRemoteReads`) and the report says which it did (`envelope.sources`).
+  const remoteTables = new Map<string, string>();
+  const sources: RemoteSourceReport[] = [];
+  const createSqlFor = (sql: string) => substituteRemoteReads(sql, remoteTables);
+  const remote = input.remote;
+  if (remote && remote.declared.length > 0) {
+    /** url → the labels of this run whose SQL reads it. */
+    const reading = new Map<string, string[]>();
+    const note = (label: string, sql: string) => {
+      for (const source of remote.declared) {
+        if (!sql.includes(source.url)) continue;
+        const readers = reading.get(source.url) ?? [];
+        readers.push(label);
+        reading.set(source.url, readers);
+      }
+    };
+    for (const { view } of planViews) note(view.label, view.create_sql);
+    note(input.target_name ?? targetLabel, statement);
+    for (const source of remote.declared) {
+      const readers = reading.get(source.url);
+      if (!readers) continue;
+      let held: { table: string; status: "materialised" | "reused"; rows?: number };
+      try {
+        held = await remote.materialise(source);
+      } catch (err) {
+        // Never silent: the run stops, naming the file and the node that reads it.
+        envelope.ok = false;
+        create.status = "failed";
+        create.failed = { label: input.target_name ?? targetLabel, resource: null, error_type: "RemoteSourceFailed" };
+        const who = [...new Set(readers)].map((l) => `"${l}"`).join(", ");
+        const target = input.target_name ?? targetLabel;
+        envelope.diagnostics.push({
+          code: "compose_remote_read_failed",
+          severity: "error",
+          message: `${who} reads the remote file ${source.url}, and it could not be read into this session (${engineMessage(err)}); so "${target}" stops rather than answering from a partial map.`,
+        });
+        return envelope;
+      }
+      remoteTables.set(source.url, held.table);
+      sources.push({
+        url: source.url,
+        table: held.table,
+        status: held.status,
+        release: source.release,
+        size_bytes: source.size_bytes,
+        rows: held.rows ?? source.row_count,
+        labels: [...new Set(readers)],
+      });
+    }
+    // A reference we could NOT replace would be read afresh every run while the report claimed otherwise.
+    const declaredUrls = [...remoteTables.keys()];
+    const unreadable = [
+      ...planViews.flatMap(({ view }) => unsubstitutedRemoteReads(createSqlFor(view.create_sql), declaredUrls)),
+      ...unsubstitutedRemoteReads(createSqlFor(statement), declaredUrls),
+    ];
+    if (unreadable.length > 0) {
+      envelope.ok = false;
+      create.status = "failed";
+      envelope.diagnostics.push({
+        code: "compose_remote_read_unsupported",
+        severity: "error",
+        message: `The SQL reads ${[...new Set(unreadable)].join(", ")} in a form this app cannot point at the session's copy (only read_parquet('<url>') is); the run stops rather than re-reading the file on every run.`,
+      });
+      return envelope;
+    }
+  }
+  if (sources.length > 0) envelope.sources = sources;
+  const executed = createSqlFor(statement);
+  envelope.sql = [...planViews.map(({ view }) => createSqlFor(view.create_sql)), executed].join(";\n\n");
 
   // ---- CREATE ------------------------------------------------------------
   const engine = input.engine;
@@ -437,10 +585,11 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   const ours = (label: string): Array<[string, EngineMapRecord]> =>
     [...cache.engineEntries()].filter(([l, record]) => l === label && record.compositionId === composition_id);
   for (const [position, { view, blockKey }] of planViews.entries()) {
+    const createSql = createSqlFor(view.create_sql);
     const held = cache.engineGet(view.label, blockKey);
     // Reuse iff a cacheable plan created this very statement for this block
     // here and the engine still answers for it (identity + presence, INV-5).
-    if (held && blockKey !== null && held.createSql === view.create_sql) {
+    if (held && blockKey !== null && held.createSql === createSql) {
       try {
         create.created.push({ label: view.label, columns: await engine.probeColumns(view.columns_sql) });
         if (!create.reused.includes(view.label)) create.reused.push(view.label);
@@ -450,9 +599,9 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
       }
     }
     try {
-      await engine.exec(view.create_sql);
+      await engine.exec(createSql);
       const columns = await engine.probeColumns(view.columns_sql);
-      cache.engineSet(view.label, { blockKey, compositionId: composition_id, dropSql: view.drop_sql, createSql: view.create_sql });
+      cache.engineSet(view.label, { blockKey, compositionId: composition_id, dropSql: view.drop_sql, createSql });
       create.created.push({ label: view.label, columns });
       create.created_labels.push(view.label);
       create.create_statements += 1;
@@ -468,7 +617,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
       // say so for each. Nothing stale answers.
       const due = new Set<string>([view.label]);
       for (const later of planViews.slice(position + 1)) {
-        if (ours(later.view.label).some(([, record]) => record.createSql !== later.view.create_sql)) due.add(later.view.label);
+        if (ours(later.view.label).some(([, record]) => record.createSql !== createSqlFor(later.view.create_sql))) due.add(later.view.label);
       }
       for (const label of due) {
         const records = ours(label);
@@ -505,7 +654,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
 
   // ---- EXECUTE -----------------------------------------------------------
   try {
-    const result = await engine.query(statement);
+    const result = await engine.query(executed);
     execute.status = "ok";
     execute.target = target;
     execute.target_label = targetLabel;
