@@ -233,6 +233,33 @@ test("a table this dataset has no resources for says WHICH resource is missing",
   await expect(page.getByTestId("empty-result-reason")).toHaveCount(0);
 });
 
+test("the rail runs THE node you clicked — a Query's row and its View's row are different nodes", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  // A probe that clicked the TEXT "person" matched the row `person_source` first (a locator artefact), which
+  // raised the fair question whether the app binds each row to its own node or to a prefix match. It binds by
+  // label (the rows are `role=option`s with per-node test ids); this test pins the visible consequence: the
+  // status line names the node that ran, with ITS kind and ITS rows.
+  await relayTerminologyMap(page);
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+
+  for (const [kind, label, rows] of [
+    ["query", "person", ROWS.person],
+    ["view", "person_source", ROWS.person],
+    ["view", "drug_exposure__medication_request", 1143],
+    ["query", "drug_exposure", ROWS.drug_exposure],
+  ] as const) {
+    expect(await runNode(page, kind, label)).toBe("ok");
+    await expect(row(page, kind, label)).toHaveAttribute("aria-selected", "true");
+    await expect(status(page)).toHaveAttribute("data-target", label);
+    await expect(status(page)).toHaveAttribute("data-kind", kind);
+    await expect(line(page)).toHaveText(
+      new RegExp(`^${kind === "query" ? "Query" : "View"} ${label} · ${rows} rows · ran`),
+      { timeout: STEP_TIMEOUT },
+    );
+  }
+});
+
 test("the example is in the picker under its own name, and loading it from there is the same example", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   // Boot the DEFAULT example, then pick the OMOP one from File ▸ Recent Workspaces — the registry path.
