@@ -90,7 +90,7 @@ export function DrawerRow({
   onRenameCommit,
   onRenameCancel,
 }: {
-  item: { id: string; label: string; sublabel?: string; pill?: string; entry?: boolean; error?: boolean; onDisk?: boolean; diskShadow?: boolean; changed?: boolean; meta?: Record<string, unknown> };
+  item: { id: string; label: string; sublabel?: string; pill?: string; entry?: boolean; error?: boolean; onDisk?: boolean; diskShadow?: boolean; changed?: boolean; read?: boolean; meta?: Record<string, unknown> };
   active?: boolean;
   testId: string;
   onClick?: () => void;

@@ -1,0 +1,179 @@
+{
+  "compose": 3,
+  "name": "PersonOmop",
+  "description": "OMOP person: Patient reshape joined to the concept map, with the integer person_id.",
+  "nodes": [
+    {
+      "kind": "view",
+      "label": "person_source",
+      "resource": "https://example.org/ViewDefinition/person_source",
+      "viewDefinition": {
+        "name": "omop_person_source",
+        "status": "draft",
+        "resource": "Patient",
+        "select": [
+          {
+            "column": [
+              {
+                "name": "person_source_value",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "year_of_birth",
+                "path": "birthDate.substring(0, 4)",
+                "type": "string"
+              },
+              {
+                "name": "month_of_birth",
+                "path": "birthDate.substring(5, 2)",
+                "type": "string"
+              },
+              {
+                "name": "day_of_birth",
+                "path": "birthDate.substring(8, 2)",
+                "type": "string"
+              },
+              {
+                "name": "birth_datetime",
+                "path": "birthDate",
+                "type": "dateTime"
+              },
+              {
+                "name": "gender_source_value",
+                "path": "gender",
+                "type": "code"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "dataset_conceptmap",
+      "resource": "https://example.org/ViewDefinition/dataset_conceptmap",
+      "viewDefinition": {
+        "name": "dataset_conceptmap",
+        "status": "draft",
+        "resource": "ConceptMap",
+        "constant": [
+          {
+            "name": "loinc_uri",
+            "valueString": "http://loinc.org"
+          },
+          {
+            "name": "snomed_uri",
+            "valueString": "http://snomed.info/sct"
+          },
+          {
+            "name": "rxnorm_uri",
+            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
+          },
+          {
+            "name": "icd10cm_uri",
+            "valueString": "http://hl7.org/fhir/sid/icd-10-cm"
+          },
+          {
+            "name": "icd10_uri",
+            "valueString": "http://hl7.org/fhir/sid/icd-10"
+          },
+          {
+            "name": "cpt4_uri",
+            "valueString": "http://www.ama-assn.org/go/cpt"
+          },
+          {
+            "name": "hcpcs_uri",
+            "valueString": "urn:oid:2.16.840.1.113883.6.14"
+          },
+          {
+            "name": "ndc_uri",
+            "valueString": "http://hl7.org/fhir/sid/ndc"
+          }
+        ],
+        "select": [
+          {
+            "forEach": "group",
+            "select": [
+              {
+                "forEach": "element",
+                "select": [
+                  {
+                    "forEach": "target.where(equivalence = 'equivalent' or equivalence = 'equal' or equivalence = 'wider' or equivalence = 'subsumes').first()",
+                    "column": [
+                      {
+                        "name": "concept_id",
+                        "path": "code",
+                        "type": "string"
+                      },
+                      {
+                        "name": "concept_name",
+                        "path": "display",
+                        "type": "string"
+                      },
+                      {
+                        "name": "equivalence",
+                        "path": "equivalence",
+                        "type": "code"
+                      }
+                    ]
+                  }
+                ],
+                "column": [
+                  {
+                    "name": "concept_code",
+                    "path": "code",
+                    "type": "string"
+                  }
+                ]
+              }
+            ],
+            "column": [
+              {
+                "name": "vocabulary_id",
+                "path": "iif(source = %loinc_uri, 'LOINC', iif(source = %snomed_uri, 'SNOMED', iif(source = %rxnorm_uri, 'RxNorm', iif(source = %icd10cm_uri, 'ICD10CM', iif(source = %icd10_uri, 'ICD10', iif(source = %cpt4_uri, 'CPT4', iif(source = %hcpcs_uri, 'HCPCS', iif(source = %ndc_uri, 'NDC', source))))))))",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "source",
+                "type": "uri"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "query",
+      "label": "omop_conceptmap",
+      "resource": "https://example.org/SQLQuery/omop_conceptmap",
+      "sql": "-- omop_conceptmap: the OMOP concept map from the terminology demo server\n-- (Athena release 2026.11.16.1, 3345294 rows, md5 be0e4f71defd4840575c0a7f58c3e516),\n-- plus the rows of the dataset's own ConceptMap for the (system, code) pairs\n-- the server map does not hold. Generated by scripts/build_omop_compose_samples.py.\nWITH server_map AS (\nSELECT\n    CASE\n    WHEN source_system_uri = 'http://loinc.org' THEN 'LOINC'\n    WHEN source_system_uri = 'http://snomed.info/sct' THEN 'SNOMED'\n    WHEN source_system_uri = 'http://www.nlm.nih.gov/research/umls/rxnorm' THEN 'RxNorm'\n    WHEN source_system_uri = 'http://hl7.org/fhir/sid/icd-10-cm' THEN 'ICD10CM'\n    WHEN source_system_uri = 'http://hl7.org/fhir/sid/icd-10' THEN 'ICD10'\n    WHEN source_system_uri = 'http://www.ama-assn.org/go/cpt' THEN 'CPT4'\n    WHEN source_system_uri = 'urn:oid:2.16.840.1.113883.6.14' THEN 'HCPCS'\n    WHEN source_system_uri = 'http://hl7.org/fhir/sid/ndc' THEN 'NDC'\n    WHEN source_system_uri = 'http://www.whocc.no/atc' THEN 'ATC'\n    WHEN source_system_uri = 'http://hl7.org/fhir/sid/cvx' THEN 'CVX'\n    WHEN source_system_uri = 'http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets' THEN 'HCPCS'\n    WHEN source_system_uri = 'http://hl7.org/fhir/sid/icd-10-pcs' THEN 'ICD10PCS'\n    WHEN source_system_uri = 'http://hl7.org/fhir/sid/icd-9-cm' THEN 'ICD9CM'\n    ELSE source_system_uri\nEND AS vocabulary_id,\n    source_system_uri AS source_system,\n    source_code AS concept_code,\n    CAST(concept_id AS VARCHAR) AS concept_id,\n    NULL::VARCHAR AS concept_name,\n    NULL::VARCHAR AS equivalence\nFROM read_parquet('https://fhir4ds-terminology-demo-server.hf.space/athena/concept-map/2026.11.16.1.parquet')\n)\nSELECT DISTINCT *\nFROM (\n    SELECT\n    vocabulary_id,\n    source_system,\n    concept_code,\n    concept_id,\n    concept_name,\n    equivalence\n    FROM server_map\n    UNION ALL\n    SELECT\n    vocabulary_id,\n    source_system,\n    concept_code,\n    concept_id,\n    concept_name,\n    equivalence\n    FROM \"dataset_conceptmap\" AS d\n    ANTI JOIN server_map ON server_map.source_system = d.source_system AND server_map.concept_code = d.concept_code\n) AS m\n",
+      "dependsOn": [
+        "dataset_conceptmap"
+      ]
+    },
+    {
+      "kind": "query",
+      "label": "person_omop",
+      "resource": "https://example.org/SQLQuery/person_omop",
+      "sql": "-- OMOP person: the reshaped patients joined to the flattened ConceptMap.\n-- person_id is the OMOP surrogate key, assigned here from the source id;\n-- person_source_value keeps that FHIR id so the source record stays\n-- reachable.\nSELECT\n    CAST(hash(p.person_source_value) & 9223372036854775807 AS BIGINT) AS person_id,\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0)                   AS gender_concept_id,\n    p.year_of_birth,\n    p.month_of_birth,\n    p.day_of_birth,\n    p.birth_datetime,\n    p.person_source_value,\n    p.gender_source_value\nFROM \"person_source\" AS p\nLEFT JOIN \"omop_conceptmap\" AS cm\n       ON p.gender_source_value = cm.concept_code\n      AND cm.source_system = 'http://hl7.org/fhir/administrative-gender'\n",
+      "dependsOn": [
+        "person_source",
+        "omop_conceptmap"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://fhir4ds-terminology-demo-server.hf.space/athena/concept-map/2026.11.16.1.parquet",
+      "release": "2026.11.16.1",
+      "md5": "be0e4f71defd4840575c0a7f58c3e516",
+      "row_count": 3345294,
+      "size_bytes": 26997271,
+      "used_by": [
+        "omop_conceptmap"
+      ]
+    }
+  ]
+}

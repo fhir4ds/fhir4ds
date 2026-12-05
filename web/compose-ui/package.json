@@ -1,0 +1,18 @@
+{
+  "name": "@fhir4ds/compose-ui",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The shared composer right pane (R21/R24): React components used by web/viewing-room and web/cql-cleanroom. Resolved from source by each app's Vite alias; never installed.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./compose-ui.css": "./src/compose-ui.css"
+  },
+  "peerDependencies": {
+    "@monaco-editor/react": "^4.7.0",
+    "monaco-editor": "^0.52.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  }
+}

@@ -11,6 +11,288 @@ entry follows the same format: **highlights**, **breaking changes** (always
 listed, even when there are none), topic sections, **conformance** (where
 recorded), **known issues**, and **upgrade** notes.
 
+## Version 0.0.28
+*December 2026*
+
+### Highlights
+
+- **The Viewing Room is one canvas of Views and Queries.** The canvas has two
+  kinds of item: a **View** (a FHIR view of the loaded records, defined by its
+  ViewDefinition) and a **Query** (SQL over Views and other Queries). In the
+  Viewing Room they sit side by side as tabs, with no header and no summary
+  above them; opening a tab runs it, and editing it runs it again. The CQL
+  Cleanroom holds the same Views and Queries as two flat lists in its left
+  pane, and its one console shows the results (below).
+- **Adding and connecting Views and Queries.** The `+` button adds — *View…*
+  and *Query…*, and in the Viewing Room *Add Query from Library…* as well. In
+  the CQL Cleanroom a caret beside the `+` holds the imports — *Import View
+  .json…* and *Add Query from Library…* — so adding and importing are two
+  controls on one line. Adding adds exactly the one View or Query you asked
+  for: a new Query starts as `SELECT 1 AS one` with nothing behind it, and you
+  choose what it reads in its *Depends on* list (the CQL Cleanroom no longer
+  puts a starter set of Views beside a Query you add; what it opens with comes
+  from the measure or example you loaded). A Query has a name, its SQL and the Views and Queries it depends on,
+  chosen from a list rather than typed. A dependency cycle, a missing dependency or a name that is not a valid
+  table name is refused with a message that names the View or Query.
+- **Errors and warnings appear in the results.** A View or Query that cannot
+  run shows a notice above the table — severity, code and the engine's message
+  — instead of a stack trace or a blank screen. The status line under the table
+  names what could not run and says when the rows shown are from an earlier
+  successful run.
+- **"How this ran" is in the SQL tab.** Three collapsed steps — **Generate**
+  (one `CREATE VIEW` statement per View plus the Query, produced without
+  touching the database), **Create** (the Views are created in the browser's
+  DuckDB-WASM engine), **Execute** (the Query runs against them) — each opens
+  to the exact SQL that was produced or run, with one line per View.
+- **Export the View or Query you are on.** *Export* on its tab downloads
+  standards-conformant files for it: a FHIR Library (SQLQuery profile,
+  SQL base64-encoded in `content[].data`) for the Query, one for each Query it
+  depends on, and their ViewDefinitions in a Bundle, using the official
+  canonicals. In both apps, a Query's JSON tab shows that same Library
+  — the SQL base64-encoded in `content[0].data`, one `depends-on` entry per
+  dependency — and an edit there goes back into the Query. An edit that is not
+  a readable Library stays in the editor with the reason shown until it is
+  fixed or explicitly discarded. SQL and JSON are the same View or Query, and
+  switching shows exactly one editor.
+- **Dependencies stand out as chips.** Every View or Query a Query depends on
+  is a chip on its bar showing its **name** — *patients*, *encounters* — with
+  its kind named in the tooltip and to screen readers (the chip itself carries
+  no colour of its own), and its own remove button. The chips wrap
+  onto further rows rather than scrolling, and they always show the same
+  selection as the "Depends on" list. *Add Query from Library…* — in the CQL
+  Cleanroom behind the caret beside the `+` — opens a new Query on its JSON so a
+  Library can be pasted in.
+- **Every sample opens on the canvas**, including the OMOP ones. A sample that
+  is a single view is a canvas with one View. The three OMOP Query
+  samples open as several generated Views and the sample's own Query,
+  with the same rows as before; the app no longer reads the OMOP manifest
+  from the wheel. Their concept map comes from the terminology demo
+  server: the Query `omop_conceptmap` reads the Athena concept map
+  pinned in the example (release 2026.11.16.1) straight from
+  `https://fhir4ds-terminology-demo-server.hf.space`, and keeps a small
+  supplement from the dataset's own ConceptMap for the few codes the
+  server does not map. The OMOP examples therefore need that server to be
+  reachable from the page; when it is not, that Query fails and the notice
+  names it and the file. The medications example gains concept ids
+  for the immunization codes the dataset map did not hold.
+- **A second bundled workspace puts the measure and the OMOP tables over ONE
+  dataset: *Analytics on FHIR Demo*.** *File ▸ Recent Workspaces ▸ Analytics on
+  FHIR Demo* — or `?example=analytics-on-fhir-demo` — opens the CMS125 breast
+  cancer screening measure (its 10 libraries, its Measure, its 32 value sets,
+  its 66 test cases) **and** every OMOP table the mapping produces (the same 14
+  Views and 10 Queries as the OMOP example, `omop_conceptmap` included), over
+  the CMS125 test data the workspace already carries — **nothing is
+  downloaded**. It opens on *MeasureReportPopulations*, the measure's own
+  population counts (66 rows), so the first screen answers without the
+  terminology server; the OMOP tables are in the Views and Queries list and
+  need that server when you open one. On this data they answer 66 `person`, 74
+  `visit_occurrence`, 24 `condition_occurrence`, 10 `procedure_occurrence`, 8
+  `drug_exposure` and 15 `observation` rows, and `device_exposure`,
+  `measurement` and `death` answer 0 rows and say why (this dataset holds no
+  `DeviceUsage` resource, for one).
+- **The CQL Cleanroom ships an OMOP example with every table in it.**
+  *File ▸ Recent Workspaces ▸ OMOP (all tables)* — or
+  `?example=omop-workspace` — opens a workspace whose Views and Queries are the
+  whole OMOP mapping: **14 Views and 10 Queries**, one Query per OMOP table. It
+  opens on **drug_exposure**, so that table's rows are on screen as the example
+  loads. **Its data is fetched at load time, not bundled**: the example declares
+  the same three NDJSON files the Viewing Room's OMOP samples read from the
+  public `fhir4ds/omop-demo` Hugging Face dataset (about 10 MB, 25 patients'
+  Synthea cohort), so the app you download stays small. Everything is read and
+  checked before the workspace changes: one file that cannot be read fails the
+  load, naming its URL, and leaves the previous workspace as it was. The three
+  files are read **once** and the parsed dataset is kept for the session, so
+  opening a table — or loading the example again — downloads nothing. The concept
+  map is the **terminology demo server's** — the same pinned release the Viewing
+  Room's OMOP samples read — and it is copied into the browser's engine **once per
+  session**: every later run reads that copy instead of the 27 MB file, the SQL
+  tab names the table it read, and a line under *How this ran* says so ("Loaded
+  remote source omop_conceptmap (…, 27.0 MB) — reused for this session"). This
+  example needs that server to be reachable: when it is not, `omop_conceptmap`
+  fails and the notice names that Query and the file's URL, and no table quietly
+  answers with a partial map. Neither the data nor the map is ever shipped in the
+  package, in the app bundle, or served next to the app. A table that answers **0
+  rows** now says why, from the dataset's own counts — "This dataset has no
+  Condition resource (0 loaded), so Query condition_occurrence answers no rows." —
+  instead of leaving an empty table unexplained.
+- **A run in flight is the spinner, and nothing else.** While a View or Query
+  is on its way — queued behind the edit delay, waiting for the measure's
+  reports, or executing — the results area shows the app's own spinner, the
+  same one every other section of both apps loads with: no sentence and no
+  dashed box around it. It is the run's own state, not a delay, so a switch
+  whose answer takes a fraction of a second shows it too, and the results
+  region's height does not change when the rows arrive. Switching to another
+  View or Query clears the previous one's rows and never leaves its status line
+  behind: the line under the table is empty until the run settles, and then it
+  names the View or Query that actually ran (or why it could not). *Not run
+  yet.* is kept for the one case it describes: nothing has run and nothing is
+  running.
+- **The OMOP example reads only the concept map it can use, and builds it once.**
+  Every Query used to deduplicate the whole 3.3 M-row concept map (and merge its
+  supplement from the dataset's own ConceptMap) *per run*. The demo now holds the
+  finished, deduplicated map as a table in the browser's engine, built by the first
+  run that needs it and read by every run after: a table answers in a fraction of a
+  second instead of 17–37 s, and the row counts are unchanged (1,461 / 25 / 1,284 …).
+  Each table's join also names the code **systems** it can match — `drug_exposure`
+  RxNorm and CVX, `measurement`/`observation` LOINC and SNOMED, `condition_occurrence`
+  SNOMED, ICD-10-CM and ICD-10, and so on — never a code filter, so any code in those
+  systems still resolves dynamically from the map. The systems are derived from each
+  Query and its source View, and the derivation is stated beside the generator.
+  *How this ran* names what was built and what was reused.
+- **Room for the code or the rows, in both apps.** The boundary between the
+  code editor and the output is draggable, and the arrow keys move it when it
+  has focus. A canvas with many Views and Queries wraps its tabs onto further
+  rows instead of scrolling sideways, and a Query's dependency list shows the
+  first five and then **+N more**, which expands the rest. The CQL
+  Cleanroom reports a run the same way as the Viewing Room: errors and
+  warnings are the notice above the table, and **How this ran** is in its
+  SQL tab.
+- **The CQL Cleanroom has the same Views and Queries, in one flat list, in the
+  same pane.** Its left pane lists the workspace's **Views** and **Queries** as
+  two plain lists — no wrapper row per saved document — and any Query may build
+  on any View or Query. Picking a row opens it in the main area, which shows
+  that View or Query and never a second tab strip; renaming happens in the row
+  (and the Queries that depend on it follow), and a removal is refused while
+  something depends on it. The editor is the same shared pane the Viewing Room
+  mounts — same bar, same SQL and JSON tabs, same dependency chips, same
+  Export — so a View is edited in one place in both apps. A View may read the
+  dataset's resources or the MeasureReports the current CQL evaluation
+  produced, so one Query joins "who
+  is in the gap" (the measure's output) with "why" (their resources). A View
+  that needs reports when none exist says so — evaluate the measure and it runs
+  by itself; reports older than the edited CQL are flagged as stale; the
+  dataset's own table names are refused rather than shadowed.
+- **Results appear in one place in the CQL Cleanroom.** The console at the
+  bottom is the only output surface, in four tabs: **Results** shows the rows
+  of the last run — the CQL evaluation or a View/Query, with the notice above
+  the table and the run's status line under it — **SQL** shows the SQL that
+  produced those rows (the CQL translation, or a View or Query run's generated
+  statements) **and**, under it, *How this ran*: the three steps, exactly as
+  the Viewing Room shows them in the same place. **CQL** and **AST** are
+  unchanged. Every View now has this one editor and this one output: there is
+  no separate editor and results area per View any more. A load settles on one
+  result: while a View or Query is queued or running — including while it waits
+  for the measure's reports — the console shows that View or Query, so the
+  measure's own table never appears first and is replaced a moment later. And
+  the editor tab above it is named after the View or Query you are looking at,
+  following a rename and a switch between them.
+- **What a View reads is a choice in the View.** Its **Reads** control lists
+  every resource type the loaded data holds, with how many there are, plus one
+  **MeasureReport** choice; picking one makes the View read it (the Viewing
+  Room's Browse tab also keeps a Resources index above its tree). MeasureReport
+  is one thing, not two: it reads the CQL evaluation's reports when the session
+  has them, and the dataset's own MeasureReport resources only when the CQL
+  output is absent — and the choice says which source it will use.
+- **Cached generation.** A part whose input did not change is not regenerated:
+  edit one View's `where` clause and only that View is generated again. The
+  run report says what was reused and what was regenerated, and every View is
+  still confirmed present in the engine before a Query runs. The cache key
+  covers the wheel version and the engine, so a new engine or a new wheel can
+  never be served a stale statement.
+- **Three browser demos that shipped broken in 0.0.27 are fixed.** The CQL
+  Clinic, the Viewing Room and the CQL Cleanroom on fhir4ds.com asked for a
+  wheel filename that the deployed snapshot did not contain, so every visit
+  ended in `zipfile.BadZipFile: File is not a zip file`. The apps are now
+  rebuilt together with the wheel, and a check reads the committed snapshots
+  and refuses one whose worker references a wheel that is not present, or an
+  app snapshot whose wheel does not contain the shared Views-and-Queries pane.
+
+### What changed for you in this release
+
+Three things are worth knowing before you open the apps, because two of them are
+a capability change and not an addition:
+
+- **The ViewDefinition form editor is retired.** A View — including
+  `MeasureReportPopulations` — is now edited as JSON in the shared pane (the
+  **SQL | JSON** switch), in both apps. The Raw ⇄ Form button, the guarded flip
+  and the per-column form rows are gone; the JSON is the View. Validation is the
+  same as before: an edit that is not a readable View stays in the editor with
+  the reason until it is fixed or explicitly discarded.
+- **A View or Query run shows at most 5,000 rows.** The table says so in a
+  warning row above the rows (`Showing the first 5000 rows; the result is
+  larger.`) and the run's status line counts what is shown. Nothing is
+  re-queried or paged in the background, and a CQL evaluation's own console
+  still pages as it did.
+- **The CQL Cleanroom's canvas IS the Viewing Room's right pane.** It is one
+  shared surface, not two look-alikes: the same editor for SQL and JSON, the same
+  dependency chips and picker, the same results table, SQL tab with *How this
+  ran*, and the same one-line status. What differs is only where you pick a View
+  or Query — tabs at the top of the pane in the Viewing Room, two flat lists in
+  the Cleanroom's left drawer — and the Cleanroom's own per-View
+  *Reads* choice (dataset or MeasureReports).
+
+### Upgrading a saved CQL Cleanroom workspace
+
+A saved workspace used to hold one or more saved Views-and-Queries documents.
+It now holds **one**: opening an older workspace folds its saved ViewDefinitions
+into Views of the one set (a View that is already there is reused, not
+duplicated) and combines several saved documents when their names allow it —
+names are the table names a Query reads, so two documents that use the same name
+cannot be combined.
+
+When documents cannot be combined, **the first is kept and the others are kept
+aside for you — dropped from the canvas, but not deleted.** The drawer says
+which ones, once, with a *Dismiss* button and, under *Show the kept-aside View
+or Query*, each one's JSON verbatim and a *Copy* button, so you can paste it
+back as a View or Query at any time. A document that no longer parses, and an
+entry that is not a View at all, are kept aside the same way. The kept-aside
+documents are part of the workspace: they survive reloads, an autosave never
+removes them, and an exported workspace zip carries them. The workspace format
+version is 9.
+
+The disclosure also appears once in the status bar, at the bottom of the app, so
+it is not only in the Views drawer: a user who works in the CQL editor sees that
+something was set aside, and where.
+
+### Python additions
+
+- `fhir4ds.sqlquery.plan_sqlquery_parts(library, dependencies, *, parts,
+  source_table=...)` plans part of a SQLQuery Library — the top-level
+  `relatedArtifact` entries by index and/or the `"query"` — with the same
+  parsing, validation, cycle detection and typed errors as `plan_sqlquery`. It
+  returns `{"views": [...], "sql": ..., "lint": ...}`; each view carries
+  `label`, `resource`, `sql`, `create_sql`, `drop_sql` and `columns_sql`.
+  `plan_sqlquery` now returns the same structured `views[]` beside `ddl`.
+- `SQLQueryMaterializationError.for_view(label, resource, cause)` is the one
+  error format for a failed `CREATE VIEW`; it names the label and the canonical.
+
+### Breaking changes
+
+- **A Library whose `relatedArtifact` entries repeat a `label` is now rejected**
+  with `SQLQueryValidationError` (naming the label and both indexes). Earlier
+  versions accepted it and silently let the last view replace the first.
+  Uniqueness is per Library; a nested SQLView may reuse an outer label. If you
+  relied on the old behaviour, give each view its own label.
+
+### Not in this release
+
+- Parameters are not accepted in the browser apps' Views and Queries (a typed
+  rejection); desktop `SQLQueryRunner` parameter binding is unchanged.
+- An exported Bundle is not accepted directly by the desktop one-liner
+  `fhir4ds.run_sql(conn, bundle)`: load the entry Library and pass it with a
+  resolver for its dependencies, which works today.
+- At a window height of about 720 px the CQL Cleanroom's code-and-results area
+  is tight: its code editor and results sit at their minimum sizes until you
+  drag the console away or make the window taller.
+
+### Known issues
+
+- When the document is not a set of Views and Queries (for example, pasted text
+  that is neither a View nor a compose document), the notice above the table
+  names the View or Query of the previous run in its heading. The message
+  itself is correct.
+- In the Viewing Room the tab strip does not move with the arrow
+  keys; use Tab. (In the CQL Cleanroom the Views and Queries are a list: the
+  arrow keys move between them.)
+- After *Add Query…*, keyboard focus returns to the `+` button rather than to
+  the new View or Query.
+
+### Conformance
+
+Official conformance **3377/3384** — ViewDefinition 144/144, FHIRPath
+1038/1038, CQL 2036/2043 (the seven documented pre-existing cells), DQM
+qi-core-2025 **47/47**, DQM us-core-2025 **74/74**, OMOP 38/38.
+
 ## Version 0.0.27
 *November 2026*
 

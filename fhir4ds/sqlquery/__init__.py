@@ -50,11 +50,18 @@ from .types import (
 )
 from .parser import parse_library, parse_sqlquery, parse_sqlview
 from .validator import validate_sql_library, select_best_content
-from .runner import SQLQueryRunner, DependencyResolver
+from .runner import (
+    SQLQueryRunner,
+    DependencyResolver,
+    SQLQueryPlan,
+    PlannedView,
+    plan_sqlquery,
+    plan_sqlquery_parts,
+)
 from .dispatch import run_sql, SQLDispatchError
 from .lint import lint_sql_body, LintWarning
 
-__version__ = "0.0.27"
+__version__ = "0.0.28"
 
 __all__ = [
     # Version
@@ -67,6 +74,10 @@ __all__ = [
     "select_best_content",
     "SQLQueryRunner",
     "DependencyResolver",
+    "SQLQueryPlan",
+    "PlannedView",
+    "plan_sqlquery",
+    "plan_sqlquery_parts",
     # Single-dispatch entry point + static lint
     "run_sql",
     "SQLDispatchError",

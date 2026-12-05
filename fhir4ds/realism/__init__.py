@@ -41,7 +41,7 @@ from .corrupt import (
     inject_duplicates,
 )
 
-__version__ = "0.0.27"
+__version__ = "0.0.28"
 
 __all__ = [
     "__version__",

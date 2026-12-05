@@ -114,12 +114,12 @@ test.describe("nav rail + panel", () => {
     page,
   }) => {
     await bootReady(page);
-    // REORG 6d: every measure seeds one derived ViewDefinition, so
-    // Views is clickable out of the box.
+    // REORG 6d / R29: every measure seeds one derived View, so the drawer's Views
+    // list is clickable out of the box — its rows are the workspace's Views and Queries.
     await page.click("[data-testid=nav-toggle-views]");
-    const viewItem = page.locator("[data-testid^=nav-item-view-]").first();
+    const viewItem = page.locator('[data-testid^="sqlquery-tab-view-"]').first();
     await expect(viewItem).toBeVisible();
-    await expect(viewItem).toContainText("View 1");
+    await expect(viewItem).toContainText("reports");
 
     // Expected Results: one item per measure — listed even with zero
     // authored expectations (empty-but-present), showing the patient

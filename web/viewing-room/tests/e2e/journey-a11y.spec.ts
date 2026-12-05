@@ -17,10 +17,10 @@ test("journey: keyboard navigation reaches every control and tabs cycle with arr
   await expect(page.locator("#vr-tab-sql")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("sql-view")).toBeVisible();
 
-  // Splitter: keyboard resize changes the left pane width.
+  // Splitter (the left | right one): keyboard resize changes the left pane width.
   const pane = page.locator(".pane-resources");
   const before = await pane.boundingBox();
-  await page.locator(".splitter").focus();
+  await page.locator('.splitter[aria-orientation="vertical"]').focus();
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("ArrowLeft");
   await page.waitForTimeout(300);

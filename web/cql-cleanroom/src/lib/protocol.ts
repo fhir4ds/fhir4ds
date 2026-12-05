@@ -12,6 +12,9 @@
 // Envelope shapes (mirror of Python envelopes.py)
 // ---------------------------------------------------------------------------
 
+import type { ComposeDocument } from "../../../shared/compose/composeDocument";
+import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
+import { composeTargetOfNode, readNodeTarget, type ComposeTarget, type NodeTarget } from "../../../shared/compose/composeSteps";
 export const ENVELOPE_SCHEMA = 1;
 
 export type Severity = "error" | "warning" | "info";
@@ -248,6 +251,26 @@ export interface FlattenViewResult extends EnvelopeBase {
   rows: Array<Record<string, unknown>>;
 }
 
+/**
+ * Result of a SQLQuery composition: the three reported steps (Generate,
+ * Create, Execute) with the cache report. `steps`/`cache` come from the
+ * shared reducer; `reports` says whether the MeasureReports a view needed
+ * were there and whether they are older than the CQL.
+ */
+export interface ComposeSqlQueryResult extends ComposeStepsEnvelope {
+  reports?: { missing: boolean; stale: boolean; evaluated_at?: string };
+}
+
+/** Whether the installed wheel can compose (probed once at boot). */
+export interface ComposeCapability {
+  ok: boolean;
+  reason: string | null;
+}
+
+export type StopAfter = "generate" | "create" | "execute";
+export type { ComposeTarget, NodeTarget };
+export { composeTargetOfNode, readNodeTarget };
+
 /** Default MeasureReport flatten ViewDefinition (capability twin). */
 export const DEFAULT_MEASURE_REPORT_VIEW: Record<string, unknown> = {
   resource: "MeasureReport",
@@ -397,10 +420,95 @@ export type WorkerRequest =
       type: "flatten_view";
       view_definition: Record<string, unknown>;
       resources: Array<Record<string, unknown>>;
+    }
+  | {
+      /** SQLQuery composition run up to `stop_after` (feature plan §6.2).
+       * `measure_reports` are the session's MeasureReports (the CQL output)
+       * with their provenance — both null when the measure was never
+       * evaluated; views sourced `dataset` read the loaded dataset table
+       * instead. The worker checks the shape (`readMeasureReportsRequest`). */
+      id: number;
+      type: "compose_sqlquery";
+      compose: ComposeDocument;
+      stop_after: StopAfter;
+      /** The node that runs — the tab the user is on, by index in `compose.nodes` (Amendment 4); checked at the worker boundary. */
+      target: NodeTarget;
+      composition_id: string;
+      measure_reports: MeasureReportsRequest;
+      /**
+       * The workspace's loaded resources, when the node's Views read the DATASET.
+       *
+       * The Cleanroom stages `resources` from this — the same table an evaluation stages. It rides the
+       * request only when a View of the plan reads `dataset`: a run over MeasureReports sends nothing.
+       * (Without it a dataset View ran against a table no request had ever created: the OMOP example,
+       * which has no CQL library to evaluate and therefore no evaluation to stage its data, answered
+       * 0 rows for every View and every Query.)
+       */
+      dataset?: DatasetSpec | null;
+      /**
+       * Identity of the SESSION the run belongs to (the app's token: it changes when the workspace or its
+       * data changes). The worker drops the tables holding remote files when it changes, so one
+       * workspace's copy of a remote source never answers another's question (owner, 2026-12-04).
+       */
+      remote_session?: string | null;
     };
 
+/** What a compose request says about the session's MeasureReports (what the pane sends). */
+export interface MeasureReportsRequest {
+  /** The CQL's output — an array once the measure was evaluated, null before. */
+  reports: Array<Record<string, unknown>> | null;
+  /** Where those reports came from; null when the measure was never evaluated. */
+  provenance: ReportsProvenance | null;
+}
+
+/**
+ * The same, once checked: the reports and their provenance are either both
+ * there (the measure was evaluated and these are ITS reports) or both null
+ * (it never was).
+ */
+export type SessionMeasureReports =
+  | { reports: null; provenance: null }
+  | { reports: Array<Record<string, unknown>>; provenance: ReportsProvenance };
+
+/**
+ * `measure_reports` of a compose request, as the worker accepts it — or a
+ * sentence naming what is wrong with it. The worker receives structured-
+ * cloned data, so this is the boundary where the protocol's shape is
+ * actually enforced: a request that is not this shape is a typed
+ * diagnostic of the run (never a TypeError in the worker, and never an
+ * empty reports table staged in place of a malformed request).
+ */
+export function readMeasureReportsRequest(value: unknown): SessionMeasureReports | string {
+  const problem = (detail: string) =>
+    `measure_reports must be { reports, provenance }: the session's MeasureReports (reports, an array) with where they came from (provenance { evaluated_at, stale }), or both null when the measure was never evaluated — ${detail}.`;
+  const shown = JSON.stringify(value) ?? String(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return problem(`got ${shown}`);
+  const { reports, provenance } = value as { reports?: unknown; provenance?: unknown };
+  if (provenance === null) {
+    if (reports !== null) return problem("provenance is null but reports is not (reports without an evaluation are not the session's)");
+    return { reports: null, provenance: null };
+  }
+  if (
+    typeof provenance !== "object" ||
+    Array.isArray(provenance) ||
+    typeof (provenance as ReportsProvenance).evaluated_at !== "string" ||
+    typeof (provenance as ReportsProvenance).stale !== "boolean"
+  ) {
+    return problem(`provenance must be { evaluated_at, stale } or null; got ${JSON.stringify(provenance) ?? String(provenance)}`);
+  }
+  if (!Array.isArray(reports)) return problem("provenance is present but reports is not an array (the evaluation's reports are missing)");
+  return { reports, provenance: provenance as ReportsProvenance };
+}
+
+export interface ReportsProvenance {
+  /** When the evaluation that produced these reports ran (ISO). */
+  evaluated_at: string;
+  /** The CQL or the dataset changed since that evaluation. */
+  stale: boolean;
+}
+
 export type WorkerResponse =
-  | { id: number; type: "boot"; ok: boolean; wheelVersion?: string; error?: string; bootMs?: number }
+  | { id: number; type: "boot"; ok: boolean; wheelVersion?: string; error?: string; bootMs?: number; capabilities?: { compose: ComposeCapability } }
   | { id: number; type: string; ok: false; error: string }
   | ({ id: number; type: string; ok: true } & Record<string, unknown>);
 

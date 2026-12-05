@@ -1,3 +1,5 @@
+@import "../../compose-ui/src/compose-ui.css";
+
 :root {
   color-scheme: dark;
   --bg: #0d1117;
@@ -199,115 +201,6 @@ body,
   min-height: 0;
 }
 
-/* ---------- output ---------- */
-.output-tabs {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.output-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 8px;
-}
-
-.table-wrap {
-  overflow: auto;
-  max-height: 100%;
-}
-
-table.results {
-  border-collapse: collapse;
-  font-size: 13px;
-  font-family: ui-monospace, "Cascadia Code", monospace;
-  width: 100%;
-}
-
-table.results th,
-table.results td {
-  border: 1px solid var(--border);
-  padding: 4px 10px;
-  text-align: left;
-  vertical-align: top;
-  white-space: nowrap;
-}
-
-table.results th {
-  background: var(--bg-panel);
-  position: sticky;
-  top: 0;
-  z-index: 1;
-}
-
-table.results td .null-chip {
-  display: inline-block;
-  background: var(--null-chip);
-  color: #fff;
-  border-radius: 8px;
-  font-size: 10px;
-  padding: 1px 8px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-table.results td .json-cell {
-  white-space: pre-wrap;
-  color: var(--accent);
-}
-
-.row-count {
-  color: var(--text-muted);
-  font-size: 12px;
-  padding: 4px 2px;
-}
-
-.empty-hint {
-  color: var(--text-muted);
-  font-size: 13px;
-  padding: 16px;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
-  margin: 8px;
-}
-
-/* ---------- SQL tab ---------- */
-pre.sql-view {
-  margin: 0;
-  padding: 12px;
-  font-family: ui-monospace, "Cascadia Code", monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--text);
-}
-
-/* ---------- diagnostics ---------- */
-.diagnostic-card {
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--err);
-  border-radius: 6px;
-  padding: 10px 12px;
-  margin-bottom: 8px;
-  background: var(--bg-elevated);
-}
-
-.diagnostic-card .diag-code {
-  font-family: ui-monospace, monospace;
-  font-size: 11px;
-  color: var(--err);
-}
-
-.diagnostic-card .diag-message {
-  margin-top: 4px;
-  font-size: 13px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 /* ---------- boot overlay ---------- */
 .boot-overlay {
   position: fixed;
@@ -410,6 +303,71 @@ select:focus-visible,
   overflow: hidden;
 }
 
+/* R31: the Resources index — one row per type present in the loaded data. */
+.resource-index {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 10px 6px;
+}
+
+.resource-index-title {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.resource-index-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+button.resource-index-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: none;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+button.resource-index-row:hover,
+button.resource-index-row:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.resource-index-row.highlighted {
+  border-color: var(--accent);
+}
+
+.resource-index-count {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .resource-viewer-tools {
   display: flex;
   align-items: center;
@@ -447,12 +405,6 @@ select:focus-visible,
   overflow: auto;
   padding: 10px;
   font-size: 12px;
-}
-
-.resource-viewer-summary {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-bottom: 8px;
 }
 
 .resource-viewer-tree {

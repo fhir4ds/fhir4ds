@@ -21,6 +21,7 @@ export function EditorTabs({
   tabs,
   activeId,
   labels,
+  titles,
   onSelect,
   onClose,
 }: {
@@ -28,6 +29,8 @@ export function EditorTabs({
   activeId: string | null;
   /** TabId → display label (resolved by the owner from workspace state). */
   labels: Record<string, string>;
+  /** TabId → tooltip/accessible description, when it says more than the label (a View or Query tab names its kind). */
+  titles?: Record<string, string>;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
 }) {
@@ -36,6 +39,7 @@ export function EditorTabs({
     <div className="editor-tabs" data-testid="editor-tabs" role="tablist">
       {tabs.map((t) => {
         const testId = `editor-tab-${t.kind}-${t.resourceId}`;
+        const name = labels[t.id] ?? t.id;
         return (
           <div
             key={t.id}
@@ -46,19 +50,20 @@ export function EditorTabs({
               className="editor-tab-btn"
               role="tab"
               aria-selected={t.id === activeId}
-              title={labels[t.id] ?? t.id}
+              title={titles?.[t.id] ?? name}
+              aria-label={titles?.[t.id]}
               onClick={() => onSelect(t.id)}
             >
               <span className="editor-tab-glyph" aria-hidden>
                 {KIND_GLYPH[t.kind] ?? "•"}
               </span>
-              <span className="editor-tab-label">{labels[t.id] ?? t.resourceId}</span>
+              <span className="editor-tab-label">{name}</span>
             </button>
             <button
               className="editor-tab-close"
               data-testid={`editor-tab-close-${t.kind}-${t.resourceId}`}
               title="close tab"
-              aria-label={`close ${labels[t.id] ?? t.id}`}
+              aria-label={`close ${name}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onClose(t.id);

@@ -1,0 +1,103 @@
+{
+  "compose": 1,
+  "name": "Breast cancer screening evidence",
+  "description": "The same 66 patients the CQL Cleanroom's CMS125 example measures. Five ViewDefinitions turn Patient, Encounter, Condition, Procedure and Observation resources into tables; one SQLQuery joins them so every patient's screening evidence sits on one row.",
+  "sql": "-- One row per patient: the evidence the CMS125 measure reasons over.\n-- Each name in FROM is a ViewDefinition (see its tab): fhir4ds renders it\n-- to a CREATE VIEW statement, and this SQL runs over the result.\nSELECT\n    right(p.patient_id, 6)                                      AS patient,\n    p.birth_date,\n    (SELECT count(*) FROM encounters e\n      WHERE e.patient_ref = p.patient_ref)                        AS visits,\n    (SELECT count(*) FROM conditions c\n      WHERE c.patient_ref = p.patient_ref)                        AS conditions,\n    (SELECT max(o.performed) FROM observations o\n      WHERE o.patient_ref = p.patient_ref\n        AND o.code = '24604-1')                                   AS last_mammogram,\n    EXISTS (FROM procedures pr\n      WHERE pr.patient_ref = p.patient_ref\n        AND pr.code IN ('0HTU0ZZ', '0HTT0ZZ', '14693006'))         AS mastectomy\nFROM patients p\nORDER BY last_mammogram NULLS LAST, p.family\n",
+  "views": [
+    {
+      "label": "patients",
+      "resource": "https://example.org/ViewDefinition/patients",
+      "viewDefinition": {
+        "name": "patients",
+        "resource": "Patient",
+        "select": [
+          {
+            "column": [
+              { "name": "patient_id", "path": "id", "type": "string" },
+              { "name": "patient_ref", "path": "'Patient/' + id", "type": "string" },
+              { "name": "family", "path": "name.first().family", "type": "string" },
+              { "name": "given", "path": "name.first().given.first()", "type": "string" },
+              { "name": "birth_date", "path": "birthDate", "type": "date" },
+              { "name": "gender", "path": "gender", "type": "string" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "encounters",
+      "resource": "https://example.org/ViewDefinition/encounters",
+      "viewDefinition": {
+        "name": "encounters",
+        "resource": "Encounter",
+        "select": [
+          {
+            "column": [
+              { "name": "encounter_id", "path": "id", "type": "string" },
+              { "name": "patient_ref", "path": "subject.reference", "type": "string" },
+              { "name": "class", "path": "class.code", "type": "string" },
+              { "name": "type_code", "path": "type.first().coding.first().code", "type": "string" },
+              { "name": "type_display", "path": "type.first().coding.first().display", "type": "string" },
+              { "name": "started", "path": "period.start", "type": "dateTime" },
+              { "name": "ended", "path": "period.end", "type": "dateTime" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "conditions",
+      "resource": "https://example.org/ViewDefinition/conditions",
+      "viewDefinition": {
+        "name": "conditions",
+        "resource": "Condition",
+        "select": [
+          {
+            "column": [
+              { "name": "patient_ref", "path": "subject.reference", "type": "string" },
+              { "name": "code", "path": "code.coding.first().code", "type": "string" },
+              { "name": "display", "path": "code.coding.first().display", "type": "string" },
+              { "name": "onset", "path": "onsetDateTime", "type": "dateTime" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "procedures",
+      "resource": "https://example.org/ViewDefinition/procedures",
+      "viewDefinition": {
+        "name": "procedures",
+        "resource": "Procedure",
+        "select": [
+          {
+            "column": [
+              { "name": "patient_ref", "path": "subject.reference", "type": "string" },
+              { "name": "code", "path": "code.coding.first().code", "type": "string" },
+              { "name": "display", "path": "code.coding.first().display", "type": "string" },
+              { "name": "performed", "path": "performedPeriod.start", "type": "dateTime" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "observations",
+      "resource": "https://example.org/ViewDefinition/observations",
+      "viewDefinition": {
+        "name": "observations",
+        "resource": "Observation",
+        "select": [
+          {
+            "column": [
+              { "name": "patient_ref", "path": "subject.reference", "type": "string" },
+              { "name": "code", "path": "code.coding.first().code", "type": "string" },
+              { "name": "system", "path": "code.coding.first().system", "type": "string" },
+              { "name": "performed", "path": "effectivePeriod.start", "type": "dateTime" }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

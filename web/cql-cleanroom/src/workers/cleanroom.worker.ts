@@ -20,16 +20,52 @@ declare const __FHIR4DS_WHEEL_NAME__: string;
 declare const __FHIR4DS_WHEEL_HASH__: string;
 
 import type {
+  ComposeSqlQueryResult,
   DatasetSpec,
+  StopAfter,
   WorkerRequest,
   WorkerResponse,
 } from "../lib/protocol";
-import { runSqlOnDuckDB, initDuckDB } from "../lib/executor";
+import { readMeasureReportsRequest, type MeasureReportsRequest } from "../lib/protocol";
+import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
+import { composeNodeDependencies, composeNodeLibrary, validateComposeDocument, type ComposeDocument, type ComposeRemoteSource } from "../../../shared/compose/composeDocument";
+import { ComposeCache } from "../../../shared/compose/composeCache";
+import { serialQueue } from "../../../shared/compose/serialQueue";
+import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
+import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget } from "../../../shared/compose/composeSteps";
+import { readNodeTarget } from "../lib/protocol";
+import { COMPOSE_REPORTS_TABLE, DATASET_TABLE, MISSING_REPORTS_CODE, MISSING_REPORTS_SENTENCE, NODE_ROW_CAP, composeSourcePlan } from "../lib/composeRun";
 
 const PYODIDE_CDN = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 
 let pyodide: any = null;
 let booted = false;
+/** fhir4ds.__version__ of the installed wheel, read once at boot. */
+let wheelVersion = "";
+/**
+ * The composition cache: generated SQL per view block and per query, per
+ * wheel + engine generation. Owned by THIS worker; dies with it; never
+ * persisted (feature plan §6.6 f).
+ */
+const composeCache = new ComposeCache();
+/**
+ * Remote files materialised into a TABLE in this session (owner, 2026-12-04: the concept map was re-read
+ * on every run — 27 MB per run for the map, because `read_parquet(url)` in a view is a LAZY read). The
+ * table is created once per (url, release, md5) and reused by every later run; a DIFFERENT session (the
+ * app's `remote_session`, bumped when the workspace/dataset changes) drops them, so one workspace's copy
+ * never answers another's question.
+ */
+const remoteSourceTables = new Map<string, { table: string; rows: number }>();
+let remoteSourceSession: string | null = null;
+/**
+ * The plan views this session holds as plain TABLES (owner, 2026-12-04: "precompute the remote map
+ * ONCE, not per query"). `signature` is what the row depends on — its SQL and its dependencies' SQL —
+ * so an edited ViewDefinition rebuilds instead of answering stale rows; a new session drops them all.
+ */
+const sessionTableViewTables = new Map<string, { signature: string; rows: number }>();
+
+/** The tables THIS APP owns, by name: a plan view may never be held under one of them. */
+const APP_OWNED_TABLES = new Set([DATASET_TABLE, COMPOSE_REPORTS_TABLE]);
 let bootFailed: string | null = null; // REV-C1-001: last boot error; cleared on retry
 // Early capability calls WAIT for boot instead of racing it: pyodide
 // sync runPython during an in-flight runPythonAsync crashes natively.
@@ -46,8 +82,15 @@ async function waitForBoot(): Promise<void> {
   await new Promise<void>((resolve) => bootWaiters.push(resolve));
 }
 
-self.onmessage = async (e: MessageEvent) => {
-  const msg = e.data as WorkerRequest;
+// COMPOSE requests are served one at a time, in arrival order (the viewing room's
+// rule, `web/shared/compose/serialQueue.ts`): a compose run awaits the engine between
+// statements, so two overlapping runs would interleave their staging — a
+// `CREATE OR REPLACE` of the reports table landing between another run's INSERTs
+// doubles its rows. Nothing is cancelled; a request that throws releases the queue.
+// Every OTHER request keeps its own turn (a long CQL evaluation must not hold
+// a schema lookup or a parse behind it).
+const composeServing = serialQueue();
+const serve = async (msg: WorkerRequest): Promise<void> => {
   try {
     const resp = await route(msg);
     self.postMessage(resp);
@@ -59,6 +102,14 @@ self.onmessage = async (e: MessageEvent) => {
       error: err instanceof Error ? err.message : String(err),
     } satisfies WorkerResponse);
   }
+};
+self.onmessage = (e: MessageEvent) => {
+  const msg = e.data as WorkerRequest;
+  if (msg.type === "compose_sqlquery") {
+    void composeServing(() => serve(msg));
+    return;
+  }
+  void serve(msg);
 };
 
 async function route(msg: WorkerRequest): Promise<WorkerResponse> {
@@ -162,6 +213,34 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
         msg.resources,
       );
       return { id: msg.id, type: msg.type, ok: true, envelope: resultJson } as WorkerResponse;
+    }
+    case "compose_sqlquery": {
+      // SQLQuery composition as three reported steps: GENERATE in Pyodide
+      // (text only), CREATE on duckdb-wasm (the dataset's `resources` table
+      // and a table staged from the session's MeasureReports), EXECUTE.
+      // The target is checked here, at the worker boundary, against the document it runs.
+      const target = readNodeTarget(msg.target, msg.compose.nodes.length);
+      if (typeof target === "string") {
+        return {
+          id: msg.id,
+          type: msg.type,
+          ok: true,
+          envelope: JSON.stringify(
+            composeFailure({
+              stop_after: msg.stop_after,
+              wheel: wheelTag(),
+              engine_generation: engineGeneration(),
+              error_type: "ComposeRequestInvalid",
+              code: "compose_request_invalid",
+              message: target,
+              target: { kind: "view", index: 0 },
+              target_label: msg.compose.nodes[msg.compose.nodes.length - 1]?.label ?? "",
+            }),
+          ),
+        } as WorkerResponse;
+      }
+      const envelope = await composeAndRun(msg.compose, msg.measure_reports, msg.stop_after, msg.composition_id, target, msg.dataset ?? null, msg.remote_session ?? null);
+      return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
     }
     case "evaluate_snippet":
       // Console selection run: append the snippet as a hidden define,
@@ -481,7 +560,15 @@ json.dumps(_r.to_dict())
   return { id: msg.id, type: msg.type, ok: true, envelope: envelopeJson } as WorkerResponse;
 }
 
+/**
+ * The dataset last staged into `resources` — its exact JSON. Staging 2,772 resources as one giant INSERT is
+ * seconds of DuckDB-WASM work, and every run that reads the dataset used to repeat it: the table it fills
+ * is the same table, with the same rows (owner's "under 1 second": this was most of what was left).
+ */
+let stagedDataset: string | null = null;
+
 async function loadIntoDuckDB(ds: DatasetSpec): Promise<void> {
+  const signature = JSON.stringify(ds);
   const rows: Array<{ patient_ref: string | null; resourceType: string; id: string | null; resource: unknown }> = [];
   for (const r of ds.resources ?? []) {
     const rt = typeof (r as any).resourceType === "string" ? (r as any).resourceType : null;
@@ -506,6 +593,10 @@ async function loadIntoDuckDB(ds: DatasetSpec): Promise<void> {
     });
   }
   await initDuckDB();
+  // The SAME dataset is already in the table: staging it again would re-write identical rows (and re-seed
+  // the same ValueSets). A different dataset — or a page's first load — stages in full.
+  if (stagedDataset === signature) return;
+  stagedDataset = signature;
   if (rows.length) {
     // Fresh dataset per load: clear prior rows so runs are deterministic.
     const stmts = [
@@ -615,6 +706,311 @@ except Exception as exc:
 json.dumps(result)
 `);
   return JSON.parse(out) as ViewSqlResult;
+}
+
+
+/** Hand a Python snippet plus its globals to Pyodide; returns its last expression. */
+const runPython: RunPython = (code, globals) => {
+  for (const [key, value] of Object.entries(globals)) pyodide.globals.set(key, value);
+  return pyodide.runPython(code) as string;
+};
+
+/** DuckDB-WASM as the composition engine sees it: apply, probe, query — each throws on failure. */
+const composeEngine: ComposeEngine = {
+  async exec(sql: string): Promise<void> {
+    await runSqlOnDuckDBRaw(sql);
+  },
+  async probeColumns(sql: string): Promise<string[]> {
+    const probe = (await runSqlOnDuckDBRaw(sql)) as { schema: { fields: Array<{ name: string }> } };
+    return probe.schema.fields.map((f) => f.name);
+  },
+  async query(sql: string) {
+    // The cap is the ENGINE's, not the app's: a result is materialized as ONE JSON string, and the OMOP
+    // example's concept-map node (3.3 million rows) is larger than V8 can hold — the worker failed with
+    // "Invalid string length" before the app could cap anything. ONE row past the cap is fetched so the
+    // app can still tell "exactly the cap" from "more than the cap" and say which it is.
+    const capped = `SELECT * FROM (\n${sql.trim().replace(/;\s*$/, "")}\n) AS _compose_capped LIMIT ${NODE_ROW_CAP + 1}`;
+    const result = (await runSqlOnDuckDBRaw(capped)) as {
+      schema: { fields: Array<{ name: string }> };
+      toArray: () => Promise<Array<Record<string, unknown>>>;
+    };
+    const columns = result.schema.fields.map((f) => f.name);
+    const rowsRaw = await result.toArray();
+    return {
+      columns,
+      rows: rowsRaw.map((row) => {
+        const out: Record<string, unknown> = {};
+        for (const c of columns) out[c] = row[c] === undefined ? null : row[c];
+        return JSON.parse(JSON.stringify(out, jsonSafeReplacer)) as Record<string, unknown>;
+      }),
+    };
+  },
+};
+
+function wheelTag(): string {
+  return `${__FHIR4DS_WHEEL_HASH__}‖${wheelVersion}`;
+}
+
+/** The table that holds one remote file for this session: deterministic, and safe as a bare identifier. */
+export function remoteSourceTableName(url: string): string {
+  let hash = 0;
+  for (let i = 0; i < url.length; i += 1) hash = (Math.imul(hash, 31) + url.charCodeAt(i)) >>> 0;
+  const base =
+    (url.split("/").pop() ?? "source")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 40) || "source";
+  return `__cr_remote_${base}_${hash.toString(16)}`;
+}
+
+/** Pinned tables are this session's; another session's are dropped before the run reads anything. */
+async function dropRemoteSourceTables(): Promise<void> {
+  if (remoteSourceTables.size === 0) return;
+  await initDuckDB();
+  for (const { table } of remoteSourceTables.values()) {
+    try {
+      await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${table.replace(/"/g, '""')}"`);
+    } catch (err) {
+      // A table we cannot drop is not silently forgotten: it is named, and the map forgets it anyway so
+      // the next run recreates it under the same name (CREATE OR REPLACE), never reads a stale copy.
+      console.warn(`[remote source] could not drop "${table}": ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  remoteSourceTables.clear();
+}
+
+/**
+ * Release ONE held table: the document no longer holds that View or Query, so nothing may answer under the
+ * name. `true` when it was held (and is now gone).
+ */
+async function releaseSessionView(label: string): Promise<boolean> {
+  if (!sessionTableViewTables.has(label)) return false;
+  sessionTableViewTables.delete(label);
+  await initDuckDB();
+  await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${label.replace(/"/g, '""')}"`);
+  return true;
+}
+
+/** Drop every table this session held for a plan view — a new session never reads the old one's copies. */
+async function dropSessionViewTables(): Promise<void> {
+  if (sessionTableViewTables.size === 0) return;
+  await initDuckDB();
+  for (const label of [...sessionTableViewTables.keys()]) {
+    try {
+      await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${label.replace(/"/g, '""')}"`);
+    } catch (err) {
+      console.warn(`[session table] could not drop "${label}": ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  sessionTableViewTables.clear();
+}
+
+/**
+ * Hold one plan view as a plain TABLE for this session (owner, 2026-12-04 — the concept map was
+ * deduplicated and supplement-merged by EVERY query, over 3.3M rows).
+ *
+ * The table's content is the view's own SQL, run ONCE. `signature` covers that SQL plus every planned
+ * dependency's (the reducer folds them in plan order), so a changed ViewDefinition, a new remote
+ * release or a new dataset rebuilds rather than serving a stale answer — the same rule the SQL cache
+ * obeys (a stale hit is a wrong answer, never a speed-up).
+ */
+async function holdSessionView(view: {
+  label: string;
+  sql: string;
+  signature: string;
+}): Promise<{ status: "held" | "reused"; rows: number }> {
+  await initDuckDB();
+  const held = sessionTableViewTables.get(view.label);
+  if (held && held.signature === view.signature) return { status: "reused", rows: held.rows };
+  const label = view.label.replace(/"/g, '""');
+  // A VIEW of the same name from an earlier run cannot coexist with a table — but a table this session
+  // already holds under that name can (its signature changed, so it is rebuilt). Only ask the engine for
+  // a view when we are not the owner of that name.
+  if (!held) await runSqlOnDuckDBRaw(`DROP VIEW IF EXISTS "${label}"`);
+  await runSqlOnDuckDBRaw(`CREATE OR REPLACE TABLE "${label}" AS ${view.sql}`);
+  const counted = (await runSqlOnDuckDBRaw(`SELECT count(*) AS n FROM "${label}"`)) as {
+    toArray: () => Promise<Array<{ n: unknown }>>;
+  };
+  const [row] = await counted.toArray();
+  const rows = Number(row?.n ?? 0);
+  sessionTableViewTables.set(view.label, { signature: view.signature, rows });
+  return { status: "held", rows };
+}
+
+/**
+ * Materialise ONE declared remote file into a table, once per session.
+ *
+ * `read_parquet(url)` in a view is LAZY: DuckDB re-reads the file whenever the view is queried, which for
+ * the OMOP concept map is 27 MB on every run (owner, 2026-12-04: "it is also very slow to execute each
+ * one"). Copying it into a table once turns every later run into an in-memory read.
+ */
+async function materialiseRemoteSource(
+  source: ComposeRemoteSource,
+): Promise<{ table: string; status: "materialised" | "reused"; rows: number }> {
+  await initDuckDB();
+  const key = `${source.url}|${source.release}|${source.md5}`;
+  const known = remoteSourceTables.get(key);
+  if (known) return { table: known.table, status: "reused", rows: known.rows };
+  const table = remoteSourceTableName(source.url);
+  await runSqlOnDuckDBRaw(
+    `CREATE OR REPLACE TABLE "${table.replace(/"/g, '""')}" AS SELECT * FROM read_parquet('${source.url.replace(/'/g, "''")}')`,
+  );
+  const counted = (await runSqlOnDuckDBRaw(`SELECT count(*) AS n FROM "${table.replace(/"/g, '""')}"`)) as {
+    toArray: () => Promise<Array<{ n: unknown }>>;
+  };
+  const [row] = await counted.toArray();
+  const rows = Number(row?.n ?? source.row_count);
+  remoteSourceTables.set(key, { table, rows });
+  return { table, status: "materialised", rows };
+}
+
+/**
+ * Run a composition up to `stop_after` through the shared step runner.
+ *
+ * Two tables exist here, so every ViewDefinition view must SAY which one it
+ * reads (`source`); a view without one is refused before anything runs —
+ * never defaulted. `measureReports` views read a table staged from the
+ * session's MeasureReports: if the measure was never evaluated the run FAILS
+ * ("no MeasureReports in this session") — an empty table is never staged as
+ * success (INV-4). When the reports are older than the CQL, the run succeeds
+ * and the envelope says so (`reports.stale`) for the pane to banner. Stale
+ * reports are a warning; absent ones are a failure.
+ *
+ * The connection is shared with everything else in the Cleanroom: the
+ * composition's views stay in it (inspectable), retired labels are dropped
+ * by the runner, and the dataset table is never touched.
+ */
+async function composeAndRun(
+  doc: ComposeDocument,
+  measureReports: MeasureReportsRequest,
+  stopAfter: StopAfter,
+  compositionId: string,
+  target: NodeTarget,
+  dataset: DatasetSpec | null = null,
+  remoteSession: string | null = null,
+): Promise<ComposeSqlQueryResult> {
+  // The failure envelope names the node that could not run, like a successful one does:
+  // the node's label, or its position when the node is gone — never a blank run line.
+  const node = doc.nodes[target.index];
+  const targetLabel = node ? node.label : `nodes[${target.index}]`;
+  const runnerTarget = composeTargetOfNode(node ?? { kind: "view" });
+  const failure = (error_type: string, code: string, message: string, reports?: { missing: boolean; stale: boolean }) =>
+    composeFailure({ stop_after: stopAfter, wheel: wheelTag(), engine_generation: engineGeneration(), error_type, code, message, reports, target: runnerTarget, target_label: targetLabel });
+
+  const problem = validateComposeDocument(doc);
+  if (problem || !node) return failure("ComposeDocumentInvalid", "compose_invalid", problem ?? `nodes[${target.index}] does not exist`);
+  // The request's own shape is checked here, at the worker boundary: a
+  // malformed `measure_reports` is a typed diagnostic of the run, not a
+  // TypeError in the worker and never an empty reports table.
+  const requested = readMeasureReportsRequest(measureReports);
+  if (typeof requested === "string") return failure("ComposeRequestInvalid", "compose_request_invalid", requested);
+  // Every View of the DOCUMENT must SAY which table it reads (`source`) — the Cleanroom's
+  // source rule, defined once in `composeSourcePlan` (lib/composeRun.ts) and applied here, at the
+  // worker boundary, exactly as the transport that feeds a node to this handler does.
+  const plan = composeSourcePlan(doc, node);
+  if (!plan.ok) return failure("ComposeSourceMissing", "compose_invalid", plan.message);
+  const tables = plan.tables;
+  const deps = composeNodeDependencies(node, doc);
+  const needsReports = plan.readsReports;
+  // A run whose Views read the DATASET stages it here, from the request: the same `resources` table an
+  // evaluation stages. This is the only path that creates it for a workspace that is never evaluated (a
+  // Views-and-Queries-only example), which otherwise answered 0 rows for every View and every Query.
+  const needsDataset = Object.values(tables).includes(DATASET_TABLE);
+  if (needsReports && !requested.provenance) {
+    return failure(
+      "MeasureReportsMissing",
+      MISSING_REPORTS_CODE,
+      // R28: one sentence, shared with the transport — the retired View pane's
+      // "waiting for the measure evaluation" line, made as helpful as it was.
+      MISSING_REPORTS_SENTENCE,
+      { missing: true, stale: false },
+    );
+  }
+
+  await waitForBoot();
+  // A DIFFERENT session (the workspace or its data changed) never reads the previous one's copies.
+  if (remoteSourceSession !== remoteSession) {
+    await dropRemoteSourceTables();
+    await dropSessionViewTables();
+    remoteSourceSession = remoteSession;
+  }
+  const provenance = requested.provenance;
+  // An evaluation's provenance means its reports are the array it produced
+  // (readMeasureReportsRequest); nothing is staged when none is needed.
+  const reports = provenance ? requested.reports : [];
+  const envelope: ComposeSqlQueryResult = await runComposeSteps({
+    stop_after: stopAfter,
+    composition_id: compositionId,
+    target: runnerTarget,
+    document_labels: doc.nodes.map((n) => n.label),
+    library: composeNodeLibrary(node, doc),
+    deps,
+    tables,
+    cache: composeCache,
+    wheelTag: wheelTag(),
+    engine_generation: engineGeneration(),
+    planner: createPlanner(runPython),
+    engine: composeEngine,
+    stage: async () => {
+      if (needsDataset) {
+        await initDuckDB();
+        await loadIntoDuckDB(dataset ?? { resources: [] });
+      }
+      if (!needsReports) return;
+      await initDuckDB();
+      // The reports are data, not SQL: re-staged from the session on every
+      // run that needs them, in batches (one giant VALUES list spikes
+      // DuckDB-WASM parse memory).
+      await runSqlOnDuckDBRaw(`CREATE OR REPLACE TEMP TABLE ${COMPOSE_REPORTS_TABLE} (resource JSON)`);
+      if (reports.length === 0) {
+        await runSqlOnDuckDBRaw(`INSERT INTO ${COMPOSE_REPORTS_TABLE} SELECT NULL WHERE false`);
+        return;
+      }
+      const BATCH = 150;
+      for (let i = 0; i < reports.length; i += BATCH) {
+        const values = reports
+          .slice(i, i + BATCH)
+          .map((r) => `('${JSON.stringify(r).replace(/'/g, "''")}')`)
+          .join(", ");
+        await runSqlOnDuckDBRaw(`INSERT INTO ${COMPOSE_REPORTS_TABLE} VALUES ${values}`);
+      }
+    },
+    lintToDiagnostic: (w) =>
+      ({
+        code: "unsupported_feature",
+        severity: "warning",
+        message: `${w.message} (line ${w.line}: ${w.excerpt})`,
+        detail: `lint:${w.code}`,
+        location: { start_line: w.line, start_column: 0, end_line: w.line },
+      }) as unknown as ComposeSqlQueryResult["diagnostics"][number],
+    // A declared remote file is read ONCE per session into a table, and the run's SQL names that table
+    // (owner, 2026-12-04). The report says which run read it (`envelope.sources` → "How this ran").
+    remote: { declared: doc.sources ?? [], materialise: materialiseRemoteSource },
+    // The session-stable dependencies (a source View over the loaded data, the deduplicated concept map)
+    // are held as tables once and read as tables by every later run. A view that reads the session's
+    // MeasureReports is NEVER held: those change without a session change.
+    session_tables: {
+      // Two rules, both about SESSION IDENTITY — never about speed:
+      //  - a view that reads the session's MeasureReports is never held: those change without a session change;
+      //  - a label the app's own tables own ("resources", the reports table, a remote copy) is never held: the
+      //    plan's own CREATE has to be the thing that refuses that name, loudly, as it always did.
+      reusable: (view) => !view.sql.includes(COMPOSE_REPORTS_TABLE) && !APP_OWNED_TABLES.has(view.label),
+      hold: holdSessionView,
+      held: () => [...sessionTableViewTables.keys()],
+      release: releaseSessionView,
+    },
+    target_name: targetLabel,
+  });
+  if (needsReports && provenance) {
+    envelope.reports = { missing: false, stale: provenance.stale, evaluated_at: provenance.evaluated_at };
+  }
+  return envelope;
+}
+
+/** DuckDB-WASM hands back BigInt for 64-bit integers; JSON has no BigInt. */
+function jsonSafeReplacer(_key: string, value: unknown): unknown {
+  return typeof value === "bigint" ? value.toString() : value;
 }
 
 /** Stage resources into the isolated SO-3 temp table, run VD SQL verbatim. */
@@ -727,7 +1123,9 @@ import fhir4ds
 __wheel_version__ = fhir4ds.__version__
 `);
 
-    const wheelVersion: string = pyodide.runPython("__wheel_version__");
+    wheelVersion = pyodide.runPython("__wheel_version__") as string;
+    // One import per boot: can the INSTALLED wheel compose?
+    const compose = probeComposeCapability(runPython);
 
     // Smoke: every stateless capability imports + the new ones execute.
     pyodide.runPython(`
@@ -752,6 +1150,7 @@ assert _t.ok and any(c["name"] == "valueQuantity" for c in _t.root["children"]),
       ok: true,
       wheelVersion,
       bootMs: Date.now() - t0,
+      capabilities: { compose },
     };
   } catch (err) {
     // REV-C1-001: do NOT mark booted on failure — a retry `boot` message

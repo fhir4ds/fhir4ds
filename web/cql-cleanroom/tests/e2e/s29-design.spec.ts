@@ -89,25 +89,14 @@ test("S29-3: Views row opens the view tab; always-custom raw editor + Form toggl
     .locator(".nav-item", { hasText: "MeasureReportPopulations" })
     .first()
     .click({ timeout: 20000 });
-  const viewPane = page.locator('[data-testid="view-pane"]');
-  await expect(viewPane).toBeVisible({ timeout: 20000 });
-  // Joel 2026-10-31 always-custom: the row opens DIRECTLY in the raw
-  // JSON editor with the imported VD's text; the source switch is gone
-  // and only the Form ⇄ Raw presentation toggle remains.
-  await expect(page.locator('[data-testid="vd-source-toggle"]')).toHaveCount(0);
-  const ed = page.locator('[data-testid="vd-editor"]');
-  await expect(ed).toBeVisible();
-  const text = await ed.inputValue();
-  expect(text).toContain("MeasureReport");
-  // The presentation toggle attempts the guarded form flip: either the
-  // form opens (raw editor swapped out) or the guard explains why not
-  // and the raw text stays intact (§2.2/§2.3 — never a silent loss).
-  await page.locator('[data-testid="vd-presentation-toggle"]').click();
-  if ((await page.locator('[data-testid="vd-form"]').count()) > 0) {
-    await expect(page.locator('[data-testid="vd-editor"]')).toHaveCount(0);
-  } else {
-    await expect(page.locator('[data-testid="vd-flip-error"]')).toBeVisible();
-    await expect(ed).toBeVisible();
-    expect(await ed.inputValue()).toContain("MeasureReport");
-  }
+  // R28 (0.0.28): the row opens the View in the SHARED pane, whose editor for a
+  // View is its ViewDefinition JSON (one editor — the pane's, not a textarea and
+  // not a second form). Nothing is lost by the switch: the definition is shown.
+  await expect(page.getByTestId("sqlquery-pane")).toBeVisible({ timeout: 20000 });
+  await expect(page.getByTestId("compose-view-bar")).toBeVisible();
+  await page.waitForFunction(() => Boolean((window as any).__crComposeActiveEditor), null, { timeout: 30000 });
+  const text = await expect
+    .poll(async () => page.evaluate(() => String((window as any).__crComposeActiveEditor.getValue())), { timeout: 30000 })
+    .toContain("MeasureReport");
+  void text;
 });

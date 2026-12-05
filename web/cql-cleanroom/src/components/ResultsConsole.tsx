@@ -20,13 +20,15 @@ import { extractCqlSymbols } from "../lib/cqlSymbols";
 import type { Artifact } from "../lib/runDiff";
 import type { RunEntry } from "../state/workspace";
 import { formatRunTimestamp } from "../lib/runHistory";
+import { ComposeNotice, HowItRan, ResultsTable, SqlView, type RunEnvelope } from "@fhir4ds/compose-ui";
+import { pendingOf, runningLine, staleSqlSentence, statusLine } from "../../../shared/compose/composeStatus";
 
 /**
  * REORG phase 6b — the console, now the single home for run OUTPUT.
  * Its sub-tab set is keyed on the ACTIVE editor tab's kind:
  *   library (or kinds without output) → Results / SQL / AST / CQL / Diags
  *   measure → Measure Report (pivot) + Funnel (attrition Sankey)
- *   view    → the ViewDefinition flatten output
+ *   a View or a Query runs on the composer canvas and lands here like a CQL run (R30)
  * REORG 6g — the console is RUN-CENTRIC: every tab renders from the
  * selected run's replay payload (the run switcher sits right of the
  * tabs). Runs are triggered from the LIBRARY EDITOR (Run button /
@@ -35,6 +37,15 @@ import { formatRunTimestamp } from "../lib/runHistory";
  *
  * A failing evaluation AUTO-SWITCHES the console to Diagnostics (and
  * back to Results once a run succeeds again) in library contexts.
+ *
+ * R30 (0.0.28): the console is the ONE place results appear. A View or Query
+ * run (the shared composer pane, which renders its editor alone in this app)
+ * lands in the SAME Results tab, through the SAME components the viewing room
+ * uses — `ComposeNotice` above the table, `ResultsTable`, the composer's status
+ * line — and the SQL tab carries the statement AND the run's three steps
+ * ("How this ran"), exactly as the viewing room's SQL tab does (2026-12-04
+ * review: the separate "How this ran" tab is gone). The tabs show whichever ran
+ * LAST (a CQL evaluation or a View/Query), and each tab says which it is showing.
  */
 
 export type ConsoleTab =
@@ -50,24 +61,46 @@ export type ConsoleTab =
 export type ConsoleContext = "library" | "measure" | "view" | "tests";
 export type ConsolePlacement = "bottom" | "right";
 
+/**
+ * R30: the SQL that produced a node run's rows — the statements Generate produced
+ * (one `CREATE OR REPLACE VIEW` per View, in plan order), then the statement Execute
+ * ran. Both come from the run's own envelope; nothing is re-derived here.
+ */
+export function nodeRunSql(run: RunEnvelope | null): string | null {
+  if (!run) return null;
+  const views = run.steps?.steps.generate.views ?? [];
+  const executed = run.sql ?? null;
+  if (views.length === 0) return executed;
+  const head = `-- ① Generated: one CREATE VIEW per View (${views.length})\n${views.map((v) => `${v.create_sql.trim().replace(/;$/, "")};`).join("\n\n")}`;
+  return executed ? `${head}\n\n-- ③ Executed\n${executed}` : head;
+}
+
 const CONTEXT_TABS: Record<ConsoleContext, Array<{ id: ConsoleTab; label: string }>> = {
   // S26 (items 1+2): the Defines tab is REMOVED from both surfaces —
   // the library console's Results tab already shows EVERY define's
   // output (S23-1 all-defines doctrine); the measure surface is
   // MeasureReport + Funnel only.
+  // R30: one set of tabs for a CQL evaluation AND for a View or Query run —
+  // the run's three steps ("How this ran") are under the SQL tab, exactly as in the
+  // viewing room (the owner's 2026-12-04 review: no separate tab for them).
   library: [
     { id: "results", label: "Results" },
-    { id: "cql", label: "CQL" },
     { id: "sql", label: "SQL" },
+    { id: "cql", label: "CQL" },
     { id: "ast", label: "AST" },
   ],
   measure: [
     { id: "mr", label: "Measure Report" },
     { id: "funnel", label: "Funnel" },
   ],
-  // S31: one vocabulary — the output tab is "Results" on every surface
-  // (the measure console keeps its Measure Report/Funnel pair).
-  view: [{ id: "view", label: "Results" }],
+  // S31/R30: a View or a Query runs on the composer's canvas, and its rows are
+  // the console's Results — the same four tabs, whichever ran last.
+  view: [
+    { id: "results", label: "Results" },
+    { id: "sql", label: "SQL" },
+    { id: "cql", label: "CQL" },
+    { id: "ast", label: "AST" },
+  ],
   // 6h: the Expected Results editor's console context — authored
   // expectations derived against the latest library run (#62).
   tests: [{ id: "compare", label: "Results" }],
@@ -87,7 +120,6 @@ export function ResultsConsole({
   context,
   mrOutput,
   funnelOutput,
-  viewOutput,
   verifyCompare,
   compareStale,
   runRequest,
@@ -97,6 +129,10 @@ export function ResultsConsole({
   onManualRun,
   activeTab,
   onTabChange,
+  nodeRun = null,
+  lastRunKind = "cql",
+  vdResource = null,
+  emptyReason = null,
 }: {
   /** S33: true while an evaluation is executing — the Results empty state
    *  shows a spinner instead of the static hint. */
@@ -120,8 +156,6 @@ export function ResultsConsole({
   mrOutput: React.ReactNode;
   /** REORG 6e: attrition-funnel node (measure context). */
   funnelOutput: React.ReactNode;
-  /** View flatten output node (view context). */
-  viewOutput: React.ReactNode;
   /** 6h #62: derived expected-vs-actual compare (tests context). */
   verifyCompare: CompareResult | null;
   /** True when the latest library run failed — nothing to compare. */
@@ -148,6 +182,21 @@ export function ResultsConsole({
   }) => void;
   activeTab: ConsoleTab;
   onTabChange: (t: ConsoleTab) => void;
+  /** R30: the last View/Query run (the composer's envelope, held by the App). */
+  nodeRun?: RunEnvelope | null;
+  /** R30: which kind of run the Results/SQL/How tabs show — whichever ran LAST. */
+  lastRunKind?: "cql" | "node";
+  /**
+   * RV-R31-12: the resource type the View on screen reads, for the shared 0-row
+   * hint (the same value the composer pane uses — `lib/canvas.ts:viewResourceOfNode`).
+   * Null for a Query, which reads whatever its dependencies read.
+   */
+  vdResource?: string | null;
+  /**
+   * Why a zero-row answer is empty, derived by the App from the loaded dataset's resource-type counts and
+   * the resource types this node reads (`lib/emptyResult.ts`). Null when there is nothing to explain.
+   */
+  emptyReason?: string | null;
 }) {
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
@@ -355,6 +404,25 @@ export function ResultsConsole({
   const payloadColumns = payload?.columns;
   const runDiff = useRunDiff(result, baselineArtifact);
   const dsum = diffSummary(runDiff);
+  /** R30: the Results/SQL/How tabs show the run that ran LAST — a CQL evaluation or a View/Query run. */
+  const showingNode = lastRunKind === "node";
+  /**
+   * RV-R31-01: did the run on screen actually EXECUTE? A failed run keeps the
+   * last successful run's rows AND its SQL (so the failure never blanks the
+   * audit trail), but the SQL tab must then say whose statement it is instead
+   * of putting this run's heading over the previous run's statement.
+   */
+  const nodeExecuted = nodeRun?.steps?.steps?.execute.status === "ok";
+  /**
+   * Owner, 2026-12-04: while a run is in flight the results area names it — unless the result on screen
+   * IS that node's (a re-run keeps the settled line and its rows; `data-running` says a run is going).
+   */
+  const nodePending = pendingOf({
+    running: nodeRun?.running ?? false,
+    runningNode: nodeRun?.runningNode ?? null,
+    status: nodeRun?.status ?? null,
+    rowsFrom: nodeRun?.rowsFrom ?? null,
+  });
 
   return (
     <section className="pane results-console" data-testid="results-console">
@@ -370,7 +438,7 @@ export function ResultsConsole({
           </button>
         ))}
         <div className="console-toolbar-right">
-          {isLatest && runDiff && (dsum.changed || dsum.added || dsum.removed) ? (
+          {!showingNode && isLatest && runDiff && (dsum.changed || dsum.added || dsum.removed) ? (
             <span className="diff-chips" data-testid="diff-chips">
               <span className="diff-chip up" data-testid="diff-chip-changed">
                 {dsum.changed} changed
@@ -394,7 +462,15 @@ export function ResultsConsole({
           <select
             className="console-run-select"
             data-testid="console-run-select"
-            title="replay one of the last 20 runs"
+            /* RV-R31-08: the ring holds CQL evaluations. While a View or Query run is what the
+               console shows, picking one would change nothing visible — the tabs are not its
+               output — so the switcher is disabled and says why (its steps are under SQL). */
+            disabled={showingNode}
+            title={
+              showingNode
+                ? "These are CQL evaluation runs. The console is showing a View or Query run — its own steps are under SQL."
+                : "replay one of the last 20 runs"
+            }
             value={isLatest ? "" : (displayRun?.id ?? "")}
             onChange={(e) =>
               onSelectRun(e.target.value === "" ? null : e.target.value)
@@ -417,6 +493,43 @@ export function ResultsConsole({
         hidden={activeTab !== "results"}
         data-testid="console-panel-results"
       >
+        {/* R30: a View or Query run — the shared composer chrome, in the console. */}
+        {showingNode ? (
+          <div className="console-node-results" data-testid="console-node-results">
+            <ComposeNotice diagnostics={nodeRun?.diagnostics ?? []} node={nodeRun?.status?.node ?? null} />
+            <ResultsTable
+              columns={nodeRun?.columns ?? []}
+              rows={nodeRun?.rows ?? []}
+              ranAt={nodeRun?.ranAt ?? null}
+              vdResource={vdResource}
+              emptyReason={emptyReason}
+              // Owner, 2026-12-04: a run in flight shows a spinner and the node it is running —
+              // never "Run the view to see results." / "Not run yet." for the 15–35 s a slow node takes.
+              running={nodePending !== null}
+              runningNode={nodePending?.node ?? null}
+            />
+            <div
+              className="compose-status"
+              role="status"
+              data-testid="compose-status"
+              data-run-seq={nodeRun?.seq ?? 0}
+              data-status={nodeRun?.status ? (nodeRun.status.ok ? "ok" : "failed") : "not_run"}
+              data-target={nodeRun?.status?.node?.label ?? ""}
+              data-kind={nodeRun?.status?.node?.kind ?? ""}
+              data-running={String(nodeRun?.running ?? false)}
+              /* Owner batch 4: while a run whose result is not on screen is pending, the line is empty
+                 (the spinner is the state) and these say WHICH run that is, so nothing is unlabelled. */
+              data-pending={String(nodePending !== null)}
+              data-pending-node={nodePending?.node?.label ?? ""}
+            >
+              <span data-testid="compose-status-line">
+                {statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null, nodePending)}
+              </span>
+            </div>
+          </div>
+        ) : null}
+        {showingNode ? null : (
+        <>
         {error && <p className="pane-error" data-testid="console-error">{error}</p>}
         {payload?.diags && payload.diags.length > 0 && (
           <div className="diag-list" data-testid="console-diags">
@@ -524,6 +637,8 @@ export function ResultsConsole({
             onClose={() => setCellEvidence(null)}
           />
         )}
+        </>
+        )}
       </div>
 
       {/* S26 (items 1+2): the Defines tab-panel is REMOVED with its tab —
@@ -534,7 +649,45 @@ export function ResultsConsole({
         hidden={activeTab !== "sql"}
         data-testid="console-panel-sql"
       >
-        {payload?.sql ? (
+        {/* R30: the SQL that produced the rows on the Results tab, and a line naming which run it is.
+            RV-R31-01: the line is the SAME sentence the results footer shows (`statusLine` with
+            `rowsFrom`), so a failed run names both the failure and the run whose rows/SQL are shown. */}
+        <p className="console-run-line" data-testid="console-sql-what">
+          {showingNode ? (
+            nodePending ? (
+              /* Owner batch 4: the results line is empty while a different node runs (the spinner is
+                 the state), but the SQL tab must still say whose statement is below and which run is
+                 coming — an unlabelled statement from the node the user just left is exactly the
+                 stale presentation this batch removes. */
+              `${runningLine(nodePending.node)}${nodeRun?.rowsFrom ? ` ${staleSqlSentence(nodeRun.rowsFrom)}` : ""}`
+            ) : (
+              `${statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null, null)}${nodeRun?.ranAt ? ` · ${formatRunTimestamp(nodeRun.ranAt)}` : ""}`
+            )
+          ) : (
+            `${main.name} · CQL evaluation${displayRun ? ` · ${formatRunTimestamp(displayRun.createdAt)}` : ""}`
+          )}
+        </p>
+        {showingNode ? (
+          // R30: the generated CREATE VIEW statements, then the statement that
+          // produced the rows. ONE HowItRan lives on its own tab — a second copy
+          // would be a second set of the same DOM ids, and the same information twice.
+          nodeExecuted ? (
+            <SqlView sql={nodeRunSql(nodeRun)} />
+          ) : nodeRun?.rowsFrom && nodeRun.sql ? (
+            // RV-R31-01: THIS run executed nothing, so the statement below is the last
+            // successful run's — said, never presented under this run's `③ Executed`.
+            <>
+              <p className="pane-hint console-sql-stale" data-testid="console-sql-stale">
+                {staleSqlSentence(nodeRun.rowsFrom)}
+              </p>
+              <SqlView sql={nodeRun.sql} />
+            </>
+          ) : (
+            <p className="pane-hint" data-testid="console-sql-none">
+              This run produced no SQL — it could not run.
+            </p>
+          )
+        ) : payload?.sql ? (
           <div className="sql-viewer" data-testid="sql-viewer">
             <pre className="sql-pre">{payload.sql}</pre>
           </div>
@@ -543,6 +696,18 @@ export function ResultsConsole({
             Run an evaluation to see its translation SQL.
           </p>
         )}
+        {/* R30 + the owner's 2026-12-04 review: the composer's three steps and cache counters are
+            INFORMATION under the SQL that produced the rows — the same `HowItRan` the viewing room
+            renders under its SQL tab, one implementation, no fifth tab. A CQL evaluation has no
+            composer steps, so nothing is added for it. */}
+        {showingNode ? (
+          <HowItRan
+            steps={nodeRun?.steps ?? null}
+            runSeq={nodeRun?.seq ?? 0}
+            viewKinds={nodeRun?.viewKinds ?? []}
+            queryLabel={nodeRun?.status?.node?.kind === "query" ? nodeRun.status.node.label : undefined}
+          />
+        ) : null}
       </div>
 
       <div
@@ -589,14 +754,6 @@ export function ResultsConsole({
         data-testid="console-panel-funnel"
       >
         {context === "measure" ? funnelOutput : null}
-      </div>
-
-      <div
-        className="tab-panel"
-        hidden={activeTab !== "view"}
-        data-testid="console-panel-view"
-      >
-        {context === "view" ? viewOutput : null}
       </div>
 
       <div

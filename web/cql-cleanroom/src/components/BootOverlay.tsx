@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
+import type { ComposeCapability } from "../lib/protocol";
 
 export type BootState =
   | { phase: "idle" }
   | { phase: "booting"; step: string; startedAt: number }
-  | { phase: "ready"; wheelVersion: string; bootMs: number }
+  | { phase: "ready"; wheelVersion: string; bootMs: number; compose?: ComposeCapability }
   | { phase: "error"; error: string };
 
 export function BootOverlay({ state }: { state: BootState }) {
@@ -57,7 +58,7 @@ let sharedWorker: Worker | null = null;
 // server-detection window when useBootProgress is still skipped). Without
 // the cache the failure dispatches to zero listeners and the overlay
 // mounts into an eternal "Loading engine…" state.
-let lastBootMsg: { type: string; ok: boolean; error?: string; wheelVersion?: string; bootMs?: number } | null = null;
+let lastBootMsg: { type: string; ok: boolean; error?: string; wheelVersion?: string; bootMs?: number; capabilities?: { compose: ComposeCapability } } | null = null;
 let bootListeners: Array<(m: any) => void> = [];
 let requestListeners = new Map<number, (m: any) => void>();
 let nextReqId = 1;
@@ -127,6 +128,7 @@ export function useBootProgress(skip = false): BootState {
           phase: "ready",
           wheelVersion: msg.wheelVersion,
           bootMs: msg.bootMs,
+          compose: msg.capabilities?.compose ?? { ok: false, reason: "the boot response carried no compose capability" },
         });
       } else {
         setState({ phase: "error", error: msg.error ?? "unknown boot failure" });

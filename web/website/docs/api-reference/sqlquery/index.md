@@ -92,6 +92,51 @@ the same query is idempotent.
   parameters (`SQLQueryTypeError`), and unsupported content dialects
   (`UnsupportedDialectError`).
 
+- **`plan(library) -> SQLQueryPlan`**: Resolve the query to SQL text
+  **without executing it and without touching the connection**. The plan's
+  `ddl` is the list of `CREATE OR REPLACE VIEW` statements in dependency
+  order, one per view (each `relatedArtifact` label, plus the views a
+  `SQLView` dependency declares); `sql` is the query's own body.
+  Apply `ddl` on another engine (DuckDB-WASM in a browser, for example),
+  then run `sql` there. Raises the same typed errors as `execute`.
+
+Labels must be unique within one Library: a repeated `relatedArtifact`
+`label` is rejected with `SQLQueryValidationError` naming the label and
+both indexes. Each label is the table name the SQL references, so two
+entries sharing one would silently replace each other's view. Uniqueness
+is per Library; a nested SQLView may reuse an outer label.
+
+---
+
+## Planning without a connection
+
+Two module-level functions plan a Library when no DuckDB connection is
+available at all — the resolver is a plain mapping from canonical URL to
+the dependency (a parsed ViewDefinition / SQLQuery / SQLView, a
+ViewDefinition dict, or a Library dict):
+
+```python
+from fhir4ds.sqlquery import plan_sqlquery, plan_sqlquery_parts
+
+whole = plan_sqlquery(library, dependencies, source_table="resources")
+part  = plan_sqlquery_parts(library, dependencies, parts=[1, "query"])
+```
+
+| Function | Returns |
+|----------|---------|
+| `plan_sqlquery(library, dependencies, *, source_table="resources")` | `{"ddl": [...], "sql": "...", "lint": [...], "views": [...]}`. Each entry of `views` is `{label, resource, sql, create_sql, drop_sql, columns_sql}`. |
+| `plan_sqlquery_parts(library, dependencies, *, parts, source_table="resources")` | `{"views": [...], "sql"?, "lint"?}` — only the requested parts. `parts` holds top-level `relatedArtifact` indexes (`0..n-1`) and/or the string `"query"`; each view also carries `root_index`. `sql` and `lint` are present only when `"query"` was requested. |
+
+`plan_sqlquery_parts` is for a caller that caches generated SQL: ask only
+for the entries whose input changed. The concatenation of
+`parts=[0, 1, ..., n-1]` equals `plan_sqlquery(...)["views"]`. It never
+returns a partial result — the first failing part raises the same typed
+error as the full call (`SQLQueryValidationError`, `SQLQueryMaterializationError`,
+`SQLQueryCycleError`, `UnsupportedDialectError`) — and keeps no state
+between calls. Both functions reject a Library that declares parameters:
+binding them needs a connection, so use `SQLQueryRunner.execute` for those.
+`lint` is advisory and never raises.
+
 ---
 
 ## 4. Example

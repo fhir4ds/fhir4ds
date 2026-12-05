@@ -1,9 +1,12 @@
 import type { EditorTab } from "../../lib/editorTabs";
 import { MeasurePane } from "../MeasurePane";
-import { ViewPane } from "../ViewPane";
+import { ComposerPane } from "../ComposerPane";
+import type { DatasetSpec, ReportsProvenance } from "../../lib/protocol";
+import type { WorkspaceViewDefEntry } from "../../state/workspace";
+import type { ComposeDocument } from "../../../../shared/compose/composeDocument";
+import type { NodeRef, RunEnvelope } from "@fhir4ds/compose-ui";
 import { ValuesetEditor } from "./ValuesetEditor";
 import type { LibraryClosure } from "../../lib/libraryGraph";
-import type { FlattenViewResult } from "../../lib/protocol";
 import type { ParamBinding } from "../../lib/params";
 import { ParameterEditor } from "./ParameterEditor";
 import { PatientEditor } from "./PatientEditor";
@@ -14,6 +17,9 @@ import { PatientEditor } from "./PatientEditor";
  * switch (hidden while a non-library tab is active) so the Monaco
  * instance and its per-library model cache survive tab flips.
  */
+
+/** The envelope before the first run (never null: the console renders it as "not run yet"). */
+const EMPTY_ENVELOPE: RunEnvelope = { seq: 0, running: false, ranAt: null, columns: [], rows: [], sql: null, diagnostics: [], steps: null, viewKinds: [], rowsFrom: null, status: null };
 
 export interface TabHostProps {
   tab: EditorTab;
@@ -33,8 +39,6 @@ export interface TabHostProps {
   /* valueset */
   valueset: Record<string, unknown> | null;
   connected?: boolean;
-  /* S32: view loading (flatten busy) reported to the console spinner. */
-  onViewBusy?: (busy: boolean) => void;
   umlsReady?: boolean;
   umlsKey?: string;
   onValuesetChange: (vs: Record<string, unknown>) => void;
@@ -47,14 +51,39 @@ export interface TabHostProps {
   testsSlot: React.ReactNode;
   /* patient (S22c roster drill-in) */
   onPatientSaved?: (pid: string) => void;
-  /* view */
+  /* view: the shared composer pane over the workspace's canvas */
   measureReports: Array<Record<string, unknown>> | null;
-  onSql?: (sql: string | null) => void;
-  onResult: (r: FlattenViewResult | null) => void;
+  /** The workspace's loaded resources — what a `dataset` View reads (the worker stages `resources` from it). */
+  dataset?: DatasetSpec | null;
+  /** The session's MeasureReports are about to be replaced by a CQL evaluation (a report-reading View waits). */
+  reportsPending?: boolean;
+  /** The loaded data's resource types with counts — what a View's "reads" dropdown offers. */
+  resourceTypeCounts?: Array<{ type: string; count: number }>;
+  /**
+   * The session a run's remote-file copies belong to (owner, 2026-12-04): the worker drops them when it
+   * changes, so one workspace's copy of a remote file never answers another's question.
+   */
+  remoteSession?: string;
   /* REORG 6e: settings recalc delay passed through to the view. */
   recalcMs?: number;
-  /* S27: session-imported VD for this tab (nav Views > disk VD). */
-  initialVd?: Record<string, unknown> | null;
+  /* The workspace's canvas, when this is its tab. */
+  storedView?: WorkspaceViewDefEntry | null;
+  /* Persist an edited SQLQuery composition back into its entry. */
+  onSqlQueryChange?: (doc: ComposeDocument) => void;
+  /* R24: the composition's active node changed from inside the pane (a pasted Library renamed it). */
+  onSqlQueryActiveNode?: (label: string) => void;
+  /* R24: open this node's (by label) JSON view once — "Add Query from Library…". */
+  sqlQueryOpenJsonFor?: string | null;
+  onSqlQueryJsonOpened?: () => void;
+  /** Where the session's MeasureReports came from (null: the measure was never evaluated). */
+  reportsProvenance?: ReportsProvenance | null;
+  /** R30: the last node run (held by the App, rendered by the console) and where a new one is reported. */
+  composeRun?: RunEnvelope | null;
+  onComposeRun?: (envelope: RunEnvelope) => void;
+  /** Owner batch 3: a run for the open node is queued/waiting/in flight (the console shows the node, not the evaluation). */
+  onComposeRunPending?: (pending: boolean, node?: NodeRef | null) => void;
+  /** Why composition is unavailable on this build, when it is. */
+  composeUnavailable?: string | null;
 }
 
 export function TabHost(p: TabHostProps) {
@@ -96,19 +125,41 @@ export function TabHost(p: TabHostProps) {
       return <>{p.testsSlot}</>;
     case "patient":
       return <PatientEditor patientId={p.tab.resourceId} onSaved={p.onPatientSaved} />;
-    case "view":
+    case "view": {
+      // R28 (0.0.28): EVERY View and Query is edited and run in the shared pane
+      // — a ViewDefinition is a View of the workspace's canvas now, so the
+      // classic View pane (its JSON textarea and the Form ⇄ Raw switch) and its
+      // output chrome are gone. The run's rows are the console's (R30).
+      const storedView = p.storedView ?? null;
+      if (!storedView) {
+        return (
+          <p className="pane-hint" data-testid="view-missing">
+            This workspace has no Views and Queries yet — add one from the Views drawer&apos;s + menu.
+          </p>
+        );
+      }
       return (
-        <ViewPane
-          measure={p.measure}
+        <ComposerPane
+          entry={storedView}
           measureReports={p.measureReports}
-          onSql={p.onSql}
-          onResult={p.onResult}
-          recalcMs={p.recalcMs}
-          initialVd={p.initialVd}
+          dataset={p.dataset ?? null}
+          reportsPending={p.reportsPending}
+          resourceTypeCounts={p.resourceTypeCounts ?? []}
+          remoteSession={p.remoteSession}
+          reportsProvenance={p.reportsProvenance ?? null}
+          composeUnavailable={p.composeUnavailable ?? null}
+          onChange={(doc) => p.onSqlQueryChange?.(doc)}
+          recalcMs={p.recalcMs ?? 0}
           connected={p.connected}
-          onBusy={p.onViewBusy}
+          onActiveNodeChange={p.onSqlQueryActiveNode}
+          openJsonFor={p.sqlQueryOpenJsonFor ?? null}
+          onJsonOpened={p.onSqlQueryJsonOpened}
+          run={p.composeRun ?? EMPTY_ENVELOPE}
+          onRunResult={(env) => p.onComposeRun?.(env)}
+          onRunPending={p.onComposeRunPending}
         />
       );
+    }
     case "library":
       return null;
   }

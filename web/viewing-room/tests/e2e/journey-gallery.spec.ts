@@ -6,6 +6,11 @@
  */
 
 import { test, expect } from "@playwright/test";
+// R23: relays the pinned concept-map file ONLY when R23_RELAY_PARQUET=1 (a dev port the server does not allow).
+import { relayTerminologyMap } from "./terminologyServer";
+test.beforeEach(async ({ page }) => {
+  await relayTerminologyMap(page);
+});
 
 // Engine-verified row counts per sample (validated against the local
 // fhir4ds viewdef generator + duckdb before pinning).
@@ -21,6 +26,8 @@ const SAMPLE_ROWS: Record<string, number> = {
   "omop-encounters": 464,
   "omop-drug-exposure": 418,
   "omop-drug-exposure-sqlquery": 524,
+  // A composition (five Views + one Query) renders through the composer.
+  "compose-cms125": 66,
 };
 
 test("journey: every gallery sample loads and renders its rows", async ({ page }) => {
@@ -30,7 +37,7 @@ test("journey: every gallery sample loads and renders its rows", async ({ page }
 
   const gallery = page.locator("header select");
   const options = await gallery.locator("option").all();
-  expect(options.length).toBe(11);
+  expect(options.length).toBe(12);
 
   // Auto-accept dirty-guard prompts (auto-recalc marks editors dirty after
   // the first run; sample switching is this journey's subject).
@@ -60,6 +67,6 @@ test("journey: collection column renders as a JSON array", async ({ page }) => {
   await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(3, { timeout: 60_000 });
   // The component_codes / component_values collection cells render as JSON
   // arrays; the first row's code collection is the BP panel pair.
-  const cells = page.getByTestId("output-table").locator("tbody tr td .json-cell");
+  const cells = page.getByTestId("output-table").locator("tbody tr td .compose-json-cell");
   await expect(cells.first()).toHaveText(/\[\s*"8480-6"[\s,]+/);
 });

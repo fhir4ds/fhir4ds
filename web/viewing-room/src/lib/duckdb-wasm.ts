@@ -42,9 +42,25 @@ export async function createDuckDBConnection(
 
     const conn = await db.connect();
     await loadFhirpathExtension(db, conn, wasmAppUrl);
+    await loadHttpFs(conn);
     return { db, conn };
   } catch (err) {
     throw new Error(`DuckDB-WASM startup failed: ${errorMessage(err)}`);
+  }
+}
+
+/**
+ * `httpfs`: what lets a composition read a Parquet file over HTTPS (R23 — the
+ * OMOP examples read the terminology demo server's concept map). It ships inside
+ * duckdb-wasm's eh bundle, so `INSTALL` is a no-op and `LOAD` links it. A load
+ * that fails is a boot failure: without it every such read would fail later, at
+ * Execute, with a less specific error.
+ */
+async function loadHttpFs(conn: any) {
+  try {
+    await conn.query("INSTALL httpfs; LOAD httpfs;");
+  } catch (err) {
+    throw new Error(`httpfs could not be loaded into DuckDB-WASM; Queries that read a remote Parquet file cannot run. ${errorMessage(err)}`);
   }
 }
 

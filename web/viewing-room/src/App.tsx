@@ -2,31 +2,41 @@
  * App: SQL-on-FHIR Viewing Room.
  *
  * Two-pane layout (design §4): left = FHIR RESOURCES (Editor|Browse tabs),
- * right = VIEWDEFINITION editor + output tabs (OUTPUT TABLE / SQL /
- * DIAGNOSTICS). Run button + Cmd/Ctrl+Enter; auto-run on sample load only.
+ * right = the composition canvas + output tabs (OUTPUT TABLE / SQL). Every
+ * document opens on the composition canvas (plan §6.9 g, Amendment 4): a
+ * single-ViewDefinition sample is lifted to a one-node composition, so every
+ * sample is the same screen (Amendment 5, R12: the OMOP Query samples too).
+ * No Run button for a composition (plan §6.8 a, Amendment
+ * 3): the ACTIVE TAB runs by itself — when it changes, and after an edit's
+ * debounce; Cmd/Ctrl+Enter is the explicit re-run. Auto-run on sample load.
+ * The run's status is one quiet line in the results footer (`compose-status`).
+ * The boundary between the code and the output is resizable (R14): drag it, or
+ * ArrowUp/ArrowDown on it (15 %–85 % of the Composition pane; not persisted).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
-import { BootStatus, flattenView, onBootStatus } from "./lib/engineClient";
+import { BootStatus, composeSqlquery, onBootStatus } from "./lib/engineClient";
 import { boot as bootEngine } from "./lib/engineClient";
-import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, resourceStats, sampleResourcesUrl, sampleUrl } from "./lib/samples";
-import { ResultsTable } from "./components/ResultsTable";
-import { DiagnosticsList } from "./components/DiagnosticsList";
-import { SqlView } from "./components/SqlView";
+import type { NodeKind, NodeRef } from "../../shared/compose/composeStatus";
+import { DEFAULT_SAMPLE, Sample, SAMPLES, SUITE_LABELS, SampleSuite, activeSamples, parseResourcesInput, requestedSample, sampleResourcesUrl, sampleUrl } from "./lib/samples";
+import { ComposePane, ComposeTabStrip, type ComposeEditorState, type ComposePaneHandle, type OutputTab, type RunEnvelope } from "@fhir4ds/compose-ui";
+import { isQueryNode, migrateComposeDocument, serializeComposeDocument, type ComposeDocument } from "./lib/compose";
+import type { NodeTarget } from "./lib/protocol";
 import { ResourceDataViewer } from "./components/ResourceDataViewer";
 
-type OutputTab = "table" | "sql" | "diagnostics";
 type ResourcesTab = "editor" | "browse";
 
-interface RunState {
-  running: boolean;
-  columns: string[];
-  rows: Array<Record<string, unknown>>;
-  sql: string | null;
-  diagnostics: Array<{ code: string; severity?: string; message: string }> | null;
-  ranAt: number | null;
+/**
+ * The app's run state: the `RunEnvelope` the shared pane renders (columns,
+ * rows, SQL, diagnostics, steps, status) plus what only this app keeps —
+ * the resources it parsed (the Browse tab) and the texts the run was
+ * computed from (the "recalculating" badge).
+ */
+interface RunState extends RunEnvelope {
   parsedResources: Array<Record<string, unknown>> | null;
+  /** The editor texts this run was computed from (drives the "recalculating" badge). */
+  ranWith: { vd: string; res: string } | null;
 }
 
 const EMPTY_RUN: RunState = {
@@ -34,20 +44,55 @@ const EMPTY_RUN: RunState = {
   columns: [],
   rows: [],
   sql: null,
-  diagnostics: null,
+  diagnostics: [],
   ranAt: null,
   parsedResources: null,
+  steps: null,
+  ranWith: null,
+  seq: 0,
+  viewKinds: [],
+  rowsFrom: null,
+  status: null,
 };
+
+const kindsOf = (doc: ComposeDocument): NodeKind[] => doc.nodes.map((n) => (isQueryNode(n) ? "query" : "view"));
+
+
+type DocShape = { mode: "compose"; doc: ComposeDocument } | { mode: "unreadable" };
+
+/** The document the text holds: read from the text alone (the canvas is the only editor). */
+function shapeOf(text: string): DocShape {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { mode: "unreadable" };
+  }
+  const doc = migrateComposeDocument(parsed);
+  return doc ? { mode: "compose", doc } : { mode: "unreadable" };
+}
+
+/** What started a run: the tab or the text (automatic), or Cmd/Ctrl+Enter (explicit). */
+type RunCause = "auto" | "explicit";
+
+const sameTarget = (a: NodeTarget | null, b: NodeTarget | null) => a === b || (a !== null && b !== null && a.index === b.index);
 
 export default function App() {
   const [bootStatus, setBootStatus] = useState<BootStatus>({ phase: "idle" });
   const [resourcesText, setResourcesText] = useState("// loading sample…");
   const [vdText, setVdText] = useState("");
   const [sample, setSample] = useState<Sample | null>(null);
+  // `doRun` is created once (its closure would otherwise see the first render's `sample` forever):
+  // the composition id of a run is the LOADED sample's slug, read through this ref.
+  const sampleRef = useRef<Sample | null>(null);
+  sampleRef.current = sample;
   const [run, setRun] = useState<RunState>(EMPTY_RUN);
   const [outputTab, setOutputTab] = useState<OutputTab>("table");
-  const [sampleSetup, setSampleSetup] = useState<string[]>([]);
   const [resourcesTab, setResourcesTab] = useState<ResourcesTab>("browse");
+  // The canvas is the ONLY editor (Amendment 5, R12: no document has a
+  // single-editor mode any more). Text that is no document yet is the
+  // composer's to say, and a run refuses it before anything executes.
+
   const vdRef = useRef<string>("");
   vdRef.current = vdText;
   const resRef = useRef<string>("");
@@ -65,10 +110,10 @@ export default function App() {
   // The last LOADED sample content (dirty-guard baseline).
   const loadedRef = useRef<{ vd: string; res: string }>({ vd: "", res: "" });
 
-  const loadSample = useCallback(async (s: Sample): Promise<{ vd: string; res: string; setup: string[] }> => {
+  const loadSample = useCallback(async (s: Sample): Promise<{ vd: string; res: string }> => {
     setSample(s);
-    const setupUrl = s.setupUrl ? sampleUrl(s.setupUrl) : null;
-    const [vd, res, setup] = await Promise.all([
+    setActiveLabel(null);
+    const [vd, res] = await Promise.all([
       fetch(sampleUrl(s.vdUrl)).then((r) => {
         if (!r.ok) throw new Error(`sample VD fetch failed: ${s.vdUrl}`);
         return r.text();
@@ -77,25 +122,13 @@ export default function App() {
         if (!r.ok) throw new Error(`sample resources fetch failed: ${s.resourcesUrl}`);
         return r.text();
       }),
-      setupUrl
-        ? fetch(setupUrl).then((r) => {
-            if (!r.ok) throw new Error(`sample setup fetch failed: ${s.setupUrl}`);
-            return r.text();
-          })
-        : Promise.resolve(null),
     ]);
-    const vdText = vd.trimEnd() + "\n";
+    const vdText = liftSample(vd);
     const resText = res.trimEnd() + "\n";
-    // setup.sql: build-time composition DDL; split on statement boundaries
-    // (';' line-terminated) for statement-wise wasm replay.
-    const setupStmts = setup
-      ? setup.split(/;\s*\n/).map((t) => t.trim()).filter((t) => t.length > 0)
-      : [];
     setVdText(vdText);
     setResourcesText(resText);
     loadedRef.current = { vd: vdText, res: resText };
-    setSampleSetup(setupStmts);
-    return { vd: vdText, res: resText, setup: setupStmts };
+    return { vd: vdText, res: resText };
   }, []);
 
   // Auto-load the default sample once (auto-run on sample load only).
@@ -109,56 +142,164 @@ export default function App() {
     loadSample(requestedSample(samples) ?? samples[0] ?? DEFAULT_SAMPLE)
       // Pass the loaded text EXPLICITLY: refs update on render, and the
       // post-promise microtask can run before React commits the new state.
-      .then((t) => void doRunRef.current?.(t.vd, t.res, t.setup))
+      .then((t) => void doRunRef.current?.(t.vd, t.res))
       .catch((e) => console.error("sample load failed", e));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const doRun = useCallback(async (vdOverride?: string, resOverride?: string, setupOverride?: string[]) => {
+  // Live boot status for callbacks created once (their closure would otherwise
+  // see the idle state forever).
+  const bootRef = useRef(bootStatus);
+  bootRef.current = bootStatus;
+  // The open node (the composer's ACTIVE TAB — owner, 2026-12-02: "it just
+  // follows whichever tab is active"). Controlled here because the tab strip
+  // and the pane are two components over one state. null = the LAST node
+  // (a composition's entry — the node a loaded sample opens on); a sample
+  // load resets it, as the pane's remount (`resetKey`) resets its drafts.
+  const [activeLabel, setActiveLabel] = useState<string | null>(null);
+  const pane = useRef<ComposePaneHandle | null>(null);
+  // The pane's editors reach the app's journeys and focus handling through these hooks (the package writes no global).
+  const onEditorState = useCallback((state: ComposeEditorState) => {
+    (window as any).__vrComposeEditors = state.editors;
+    (window as any).__vrVdEditor = state.activeEditor;
+    (window as any).__vrComposeSetDocument = state.setDocument;
+    (window as any).__vrComposeDocument = state.getDocument;
+  }, []);
+  // The node a run targets is the composer's ACTIVE TAB; nothing is stored beside the
+  // document. null = the composer has not reported yet: the document's LAST
+  // node (a composition's entry — the node the first run opens on).
+  const [runTarget, setRunTargetState] = useState<NodeTarget | null>(null);
+  // A tab change reports a fresh object every time; only a DIFFERENT node is a change.
+  const setRunTarget = useCallback((next: NodeTarget) => setRunTargetState((prev) => (sameTarget(prev, next) ? prev : next)), []);
+  const runTargetRef = useRef<NodeTarget | null>(null);
+  runTargetRef.current = runTarget;
+  // Runs are never cancelled: the worker serves them in order. `running`
+  // ("recalculating…") is true from the moment a run is SCHEDULED behind the
+  // debounce until the LAST requested run has completed, so a second run
+  // queued behind the first never blinks the badge off between them.
+  const scheduled = useRef(0);
+  const outstanding = useRef(0);
+  const scheduleRun = useCallback(() => {
+    scheduled.current += 1;
+    setRun((r) => (r.running ? r : { ...r, running: true }));
+  }, []);
+  const doRun = useCallback(async (cause: RunCause, vdOverride?: string, resOverride?: string) => {
     const vdTextNow = vdOverride ?? vdRef.current;
     const resTextNow = resOverride ?? resRef.current;
+    scheduled.current = Math.max(0, scheduled.current - 1);
+    outstanding.current += 1;
     setRun((r) => ({ ...r, running: true }));
-    let vd: Record<string, unknown>;
+    // Only an explicit run (Cmd/Ctrl+Enter, or loading a sample) moves the user
+    // to the rows — on success AND on failure: the error is the notice block
+    // above the table (R11), so that is where the cause is. A run the tab or
+    // the text started must not pull the user out of what they were reading (§6.8 a).
+    const land = (_ok: boolean) => {
+      if (cause === "explicit") setOutputTab("table");
+    };
+    try {
+    const ranWith = { vd: vdTextNow, res: resTextNow };
+    // A request refused before anything runs (the document is not JSON, the
+    // resources are not resources) is a FAILED run: it is reported, and the
+    // last good rows stay on screen, named by the footer (RV-A3-07).
+    const refused = (code: string, message: string) => {
+      setRun((r) => ({
+        ...r,
+        running: true,
+        steps: null,
+        status: { node: r.status?.node ?? null, ok: false, elapsedMs: null },
+        diagnostics: [{ code, message }],
+        ranAt: r.ranAt,
+        ranWith,
+        seq: r.seq + 1,
+      }));
+      land(false);
+    };
+    let vd: unknown;
     try {
       vd = JSON.parse(vdTextNow);
     } catch (e) {
-      setRun({
-        ...EMPTY_RUN,
-        diagnostics: [{ code: "vd_json_error", message: `ViewDefinition is not valid JSON: ${(e as Error).message}` }],
-      });
-      setOutputTab("diagnostics");
+      refused("vd_json_error", `The text is not valid JSON: ${(e as Error).message}`);
       return;
     }
     const parsed = parseResourcesInput(resTextNow);
     if (parsed.error) {
-      setRun({
-        ...EMPTY_RUN,
-        diagnostics: [{ code: "resources_parse_error", message: parsed.error }],
-      });
-      setOutputTab("diagnostics");
+      refused("resources_parse_error", parsed.error);
       return;
     }
-    const env = await flattenView(vd, parsed.resources, setupOverride ?? sampleSetup);
-    setRun({
-      running: false,
-      columns: env.ok ? (env.columns ?? []) : [],
-      rows: env.ok ? (env.rows ?? []) : [],
-      sql: env.sql ?? null,
-      diagnostics: env.ok ? null : (env.diagnostics ?? []),
-      ranAt: Date.now(),
-      parsedResources: parsed.resources,
-    });
-    setOutputTab(env.ok ? "table" : "diagnostics");
+    // A composition runs as three steps (Generate · Create · Execute) for
+    // the active tab's node — the steps are reported in the SQL tab ("How this ran").
+    // Text that is no document is refused before anything runs (a Library is
+    // not a document with nodes: its Views belong on the canvas as View nodes).
+    const compose = migrateComposeDocument(vd);
+    if (!compose) {
+      refused("vd_not_a_document", "The text is not a View, or a document of Views and Queries.");
+      return;
+    }
+    if (compose) {
+      // A build that cannot compose says so once, up front — it never shows
+      // an empty table (INV-4). The capability is UNKNOWN until boot
+      // answers, and the initial sample auto-run fires long before that
+      // (the sample fetch is milliseconds, the boot is tens of seconds), so
+      // the guard refuses unless compose is affirmatively OK; the "run once
+      // when ready" effect below re-fires the run after boot.
+      if (!bootRef.current.compose?.ok) {
+        return;
+      }
+      // A LOADED sample opens on its last node (the tab the composer opens on), whatever tab the
+      // PREVIOUS sample was on: `runTarget` still names that tab until the new composer reports.
+      const target: NodeTarget =
+        vdOverride !== undefined ? { kind: "node", index: compose.nodes.length - 1 } : (runTargetRef.current ?? { kind: "node", index: compose.nodes.length - 1 });
+      const node = compose.nodes[target.index];
+      if (!node) {
+        // Well-shaped with no node: nothing there is to run (plan §6.9 a).
+        setRun((r) => ({ ...r, running: true, status: { node: null, ok: false, elapsedMs: null }, seq: r.seq + 1, ranWith }));
+        land(false);
+        return;
+      }
+      const nodeRef: NodeRef = { kind: isQueryNode(node) ? "query" : "view", label: node.label };
+      const started = performance.now();
+      const steps = await composeSqlquery(compose, parsed.resources, target, sampleRef.current?.slug ?? "adhoc");
+      const elapsedMs = performance.now() - started;
+      // A failed run never yields an empty table: the last good rows stay (§6.7 e).
+      const executed = steps.steps.execute.status === "ok";
+      const rowCount = (steps.rows ?? []).length;
+      setRun((r) => ({
+        running: true,
+        columns: executed ? (steps.columns ?? []) : r.columns,
+        rows: executed ? (steps.rows ?? []) : r.rows,
+        rowsFrom: executed ? { ...nodeRef, rowCount } : r.rowsFrom,
+        viewKinds: kindsOf(compose),
+        sql: steps.ok ? (steps.sql ?? null) : r.sql,
+        status: steps.ok ? { node: nodeRef, ok: true, rowCount, elapsedMs } : { node: nodeRef, ok: false, elapsedMs },
+        // A successful run carries diagnostics only when there is something to
+        // say (lint notes, a retired view that could not be dropped).
+        diagnostics: steps.diagnostics,
+        ranAt: Date.now(),
+        parsedResources: parsed.resources,
+        steps,
+        ranWith,
+        seq: r.seq + 1,
+      }));
+      land(steps.ok);
+      return;
+    }
+    } finally {
+      outstanding.current -= 1;
+      setRun((r) => ({ ...r, running: outstanding.current > 0 || scheduled.current > 0 }));
+    }
   }, []);
 
-  const doRunRef = useRef<((vd?: string, res?: string, setup?: string[]) => void) | null>(null);
-  doRunRef.current = (vd?, res?, setup?) => void doRun(vd, res, setup);
+  /** A sample load replaces the whole document: it runs at once and shows its rows (as before). */
+  const doRunRef = useRef<((vd?: string, res?: string) => void) | null>(null);
+  doRunRef.current = (vd?, res?) => void doRun(vd === undefined ? "auto" : "explicit", vd, res);
 
   // AUTO-RECALC (Joel, S5): debounced auto-run on editor changes once the
   // engine is ready AND at least one run has happened (i.e. after the initial
   // sample auto-run). Rapid edits collapse to the latest text; the single
   // worker serializes runs naturally (postMessage queue) and the S3
   // staging-race fix made table reuse safe.
+  // The tab I am on is what runs (plan §6.8 a): a tab change goes through the
+  // SAME debounce, so rapid tab clicks collapse to the last one.
   const activeSuite = activeSamples().suite;
   const autoRunArmed = useRef(false);
   const engineReadyRef = useRef(false);
@@ -170,27 +311,37 @@ export default function App() {
   useEffect(() => {
     if (!autoRunArmed.current) return;
     if (!engineReadyRef.current) return;
-    const t = window.setTimeout(() => void doRun(), 800);
-    return () => window.clearTimeout(t);
+    scheduleRun();
+    let fired = false;
+    const t = window.setTimeout(() => {
+      fired = true;
+      void doRun("auto");
+    }, 800);
+    // A timer that is replaced (a newer edit or tab) never starts: that request is the newer one's.
+    return () => {
+      window.clearTimeout(t);
+      if (!fired) scheduled.current = Math.max(0, scheduled.current - 1);
+    };
     // vdText/resourcesText intentionally read via closure; doRun reads refs.
-  }, [vdText, resourcesText, bootStatus.phase]);
+  }, [vdText, resourcesText, bootStatus.phase, runTarget, scheduleRun]);
 
   // BOOT-RETRY GAP (S6, Run-button removal): with no Run button, a failed
   // boot + Retry would leave stale (never-run) editors. When boot reaches
   // ready and NO run has completed yet, run once automatically.
   useEffect(() => {
     if (bootStatus.phase === "ready" && !run.ranAt && !run.running) {
-      const t = window.setTimeout(() => void doRun(), 200);
+      const t = window.setTimeout(() => void doRun("auto"), 200);
       return () => window.clearTimeout(t);
     }
   }, [bootStatus.phase, run.ranAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Cmd/Ctrl+Enter runs.
+  // Cmd/Ctrl+Enter: the explicit re-run — always available, even when
+  // nothing changed; it lands on the output table, where an error shows.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
-        void doRun();
+        void doRun("explicit");
       }
     };
     window.addEventListener("keydown", onKey);
@@ -199,18 +350,28 @@ export default function App() {
 
   const engineReady = bootStatus.phase === "ready";
 
-  // Stale badge (S5): editors changed since the last completed run.
-  const lastRunText = useRef<{ vd: string; res: string }>({ vd: "", res: "" });
-  useEffect(() => {
-    if (run.ranAt) lastRunText.current = { vd: vdText, res: resourcesText };
-  }, [run.ranAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  // "recalculating…" badge (S5): a run is on its way (scheduled or in the
+  // worker), or the editors changed since the last completed run. The texts
+  // the run was computed from travel WITH the run state, so the badge clears
+  // in the same render that shows the result (a ref updated in an effect
+  // left it stuck until some unrelated re-render).
   const autoStale =
-    autoRunArmed.current && run.ranAt !== null &&
-    (vdText !== lastRunText.current.vd || resourcesText !== lastRunText.current.res);
+    run.running ||
+    (autoRunArmed.current && run.ranAt !== null && run.ranWith !== null &&
+      (vdText !== run.ranWith.vd || resourcesText !== run.ranWith.res));
 
-  // Loaded-type summary feeding the 0-row hint (the Browse tab's summary
-  // covers the pane-header role; the header itself was removed).
-  const stats = resourceStats(run.parsedResources ?? []);
+  const activeResource = activeResourceOf(vdText, runTarget);
+  /**
+   * The node a pending run targets — what the results area names while nothing has landed yet
+   * (owner, 2026-12-04: `Running Query person…` instead of "Not run yet."). It follows the tab the
+   * composer reports (the node the next run targets), so the name is the node being run.
+   */
+  const pendingNode = pendingNodeOf(vdText, runTarget);
+  /** Why composition is unavailable on this build (the composer is disabled and says so); null when it is. */
+  const composeUnavailable = bootStatus.compose && !bootStatus.compose.ok ? bootStatus.compose.reason ?? "the planner is missing" : null;
+  /** The composition's nodes, for the tab strip (the pane reads the same text). */
+  const composeShape = shapeOf(vdText);
+  const composeNodes = composeShape.mode === "compose" ? composeShape.doc.nodes : [];
 
   // Dirty guard (Muse rec): switching samples with edited content asks first.
   const dirty = resourcesText !== loadedRef.current.res || vdText !== loadedRef.current.vd;
@@ -218,7 +379,7 @@ export default function App() {
   const selectSample = useCallback(
     (s: Sample) => {
       if (dirty && !window.confirm("Editors have unsaved edits — load sample anyway?")) return;
-      void loadSample(s).then((t) => doRunRef.current?.(t.vd, t.res, t.setup));
+      void loadSample(s).then((t) => doRunRef.current?.(t.vd, t.res));
     },
     [dirty, loadSample],
   );
@@ -354,7 +515,7 @@ export default function App() {
             ) : (
               <ResourceDataViewer
                 resources={run.parsedResources ?? []}
-                highlightTypes={vdResourceOf(vdText) ? [vdResourceOf(vdText)!] : null}
+                highlightTypes={activeResource ? [activeResource] : null}
               />
             )}
           </div>
@@ -369,63 +530,24 @@ export default function App() {
           onKeyDown={onSplitterKeyDown}
           onPointerDown={onSplitterPointerDown}
         />
-        <section className="pane pane-viewdef" aria-label="ViewDefinition" style={{ flex: `${100 - splitPct} 1 0%` }}>
-          <div className="pane-header">ViewDefinition</div>
+        <section className="pane pane-viewdef" aria-label="Views and Queries" style={{ flex: `${100 - splitPct} 1 0%` }}>
           <div className="pane-body">
-            <div className="editor-container" style={{ flex: "0 0 38%" }} data-testid="vd-editor">
-              <Editor
-                language="json"
-                value={vdText}
-                onChange={(v) => setVdText(v ?? "")}
-                onMount={(editor) => {
-                  (window as any).__vrVdEditor = editor;
-                }}
-                theme="vs-dark"
-                options={{
-                  minimap: { enabled: false },
-                  fontSize: 12,
-                  wordWrap: "on",
-                  scrollBeyondLastLine: false,
-                  automaticLayout: true,
-                }}
-              />
-            </div>
-            <div className="output-tabs" style={{ flex: "1 1 62%" }}>
-              <div
-                className="tab-strip"
-                role="tablist"
-                aria-label="Output views"
-                onKeyDown={(e) => {
-                  const order: OutputTab[] = ["table", "sql", "diagnostics"];
-                  const i = order.indexOf(outputTab);
-                  if (e.key === "ArrowRight") setOutputTab(order[(i + 1) % order.length]);
-                  else if (e.key === "ArrowLeft") setOutputTab(order[(i + order.length - 1) % order.length]);
-                  else return;
-                  e.preventDefault();
-                }}
-              >
-                <button id="vr-tab-table" role="tab" aria-controls="vr-panel-table" aria-selected={outputTab === "table"} className={outputTab === "table" ? "active" : ""} onClick={() => setOutputTab("table")}>
-                  Output table
-                </button>
-                <button id="vr-tab-sql" role="tab" aria-controls="vr-panel-sql" aria-selected={outputTab === "sql"} className={outputTab === "sql" ? "active" : ""} onClick={() => setOutputTab("sql")}>
-                  SQL
-                </button>
-                <button id="vr-tab-diagnostics" role="tab" aria-controls="vr-panel-diagnostics" aria-selected={outputTab === "diagnostics"} className={outputTab === "diagnostics" ? "active" : ""} onClick={() => setOutputTab("diagnostics")}>
-                  Diagnostics{run.diagnostics ? ` (${run.diagnostics.length})` : ""}
-                </button>
-              </div>
-              <div className="output-body">
-                <div className="tab-panel" id="vr-panel-table" role="tabpanel" aria-labelledby="vr-tab-table" hidden={outputTab !== "table"}>
-                  <ResultsTable columns={run.columns} rows={run.rows} ranAt={run.ranAt} vdResource={vdResourceOf(vdText)} loadedTypes={stats.byType.map((t) => t.type).join(", ")} />
-                </div>
-                <div className="tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"}>
-                  <SqlView sql={run.sql} />
-                </div>
-                <div className="tab-panel" id="vr-panel-diagnostics" role="tabpanel" aria-labelledby="vr-tab-diagnostics" hidden={outputTab !== "diagnostics"}>
-                  <DiagnosticsList diagnostics={run.diagnostics ?? []} />
-                </div>
-              </div>
-            </div>
+            <ComposePane
+              ref={pane}
+              resetKey={sample?.slug ?? "adhoc"}
+              text={vdText}
+              onChange={setVdText}
+              activeLabel={activeLabel}
+              onActiveLabelChange={setActiveLabel}
+              onTargetChange={setRunTarget}
+              run={run.running ? { ...run, runningNode: pendingNode } : run}
+              outputTab={outputTab}
+              onOutputTabChange={setOutputTab}
+              unavailable={composeUnavailable}
+              vdResource={activeResource}
+              editorState={onEditorState}
+              tabs={<ComposeTabStrip nodes={composeNodes} activeLabel={activeLabel} onActiveLabelChange={setActiveLabel} onAddView={() => pane.current?.addView()} onAddQuery={() => pane.current?.addQuery()} onAddQueryFromLibrary={() => pane.current?.addQueryFromLibrary()} disabled={composeUnavailable !== null} />}
+            />
           </div>
         </section>
       </div>
@@ -452,11 +574,46 @@ export default function App() {
   );
 }
 
-function vdResourceOf(vdText: string): string | null {
+/**
+ * The node a pending run targets, as `{kind, label}` — the results area names it while the run is in
+ * flight (`Running Query person…`, owner 2026-12-04). It is the ACTIVE tab's node, or the last node
+ * before the composer has reported (the node the next run opens on), and it is never a guess: the
+ * same expression `doRun` uses to pick its target.
+ */
+function pendingNodeOf(text: string, target: NodeTarget | null): NodeRef | null {
+  const shape = shapeOf(text);
+  if (shape.mode !== "compose") return null;
+  const at = target?.index ?? shape.doc.nodes.length - 1;
+  const node = shape.doc.nodes[at];
+  return node ? { kind: isQueryNode(node) ? "query" : "view", label: node.label } : null;
+}
+
+/**
+ * The resource the view on screen reads (the 0-row hint and the Browse
+ * highlight name it): an OMOP Library has none; a composition names its
+ * ACTIVE node's — or its last node, before the composer has reported.
+ */
+function activeResourceOf(text: string, target: NodeTarget | null): string | null {
+  const shape = shapeOf(text);
+  if (shape.mode !== "compose") return null;
+  const node = shape.doc.nodes[target?.index ?? shape.doc.nodes.length - 1];
+  return node && !isQueryNode(node) && typeof node.viewDefinition.resource === "string" ? node.viewDefinition.resource : null;
+}
+
+/**
+ * Every sample opens on the canvas (plan §6.9 g): a composition is read
+ * through the migration (a persisted v2 document becomes v3), a single
+ * ViewDefinition becomes a one-node composition. Text that is not JSON is
+ * passed through for the run to report.
+ */
+function liftSample(text: string): string {
+  let parsed: unknown;
   try {
-    const vd = JSON.parse(vdText);
-    return typeof vd?.resource === "string" ? vd.resource : null;
+    parsed = JSON.parse(text);
   } catch {
-    return null;
+    return text.trimEnd() + "\n";
   }
+  const doc = migrateComposeDocument(parsed);
+  if (!doc) throw new Error(`the sample is not a View, or a document of Views and Queries: ${text.slice(0, 80)}`);
+  return serializeComposeDocument(doc);
 }
