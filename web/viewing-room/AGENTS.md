@@ -36,7 +36,12 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   0.8 s` ("1 row"), `<Kind> <label> could not run`, and after a failure with rows on
   screen `<Kind> <label> could not run. The table shows N rows from the last successful run of View patients.` It
   carries `data-run-seq` / `data-status` / `data-target` / `data-kind` / `data-running` — the journeys'
-  only run signal. Nothing mechanical is on the editor surface (`compose-output-target`,
+  only run signal. **While a run is pending whose result is not on screen the line is EMPTY** (owner
+  batch 4, 2026-12-04: a switch between nodes showed the previous node's line until the new one finished,
+  and the composer's loading state carried text and a dashed box the rest of the app does not have). The
+  results area is the app's own spinner, no sentence, no box; the run's name is that spinner's
+  accessible name (`runningLine`), and `data-pending` / `data-pending-node` say which run is coming. A
+  RE-run of the node on screen keeps its settled line and rows (`pendingOf` answers null for it). Nothing mechanical is on the editor surface (`compose-output-target`,
   `compose-stale-rows`, `compose-hint`, the run bar are gone); a failed run adds "Press Ctrl+Enter to
   run again". **No Diagnostics tab and no composition header (Amendment 5, R9/R11):** every error and
   warning of the last run is the notice block ABOVE the table (`compose-notice`, `role=alert` with an

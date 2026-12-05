@@ -75,6 +75,21 @@ recorded), **known issues**, and **upgrade** notes.
   reachable from the page; when it is not, that Query fails and the notice
   names it and the file. The medications example gains concept ids
   for the immunization codes the dataset map did not hold.
+- **A second bundled workspace puts the measure and the OMOP tables over ONE
+  dataset: *Analytics on FHIR Demo*.** *File ▸ Recent Workspaces ▸ Analytics on
+  FHIR Demo* — or `?example=analytics-on-fhir-demo` — opens the CMS125 breast
+  cancer screening measure (its 10 libraries, its Measure, its 32 value sets,
+  its 66 test cases) **and** every OMOP table the mapping produces (the same 14
+  Views and 10 Queries as the OMOP example, `omop_conceptmap` included), over
+  the CMS125 test data the workspace already carries — **nothing is
+  downloaded**. It opens on *MeasureReportPopulations*, the measure's own
+  population counts (66 rows), so the first screen answers without the
+  terminology server; the OMOP tables are in the Views and Queries list and
+  need that server when you open one. On this data they answer 66 `person`, 74
+  `visit_occurrence`, 24 `condition_occurrence`, 10 `procedure_occurrence`, 8
+  `drug_exposure` and 15 `observation` rows, and `device_exposure`,
+  `measurement` and `death` answer 0 rows and say why (this dataset holds no
+  `DeviceUsage` resource, for one).
 - **The CQL Cleanroom ships an OMOP example with every table in it.**
   *File ▸ Recent Workspaces ▸ OMOP (all tables)* — or
   `?example=omop-workspace` — opens a workspace whose Views and Queries are the
@@ -100,14 +115,18 @@ recorded), **known issues**, and **upgrade** notes.
   rows** now says why, from the dataset's own counts — "This dataset has no
   Condition resource (0 loaded), so Query condition_occurrence answers no rows." —
   instead of leaving an empty table unexplained.
-- **A run in flight says so.** Both apps' results area shows a small spinner and one
-  line naming what is running — "Running Query visit_occurrence…" — instead of
-  *Run the view to see results.* / *Not run yet.* while a run is on its way. It is
-  the run's own state, not a delay: the line appears for a node switch whose answer
-  takes a fraction of a second, and for the slow OMOP tables it replaces the
-  half-minute of "nothing has run" that used to sit there. A settled result replaces
-  it, and *Not run yet.* is kept for the one case it describes: a node nobody has
-  run and nothing is running.
+- **A run in flight is the spinner, and nothing else.** While a View or Query
+  is on its way — queued behind the edit delay, waiting for the measure's
+  reports, or executing — the results area shows the app's own spinner, the
+  same one every other section of both apps loads with: no sentence and no
+  dashed box around it. It is the run's own state, not a delay, so a switch
+  whose answer takes a fraction of a second shows it too, and the results
+  region's height does not change when the rows arrive. Switching to another
+  View or Query clears the previous one's rows and never leaves its status line
+  behind: the line under the table is empty until the run settles, and then it
+  names the View or Query that actually ran (or why it could not). *Not run
+  yet.* is kept for the one case it describes: nothing has run and nothing is
+  running.
 - **The OMOP example reads only the concept map it can use, and builds it once.**
   Every Query used to deduplicate the whole 3.3 M-row concept map (and merge its
   supplement from the dataset's own ConceptMap) *per run*. The demo now holds the

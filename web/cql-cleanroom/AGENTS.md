@@ -364,16 +364,37 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   (`WorkspaceLibrary | undefined`), so every consumer either handles it or the type checker says so; `main`
   stays an empty `LibraryText` so the CQL surface degrades rather than crashing. Do not restore an
   `libraries[0]` assumption. An empty buffer is "nothing to parse", not an engine error (`EditorPane`).
-- **A run in flight shows a spinner, not prose** (owner, 2026-12-04: "a pending run must show a spinner, not
-  prose"). The shared `ResultsTable` renders a spinner and ONE line — `Running Query visit_occurrence…` —
-  instead of "Run the view to see results." / "Not run yet." for as long as the run is in flight (the OMOP
-  tables used to sit there 15–35 s). The state is the run's OWN (`RunEnvelope.running` + `runningNode`, the
-  node the pending run targets), never a timer: the line shows for a node switch whose engine time is
-  0.2 s as well. One rule decides when (web/shared/compose/composeStatus.ts `pendingOf`): a RE-run of the
-  node whose rows are on screen keeps its settled line and rows (`data-running` says a run is going); a node
-  switch — or the first run — shows the running state, because the rows on screen are another node's
-  answer. `statusLine(ran, rowsFrom, pending)` renders the line in both apps and in the console's SQL tab;
-  `runningLine` owns the wording. Journey: `journey-omop-example.spec.ts` "a run in flight shows a spinner …".
+- **A pending run is the app's spinner and NO sentence (owner batch 4, 2026-12-04).** Two complaints, one
+  state: *"when i switch between queries or views, it will show the compose-status-line from the prior query
+  or view until it finishes running"* and *"the composer's loading state has some text and a box with the
+  dashed border … the other sections just have the spinner with no text or a box"*. So:
+  - the shared `ResultsTable` renders the app's own spinner (`.compose-spinner` IS `.spinner` — the class the
+    rest of the cleanroom loads with) and nothing else: no `Running Query …` sentence, no
+    `.compose-empty-hint` dashed box. The run's name moved to the spinner's **accessible name**
+    (`runningLine` → `aria-label` + `title`) and to the status element's `data-pending-node`, so "which node
+    is running" did not vanish with the text;
+  - `statusLine(ran, rowsFrom, pending)` returns **""** whenever `pending` is non-null, which is exactly
+    "a run whose result is not the one on screen". Before, it kept the run-on-screen's settled line (and the
+    "rows from the last successful run of …" sentence) — the stale line the owner saw. The cleanroom's SQL
+    tab still names the run (`Running Query x… The SQL below is from the last successful run of View y.`),
+    because an unlabelled statement from the node the user just left is the same staleness.
+  - the previous node's ROWS are cleared with its line: the choice both apps make is **clear and show the
+    pending state**, never caption the old answer as this one. A RE-run of the node on screen is not a
+    switch: `pendingOf` answers null, the settled line and rows stay, `data-running` says a run is going.
+  - the results region's height is already stable because the panel is a flex child of a fixed-height
+    console/pane (measured: the cleanroom's `results-console` frame is 198 px in both states, the content
+    inside it 44 px while pending and 1,655 px for the 66-row table, scrolled). Do NOT add a min-height to
+    the pending state: reserving space there is itself a jump.
+  - `compose-status` gains `data-pending` / `data-pending-node` (both apps) so a journey can say which run is
+    coming while the line is empty. Journeys: `journey-compose-pending.spec.ts` (the switch, and the spinner
+    with no sentence/no dashed box/frame height) plus `journey-omop-example.spec.ts` (the slow and fast
+    nodes, now reading the spinner's `aria-label`).
+- **A package that ships a canvas opens ON it, even when it also has libraries (owner batch 4).** The
+  "Analytics on FHIR Demo" carries the CMS125 measure AND a 25-node canvas, so `loadExample` opens the canvas
+  on `activeNode` for any package with `extras.compose` (before: only for canvas-ONLY packages, which meant a
+  library-carrying example's default node was never shown). The library tabs stay, the measure still
+  evaluates, and a View over the MeasureReports answers. Nothing else changes: `cms125-workspace` and
+  `cms69-workspace` ship no canvas, so their boot is untouched.
 - **The concept map is held ONCE per session, as a table** (owner, 2026-12-04: "precompute the remote map
   ONCE, not per query"). `StepInput.session_tables` (web/shared/compose/composeSteps.ts) lets an app hold a
   plan view as a plain DuckDB TABLE: the worker's `holdSessionView` runs the view's SQL once,
@@ -424,3 +445,54 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   in), and `fhir4ds/sqlquery/tests/test_omop_cleanroom_example.py` (node mapping, the SQL is the wheel's
   own, the declared URLs vs samples.ts, and desktop-DuckDB rows over its OWN small local fixtures — it is
   about planning, not the app's data source).
+
+## The "Analytics on FHIR Demo" workspace: the measure AND the OMOP tables, one dataset (0.0.28)
+
+`public/examples/analytics-on-fhir-demo.zip` (503,719 B; `?example=analytics-on-fhir-demo`; *File ▸ Recent
+Workspaces ▸ Analytics on FHIR Demo*) — the owner's batch 4 ask: "a bundled example that contains the CMS125
+workspace … PLUS all the OMOP Views and Queries from the OMOP example … using the CMS125 test data as its
+dataset (no HF download)". Generated by `scripts/build_analytics_demo.py`, a SIBLING that **imports**
+`build_omop_example` (one implementation of the mapping — a second copy of the SQL could drift; a pytest
+asserts the OMOP nodes are identical to `omop-workspace`'s).
+
+| part | what |
+|---|---|
+| the CQL side | the `cms125-workspace.zip` package **byte for byte**: 10 libraries, the Measure, 32 value sets, 66 test cases + 66 expected MeasureReports, 206 resources |
+| the canvas | `resources/extras/compose.json`: `MeasureReportPopulations` (first, `source: measureReports`) + the 14 OMOP Views + the 10 OMOP Queries = **25 nodes** |
+| dropped | `resources/extras/view-MeasureReportPopulations.json` — its View is a node of the canvas now; carrying both makes the app open one and warn about the other |
+| `remoteData` | **none**: the CMS125 test data IS the dataset. Only `omop_conceptmap` reaches the network (the pinned terminology-server map), as in `omop-workspace` |
+| `activeNode` | `MeasureReportPopulations` — 66 rows from the CQL evaluation, and it needs no terminology server, so the first screen answers |
+
+Row counts measured in chromium (2026-12-04, through the terminology relay) for every OMOP table on this
+data — the zeros are answers, and each says why in the results area:
+
+| node | rows | why when 0 |
+|---|---|---|
+| `person` | **66** | — |
+| `visit_occurrence` | **74** | — |
+| `condition_occurrence` | **24** | — |
+| `procedure_occurrence` | **10** | — |
+| `drug_exposure` | **8** | — |
+| `observation` | **15** | — |
+| `device_exposure` | **0** | this dataset has no `DeviceUsage` resource (it has `DeviceRequest`) |
+| `measurement` | **0** | no `ConceptMap` resource → the View's dependency chain is empty (and no Quantity-valued Observation matches) |
+| `death` | **0** | reads `Patient` (66) and no row matched |
+| `omop_conceptmap` | **5,000** (capped) | the map itself; "Showing the first 5000 rows" |
+
+`device_exposure` and `death` are the two OMOP Queries with **no** concept-map join, which is why the
+zero-row journey uses `device_exposure`: the promise is pinned with no network and no server allow-list.
+
+Tests: `tests/unit/analyticsExample.test.ts` (the app's own package loader: 10 libraries, 206 resources,
+25 nodes, `activeNode`, `source` per View, no `remoteData`, `validateComposeDocument` clean, registered in
+`PINNED_EXAMPLES`), `tests/e2e/journey-analytics-demo.spec.ts` (loads + note + picker label + the rail's
+counts + every OMOP node row + the default node's 66 rows + `device_exposure`'s reason + `person`/map with
+the relay), `fhir4ds/sqlquery/tests/test_analytics_demo_example.py` (`--check --offline` byte-clean, CMS125
+byte-identity, the canvas, the measure View == CMS125's own ViewDefinition, the pinned map, the resource
+counts).
+
+**The fresh-visit default is STILL `cms125-workspace`** (deliberate). Changing it is one line
+(`App.tsx`'s `?? "cms125-workspace"`), but a canvas-carrying example now opens its canvas instead of the
+library tab, and 20+ e2e specs boot `/` and pin the cms125 boot contract (`bootTextReady` waits for
+`[data-testid=cql-editor]`, the cell-view specs, the persistence specs). The demo is one click away in
+File ▸ Recent Workspaces and one URL away with `?example=analytics-on-fhir-demo`; promoting it to the front
+door is a demo decision, not a defect.
