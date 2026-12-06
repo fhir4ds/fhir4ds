@@ -65,6 +65,8 @@ export interface ComposerPaneProps {
    * document's drafts (REV-W-002).
    */
   documentId?: string;
+  /** Moves with a load too: the pane's mount key (editors' models, the opened output view). */
+  resetKey?: string;
   /** The session's MeasureReports — what a `measureReports` View reads. */
   measureReports: Array<Record<string, unknown>> | null;
   /**
@@ -164,6 +166,7 @@ const kindsOf = (doc: ComposeDocument) => doc.nodes.map((n) => (isQueryNode(n) ?
 
 export function ComposerPane({
   documentId: documentIdentity,
+  resetKey,
   entry,
   measureReports,
   dataset = null,
@@ -532,7 +535,7 @@ export function ComposerPane({
       <div className="sqlquery-composer">
         <ComposePane
           ref={pane}
-          resetKey={entry.id}
+          resetKey={resetKey ?? entry.id}
           documentId={documentIdentity ?? entry.id}
           text={text}
           onChange={commitText}

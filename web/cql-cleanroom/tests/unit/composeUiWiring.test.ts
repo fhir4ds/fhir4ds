@@ -70,6 +70,7 @@ describe("@fhir4ds/compose-ui wiring", () => {
     const hosts = read(path.join("src", "components", "tabs", "hosts.tsx"));
     expect(hosts).toMatch(/documentId=\{`\$\{storedView\.id\}#\$\{p\.composeLoadId \?\? 0\}`\}/);
     const pane = read(path.join("src", "components", "ComposerPane.tsx"));
+    expect(pane).toMatch(/resetKey=\{resetKey \?\? entry\.id\}/);
     expect(pane).toMatch(/documentId=\{documentIdentity \?\? entry\.id\}/);
   });
 });

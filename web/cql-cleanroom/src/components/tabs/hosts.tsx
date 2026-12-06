@@ -150,6 +150,9 @@ export function TabHost(p: TabHostProps) {
       return (
         <ComposerPane
           entry={storedView}
+          // A load is a new pane as well as a new document: the mount key moves with it, so the
+          // editors' models and the opened output view go too (REV-W-002).
+          resetKey={`${storedView.id}#${p.composeLoadId ?? 0}`}
           documentId={`${storedView.id}#${p.composeLoadId ?? 0}`}
           measureReports={p.measureReports}
           dataset={p.dataset ?? null}
