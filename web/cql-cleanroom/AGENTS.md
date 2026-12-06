@@ -291,9 +291,9 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
 
 - **What it is.** `public/examples/omop-workspace.zip` (~6 KB) — the workspace's whole canvas in one
   package: the 14 ViewDefinitions of the wheel source `fhir4ds/viewdef/resources/omop` (labelled with the
-  TABLE each Query reads, so `drug_exposure__medication_request`, and `dataset_conceptmap` for the
-  ConceptMap View) and the manifest's 9 SQLQueries (labelled with their table names) plus R23's
-  `omop_conceptmap` QUERY. It opens on `drug_exposure`. Generated ONLY by
+  TABLE each Query reads, so `drug_exposure__medication_request`) and the manifest's 9 SQLQueries
+  (labelled with their table names) plus the `athena_concept_map` QUERY. It opens on `drug_exposure`.
+  Generated ONLY by
   `scripts/build_omop_example.py` (never hand-edit the zip): `--check` compares bytes against the pin,
   `--check --offline` skips the server question, `--update-pin` re-pins. The pin is the VIEWING ROOM's
   `scripts/omop_concept_map_pin.json` — one pin for both apps.
@@ -323,64 +323,44 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
     `journey-omop-example.spec.ts` counts responses with `page.on("response")`: exactly 3 for a cold load,
     still 3 after a node run, still 3 after re-loading the same example (a reload is a new page session and
     re-reads; that is stated, not hidden).
-- **A remote file the document declares is DOWNLOADED BY THE APP, verified, cached, and materialised ONCE
-  per session** (owner, 2026-12-04: "the 27 MB concept-map Parquet was re-read on every run"; owner,
-  2026-12-05: "download remote data in JS and load it into a table, instead of letting DuckDB read the
-  URL"). There is ONE way a declared file arrives, and DuckDB never sees its URL:
-
-  1. **Fetch** — `web/shared/compose/remoteSource.ts::loadRemoteSource` fetches the pinned URL itself and
-     reads `response.body` through a reader, so the pending run can say what it is doing. Progress rides
-     the run's OWN request id (`compose_progress` messages; `workerRequest(msg, onProgress)` in
-     `components/BootOverlay.tsx`), is throttled to ~100 ms, and is cleared the moment the transfer ends.
-     The pending state renders it BESIDE the spinner (`compose-download-progress`), never in the status
-     line: `Downloading omop_conceptmap · 12.3 of 27.0 MB`. No total is invented — a response without a
-     `content-length` says only what has arrived (`… · 12.3 MB`).
-  2. **Verify** — byte length AND md5 against the document's pin (`md5.ts`, RFC 1321, own implementation
-     because Web Crypto has no MD5; vectors in `tests/unit/md5.test.ts`). A mismatch is a typed
-     `RemoteSourceError` naming the file and both values: the run stops, no table is built, and there is
-     no fallback to the URL.
-  3. **Cache** — the Cache API, key `url?fhir4ds_release=<release>&fhir4ds_md5=<md5>`
-     (`REMOTE_SOURCE_CACHE = "fhir4ds-remote-sources-v1"`). A hit costs ZERO requests and is RE-verified; a
-     damaged entry is dropped and re-downloaded; a cache that cannot be opened/read/written is a visible
-     note on the run report (`· the browser cache is unavailable …`). Never stale bytes, never silence.
-  4. **Table** — `db.registerFileBuffer(<table>.parquet, bytes)` + `CREATE TABLE … AS SELECT * FROM
-     read_parquet('<registered name>')`, then the registered file is released (the table owns the data).
-     The authored SQL keeps `read_parquet('<url>')`; `substituteRemoteReads` swaps in the table for the SQL
-     the ENGINE runs, and `unsubstitutedRemoteReads` STOPS the run (`compose_remote_read_unsupported`) if a
-     declared URL survives in another reader form.
-  - `compose_sqlquery` carries `remote_session` (the App's `datasetSessionEpoch`, bumped whenever the
-    dataset changes — a new example load is a new dataset). The worker keeps one table per
-    `(url, release, md5)` (`__cr_remote_<file>_<hash>`) and DROPS them all when the session changes, so one
-    workspace's copy never answers another's question. A dropped or un-droppable table is logged by name.
-  - The run REPORT says where the bytes came from: `HowItRan` renders one `compose-remote-source` line under
-    ③ Execute — "… — from network (verified against the pin), and later runs of this session reuse it" /
-    "… — from cache (verified against the pin), …" / "… — reused for this session", plus any cache note.
-  - **The FIRST run of a session is the one that builds the session tables, and the app now says so**: each
-    `compose-session-table-<label>` line carries that table's own build cost — "Held omop_conceptmap
-    (3,345,301 rows) as a session table — precomputed once in 1.8 s; later runs of this session read the
-    table" — because the node's `ran X s` is the RUN's time and would otherwise leave a 27-second first run
-    unexplained. Attributed by measurement (2026-12-05, instrumented worker, `?example=omop-workspace`):
-    `dataset_conceptmap` **16.3 s** (108,690 rows of FHIRPath flattening over the dataset's ConceptMaps),
-    `omop_conceptmap` **1.8 s** (the `SELECT DISTINCT` + supplement union + anti-join over 3.3 M rows),
-    the five `drug_exposure__*` source views 0.6 s, the transfer + verify 2.9 s, and the raw
-    `CREATE TABLE … AS SELECT * FROM read_parquet('<registered>')` **6 ms**. So the map's dedup is NOT the
-    first-load cost, and no reader re-deduplicates anything: readers read the held table (0.2–0.3 s).
-  - Measured steady state (chromium, 2026-12-05, one context: cold → warm → cache-cleared): first load
-    29.0 s wall to `drug_exposure`'s answer with **1** parquet request; warm reload 28.7 s with **0**
-    requests; cache-cleared reload 29.2 s with 1 — 1461 rows every time. Every node AFTER the build:
-    person 0.2 s / visit_occurrence 0.3 s / condition 0.2 / procedure 0.2 / drug_exposure 0.2 /
-    measurement 0.2 / observation 0.2 / death 0.2, `omop_conceptmap` (capped 5,000) 1.5 s — measured
-    identically on the pre-change snapshot, so nothing regressed. Analytics demo: 66 / 74 / 24 / 10 / 8 / 0
-    / 15 rows, its first map-reading node 5.7 s before and 5.6 s after, every later node 0.0–0.2 s.
-    Batch 5's measurement stands: map reads across 8 node runs 14 → 2.
-  - Guards against the per-query re-dedup creeping back: `web/viewing-room/tests/unit/composeMapOnce.test.ts`
-    (the statement a READER executes carries no `DISTINCT`, `read_parquet` or `UNION` and names the held
-    table; the map's build runs exactly once across two runs and reads the verified copy, never the URL) and
-    journey *"a map-reading node's steady-state run is fast"* (steady-state `ran` under 5 s on three nodes).
-  - The viewing room does NOT pass `remote` (its R23 measurement chose the lazy read, and it loads `httpfs`
-    for it); its SQL runs verbatim and it claims no source step. Do not "fix" it by copying this without
-    redoing that measurement. The Cleanroom no longer depends on DuckDB's HTTP filesystem for a declared
-    source at all — that is the point of the change.
+- **The concept map is TRANSLATED for the loaded data** (owner, 2026-12-05). The 27 MB Athena Parquet
+  file — its download, its md5 pin, its session table and its `read_parquet` are all GONE. At load the app
+  collects every distinct `(system, code)` the dataset carries
+  (`web/shared/compose/conceptMap.ts::collectConceptCodes`: a walk over each resource's JSON for a string
+  `system` + a string `code`, plus the declared `code_paths` — the one field the mapping reads without a
+  coding object, `Patient.gender` → `administrative-gender`), posts them to the terminology server in
+  batches of 500 (`ConceptMap/$translate`, one FHIR batch Bundle per batch), and materialises
+  `concept_map_translations (source_system, source_code, concept_id)` — the table the
+  `athena_concept_map` Query reads. `compose_resolve_concepts` does the work (the app sends the codes; the
+  worker translates, caches and creates the table), and `compose_sqlquery` carries the same `concepts`
+  input so a run can never reach the node's SQL before the table exists (`StepInput.translations`).
+  - **The count is reported ONCE**, by the app's status bar (`concept-translation-report`):
+    `Translated 71 of 79 codes; 8 could not be mapped`. A note during the load, never a block above a
+    node's results. A call that JOINS an in-flight resolution, or finds the dataset already resolved,
+    reports nothing — that is what makes it once-per-resolution rather than once-per-node.
+  - **The cache key is `(endpoint, concept_map, target_system, server release, dataset identity, code-set
+    hash)`** in the Cache API (`fhir4ds-concept-translations-v1`), so an unchanged dataset reloads with ZERO
+    requests (a reloaded page re-materialises the table from that cache and says the same count) and a
+    changed dataset asks for its own codes — a code the data never had is resolved on the load that
+    introduces it.
+  - **A failure is loud and typed**: `ConceptTranslationError` names the operation, the endpoint and, when
+    the server answered, its status and detail — including its own `Origin … is not allowed` refusal. The
+    run stops with `compose_concept_translation_failed` naming the node and the table. Never a 0-fill.
+  - **An unmapped code is concept id `0`** (OMOP's "No matching concept") and is counted. The map node
+    ANTI-joins its seven FHIR-vocabulary anchors (`FHIR_VOCABULARY_ANCHORS`) against the translated rows so
+    the anchors win and one code never answers twice — a duplicate map row fans out every dependent LEFT
+    JOIN.
+  - **ConceptMap resources are dropped from the staged dataset**
+    (`withoutConceptMapResources`, applied in `loadExample` and again at the engine boundary): the map is
+    the server's, so a ConceptMap in the data is neither the map nor a source of clinical codes.
+  - **No `read_parquet`, no URL** in any View, Query or export. An exported Query keeps the table name, and
+    a Library that (transitively) reads it carries the `source` declaration
+    (`concept-map-source` extension) plus one line saying the translations must be resolved first.
+- **A node's SQL tab shows EXACTLY ONE statement: what ran** (owner, 2026-12-05). With nothing substituted
+  for the engine, `sqlForms.ts`, the `Executed | Authored` toggle and the `① Generated / ③ Executed`
+  document are DELETED: `SqlView` takes the statement, and the plan's per-view `CREATE VIEW` statements
+  live where they always did, in *How this ran* (`compose-create-sql-<label>`). Do not reintroduce a second
+  form without a statement that genuinely differs from what ran.
 - **A zero-row answer says WHY** (`lib/emptyResult.ts`, owner: "im getting 0 rows from any of the omop
   views/queries" — and nothing on screen said why). The sentence is derived from the loaded dataset's
   resource-type counts (the ones the Reads control shows) and the resource types the node reads (a View's
@@ -389,12 +369,11 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   and that nothing matched; nothing is shown for a row-bearing or a FAILED run (a failure has its notice).
   It renders in the shared `ResultsTable`'s `empty-hint` (`empty-result-reason`), and the generic hedge is
   what the viewing room still shows.
-- **The concept map is the terminology demo server's** (R23), never a snapshot: the map file is never
-  committed, packaged or put under `public/`. Its Query is `SELECT DISTINCT *` over (server map UNION ALL
-  dataset supplement): a dataset holding more than one ConceptMap (this example's three files each carry
-  one, and two of them map the same codes) otherwise fanned out every dependent join — measured, 25
-  patients became 50 `person` rows. The same DISTINCT lives in the viewing room's generator (its samples'
-  rows are unchanged; the two bodies stay equal, which the pytest asserts).
+- **The concept map is a resolved TABLE, not a file**. `athena_concept_map` is a Query with NO
+  dependencies: `SELECT DISTINCT` over `concept_map_translations` (a lookup must not answer twice for one
+  code) plus the anchors, with `vocabulary_id` from the map View's own rule plus the server's vocabulary
+  map. Nothing about it is committed, packaged or put under `public/`; the same body is written by the
+  viewing room's generator (imported, not copied), and the pytest asserts the two are equal.
 - **A canvas-only example is a package with NO library** (`resources/extras/compose.json` =
   `{document, activeNode, remoteData}`; `lib/madiePackage.ts::readExampleComposition`). `loadExample`
   applies it, opens the named node, and — because nothing could ever evaluate — skips the measure, the
@@ -433,21 +412,22 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   library-carrying example's default node was never shown). The library tabs stay, the measure still
   evaluates, and a View over the MeasureReports answers. Nothing else changes: `cms125-workspace` and
   `cms69-workspace` ship no canvas, so their boot is untouched.
-- **The concept map is held ONCE per session, as a table** (owner, 2026-12-04: "precompute the remote map
-  ONCE, not per query"). `StepInput.session_tables` (web/shared/compose/composeSteps.ts) lets an app hold a
-  plan view as a plain DuckDB TABLE: the worker's `holdSessionView` runs the view's SQL once,
-  `DROP VIEW IF EXISTS` + `CREATE OR REPLACE TABLE "<label>"`, and every later run that depends on it reads
-  the table — so the map's `SELECT DISTINCT` over 3.3 M rows and its supplement anti-join happen once, not
-  once per query. Gating and safety, all load-bearing:
+- **Session-stable Views are held ONCE per session, as tables** (owner, 2026-12-04: "precompute the
+  remote map ONCE, not per query" — the map itself is no longer one of them). `StepInput.session_tables`
+  (web/shared/compose/composeSteps.ts) lets an app hold a plan view as a plain DuckDB TABLE: the worker's
+  `holdSessionView` runs the view's SQL once, `DROP VIEW IF EXISTS` + `CREATE OR REPLACE TABLE "<label>"`,
+  and every later run that depends on it reads the table — so a source View's FHIRPath flattening (and a
+  five-way `UNION ALL`) happens once, not once per query. Gating and safety, all load-bearing:
   - the worker's `reusable` rule is "the view's SQL does not read `__cleanroom_compose_reports`" — reports
     change without a session change, so a view over them must never be held;
   - the SIGNATURE the reducer computes per view is its SQL plus the signatures of every planned label its
     SQL names (plan order is dependency order), so editing a ViewDefinition anywhere in the chain rebuilds
     instead of answering stale rows (a stale hit is a wrong answer, never a speed-up);
-  - `remote_session` (the dataset epoch) drops every held table and the remote copies together;
+  - `remote_session` (the dataset epoch) drops every held table — and the resolved concept map — together;
   - the run reports them (`envelope.session_tables` → one `compose-session-table-<label>` line under ③
-    Execute: "Held omop_conceptmap (3,345,294 rows) as a session table — built once, …" / "… reused for this
-    session"). A failure to hold stops the run with `compose_session_table_failed`, naming the view.
+    Execute: "Held drug_exposure__medication_request (1143 rows) as a session table — precomputed once in
+    0.4 s; later runs of this session read the table"). A failure to hold stops the run with
+    `compose_session_table_failed`, naming the view.
   - **The viewing room passes no `session_tables`**: its resources text changes with no session identity, so
     holding a view over it would serve stale rows. Its SQL runs as before.
 - **`loadIntoDuckDB` stages the dataset only when it CHANGED** (same card): the staging is a multi-second
@@ -496,9 +476,9 @@ asserts the OMOP nodes are identical to `omop-workspace`'s).
 | part | what |
 |---|---|
 | the CQL side | the `cms125-workspace.zip` package **byte for byte**: 10 libraries, the Measure, 32 value sets, 66 test cases + 66 expected MeasureReports, 206 resources |
-| the canvas | `resources/extras/compose.json`: `MeasureReportPopulations` (first, `source: measureReports`) + the 13 OMOP Views + the 10 OMOP Queries = **24 nodes** (no `dataset_conceptmap`: CMS125 carries no ConceptMap — see the batch-5 note below) |
+| the canvas | `resources/extras/compose.json`: `MeasureReportPopulations` (first, `source: measureReports`) + the 13 OMOP Views + the 10 OMOP Queries = **24 nodes** (no ConceptMap node exists in either example: the map is the resolved table) |
 | dropped | `resources/extras/view-MeasureReportPopulations.json` — its View is a node of the canvas now; carrying both makes the app open one and warn about the other |
-| `remoteData` | **none**: the CMS125 test data IS the dataset. Only `omop_conceptmap` reaches the network (the pinned terminology-server map), as in `omop-workspace` |
+| `remoteData` | **none**: the CMS125 test data IS the dataset. Only the concept map reaches the network (one `$translate` batch of this data's codes), as in `omop-workspace` |
 | `activeNode` | `MeasureReportPopulations` — 66 rows from the CQL evaluation, and it needs no terminology server, so the first screen answers |
 
 Row counts measured in chromium (2026-12-04, through the terminology relay) for every OMOP table on this
@@ -515,39 +495,35 @@ data — the zeros are answers, and each says why in the results area:
 | `device_exposure` | **0** | this dataset has no `DeviceUsage` resource (it has `DeviceRequest`) |
 | `measurement` | **0** | no `ConceptMap` resource → the View's dependency chain is empty (and no Quantity-valued Observation matches) |
 | `death` | **0** | reads `Patient` (66) and no row matched |
-| `omop_conceptmap` | **5,000** (capped) | the map itself; "Showing the first 5000 rows" |
+| `athena_concept_map` | **61** | 59 codes this data carries + 7 anchors − 5 anchored duplicates |
 
 `device_exposure` and `death` are the two OMOP Queries with **no** concept-map join, which is why the
 zero-row journey uses `device_exposure`: the promise is pinned with no network and no server allow-list.
 
 Tests: `tests/unit/analyticsExample.test.ts` (the app's own package loader: 10 libraries, 206 resources,
-24 nodes, `activeNode`, `source` per View, no `remoteData`, no `dataset_conceptmap` node,
+24 nodes, `activeNode`, `source` per View, no `remoteData`, no ConceptMap node,
 `validateComposeDocument` clean, registered in `PINNED_EXAMPLES`), `tests/e2e/journey-analytics-demo.spec.ts`
 (loads + note + picker label + the rail's counts + every OMOP node row + the default node's 66 rows +
-`device_exposure`'s reason + `person`/map with the relay + **the concept ids**), and
+`device_exposure`'s reason + `person`/the map + **the concept ids**), and
 `fhir4ds/sqlquery/tests/test_analytics_demo_example.py` (`--check --offline` byte-clean, CMS125
 byte-identity, the canvas, the measure View == CMS125's own ViewDefinition, the pinned map, the resource
-counts, the anchors, and the concept ids resolved offline from a local stand-in for the server file).
+counts, the anchors, and the concept ids resolved by a REAL `$translate` run over the fixtures — the same
+translation helper the OMOP example's tests use, `fhir4ds/sqlquery/tests/omop_translate.py`).
 
-**The demo has NO `dataset_conceptmap` and its map has no dataset supplement (owner batch 5, 2026-12-05).**
-The CMS125 package carries no ConceptMap resource, so that View could only ever answer 0 rows — and it
-read as if the concept ids depended on it (owner: "i only see one visible omop conceptmap view named
-data_conceptmap and it has no filters"). `build_document(..., dataset_supplement=False)` drops both the
-View node and the `omop_conceptmap` Query's supplement arm; the OMOP example keeps both (its HF data does
-carry ConceptMaps).
+**Neither example has a dataset ConceptMap node, and none needs one (owner, 2026-12-05).** The map is
+the terminology server's translation of the codes the workspace's own data carries, so it is derived, not
+supplemented: `athena_concept_map` reads `concept_map_translations` plus the seven FHIR-vocabulary anchors,
+in both examples, with the same body.
 
-**The demo's concept ids POPULATE from the map (same card).** The three joins on FHIR vocabularies —
+**The demo's concept ids POPULATE from the resolved map.** The three joins on FHIR vocabularies —
 person.gender_concept_id (`administrative-gender`), visit_occurrence.visit_concept_id (`v3-ActCode`),
-condition_occurrence.condition_type_concept_id (`condition-category`) — could not resolve anywhere: an
-OMOP *standard concept* is a vocabulary fact, and the pinned AthenA file has NO row for those systems
-(measured 2026-12-05: 'female', 'male', 'AMB', 'encounter-diagnosis', 'problem-list-item' → 0 rows; its 11
-source systems are NDC, SNOMED, RxNorm, LOINC, ICD-10-*, HCPCS, ATC, CVX). The OMOP example's DATA supplies
-them as the `fhir4ds-omop-supplements` ConceptMap; the demo's has none, so
-`build_omop_example.FHIR_VOCABULARY_ANCHORS` (7 rows: 8507/8532, 9201/9202/9203, 38000245/43542353) rides
-the map Query as an ANTI-joined `fhir_vocabulary` arm — a server release that ever ships one of those codes
-wins. The rows are NOT invented: they are exactly what `conceptmap-view.json` yields for that ConceptMap,
-and `test_the_anchors_are_the_conceptmap_views_own_rows` re-derives them from
-`fhir4ds/sqlquery/tests/fixtures/omop-supplements-conceptmap.json` on every run.
+condition_occurrence.condition_type_concept_id (`condition-category`) — cannot resolve from the server: an
+OMOP *standard concept* is a vocabulary fact, and the terminology server refuses those systems outright
+(measured 2026-12-06: every v3-ActCode, administrative-gender and condition-category code answers HTTP 400
+"has no Athena vocabulary correspondence"). So `build_omop_example.FHIR_VOCABULARY_ANCHORS` (7 rows:
+8507/8532, 9201/9202/9203, 38000245/43542353) rides the map Query as an ANTI-joined `anchors` arm. The rows
+are NOT invented: they are exactly what `conceptmap-view.json` yields for the `fhir4ds-omop-supplements`
+ConceptMap, and `test_the_anchors_are_the_conceptmap_views_own_rows` re-derives them on every run.
 
 **The fresh-visit default is STILL `cms125-workspace`** (deliberate). Changing it is one line
 (`App.tsx`'s `?? "cms125-workspace"`), but a canvas-carrying example now opens its canvas instead of the
@@ -599,31 +575,8 @@ Owner: "can you make the view/query results pagable like the other section resul
   — it checks BOTH the page's row count and the pager's total, so a truncated result can never read as a
   small one.
 
-- **The BUILT-TABLE cache: a computed session table is kept as bytes, and a warm session rebuilds it**
-  (owner batch 8, item C). The one-time build of the held tables IS the warm load (batch 7 measured
-  `dataset_conceptmap` at 14.5–16.3 s of ~29 s); the remote-source cache removed the transfer, nothing removed
-  the compute. `web/shared/compose/tableCache.ts` + the worker's `holdSessionView` now keep the engine's own
-  answer: `COPY (SELECT * FROM "<label>") TO '<name>' (FORMAT PARQUET)` writes into the wasm VFS and
-  `AsyncDuckDB.copyFileToBuffer(name)` reads the bytes out — both in the shipped `@duckdb/duckdb-wasm`
-  1.33.1-dev64.0, both proven against the exact `duckdb-eh.wasm` the app loads. Measured
-  (`?example=omop-workspace`, one context): cold 35.6 s → file-cache-warm 33.2 s → **table-cache-warm
-  13.6 s**, with the run's line changing from `precomputed once in 20.1 s` to `from cache (built table) in
-  0.0 s`. Rules, all load-bearing:
-  - the key folds EVERY input of the answer — the plan `signature` (the view's SQL plus each dependency's, in
-    plan order), the md5 of the staged dataset, every declared remote source's `url|release|md5`, the engine
-    build (`wheelTag()`), the label, and `BUILT_TABLE_VERSION` (`BUILD_VERSION`: bump it when the stored bytes
-    stop meaning what they meant — it is in every key, so a bump abandons every entry);
-  - a hit is verified TWICE: the entry's stored md5 against the bytes (a damaged entry is deleted, not used)
-    and the rebuilt table's `count(*)` against the stored row count (a mismatch drops entry AND table, then
-    the table is computed again) — a cache can make a session faster, never answer something else;
-  - a view whose SQL reads `resources` may not be cached when the run staged no dataset (`datasetIdentity()`
-    is `""`): that is the stale-answer case a cache is most likely to get wrong;
-  - only a build of ≥ `MIN_CACHEABLE_BUILD_MS` (5000 ms) is exported, because `COPY … TO parquet` costs
-    O(rows): `dataset_conceptmap` (108,690 rows, ~19 s) qualifies; `omop_conceptmap` (3.3 M rows, 1.8–2.0 s)
-    deliberately does NOT — exporting it would cost more than the dedup already saved;
-  - a cache that cannot be opened, read or written is a NOTE appended to the run's own session-table line,
-    never silence and never a failed run;
-  - the bytes are the ENGINE's answer, so they ride the same identity as the engine: a different wheel means a
-    different key, and `remote_session`'s dataset epoch changes the dataset md5.
-  Unit tests: `tests/unit/tableCache.test.ts` (16) — every key input, a damaged entry, a bad count, an
-  unavailable/refusing cache, eviction, the line's wording.
+- **No built-table (Parquet) cache any more.** It existed for the two expensive held tables — the
+  dataset's ConceptMap flattening (~19 s) and the 3.3 M-row map (~2 s) — and BOTH are gone with the
+  concept-map redesign, leaving nothing over its 5 s threshold (`web/shared/compose/tableCache.ts` and its
+  unit test are deleted). If a future table is expensive enough to export, bring back `storeBuiltTable`
+  WITH its key test, not a hand-rolled one.

@@ -66,21 +66,19 @@ recorded), **known issues**, and **upgrade** notes.
   is a single view is a canvas with one View. The three OMOP Query
   samples open as several generated Views and the sample's own Query,
   with the same rows as before; the app no longer reads the OMOP manifest
-  from the wheel. Their concept map comes from the terminology demo
-  server: the Query `omop_conceptmap` reads the Athena concept map
-  pinned in the example (release 2026.11.16.1) straight from
-  `https://fhir4ds-terminology-demo-server.hf.space`, and keeps a small
-  supplement from the dataset's own ConceptMap for the few codes the
-  server does not map. The OMOP examples therefore need that server to be
-  reachable from the page; when it is not, that Query fails and the notice
-  names it and the file. The medications example gains concept ids
-  for the immunization codes the dataset map did not hold.
+  from the wheel. Their concept map is **translated for the data that is
+  loaded** (see *The concept map is translated for your data* below): the Query
+  `athena_concept_map` reads a small `concept_map_translations` table, and no
+  SQL anywhere names a file or a URL. The OMOP examples still need the
+  terminology demo server to be reachable from the page when they open; when it
+  is not, the translation fails, the notice names the operation and the endpoint,
+  and that Query fails rather than answering with a table of zeros.
 - **A second bundled workspace puts the measure and the OMOP tables over ONE
   dataset: *Analytics on FHIR Demo*.** *File ▸ Recent Workspaces ▸ Analytics on
   FHIR Demo* — or `?example=analytics-on-fhir-demo` — opens the CMS125 breast
   cancer screening measure (its 10 libraries, its Measure, its 32 value sets,
   its 66 test cases) **and** every OMOP table the mapping produces (13 Views and
-  10 Queries — the same mapping as the OMOP example, `omop_conceptmap`
+  10 Queries — the same mapping as the OMOP example, `athena_concept_map`
   included), over the CMS125 test data the workspace already carries —
   **nothing is downloaded**. It opens on *MeasureReportPopulations*, the
   measure's own population counts (66 rows), so the first screen answers without
@@ -90,19 +88,20 @@ recorded), **known issues**, and **upgrade** notes.
   `drug_exposure` and 15 `observation` rows, and `device_exposure`,
   `measurement` and `death` answer 0 rows and say why (this dataset holds no
   `DeviceUsage` resource, for one). **Its concept ids populate**: the CMS125
-  package holds no ConceptMap of its own, so this workspace has no
-  `dataset_conceptmap` View (it could only ever answer 0 rows) and its one
-  concept map — the Query `omop_conceptmap`, in the **Queries** group — is the
-  pinned terminology-server file **plus seven FHIR-vocabulary anchors** (gender,
-  encounter class, condition category), the OMOP standard concepts no source-code
-  map can express. `person.gender_concept_id` answers 8507/8532,
+  package holds no ConceptMap of its own — and none is needed, because the map is
+  the terminology server's translation of the codes this data carries. Its one
+  concept-map node — the Query `athena_concept_map`, in the **Queries** group —
+  reads the resolved `concept_map_translations` table **plus seven
+  FHIR-vocabulary anchors** (gender, encounter class, condition category), the
+  OMOP standard concepts no source-code map can express.
+  `person.gender_concept_id` answers 8507/8532,
   `visit_occurrence.visit_concept_id` 9202, and
   `condition_occurrence.condition_type_concept_id` 38000245/43542353, alongside
-  the SNOMED, RxNorm and LOINC ids the server map resolves.
+  the SNOMED, RxNorm and LOINC ids the server resolves.
 - **The CQL Cleanroom ships an OMOP example with every table in it.**
   *File ▸ Recent Workspaces ▸ OMOP (all tables)* — or
   `?example=omop-workspace` — opens a workspace whose Views and Queries are the
-  whole OMOP mapping: **14 Views and 10 Queries**, one Query per OMOP table. It
+  whole OMOP mapping: **13 Views and 10 Queries**, one Query per OMOP table. It
   opens on **drug_exposure**, so that table's rows are on screen as the example
   loads. **Its data is fetched at load time, not bundled**: the example declares
   the same three NDJSON files the Viewing Room's OMOP samples read from the
@@ -112,20 +111,15 @@ recorded), **known issues**, and **upgrade** notes.
   load, naming its URL, and leaves the previous workspace as it was. The three
   files are read **once** and the parsed dataset is kept for the session, so
   opening a table — or loading the example again — downloads nothing. The concept
-  map is the **terminology demo server's** — the same pinned release the Viewing
-  Room's OMOP samples read — and it is copied into the browser's engine **once per
-  session, when the workspace opens**: the copy is made while the example loads,
-  with the download's own progress line and then a line naming the file, its
-  release, its size, where the bytes came from and what the load cost
-  ("precomputed once in 1.8 s"), so the first table you open is not the one
-  paying for it. Every later run reads that copy instead of the 27 MB file, and
-  the SQL tab names the table it read. This
-  example needs that server to be reachable: when it is not, `omop_conceptmap`
-  fails and the notice names that Query and the file's URL, and no table quietly
-  answers with a partial map. Neither the data nor the map is ever shipped in the
-  package, in the app bundle, or served next to the app. A table that answers **0
-  rows** now says why, from the dataset's own counts — "This dataset has no
-  Condition resource (0 loaded), so Query condition_occurrence answers no rows." —
+  map is **translated for this data** when the workspace opens (see *The concept
+  map is translated for your data*): 79 distinct codes in one batch request, 71
+  of them mapped, and the status bar says so once. Nothing about the map is
+  shipped in the package, in the app bundle, or served next to the app. This
+  example needs that server to be reachable: when it is not, the translation
+  fails, the notice names the Query that reads the map and the operation, and no
+  table quietly answers with a partial map. A table that answers **0 rows** now
+  says why, from the dataset's own counts — "This dataset has no Condition
+  resource (0 loaded), so Query condition_occurrence answers no rows." —
   instead of leaving an empty table unexplained.
 - **A run in flight is the spinner, and nothing else.** While a View or Query
   is on its way — queued behind the edit delay, waiting for the measure's
@@ -139,18 +133,51 @@ recorded), **known issues**, and **upgrade** notes.
   names the View or Query that actually ran (or why it could not). *Not run
   yet.* is kept for the one case it describes: nothing has run and nothing is
   running.
-- **The OMOP example reads only the concept map it can use, and builds it once.**
-  Every Query used to deduplicate the whole 3.3 M-row concept map (and merge its
-  supplement from the dataset's own ConceptMap) *per run*. The demo now holds the
-  finished, deduplicated map as a table in the browser's engine, built by the first
-  run that needs it and read by every run after: a table answers in a fraction of a
-  second instead of 17–37 s, and the row counts are unchanged (1,461 / 25 / 1,284 …).
-  Each table's join also names the code **systems** it can match — `drug_exposure`
-  RxNorm and CVX, `measurement`/`observation` LOINC and SNOMED, `condition_occurrence`
-  SNOMED, ICD-10-CM and ICD-10, and so on — never a code filter, so any code in those
-  systems still resolves dynamically from the map. The systems are derived from each
-  Query and its source View, and the derivation is stated beside the generator.
-  *How this ran* names what was built and what was reused.
+- **The concept map is translated for your data, not downloaded.** The OMOP
+  tables used to join a 27 MB Athena concept-map file the browser pulled down and
+  then deduplicated in the engine — 3.3 million rows, most of them for codes no
+  workspace contains. Now the app collects the codes the **loaded** data carries
+  (every coding's system and code, plus the two fields the mapping reads as a
+  known vocabulary), translates them against the terminology demo server in
+  batches of 500 (`ConceptMap/$translate`), and materialises the answer as one
+  small table, `concept_map_translations`. The OMOP example's whole map is **79
+  codes → one request → 71 mapped**; the Analytics demo's is 59 codes → one
+  request → 36 mapped. What that buys:
+  - **No file, no URL, no `read_parquet`** — in any View, Query or exported
+    file. A node's SQL joins `"athena_concept_map"`, which reads the table.
+  - **A code the data has never had is handled on the load that introduces it**:
+    the resolved result is cached per dataset (its codes, the server release and
+    the endpoint are all in the key), so an unchanged workspace reloads with
+    **zero requests** and a changed one asks for its own codes.
+  - **The count is stated once**, in the status bar while the workspace opens:
+    *Translated 71 of 79 codes; 8 could not be mapped*. A code the server has no
+    correspondence for answers concept id **0** — OMOP's own "No matching
+    concept" — and is counted; a server that cannot be reached fails the
+    translation by name rather than answering a table of zeros.
+  - **No dataset ConceptMap is involved**: a `ConceptMap` resource in the loaded
+    data is dropped when the dataset is staged, so it can neither stand in for
+    the map nor be translated as if it were a patient finding. The seven
+    FHIR-vocabulary anchors (gender, encounter class, condition category) still
+    ride the map node, because no Athena source-code map can express them.
+  - **The first table you open answers in about 12 seconds instead of 30**: the
+    map's `SELECT DISTINCT` over 3.3 million rows and the 27 MB transfer are both
+    gone, and `drug_exposure` drops from ~26 s to under 1 s once the source Views
+    are held.
+  - **Each table's join still names the code systems it can match** — a SYSTEM
+    filter, never a code filter: `drug_exposure` RxNorm and CVX,
+    `measurement`/`observation` LOINC and SNOMED, `condition_occurrence` SNOMED,
+    ICD-10-CM and ICD-10, and so on, derived from each Query and its source View
+    and stated beside the generator — so any code in those systems still resolves
+    dynamically.
+- **The SQL tab shows exactly one statement: what ran.** With the map a resolved
+  table there is nothing left to rewrite for the engine, so the `Executed |
+  Authored` pair, the `① Generated / ③ Executed` document and the provenance
+  header above it are gone. A node's SQL tab is the statement that answered — no
+  URL, no second form — and the plan's per-View `CREATE VIEW` statements are one
+  collapsed row each under *How this ran*, where they always were. An exported
+  Query keeps the table-name form, and the export carries the map's declaration
+  (endpoint, server release, operation, vocabulary map) plus one line saying the
+  translations must be resolved first.
 - **Room for the code or the rows, in both apps.** The boundary between the
   code editor and the output is draggable, and the arrow keys move it when it
   has focus. A canvas with many Views and Queries wraps its tabs onto further
