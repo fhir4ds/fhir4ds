@@ -77,21 +77,45 @@ export function sqlReferencedLabels(sql: string, candidates: ReadonlyArray<strin
 
 /**
  * One signature per planned view: its own SQL plus, for every OTHER plan label its SQL names, that
- * label's signature. The plan is in dependency order, so a signature only ever folds in signatures
- * already computed. An edited definition anywhere in the chain changes the chain's signatures, so a
- * held session table is rebuilt instead of answering stale rows.
+ * label's signature.
+ *
+ * The fold runs to a FIXPOINT, not in plan order. A plan is in `relatedArtifact` (pick) order, not
+ * dependency order — the planner emits the top-level entries as they are declared (`runner.py`) — so a
+ * single forward pass gave a reader whose dependency was planned LATER an empty inherited signature: an
+ * edit to that dependency left the held table `reused` with the previous shape's rows (QA-05B-001). One
+ * round per edge of depth means a signature carries its whole chain whatever the entry order, and each
+ * round reads only the previous round's map, so the result does not depend on iteration order either.
+ *
+ * `labels.length + 1` rounds bound the walk. A cycle (which the engine refuses, but nothing here may
+ * depend on that) cannot converge inside the bound; the bound still folds every reachable SQL into every
+ * member, so an edit anywhere in a cycle moves every member's signature.
+ *
+ * An inherited list is SORTED, so reordering `relatedArtifact` (which permutes the plan without changing
+ * what any view reads) does not by itself invalidate every held table.
  */
 export function sessionSignatures(
   views: ReadonlyArray<{ label: string; sql: string }>,
 ): Map<string, string> {
-  const order = views.map((view) => view.label);
-  const signatures = new Map<string, string>();
+  const labels = views.map((view) => view.label);
+  // Resolve "what this view names" ONCE: `sqlReferencedLabels` builds a candidate map per call, and the
+  // fold below asks N times per round, so scanning per round made the O(N²) scan N times over (QA-04-001).
+  const referenced = new Map<string, string[]>();
   for (const view of views) {
-    const named = new Set(sqlReferencedLabels(view.sql, order.filter((label) => label !== view.label)));
-    const inherited = order
-      .filter((label) => label !== view.label && named.has(label))
-      .map((label) => signatures.get(label) ?? "");
-    signatures.set(view.label, `${view.sql}\u0000${inherited.join("\u0001")}`);
+    const others = labels.filter((label) => label !== view.label);
+    referenced.set(view.label, sqlReferencedLabels(view.sql, others).sort());
+  }
+  let signatures = new Map<string, string>(labels.map((label) => [label, ""] as const));
+  for (let round = 0; round <= labels.length; round += 1) {
+    const next = new Map<string, string>();
+    let moved = false;
+    for (const view of views) {
+      const inherited = (referenced.get(view.label) ?? []).map((label) => signatures.get(label) ?? "");
+      const value = `${view.sql}\u0000${inherited.join("\u0001")}`;
+      if (signatures.get(view.label) !== value) moved = true;
+      next.set(view.label, value);
+    }
+    signatures = next;
+    if (!moved) break;
   }
   return signatures;
 }

@@ -839,3 +839,250 @@ describe("a part plan that breaks its contract is named, not a TypeError", () =>
     expect(messages).not.toMatch(/Cannot read properties of undefined/);
   });
 });
+
+/**
+ * QA-05B-001 — a plan is `relatedArtifact` PICK order, so a dependency can be planned AFTER its reader.
+ *
+ * The held-table signature used to be folded in plan order with `signatures.get(label) ?? ""`, so a
+ * dependency that had not been planned yet contributed nothing: editing it left the reader's table
+ * `reused` with the previous shape's rows (measured 1 row where the current definition yields 2). The
+ * fold is now a fixpoint, and the plan order below is the failing one.
+ */
+describe("a held table whose dependency is planned AFTER it (QA-05B-001)", () => {
+  const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+  const sqlview = (url: string, body: string) => ({
+    resourceType: "Library",
+    url,
+    status: "active",
+    content: [{ contentType: "application/sql", data: b64(body) }],
+  });
+  const PERSON_SOURCE = "https://example.org/sql/person_source";
+  const READER = "https://example.org/sql/reader";
+
+  const entries = (reversed = false) => {
+    const declared: Array<[string, string]> = [["reader", READER], ["person_source", PERSON_SOURCE]];
+    return (reversed ? [...declared].reverse() : declared).map(([label, resource]) => ({ type: "depends-on", label, resource }));
+  };
+  /** `relatedArtifact` lists the READER first: the plan order is the pick order, not dependency order. */
+  const library = (query: string, reversed = false) => ({
+    resourceType: "Library",
+    url: "https://example.org/SQL/ReaderFirst",
+    status: "active",
+    type: { coding: [{ code: "sql-query" }] },
+    content: [{ contentType: "application/sql", data: b64(query) }],
+    relatedArtifact: entries(reversed),
+  });
+  const deps = (sourceBody: string) => ({
+    [READER]: sqlview(READER, 'SELECT pid FROM "person_source"'),
+    [PERSON_SOURCE]: sqlview(PERSON_SOURCE, sourceBody),
+  });
+
+  /** A faithful port of `cleanroom.worker.ts::holdSessionView`: rows are snapshotted at hold. */
+  const sessionTables = (h: Harness, rowsOf: (label: string) => number) => {
+    const held = new Map<string, { signature: string; rows: number }>();
+    return {
+      held,
+      hook: {
+        reusable: () => true,
+        hold: async ({ label, signature }: { label: string; signature: string }) => {
+          const previous = held.get(label);
+          if (previous && previous.signature === signature) return { status: "reused" as const, rows: previous.rows };
+          const rows = rowsOf(label);
+          held.set(label, { signature, rows });
+          // `hold` runs the view's SQL once and leaves a TABLE under the name: the name now answers.
+          h.engine.held.set(label, "<table>");
+          return { status: "held" as const, rows };
+        },
+        held: () => [...held.keys()],
+        release: async (label: string) => held.delete(label),
+      } satisfies SessionTablesInput,
+    };
+  };
+
+  it("plans the reader before its dependency (the shape that used to hide the edit)", async () => {
+    const h = new Harness();
+    const env = await h.run(FIXTURE_DOCUMENT, "create", {
+      library: library("SELECT pid FROM reader"),
+      deps: deps("SELECT pid FROM resources"),
+    });
+
+    expect(env.ok).toBe(true);
+    expect(env.steps.generate.views.map((v) => v.label)).toEqual(["reader", "person_source"]);
+  });
+
+  it("rebuilds the reader when the LATER-planned dependency is edited", async () => {
+    const h = new Harness();
+    // What the data answers: the dependency yields 1 row, then 2 after the edit — and the reader's
+    // table is a COPY of what it read, so its rows are the number of rows the dependency had.
+    let sourceRows = 1;
+    const { hook, held } = sessionTables(h, () => sourceRows);
+
+    const first = await h.run(FIXTURE_DOCUMENT, "execute", {
+      library: library("SELECT pid FROM reader"),
+      deps: deps("SELECT pid FROM resources"),
+      sessionTables: hook,
+    });
+    expect(first.ok).toBe(true);
+    expect(first.session_tables?.find((t) => t.label === "reader")).toMatchObject({ status: "held", rows: 1 });
+    const readerSignature = held.get("reader")!.signature;
+
+    sourceRows = 2;
+    const second = await h.run(FIXTURE_DOCUMENT, "execute", {
+      library: library("SELECT pid FROM reader"),
+      deps: deps("SELECT pid FROM resources WHERE pid IS NOT NULL"),
+      sessionTables: hook,
+    });
+
+    expect(second.ok).toBe(true);
+    // The reader's plan view is byte-identical (its own SQL did not change), so only the signature
+    // can tell the run that what it reads changed.
+    expect(second.steps.generate.views.find((v) => v.label === "reader")!.create_sql).toBe(
+      first.steps.generate.views.find((v) => v.label === "reader")!.create_sql,
+    );
+    expect(held.get("reader")!.signature).not.toBe(readerSignature);
+    // …and the table is the CURRENT read of the dependency (2 rows), not the held 1-row copy:
+    // exactly the difference QA measured as `{status: "reused", rows: 1}` against a 2-row definition.
+    expect(second.session_tables?.find((t) => t.label === "reader")).toMatchObject({ status: "held", rows: 2 });
+  });
+
+  it("still reuses everything when the dependency is unchanged (the reuse path must still reuse)", async () => {
+    const h = new Harness();
+    const { hook } = sessionTables(h, () => 1);
+    const opts = { library: library("SELECT pid FROM reader"), deps: deps("SELECT pid FROM resources"), sessionTables: hook };
+
+    await h.run(FIXTURE_DOCUMENT, "execute", opts);
+    const second = await h.run(FIXTURE_DOCUMENT, "execute", opts);
+
+    expect(second.ok).toBe(true);
+    expect(second.session_tables?.map((t) => t.status)).toEqual(["reused", "reused"]);
+    expect(second.steps.create.create_statements).toBe(0);
+  });
+
+  it("holds the same signature whichever order the entries are declared in", async () => {
+    const h = new Harness();
+    const { hook, held } = sessionTables(h, () => 1);
+    await h.run(FIXTURE_DOCUMENT, "execute", {
+      library: library("SELECT pid FROM reader"),
+      deps: deps("SELECT pid FROM resources"),
+      sessionTables: hook,
+    });
+    const readerFirst = held.get("reader")!.signature;
+
+    const reversed = new Harness();
+    const other = sessionTables(reversed, () => 1);
+    await reversed.run(FIXTURE_DOCUMENT, "execute", {
+      library: library("SELECT pid FROM reader", true),
+      deps: deps("SELECT pid FROM resources"),
+      sessionTables: other.hook,
+    });
+    // The same definitions read the same things: a pick-order reshuffle must not invalidate the table.
+    expect(other.held.get("reader")!.signature).toBe(readerFirst);
+  });
+});
+
+/**
+ * QA-05B-002 — `concept_map_translations` is NOT a plan label, and the app re-materialises it mid-session
+ * when the map's identity changes. Nothing in the fold could see that, so a held table over the map kept
+ * answering with the PREVIOUS concept ids. The map's identity is now folded into every signature of a
+ * view that reads it.
+ */
+describe("a held table that reads the resolved concept map (QA-05B-002)", () => {
+  const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+  const MAP = "https://example.org/sql/athena_concept_map";
+  const source = (body: string) => ({
+    resourceType: "Library",
+    url: "https://example.org/sql/person",
+    status: "active",
+    content: [{ contentType: "application/sql", data: b64(body) }],
+  });
+  const library = (query: string) => ({
+    resourceType: "Library",
+    url: "https://example.org/SQL/OmopLike",
+    status: "active",
+    type: { coding: [{ code: "sql-query" }] },
+    content: [{ contentType: "application/sql", data: b64(query) }],
+    relatedArtifact: [{ type: "depends-on", label: "athena_concept_map", resource: MAP }],
+  });
+  const deps = {
+    [MAP]: source("SELECT source_code, concept_id FROM concept_map_translations"),
+  };
+  const tables = (h: Harness) => {
+    const held = new Map<string, { signature: string; rows: number }>();
+    // The map itself is materialised by the app, not by this plan: the engine answers for it.
+    h.engine.materialised.add("concept_map_translations");
+    return {
+      held,
+      hook: {
+        reusable: () => true,
+        hold: async ({ label, signature }: { label: string; signature: string }) => {
+          const previous = held.get(label);
+          if (previous && previous.signature === signature) return { status: "reused" as const, rows: previous.rows };
+          held.set(label, { signature, rows: 1 });
+          h.engine.held.set(label, "<table>");
+          return { status: "held" as const, rows: 1 };
+        },
+        held: () => [...held.keys()],
+        release: async (label: string) => held.delete(label),
+      } satisfies SessionTablesInput,
+    };
+  };
+
+  it("re-materialises the dependent table when the map's identity changes and nothing else did", async () => {
+    const h = new Harness();
+    const { hook, held } = tables(h);
+    let identity = "map:athena/2024";
+    const translations = { ensure: async () => ({ identity }) };
+
+    await h.run(FIXTURE_DOCUMENT, "execute", {
+      library: library("SELECT * FROM athena_concept_map"),
+      deps,
+      sessionTables: hook,
+      translations,
+    });
+    const before = held.get("athena_concept_map")!.signature;
+
+    // A new release of the map: the table is re-materialised, the plan is untouched.
+    identity = "map:athena/2025";
+    const second = await h.run(FIXTURE_DOCUMENT, "execute", {
+      library: library("SELECT * FROM athena_concept_map"),
+      deps,
+      sessionTables: hook,
+      translations,
+    });
+
+    expect(second.ok).toBe(true);
+    expect(second.steps.generate.views.map((v) => v.create_sql)).toEqual([
+      'CREATE OR REPLACE VIEW "athena_concept_map" AS SELECT source_code, concept_id FROM concept_map_translations',
+    ]);
+    expect(held.get("athena_concept_map")!.signature).not.toBe(before);
+    expect(second.session_tables?.find((t) => t.label === "athena_concept_map")).toMatchObject({ status: "held" });
+  });
+
+  it("still reuses under the same identity", async () => {
+    const h = new Harness();
+    const { hook } = tables(h);
+    const translations = { ensure: async () => ({ identity: "map:athena/2024" }) };
+    const opts = { library: library("SELECT * FROM athena_concept_map"), deps, sessionTables: hook, translations };
+
+    await h.run(FIXTURE_DOCUMENT, "execute", opts);
+    const second = await h.run(FIXTURE_DOCUMENT, "execute", opts);
+
+    expect(second.session_tables?.map((t) => t.status)).toEqual(["reused"]);
+    expect(second.steps.create.create_statements).toBe(0);
+  });
+
+  it("does not hold a view over the map when the run cannot name the map it read", async () => {
+    const h = new Harness();
+    const { hook, held } = tables(h);
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", {
+      library: library("SELECT * FROM athena_concept_map"),
+      deps,
+      sessionTables: hook,
+    });
+
+    expect(env.ok).toBe(true);
+    expect(held.size).toBe(0);
+    expect(env.session_tables).toBeUndefined();
+    expect(env.diagnostics.map((d) => d.code)).toContain("compose_session_table_unkeyed");
+  });
+});

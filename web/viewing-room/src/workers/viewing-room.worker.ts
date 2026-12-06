@@ -185,7 +185,7 @@ let resolvingConcepts: { key: string; promise: Promise<{ report?: ConceptTransla
 async function ensureConceptTranslations(
   doc: ComposeDocument,
   resources: readonly Record<string, unknown>[],
-): Promise<{ report?: ConceptTranslationReport } | undefined> {
+): Promise<{ report?: ConceptTranslationReport; identity: string } | undefined> {
   const source = doc.source;
   if (!source) return undefined;
   const codes: ConceptCode[] = collectConceptCodes(resources, source.code_paths);
@@ -194,19 +194,19 @@ async function ensureConceptTranslations(
   // (map, target system, release, dataset, code set) - a re-pointed `source` is a different answer
   // (REV-W-001).
   const key = conceptTranslationMemoKey(source, datasetKey, codes);
-  if (resolvedConcepts?.key === key) return undefined;
+  if (resolvedConcepts?.key === key) return { identity: key };
   if (resolvingConcepts?.key === key) {
     await resolvingConcepts.promise;
-    return undefined;
+    return { identity: key };
   }
-  const promise = (async (): Promise<{ report?: ConceptTranslationReport }> => {
+  const promise = (async (): Promise<{ report?: ConceptTranslationReport; identity: string }> => {
     const resolved = await resolveConceptTranslations(source, codes, datasetKey);
     for (const note of resolved.notes) console.warn(`[concept map] ${note}`);
     for (const statement of conceptTranslationStatements(resolved.report, resolved.translations)) {
       await runRaw(statement);
     }
     resolvedConcepts = { key, report: resolved.report };
-    return { report: resolved.report };
+    return { report: resolved.report, identity: key };
   })();
   resolvingConcepts = { key, promise };
   try {

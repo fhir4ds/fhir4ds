@@ -234,8 +234,9 @@ export interface SessionTableViewReport {
  * once per query.
  *
  * `signature` is what makes that safe: the view's own SQL plus the signatures of every planned label its
- * SQL names, in plan (dependency) order. An edited ViewDefinition or a new dataset (the app's session key)
- * changes it, so a stale table is never read — the app rebuilds instead.
+ * SQL names, folded to a fixpoint so the plan's ORDER cannot blind it (a dependency may be planned after
+ * its reader — QA-05B-001). An edited ViewDefinition or a new dataset (the app's session key) changes it,
+ * so a stale table is never read — the app rebuilds instead.
  */
 export interface SessionTablesInput {
   /** Whether this planned view may be held (the app's rule: session-stable inputs only). */
@@ -246,7 +247,12 @@ export interface SessionTablesInput {
     rows: number;
     ms?: number;
   }>;
-  /** The labels this session currently holds (a document that drops a node leaves no table behind). */
+  /**
+   * The labels this session currently holds. A Query-target run releases the ones this document no
+   * longer plans; a View-target run does not (it plans ONE block and cannot say which of the
+   * composition's other labels are retired), so such a table lingers until the next Query run — it is
+   * read by nothing in between, so no stale answer is served (QA-05B-003).
+   */
   held?: () => string[];
   /** Drop one held table. `true` when it was held and is now gone. */
   release?: (label: string) => Promise<boolean>;
@@ -261,8 +267,16 @@ export interface ConceptTranslationsInput {
    * Ensure `concept_map_translations` holds this dataset's translations. Resolves it when the session has
    * not, joins an in-flight resolution otherwise, and returns the report ONLY when THIS call resolved it —
    * the owner asked for the count once, not per node. A THROW is a typed failure of the run.
+   *
+   * `identity` is the content identity of the table the call guarantees: whatever the app's own memo key
+   * is (map endpoint, concept map, target system, release, dataset/code set, session). It must be present
+   * on every return, INCLUDING a memo hit that resolved nothing — a held table that reads the map is only
+   * current for the identity it was built for (QA-05B-002): the map is re-materialised mid-session when a
+   * declaration changes, and without the identity a dependent table kept serving the previous concept ids.
+   * `undefined` (or a missing hook) means the app cannot vouch for the table, and a view that reads it is
+   * not held.
    */
-  ensure: () => Promise<{ report?: ConceptTranslationReport } | undefined>;
+  ensure: () => Promise<{ report?: ConceptTranslationReport; identity?: string | null } | undefined>;
 }
 
 export type { ComposePlanner };
@@ -512,10 +526,13 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   // to report the resolution ONCE — on the run that performed it (`envelope.translations`), never on the
   // runs that merely read the table afterwards.
   const translate = input.translations;
+  /** The content identity of `concept_map_translations` this run guarantees (QA-05B-002), or null. */
+  let translationIdentity: string | null = null;
   if (translate) {
     try {
       const resolved = await translate.ensure();
       if (resolved?.report) envelope.translations = resolved.report;
+      translationIdentity = resolved?.identity ?? null;
     } catch (err) {
       // Never silent, never a partial map: the run stops, naming the node that needs it and the operation.
       envelope.ok = false;
@@ -607,15 +624,35 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     [...cache.engineEntries()].filter(([l, record]) => l === label && record.compositionId === composition_id);
   /**
    * What a held session table's content depends on (owner, 2026-12-04): the view's own SQL plus, for
-   * every planned label its SQL NAMES, that label's signature. The plan is in dependency order, so a
-   * signature only ever folds in signatures already computed. An edited ViewDefinition anywhere in the
+   * every planned label its SQL NAMES, that label's signature. An edited ViewDefinition anywhere in the
    * chain changes the chain's signatures, so a held table is rebuilt instead of answering stale rows.
+   *
+   * The fold is a FIXPOINT, not a pass in plan order: a plan is in `relatedArtifact` (pick) order, so a
+   * dependency may be planned AFTER its reader, and a single pass gave that reader an empty inherited
+   * signature — the held table stayed `reused` with the previous shape's rows (QA-05B-001). Sorted
+   * inherited lists keep an entry reorder from invalidating tables that read the same things.
    *
    * "NAMES" is read from the SQL (identifiers, quoted or not, ignoring literals and comments) in
    * `composeSqlRefs.ts`: matching only the quoted spelling made an unquoted `FROM person_source`
    * invisible to the signature, so the table was reused with stale rows (REV-W-003).
+   *
+   * Computed on FIRST USE: only the session-table branch below consumes it, and an app that passes no
+   * `session_tables` hook (the viewing room) never pays for the document-wide fold (QA-04-001).
+   *
+   * A view whose SQL reads `concept_map_translations` also folds in the IDENTITY of that table — the key
+   * the app guarantees it under (`ConceptTranslationsInput.ensure`). The table is re-materialised
+   * mid-session when the map's release/code set changes, and it is not a plan label, so nothing else in
+   * the fold could see that: the dependent held table kept answering with the PREVIOUS map's concept ids
+   * (QA-05B-002). No identity means the app cannot vouch for the table, so the view is not held at all.
    */
-  const signatures = sessionSignatures(planViews.map(({ view }) => ({ label: view.label, sql: view.sql })));
+  let signatures: Map<string, string> | null = null;
+  const signatureFor = (label: string, sql: string): string => {
+    if (signatures === null) {
+      signatures = sessionSignatures(planViews.map(({ view }) => ({ label: view.label, sql: view.sql })));
+    }
+    const base = signatures.get(label) ?? "";
+    return readsConceptMap(sql) && translationIdentity !== null ? `${base}\u0000concept-map:${translationIdentity}` : base;
+  };
   const sessionTables: SessionTableViewReport[] = [];
   for (const [position, { view, blockKey }] of planViews.entries()) {
     const createSql = view.create_sql;
@@ -623,8 +660,21 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     // the signature) and read as a table by every later run — the expensive work of a deduplicated
     // concept map or a source View over the loaded data happens once per session, not once per query.
     const hold = input.session_tables;
-    const signature = signatures.get(view.label) ?? "";
-    if (hold && hold.reusable({ label: view.label, sql: view.sql, signature })) {
+    const readsMap = readsConceptMap(view.sql);
+    // A view over the concept map is only holdable when this run knows WHICH map it read: holding it
+    // under an identity we cannot name is exactly the stale-table answer QA-05B-002 measured.
+    const vouched = !readsMap || translationIdentity !== null;
+    if (hold && !vouched) {
+      envelope.diagnostics.push({
+        code: "compose_session_table_unkeyed",
+        severity: "warning",
+        message: `"${view.label}" reads ${CONCEPT_MAP_TABLE}, and this workspace declares no concept map for it, so it is rebuilt on every run instead of being held as a session table.`,
+      });
+    }
+    const reusable =
+      hold !== undefined && vouched && hold.reusable({ label: view.label, sql: view.sql, signature: signatureFor(view.label, view.sql) });
+    if (hold && reusable) {
+      const signature = signatureFor(view.label, view.sql);
       try {
         const held = await hold.hold({ label: view.label, sql: view.sql, signature });
         const columns = await engine.probeColumns(view.columns_sql);

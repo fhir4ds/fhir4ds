@@ -909,6 +909,11 @@ async function countHeldTable(label: string): Promise<number> {
  *
  * A failure to translate is a THROW — the run stops naming the node and the operation. A partial map is
  * never written: every statement (drop, create, inserts) runs only after the whole code set resolved.
+ *
+ * Every return carries `identity` (this resolution's memo key) EVEN when it resolved nothing: a held
+ * session table that reads `concept_map_translations` folds it into its reuse signature, because the
+ * table is re-materialised mid-session and is not a plan label — without the identity a dependent table
+ * kept answering with the previous map's concept ids (QA-05B-002).
  */
 async function ensureConceptTranslations(input: {
   source: ComposeConceptSource;
@@ -916,17 +921,17 @@ async function ensureConceptTranslations(input: {
   datasetKey: string;
   session: string | null;
   progress?: (progress: { done: number; total: number }) => void;
-}): Promise<{ report?: ConceptTranslationReport } | undefined> {
+}): Promise<{ report?: ConceptTranslationReport; identity: string } | undefined> {
   // The memo short-circuits before the Cache API, so it carries everything the cache key carries
   // (map, target system, release, dataset, code set) plus this session — a re-pointed `source` is a
   // different answer (REV-W-001).
   const key = md5Text(conceptTranslationMemoKey(input.source, input.datasetKey, input.codes, input.session));
-  if (conceptTranslations?.key === key) return undefined;
+  if (conceptTranslations?.key === key) return { identity: key };
   if (conceptTranslationsInflight?.key === key) {
     await conceptTranslationsInflight.promise;
-    return undefined;
+    return { identity: key };
   }
-  const promise = (async (): Promise<{ report?: ConceptTranslationReport }> => {
+  const promise = (async (): Promise<{ report?: ConceptTranslationReport; identity: string }> => {
     await initDuckDB();
     const resolved = await resolveConceptTranslations(input.source, input.codes, input.datasetKey, {
       onProgress: (done, total) => input.progress?.({ done, total }),
@@ -937,7 +942,7 @@ async function ensureConceptTranslations(input: {
       await runSqlOnDuckDBRaw(statement);
     }
     conceptTranslations = { key, report: resolved.report };
-    return { report: resolved.report };
+    return { report: resolved.report, identity: key };
   })();
   conceptTranslationsInflight = { key, promise };
   try {

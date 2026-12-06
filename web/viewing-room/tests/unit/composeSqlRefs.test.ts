@@ -69,6 +69,55 @@ describe("sessionSignatures", () => {
     expect(before.get("person_summary")).toContain("SELECT count(*) AS n FROM person_source");
   });
 
+  /**
+   * QA-05B-001 — the fold runs to a FIXPOINT, not in plan order.
+   *
+   * A plan is `relatedArtifact` PICK order, so a dependency can be planned AFTER the view that reads it.
+   * The old single pass folded `signatures.get(label) ?? ""`, so that reader's signature never moved when
+   * its dependency was edited, and the held table kept answering with the previous shape's rows.
+   */
+  const reversed = [
+    { label: "person_summary", sql: 'SELECT count(*) AS n FROM "person_source"' },
+    { label: "person_source", sql: PLAIN },
+  ];
+
+  it("folds a dependency that is planned AFTER its reader", () => {
+    const before = sessionSignatures(reversed);
+    const after = sessionSignatures([reversed[0], { label: "person_source", sql: `${PLAIN} WHERE true` }]);
+    expect(after.get("person_summary")).not.toBe(before.get("person_summary"));
+    // An unchanged reversed plan is still an unchanged signature.
+    expect(sessionSignatures(reversed)).toEqual(before);
+  });
+
+  it("does not care which order the entries are declared in", () => {
+    expect(sessionSignatures(reversed).get("person_summary")).toBe(sessionSignatures(plan).get("person_summary"));
+    expect(sessionSignatures(reversed).get("person_source")).toBe(sessionSignatures(plan).get("person_source"));
+  });
+
+  it("carries an edit through a chain declared back to front", () => {
+    const chain = [
+      { label: "c", sql: 'SELECT * FROM "b"' },
+      { label: "b", sql: 'SELECT * FROM "a"' },
+      { label: "a", sql: "SELECT 1" },
+    ];
+    const edited = [chain[0], chain[1], { label: "a", sql: "SELECT 2" }];
+    const before = sessionSignatures(chain);
+    const after = sessionSignatures(edited);
+    for (const label of ["a", "b", "c"]) expect(after.get(label)).not.toBe(before.get(label));
+  });
+
+  it("terminates on a cycle and still couples every member to every edit", () => {
+    const cycle = [
+      { label: "a", sql: 'SELECT * FROM "b"' },
+      { label: "b", sql: 'SELECT * FROM "a"' },
+    ];
+    // Bounded (the engine refuses a cycle anyway; the fold must not hang or return order-dependent text).
+    const before = sessionSignatures(cycle);
+    const after = sessionSignatures([{ label: "a", sql: 'SELECT * FROM "b" WHERE true' }, cycle[1]]);
+    expect(after.get("a")).not.toBe(before.get("a"));
+    expect(after.get("b")).not.toBe(before.get("b"));
+  });
+
   it("does not fold in a label that appears only in a literal or a comment", () => {
     const literal = [
       { label: "person_source", sql: PLAIN },
