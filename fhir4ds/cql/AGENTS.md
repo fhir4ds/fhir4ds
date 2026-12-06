@@ -8835,10 +8835,10 @@ shape. With both axes: 121-measure SQL digest 0 changed, us-core answer digests 
 changed, DQM 47/47 + 74/74. Referee: `test_wp50_inline_query_aggregate.py` (inline and define
 spellings agree for Min/Max/Sum/Avg on both engines, two patients).
 
-**A query source is not assumed to be a RETRIEVE (WP-51 epic, formerly FHIR4-132; in progress
-2026-12-05/06).** Seven shapes lost clauses because the query lowering treated every source as
+**A query source is not assumed to be a RETRIEVE (WP-51 epic, formerly FHIR4-132; CLOSED
+2026-12-06).** Seven shapes lost clauses because the query lowering treated every source as
 retrieve-shaped rows. DOCTRINES landed so far:
-- `_utils.is_element_list_set_operation(ast, definition_meta)` is the ONE rule for "this set
+retrieve-shaped rows. DOCTRINE:
   operation iterates ELEMENTS" (union/intersect/except whose every operand is a list value: a
   literal, null, a nested such operation, or a define that stores a list and holds no resource).
   Decided on the AUTHORED shape, never on "any list-returning SQL" — a navigation projection is
@@ -8854,12 +8854,29 @@ retrieve-shaped rows. DOCTRINES landed so far:
   `resource_alias or patient_alias or "_pt"` computations: the recorded `patient_row_alias` (WP-25)
   first, then an alias that is not element-bound, else `_pt` (WP-41/WP-43). The EXISTS-correlation
   helper `_add_patient_id_correlation_to_exists` uses it too.
+- WP-45: `_try_set_op_source` declines an element-list set operation, so a union of two
+  stored-list defines as a QUERY SOURCE is one list value the query iterates. The row-level
+  handler made every element a ROW holding the patient's whole list, with NO patient predicate:
+  `First(from ("Givens" union "Families") N return N)` answered p1's names for EVERY patient
+  (a silent cross-patient leak) and `Count(...)` counted other patients' lists.
+- WP-45: in `_translate_union_op` an operand that was CONVERTED to a per-patient list value
+  (a `(SELECT sub.value FROM "<define>" AS sub ... LIMIT 1)` lookup) is a list even though
+  `_is_list_returning_sql` cannot see it in a subquery; without that, `Count("Givens" union
+  "Families")` took the jsonConcat fallback and became `COUNT(<correlated subqueries>)`
+  ("column patient_id must appear in the GROUP BY clause").
+- WP-46 case c: in the return clause's list_transform block the LET clauses are translated
+  AGAIN inside the lambda scope, where the alias IS each element. The first translation ran
+  while the alias was still bound to the whole navigation.
+- A stored-list define unioned / intersected / excepted with a list LITERAL or another such
+  define in VALUE position was already right and is pinned.
 Referee: `fhir4ds/cql/duckdb/tests/integration/test_wp51_query_source_kind.py` (per patient, four
-patients, both engines; open shapes are strict xfails). Closed: WP-42, WP-44, WP-47, WP-41, WP-43,
-WP-46 a-b. OPEN: WP-45 (a union of two stored-list defines: row union in source position, an
-uncorrelated lookup in value position) and WP-46 case c (a `let` over a NAVIGATION source: the
-let's `N` is resolved as the whole navigation in the retrieve optimizer's placeholder pass). The
-WP-23 pin that `aggregate body` raises in both spellings is SUPERSEDED (it translates now).
+patients, both engines; 27 cases, no xfail left). Closed: WP-41, WP-42, WP-43, WP-44, WP-45,
+WP-46, WP-47. The WP-23 pin that `aggregate body` raises in both spellings is SUPERSEDED (it
+translates now). PROBE TRAP: in CQL `{"zz"}` is an IDENTIFIER list, not a string list
+(strings are single-quoted) - a probe written with double quotes fails with "Referenced column
+zz not found" and reads exactly like a translator defect. FOLLOW-UP (not this epic): the
+source-kind notion is two predicates asked at seven sites; `_query.py` still classifies
+sources by lowered SQL shape elsewhere (REV-010 family).
 Evidence per step: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
