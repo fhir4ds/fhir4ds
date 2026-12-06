@@ -80,7 +80,11 @@ test("journey: wrong-resourceType input yields the 0-rows hint", async ({ page }
   });
   const hint = page.getByTestId("empty-hint");
   await expect(hint).toBeVisible({ timeout: 15_000 });
-  await expect(hint).toContainText('the View\'s resource="Patient');
+  // Owner batch 8, item A: a settled zero-row answer is ONE simple line — "No matching rows." The old
+  // hedging sentence ("0 rows — no resource matches the View's resource=…") is gone, so this test's
+  // promise is now stated in the owner's words: the hint exists, it is exactly that line, and it is a
+  // plain line (no dashed box: the border is asserted in the cleanroom's journey-results-design test).
+  await expect(hint).toHaveText("No matching rows.");
   // R8 (Amendment 5): the hint names no loaded types — "(loaded: Observation)" is gone.
   await expect(hint).not.toContainText("loaded");
 });

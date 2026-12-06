@@ -1481,7 +1481,9 @@ test.describe("Composition canvas — viewing room", () => {
     await page.evaluate(() => (window as any).__vrResourcesEditor.setValue('{"resourceType":"Observation","id":"o1","status":"final","code":{"text":"BP"}}\n'));
     const hint = page.getByTestId("empty-hint");
     await expect(hint).toBeVisible({ timeout: 15_000 });
-    await expect(hint).toContainText('the View\'s resource="Patient"');
+    // Owner batch 8, item A: one simple line, in the owner's words — no hedge naming the View's
+    // resource and no "(loaded: …)" tail (that is what R8/R9 removed, and it stays removed).
+    await expect(hint).toHaveText("No matching rows.");
     await expect(hint).not.toContainText("(loaded:");
   });
 
