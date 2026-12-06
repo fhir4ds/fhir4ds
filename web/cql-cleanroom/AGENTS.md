@@ -598,3 +598,32 @@ Owner: "can you make the view/query results pagable like the other section resul
 - Every `tableRows(page)` row-count assertion in the compose journeys is now `expectResultRows(page, total)`
   — it checks BOTH the page's row count and the pager's total, so a truncated result can never read as a
   small one.
+
+- **The BUILT-TABLE cache: a computed session table is kept as bytes, and a warm session rebuilds it**
+  (owner batch 8, item C). The one-time build of the held tables IS the warm load (batch 7 measured
+  `dataset_conceptmap` at 14.5–16.3 s of ~29 s); the remote-source cache removed the transfer, nothing removed
+  the compute. `web/shared/compose/tableCache.ts` + the worker's `holdSessionView` now keep the engine's own
+  answer: `COPY (SELECT * FROM "<label>") TO '<name>' (FORMAT PARQUET)` writes into the wasm VFS and
+  `AsyncDuckDB.copyFileToBuffer(name)` reads the bytes out — both in the shipped `@duckdb/duckdb-wasm`
+  1.33.1-dev64.0, both proven against the exact `duckdb-eh.wasm` the app loads. Measured
+  (`?example=omop-workspace`, one context): cold 35.6 s → file-cache-warm 33.2 s → **table-cache-warm
+  13.6 s**, with the run's line changing from `precomputed once in 20.1 s` to `from cache (built table) in
+  0.0 s`. Rules, all load-bearing:
+  - the key folds EVERY input of the answer — the plan `signature` (the view's SQL plus each dependency's, in
+    plan order), the md5 of the staged dataset, every declared remote source's `url|release|md5`, the engine
+    build (`wheelTag()`), the label, and `BUILT_TABLE_VERSION` (`BUILD_VERSION`: bump it when the stored bytes
+    stop meaning what they meant — it is in every key, so a bump abandons every entry);
+  - a hit is verified TWICE: the entry's stored md5 against the bytes (a damaged entry is deleted, not used)
+    and the rebuilt table's `count(*)` against the stored row count (a mismatch drops entry AND table, then
+    the table is computed again) — a cache can make a session faster, never answer something else;
+  - a view whose SQL reads `resources` may not be cached when the run staged no dataset (`datasetIdentity()`
+    is `""`): that is the stale-answer case a cache is most likely to get wrong;
+  - only a build of ≥ `MIN_CACHEABLE_BUILD_MS` (5000 ms) is exported, because `COPY … TO parquet` costs
+    O(rows): `dataset_conceptmap` (108,690 rows, ~19 s) qualifies; `omop_conceptmap` (3.3 M rows, 1.8–2.0 s)
+    deliberately does NOT — exporting it would cost more than the dedup already saved;
+  - a cache that cannot be opened, read or written is a NOTE appended to the run's own session-table line,
+    never silence and never a failed run;
+  - the bytes are the ENGINE's answer, so they ride the same identity as the engine: a different wheel means a
+    different key, and `remote_session`'s dataset epoch changes the dataset md5.
+  Unit tests: `tests/unit/tableCache.test.ts` (16) — every key input, a damaged entry, a bad count, an
+  unavailable/refusing cache, eviction, the line's wording.
