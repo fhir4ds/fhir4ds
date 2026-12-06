@@ -587,6 +587,57 @@ class TestSpecExamplePlaceholders:
             runner.execute(lib, parameters={"x": "v"})
 
 
+class TestDollarQuotedPlaceholderSafety:
+    """QA-03-002: ``:name`` scanning must skip EVERY string-literal form.
+
+    The rewriter's documented skip list was single-quoted literals, double-quoted
+    identifiers, comments and ``::`` - so a placeholder token inside a
+    dollar-quoted literal (``$$...$$``, ``$tag$...$tag$``) was rewritten, which
+    silently changed the literal's CONTENT, and ``E'it\'s :p'`` ended the literal
+    at the backslash escape, corrupted it, then swallowed the real ``:p`` and
+    raised a raw ParserException.
+    """
+
+    @pytest.mark.parametrize(
+        "sql, expected",
+        [
+            ("SELECT $$lit :p here$$ AS s, :p AS v", ("lit :p here", "BOUND")),
+            ("SELECT $q$lit :p here$q$ AS s, :p AS v", ("lit :p here", "BOUND")),
+            ("SELECT E'it\\'s :p' AS s, :p AS v", ("it's :p", "BOUND")),
+        ],
+    )
+    def test_placeholder_inside_a_quoted_literal_is_data(self, duckdb_con, sql, expected):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/DollarQuote",
+            sql=sql,
+            params=[{"name": "p", "type": "string", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        assert runner.execute(lib, parameters={"p": "BOUND"}) == [expected]
+
+    def test_two_dollar_quoted_literals_are_both_preserved(self, duckdb_con):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/DollarQuoteTwo",
+            sql="SELECT $$a :p$$ AS x, $t$b :p$t$ AS y, :p AS z",
+            params=[{"name": "p", "type": "string", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        assert runner.execute(lib, parameters={"p": "BOUND"}) == [
+            ("a :p", "b :p", "BOUND")
+        ]
+
+    def test_dollar_parameter_form_still_binds(self, duckdb_con):
+        # A `$name` parameter is not a dollar quote; rewriting/without rewriting
+        # must both leave it intact.
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/DollarParam",
+            sql="SELECT $p AS v",
+            params=[{"name": "p", "type": "string", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        assert runner.execute(lib, parameters={"p": "BOUND"}) == [("BOUND",)]
+
+
 class TestTimezoneAwareDatetimeBinding:
     """QA-002: tz-aware datetime params bind deterministically (SOF-SQ-02).
 

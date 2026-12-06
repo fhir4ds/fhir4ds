@@ -294,6 +294,42 @@ def plan_sqlquery_parts(
     return result
 
 
+def _is_escape_string_prefix(sql_body: str, quote_pos: int) -> bool:
+    """True when the ``'`` at ``quote_pos`` opens an ``E'...'`` escape string.
+
+    ``E`` must stand alone as a token prefix (not the tail of an identifier), so
+    ``TABLE'x'`` or ``name_e'x'`` are ordinary literals.
+    """
+    if quote_pos == 0:
+        return False
+    if sql_body[quote_pos - 1] not in "Ee":
+        return False
+    before = quote_pos - 2
+    if before < 0:
+        return True
+    prev = sql_body[before]
+    return not (prev.isalnum() or prev == "_")
+
+
+def _dollar_quote_end(sql_body: str, start: int) -> Optional[int]:
+    """Index just past the dollar-quoted literal opening at ``start``, if any.
+
+    Recognizes ``$$...$$`` and ``$tag$...$tag$`` where ``tag`` follows the
+    identifier shape. Returns ``None`` for a ``$name`` parameter, an
+    unterminated quote, or anything else that is not a dollar quote.
+    """
+    cursor = start + 1
+    while cursor < len(sql_body) and (sql_body[cursor].isalnum() or sql_body[cursor] == "_"):
+        cursor += 1
+    if cursor >= len(sql_body) or sql_body[cursor] != "$":
+        return None
+    tag = sql_body[start : cursor + 1]
+    closing = sql_body.find(tag, cursor + 1)
+    if closing == -1:
+        return None
+    return closing + len(tag)
+
+
 class SQLQueryRunner:
     """Execute SQLQuery / SQLView resources against a DuckDB connection.
 
@@ -411,11 +447,12 @@ class SQLQueryRunner:
 
         Scans the SQL body character-wise, skipping regions where a colon
         is not a placeholder: single-quoted string literals (with ``
-        '' `` escaping), double-quoted identifiers, ``--`` line comments,
-        ``/* */`` block comments, and the ``::`` cast operator. Only
-        placeholders whose name matches a *declared and supplied*
-        parameter are rewritten; other colons are left verbatim so the
-        engine surfaces the original syntax error.
+        '' `` escaping), ``E'...'`` escape strings (backslash escapes),
+        dollar-quoted string literals (``$$...$$`` and ``$tag$...$tag$``),
+        double-quoted identifiers, ``--`` line comments, ``/* */`` block
+        comments, and the ``::`` cast operator. Only placeholders whose name
+        matches a *declared and supplied* parameter are rewritten; other colons
+        are left verbatim so the engine surfaces the original syntax error.
         """
         if not params or ":" not in sql_body:
             return sql_body
@@ -423,11 +460,28 @@ class SQLQueryRunner:
         i, n = 0, len(sql_body)
         while i < n:
             ch = sql_body[i]
+            if ch == "$":
+                # Dollar-quoted string (`$$...$$`, `$tag$...$tag$`): a string
+                # literal in DuckDB, so its content is DATA, never a placeholder.
+                end = _dollar_quote_end(sql_body, i)
+                if end is not None:
+                    out.append(sql_body[i:end])
+                    i = end
+                    continue
             if ch == "'" or ch == '"':
+                # `E'...'` is DuckDB's escape-string literal: a backslash
+                # escapes the NEXT character, so `E'it\'s :p'` must stay opaque
+                # (scanning it as a plain literal ended it at the `\'` and then
+                # rewrote the in-literal token).
+                escape_string = ch == "'" and _is_escape_string_prefix(sql_body, i)
                 quote = ch
                 out.append(ch)
                 i += 1
                 while i < n:
+                    if escape_string and sql_body[i] == "\\":
+                        out.append(sql_body[i : i + 2])
+                        i += 2
+                        continue
                     out.append(sql_body[i])
                     if sql_body[i] == quote:
                         if i + 1 < n and sql_body[i + 1] == quote:
