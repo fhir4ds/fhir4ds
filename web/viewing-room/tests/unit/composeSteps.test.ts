@@ -13,6 +13,7 @@
 
 import { describe, expect, it } from "vitest";
 import { ComposeCache, computeKeys } from "../../../shared/compose/composeCache";
+import type { ComposePlanner } from "../../../shared/compose/composePython";
 import { composeReportLine, readComposeTarget, runComposeSteps, type SessionTablesInput } from "../../../shared/compose/composeSteps";
 import type { ComposeDocument, ComposeNode, ComposeQueryNode, ComposeViewNode } from "../../../shared/compose/composeDocument";
 import { composeNodeDependencies, composeNodeLibrary } from "../../../shared/compose/composeDocument";
@@ -795,5 +796,46 @@ describe("a label the session held as a table, that this run's plan makes a view
     expect(tables.has("patients")).toBe(false);
     expect(second.session_tables).toBeUndefined();
     expect(h.engine.held.has("patients")).toBe(true);
+  });
+});
+
+/**
+ * REV-W-005: the planner's part contract used to be trusted with non-null assertions, so a part plan
+ * that answered a block nobody asked for (or no Query statement at all) surfaced as the caught
+ * `TypeError: Cannot read properties of undefined` - a catch-all that reads like a composer bug rather
+ * than a contract break. Both are now named.
+ */
+describe("a part plan that breaks its contract is named, not a TypeError", () => {
+  const wrap = (h: Harness, mutate: (plan: { views: unknown[]; sql?: string }) => unknown): ComposePlanner => {
+    const inner = h.planner;
+    // Prototype delegation: every other planner method (full, wrapCreateFailure) stays the real one.
+    const planner = Object.create(inner) as ComposePlanner;
+    planner.parts = async (parts, artifacts) =>
+      mutate((await inner.parts(parts, artifacts)) as unknown as { views: unknown[]; sql?: string }) as never;
+    return planner;
+  };
+
+  it("names the block a view was returned for that was never requested", async () => {
+    const h = new Harness();
+    const planner = wrap(h, (plan) => ({
+      ...plan,
+      views: [...plan.views, { ...(plan.views[0] as Record<string, unknown>), root_index: 99 }],
+    }));
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { planner });
+    expect(env.ok).toBe(false);
+    const messages = env.diagnostics.map((d) => d.message).join("\n");
+    expect(messages).toMatch(/block 99, which was not requested/);
+    expect(messages).not.toMatch(/Cannot read properties of undefined/);
+  });
+
+  it("names the missing Query statement when a part plan answers no Query", async () => {
+    const h = new Harness();
+    const planner = wrap(h, (plan) => ({ ...plan, sql: undefined }));
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", { planner });
+    expect(env.ok).toBe(false);
+    const messages = env.diagnostics.map((d) => d.message).join("\n");
+    expect(messages).toMatch(/did not answer the Query/);
+    expect(messages).toMatch(/dependency label\(s\)/);
+    expect(messages).not.toMatch(/Cannot read properties of undefined/);
   });
 });

@@ -435,7 +435,19 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         // Group the fresh views per block (they arrive contiguous, in request order).
         const fresh = stale.map((i) => ({ key: keys.blockKeys[i], views: [] as PlannedViewJson[] }));
         const byIndex = new Map(stale.map((i, position) => [i, fresh[position]] as const));
-        for (const view of planned.views) byIndex.get(view.root_index)!.views.push(view);
+        for (const view of planned.views) {
+          // The part plan answers the blocks it was ASKED for (one block ends with each requested view).
+          // An answer for another block is a planner contract break, and it must be named as one: a
+          // non-null assertion here reported it as "Cannot read properties of undefined" (REV-W-005).
+          const block = byIndex.get(view.root_index);
+          if (!block) {
+            throw new Error(
+              `the planner's part plan returned a view for block ${String(view.root_index)}, which was not ` +
+                `requested (requested blocks: ${stale.join(", ")}; view "${String(view.label)}")`,
+            );
+          }
+          block.views.push(view);
+        }
         for (const block of fresh) cache.putBlock(block.key, block.views);
         if (!cachedQuery && planned.sql !== undefined) {
           cache.putQuery({ key: keys.queryKey, sql: planned.sql, lint: planned.lint ?? [] });
@@ -445,8 +457,14 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         (cache.getBlock(key)?.views ?? []).map((view) => ({ view, blockKey: key })),
       );
       const query = cache.getQuery(keys.queryKey);
-      querySql = query!.sql;
-      queryLint = query!.lint;
+      if (!query) {
+        throw new Error(
+          `the planner's part plan did not answer the Query; the cache holds no statement for ` +
+            `${entryLabels.length} dependency label(s): ${entryLabels.join(", ")}`,
+        );
+      }
+      querySql = query.sql;
+      queryLint = query.lint;
       generate.reused = entryLabels.filter((_, i) => cachedBlocks[i] !== undefined);
       generate.regenerated = entryLabels.filter((_, i) => cachedBlocks[i] === undefined);
       generate.query_reused = cachedQuery !== undefined;
