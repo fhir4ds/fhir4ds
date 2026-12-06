@@ -203,4 +203,22 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
     refusal, which the app shows.
   - The samples' rows are unchanged (8 / 464 / 524); the concept ids now come from the translation, with the
     seven FHIR-vocabulary anchors covering gender, encounter class and condition category.
+  - **What `$translate` answers mean (v0.0.28 QA-13-001).** A `match` the map marks `unmatched` or
+    `disjoint` is NOT a concept id: R4 says `result` "can only be true if at least one returned match has
+    an equivalence which is not unmatched or disjoint". `conceptIdOf` skips those matches (so a real
+    match later in the same answer still wins) and honours a present `result: false`. The deny-list is
+    deliberate — an allow-list would drop `specializes`/`inexact`/`relatedto`, which ARE mappings. The
+    pinned server expresses "no correspondence" as `result: false` + no match, or as a 400 per entry;
+    `fhir4ds/sqlquery/tests/omop_translate.py` mirrors the same reading for the desktop gate.
+  - **The request's parameter names are the operation's** (QA-13-003): `url`, `system`, `code`,
+    `targetsystem` (lowercase), `conceptMapVersion` (only when `source.concept_map_version` is declared).
+    The server accepts any casing of `targetsystem`, but a strict one ignores an unknown name and answers
+    in another target system, which the client's own system filter would then read as concept id 0.
+  - **The map's VERSION cannot be pinned against the pinned server** (QA-13-002): measured 2026-12-06,
+    `conceptMapVersion` answers 400 per entry ("the implicit ConceptMap 'urn:medterm4ds:crosswalk' is
+    unversioned"), and so do `url|<version>` and the `conceptMap` parameter. Sending one would zero the
+    whole table, so `source.concept_map_version` is the opt-in: when a declaration sets it the version
+    rides the wire, and a batch in which EVERY entry was refused fails the run loudly instead of being
+    read as "nothing mapped". The server's `release` stays a cache-key + build-time `--check` binding
+    until the server can serve a versioned map.
 

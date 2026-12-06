@@ -44,7 +44,7 @@
  * `migrateComposeDocument`.
  */
 
-import { conceptSourceProblem, readsConceptMap, type ComposeConceptSource } from "./conceptMap";
+import { CONCEPT_MAP_TABLE, conceptSourceProblem, readsConceptMap, type ComposeConceptSource } from "./conceptMap";
 import { SQL_NAME, sqlNameKey } from "./sqlName";
 
 /**
@@ -253,6 +253,20 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
   if (doc.source !== undefined) {
     const problem = conceptSourceDocProblem(doc.source, doc);
     if (problem) return problem;
+    return null;
+  }
+  // The MIRROR of REV-W-006 (v0.0.28 QA-13-004): a Query whose SQL reads the derived table needs the
+  // declaration that says WHERE its rows come from. Without `source` the table is never materialised
+  // (StepInput.translations is wired only when the document declares one), so the run died on DuckDB's
+  // own "Table with name concept_map_translations does not exist" instead of naming the missing
+  // declaration — the same 0-rows-from-a-missing-input class the other direction refuses.
+  for (const [i, node] of doc.nodes.entries()) {
+    if (node.kind !== "query" || typeof node.sql !== "string" || !readsConceptMap(node.sql)) continue;
+    return (
+      `${nodeAt(i, node)} reads ${CONCEPT_MAP_TABLE}, but this workspace declares no \`source\` for the ` +
+      `concept map, so the table is never materialised. Declare the terminology server, the map and its ` +
+      `target system: the map is translated for the loaded data before any SQL reads it.`
+    );
   }
   return null;
 }

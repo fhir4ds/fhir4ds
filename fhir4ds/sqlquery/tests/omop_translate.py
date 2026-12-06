@@ -64,10 +64,52 @@ def collect_codes(resources: List[Dict[str, Any]], code_paths: List[Dict[str, st
     return sorted(seen)
 
 
+def _concept_id_of(entry: Dict[str, Any], target_system: str) -> str | None:
+    """The concept id one batch-response entry carries, or None when it maps nothing.
+
+    Mirrors ``conceptIdOf`` in ``web/shared/compose/conceptMap.ts``: a per-ENTRY refusal (any non-2xx
+    ``response.status``) and a ``result: false`` answer both mean "no correspondence", and a match whose
+    ``equivalence`` is ``unmatched``/``disjoint`` is skipped rather than read as a concept id — so a real
+    match later in the same entry still wins.
+    """
+    response = entry.get("response") or {}
+    if not str(response.get("status", "")).startswith("2"):
+        return None
+    parameters = (entry.get("resource") or {}).get("parameter") or []
+    for parameter in parameters:
+        if parameter.get("name") == "result" and parameter.get("valueBoolean") is False:
+            return None
+    for parameter in parameters:
+        if parameter.get("name") != "match":
+            continue
+        parts = parameter.get("part") or []
+        equivalence = next(
+            (str(part.get("valueCode")).lower() for part in parts
+             if part.get("name") == "equivalence" and part.get("valueCode")),
+            None,
+        )
+        if equivalence in ("unmatched", "disjoint"):
+            continue
+        for part in parts:
+            coding = part.get("valueCoding") or {}
+            if part.get("name") == "concept" and coding.get("system") == target_system:
+                return coding.get("code") or None
+    return None
+
+
 def translate_into(con, resources: List[Dict[str, Any]], source: Dict[str, Any]) -> Dict[str, int]:
-    """Materialise ``concept_map_translations`` from a REAL ``$translate`` run over these resources."""
+    """Materialise ``concept_map_translations`` from a REAL ``$translate`` run over these resources.
+
+    The reading rules are the app's (``web/shared/compose/conceptMap.ts``), because this helper stands in
+    for it: a per-entry refusal or a ``result: false`` answer is concept id ``0``, and so is a ``match``
+    whose ``equivalence`` is ``unmatched``/``disjoint`` — R4 4.10.15.1 says ``result`` "can only be true
+    if at least one returned match has an equivalence which is not unmatched or disjoint", so such a
+    match is a note that a mapping is excluded, never a concept id (v0.0.28 QA-13-001). A response whose
+    entries cannot be paired with the batch is a FAILURE, not a partial map.
+    """
     codes = collect_codes(resources, source["code_paths"])
     resolved: Dict[tuple, str] = {}
+    version = source.get("concept_map_version")
     for at in range(0, len(codes), BATCH):
         batch = codes[at : at + BATCH]
         entries = [
@@ -80,7 +122,14 @@ def translate_into(con, resources: List[Dict[str, Any]], source: Dict[str, Any])
                         {"name": "url", "valueUri": source["concept_map"]},
                         {"name": "system", "valueUri": system},
                         {"name": "code", "valueCode": code},
-                        {"name": "targetSystem", "valueUri": source["target_system"]},
+                        # R4 spells this input `targetsystem` (the pinned server accepts any casing;
+                        # a strict one would ignore an unknown name and answer in another system).
+                        {"name": "targetsystem", "valueUri": source["target_system"]},
+                        *(
+                            [{"name": "conceptMapVersion", "valueString": str(version)}]
+                            if version
+                            else []
+                        ),
                     ],
                 },
             }
@@ -98,17 +147,14 @@ def translate_into(con, resources: List[Dict[str, Any]], source: Dict[str, Any])
             pytest.skip(
                 f"the terminology demo server is unreachable, so this data's codes cannot be translated: {err}"
             )
-        for (system, code), entry in zip(batch, bundle.get("entry") or []):
-            concept = None
-            if str(entry.get("response", {}).get("status", "")).startswith("2"):
-                for parameter in (entry.get("resource") or {}).get("parameter") or []:
-                    if parameter.get("name") != "match":
-                        continue
-                    for part in parameter.get("part") or []:
-                        coding = part.get("valueCoding") or {}
-                        if part.get("name") == "concept" and coding.get("system") == source["target_system"]:
-                            concept = coding.get("code")
-            resolved[(system, code)] = concept or "0"
+        answers = bundle.get("entry") or []
+        if len(answers) != len(batch):
+            raise AssertionError(
+                f"{source['operation']} answered {len(answers)} entries for {len(batch)} codes; "
+                "the batch's answers cannot be paired with its questions, so this data's map is unknown"
+            )
+        for (system, code), entry in zip(batch, answers):
+            resolved[(system, code)] = _concept_id_of(entry, source["target_system"]) or "0"
 
     con.execute(
         f"CREATE OR REPLACE TABLE {quote_sql_identifier(TRANSLATIONS_TABLE)} "

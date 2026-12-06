@@ -393,3 +393,245 @@ describe("a run with no concept input refuses instead of materialising an empty 
     expect(cleanroom).toMatch(/if \(problem\) throw new ConceptTranslationError/);
   });
 });
+
+/**
+ * R4 4.10.15.1: `result` "can only be true if at least one returned match has an equivalence which is
+ * not unmatched or disjoint", and "implementers have to check the match.equivalence for each match". A
+ * match marked `unmatched`/`disjoint` is a NOTE that a mapping is excluded — never a concept id
+ * (v0.0.28 QA-13-001). The pinned demo server expresses "no correspondence" two other ways (a 400 per
+ * entry, and 200 with no match), which is why the defect shipped unnoticed.
+ */
+describe("a match the map marks unmatched or disjoint is concept id 0, and is counted", () => {
+  /** One batch answer built from a per-code Parameters resource (as the server sends it). */
+  function answerWith(codes: readonly ConceptCode[], parameters: (code: ConceptCode) => unknown[]) {
+    return {
+      resourceType: "Bundle",
+      type: "batch-response",
+      entry: codes.map((code) => ({
+        response: { status: "200" },
+        resource: { resourceType: "Parameters", parameter: parameters(code) },
+      })),
+    };
+  }
+
+  function fetchAnswering(body: unknown) {
+    const impl = (async () =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/fhir+json" } })) as unknown as typeof fetch;
+    return impl;
+  }
+
+  it("answers 0 for an unmatched/disjoint match, and reports it as unmapped", async () => {
+    const codes: ConceptCode[] = [
+      { system: "http://snomed.info/sct", code: "unmatched" },
+      { system: "http://snomed.info/sct", code: "disjoint" },
+    ];
+    const body = answerWith(codes, (code) => [
+      { name: "result", valueBoolean: code.code !== "unmatched" },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: code.code },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "777777" } },
+        ],
+      },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations.map((t) => t.conceptId)).toEqual([NO_MATCHING_CONCEPT, NO_MATCHING_CONCEPT]);
+    expect(resolved.report).toMatchObject({ codes: 2, translated: 0, unmatched: 2 });
+  });
+
+  it("lets the real match win when an unmatched match comes FIRST (no first-match-wins)", async () => {
+    const codes: ConceptCode[] = [{ system: "http://snomed.info/sct", code: "170935008" }];
+    const body = answerWith(codes, () => [
+      { name: "result", valueBoolean: true },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: "unmatched" },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "111111" } },
+        ],
+      },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: "equivalent" },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "222222" } },
+        ],
+      },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations[0].conceptId).toBe("222222");
+    expect(resolved.report).toMatchObject({ translated: 1, unmatched: 0 });
+  });
+
+  it("treats result:false as no correspondence even when a match rides along", async () => {
+    const codes: ConceptCode[] = [{ system: "http://snomed.info/sct", code: "c" }];
+    const body = answerWith(codes, () => [
+      { name: "result", valueBoolean: false },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: "equivalent" },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "333333" } },
+        ],
+      },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations[0].conceptId).toBe(NO_MATCHING_CONCEPT);
+  });
+
+  it("keeps every genuine equivalence a mapping (the deny-list is unmatched/disjoint only)", async () => {
+    // An allow-list would drop these: R4 defines all of them as mappings that QUALIFY a match.
+    const equivalences = ["equivalent", "equal", "wider", "narrower", "subsumes", "subsumed-by", "relatedto", "specializes", "inexact"];
+    const codes: ConceptCode[] = equivalences.map((e) => ({ system: "http://snomed.info/sct", code: e }));
+    const body = answerWith(codes, (code) => [
+      { name: "result", valueBoolean: true },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: code.code },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "7" } },
+        ],
+      },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations.map((t) => t.conceptId)).toEqual(equivalences.map(() => "7"));
+    expect(resolved.report).toMatchObject({ translated: equivalences.length, unmatched: 0 });
+  });
+
+  it("still maps a match that carries no equivalence part at all", async () => {
+    // `match.equivalence` is 1..1 in R4, but a server that omits it has still returned a concept; the
+    // operation's own deny-list is what decides, so an absent code is not a refusal to map.
+    const codes: ConceptCode[] = [{ system: "http://snomed.info/sct", code: "c" }];
+    const body = answerWith(codes, () => [
+      { name: "result", valueBoolean: true },
+      { name: "match", part: [{ name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "4062333" } }] },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations[0].conceptId).toBe("4062333");
+  });
+});
+
+/**
+ * The request's own parameters: R4 spells the target system `targetsystem`, and the map's version (when
+ * the declaration names one) rides the wire as `conceptMapVersion` (v0.0.28 QA-13-002 / QA-13-003).
+ */
+describe("what the batch tells the server", () => {
+  function recordingFetch() {
+    const calls: Array<{ entry: Array<{ resource: { parameter: Array<{ name: string; valueCode?: string; valueUri?: string; valueString?: string }> } }> }> = [];
+    const impl = (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as (typeof calls)[number];
+      calls.push(body);
+      const entry = (body.entry ?? []).map(() => ({
+        response: { status: "200" },
+        resource: {
+          resourceType: "Parameters",
+          parameter: [
+            { name: "result", valueBoolean: true },
+            { name: "match", part: [{ name: "equivalence", valueCode: "equivalent" }, { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "4062333" } }] },
+          ],
+        },
+      }));
+      return new Response(JSON.stringify({ resourceType: "Bundle", type: "batch-response", entry }), {
+        status: 200,
+        headers: { "content-type": "application/fhir+json" },
+      });
+    }) as unknown as typeof fetch;
+    return { impl, calls };
+  }
+
+  const CODES: ConceptCode[] = [{ system: "http://snomed.info/sct", code: "170935008" }];
+
+  it("names the target system `targetsystem`, the operation's own spelling", async () => {
+    const { impl, calls } = recordingFetch();
+    await resolveConceptTranslations(SOURCE, CODES, "dataset", { fetchImpl: impl, caches: null });
+    const names = calls[0].entry[0].resource.parameter.map((p) => p.name);
+    expect(names).toContain("targetsystem");
+    expect(names).not.toContain("targetSystem");
+    expect(calls[0].entry[0].resource.parameter.find((p) => p.name === "targetsystem")?.valueUri).toBe(ATHENA_TARGET_SYSTEM);
+  });
+
+  it("sends the map's version when the declaration names one, and nothing when it does not", async () => {
+    const plain = recordingFetch();
+    await resolveConceptTranslations(SOURCE, CODES, "dataset", { fetchImpl: plain.impl, caches: null });
+    expect(plain.calls[0].entry[0].resource.parameter.map((p) => p.name)).not.toContain("conceptMapVersion");
+
+    const versioned = recordingFetch();
+    await resolveConceptTranslations({ ...SOURCE, concept_map_version: "2026.11.16.1" }, CODES, "dataset", {
+      fetchImpl: versioned.impl,
+      caches: null,
+    });
+    const parameter = versioned.calls[0].entry[0].resource.parameter.find((p) => p.name === "conceptMapVersion");
+    expect(parameter?.valueString).toBe("2026.11.16.1");
+  });
+
+  it("fails loudly when a version-pinned request is refused for EVERY entry", async () => {
+    // What a server that cannot translate a versioned map does (measured on the terminology demo server
+    // 2026-12-06: `conceptMapVersion` answers 400 per entry). Read as "nothing mapped", the whole
+    // dataset would become concept id 0 with a count that looks like a bad map.
+    const impl = (async () =>
+      new Response(
+        JSON.stringify({
+          resourceType: "Bundle",
+          type: "batch-response",
+          entry: CODES.map(() => ({
+            response: {
+              status: "400",
+              outcome: { issue: [{ diagnostics: "conceptMapVersion is not supported: the implicit ConceptMap is unversioned." }] },
+            },
+            resource: { resourceType: "OperationOutcome", issue: [] },
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/fhir+json" } },
+      )) as unknown as typeof fetch;
+    await expect(
+      resolveConceptTranslations({ ...SOURCE, concept_map_version: "2026.11.16.1" }, CODES, "dataset", {
+        fetchImpl: impl,
+        caches: null,
+      }),
+    ).rejects.toThrow(/refused every entry.*concept map version "2026\.11\.16\.1"/);
+  });
+
+  it("still reads a refused entry as concept id 0 when NO version was pinned", async () => {
+    const impl = (async () =>
+      new Response(
+        JSON.stringify({
+          resourceType: "Bundle",
+          type: "batch-response",
+          entry: CODES.map(() => ({
+            response: { status: "400", outcome: { issue: [{ diagnostics: "no Athena correspondence" }] } },
+            resource: { resourceType: "OperationOutcome", issue: [] },
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/fhir+json" } },
+      )) as unknown as typeof fetch;
+    const resolved = await resolveConceptTranslations(SOURCE, CODES, "dataset", { fetchImpl: impl, caches: null });
+    expect(resolved.translations[0].conceptId).toBe(NO_MATCHING_CONCEPT);
+    expect(resolved.report).toMatchObject({ translated: 0, unmatched: 1 });
+  });
+
+  it("carries the version in the cache key, so two versions of one map never share an answer", () => {
+    const codes: ConceptCode[] = [{ system: "s", code: "1" }];
+    const plain = conceptTranslationCacheKey(SOURCE, "dataset", conceptCodeSetHash(codes));
+    const versioned = conceptTranslationCacheKey({ ...SOURCE, concept_map_version: "v1" }, "dataset", conceptCodeSetHash(codes));
+    expect(versioned).not.toBe(plain);
+    expect(versioned).toContain("mapversion=v1");
+    // An unversioned declaration's entry keeps the key it already wrote.
+    expect(plain).not.toContain("mapversion");
+  });
+});

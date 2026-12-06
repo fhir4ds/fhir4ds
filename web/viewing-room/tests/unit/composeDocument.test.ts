@@ -617,6 +617,30 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
     expect(migrated.source).toEqual(good);
   });
 
+  it("refuses a Query that reads the derived table with no `source` declaration (QA-13-004)", () => {
+    // The mirror of REV-W-006: the table is materialised only when the document declares WHERE its rows
+    // come from, so without `source` the run died on DuckDB's catalog error instead of naming the missing
+    // declaration.
+    const mapQuery = query({ label: "athena_concept_map", sql: 'SELECT * FROM "concept_map_translations"' });
+    const problem = validateComposeDocument(doc({ nodes: [...doc().nodes, mapQuery] }));
+    expect(problem).toContain("athena_concept_map");
+    expect(problem).toContain("concept_map_translations");
+    expect(problem).toContain("`source`");
+    // A Query that reads anything else is unaffected, and declaring the map fixes it.
+    expect(validateComposeDocument(doc({ nodes: [...doc().nodes, query()] }))).toBeNull();
+    const declared: ComposeConceptSource = {
+      endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
+      release: "2026.11.16.1",
+      operation: "ConceptMap/$translate",
+      concept_map: "urn:medterm4ds:athena-conceptmap",
+      target_system: "urn:athena:concept-id",
+      table: "concept_map_translations",
+      vocabularies: { SNOMED: "http://snomed.info/sct" },
+      used_by: ["athena_concept_map"],
+    };
+    expect(validateComposeDocument(doc({ nodes: [...doc().nodes, mapQuery], source: declared }))).toBeNull();
+  });
+
   it("no gallery sample is an OMOP Library: every vdUrl is a compose.json or a ViewDefinition", () => {
     for (const sample of SAMPLES) {
       expect(sample.vdUrl).toMatch(/^samples\/[a-z0-9-]+\/(compose\.json|viewdefinition\.json)$/);

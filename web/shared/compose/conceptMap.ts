@@ -18,9 +18,12 @@
  *      (`Patient.gender` is a bare `code`: its system is the one the person Query's join names).
  *   2. TRANSLATE — `translateConceptCodes`: one FHIR batch Bundle per 500 codes, every entry a
  *      `ConceptMap/$translate`; an answer of "no correspondence" (or an entry the server refuses) is
- *      concept id `0` and is COUNTED, never dropped silently.
- *   3. CACHE — a verified result keyed by `(endpoint, map, release, dataset identity, code-set hash)`,
- *      so a reload of an unchanged dataset issues ZERO requests and a changed dataset issues its own.
+ *      concept id `0` and is COUNTED, never dropped silently. A match the map marks `unmatched` or
+ *      `disjoint` is "no correspondence" too (R4 4.10.15.1), and a declaration that names the map's
+ *      OWN version sends it as `conceptMapVersion` so the release rides the wire.
+ *   3. CACHE — a verified result keyed by `(endpoint, map, the map's version when declared, release,
+ *      dataset identity, code-set hash)`, so a reload of an unchanged dataset issues ZERO requests and a
+ *      changed dataset issues its own.
  *   4. MATERIALISE — `conceptTranslationStatements`: drop + create + insert, the table the
  *      `athena_concept_map` Query reads.
  *
@@ -88,6 +91,19 @@ export interface ComposeConceptSource {
   endpoint: string;
   /** The server's release, as IT names it — part of the cache key, so a new release re-asks. */
   release: string;
+  /**
+   * The ConceptMap's OWN version, when the map is versioned — sent as the operation's
+   * `conceptMapVersion` input so the release rides the WIRE, not only the cache key.
+   *
+   * It is a different thing from `release` above: `release` is the server's artifact release (what its
+   * descriptor names), while `conceptMapVersion` selects a version of the ConceptMap resource. The
+   * pinned demo server's map is UNVERSIONED (`urn:medterm4ds:crosswalk`), and it refuses every
+   * versioned spelling (measured 2026-12-06: `conceptMapVersion` → 400, `url|<version>` → 400, the
+   * `conceptMap` parameter → unsupported), so the shipped example declares no version. Declaring one
+   * against a server that supports versioned translations pins the answer on the wire; a version a
+   * server refuses fails the batch loudly (see `translateBatch`) instead of writing concept id 0.
+   */
+  concept_map_version?: string;
   /** The operation performed, verbatim (`ConceptMap/$translate`). */
   operation: string;
   /** The concept map translated against. */
@@ -247,7 +263,10 @@ export function conceptCodeSetHash(codes: readonly ConceptCode[]): string {
  * wrong-answer class this project treats as a defect, not a speed-up.
  */
 export function conceptTranslationCacheKey(
-  source: Pick<ComposeConceptSource, "endpoint" | "concept_map" | "target_system" | "release">,
+  source: Pick<
+    ComposeConceptSource,
+    "endpoint" | "concept_map" | "target_system" | "release" | "concept_map_version"
+  >,
   datasetIdentity: string,
   codeSetHash: string,
 ): string {
@@ -258,6 +277,10 @@ export function conceptTranslationCacheKey(
     dataset: datasetIdentity,
     codes: codeSetHash,
   });
+  // A versioned map's version is part of the ANSWER: two versions of one map can translate the same
+  // code differently. Absent (the common case) it is left out of the key, so an unversioned
+  // declaration keeps the entry it already wrote.
+  if (source.concept_map_version !== undefined) params.set("mapversion", source.concept_map_version);
   return `${source.endpoint.replace(/\/+$/, "")}/${CONCEPT_TRANSLATE_OPERATION}?${params.toString()}`;
 }
 
@@ -299,7 +322,10 @@ export function conceptTranslationInputProblem(
  * different session is a different engine state, so it must not be served from the memo either.
  */
 export function conceptTranslationMemoKey(
-  source: Pick<ComposeConceptSource, "endpoint" | "concept_map" | "target_system" | "release">,
+  source: Pick<
+    ComposeConceptSource,
+    "endpoint" | "concept_map" | "target_system" | "release" | "concept_map_version"
+  >,
   datasetIdentity: string,
   codes: readonly ConceptCode[],
   session?: string | null,
@@ -331,6 +357,15 @@ export interface TranslationTarget {
   endpoint: string;
   concept_map: string;
   target_system: string;
+  /** The map's own version, sent as `conceptMapVersion`; absent for an unversioned map. */
+  concept_map_version?: string;
+}
+
+/** One `part` of a `match` group: its equivalence, its concept, its source. */
+interface MatchPart {
+  name?: string;
+  valueCode?: string;
+  valueCoding?: { code?: string; system?: string };
 }
 
 /** One entry of the batch response, as far as this module reads it. */
@@ -342,19 +377,57 @@ interface BatchResponseEntry {
       name?: string;
       valueBoolean?: boolean;
       valueString?: string;
-      part?: Array<{
-        name?: string;
-        valueCode?: string;
-        valueCoding?: { code?: string; system?: string };
-      }>;
+      part?: MatchPart[];
     }>;
   };
 }
 
-/** The concept id a `Parameters` answer carries, or null when it reports no match. */
+/** The `result` flag of a `$translate` answer, or null when the server omitted it. */
+function answerResult(entry: BatchResponseEntry): boolean | null {
+  for (const parameter of entry.resource?.parameter ?? []) {
+    if (parameter.name !== "result") continue;
+    if (typeof parameter.valueBoolean === "boolean") return parameter.valueBoolean;
+  }
+  return null;
+}
+
+/**
+ * The R4 ConceptMap equivalence codes that say "there is NO mapping here".
+ *
+ * R4 4.10.15.1 defines `result` as "can only be true if at least one returned match has an
+ * equivalence which is not unmatched or disjoint", i.e. the operation itself names `unmatched` and
+ * `disjoint` as the two NON-mappings; a match carrying either is a note that a mapping is excluded,
+ * never a concept id. This is a DENY-list on purpose: an allow-list would drop `specializes`,
+ * `inexact`, `relatedto`, `wider`/`narrower` and `subsumes`/`subsumed-by`, all of which ARE mappings
+ * (they qualify one, and the reference OMOP map answers `equivalent`).
+ */
+const NON_MAPPING_EQUIVALENCE = new Set(["unmatched", "disjoint"]);
+
+/** One `match` group's equivalence code (`match.equivalence`, 1..1 in R4), or null when absent. */
+function matchEquivalence(parts: MatchPart[] | undefined): string | null {
+  for (const part of parts ?? []) {
+    if (part.name !== "equivalence") continue;
+    if (typeof part.valueCode === "string" && part.valueCode !== "") return part.valueCode;
+  }
+  return null;
+}
+
+/**
+ * The concept id a `Parameters` answer carries, or null when it reports no match.
+ *
+ * Three rules, all from R4 4.10.15.1:
+ *  - `result: false` means "no correspondence" for the whole answer, whatever else it carries;
+ *  - a match whose `equivalence` is `unmatched`/`disjoint` is not a mapping and is SKIPPED, so a real
+ *    match later in the answer still wins (the first-match-wins reading let an `unmatched` match beat
+ *    the `equivalent` one — v0.0.28 QA-13-001);
+ *  - only a coding in the declared target system is that code's concept id.
+ */
 function conceptIdOf(entry: BatchResponseEntry, targetSystem: string): string | null {
+  if (answerResult(entry) === false) return null;
   for (const parameter of entry.resource?.parameter ?? []) {
     if (parameter.name !== "match") continue;
+    const equivalence = matchEquivalence(parameter.part);
+    if (equivalence !== null && NON_MAPPING_EQUIVALENCE.has(equivalence.toLowerCase())) continue;
     for (const part of parameter.part ?? []) {
       if (part.name !== "concept") continue;
       const coding = part.valueCoding ?? {};
@@ -395,7 +468,15 @@ async function translateBatch(
         { name: "url", valueUri: target.concept_map },
         { name: "system", valueUri: code.system },
         { name: "code", valueCode: code.code },
-        { name: "targetSystem", valueUri: target.target_system },
+        // R4 names this input `targetsystem` (lowercase). The pinned demo server accepts any casing,
+        // but a strict server that does not recognize the name IGNORES it and then answers matches in
+        // any target system — every one of which this module filters out, giving concept id 0 for the
+        // whole dataset with no error naming the cause (v0.0.28 QA-13-003).
+        { name: "targetsystem", valueUri: target.target_system },
+        // The map's own version rides the WIRE when the declaration names one (v0.0.28 QA-13-002).
+        ...(target.concept_map_version === undefined
+          ? []
+          : [{ name: "conceptMapVersion", valueString: target.concept_map_version }]),
       ],
     },
   }));
@@ -449,7 +530,23 @@ async function translateBatch(
       response.status,
     );
   }
-  return answer.map((entry) => (entryProblem(entry) === null ? conceptIdOf(entry, target.target_system) : null));
+  const answers = answer.map((entry) => (entryProblem(entry) === null ? conceptIdOf(entry, target.target_system) : null));
+  if (target.concept_map_version !== undefined && answer.length > 0 && answer.every((entry) => entryProblem(entry) !== null)) {
+    // A version-pinned request that was refused for EVERY entry is a refusal of the REQUEST, not N
+    // independent "no correspondence" answers: the same codes answer fine without the pin. Were it
+    // read as "nothing mapped", the whole dataset would silently become concept id 0 with a count
+    // that looks like a bad map — the class this project refuses to ship (v0.0.28 QA-13-002).
+    const first = answer.map(entryProblem).find((problem) => problem !== null);
+    throw new ConceptTranslationError(
+      target.endpoint,
+      `${CONCEPT_TRANSLATE_OPERATION} at ${url} refused every entry of this batch for concept map version ` +
+        `${JSON.stringify(target.concept_map_version)} (${answer.length} of ${batch.length}${first ? `, first: ${first}` : ""}); ` +
+        `a server that cannot translate a versioned concept map refuses every entry, so this run stops rather than ` +
+        `writing concept id ${NO_MATCHING_CONCEPT} for the whole dataset`,
+      response.status,
+    );
+  }
+  return answers;
 }
 
 /** The Cache API surface this module uses — injected so the tests need no browser. */
@@ -510,7 +607,10 @@ async function cacheStorageOf(injected: CacheStorageLike | null | undefined): Pr
  * including a code the data has never carried before, which is the owner's explicit requirement.
  */
 export async function resolveConceptTranslations(
-  source: Pick<ComposeConceptSource, "endpoint" | "concept_map" | "target_system" | "release">,
+  source: Pick<
+    ComposeConceptSource,
+    "endpoint" | "concept_map" | "target_system" | "release" | "concept_map_version"
+  >,
   codes: readonly ConceptCode[],
   datasetIdentity: string,
   options: ResolveTranslationsOptions = {},
@@ -519,6 +619,7 @@ export async function resolveConceptTranslations(
     endpoint: source.endpoint,
     concept_map: source.concept_map,
     target_system: source.target_system,
+    ...(source.concept_map_version === undefined ? {} : { concept_map_version: source.concept_map_version }),
   };
   const notes: string[] = [];
   const key = conceptTranslationCacheKey(source, datasetIdentity, conceptCodeSetHash(codes));
@@ -682,6 +783,11 @@ export function conceptSourceProblem(source: unknown, at = "source"): string | n
     return `${at}.operation must be ${CONCEPT_TRANSLATE_OPERATION}.`;
   }
   if (source.table !== CONCEPT_MAP_TABLE) return `${at}.table must be ${CONCEPT_MAP_TABLE}.`;
+  if (source.concept_map_version !== undefined) {
+    if (typeof source.concept_map_version !== "string" || source.concept_map_version.trim() === "") {
+      return `${at}.concept_map_version must be a non-empty string when present (it is sent as conceptMapVersion).`;
+    }
+  }
   const vocabularies = source.vocabularies;
   if (!isRecord(vocabularies) || Object.keys(vocabularies).length === 0) {
     return `${at}.vocabularies must name at least one vocabulary id -> system URI.`;
