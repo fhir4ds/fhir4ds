@@ -1070,7 +1070,15 @@ class SQLQueryRunner:
             try:
                 duckdb_type = fhir_type_to_duckdb(param.type)
             except ValueError as exc:
-                raise SQLQueryTypeError(str(exc)) from exc
+                # The parser accepts every FHIRTypes member (a conformant shared
+                # Library may declare Quantity/Coding/Reference/Patient); BINDING
+                # is the point of truth for what this runtime can carry, so an
+                # uncastable declared type is refused here, naming the parameter
+                # and the type — never a silent pass-through (v0.0.28 QA-11-002).
+                raise SQLQueryTypeError(
+                    f"Parameter {param.name!r} declared {param.type!r} (Library "
+                    f"{library.url!r}): the type cannot be bound by this runtime: {exc}"
+                ) from exc
             try:
                 bound[name] = self._coerce(value, duckdb_type, param)
             except SQLQueryTypeError as exc:

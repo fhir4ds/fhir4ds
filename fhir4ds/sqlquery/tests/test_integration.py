@@ -239,16 +239,19 @@ class TestParameterBinding:
         with pytest.raises(SQLQueryTypeError, match="Missing required parameter"):
             runner.execute(lib, parameters={})
 
-    def test_unknown_fhir_type_rejected(self, duckdb_con):
-        # Non-primitive / unknown parameter types are rejected at parse time
-        # (typed rejection path); the runner never sees them.
+    def test_non_primitive_type_parses_but_cannot_be_bound(self, duckdb_con):
+        # `parameter.type` is bound to FHIRTypes (resources and data types), so a
+        # conformant Library declaring CodeableConcept PARSES (v0.0.28 QA-11-002).
+        # Binding is where this runtime's capability is stated, by name.
         lib = _sqlquery_dict(
-            url="https://example.org/SQL/BadType",
+            url="https://example.org/SQL/ComplexTypeParam",
             sql="SELECT $val AS v",
             params=[{"name": "val", "type": "CodeableConcept", "use": "in"}],
         )
-        with pytest.raises(SQLQueryParseError, match="FHIR primitive"):
-            parse_library(lib)
+        assert parse_library(lib).parameter[0].type == "CodeableConcept"
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        with pytest.raises(SQLQueryTypeError, match="CodeableConcept"):
+            runner.execute(lib, parameters={"val": {"coding": []}})
 
 
 # ---------------------------------------------------------------------------

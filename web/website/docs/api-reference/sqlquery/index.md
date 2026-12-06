@@ -55,8 +55,11 @@ SQLQuery nor the SQLView canonical profile is rejected with a typed
 `parse_sqlquery(input_) -> SQLQuery`
 
 Strict parse against the SQLQuery profile — validates the canonical,
-required fields (`status`, `type`, content dialect), and parameter
-declarations (primitive FHIR types only).
+required fields (`status` against the PublicationStatus value set,
+`type`, content dialect), and parameter declarations (`parameter.type`
+is any **FHIR type** per the FHIRTypes binding across resources and data
+types; a type this runtime cannot bind is refused at bind time with a
+`SQLQueryTypeError` naming it).
 
 ### `parse_sqlview`
 `parse_sqlview(input_) -> SQLView`

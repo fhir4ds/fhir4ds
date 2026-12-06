@@ -77,11 +77,55 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   (description, publisher, extension, ...) flow through the top-level
   extra_fields bag (`_MODELED_LIBRARY_KEYS` is the exclusion set).
 - Parse-time enforcement added: `Library.status` 1..1 (base Resource),
-  `parameter.type` must be a FHIR primitive (validated via the
-  `fhir_type_to_duckdb` registry — data-driven), `type.coding.system` when
+  `parameter.type` validated against the FHIR type set, `type.coding.system` when
   present must be LibraryTypesCodes. All raise typed `SQLQueryParseError`.
+- AMENDED (v0.0.28 QA-11-002): `parameter.type` is bound to **FHIRTypes** ("a
+  FHIR type, including resources and data types"), so the parser accepts every
+  type of the R4 model (`viewdef.metadata.KNOWN_FHIR_TYPE_NAMES`, read from the
+  generated `fhirpath/models/r4/type2Parent.json`) — `Quantity`, `Coding`,
+  `Reference`, `Patient` included. Whether the RUNTIME can bind a type is a
+  separate question answered at bind time: `fhir_type_to_duckdb` covers the 22
+  primitives (+ `decimal` → `DECIMAL(38,8)`), and anything else is a typed
+  `SQLQueryTypeError` naming the parameter and its declared type — never a
+  silent pass-through. A conformant shared Library must be PARSEABLE even when
+  this engine cannot execute it.
 - Fragile spot: fixtures that omit `status` now fail fast; keep
   `status: "active"` in all Library test fixtures.
+
+### Parse-contract discoveries (v0.0.28 it13 remediation, SOF-SQ-02)
+
+- The `sql-text` extension (`content.extension`, "plain-text SQL for
+  readability") is matched by its last path SEGMENT, folded: `sql-text` is the
+  spec spelling (`…/StructureDefinition/sql-text`), `sqlText` stays accepted for
+  documents authored against the pre-fix camelCase habit. Matching the raw URL
+  with `endswith("sqlText")` was the defect (QA-11-001): `SQLContent.sql_text`
+  was `None` for every conformant Library. New spelling → add it to
+  `parser.SQL_TEXT_EXTENSION_SEGMENTS`.
+- `parse_library(str)` validates the DECODED JSON SHAPE before reading
+  `resourceType` (`'[]'`/`'null'`/`'42'` were a bare `AttributeError`; it is now
+  a `SQLQueryParseError` naming the shape, agreeing with
+  `viewdef.parse_view_definition`) — QA-12-001, the same rule 0.0.7 Domain 8
+  made for `FHIRDataLoader`.
+- The parsed Library OWNS its nested values: `meta`, `type_concept` and every
+  `extra_fields` value (top level, `content`, `relatedArtifact`, `parameter`)
+  are deep-copied at the boundary. Storing the caller's objects by reference
+  meant a post-parse mutation (or a second parse of one dict) changed a parsed
+  Library and `to_dict()` wrote through into the caller's input — QA-12-003.
+  New fields that hold dicts/lists must copy the same way.
+- Base-Resource bindings are enforced at parse: `Library.url` is a `uri` (0..1:
+  a string with no whitespace; absent is legal) and `Library.status` is
+  required-bound to PublicationStatus (`draft|active|retired|unknown`) —
+  QA-12-004 / QA-11-005.
+- OPEN (carded): `type.coding.system` is `1..1 Fixed Value` but an absent system
+  is still tolerated — the engine's OWN `to_dict` fallback
+  (`types.py:_SQLLibraryBase`) emits `{"coding": [{"code": <type>}]}` without a
+  system, and ~12 in-tree fixtures do too, so enforcing it needs the serializer
+  and those fixtures changed together (QA-11-006).
+- The manifest/composition route reads every file through
+  `viewdef.runner._read_text_file` / `_read_json_file` /
+  `_load_view_definition_file`: a missing or unparseable view stem is a typed
+  `viewdef.ParseError` naming the file, not a raw `FileNotFoundError` /
+  `JSONDecodeError` leaking out of `run_sql` (QA-12-002).
 
 ### EXPLORER launch discoveries (2026-08-24)
 

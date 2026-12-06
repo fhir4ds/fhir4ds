@@ -274,18 +274,24 @@ class TestStatusRequired:
             parse_library(_lib(OFFICIAL_Q, "sql-query", status=""))
 
 
-class TestParameterTypeIsFhirPrimitive:
-    """QA-003: parameter.type must be a FHIR primitive (required binding)."""
+class TestParameterTypeBindingIsFhirTypes:
+    """QA-003 / QA-11-002: parameter.type is bound to FHIRTypes (required).
+
+    The binding is "a FHIR type, including resources and data types", so the
+    PARSER accepts any type the R4 model knows; whether this runtime can BIND
+    it is answered at bind time (``SQLQueryTypeError`` naming the type). See
+    ``test_sof_sq02_parse_contract.py`` for the bind-time half.
+    """
 
     def test_non_fhir_type_rejected_at_parse(self):
-        with pytest.raises(SQLQueryParseError, match="FHIR primitive"):
+        with pytest.raises(SQLQueryParseError, match="FHIR type"):
             parse_library(_lib(OFFICIAL_Q, "sql-query",
                                parameter=[{"name": "p", "type": "not-a-fhir-type", "use": "in"}]))
 
-    def test_complex_type_rejected_at_parse(self):
-        with pytest.raises(SQLQueryParseError, match="FHIR primitive"):
-            parse_library(_lib(OFFICIAL_Q, "sql-query",
+    def test_complex_fhir_type_parses(self):
+        q = parse_library(_lib(OFFICIAL_Q, "sql-query",
                                parameter=[{"name": "p", "type": "CodeableConcept", "use": "in"}]))
+        assert q.parameter[0].type == "CodeableConcept"
 
     @pytest.mark.parametrize("ptype", ["string", "integer", "boolean", "decimal", "dateTime"])
     def test_valid_primitives_accepted(self, ptype):
