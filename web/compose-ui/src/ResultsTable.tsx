@@ -109,7 +109,10 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = n
             </span>
           ) : null}
         </div>
-        <ResultsFooter {...footer} testId={testId} />
+        {/* The pending run's footer: kept for the run signal and the stable height, drawn with NO line —
+            a run that has not answered has nothing to page and no size to state, so its only visible
+            part used to be an empty bordered strip under the spinner (owner batch 8, 2026-12-05). */}
+        <ResultsFooter {...footer} testId={testId} bare />
       </>
     );
   }

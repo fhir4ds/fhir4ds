@@ -20,6 +20,13 @@
  * ("… could not run. The table shows 66 rows from the last successful run of …"), in the same row's
  * statistics slot; it wraps inside the footer if it cannot fit beside the pager, and the pager never
  * moves out of the row.
+ *
+ * `bare` (owner batch 8, 2026-12-05: "when a view/query is loading, there is a divider that shows
+ * below the spinner. can we drop the divider?") is the PENDING run's footer: the element stays — it
+ * IS the run signal (`compose-status`, `data-run-seq`, `data-pending`, `data-pending-node`) and it
+ * keeps the results area's height stable between loading and loaded — but it draws no line. A run
+ * that has not answered has nothing to page and no size to state, so the only thing its footer could
+ * put on screen was the empty row's top border: that divider under the spinner is what goes away.
  */
 
 import type { ReactNode } from "react";
@@ -57,11 +64,17 @@ export interface ResultsFooterProps {
   pager?: ResultsPage | null;
   /** An app's own extra after the line (the Cleanroom's "Press ⌘+Enter to run again"). */
   hint?: ReactNode;
+  /**
+   * The PENDING run's footer: keep the run signal, draw no line (owner batch 8). The element is
+   * unchanged — same testid, same attributes — only its top border is gone, so the results area shows
+   * the spinner alone instead of a spinner over an empty bordered strip.
+   */
+  bare?: boolean;
 }
 
-export function ResultsFooter({ testId, status, rowsFrom, pending, seq, runInFlight = false, progress = null, pager = null, hint = null }: ResultsFooterProps) {
+export function ResultsFooter({ testId, status, rowsFrom, pending, seq, runInFlight = false, progress = null, pager = null, hint = null, bare = false }: ResultsFooterProps) {
   return (
-    <div className="compose-results-footer" data-testid={`${testId}-footer`}>
+    <div className="compose-results-footer" data-testid={`${testId}-footer`} data-bare={bare ? "true" : undefined}>
       {pager ? <PagingBar testId={testId} view={pager.view} rowCount={pager.rowCount} onPage={pager.onPage} /> : null}
       <div
         className="compose-status"

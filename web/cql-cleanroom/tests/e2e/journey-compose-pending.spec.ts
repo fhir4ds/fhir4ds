@@ -64,6 +64,11 @@ interface Sample {
   /** The pager and the footer row that holds it with the run's statistics (owner batch 6). */
   pager: number;
   footer: number;
+  /**
+   * The footer's TOP BORDER, as the browser computes it (`0px none` when it draws no line; owner batch
+   * 8, 2026-12-05: the divider under the spinner). "absent" when there is no footer element at all.
+   */
+  footerLine: string;
   /** The results console's own frame, which must not change between loading and loaded. */
   consoleHeight: number;
   rows: number;
@@ -97,6 +102,14 @@ async function watch(page: Page): Promise<void> {
         // page and no size to state — so the pending state cannot keep the previous node's footer.
         pager: node ? node.querySelectorAll('[data-testid="output-table-pager"]').length : 0,
         footer: node ? node.querySelectorAll('[data-testid="output-table-footer"]').length : 0,
+        // Owner batch 8 (2026-12-05): the divider under the spinner is the footer's top border — read it
+        // as the browser computes it, so "no divider" is a fact about what is on screen.
+        footerLine: (() => {
+          const footer = node?.querySelector('[data-testid="output-table-footer"]');
+          if (!footer) return "absent";
+          const cs = getComputedStyle(footer);
+          return `${cs.borderTopWidth} ${cs.borderTopStyle}`;
+        })(),
         consoleHeight: consoleEl ? Math.round(consoleEl.getBoundingClientRect().height) : -1,
         rows: document.querySelectorAll('[data-testid="output-table"] tbody tr').length,
       };
@@ -182,7 +195,8 @@ test("switching nodes never shows the previous node's status line", async ({ pag
     // The previous node's rows are cleared with the line (the choice: clear, do not caption).
     expect(s.rows).toBe(0);
     // …and so is its footer's content: a run that has not landed has nothing to page and no size to
-    // state. The footer ROW stays (it holds the empty line and `data-pending-node`), without a pager.
+    // state. The footer ROW stays — it holds the empty line and `data-pending-node`, and since owner
+    // batch 8 it draws no line either, so the pending state is the spinner alone — without a pager.
     expect(s.pager).toBe(0);
     expect(s.footer).toBe(1);
   }
@@ -226,4 +240,46 @@ test("a pending run is the app's own spinner, with no sentence and no dashed box
   expect([...frame], `the results frame changed height: ${JSON.stringify(seen)}`).toHaveLength(1);
   // And the settled table is back to the settled state's own chrome (the 0-row hint is not the spinner).
   expect(seen[seen.length - 1].spinner).toBe(0);
+});
+
+/**
+ * Owner batch 8 (2026-12-05): "when a view/query is loading, there is a divider that shows below the
+ * spinner. can we drop the divider?" The divider WAS the shared results footer's top border, drawn in
+ * the pending state with nothing in it: a run that has not answered has no pager and no statistics, so
+ * the only thing its footer could put on screen was the line of an empty row.
+ *
+ * The pending state is now the spinner alone: the footer element is still there (it is the run signal —
+ * `compose-status`, `data-run-seq`, `data-pending`, `data-pending-node` — and it holds the results
+ * area's height steady), but it draws no line. The moment the run lands, the footer is back with its
+ * border, the pager and the run's statistics.
+ */
+test("a pending run draws no divider under the spinner, and the landed footer has its line back (owner batch 8)", async ({ page }) => {
+  await openTwoNodeWorkspace(page);
+  await watch(page);
+  // The switch makes the View the pending run: the Query's rows and line are gone the moment it starts.
+  await page.getByTestId(`sqlquery-tab-view-${REPORTS}`).click();
+  await expect(page.getByTestId("compose-status")).toHaveAttribute("data-target", REPORTS, { timeout: STEP_TIMEOUT });
+  await expect(page.getByTestId("compose-status-line")).toContainText("ran", { timeout: STEP_TIMEOUT });
+  const seen = await samples(page);
+  const pending = seen.filter((s) => s.pending === "true");
+  expect(pending.length, `no pending state was recorded: ${JSON.stringify(seen)}`).toBeGreaterThan(0);
+  for (const s of pending) {
+    // NO DIVIDER: the footer, when it is there at all, draws no top border — and there is no pager.
+    expect(s.footerLine, `the pending state drew a divider under the spinner: ${JSON.stringify(s)}`).toMatch(/^0(px)?\b/);
+    expect(s.pager, `a pending run has nothing to page: ${JSON.stringify(s)}`).toBe(0);
+    // The spinner is still the state, and its line says nothing (owner batch 4's rule is untouched).
+    expect(s.spinner).toBe(1);
+    expect(s.text).toBe("");
+  }
+  // …and it lands: the same footer element now draws its line, with the pager and the run's statistics.
+  const landed = seen[seen.length - 1];
+  expect(landed.pending, `the run never landed: ${JSON.stringify(seen.slice(-3))}`).toBe("false");
+  expect(landed.footer, JSON.stringify(landed)).toBe(1);
+  expect(landed.footerLine, `the landed footer has no line: ${JSON.stringify(landed)}`).not.toMatch(/^0(px)?\b/);
+  expect(landed.pager, `the landed footer has no pager: ${JSON.stringify(landed)}`).toBe(1);
+  expect(landed.text).toMatch(/^View \w+ · \d+ rows · ran [\d.]+ s$/);
+  // The footer is ONE row: the pager and the statistics share it (owner batch 6's layout, still true).
+  const footer = page.getByTestId("output-table-footer");
+  await expect(footer.getByTestId("output-table-pager")).toHaveCount(1);
+  await expect(footer.getByTestId("compose-status-line")).toHaveText(/· \d+ rows · ran [\d.]+ s$/);
 });

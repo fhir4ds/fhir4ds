@@ -766,6 +766,13 @@ button.compose-export:hover {
   padding: 4px 6px;
 }
 
+/* Owner batch 8, 2026-12-05: a PENDING run's footer draws no line. The element stays (it is the run
+   signal and it keeps the results area's height stable), but a run that has not answered has no pager
+   and no statistics, so an empty bordered strip under the spinner is all it could show. */
+.compose-results-footer[data-bare="true"] {
+  border-top: none;
+}
+
 .compose-status {
   flex: 0 1 auto;
   min-width: 0;
