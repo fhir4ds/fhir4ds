@@ -152,16 +152,8 @@ body { margin: 0; }
   margin-left: 6px; font-size: 10px; color: #63a1ff;
   border: 1px solid #2c4a6e; border-radius: 8px; padding: 0 6px;
 }
-.sql-viewer { margin-top: 8px; }
-.sql-viewer button {
-  background: #1c2634; color: #a8b8cf; border: 1px solid #2c3644;
-  border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 11px;
-}
-.sql-pre {
-  background: #0d1117; border: 1px solid #232a35; border-radius: 6px;
-  padding: 10px; font-size: 11px; overflow: auto; max-height: 260px;
-  white-space: pre-wrap; word-break: break-all; margin: 8px 0 0;
-}
+/* The SQL viewer (.sql-viewer / .sql-pre) moved to compose-ui.css (owner batch 9, 2026-12-05): ONE frame
+   for every SQL surface, shared with the viewing room. Do not re-declare it here. */
 /* Compare chip (6h #62): N/M passed — pager row's right end, clickable
    (filters the compare matrix to failing rows). */
 .tests-summary {

@@ -21,6 +21,7 @@ import type { Artifact } from "../lib/runDiff";
 import type { RunEntry } from "../state/workspace";
 import { formatRunTimestamp } from "../lib/runHistory";
 import { ComposeNotice, HowItRan, ResultsTable, SqlView, type RunEnvelope } from "@fhir4ds/compose-ui";
+import { sqlForms } from "../../../shared/compose/sqlForms";
 import { pendingOf, runningLine, staleSqlSentence, statusLine } from "../../../shared/compose/composeStatus";
 
 /**
@@ -679,7 +680,7 @@ export function ResultsConsole({
           // produced the rows. ONE HowItRan lives on its own tab — a second copy
           // would be a second set of the same DOM ids, and the same information twice.
           nodeExecuted ? (
-            <SqlView sql={nodeRunSql(nodeRun)} />
+            <SqlView forms={sqlForms(nodeRunSql(nodeRun), null)} testId="sql-view" />
           ) : nodeRun?.rowsFrom && nodeRun.sql ? (
             // RV-R31-01: THIS run executed nothing, so the statement below is the last
             // successful run's — said, never presented under this run's `③ Executed`.
@@ -687,7 +688,7 @@ export function ResultsConsole({
               <p className="pane-hint console-sql-stale" data-testid="console-sql-stale">
                 {staleSqlSentence(nodeRun.rowsFrom)}
               </p>
-              <SqlView sql={nodeRun.sql} />
+              <SqlView forms={sqlForms(nodeRun.sql, null)} testId="sql-view" />
             </>
           ) : (
             <p className="pane-hint" data-testid="console-sql-none">
@@ -695,9 +696,7 @@ export function ResultsConsole({
             </p>
           )
         ) : payload?.sql ? (
-          <div className="sql-viewer" data-testid="sql-viewer">
-            <pre className="sql-pre">{payload.sql}</pre>
-          </div>
+          <SqlView forms={sqlForms(payload.sql, null)} testId="sql-viewer" />
         ) : (
           <p className="pane-hint" data-testid="sql-empty">
             Run an evaluation to see its translation SQL.
@@ -737,9 +736,7 @@ export function ResultsConsole({
         data-testid="console-panel-cql"
       >
         {payload?.cql ? (
-          <div className="sql-viewer" data-testid="cql-viewer">
-            <pre className="sql-pre">{payload.cql}</pre>
-          </div>
+          <SqlView forms={sqlForms(payload.cql, null)} testId="cql-viewer" />
         ) : (
           <p className="pane-hint" data-testid="cql-empty">
             Run an evaluation to see the exact CQL that executed.

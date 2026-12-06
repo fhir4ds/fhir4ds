@@ -306,16 +306,23 @@ table.compose-results td .compose-json-cell {
   }
 }
 
-/* ---------- SQL tab ---------- */
-pre.compose-sql-view {
-  margin: 0;
-  padding: 12px;
-  font-family: ui-monospace, "Cascadia Code", monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--cui-text);
+/* ---------- SQL tab: ONE viewer (owner batch 9, 2026-12-05) ----------
+   Every SQL surface renders `SqlView`: the viewing room's SQL tab, the Cleanroom's SQL tab for a View or a
+   Query, and the Cleanroom's SQL tab for a CQL evaluation. These are the CONSOLE's values (they were
+   `.sql-viewer` / `.sql-pre` in the Cleanroom's own stylesheet, and the node's SQL tab looked different
+   from the CQL tab's), so the same statement now has the same frame, padding, monospace face and scroll
+   region wherever it appears. Moved here from `cql-cleanroom/src/styles.css`, not duplicated. */
+.sql-viewer { margin-top: 8px; }
+.sql-view-forms { display: flex; gap: 4px; margin-bottom: 6px; }
+.sql-viewer button {
+  background: #1c2634; color: #a8b8cf; border: 1px solid #2c3644;
+  border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 11px;
+}
+.sql-viewer button[aria-pressed="true"] { background: #24344a; color: #e6edf3; border-color: #3b5578; }
+.sql-pre {
+  background: #0d1117; border: 1px solid #232a35; border-radius: 6px;
+  padding: 10px; font-size: 11px; overflow: auto; max-height: 260px;
+  white-space: pre-wrap; word-break: break-all; margin: 8px 0 0;
 }
 
 /* The code | output boundary (R14): the same handle, laid out flat between the

@@ -2896,3 +2896,75 @@ test.describe("SQLQuery composition — a node's results page like every other t
     await expect(footer.getByTestId("output-table-range")).toContainText("of ");
   });
 });
+
+/**
+ * Owner batch 9 (2026-12-05): ONE SQL viewer everywhere, no provenance header, and the SQL a run actually
+ * executed by default. Written from the owner's words:
+ *
+ *   - "the sql renders through the shared SqlView while the CQL tab renders through the console's
+ *      sql-viewer/sql-pre — different framing. Make every SQL surface use the console's viewer";
+ *   - "drop the provenance header on the SQL tab (CMS125… · CQL evaluation · 2026-12-05 22:05:26). The
+ *      footer already names what ran and when";
+ *   - "show the EXECUTED SQL by default … keep the authored form reachable with a small toggle … if the
+ *      authored and executed forms are identical, show one form and no toggle".
+ */
+test.describe("the SQL surface (owner batch 9)", () => {
+  /** Every style that makes the viewer what it is — read off the element the statement lives in. */
+  const viewerLook = (page: Page, testId: string) =>
+    page.getByTestId(testId).evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        tag: el.tagName,
+        className: el.className,
+        fontFamily: cs.fontFamily,
+        fontSize: cs.fontSize,
+        padding: cs.padding,
+        background: cs.backgroundColor,
+        borderTop: cs.borderTopWidth + " " + cs.borderTopStyle + " " + cs.borderTopColor,
+        borderRadius: cs.borderRadius,
+        maxHeight: cs.maxHeight,
+        overflowY: cs.overflowY,
+        whiteSpace: cs.whiteSpace,
+        wordBreak: cs.wordBreak,
+        color: cs.color,
+      };
+    });
+
+  test("63: a node's SQL and a CQL evaluation's SQL are the SAME viewer — same frame, padding, monospace, scrolling (owner batch 9)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await firstRun(page)).toBe("ok");
+
+    await revealSql(page);
+    const nodeLook = await viewerLook(page, "sql-view");
+    // The console's viewer: a frame, the code plate, its own scroll region.
+    expect(nodeLook.tag).toBe("PRE");
+    expect(nodeLook.className).toContain("sql-pre");
+    const nodeFrame = page.getByTestId("sql-view-frame");
+    await expect(nodeFrame).toHaveClass(/sql-viewer/);
+    // The frame is the console's: it owns the statement (`.sql-viewer` wraps exactly one `.sql-pre`).
+    await expect(nodeFrame.locator(".sql-pre")).toHaveCount(1);
+
+    // A CQL evaluation's SQL, in the same tab of the same console.
+    await page.locator("[data-testid^=editor-tab-library-]").first().click();
+    await expect(page.getByTestId("cql-editor")).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId("editor-run").click();
+    await expect(page.getByTestId("results-table")).toBeVisible({ timeout: STEP_TIMEOUT });
+    await revealSql(page);
+    const cqlLook = await viewerLook(page, "sql-viewer");
+    expect(await page.getByTestId("sql-viewer-frame").getAttribute("class")).toContain("sql-viewer");
+    await expect(page.getByTestId("sql-viewer-frame").locator(".sql-pre")).toHaveCount(1);
+
+    // ONE viewer: every computed property that makes the framing is identical, and so is the markup.
+    expect(cqlLook).toEqual(nodeLook);
+    // …and the framing is the console's own: a plate with a border, monospace, 11 px, its own scrollbar.
+    expect(nodeLook.fontFamily).toMatch(/monospace/i);
+    expect(nodeLook.fontSize).toBe("11px");
+    expect(nodeLook.padding).toBe("10px");
+    expect(nodeLook.overflowY).toBe("auto");
+    expect(nodeLook.maxHeight).toBe("260px");
+    expect(nodeLook.borderTop).toMatch(/^1px solid /);
+    expect(nodeLook.borderRadius).toBe("6px");
+  });
+
+});
