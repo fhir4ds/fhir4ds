@@ -13,6 +13,8 @@
 # root and target/assets/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/lib/wheel_parity.sh
+. scripts/lib/wheel_parity.sh
 
 echo "== build =="
 (cd web/cql-cleanroom && npm run build)
@@ -38,6 +40,6 @@ for T in $TARGETS; do
   echo "   verified: $REF + $WHEEL (root+assets)"
 done
 
-echo "== md5 parity =="
-md5sum web/cql-cleanroom/dist/fhir4ds_v2-*.whl $(for T in $TARGETS; do echo "$T/assets/fhir4ds_v2-*.whl"; done)
-echo "OK"
+# Every deployed copy must be the wheel that was built (REV-P-002).
+# shellcheck disable=SC2086  # TARGETS is a deliberate word list
+verify_wheel_parity "web/cql-cleanroom/dist/$WHEEL" $TARGETS
