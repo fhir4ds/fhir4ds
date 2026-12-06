@@ -121,12 +121,37 @@ The unified engine is rigorously tested against official specifications.
 
 | Component | Unit Tests | Official Compliance |
 |-----------|------------|---------------------|
-| `fhir4ds.fhirpath` | ✅ Passing | 935/935 FHIRPath R4 (100%) |
-| `fhir4ds.cql` | ✅ Passing | 1706/1706 CQL (100%) |
+| `fhir4ds.fhirpath` | ✅ Passing | 1038/1038 FHIRPath R4 (100%) |
+| `fhir4ds.cql` | ✅ Passing | 2036/2043 CQL (7 cells attributed to fixtures; see the release notes) |
 | `fhir4ds.viewdef` | ✅ Passing | 144/144 ViewDefinition v2 (100%) |
-| OMOP CDM v5.5 | ✅ Passing | 37/37 OMOP mapping suite (100%) |
-| `fhir4ds.sqlquery` | ✅ Passing | 28/28 SQLQuery / SQLView (Analytics Layer) |
-| `fhir4ds.dqm` | ✅ Passing | 47/47 DQM QI-Core 2025 (100%) |
+| OMOP CDM v5.5 | ✅ Passing | 38/38 OMOP mapping suite (100%) |
+| `fhir4ds.sqlquery` | ✅ Passing | SQL-on-FHIR Analytics Layer Library profile validation (no official corpus) |
+| `fhir4ds.dqm` | ✅ Passing | 47/47 measures, 11,762 cells DQM QI-Core 2025; 74/74 measures, 22,145 cells DQM US-Core 2025 (100%) |
+
+These are the v0.0.28 gate results: 3,377 of 3,384 across the suites, counting
+each DQM measure as one entry (its cell counts are in the table).
+
+## Browser Apps
+
+Two browser applications run the whole stack client-side, on Pyodide plus
+DuckDB-WASM, with no server: the **Viewing Room** and the **CQL Cleanroom**.
+
+The **Viewing Room** browses a FHIR dataset (a resources index above a tree,
+with per-type counts) and runs **Views** and **Queries** against it. The
+**CQL Cleanroom** is the measure workbench: it loads a CQL measure package,
+evaluates it, and holds the same **Views** and **Queries** in one workspace
+beside the measure, so one workspace can answer "who is in the gap" (the CQL
+evaluation's MeasureReports) and "why" (the patient resources).
+
+Both apps edit a View or Query in one shared pane: the SQL, the JSON, the
+dependencies and the results. The Viewing Room gives each View and Query a tab;
+the Cleanroom lists the Views and the Queries in one flat list each. Running one
+shows its rows in a paged table, the exact SQL that ran, and "How this ran":
+Generate, Create, Execute. The Viewing Room browses a gallery of General, US
+Core, OMOP and Views-and-Queries samples; the Cleanroom ships four worked
+workspaces: CMS69 and CMS125 measure packages, an OMOP CDM v5.5 workspace, and
+an *Analytics on FHIR Demo* that puts the CMS125 measure and every OMOP table
+over one dataset.
 
 ## Architecture
 

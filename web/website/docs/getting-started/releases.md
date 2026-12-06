@@ -73,13 +73,25 @@ recorded), **known issues**, and **upgrade** notes.
   terminology demo server to be reachable from the page when they open; when it
   is not, the translation fails, the notice names the operation and the endpoint,
   and that Query fails rather than answering with a table of zeros.
+- **The measure workspaces hold one View each: *CMS125 Breast Cancer Screening*
+  and *CMS69 BMI Screening*.** *File ▸ Recent Workspaces ▸ CMS125 Breast Cancer
+  Screening (real eCQM)* — or `?example=cms125-workspace`, the standalone app's
+  fresh-boot default — loads the measure's 10 libraries, its Measure, its 32
+  value sets and its 66 test cases; its Views and Queries list holds one View,
+  *MeasureReportPopulations*, which reports the measure's own population counts,
+  one row per test case. That View reads the MeasureReports the CQL evaluation
+  produces: it says so while there are none, and runs by itself once there are.
+  *CMS69 BMI Screening* (`?example=cms69-workspace`) has the same shape — 10
+  libraries, 48 value sets, 62 test cases. Neither workspace needs the
+  terminology server.
 - **A second bundled workspace puts the measure and the OMOP tables over ONE
   dataset: *Analytics on FHIR Demo*.** *File ▸ Recent Workspaces ▸ Analytics on
   FHIR Demo* — or `?example=analytics-on-fhir-demo` — opens the CMS125 breast
   cancer screening measure (its 10 libraries, its Measure, its 32 value sets,
-  its 66 test cases) **and** every OMOP table the mapping produces (13 Views and
-  10 Queries — the same mapping as the OMOP example, `athena_concept_map`
-  included), over the CMS125 test data the workspace already carries —
+  its 66 test cases) **and** every OMOP table the mapping produces (the 13 OMOP
+  Views and 10 Queries of the OMOP example, `athena_concept_map`
+  included, plus the measure's own *MeasureReportPopulations* View), over the
+  CMS125 test data the workspace already carries —
   **nothing is downloaded**. It opens on *MeasureReportPopulations*, the
   measure's own population counts (66 rows), so the first screen answers without
   the terminology server; the OMOP tables are in the Views and Queries list and
@@ -101,12 +113,13 @@ recorded), **known issues**, and **upgrade** notes.
 - **The CQL Cleanroom ships an OMOP example with every table in it.**
   *File ▸ Recent Workspaces ▸ OMOP (all tables)* — or
   `?example=omop-workspace` — opens a workspace whose Views and Queries are the
-  whole OMOP mapping: **13 Views and 10 Queries**, one Query per OMOP table. It
+  whole OMOP mapping: **13 Views and 10 Queries**, one Query per mapped OMOP
+  table (nine of them) plus `athena_concept_map`. It
   opens on **drug_exposure**, so that table's rows are on screen as the example
   loads. **Its data is fetched at load time, not bundled**: the example declares
   the same three NDJSON files the Viewing Room's OMOP samples read from the
-  public `fhir4ds/omop-demo` Hugging Face dataset (about 10 MB, 25 patients'
-  Synthea cohort), so the app you download stays small. Everything is read and
+  public `fhir4ds/omop-demo` Hugging Face dataset (a 25-patient Synthea cohort,
+  patient/encounter/medication resources), so the app you download stays small. Everything is read and
   checked before the workspace changes: one file that cannot be read fails the
   load, naming its URL, and leaves the previous workspace as it was. The three
   files are read **once** and the parsed dataset is kept for the session, so
@@ -142,7 +155,7 @@ recorded), **known issues**, and **upgrade** notes.
   batches of 500 (`ConceptMap/$translate`), and materialises the answer as one
   small table, `concept_map_translations`. The OMOP example's whole map is **79
   codes → one request → 71 mapped**; the Analytics demo's is 59 codes → one
-  request → 36 mapped. What that buys:
+  request. What that buys:
   - **No file, no URL, no `read_parquet`** — in any View, Query or exported
     file. A node's SQL joins `"athena_concept_map"`, which reads the table.
   - **A code the data has never had is handled on the load that introduces it**:
@@ -159,10 +172,9 @@ recorded), **known issues**, and **upgrade** notes.
     the map nor be translated as if it were a patient finding. The seven
     FHIR-vocabulary anchors (gender, encounter class, condition category) still
     ride the map node, because no Athena source-code map can express them.
-  - **The first table you open answers in about 12 seconds instead of 30**: the
-    map's `SELECT DISTINCT` over 3.3 million rows and the 27 MB transfer are both
-    gone, and `drug_exposure` drops from ~26 s to under 1 s once the source Views
-    are held.
+  - **The first table you open no longer pays for the map**: the `SELECT
+    DISTINCT` over the 3.3 million Athena rows and the 27 MB transfer are both
+    gone, so a run reads only the codes the loaded data carries.
   - **Each table's join still names the code systems it can match** — a SYSTEM
     filter, never a code filter: `drug_exposure` RxNorm and CVX,
     `measurement`/`observation` LOINC and SNOMED, `condition_occurrence` SNOMED,
@@ -251,9 +263,9 @@ a capability change and not an addition:
 
 - **The ViewDefinition form editor is retired.** A View — including
   `MeasureReportPopulations` — is now edited as JSON in the shared pane (the
-  **SQL | JSON** switch), in both apps. The Raw ⇄ Form button, the guarded flip
-  and the per-column form rows are gone; the JSON is the View. Validation is the
-  same as before: an edit that is not a readable View stays in the editor with
+  **SQL | JSON** switch), in both apps. The View's Raw ⇄ Form button, the guarded
+  flip and the per-column form rows are gone; the JSON is the View. Validation is
+  the same as before: an edit that is not a readable View stays in the editor with
   the reason until it is fixed or explicitly discarded.
 - **A View or Query run shows at most 5,000 rows, ten to a page.** The cap still
   says so in a warning above the rows (`Showing the first 5000 rows; the result
@@ -347,8 +359,17 @@ something was set aside, and where.
 ### Conformance
 
 Official conformance **3377/3384** — ViewDefinition 144/144, FHIRPath
-1038/1038, CQL 2036/2043 (the seven documented pre-existing cells), DQM
-qi-core-2025 **47/47**, DQM us-core-2025 **74/74**, OMOP 38/38.
+1038/1038, CQL 2036/2043 (the seven documented pre-existing cells, described
+under 0.0.27), DQM QI-Core 2025 **47/47** measures (11,762 cells), DQM US-Core
+2025 **74/74** measures (22,145 cells), OMOP 38/38. All six bundled C++
+extensions — cql and fhirpath for DuckDB 1.5.5, 1.5.6 and 2.0.0 — are stamped
+and verify.
+
+### Upgrade
+
+```
+pip install --upgrade fhir4ds-v2==0.0.28
+```
 
 ## Version 0.0.27
 *November 2026*
