@@ -177,8 +177,17 @@ def run_sql(
     Raises:
         SQLDispatchError: the artifact shape is not routable (including
             manifest dicts, which need a path).
-        SQLError subclasses: whatever the underlying runner raises
-            (parse/validation/cycle/coercion errors propagate as-is).
+        SQLOnFHIRError subclasses: whatever the routed implementation raises,
+            with its typed class intact. The Library route raises the
+            ``SQLError`` family (parse/validation/cycle/coercion), and the
+            ViewDefinition route raises ``viewdef.ParseError`` /
+            ``ValidationError`` / ``GenerationError`` — which are
+            ``SQLOnFHIRError`` and ``ValueError`` but NOT ``SQLError``, because
+            each route keeps its own documented error family rather than
+            republishing one (a caller of :func:`generate_view_sql` catches the
+            viewdef class, and wrapping it would erase the element path the
+            message carries). ``except SQLError`` therefore catches the Library
+            route's faults; ``except SQLOnFHIRError`` catches both.
     """
     # Parsed instances — direct routes.
     if isinstance(artifact, (SQLQuery, SQLView)):
