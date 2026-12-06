@@ -366,7 +366,7 @@ function Hero() {
           <Link className="button button--primary button--lg" to="/docs/getting-started/installation/">
             Get Started →
           </Link>
-          <Link className="button button--secondary button--lg" to="/docs/examples/cql-playground/">
+          <Link className="button button--secondary button--lg" to="/docs/examples/cql-cleanroom/">
             🌐 Live Demo
           </Link>
           <Link className="button button--secondary button--lg" to="/docs/examples/cql-clinic/">
