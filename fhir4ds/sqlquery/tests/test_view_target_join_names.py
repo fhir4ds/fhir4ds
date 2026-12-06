@@ -22,7 +22,7 @@ import json
 import pytest
 
 from .. import SQLQueryValidationError
-from ..runner import plan_sqlquery
+from ..runner import plan_sqlquery, plan_sqlquery_parts
 from .builders import sqlquery_dict
 
 PATIENT_ROWS = [
@@ -163,3 +163,65 @@ def test_an_ambiguous_view_name_is_refused_not_guessed():
     }
     with pytest.raises(SQLQueryValidationError, match="name"):
         plan_sqlquery(library, deps, source_table="resources")
+
+
+def test_parts_plan_against_the_same_relation_map_as_the_whole_plan(duckdb_con):
+    """`plan_sqlquery_parts` must reproduce the whole plan for a by-NAME join.
+
+    A part is generated from the plan-wide relation map, and that map is a
+    property of the DOCUMENT: a sibling part's ViewDefinition name is a key in
+    it, because the full plan teaches the map each name as it resolves the
+    entry. Building the map from the requested labels alone sent the generator
+    to its ``<view_schema>.<name>`` fallback, so the parts plan emitted
+    ``LEFT JOIN "omop"."genders_flat"`` where the whole plan emitted
+    ``LEFT JOIN "genders"`` and could not be applied at all (QA-10-001).
+    """
+    library, deps = _library(), _deps(name="genders_flat", view_ref="genders_flat")
+    whole = plan_sqlquery(library, deps, source_table="resources")
+    parts = plan_sqlquery_parts(library, deps, parts=[0, 1, "query"], source_table="resources")
+
+    assert [v["create_sql"] for v in parts["views"]] == whole["ddl"]
+    assert _stripped(parts["views"]) == _stripped(whole["views"])
+
+    # ...and the plan the parts path returns is APPLICABLE on its own: replaying
+    # its own DDL answers the same rows the whole plan does (the defect
+    # surfaced as `CatalogException: schema "omop" does not exist` here).
+    for row in PATIENT_ROWS:
+        duckdb_con.execute("INSERT INTO resources VALUES (?::JSON)", [json.dumps(row)])
+    for view in parts["views"]:
+        duckdb_con.execute(view["create_sql"])
+    assert duckdb_con.execute(parts["sql"]).fetchall() == [
+        ("p1", "male"),
+        ("p2", "female"),
+    ]
+
+
+def test_parts_plan_against_the_same_relation_map_one_part_at_a_time(duckdb_con):
+    """The map carries a sibling's name even when only the reader is requested.
+
+    The browser plans ONE stale block at a time (`parts=[index]`), so the
+    consumer's own part has to resolve the target by name on its own.
+    """
+    library, deps = _library(), _deps(name="genders_flat", view_ref="genders_flat")
+    whole = plan_sqlquery(library, deps, source_table="resources")
+    base = plan_sqlquery_parts(library, deps, parts=[1], source_table="resources")
+
+    assert [v["create_sql"] for v in base["views"]] == [
+        v["create_sql"] for v in whole["views"] if v["label"] == "base"
+    ]
+    for row in PATIENT_ROWS:
+        duckdb_con.execute("INSERT INTO resources VALUES (?::JSON)", [json.dumps(row)])
+    # The sibling's relation is created by its own part, exactly as the cache
+    # replays it; then the reader's part answers.
+    genders = plan_sqlquery_parts(library, deps, parts=[0], source_table="resources")
+    for view in [*genders["views"], *base["views"]]:
+        duckdb_con.execute(view["create_sql"])
+    assert duckdb_con.execute(whole["sql"]).fetchall() == [
+        ("p1", "male"),
+        ("p2", "female"),
+    ]
+
+
+def _stripped(views):
+    """The planned views without the adapter-only fields, for equality."""
+    return [{k: v[k] for k in ("label", "resource", "sql", "create_sql", "drop_sql", "columns_sql")} for v in views]

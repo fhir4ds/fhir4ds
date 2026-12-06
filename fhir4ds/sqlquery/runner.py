@@ -80,15 +80,15 @@ class PlannedView:
 
     @property
     def create_sql(self) -> str:
-        return f"CREATE OR REPLACE VIEW {quote_identifier(self.label)} AS {self.sql}"
+        return f"CREATE OR REPLACE VIEW {_quoted_label(self.label)} AS {self.sql}"
 
     @property
     def drop_sql(self) -> str:
-        return f"DROP VIEW IF EXISTS {quote_identifier(self.label)}"
+        return f"DROP VIEW IF EXISTS {_quoted_label(self.label)}"
 
     @property
     def columns_sql(self) -> str:
-        return f"SELECT * FROM {quote_identifier(self.label)} LIMIT 0"
+        return f"SELECT * FROM {_quoted_label(self.label)} LIMIT 0"
 
 
 @dataclass(frozen=True)
@@ -109,8 +109,33 @@ class SQLQueryPlan:
 
     @property
     def sql(self) -> str:
-        """The library's own SQL body (best-supported dialect)."""
-        return select_best_content(self.library.content).data
+        """The library's own SQL body (best-supported dialect).
+
+        Raises:
+            SQLQueryValidationError: when the body holds no statement —
+                :meth:`SQLQueryRunner.execute` refuses it too, and a plan is
+                never a shape execution rejects (QA-10-002).
+        """
+        return _require_statement(self.library)
+
+
+def _require_statement(library: Union[SQLQuery, SQLView]) -> str:
+    """The library's SQL body, or a typed refusal when it holds no statement.
+
+    ONE place decides "this body is executable", used by ``execute`` and by
+    every planner surface, so a directly-constructed ``SQLQuery`` cannot get a
+    plan for a body that execution refuses (``"   "``, ``"-- note"``, ``";"``,
+    ``"/* c */"``): DuckDB accepts those and returns ``None`` (QA-09-004,
+    QA-10-002).
+    """
+    sql_body = select_best_content(library.content).data
+    if not has_sql_statement(sql_body):
+        raise SQLQueryValidationError(
+            f"Library {library.url!r} holds no SQL statement: its content "
+            f"body is empty, comments only, or statement separators only "
+            f"({sql_body!r})"
+        )
+    return sql_body
 
 
 def _library_name(canonical: Optional[str]) -> str:
@@ -155,6 +180,65 @@ def _planned_view_json(view: PlannedView, **extra: Any) -> Dict[str, Any]:
     }
     result.update(extra)
     return result
+
+
+def _quoted_label(label: str) -> str:
+    """The relation a ``relatedArtifact`` label materialises as, or a typed refusal.
+
+    The parser enforces the ``sql-name`` grammar, but a
+    directly-constructed :class:`SQLQuery`/:class:`SQLView` (the documented
+    public classes) bypasses it, and quoting such a label leaked a bare
+    ``ValueError`` from the shared identifier helper (REV-P-006). Every site
+    that turns a label into a relation goes through here.
+    """
+    try:
+        return quote_identifier(label)
+    except ValueError as exc:
+        raise SQLQueryValidationError(
+            f"relatedArtifact.label {label!r} cannot name a relation: {exc}"
+        ) from exc
+
+
+def _resolved_dependency(
+    resolver: DependencyResolver, label: str, resource: str
+) -> Any:
+    """Resolve one ``relatedArtifact`` entry, naming the entry on failure.
+
+    The single place a resolver failure becomes
+    :class:`SQLQueryMaterializationError`, so the full plan and a parts plan
+    report the same error for the same entry.
+    """
+    try:
+        return resolver(resource)
+    except Exception as exc:
+        raise SQLQueryMaterializationError(
+            f"Resolver failed for relatedArtifact.label={label!r} "
+            f"resource={resource!r}: {exc}"
+        ) from exc
+
+
+def _register_view_name(
+    tables: Dict[str, str], name: str, relation: str, label: str
+) -> None:
+    """Teach a relation map the ViewDefinition NAME a ``joins[].view`` asks for.
+
+    ``tables`` maps folded identifier → quoted relation. A name that folds onto
+    a DIFFERENT relation is refused rather than guessed: the engine resolves
+    ``Join.view`` by name only, so two candidates mean the join could read
+    either (v0.0.28 QA-10-001 sibling rule, ARCH-027).
+    """
+    name_key = fold_sql_identifier(name)
+    conflicting = tables.get(name_key)
+    if conflicting is not None and conflicting != relation:
+        raise SQLQueryValidationError(
+            f"joins[].view {name!r} is ambiguous in this "
+            f"plan: it would resolve to relation {conflicting} and "
+            f"to {relation} (relatedArtifact.label {label!r}). SQL "
+            "identifiers are folded case-insensitively, so a "
+            "Join.view reference could read either; give the "
+            "ViewDefinitions distinct names."
+        )
+    tables[name_key] = relation
 
 
 def _lint_json(sql: str) -> List[Dict[str, Any]]:
@@ -219,6 +303,8 @@ def plan_sqlquery(
         SQLQueryMaterializationError: when a relatedArtifact cannot be
             resolved, or the library declares parameters.
         SQLQueryCycleError: when dependency resolution detects a cycle.
+        SQLQueryValidationError: when the plan itself is refused (a label two
+            resources claim, or a body that holds no SQL statement).
         UnsupportedDialectError: when no supported DuckDB content type is
             present.
     """
@@ -253,6 +339,15 @@ def plan_sqlquery_parts(
     ``plan_sqlquery(...)["views"]``: Python's plan IS the top-level entries
     in declaration order, each entry's block contiguous.
 
+    A part is generated against the plan-wide relation map the FULL plan holds
+    at that entry (every entry's label, plus the ViewDefinition ``name`` of
+    every entry before it — see :meth:`SQLQueryRunner._plan_wide_tables`), not
+    against the labels of the requested parts alone. A part's ViewDefinition
+    may join another part's target by NAME, and a map without that name sends
+    the generator to its ``<view_schema>.<name>`` fallback: the part plan then
+    differs from the full plan and cannot be applied (QA-10-001). Learning the
+    names costs one resolver call per entry and no SQL generation.
+
     Returns ``{"views": [...], "sql"?, "lint"?}``: one entry per planned view
     in request order, each ``{root_index, label, resource, sql, create_sql,
     drop_sql, columns_sql}`` (``root_index`` is the top-level index it came
@@ -273,6 +368,11 @@ def plan_sqlquery_parts(
     """
     parsed = _parse_for_planning(library)
     entries = parsed.related_artifact
+    if isinstance(parts, (str, bytes)) or not hasattr(parts, "__iter__"):
+        raise SQLQueryValidationError(
+            f"parts must be a sequence of relatedArtifact indexes "
+            f"(0..{len(entries) - 1}) and/or 'query'; got {parts!r}"
+        )
     requested_query = False
     indexes: List[int] = []
     for part in parts:
@@ -293,15 +393,15 @@ def plan_sqlquery_parts(
     # two different resources is the same plan-level collision the full plan
     # refuses (QA-03-001).
     label_resources: Dict[str, Tuple[str, Optional[str], str]] = {}
-    shared_tables: Dict[str, str] = {
-        fold_sql_identifier(entries[index].label): quote_identifier(entries[index].label)
-        for index in indexes
-    }
+    # The relation map a part is generated against is the DOCUMENT's, taken at
+    # that entry's position in the full plan — never the requested labels alone
+    # (QA-10-001). Query-only calls plan no entry, so they do not walk them.
+    plan_tables = runner._plan_wide_tables(entries) if indexes else []
     views: List[Dict[str, Any]] = []
     for index in indexes:
         for view in runner._iter_views(
             [entries[index]], set(),
-            view_tables=shared_tables,
+            view_tables=plan_tables[index],
             label_resources=label_resources,
             owner=parsed.url,
         ):
@@ -315,7 +415,7 @@ def plan_sqlquery_parts(
 
     result: Dict[str, Any] = {"views": views}
     if requested_query:
-        sql = select_best_content(parsed.content).data
+        sql = _require_statement(parsed)
         result["sql"] = sql
         result["lint"] = _lint_json(sql)
     return result
@@ -449,22 +549,15 @@ class SQLQueryRunner:
             except Exception as exc:
                 raise SQLQueryMaterializationError.for_view(view.label, view.resource, exc) from exc
 
-        # Select best-supported content.
-        content = select_best_content(library.content)
-        sql_body = content.data
-
-        # A body with no statement (`"   "`, `"-- note"`, `";"`, `"/* c */"`)
-        # is not executable: DuckDB accepts it and returns None, so the old
-        # unconditional `.fetchall()` raised
-        # `AttributeError: 'NoneType' object has no attribute 'fetchall'`.
-        # The parser refuses it; a directly-constructed SQLQuery bypasses the
-        # parser, so the runner refuses it too (v0.0.28 QA-09-004).
-        if not has_sql_statement(sql_body):
-            raise SQLQueryValidationError(
-                f"Library {library.url!r} holds no SQL statement: its content "
-                f"body is empty, comments only, or statement separators only "
-                f"({sql_body!r})"
-            )
+        # Select best-supported content. A body with no statement (`"   "`,
+        # `"-- note"`, `";"`, `"/* c */"`) is not executable: DuckDB accepts it
+        # and returns None, so the old unconditional `.fetchall()` raised
+        # `AttributeError: 'NoneType' object has no attribute 'fetchall'`. The
+        # parser refuses it; a directly-constructed SQLQuery bypasses the
+        # parser, so the runner refuses it too — through the ONE helper the
+        # planner surfaces use, so a plan is never a shape execution rejects
+        # (v0.0.28 QA-09-004, QA-10-002).
+        sql_body = _require_statement(library)
 
         # Bind parameters (SQLQuery only; SQLView has parameter 0..0).
         if isinstance(library, SQLQuery):
@@ -660,6 +753,10 @@ class SQLQueryRunner:
         Parameters are deliberately NOT part of a plan: binding them needs
         the connection (temporal values are cast through it). Use
         :meth:`execute` for a parameterised SQLQuery.
+
+        Raises the same typed errors as :meth:`execute` — including the
+        refusal of a body that holds no SQL statement, which the plan would
+        otherwise hand to an engine that cannot run it (QA-10-002).
         """
         from .parser import parse_library
 
@@ -669,11 +766,55 @@ class SQLQueryRunner:
             raise SQLQueryMaterializationError(
                 f"Expected SQLQuery or SQLView, got {type(library).__name__}"
             )
-        return SQLQueryPlan(
+        plan = SQLQueryPlan(
             library=library,
             views=tuple(self._iter_views(
                 library.related_artifact, set(), owner=library.url)),
         )
+        # Dependencies first, then the body — the order `execute` uses, so both
+        # surfaces report the same fault for the same document.
+        _require_statement(library)
+        return plan
+
+    def _plan_wide_tables(
+        self, related_artifacts: Sequence[Any]
+    ) -> List[Dict[str, str]]:
+        """The relation map the FULL plan holds when it generates each entry.
+
+        One map per top-level index, in declaration order: every entry's LABEL
+        (the plan creates all of them as relations in one flat namespace, and
+        seeds the whole level up front) plus the ViewDefinition ``name`` of
+        every entry up to and including that one — names are taught to the map
+        as each dependency resolves (ARCH-027), and an entry's own name is
+        registered before its SQL is generated.
+
+        This exists for :func:`plan_sqlquery_parts`, which plans one entry at a
+        time but has to generate it against the map the whole plan would have
+        had; a part's ViewDefinition can join a SIBLING part's target by name
+        (QA-10-001). It resolves each entry (one resolver call, no SQL
+        generation) so the answer is the document's, not the request's.
+
+        Boundary: names and labels registered by a NESTED level (a dependency
+        that is itself a SQLView, contributing its own children) are not
+        pre-learned here — reproducing those would mean walking the whole graph
+        without generating, and a part whose join names such a nested target
+        falls back to the generator's ``<view_schema>.<name>`` convention,
+        which fails loudly at CREATE rather than answering wrong rows.
+        """
+        tables: Dict[str, str] = {
+            fold_sql_identifier(entry.label): _quoted_label(entry.label)
+            for entry in related_artifacts
+        }
+        snapshots: List[Dict[str, str]] = []
+        for entry in related_artifacts:
+            resolved = _resolved_dependency(self._resolver, entry.label, entry.resource)
+            name = _resolved_view_definition_name(resolved)
+            if name is not None:
+                _register_view_name(
+                    tables, name, _quoted_label(entry.label), entry.label
+                )
+            snapshots.append(dict(tables))
+        return snapshots
 
     def _iter_views(
         self,
@@ -723,7 +864,7 @@ class SQLQueryRunner:
             label_resources if label_resources is not None else {}
         )
         for ra in related_artifacts:
-            level_tables[fold_sql_identifier(ra.label)] = quote_identifier(ra.label)
+            level_tables[fold_sql_identifier(ra.label)] = _quoted_label(ra.label)
         for ra in related_artifacts:
             label = ra.label
             resource = ra.resource
@@ -748,32 +889,15 @@ class SQLQueryRunner:
                     "different label."
                 )
             seen[key] = (resource, owner, label)
-            try:
-                resolved = self._resolver(resource)
-            except Exception as exc:
-                raise SQLQueryMaterializationError(
-                    f"Resolver failed for relatedArtifact.label={label!r} "
-                    f"resource={resource!r}: {exc}"
-                ) from exc
+            resolved = _resolved_dependency(self._resolver, label, resource)
             # Teach the map the name the generator will ASK for. Registered as
             # each dependency resolves, which matches the documented order
             # constraint: `CREATE OR REPLACE VIEW` binds its body immediately,
             # so a join target must be declared before its consumer anyway.
-            relation = quote_identifier(label)
+            relation = _quoted_label(label)
             resolved_name = _resolved_view_definition_name(resolved)
             if resolved_name is not None:
-                name_key = fold_sql_identifier(resolved_name)
-                conflicting = level_tables.get(name_key)
-                if conflicting is not None and conflicting != relation:
-                    raise SQLQueryValidationError(
-                        f"joins[].view {resolved_name!r} is ambiguous in this "
-                        f"plan: it would resolve to relation {conflicting} and "
-                        f"to {relation} (relatedArtifact.label {label!r}). SQL "
-                        "identifiers are folded case-insensitively, so a "
-                        "Join.view reference could read either; give the "
-                        "ViewDefinitions distinct names."
-                    )
-                level_tables[name_key] = relation
+                _register_view_name(level_tables, resolved_name, relation, label)
             # Every failure path below (kind detection, parsing, dialect
             # selection, SQL generation) is part of materializing the
             # dependency for this label+canonical, so all of it is translated

@@ -637,6 +637,28 @@ class TestPlanSqlqueryParts:
         with pytest.raises(SQLQueryValidationError, match="parts"):
             plan_sqlquery_parts(_TWO_VIEW_QUERY, _DEPS, parts=parts)
 
+    @pytest.mark.parametrize(
+        "parts",
+        [
+            pytest.param(1, id="int"),
+            pytest.param(None, id="none"),
+            pytest.param("query", id="bare-string"),
+            pytest.param(1.0, id="float"),
+        ],
+    )
+    def test_parts_rejects_a_non_sequence_with_the_documented_typed_error(self, parts):
+        """A bad ``parts`` is a typed refusal, never a raw ``TypeError``.
+
+        ``parts=1`` iterated the int and leaked ``TypeError: 'int' object is
+        not iterable`` where the docstring promises
+        ``SQLQueryValidationError`` (QA-10-004). A bare string is refused for
+        the same reason: ``"query"`` would otherwise be read as six characters.
+        """
+        from fhir4ds.sqlquery import SQLQueryValidationError
+
+        with pytest.raises(SQLQueryValidationError, match="parts must be a sequence"):
+            plan_sqlquery_parts(_TWO_VIEW_QUERY, _DEPS, parts=parts)
+
     def test_plan_is_deterministic(self):
         """Same inputs, same plan — the property an all-cached run relies on."""
         first = json.dumps(plan_sqlquery_parts(_NESTED_QUERY, _NESTED_DEPS, parts=[0, 1, 2, "query"]), sort_keys=True)
@@ -759,3 +781,50 @@ class TestViewTargetJoinWiring:
         rows = duckdb_con.execute(plan["sql"]).fetchall()
         # Pre-fix this raised CatalogException: schema "omop" does not exist
         assert rows == [("p1", None), ("p2", None), ("p3", "male"), ("p4", "female")]
+
+
+class TestUnvalidatedLabelsAreTypedRefusals:
+    """A label that cannot name a relation is a typed refusal (REV-P-006).
+
+    ``parser`` enforces the ``sql-name`` grammar, but the documented public
+    classes (``SQLQuery``/``SQLView`` + ``relatedArtifact``) bypass it, and
+    quoting such a label leaked a bare ``ValueError`` from the shared
+    identifier helper — neither an ``SQLError`` nor a ``ValueError`` a caller
+    can tell from a bug in their own code.
+    """
+
+    def test_plan_refuses_an_unquotable_label(self):
+        from fhir4ds.sqlquery import (
+            SQLContent,
+            SQLQuery,
+            SQLQueryRunner,
+            SQLQueryValidationError,
+            SQLRelatedArtifact,
+        )
+
+        direct = SQLQuery(
+            url="https://example.org/SQL/Direct",
+            status="active",
+            content=[SQLContent(content_type="application/sql", data="SELECT 1")],
+            related_artifact=[
+                SQLRelatedArtifact(label="1bad", resource="https://example.org/vd/x")
+            ],
+        )
+        runner = SQLQueryRunner(None, lambda c: {
+            "resource": "Patient", "select": [{"column": [{"path": "id", "name": "id"}]}],
+        })
+
+        with pytest.raises(SQLQueryValidationError, match="cannot name a relation"):
+            runner.plan(direct)
+        with pytest.raises(SQLQueryValidationError, match="cannot name a relation"):
+            plan_sqlquery_parts(direct, {}, parts=[0])
+
+    def test_a_directly_constructed_planned_view_refuses_it_too(self):
+        from fhir4ds.sqlquery import SQLQueryValidationError
+        from fhir4ds.sqlquery.runner import PlannedView
+
+        view = PlannedView(label="1bad", resource="https://example.org/vd/x", sql="SELECT 1")
+        with pytest.raises(SQLQueryValidationError, match="cannot name a relation"):
+            view.create_sql
+        with pytest.raises(SQLQueryValidationError, match="cannot name a relation"):
+            view.drop_sql

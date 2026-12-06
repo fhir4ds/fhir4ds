@@ -17,9 +17,11 @@ from .. import (
     SQLQueryRunner,
     SQLError,
     SQLQueryParseError,
+    SQLQueryValidationError,
 )
 from ..dispatch import run_sql
 from ..parser import parse_library
+from ..runner import plan_sqlquery, plan_sqlquery_parts
 from ..types import SQLContent, SQLQuery
 from .builders import sqlquery_dict
 
@@ -79,3 +81,58 @@ def test_a_semicolon_inside_a_literal_is_not_a_separator(duckdb_con):
     )
     runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
     assert runner.execute(lib) == [(";",)]
+
+
+# --------------------------------------------------------------------------
+# A PLAN is never a shape execution refuses (QA-10-002).
+#
+# `SQLQueryRunner.plan` documents "Raises the same typed errors as execute",
+# but a statement-less body planned clean: `plan.ddl == []` and
+# `plan.sql == "   -- note\n"`, and `plan_sqlquery` returned that body as the
+# statement an adapter would replay. The planner surfaces now go through the
+# ONE "this body is executable" decision `execute` uses.
+# --------------------------------------------------------------------------
+
+
+def _direct(body: str) -> SQLQuery:
+    """A directly-constructed SQLQuery, bypassing the parser (the reachable path)."""
+    return SQLQuery(
+        url="https://example.org/SQL/EmptyBodyDirect",
+        content=[SQLContent(content_type="application/sql", data=body)],
+        related_artifact=[],
+    )
+
+
+@pytest.mark.parametrize("body", STATEMENT_LESS)
+def test_plan_refuses_a_body_with_no_statement(body, duckdb_con):
+    runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+    with pytest.raises(SQLQueryValidationError) as planned:
+        runner.plan(_direct(body))
+    with pytest.raises(SQLQueryValidationError) as executed:
+        runner.execute(_direct(body))
+
+    # The same class AND the same text: the two surfaces report one fault.
+    assert str(planned.value) == str(executed.value)
+    assert "https://example.org/SQL/EmptyBodyDirect" in str(planned.value)
+
+
+@pytest.mark.parametrize("body", STATEMENT_LESS)
+def test_plan_sqlquery_and_parts_refuse_a_body_with_no_statement(body):
+    with pytest.raises(SQLQueryValidationError, match="no SQL statement"):
+        plan_sqlquery(_direct(body), {})
+    with pytest.raises(SQLQueryValidationError, match="no SQL statement"):
+        plan_sqlquery_parts(_direct(body), {}, parts=["query"])
+
+
+def test_a_part_plan_of_views_alone_still_accepts_a_statement_less_body():
+    """A View target plans no query, so it asks nothing of the body (§6.7 b).
+
+    The refusal is tied to READING the body, not to holding one: the browser's
+    view-target run requests `parts=[index]` and never the query.
+    """
+    direct = SQLQuery(
+        url="https://example.org/SQL/ViewsOnly",
+        content=[SQLContent(content_type="application/sql", data="-- nothing")],
+        related_artifact=[],
+    )
+    assert plan_sqlquery_parts(direct, {}, parts=[]) == {"views": []}
