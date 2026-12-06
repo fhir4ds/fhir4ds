@@ -697,7 +697,7 @@ def _parse_view_definition(json_str_or_dict) -> ViewDefinition:
     return view_definition
 
 
-def validate_view_definition(vd: ViewDefinition) -> List[str]:
+def validate_view_definition(vd: Union[ViewDefinition, Dict[str, Any]]) -> List[str]:
     """Validate a ViewDefinition per SQL-on-FHIR spec (permissive mode).
 
     This function returns warnings rather than raising exceptions,
@@ -705,11 +705,21 @@ def validate_view_definition(vd: ViewDefinition) -> List[str]:
     but don't prevent processing.
 
     Args:
-        vd: ViewDefinition to validate
+        vd: ViewDefinition to validate, or the ``dict`` / JSON string
+            :func:`parse_view_definition` accepts. The dict spelling is
+            parsed first, so a consumer that parses-then-validates can pass
+            either without an ``AttributeError`` (QA-10-005).
 
     Returns:
         List of warning messages (empty if valid)
+
+    Raises:
+        ParseError: when a ``dict``/JSON input is not a valid ViewDefinition
+            at all — a document that cannot be parsed has nothing to warn
+            about, and the parser's typed error names the element.
     """
+    if not isinstance(vd, ViewDefinition):
+        vd = parse_view_definition(vd)
     warnings = []
 
     def _warn_from_validator(func, *args, **kwargs) -> None:
