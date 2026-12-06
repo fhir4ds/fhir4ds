@@ -295,6 +295,9 @@ class TestV2BundleSuffixStaging:
         # 1.5.6 is ABI-distinct from the v1.5.5 bundle (patch-level lock)
         if duckdb.__version__.startswith("1.5.6"):
             expected[(1, 5)] = "fhirpath.duckdb156_extension"
+        # 2.0.1 is ABI-distinct from the v2.0.0 bundle in the same way
+        if duckdb.__version__.startswith("2.0.1"):
+            expected[(2, 0)] = "fhirpath.duckdb201_extension"
         assert _bundled_extension_filename() == expected.get(key)
 
     @pytest.mark.skipif(_major_minor() != (2, 0), reason="native LOAD only on the 2.0 leg")

@@ -6795,9 +6795,9 @@ this clone (and `git rev-parse --git-path hooks` reports that path, not `.git/ho
 ships no `.githooks/` of its own, so nothing is being skipped today — but a hook added under
 `.git/hooks` here would silently never fire.
 
-## Bundled extension ABI slots — one source tree, three ABIs (2026-11-12)
+## Bundled extension ABI slots — one source tree, four ABIs (2026-11-12)
 
-The three bundled filenames are ABI-specific and DuckDB selects one purely by
+The four bundled filenames are ABI-specific and DuckDB selects one purely by
 suffix. ALL of them build from HEAD sources; there is no per-ABI source pin:
 
 | file | DuckDB ABI |
@@ -6805,6 +6805,7 @@ suffix. ALL of them build from HEAD sources; there is no per-ABI source pin:
 | `*.duckdb_extension` | 1.5.5 |
 | `*.duckdb156_extension` | 1.5.6 |
 | `*.duckdb2_extension` | 2.0.0 |
+| `*.duckdb201_extension` | 2.0.1 |
 
 `extensions/common/duckdb_compat.hpp` bridges the 1.5.x ↔ 2.0 API split
 (`validity()`, `data<T>()`, `bind_info()`, `const_value()`, `FHIR4DS_BIND_FN`,

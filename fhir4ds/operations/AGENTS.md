@@ -145,6 +145,23 @@ The browser apps run translated SQL on duckdb-wasm with **C++ wasm extension bun
 Code: `fhir4ds/operations/tests/wasm_parity/`. Plan:
 `FEATURE_WASM_PARITY_TEST_INFRA.md`. Reports: `tests/output/wasm-parity/*.{json,md}` (gitignored).
 
+- **The browser engine is DuckDB 2.0.1** (2026-12-04, duckdb-wasm `1.33.1-dev128.0`). On
+  Python >= 3.11 with Python duckdb 2.0.1 the desktop side is the SAME release (the
+  `.duckdb201_extension` slot, added 2026-12-05) and every gate is strict: whole CQL corpus
+  1,965 GREEN / 0 parity gaps on the real engine, Tier C all green. The gates' CI jobs run
+  Python 3.10, where only the 1.5.x line has wheels, so THERE the desktop is 1.5.6 and
+  Tier B's catalog comparison pins the known differences per engine pair
+  (`tier_b.ENGINE_MACRO_DIFFS`: 35 bodies + 9 builtins for 1.5.6 -> 2.0.1; 1 body + 2 builtins
+  for 2.0.0 -> 2.0.1). Two files can match ONE desktop engine and are made on 1.5.6 (what CI
+  runs): `cql-macros.ts` (generated from the desktop catalog; a 3.11 / 2.0.x run reports
+  `TS_BODY_DRIFT` on 16 macros until regenerated there) and the `cql-engine-diff-duckdb-2-0-1`
+  ledger entry (three of its four cases are GREEN on 2.0.1 and are then reported as
+  `STALE_REGISTRATION`). Moving the gates' CI jobs to 3.11 means regenerating the one and
+  shrinking the other to `DateTimeToString2`.
+- **Playwright reuses whatever listens on its port outside CI** (`reuseExistingServer`). On
+  this machine another checkout often holds `web/cql-cleanroom`'s 5176, and a run from a
+  worktree then tests THAT build while reporting this tree's spec names. Check
+  `ss -ltnp | grep 5176` and the server's cwd before trusting a cleanroom e2e result.
 - **The reference bundle is generated**: `web/cql-cleanroom/src/lib/cql-macros.ts` (149
   statements: 148 emitted from the desktop catalog + `Coalesce` from the hand-written
   overlay `cql-macros.overlay.ts`). The source of truth is the desktop catalog text after

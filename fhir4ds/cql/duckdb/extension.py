@@ -177,6 +177,10 @@ def _bundled_extension_filename() -> str | None:
     patch = int(m.group(3)) if m.group(3) else None
     if key == (1, 5) and patch == 6:
         return "cql.duckdb156_extension"
+    # The 2.0 line is patch-locked the same way: a v2.0.0 binary is
+    # refused by a 2.0.1 client.
+    if key == (2, 0) and patch == 1:
+        return "cql.duckdb201_extension"
     return {
         (1, 5): "cql.duckdb_extension",
         (2, 0): "cql.duckdb2_extension",

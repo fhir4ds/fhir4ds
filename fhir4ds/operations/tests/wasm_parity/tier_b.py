@@ -4,7 +4,8 @@ Step 0 proves the *contract* and Tier A proves corpus parity, both on desktop Du
 the simulated browser surface. Tier B boots the real engine — duckdb-wasm plus the SHIPPED
 wasm bundles and the reference macros — and checks what only the real engine can show:
 
-* B1  the real catalog: macro bodies equal the simulation, and the exact list of x86-bundle
+* B1  the real catalog: macro bodies equal the simulation (byte-strict on equal engine
+      versions, else exactly the pinned engine differences), and the exact list of x86-bundle
       functions the shipped wasm bundles lack (the staleness list);
 * B2  version pins: engine version == manifest ABI == npm package;
 * B3  curated case families: value and type equal desktop;
@@ -54,16 +55,105 @@ def staleness(real: Any, sim: Any) -> tuple[frozenset[str], frozenset[str]]:
     return x86_extension - real_names, real_names - frozenset(surfaces.catalog(sim))
 
 
+# The simulation is desktop DuckDB (the Python package); the real engine is the duckdb-wasm
+# core. They are the SAME release only on Python >= 3.11 with Python duckdb 2.0.1 (the
+# `.duckdb201_extension` slot); there the comparison below is byte-strict and nothing is
+# pinned. The gates' CI jobs run Python 3.10, where only the 1.5.x line has wheels, so there
+# the sides are a whole major release apart; pyproject also admits 2.0.0. Each entry pins
+# what is known to differ between ONE pair of
+# engine versions in the catalog as the engine re-serialises it:
+#   * engine builtins added or removed between the two releases;
+#   * macros whose STORED text is printed differently (`x NOT IN (..)` vs `NOT (x IN (..))`,
+#     identifier quoting such as `DOUBLE` vs `"DOUBLE"`, parentheses around subqueries), plus
+#     engine builtins that were redefined (`format_type`).
+# An engine pair that is not pinned fails, and so does any difference beyond the pinned one:
+# extend the table only after checking that each added name is one of the classes above.
+ENGINE_MACRO_DIFFS: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {
+    # Measured 2026-12-05 with the simulation on Python duckdb 2.0.0 and the reference bundle
+    # generated from that catalog: one builtin added, one removed, one redefined.
+    ("2.0.0", "2.0.1"): {"real_only": ("map_type_id_to_pg_oid",), "sim_only": ("fmod",), "body_diff": ("format_type",)},
+    ("1.5.6", "2.0.1"): {
+        "real_only": (
+            "assert_true",
+            "if",
+            "json_copy_strftime_if_date",
+            "json_copy_strftime_if_timestamp",
+            "map_type_id_to_pg_oid",
+            "variant_group_array",
+        ),
+        "sim_only": ("fmod", "round_even", "roundbankers"),
+        "body_diff": (
+            "combine",
+            "combinesep",
+            "concat",
+            "concatenate",
+            "cqlclinicalconceptcodesequal",
+            "cqlclinicalvalueequivalent",
+            "cqllistequaleq",
+            "cqllistequaltemporaleq",
+            "cqllistequivalenteq",
+            "cqltuplevalueequal",
+            "exp",
+            "format_type",
+            "geometricmean",
+            "head",
+            "ln",
+            "log",
+            "logbase",
+            "map_contains_entry",
+            "md5_number_lower",
+            "md5_number_upper",
+            "median",
+            "populationstddev",
+            "populationvariance",
+            "power",
+            "product",
+            "roundto",
+            "skip",
+            "split_part",
+            "stddev",
+            "stddevpop",
+            "tailn",
+            "take",
+            "toboolean",
+            "variance",
+            "varpop",
+        ),
+    },
+}
+
+
+def _engine_version(con: Any) -> str:
+    return con.execute("select version()").fetchone()[0]
+
+
 def macro_parity(real: Any, sim: Any) -> dict[str, list[str]]:
-    """Compare the real macro catalog with the simulation's."""
+    """Macro catalogs of the real engine and the simulation.
+
+    Equal engine versions: byte-strict. Different versions: the differences must be exactly
+    the pinned ones for that engine pair (``ENGINE_MACRO_DIFFS``); anything else is reported
+    and fails B1, as is a pair that has no entry.
+    """
     real_defs = real.macro_definitions()
     sim_defs = surfaces.macro_definitions(sim)
-    return {
+    observed = {
         "real_only": sorted(set(real_defs) - set(sim_defs)),
         "sim_only": sorted(set(sim_defs) - set(real_defs)),
         "body_diff": sorted(
             name for name in set(real_defs) & set(sim_defs) if real_defs[name] != sim_defs[name]
         ),
+    }
+    sim_version, real_version = _engine_version(sim), real.version
+    if sim_version == real_version:
+        return observed
+    pinned = ENGINE_MACRO_DIFFS.get((sim_version.lstrip("v"), real_version.lstrip("v")))
+    if pinned is None:
+        return {"real_only": [f"engine pair not pinned: {sim_version} -> {real_version}"], "sim_only": [], "body_diff": []}
+    # Symmetric: a pinned difference that no longer occurs is stale and must be removed.
+    # (Equal versions never reach here, so the empty result stays the success signal.)
+    return {
+        kind: sorted(set(names) ^ set(pinned[kind]))
+        for kind, names in observed.items()
     }
 
 

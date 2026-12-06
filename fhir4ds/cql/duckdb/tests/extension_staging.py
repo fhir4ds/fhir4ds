@@ -38,7 +38,7 @@ from pathlib import Path
 _STAGE_DIR: Path | None = None
 _STAGED: dict[tuple[str, int, int], Path] = {}
 
-_ABI_SUFFIXES = (".duckdb2_extension", ".duckdb156_extension")
+_ABI_SUFFIXES = (".duckdb201_extension", ".duckdb2_extension", ".duckdb156_extension")
 
 
 def staged_extension_path(src: Path) -> Path:
