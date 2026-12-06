@@ -26,6 +26,7 @@ The runner:
 from __future__ import annotations
 
 import datetime
+import math
 import re
 from decimal import Decimal
 from dataclasses import dataclass
@@ -824,11 +825,26 @@ class SQLQueryRunner:
                     f"got bool={value!r}"
                 )
             if isinstance(value, Decimal):
-                return float(value)
+                value = float(value)
             if not isinstance(value, (int, float)):
                 raise SQLQueryTypeError(
                     f"Parameter {name!r} declared {param.type!r} (decimal); "
                     f"got {type(value).__name__}={value!r}"
+                )
+            # FHIR decimal has no NaN/Infinity lexical form (Library.parameter
+            # type is bound to All FHIR Types), and a non-finite bind makes every
+            # comparison silently FALSE instead of failing - a 0-row answer that
+            # looks like a real result. An integer too large for binary64 fails
+            # math.isfinite the same way (OverflowError) and is equally
+            # unrepresentable.
+            try:
+                finite = math.isfinite(value)
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise SQLQueryTypeError(
+                    f"Parameter {name!r} declared {param.type!r} (decimal); "
+                    f"got non-finite value {value!r}"
                 )
             return value
         if duckdb_type in self._TEMPORAL_DUCKDB_TYPES:

@@ -450,6 +450,59 @@ class TestParameterCoercionFidelity:
             self._runner(duckdb_con).execute(lib, parameters={"d": "20x0"})
 
 
+class TestNonFiniteDecimalParameters:
+    """QA-03-003: a ``decimal`` parameter has no NaN/Infinity.
+
+    ``_coerce`` mapped ``decimal`` to DOUBLE and accepted any float, so
+    ``float('nan')``/``float('inf')`` bound and every comparison became silently
+    false (a query over ``WHERE x > :p`` returned 0 rows instead of raising).
+    FHIR decimal has no NaN/Infinity lexical form and the runner's contract is a
+    typed ``SQLQueryTypeError`` for numeric incompatibilities.
+    """
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_decimal_is_refused(self, duckdb_con, bad):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/NonFinite",
+            sql="SELECT count(*) AS n FROM range(3) t(x) WHERE t.x > :p",
+            params=[{"name": "p", "type": "decimal", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        with pytest.raises(SQLQueryTypeError, match="non-finite"):
+            runner.execute(lib, parameters={"p": bad})
+
+    def test_nan_as_decimal_object_is_refused(self, duckdb_con):
+        from decimal import Decimal
+
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/NonFiniteDecimal",
+            sql="SELECT :p AS v",
+            params=[{"name": "p", "type": "decimal", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        with pytest.raises(SQLQueryTypeError, match="non-finite"):
+            runner.execute(lib, parameters={"p": Decimal("NaN")})
+
+    def test_integer_too_large_for_binary64_is_refused(self, duckdb_con):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/HugeDecimal",
+            sql="SELECT :p AS v",
+            params=[{"name": "p", "type": "decimal", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        with pytest.raises(SQLQueryTypeError, match="non-finite"):
+            runner.execute(lib, parameters={"p": 10 ** 400})
+
+    def test_finite_decimal_still_binds(self, duckdb_con):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/FiniteDecimal",
+            sql="SELECT count(*) AS n FROM range(3) t(x) WHERE t.x > :p",
+            params=[{"name": "p", "type": "decimal", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        assert runner.execute(lib, parameters={"p": 0.5}) == [(2,)]
+
+
 class TestNativeTemporalKindEnforcement:
     """SOF-SQ-02 HISTORIAN QA-001: Python-native temporal values must honour
     the declared parameter type too — a datetime.time for a declared `date`
