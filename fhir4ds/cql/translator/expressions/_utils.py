@@ -457,6 +457,65 @@ def _promote_fhirpath_text_list(node):
     return node
 
 
+_SET_OPERATOR_SPELLINGS = frozenset({"union", "|", "intersect", "except"})
+
+
+def _is_list_valued_operand(operand: Any, definition_meta: Any, _depth: int = 0) -> bool:
+    """True when ``operand`` of a set operation is an element LIST in CQL.
+
+    A list literal, ``null``, a nested element-list set operation, or a reference to a
+    definition that stores a list value and holds no resource (``DefinitionMeta``).
+    """
+    from ...parser.ast_nodes import (
+        BinaryExpression as _BinOp,
+        Identifier as _Identifier,
+        ListExpression as _ListExpr,
+        Literal as _Literal,
+    )
+
+    if isinstance(operand, _ListExpr):
+        return True
+    if isinstance(operand, _Literal) and operand.value is None:
+        return True
+    if isinstance(operand, _BinOp) and _depth < 8:
+        if str(getattr(operand, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
+            return False
+        return all(
+            _is_list_valued_operand(side, definition_meta, _depth + 1)
+            for side in (getattr(operand, "left", None), getattr(operand, "right", None))
+        )
+    if isinstance(operand, _Identifier):
+        meta = (definition_meta or {}).get(operand.name)
+        return bool(
+            meta is not None
+            and getattr(meta, "stores_list_value", False)
+            and not getattr(meta, "has_resource", False)
+        )
+    return False
+
+
+def is_element_list_set_operation(source_ast: Any, definition_meta: Any = None) -> bool:
+    """True when a set operation iterates ELEMENTS because every operand is a list VALUE
+    (``{1, 2} union {2, 3}``, ``"Givens" union "Prefixes"``).
+
+    The one source-kind rule for this shape (WP-42 / WP-45): the query lowering's source hook,
+    the alias resolution and the union lowering all ask this, instead of each recognising a
+    different SQL spelling of the same list. A set operation over RETRIEVES or resource
+    defines is a row-level operation and answers False here. ``definition_meta`` is the
+    translator's ``{name: DefinitionMeta}`` mapping (None when no definition is referenced).
+    """
+    from ...parser.ast_nodes import BinaryExpression as _BinOp
+
+    if not isinstance(source_ast, _BinOp):
+        return False
+    if str(getattr(source_ast, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
+        return False
+    return all(
+        _is_list_valued_operand(side, definition_meta)
+        for side in (getattr(source_ast, "left", None), getattr(source_ast, "right", None))
+    )
+
+
 def _is_list_returning_sql(node) -> bool:
     """Return True if *node* is an SQL expression that returns a list/array.
 

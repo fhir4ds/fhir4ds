@@ -834,6 +834,13 @@ class CoreMixin:
                 source_ast = getattr(self.context, "_alias_source_asts", {}).get(name)
                 if isinstance(source_ast, ListExpression):
                     return SQLIdentifier(name=table_alias)
+                # WP-42 / WP-45: an element-list set operation as the source
+                # (`from ({1, 2} union {2, 3}) N`, `from ("A" union "B") N`) binds the
+                # alias to each ELEMENT, exactly as a list literal does.
+                from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+                if _is_element_list_set_op(source_ast, self.context.definition_meta):
+                    return SQLIdentifier(name=table_alias)
                 # FHIR4-128: a reference to a list-typed PARAMETER as a query
                 # source binds the alias to each ELEMENT, exactly as a list
                 # literal does — `X.resource` names a column an element row

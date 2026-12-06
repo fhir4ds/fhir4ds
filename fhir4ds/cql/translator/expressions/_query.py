@@ -74,6 +74,7 @@ from ...translator.expressions._utils import (
     _fold_list_start_sql,
     _fold_start_is_typed_list,
     _is_list_returning_sql,
+    is_element_list_set_operation,
 )
 
 # CQL 1.5 Appendix B aggregate functions whose result type IS their argument's
@@ -798,6 +799,12 @@ def _source_contributes_a_list(node: Any, ast_expr: Any, definition_meta: Any) -
     from ...parser.ast_nodes import ListExpression as _ListExpression
 
     if isinstance(ast_expr, _ListExpression):
+        return True
+    # WP-42: an element-list set operation (`{1, 2} union {2, 3}`) contributes elements
+    # exactly as a list literal does.
+    from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+    if _is_element_list_set_op(ast_expr, definition_meta):
         return True
     if isinstance(node, SQLSubquery):
         node = node.query
@@ -6525,9 +6532,12 @@ class QueryMixin:
                     # reference the iteration variable.  Only wrap when the
                     # query actually uses the alias in a filter or projection.
                     if (
-                        _is_list_value_source_sql(source_expr)
+                        (
+                            _is_list_value_source_sql(source_expr)
+                            or is_element_list_set_operation(source_expr_node, self.context.definition_meta)
+                        )
                         and alias
-                        and (node.where or node.return_clause)
+                        and (node.where or node.return_clause or node.sort or node.let_clauses)
                     ):
                         _unnest_call = SQLFunctionCall(name="unnest", args=[source_expr])
                         _inner = SQLSelect(columns=[SQLAlias(expr=_unnest_call, alias=alias)])
