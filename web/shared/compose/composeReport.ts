@@ -129,11 +129,18 @@ export function fileSize(bytes: number): string {
  * app must SAY why). So a build states its own cost — `precomputed once in 26.4 s` — and every later run
  * says the table was reused: the run's status line is the run's, and this line is the one-time work's.
  */
-export function sessionTableLine(table: { label: string; status: string; rows: number; ms?: number }): string {
+export function sessionTableLine(table: { label: string; status: string; rows: number; ms?: number; source?: "rebuilt" | "cache"; notes?: string[] }): string {
   const what = `${table.label} (${rows(table.rows)})`;
-  if (table.status !== "held") return `Held ${what} as a session table — reused for this session`;
+  const withNotes = (line: string) => (table.notes && table.notes.length > 0 ? `${line} · ${table.notes.join("; ")}` : line);
+  if (table.status !== "held") return withNotes(`Held ${what} as a session table — reused for this session`);
   const took = typeof table.ms === "number" && Number.isFinite(table.ms) ? ` in ${(table.ms / 1000).toFixed(1)} s` : "";
-  return `Held ${what} as a session table — precomputed once${took}; later runs of this session read the table`;
+  // Owner batch 8, item C: a table rebuilt from the browser's stored bytes says so — a warm session and a
+  // cold one must be distinguishable from the run's own line, not from a console. A cache that merely did
+  // not work rides the same line as a note (never silence).
+  if (table.source === "cache") {
+    return withNotes(`Held ${what} as a session table — from cache (built table)${took}; later runs of this session read the table`);
+  }
+  return withNotes(`Held ${what} as a session table — precomputed once${took}; later runs of this session read the table`);
 }
 
 /**
@@ -194,7 +201,7 @@ export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [],
       )}`,
     },
     sources: (steps.sources ?? []).map((source) => ({ url: source.url, status: source.status, origin: source.origin, line: remoteSourceLine(source) })),
-    sessionTables: (steps.session_tables ?? []).map((t) => ({ label: t.label, status: t.status, line: sessionTableLine(t) })),
+    sessionTables: (steps.session_tables ?? []).map((t) => ({ label: t.label, status: t.status, source: t.source, line: sessionTableLine(t) })),
     report: composeReportLine(steps),
     firstRun: steps.cache.first_run,
   };

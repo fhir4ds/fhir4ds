@@ -29,6 +29,16 @@ import type {
 import { readMeasureReportsRequest, type MeasureReportsRequest } from "../lib/protocol";
 import { runSqlOnDuckDB, initDuckDB, engineGeneration, duckdbHandle } from "../lib/executor";
 import { downloadingLine, loadRemoteSource, type RemoteSourceOrigin } from "../../../shared/compose/remoteSource";
+import { md5Hex, md5Text } from "../../../shared/compose/md5";
+import {
+  builtTableFileName,
+  evictBuiltTable,
+  loadBuiltTable,
+  mayCacheBuiltTable,
+  rowCountMismatch,
+  storeBuiltTable,
+  type BuiltTableIdentity,
+} from "../../../shared/compose/tableCache";
 import { composeNodeDependencies, composeNodeLibrary, validateComposeDocument, type ComposeDocument, type ComposeRemoteSource } from "../../../shared/compose/composeDocument";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { serialQueue } from "../../../shared/compose/serialQueue";
@@ -846,31 +856,169 @@ async function dropSessionViewTables(): Promise<void> {
  * release or a new dataset rebuilds rather than serving a stale answer — the same rule the SQL cache
  * obeys (a stale hit is a wrong answer, never a speed-up).
  */
-async function holdSessionView(view: {
-  label: string;
-  sql: string;
-  signature: string;
-}): Promise<{ status: "held" | "reused"; rows: number; ms?: number }> {
+async function holdSessionView(
+  view: {
+    label: string;
+    sql: string;
+    signature: string;
+  },
+  context: { sources?: ComposeRemoteSource[] } = {},
+): Promise<{ status: "held" | "reused"; rows: number; ms?: number; source?: "rebuilt" | "cache"; notes?: string[] }> {
   await initDuckDB();
   const held = sessionTableViewTables.get(view.label);
   if (held && held.signature === view.signature) return { status: "reused", rows: held.rows };
   const label = view.label.replace(/"/g, '""');
+
+  // ---- the BUILT-TABLE cache (owner batch 8, item C) ------------------------
+  // The compute, not the transfer, is the warm load's floor (batch 7: 14.5–16.3 s of the ~29 s is this
+  // table's FHIRPath flattening). So the bytes the engine produced are kept, and a later session that
+  // would compute the SAME answer (same signature, same dataset, same pins, same engine build, same
+  // cache version) rebuilds the table from them instead. Every input of the answer is in the key — see
+  // `shared/compose/tableCache.ts` — so a hit is the same table, and a damaged entry is a miss.
+  const identity: BuiltTableIdentity = {
+    label: view.label,
+    signature: view.signature,
+    dataset: datasetIdentity(),
+    sources: (context.sources ?? []).map((s) => ({ url: s.url, release: s.release, md5: s.md5 })),
+    engine: wheelTag(),
+  };
+  const gate = mayCacheBuiltTable(identity, { needsDataset: view.sql.includes(DATASET_TABLE) });
+  const notes: string[] = [];
+  const started = performance.now();
+  if (gate.ok) {
+    const lookup = await loadBuiltTable(identity);
+    notes.push(...lookup.notes);
+    if (lookup.hit) {
+      const restored = await restoreBuiltTable(view.label, label, identity, lookup.entry);
+      if (restored.ok) {
+        const ms = Math.round(performance.now() - started);
+        sessionTableViewTables.set(view.label, { signature: view.signature, rows: restored.rows, ms });
+        return { status: "held", rows: restored.rows, ms, source: "cache", notes };
+      }
+      notes.push(...restored.notes);
+    }
+  } else {
+    notes.push(`not cached: ${gate.why}`);
+  }
+
   // The build is ONE statement, and its cost is reported (`… precomputed once in 26.4 s`): it is the
   // reason the first run of a session is slow and every later run of the same node is not.
-  const started = performance.now();
   // A VIEW of the same name from an earlier run cannot coexist with a table — but a table this session
   // already holds under that name can (its signature changed, so it is rebuilt). Only ask the engine for
   // a view when we are not the owner of that name.
   if (!held) await runSqlOnDuckDBRaw(`DROP VIEW IF EXISTS "${label}"`);
   await runSqlOnDuckDBRaw(`CREATE OR REPLACE TABLE "${label}" AS ${view.sql}`);
+  const rows = await countHeldTable(label);
+  const builtMs = Math.round(performance.now() - started);
+  // Offer the bytes to the cache — only when the build was expensive enough to be worth exporting (a
+  // cheap table would spend more on COPY than the rebuild it saves), and never silently: what the cache
+  // could not do rides the run's own line.
+  if (gate.ok && builtMs >= MIN_CACHEABLE_BUILD_MS) {
+    notes.push(...(await storeHeldTableBytes(identity, label, rows)));
+  }
+  const ms = Math.round(performance.now() - started);
+  sessionTableViewTables.set(view.label, { signature: view.signature, rows, ms });
+  return { status: "held", rows, ms, source: "rebuilt", notes };
+}
+
+/**
+ * The dataset's identity for the built-table cache: the md5 of the exact JSON staged into `resources`.
+ * Memoised by the string itself, so a new dataset always yields a new identity and never a stale one.
+ */
+let stagedDatasetDigest: { source: string; md5: string } | null = null;
+
+function datasetIdentity(): string {
+  if (!stagedDataset) return "";
+  if (stagedDatasetDigest?.source !== stagedDataset) stagedDatasetDigest = { source: stagedDataset, md5: md5Text(stagedDataset) };
+  return stagedDatasetDigest.md5;
+}
+
+/**
+ * A table cheaper than this to build is not worth exporting: `COPY … TO parquet` walks every row, so the
+ * bytes cost O(rows) to produce and the cache would spend more time writing than the rebuild it saves.
+ * Measured (batch 8, this tree): `dataset_conceptmap` 18.9–20.1 s for 108,690 rows (cached — the whole
+ * point), `omop_conceptmap` 1.8–2.0 s for 3.3 M rows (cheap to rebuild, expensive to export: deliberately
+ * left to batch 7's dedup, not cached), `drug_exposure__*` 0.0–0.5 s (not cached).
+ */
+const MIN_CACHEABLE_BUILD_MS = 5000;
+
+/** The rows a held table has, counted the same way the build reports it. */
+async function countHeldTable(label: string): Promise<number> {
   const counted = (await runSqlOnDuckDBRaw(`SELECT count(*) AS n FROM "${label}"`)) as {
     toArray: () => Promise<Array<{ n: unknown }>>;
   };
   const [row] = await counted.toArray();
-  const rows = Number(row?.n ?? 0);
-  const ms = Math.round(performance.now() - started);
-  sessionTableViewTables.set(view.label, { signature: view.signature, rows, ms });
-  return { status: "held", rows, ms };
+  return Number(row?.n ?? 0);
+}
+
+async function dropEngineFileQuietly(name: string): Promise<void> {
+  try {
+    const handle = duckdbHandle();
+    if (handle?.db) await handle.db.dropFile(name);
+  } catch {
+    // The file is an engine-side scratch copy; failing to remove it wastes bytes, not correctness.
+  }
+}
+
+/**
+ * Rebuild a held table from stored bytes: register the Parquet, `CREATE TABLE … AS SELECT * FROM
+ * read_parquet(<registered>)`, then COUNT it and compare with the count the entry was stored with. A
+ * mismatch drops both the table and the entry and returns `ok: false` — the caller computes it again, so a
+ * cache can make a session faster but can never answer something else.
+ */
+async function restoreBuiltTable(
+  displayLabel: string,
+  label: string,
+  identity: BuiltTableIdentity,
+  entry: { bytes: Uint8Array; rows: number },
+): Promise<{ ok: true; rows: number } | { ok: false; notes: string[] }> {
+  const handle = duckdbHandle();
+  if (!handle?.db) return { ok: false, notes: [`${displayLabel} could not be restored: the engine handle is gone`] };
+  const file = builtTableFileName(identity);
+  try {
+    await handle.db.registerFileBuffer(file, entry.bytes);
+  } catch (err) {
+    return { ok: false, notes: [`a cached build of ${displayLabel} could not be registered (${errorText(err)}); computing it again`] };
+  }
+  try {
+    await runSqlOnDuckDBRaw(`CREATE OR REPLACE TABLE "${label}" AS SELECT * FROM read_parquet('${file}')`);
+  } catch (err) {
+    await dropEngineFileQuietly(file);
+    await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${label}"`).catch(() => undefined);
+    return { ok: false, notes: [`a cached build of ${displayLabel} could not be rebuilt (${errorText(err)}); computing it again`] };
+  }
+  await dropEngineFileQuietly(file);
+  const rows = await countHeldTable(label);
+  if (rows !== entry.rows) {
+    await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${label}"`).catch(() => undefined);
+    return { ok: false, notes: await evictBuiltTable(identity, { why: rowCountMismatch(entry.rows, rows) }) };
+  }
+  return { ok: true, rows };
+}
+
+/** Export a freshly built table to Parquet and store its bytes (best effort, reported, never silent). */
+async function storeHeldTableBytes(identity: BuiltTableIdentity, label: string, rows: number): Promise<string[]> {
+  const handle = duckdbHandle();
+  if (!handle?.db) return [`${identity.label} was built but could not be cached (no engine handle); the next session computes it again`];
+  const file = builtTableFileName(identity);
+  try {
+    await runSqlOnDuckDBRaw(`COPY (SELECT * FROM "${label}") TO '${file}' (FORMAT PARQUET)`);
+  } catch (err) {
+    await dropEngineFileQuietly(file);
+    return [`${identity.label} was built but could not be exported for caching (${errorText(err)}); the next session computes it again`];
+  }
+  try {
+    const bytes: Uint8Array = await handle.db.copyFileToBuffer(file);
+    return await storeBuiltTable(identity, { bytes, rows, md5: md5Hex(bytes) });
+  } catch (err) {
+    return [`${identity.label} was built but could not be cached (${errorText(err)}); the next session computes it again`];
+  } finally {
+    await dropEngineFileQuietly(file);
+  }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /**
@@ -1066,7 +1214,7 @@ async function composeAndRun(
       //  - a label the app's own tables own ("resources", the reports table, a remote copy) is never held: the
       //    plan's own CREATE has to be the thing that refuses that name, loudly, as it always did.
       reusable: (view) => !view.sql.includes(COMPOSE_REPORTS_TABLE) && !APP_OWNED_TABLES.has(view.label),
-      hold: holdSessionView,
+      hold: (view) => holdSessionView(view, { sources: doc.sources ?? [] }),
       held: () => [...sessionTableViewTables.keys()],
       release: releaseSessionView,
     },

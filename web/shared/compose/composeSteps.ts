@@ -298,6 +298,15 @@ export interface SessionTableViewReport {
    * slow and every later one is not (owner, 2026-12-05). Absent for a reused table.
    */
   ms?: number;
+  /**
+   * Where the table's CONTENT came from (owner batch 8, item C): `rebuilt` when this session computed it,
+   * `cache` when the browser held the bytes of an identical earlier build (verified: md5 + row count) and
+   * the table was rebuilt from them. Absent on a reused table (it was built or restored earlier in THIS
+   * session).
+   */
+  source?: "rebuilt" | "cache";
+  /** Anything about the cache a person should see (unavailable, damaged entry dropped, write refused). */
+  notes?: string[];
 }
 
 /**
@@ -314,7 +323,15 @@ export interface SessionTablesInput {
   /** Whether this planned view may be held (the app's rule: session-stable inputs only). */
   reusable: (view: { label: string; sql: string; signature: string }) => boolean;
   /** Hold it — created now, or already held for this session with this signature. A THROW stops the run. */
-  hold: (view: { label: string; sql: string; signature: string }) => Promise<{ status: "held" | "reused"; rows: number; ms?: number }>;
+  hold: (view: { label: string; sql: string; signature: string }) => Promise<{
+    status: "held" | "reused";
+    rows: number;
+    ms?: number;
+    /** `cache` when the table was rebuilt from stored bytes of an identical earlier build. */
+    source?: "rebuilt" | "cache";
+    /** Anything about the cache a person should see — reported on the run, never swallowed. */
+    notes?: string[];
+  }>;
   /** The labels this session currently holds (a document that drops a node leaves no table behind). */
   held?: () => string[];
   /** Drop one held table. `true` when it was held and is now gone. */
@@ -725,7 +742,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
           create.create_statements += 1;
           create.created_labels.push(view.label);
         }
-        sessionTables.push({ label: view.label, status: held.status, rows: held.rows, ms: held.ms });
+        sessionTables.push({ label: view.label, status: held.status, rows: held.rows, ms: held.ms, source: held.source, notes: held.notes });
         continue;
       } catch (err) {
         // Never silent: the run stops with the view named, exactly as a failed CREATE does.
