@@ -481,7 +481,18 @@ class SQLQueryRunner:
         self,
         related_artifacts: Sequence[Any],
         in_progress: set,
+        *,
+        view_tables: Optional[Mapping[str, str]] = None,
     ) -> "Iterator[PlannedView]":
+        # Every label becomes a relation in ONE flat engine namespace
+        # (``CREATE OR REPLACE VIEW "<label>"``), so a dependency's
+        # ViewDefinition can resolve ``joins[].view`` against the label a
+        # sibling declared. The map is accumulated level by level: this
+        # level's labels plus every ancestor level's, which is exactly the set
+        # a ViewDefinition materialized here can reference.
+        level_tables: Dict[str, str] = dict(view_tables or {})
+        for ra in related_artifacts:
+            level_tables[ra.label] = quote_identifier(ra.label)
         for ra in related_artifacts:
             label = ra.label
             resource = ra.resource
@@ -505,7 +516,10 @@ class SQLQueryRunner:
             # materialization errors already carry their own context — both
             # re-raise untouched.
             try:
-                sql = yield from self._resolve_view_sql(resolved, resource, in_progress | {resource})
+                sql = yield from self._resolve_view_sql(
+                    resolved, resource, in_progress | {resource},
+                    view_tables=level_tables,
+                )
             except (SQLQueryCycleError, SQLQueryMaterializationError):
                 raise
             except Exception as exc:
@@ -517,6 +531,8 @@ class SQLQueryRunner:
         resolved: Any,
         canonical: str,
         in_progress: set,
+        *,
+        view_tables: Optional[Mapping[str, str]] = None,
     ) -> "Iterator[str]":
         """Turn a resolver result into the SQL body for a dependency view.
 
@@ -528,11 +544,12 @@ class SQLQueryRunner:
         typed error rather than silently misparsed as either.
         """
         if isinstance(resolved, ViewDefinition):
-            return self._generate_view_sql(resolved, canonical)
+            return self._generate_view_sql(resolved, canonical, view_tables)
         if isinstance(resolved, (SQLQuery, SQLView)):
             # Recursively materialize the inner library's dependencies
             # first, then use its best-supported SQL body as the view.
-            yield from self._iter_views(resolved.related_artifact, in_progress)
+            yield from self._iter_views(
+                resolved.related_artifact, in_progress, view_tables=view_tables)
             return select_best_content(resolved.content).data
         if isinstance(resolved, dict):
             is_library = resolved.get("resourceType") == "Library"
@@ -547,13 +564,14 @@ class SQLQueryRunner:
                 from ..viewdef.parser import parse_view_definition
 
                 vd = parse_view_definition(resolved)
-                return self._generate_view_sql(vd, canonical)
+                return self._generate_view_sql(vd, canonical, view_tables)
             if is_library:
                 from .parser import parse_library
 
                 inner = parse_library(resolved)
                 # Recursively materialize the inner SQLView's dependencies first.
-                yield from self._iter_views(inner.related_artifact, in_progress)
+                yield from self._iter_views(
+                    inner.related_artifact, in_progress, view_tables=view_tables)
                 return select_best_content(inner.content).data
             raise SQLQueryMaterializationError(
                 f"Cannot materialize canonical {canonical!r}: expected "
@@ -566,7 +584,22 @@ class SQLQueryRunner:
             f"for canonical {canonical!r}"
         )
 
-    def _generate_view_sql(self, view_definition: ViewDefinition, canonical: str) -> str:
+    def _generate_view_sql(
+        self,
+        view_definition: ViewDefinition,
+        canonical: str,
+        view_tables: Optional[Mapping[str, str]] = None,
+    ) -> str:
+        """Generate one dependency's SQL body.
+
+        The plan materialises every label as a BARE relation
+        (``CREATE OR REPLACE VIEW "<label>"``), so a ViewDefinition whose
+        ``joins[].view`` names a sibling label must resolve that label through
+        ``view_tables`` — the documented generator override for exactly this.
+        Without it the generator falls back to its ``<view_schema>.<name>``
+        convention (``"omop"."<name>"``) and the plan cannot execute: the
+        dependency was created unqualified.
+        """
         from ..viewdef.generator import SQLGenerator
 
         source_table = (
@@ -574,7 +607,7 @@ class SQLQueryRunner:
             if callable(self._source_table)
             else self._source_table
         )
-        gen = SQLGenerator(source_table=source_table)
+        gen = SQLGenerator(source_table=source_table, view_tables=view_tables)
         return gen.generate(view_definition)
 
     def _bind_parameters(

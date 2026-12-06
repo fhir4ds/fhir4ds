@@ -21,7 +21,7 @@ import re
 import copy
 import logging
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
+from typing import List, Mapping, Optional, Set, Tuple
 
 from .utils import pluralize_resource
 
@@ -355,7 +355,8 @@ class SQLGenerator:
         return f"COALESCE({json_type_expr} IN ('OBJECT', 'ARRAY'), false)"
 
     def __init__(self, dialect: str = "duckdb", *, strict_collection: bool = False,
-                 source_table: str | None = None):
+                 source_table: str | None = None,
+                 view_tables: Mapping[str, str] | None = None):
         """Initialize SQL generator.
 
         Args:
@@ -367,6 +368,12 @@ class SQLGenerator:
                 is used directly (with a ``resource_type = 'X'`` filter) instead
                 of the default pluralized per-type table (e.g., ``patients``).
                 Use ``"resources"`` to match the FHIRDataLoader default schema.
+            view_tables: Resolution for ``joins[].view`` targets — a mapping of
+                ViewDefinition name to the SQL reference of the relation the
+                caller materialised (``{"omop_conceptmap": '"omop"."cm"'}"``).
+                Use it when the referenced view does not live at
+                ``<view_schema>.<name>``; the SQLQuery planner supplies every
+                dependency label it created (they are materialised unqualified).
         """
         if dialect != "duckdb":
             raise ValueError(f"Unsupported dialect: {dialect}. Only 'duckdb' is supported.")
@@ -388,9 +395,9 @@ class SQLGenerator:
         # View-target joins (rev 2): aliases whose routed paths become SQL
         # column references into the materialized view's flat output.
         self._view_join_aliases: set = set()
-        # Runner-provided view table resolution: view name -> table reference
-        # SQL (overrides the <view_schema>.<name> convention).
-        self._view_tables: dict = {}
+        # Caller/runner-provided view table resolution: view name -> table
+        # reference SQL (overrides the <view_schema>.<name> convention).
+        self._view_tables: dict = dict(view_tables or {})
         # Schema for view-target table references when not in _view_tables.
         self.view_schema: str = "omop"
 

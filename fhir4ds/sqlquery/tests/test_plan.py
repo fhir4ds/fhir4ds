@@ -626,3 +626,71 @@ def _parameterised():
     query = _library("SELECT pid FROM pt WHERE pid = :pid", related=[_related("pt", "https://example.org/vd/patient")])
     query["parameter"] = [{"name": "pid", "type": "string", "use": "in"}]
     return query, _DEPS
+
+
+class TestViewTargetJoinWiring:
+    """A dependency that joins a sibling dependency must find it (QA-01-002).
+
+    ``plan_sqlquery`` materialises every label as a BARE relation
+    (``CREATE OR REPLACE VIEW "<label>"``), but ``SQLGenerator`` resolved a
+    ``joins[].view`` target through ``<view_schema>.<name>`` with
+    ``view_schema`` defaulting to ``omop`` - so a View node joining another
+    View planned to ``"omop"."<label>"`` and applying the plan raised
+    ``CatalogException: schema "omop" does not exist``. The planner now passes
+    the relations it actually created as the generator's ``view_tables``.
+    """
+
+    BASE_VD: Dict[str, Any] = {
+        "resource": "Patient",
+        "select": [{"column": [
+            {"name": "pid", "path": "id", "type": "string"},
+            {"name": "gender_label", "path": "tgt.label", "type": "string"},
+        ]}],
+        "joins": [{
+            "name": "tgt", "view": "genders", "type": "left",
+            "on": [{"path": "gender"}, {"path": "tgt.code"}],
+        }],
+    }
+    GENDER_VD: Dict[str, Any] = {
+        "resource": "Patient",
+        "select": [{"column": [
+            {"name": "code", "path": "gender", "type": "string"},
+            {"name": "label", "path": "gender", "type": "string"},
+        ]}],
+    }
+    DEPS: Dict[str, Any] = {
+        "https://example.org/vd/patient": BASE_VD,
+        "https://example.org/vd/genders": GENDER_VD,
+    }
+    LIBRARY: Dict[str, Any] = _library(
+        "SELECT pid, gender_label FROM base ORDER BY pid",
+        # The joined dependency must be materialised BEFORE its consumer:
+        # ``CREATE OR REPLACE VIEW`` binds the body immediately, so the plan's
+        # declaration order has to put the join target first (the same
+        # constraint the manifest composition path documents).
+        related=[
+            _related("genders", "https://example.org/vd/genders"),
+            _related("base", "https://example.org/vd/patient"),
+        ],
+    )
+
+    def test_plan_resolves_the_sibling_label_not_the_default_schema(self):
+        plan = plan_sqlquery(self.LIBRARY, self.DEPS, source_table="resources")
+        base = next(v for v in plan["views"] if v["label"] == "base")
+        assert 'LEFT JOIN "genders"' in base["sql"]
+        assert '"omop"' not in base["sql"]
+
+    def test_plan_executes_end_to_end(self, duckdb_con):
+        duckdb_con.execute(
+            "INSERT INTO resources VALUES (?::JSON), (?::JSON)",
+            [
+                json.dumps({"resourceType": "Patient", "id": "p3", "gender": "male"}),
+                json.dumps({"resourceType": "Patient", "id": "p4", "gender": "female"}),
+            ],
+        )
+        plan = plan_sqlquery(self.LIBRARY, self.DEPS, source_table="resources")
+        for ddl in plan["ddl"]:
+            duckdb_con.execute(ddl)
+        rows = duckdb_con.execute(plan["sql"]).fetchall()
+        # Pre-fix this raised CatalogException: schema "omop" does not exist
+        assert rows == [("p1", None), ("p2", None), ("p3", "male"), ("p4", "female")]
