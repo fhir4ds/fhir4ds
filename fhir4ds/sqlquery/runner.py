@@ -684,6 +684,13 @@ class SQLQueryRunner:
         label_resources: Optional[Dict[str, Tuple[str, Optional[str], str]]] = None,
         owner: Optional[str] = None,
     ) -> "Iterator[PlannedView]":
+        """Render one dependency level as :class:`PlannedView`-shaped SQL.
+
+        ``None`` for ``view_tables``/``label_resources`` means "this is the ROOT
+        of a plan" (fresh, empty bookkeeping); the recursive calls in
+        :meth:`_resolve_view_sql` are REQUIRED to pass the maps they were handed,
+        so a nested level can never start its own (ARCH-034).
+        """
         # Every label becomes a relation in ONE flat engine namespace
         # (``CREATE OR REPLACE VIEW "<label>"``), so a dependency's
         # ViewDefinition can resolve ``joins[].view`` against the label a
@@ -796,10 +803,19 @@ class SQLQueryRunner:
         canonical: str,
         in_progress: set,
         *,
-        view_tables: Optional[Mapping[str, str]] = None,
-        label_resources: Optional[Dict[str, Tuple[str, Optional[str]]]] = None,
+        view_tables: Mapping[str, str],
+        label_resources: Dict[str, Tuple[str, Optional[str], str]],
     ) -> "Iterator[str]":
         """Turn a resolver result into the SQL body for a dependency view.
+
+        ``view_tables`` and ``label_resources`` are REQUIRED (ARCH-034): they are
+        the plan-wide bookkeeping — which relations exist for a ``joins[].view``
+        target, and which canonical owns each label — so a caller that forgot
+        one would silently fall back to per-call scope and let a dependency read
+        the wrong relation, or let two libraries claim one label. Only
+        :meth:`_iter_views` may start a plan, and it starts one empty at the
+        ROOT entry point; every recursive call must thread them through, which
+        the signature now enforces.
 
         Accepted shapes: parsed :class:`ViewDefinition`, parsed
         :class:`SQLQuery`/:class:`SQLView`, a ViewDefinition dict (detected

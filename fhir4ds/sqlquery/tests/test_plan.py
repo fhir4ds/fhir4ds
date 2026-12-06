@@ -662,6 +662,37 @@ def _parameterised():
     return query, _DEPS
 
 
+class TestPlanWideInvariantsAreFailClosed:
+    """The plan-wide bookkeeping must not be omissible (ARCH-034).
+
+    ``view_tables`` (which relations a ``joins[].view`` can target) and
+    ``label_resources`` (which canonical owns each label) are plan invariants.
+    As OPTIONAL parameters a caller could omit them and silently fall back to
+    per-call scope — a dependency reading the wrong relation, or two libraries
+    claiming one label. Only a plan ROOT may start them empty, so the nested
+    resolver requires them.
+    """
+
+    def test_nested_resolution_requires_the_plan_maps(self):
+        import inspect
+
+        sig = inspect.signature(SQLQueryRunner._resolve_view_sql)
+        for name in ("view_tables", "label_resources"):
+            assert sig.parameters[name].default is inspect.Parameter.empty, (
+                f"{name} must be required: an omitted map degrades the "
+                "plan-wide invariant to per-call scope"
+            )
+
+    def test_only_the_root_entry_point_defaults_them(self):
+        import inspect
+
+        sig = inspect.signature(SQLQueryRunner._iter_views)
+        # `_iter_views` is BOTH the root entry point and the recursive one; the
+        # root may start empty, the reader above is what enforces threading.
+        for name in ("view_tables", "label_resources"):
+            assert sig.parameters[name].default is None
+
+
 class TestViewTargetJoinWiring:
     """A dependency that joins a sibling dependency must find it (QA-01-002).
 
