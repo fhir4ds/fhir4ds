@@ -370,15 +370,16 @@ test("a declared remote file is downloaded and verified by the app, and the run 
   expect(source).toContain(PIN.release);
   expect(source).toContain("from network (verified against the pin)");
 
-  // …and the SQL the engine RAN reads the session's TABLE, never the URL. (The "① Generated" block above
-  // it is the generator's own text, which still reads `read_parquet('<url>')`: that is what was authored,
-  // and `substituteRemoteReads` is what the engine is handed — the ③ Executed statement is the evidence.)
+  // …and the SQL the engine RAN reads the session's TABLE, never the URL. Owner batch 9 (2026-12-05): the
+  // "① Generated" block is executed SQL too now — the whole document shows what ran, and the authored
+  // `read_parquet('<url>')` lives behind the SQL tab's `Authored` toggle.
   await page.getByTestId("console-tab-sql").click();
   const sql = (await page.getByTestId("sql-view").first().textContent()) ?? "";
   expect(sql).toContain("-- ③ Executed");
   const executed = sql.split("-- ③ Executed")[1] ?? "";
   expect(executed).toContain("__cr_remote_");
   expect(executed).not.toContain(PIN.file_url);
+  expect(sql).not.toContain(PIN.file_url);
   await page.getByTestId("console-tab-results").click();
 
   // A second run of the map reads the session's table: not one more request.
@@ -715,4 +716,58 @@ test("a map-reading node's steady-state run is fast — the map is not re-dedupl
     type: "timing",
     description: `map build on the first run ${built} s; steady-state runs: ${DEFAULT_NODE} ${steady} s, person/visit_occurrence < 5 s`,
   });
+});
+
+/**
+ * Owner batch 9 (2026-12-05): "show the EXECUTED SQL by default. The SQL tab shows the authored statement,
+ * which still contains read_parquet('<url>') even though the run substituted a session table — that is why
+ * the owner 'still sees the omop_conceptmap query read from a remote parquet file'. Show what actually ran
+ * … and keep the authored form reachable with a small toggle".
+ */
+test("the SQL tab shows the EXECUTED statement — the session table, never the URL — with the authored form behind a toggle (owner batch 9)", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  test.skip(process.env.R23_RELAY_PARQUET !== "1", "set R23_RELAY_PARQUET=1 to read the rows on another port");
+  await relayTerminologyMap(page);
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+
+  await page.getByTestId("console-tab-sql").click();
+  // Default = what RAN. Nothing on the surface names the remote file: the CREATE VIEWs and the statement
+  // all read the session's table.
+  const executed = (await page.getByTestId("sql-view").textContent()) ?? "";
+  expect(executed).toContain("-- ① Generated");
+  expect(executed).toContain("-- ③ Executed");
+  expect(executed).toContain("__cr_remote_");
+  expect(executed).not.toContain(PIN.file_url);
+  expect(executed).not.toContain("read_parquet('https://");
+  await expect(page.getByTestId("sql-view-frame")).toHaveAttribute("data-form", "executed");
+  // The per-view CREATE rows under ① ("the held-view CREATE that ran") are executed too.
+  const howItRan = (await page.getByTestId("compose-how-it-ran").textContent()) ?? "";
+  expect(howItRan).not.toContain(PIN.file_url);
+
+  // The authored form is one click away — and it is the document's own text, `read_parquet('<url>')` and all.
+  const forms = page.getByTestId("sql-view-forms");
+  await expect(forms).toBeVisible();
+  await page.getByTestId("sql-view-form-authored").click();
+  await expect(page.getByTestId("sql-view-form-authored")).toHaveAttribute("aria-pressed", "true");
+  const authored = (await page.getByTestId("sql-view").textContent()) ?? "";
+  expect(authored).toContain(`read_parquet('${PIN.file_url}')`);
+  expect(authored).not.toContain("__cr_remote_");
+  await expect(page.getByTestId("sql-view-frame")).toHaveAttribute("data-form", "authored");
+
+  // …and back: the default is what ran, and a NEW run starts there too.
+  await page.getByTestId("sql-view-form-executed").click();
+  await expect(page.getByTestId("sql-view")).not.toContainText(PIN.file_url);
+  await page.getByTestId("console-tab-results").click();
+  expect(await runNode(page, "query", "visit_occurrence")).toBe("ok");
+  await page.getByTestId("console-tab-sql").click();
+  await expect(page.getByTestId("sql-view-frame")).toHaveAttribute("data-form", "executed");
+  expect((await page.getByTestId("sql-view").textContent()) ?? "").not.toContain(PIN.file_url);
+
+  // A run that substituted NOTHING has one form and no toggle: `person`'s own statement has no remote read,
+  // but it depends on the map, so pick `death` — no concept-map join at all.
+  await page.getByTestId("console-tab-results").click();
+  expect(await runNode(page, "query", "death")).toBe("ok");
+  await page.getByTestId("console-tab-sql").click();
+  await expect(page.getByTestId("sql-view-forms")).toHaveCount(0);
 });

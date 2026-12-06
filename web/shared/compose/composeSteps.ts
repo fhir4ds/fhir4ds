@@ -140,7 +140,15 @@ export interface CacheReport {
 
 export interface GenerateStep {
   status: StepStatus;
-  views: Array<{ label: string; resource: string; create_sql: string }>;
+  /**
+   * The plan's views: `create_sql` is what the DOCUMENT authored (the planner's own text).
+   *
+   * `executed_sql` (owner batch 9, 2026-12-05) is the SAME statement with this run's declared remote reads
+   * pointed at the session's tables (`substituteRemoteReads`), present only when it differs — i.e. when the
+   * authored `read_parquet('<url>')` was replaced by the table that actually held the file. What ran is
+   * `executed_sql ?? create_sql`; the authored form stays reachable in the SQL tab's `Authored` toggle.
+   */
+  views: Array<{ label: string; resource: string; create_sql: string; executed_sql?: string }>;
   sql: string | null;
   lint: Diagnostic[];
   /** Labels of the top-level entries served from the cache / planned afresh. */
@@ -271,8 +279,17 @@ export interface ComposeStepsEnvelope {
   stop_after: StopAfter;
   steps: { generate: GenerateStep; create: CreateStep; execute: ExecuteStep };
   cache: CacheReport;
-  /** Display only: each create_sql, then the query. */
+  /**
+   * The statements this run EXECUTED, display only: each view's `CREATE VIEW` (with its declared remote
+   * reads pointed at the session's tables), then the query / the target view's statement.
+   */
   sql?: string;
+  /**
+   * The same statements AS AUTHORED — the text the document holds, with `read_parquet('<url>')` still in it —
+   * present ONLY when a declared remote read was substituted, i.e. when it differs from `sql` (owner batch 9,
+   * 2026-12-05). A run that substituted nothing has one form and this field is absent.
+   */
+  authored_sql?: string;
   columns?: string[];
   rows?: Array<Record<string, unknown>>;
   diagnostics: Diagnostic[];
@@ -640,7 +657,17 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   }
   if (sources.length > 0) envelope.sources = sources;
   const executed = createSqlFor(statement);
+  // Owner batch 9 (2026-12-05): what RAN and what was WRITTEN are two statements whenever a declared remote
+  // read was substituted (the owner saw `read_parquet('<url>')` in the SQL tab of a run whose engine read the
+  // session's table). Both forms travel: `sql` is what ran, `authored_sql` the document's own text, emitted
+  // only when it differs so a run that substituted nothing keeps ONE form and no toggle.
+  for (const view of generate.views) {
+    const ran = createSqlFor(view.create_sql);
+    if (ran !== view.create_sql) view.executed_sql = ran;
+  }
   envelope.sql = [...planViews.map(({ view }) => createSqlFor(view.create_sql)), executed].join(";\n\n");
+  const authoredSql = [...planViews.map(({ view }) => view.create_sql), statement].join(";\n\n");
+  if (authoredSql !== envelope.sql) envelope.authored_sql = authoredSql;
 
   // ---- CREATE ------------------------------------------------------------
   const engine = input.engine;

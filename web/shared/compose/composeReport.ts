@@ -82,7 +82,7 @@ export const statusOf = (status: string | undefined): StepStatus => (status === 
 export interface HowItRan {
   /** `compose-step-generate` (`data-status` = generate.status). */
   generate: { status: StepStatus; line: string };
-  /** Each view of the plan: label + the planner's own `CREATE OR REPLACE VIEW` text. */
+  /** Each view of the plan: label + the statement that RAN (`executed_sql`), falling back to the plan's own text. */
   createSql: Array<{ label: string; create_sql: string }>;
   /** `compose-step-create` (`data-status` = create.status). */
   create: {
@@ -184,7 +184,10 @@ export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [],
   return {
     // A failed Generate names the planner's error type (it quotes Python — the one place the spec's class names appear).
     generate: { status: statusOf(generate.status), line: `① Generate — ${reusedOrRegenerated}${generate.failed ? ` · ${generate.failed.error_type}` : ""}` },
-    createSql: generate.views.map((v) => ({ label: v.label, create_sql: v.create_sql })),
+    // Owner batch 9 (2026-12-05): the statement each view was CREATED with is the one that ran — a declared
+    // remote read points at the session's table (`executed_sql`), not at the authored `read_parquet('<url>')`.
+    // The authored form of the whole run is reachable in the SQL tab's toggle.
+    createSql: generate.views.map((v) => ({ label: v.label, create_sql: v.executed_sql ?? v.create_sql })),
     create: {
       status: statusOf(create.status),
       line: createLine,

@@ -21,7 +21,7 @@ import type { Artifact } from "../lib/runDiff";
 import type { RunEntry } from "../state/workspace";
 import { formatRunTimestamp } from "../lib/runHistory";
 import { ComposeNotice, HowItRan, ResultsTable, SqlView, type RunEnvelope } from "@fhir4ds/compose-ui";
-import { sqlForms } from "../../../shared/compose/sqlForms";
+import { authoredSqlOf, sqlDocumentForms, sqlForms, type SqlForms } from "../../../shared/compose/sqlForms";
 import { pendingOf, staleSqlSentence } from "../../../shared/compose/composeStatus";
 
 /**
@@ -66,14 +66,23 @@ export type ConsolePlacement = "bottom" | "right";
  * R30: the SQL that produced a node run's rows — the statements Generate produced
  * (one `CREATE OR REPLACE VIEW` per View, in plan order), then the statement Execute
  * ran. Both come from the run's own envelope; nothing is re-derived here.
+ *
+ * Owner batch 9 (2026-12-05): what the tab shows is what RAN. A declared remote file is read through a
+ * session table, so the authored `read_parquet('<url>')` is not the statement the engine saw; the run's
+ * envelope carries both forms (`executed_sql` per view, `authored_sql` for the whole document). The shape of
+ * the document and the choice between the two forms are `shared/compose/sqlForms.ts` (pure, unit-tested);
+ * `nodeRunSqlForms` only supplies the run's own fields.
  */
-export function nodeRunSql(run: RunEnvelope | null): string | null {
-  if (!run) return null;
+export function nodeRunSqlForms(run: RunEnvelope | null): SqlForms {
+  if (!run) return sqlForms(null, null);
   const views = run.steps?.steps.generate.views ?? [];
   const executed = run.sql ?? null;
-  if (views.length === 0) return executed;
-  const head = `-- ① Generated: one CREATE VIEW per View (${views.length})\n${views.map((v) => `${v.create_sql.trim().replace(/;$/, "")};`).join("\n\n")}`;
-  return executed ? `${head}\n\n-- ③ Executed\n${executed}` : head;
+  return sqlDocumentForms(views, executed, authoredSqlOf(run.steps ?? null, executed));
+}
+
+/** The statement this run EXECUTED (default view of the SQL tab). */
+export function nodeRunSql(run: RunEnvelope | null): string | null {
+  return nodeRunSqlForms(run).executed;
 }
 
 const CONTEXT_TABS: Record<ConsoleContext, Array<{ id: ConsoleTab; label: string }>> = {
@@ -673,7 +682,7 @@ export function ResultsConsole({
           // produced the rows. ONE HowItRan lives on its own tab — a second copy
           // would be a second set of the same DOM ids, and the same information twice.
           nodeExecuted ? (
-            <SqlView forms={sqlForms(nodeRunSql(nodeRun), null)} testId="sql-view" />
+            <SqlView forms={nodeRunSqlForms(nodeRun)} testId="sql-view" />
           ) : nodeRun?.rowsFrom && nodeRun.sql ? (
             // RV-R31-01: THIS run executed nothing, so the statement below is the last
             // successful run's — said, never presented under this run's `③ Executed`.
@@ -681,7 +690,7 @@ export function ResultsConsole({
               <p className="pane-hint console-sql-stale" data-testid="console-sql-stale">
                 {staleSqlSentence(nodeRun.rowsFrom)}
               </p>
-              <SqlView forms={sqlForms(nodeRun.sql, null)} testId="sql-view" />
+              <SqlView forms={nodeRunSqlForms(nodeRun)} testId="sql-view" />
             </>
           ) : (
             <p className="pane-hint" data-testid="console-sql-none">
