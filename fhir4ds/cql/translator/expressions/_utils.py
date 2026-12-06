@@ -516,6 +516,37 @@ def is_element_list_set_operation(source_ast: Any, definition_meta: Any = None) 
     )
 
 
+def alias_is_bound_to_elements(context: Any, name: str) -> bool:
+    """True when query alias ``name`` is bound to each ELEMENT of its source.
+
+    The element-source registrations bind an alias to ONE column: a list LITERAL source
+    (`from {1, 2, 3} N`), an element-list set operation, or the FHIR4-96 element marker
+    (the alias registered as its own SQL identifier). Such an alias has no ``patient_id``
+    and is not a row: a sort key naming it is the element column (WP-47), and patient
+    correlation through it must fall back to the enclosing patient alias (WP-41/WP-43).
+    A rows source (a retrieve, a resource define) answers False.
+    """
+    from ...parser.ast_nodes import ListExpression as _ListExpr
+
+    if not name or not getattr(context, "is_alias", lambda _n: False)(name):
+        return False
+    source_ast = (getattr(context, "_alias_source_asts", None) or {}).get(name)
+    if isinstance(source_ast, _ListExpr) or is_element_list_set_operation(
+        source_ast, getattr(context, "definition_meta", None)
+    ):
+        return True
+    symbol = context.lookup_symbol(name)
+    if symbol is None:
+        return False
+    registered = getattr(symbol, "ast_expr", None)
+    if getattr(registered, "name", None) and not getattr(registered, "parts", None):
+        if registered.name == getattr(symbol, "table_alias", None):
+            return True  # the FHIR4-96 element marker
+    # An alias bound to no table and no CTE is a lambda's element parameter (the
+    # per-element list path, `from Patient.name.given N`), never a row.
+    return not getattr(symbol, "table_alias", None) and not getattr(symbol, "cte_name", None)
+
+
 def _is_list_returning_sql(node) -> bool:
     """Return True if *node* is an SQL expression that returns a list/array.
 

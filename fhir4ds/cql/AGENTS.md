@@ -8834,6 +8834,33 @@ Numerator 1/2 and Denominator 2) — the documented CMS128 regression, now repro
 shape. With both axes: 121-measure SQL digest 0 changed, us-core answer digests (normalised) 0
 changed, DQM 47/47 + 74/74. Referee: `test_wp50_inline_query_aggregate.py` (inline and define
 spellings agree for Min/Max/Sum/Avg on both engines, two patients).
+
+**A query source is not assumed to be a RETRIEVE (WP-51 epic, formerly FHIR4-132; in progress
+2026-12-05/06).** Seven shapes lost clauses because the query lowering treated every source as
+retrieve-shaped rows. DOCTRINES landed so far:
+- `_utils.is_element_list_set_operation(ast, definition_meta)` is the ONE rule for "this set
+  operation iterates ELEMENTS" (union/intersect/except whose every operand is a list value: a
+  literal, null, a nested such operation, or a define that stores a list and holds no resource).
+  Decided on the AUTHORED shape, never on "any list-returning SQL" — a navigation projection is
+  list-returning too and is owned by other lowering paths (widening the source hook to it
+  re-routed CMS108/CMS136). Asked by the query source hook, `_translate_identifier`,
+  `_source_contributes_a_list`, and `_is_list_typed_ast`'s source test (First/Last take the list
+  path, WP-44).
+- `_utils.alias_is_bound_to_elements(context, name)`: an alias bound to each ELEMENT (list literal
+  source, element-list set operation, the FHIR4-96 marker, or a lambda element parameter with no
+  table/CTE) has NO `patient_id`. A sort key naming it is the element column (WP-47), and patient
+  correlation must not go through it.
+- `ExpressionTranslator._correlation_patient_alias()` replaces the ~25 inline
+  `resource_alias or patient_alias or "_pt"` computations: the recorded `patient_row_alias` (WP-25)
+  first, then an alias that is not element-bound, else `_pt` (WP-41/WP-43). The EXISTS-correlation
+  helper `_add_patient_id_correlation_to_exists` uses it too.
+Referee: `fhir4ds/cql/duckdb/tests/integration/test_wp51_query_source_kind.py` (per patient, four
+patients, both engines; open shapes are strict xfails). Closed: WP-42, WP-44, WP-47, WP-41, WP-43,
+WP-46 a-b. OPEN: WP-45 (a union of two stored-list defines: row union in source position, an
+uncorrelated lookup in value position) and WP-46 case c (a `let` over a NAVIGATION source: the
+let's `N` is resolved as the whole navigation in the retrieve optimizer's placeholder pass). The
+WP-23 pin that `aggregate body` raises in both spellings is SUPERSEDED (it translates now).
+Evidence per step: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |

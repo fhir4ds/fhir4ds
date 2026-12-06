@@ -310,7 +310,7 @@ class ListsMixin:
                                 break
                     if row_alias and _carries_pid:
                         from ._query import _patient_correlated_where
-                        outer = self.context.patient_alias or "_pt"
+                        outer = self._correlation_patient_alias(include_resource_alias=False)
                         inner_select.where = _patient_correlated_where(
                             inner_select.where, row_alias, outer
                         )
@@ -931,9 +931,7 @@ class ListsMixin:
             _rows_def_cte = self._definition_resource_cte_name(expr.source.name)
         if _rows_def_cte is not None:
             _outer_pid = (
-                self.context.resource_alias
-                or self.context.patient_alias
-                or "_pt"
+                self._correlation_patient_alias()
             )
             source = SQLSubquery(query=SQLSelect(
                 columns=[
@@ -1641,7 +1639,7 @@ class ListsMixin:
             _cql_type = str(getattr(meta, "cql_type", "") or "")
             if _cql_type.startswith("List<") and _cql_type.endswith(">"):
                 _distinct_elems = {_cql_type[len("List<"):-1]}
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias()
             # Build: list_distinct((SELECT COALESCE(LIST(cte.col), []) FROM cte WHERE cte.patient_id = outer.patient_id))
             # Wrap the SELECT in SQLSubquery inside SQLFunctionCall so the CTE builder
             # does not unwrap it (it only unwraps top-level SQLSubquery → SQLSelect).
@@ -3045,7 +3043,7 @@ class ListsMixin:
         existing (literal / stored-list / dynamic-property) paths.
         """
         def _patient_list(from_expr, col: str = "resource") -> SQLExpression:
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias()
             return SQLFunctionCall(
                 name="COALESCE",
                 args=[
@@ -3690,7 +3688,7 @@ class ListsMixin:
         # sub.patient_id = <outer>.patient_id).
         from ...translator.placeholder import RetrievePlaceholder as _RetPl
         if isinstance(source, _RetPl):
-            outer_alias = self.context.patient_alias or "_pt"
+            outer_alias = self._correlation_patient_alias(include_resource_alias=False)
             if self.context.current_patient_id:
                 correlation_where = SQLBinaryOp(
                     operator="=",
@@ -3784,7 +3782,7 @@ class ListsMixin:
             # Always correlate on patient_id. During translate_library(),
             # patient_alias is None; fall back to "_pt" which gets fixed up
             # later by replace_qualified_alias in translator.py.
-            outer_alias = self.context.patient_alias or "_pt"
+            outer_alias = self._correlation_patient_alias(include_resource_alias=False)
             if self.context.current_patient_id:
                 correlation_where = SQLBinaryOp(
                     operator="=",

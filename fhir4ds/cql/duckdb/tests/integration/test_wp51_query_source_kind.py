@@ -65,21 +65,9 @@ define "Families": Patient.name.family
 """
 
 _STILL_OPEN = {
-    "42e",
     "45a",
     "45v",
     "46c",
-    "47a",
-    "47b",
-    "47c",
-    "47d",
-    "41a",
-    "41c",
-    "43a",
-    "43b",
-    "43c",
-    "44a",
-    "44b",
 }
 
 def _python_connection():
