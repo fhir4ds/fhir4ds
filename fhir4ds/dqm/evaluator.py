@@ -30,6 +30,25 @@ logger = logging.getLogger(__name__)
 
 
 _TARGET_PATIENT_TABLE = "_fhir4ds_target_patients"
+
+# QA-20-001/002 (iteration 20): the population counts a DQM summary publishes.
+# They are derived from `MeasureEvaluator._population_masks` ONLY — the mask map
+# is the single authority for attribution, and every entry here corresponds to a
+# population code the parser accepts (``MeasureParser.POPULATION_CODES``) plus
+# the two derived finals. Adding a population means adding it here AND to the
+# mask map, which is what makes a "computed then lost" count impossible.
+_POPULATION_SUMMARY_KEYS = (
+    "initial_population",
+    "denominator",
+    "denominator_exclusion",
+    "denominator_exception",
+    "denominator_final",
+    "numerator",
+    "numerator_exclusion",
+    "numerator_final",
+    "measure_population",
+)
+
 _CQL_INCLUDE_RE = re.compile(
     r"^\s*include\s+([A-Za-z][A-Za-z0-9_.]*)\b"
     r"(?:\s+version\s+'([^']+)')?",
@@ -488,30 +507,26 @@ class MeasureEvaluator:
                     return pd.Series(False, index=frame.index, dtype=bool)
                 return frame[col_name].apply(_audit_cell_is_true).astype(bool)
 
-            population_masks = self._population_masks(frame, _population_mask)
-            ip_mask = population_masks["initial_population"]
-            denom_mask = population_masks["denominator"]
-            denom_excl_mask = population_masks["denominator_exclusion"]
-            denom_after_excl_mask = population_masks["denominator_after_exclusion"]
-            numer_mask = population_masks["numerator"]
-            denom_except_mask = (
-                denom_after_excl_mask
-                & ~numer_mask
-                & _population_mask("denominator_exception")
-            )
-            population_masks["denominator_exception"] = denom_except_mask
-            population_masks["denominator_final"] = denom_after_excl_mask & ~denom_except_mask
-            numer_excl_mask = population_masks["numerator_exclusion"]
+            population_masks = self._population_masks(_population_mask)
 
-            ip = int(ip_mask.sum())
-            denom = int(denom_mask.sum())
-            denom_excl = int(denom_excl_mask.sum())
-            denom_except = int(denom_except_mask.sum())
-            numer = int(numer_mask.sum())
-            numer_excl = int(numer_excl_mask.sum())
+            # QA-20-001/002 (iteration 20): every published count comes from
+            # `_population_masks` and nowhere else. Hand-listing the keys here
+            # (and re-deriving the exception mask) is what silently dropped
+            # `measure_population` and published a placeholder exception count.
+            missing = [key for key in _POPULATION_SUMMARY_KEYS if key not in population_masks]
+            if missing:
+                raise DQMError(
+                    "_population_masks did not publish "
+                    f"{missing}; refusing to report a population count that the "
+                    "attribution never computed."
+                )
+            counts = {
+                key: int(population_masks[key].sum())
+                for key in _POPULATION_SUMMARY_KEYS
+            }
 
-            denom_final = int(population_masks["denominator_final"].sum())
-            numer_final = int(population_masks["numerator_final"].sum())
+            denom_final = counts["denominator_final"]
+            numer_final = counts["numerator_final"]
 
             if denom_final > 0:
                 performance_rate = numer_final / denom_final
@@ -533,14 +548,7 @@ class MeasureEvaluator:
                 total = len(frame)
 
             summary = {
-                "initial_population": ip,
-                "denominator": denom,
-                "denominator_exclusion": denom_excl,
-                "denominator_exception": denom_except,
-                "denominator_final": denom_final,
-                "numerator": numer,
-                "numerator_exclusion": numer_excl,
-                "numerator_final": numer_final,
+                **counts,
                 "performance_rate": round(performance_rate, 4),
                 "total_patients": total,
             }
@@ -571,23 +579,41 @@ class MeasureEvaluator:
 
         return overall
 
-    def _population_masks(self, frame: pd.DataFrame, population_mask: Any) -> dict[str, pd.Series]:
-        """Build DQM population masks with exclusion/exception semantics applied."""
+    def _population_masks(self, population_mask: Any) -> dict[str, pd.Series]:
+        """Build DQM population masks with exclusion/exception semantics applied.
+
+        SINGLE AUTHORITY (QA-20-001/002, iteration 20): every key published here
+        is the EFFECTIVE mask that attribution uses — including
+        ``denominator_exception`` (only patients that survived the denominator
+        exclusion and did NOT meet the numerator, per the AGENTS.md "DQM
+        Population Attribution" order) and ``denominator_final`` (the same
+        patients with an applicable exception removed). Callers must read these
+        masks, never re-derive them and never publish a placeholder: a count
+        that disagrees with its own members is worse than an error.
+
+        ``population_mask(col_name)`` returns a boolean Series aligned to the
+        caller's frame index; the returned map is built from that callback
+        alone, so it needs no frame of its own.
+        """
         ip_mask = population_mask("initial_population")
         denom_mask = ip_mask & population_mask("denominator")
         denom_excl_mask = denom_mask & population_mask("denominator_exclusion")
         denom_after_excl_mask = denom_mask & ~denom_excl_mask
         numer_mask = denom_after_excl_mask & population_mask("numerator")
         numer_excl_mask = numer_mask & population_mask("numerator_exclusion")
+        denom_except_mask = (
+            denom_after_excl_mask
+            & ~numer_mask
+            & population_mask("denominator_exception")
+        )
 
-        false_mask = pd.Series(False, index=frame.index, dtype=bool)
         return {
             "initial_population": ip_mask,
             "denominator": denom_mask,
             "denominator_exclusion": denom_excl_mask,
             "denominator_after_exclusion": denom_after_excl_mask,
-            "denominator_exception": false_mask,
-            "denominator_final": denom_after_excl_mask,
+            "denominator_exception": denom_except_mask,
+            "denominator_final": denom_after_excl_mask & ~denom_except_mask,
             "numerator": numer_mask,
             "numerator_exclusion": numer_excl_mask,
             "numerator_final": numer_mask & ~numer_excl_mask,
@@ -852,7 +878,7 @@ class MeasureEvaluator:
                 if gdf is None or gdf.empty:
                     continue
                 masks = self._population_masks(
-                    gdf, lambda col, _gdf=gdf: _gdf[col].apply(_audit_cell_is_true)
+                    lambda col, _gdf=gdf: _gdf[col].apply(_audit_cell_is_true)
                     if col in _gdf.columns
                     else pd.Series(False, index=_gdf.index, dtype=bool)
                 )
@@ -874,9 +900,20 @@ class MeasureEvaluator:
             populations = []
             for pop in group.populations:
                 col_name = self._col_name(pop.population_code)
-                count = group_summary.get(col_name, 0)
                 if col_name in ("denominator_final", "numerator_final"):
                     continue
+                # QA-20-002 (iteration 20): a missing count used to degrade to
+                # 0 (`group_summary.get(col_name, 0)`), so a population that was
+                # computed but never surfaced was published as empty. Fail
+                # instead: an unpublished count is a translator/export defect,
+                # not a zero.
+                if col_name not in group_summary:
+                    raise DQMError(
+                        f"Population '{pop.population_code}' has no count in the "
+                        f"summary (missing key '{col_name}'): refusing to publish "
+                        "a zero that was never computed."
+                    )
+                count = group_summary[col_name]
                 if isinstance(count, float):
                     count = int(count)
                 population_report = {
@@ -1525,7 +1562,26 @@ class MeasureEvaluator:
             groups = [group]
         elif "_group_id" in df.columns:
             frame_group_ids = {str(value) for value in df["_group_id"].dropna().unique()}
+            known_group_ids = {candidate.group_id for candidate in pop_map.groups}
             groups = [candidate for candidate in pop_map.groups if candidate.group_id in frame_group_ids]
+            unknown_group_ids = sorted(frame_group_ids - known_group_ids)
+            if unknown_group_ids:
+                # QA-20-004 (iteration 20): an undeclared group id used to skip
+                # pruning with no signal, leaving evidence the doctrine calls
+                # irrelevant in exports. Loud, but NOT fatal: cross-group
+                # pruning is forbidden (it double-compacts and erases targets),
+                # and a concatenated multi-measure frame legitimately carries
+                # group ids a single PopulationMap does not declare — raising
+                # would break that documented shape for a degradation that
+                # preserves evidence rather than losing it.
+                logger.warning(
+                    "Evidence pruning skipped for group id(s) %s not declared by "
+                    "the PopulationMap (declares %s); their evidence stays "
+                    "un-pruned because pruning runs only against a declared "
+                    "group.",
+                    unknown_group_ids,
+                    sorted(known_group_ids),
+                )
             if len(groups) > 1:
                 result = df.copy()
                 for current_group in groups:
@@ -1584,17 +1640,7 @@ class MeasureEvaluator:
 
                 return df[col_name].apply(_truthy)
 
-            population_masks = self._population_masks(df, _population_mask)
-            denom_exception_mask = (
-                population_masks["denominator_after_exclusion"]
-                & ~population_masks["numerator"]
-                & _population_mask("denominator_exception")
-            )
-            population_masks["denominator_exception"] = denom_exception_mask
-            population_masks["denominator_final"] = (
-                population_masks["denominator_after_exclusion"]
-                & ~denom_exception_mask
-            )
+            population_masks = self._population_masks(_population_mask)
 
             for pop in group.populations:
                 col_name = self._col_name(pop.population_code)
