@@ -3308,6 +3308,16 @@ class QueryMixin:
         op_lower = op.lower()
         if op_lower not in ('intersect', 'union', 'except', '|'):
             return None
+        # WP-45: a set operation over element LISTS (`from ("Givens" union "Families")
+        # N`) is ONE list value, and the query iterates its elements. A row-level set
+        # operation over the defines' CTE rows would make every element a ROW whose
+        # resource column holds the whole stored list — and, without the per-patient
+        # predicate, answer every patient from every patient's list. The source hook
+        # and the alias binding already know this source kind; leave it to them.
+        from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+        if _is_element_list_set_op(src_expr, self.context.definition_meta):
+            return None
 
         def _definition_has_resource_rows(name: str, visited: set[str] | None = None) -> bool:
             """Return whether a definition is resource-row shaped, including forward refs."""
@@ -7910,6 +7920,13 @@ class QueryMixin:
                     self.context.push_scope()
                     try:
                         self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
+                        if getattr(node, "let_clauses", None):
+                            # WP-46: the lets were first translated where the alias was
+                            # still bound to the whole source (`from Patient.name.given N
+                            # let m: N > 'B' where m` filtered the whole navigation). Inside
+                            # this lambda scope the alias IS each element, so a let read by
+                            # the where or the return is translated again, per element.
+                            self._process_let_clauses(node.let_clauses, node=node)
                         _lt_body = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
                         if _defer_where_to_list_transform and node.where:
                             # Per-element WHERE in the same lambda scope as the

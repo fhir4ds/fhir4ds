@@ -7008,13 +7008,20 @@ class OperatorsMixin:
         # the jsonConcat fallback wraps a whole list operand as a single
         # element (nested list). Null operands are treated as empty lists
         # (§10.25 / cqframework clinical_quality_language#887).
+        # WP-45: an operand that was CONVERTED to a per-patient list value is a list even
+        # when its SQL is a scalar lookup subquery (`(SELECT sub.value FROM "G" AS sub
+        # ... LIMIT 1)`, a stored-list define), which `_is_list_returning_sql` cannot see.
+        # Without this the union of two stored-list defines took the jsonConcat fallback.
+        def _is_converted_list_value(operand, converted) -> bool:
+            return converted and isinstance(operand, SQLSubquery)
+
         if (
             not left_is_rows
             and not right_is_rows
             and not isinstance(left, SQLArray)
             and not isinstance(right, SQLArray)
-            and _is_list_returning_sql(left)
-            and _is_list_returning_sql(right)
+            and (_is_list_returning_sql(left) or _is_converted_list_value(left, _left_converted))
+            and (_is_list_returning_sql(right) or _is_converted_list_value(right, _right_converted))
         ):
             # CSE hoist BEFORE the CASE construction: the arms below embed
             # each operand 4x, quadrupling per union level on left-nested

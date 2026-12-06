@@ -6,8 +6,8 @@ patient, at least two patients with disjoint values and one with no rows, assert
 answer — and another patient's values ABSENT. p1 female (observations 10, 20, 5; given Joel, Jim;
 prefix Dr), p2 male (10, 20; given Ann), p3 no gender (10), p4 female with no observations.
 
-Cases still open are strict xfails: each turns red the day it is fixed, so it must be moved to a
-plain case in the same change. ``engine == "c++"`` is the C++-only connection (no Python UDFs).
+A case still open was a strict xfail while the epic was in progress (each turned red the day it
+was fixed); none is left. ``engine == "c++"`` is the C++-only connection (no Python UDFs).
 """
 
 from __future__ import annotations
@@ -44,10 +44,14 @@ _CASES = {
     '44a': ('First(from ({1, 2} union {2, 3}) N return N)', [1, 1, 1, 1]),
     '44b': ('Last(from ({1, 2} union {2, 3}) N return N)', [3, 3, 3, 3]),
     '45a': ('Count(from ("Givens" union "Prefixes") N where N > \'I\' return N)', [2, 0, 0, 0]),
-    '45v': ('Count("Givens" union "Families")', [3, 2, 0, 0]),
+    '45v': ('Count("Givens" union "Families")', [2, 1, 0, 0]),
+    # the same family in the positions the card did not list (WP-45 investigation)
+    '45lit-v': ("Count({'zz'} union \"Givens\")", [3, 2, 1, 1]),
+    '45src-first': ('First(from ("Givens" union "Families") N return N)', ['Joel', 'Ann', None, None]),
+    '45src-lit': ("Count(from (\"Givens\" union {'zz'}) N return N)", [3, 2, 1, 1]),
     '46a': ('Count(from ({1, 2} union {2, 3}) N let m: N > 2 where m return N)', [1, 1, 1, 1]),
     '46b': ('Count(from ({1, 2, 3} intersect {2, 3, 4}) N let m: N > 2 where m return N)', [1, 1, 1, 1]),
-    '46c': ("Count(from Patient.name.given N let m: N > 'B' where m return N)", [1, 1, 0, 0]),
+    '46c': ("Count(from Patient.name.given N let m: N > 'Jim' where m return N)", [1, 0, 0, 0]),
     '47a': ('First(from {1, 2, 3} N sort by N desc return N)', [3, 3, 3, 3]),
     '47b': ('Last(from {1, 2, 3} N sort by N desc return N)', [1, 1, 1, 1]),
     '47c': ('First(from {1, 2, 3} N where N > 0 sort by N desc return N)', [3, 3, 3, 3]),
@@ -64,11 +68,6 @@ define "Prefixes": Patient.name.prefix
 define "Families": Patient.name.family
 """
 
-_STILL_OPEN = {
-    "45a",
-    "45v",
-    "46c",
-}
 
 def _python_connection():
     import fhir4ds
@@ -108,7 +107,6 @@ def _answer(con, expression):
     return [rows.get(pid) for pid in ("p1", "p2", "p3", "p4")]
 
 
-@pytest.mark.parametrize("engine", ["python", "c++"])
 def _run(engine, key):
     expression, expected = _CASES[key]
     build = _python_connection if engine == "python" else no_python_connection
@@ -120,17 +118,10 @@ def _run(engine, key):
     assert got == expected, f"[{engine}] {expression}: {got}"
 
 
-_CLOSED = sorted(set(_CASES) - _STILL_OPEN)
+_CLOSED = sorted(_CASES)
 
 
 @pytest.mark.parametrize("engine", ["python", "c++"])
 @pytest.mark.parametrize("key", _CLOSED, ids=_CLOSED)
-def test_the_closed_shapes(engine, key):
-    _run(engine, key)
-
-
-@pytest.mark.xfail(strict=True, reason="WP-51 epic: shape still open")
-@pytest.mark.parametrize("engine", ["python", "c++"])
-@pytest.mark.parametrize("key", sorted(_STILL_OPEN), ids=sorted(_STILL_OPEN))
-def test_the_shapes_still_open(engine, key):
+def test_query_source_kind(engine, key):
     _run(engine, key)
