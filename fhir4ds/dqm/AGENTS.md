@@ -23,15 +23,32 @@ Institutional memory for the DQM (Digital Quality Measure) sub-package.
 
 ## Population attribution model
 
-`MeasureEvaluator._population_masks` (evaluator.py:592-613) builds:
+`MeasureEvaluator._population_masks(population_mask)` is the SINGLE AUTHORITY
+for attribution. It builds:
 - `denom_after_excl_mask = denom_mask & ~denom_excl_mask`
 - `numer_mask = denom_after_excl_mask & population_mask("numerator")`
 - `denom_except_mask = denom_after_excl_mask & ~numer_mask & population_mask("denominator_exception")`
+- `denominator_final = denom_after_excl_mask & ~denom_except_mask`
 
-`_prune_population_evidence` (evaluator.py:1456-1570) post-processes audit
-cells: only `AuditPersona.EXCLUSION` cells get evidence pruning based on
-`effective_result`. Inclusion and numerator cells pass through with their
-raw SQL evidence intact.
+**Every key that map publishes must resolve to the EFFECTIVE mask the
+attribution uses** (iteration 20 / QA-20-001+002). `summary_report()` derives
+every population count from `_POPULATION_SUMMARY_KEYS` over that one map, and
+`to_measure_report()` RAISES (`DQMError`) when a configured population has no
+count in the summary instead of publishing 0 — a "computed then lost" count and
+a count that disagrees with its own `subjectResults` list are the two failure
+shapes this invariant exists to make impossible. Do not re-derive a mask in a
+consumer (that is exactly how the subject-list builder dropped every
+denominator-exception member while reporting count=1) and do not add a
+placeholder mask.
+
+`_prune_population_evidence` post-processes audit cells: only
+`AuditPersona.EXCLUSION` cells get evidence pruning based on `effective_result`.
+Inclusion and numerator cells pass through with their raw SQL evidence intact.
+`AuditEngine.prune_evidence` is ROW-oriented (`{col: cell}`) and now raises
+`TypeError` on a bare cell (QA-20-003); an undeclared `_group_id` logs a
+WARNING naming both sides (QA-20-004) — it is deliberately not fatal, because
+cross-group pruning is forbidden and a concatenated multi-measure frame
+legitimately carries foreign group ids.
 
 ## Architectural Invariants (Domain 9 audit)
 
@@ -132,6 +149,27 @@ raw SQL evidence intact.
 - **Deduplication of audit rows in FULL mode**:
   `_execute_compiled_group` (evaluator.py:1411-1419) drops Cartesian-
   product duplicates by `patient_id` keep=first.
+
+## Carded: evidence for a FALSE comparison (QA-20-005, iteration 20)
+
+A FALSE comparison definition carries NO evidence, while a FALSE `exists()`
+carries the sanctioned `operator='absent'` sentinel — so a narrative can name the
+resource that SATISFIED a threshold but not the Observation whose value missed
+it. **Carded, not fixed**, because it is an evidence-model decision rather than a
+mechanical defect:
+
+- `audit_comparison` (fhir4ds/cql/duckdb/macros/audit.py) already emits one
+  evidence row regardless of `result_val`, so the loss is DOWNSTREAM of the
+  macro, not a missing emission.
+- The natural carrier is the boolean define CTE, which is row-PRESENCE encoded
+  (root AGENTS.md, CQL-04 doctrine: do not add value columns to boolean CTEs
+  without reworking every `EXISTS` reference). Carrying not-met findings means a
+  row for every non-qualifying patient and a matching change in the population
+  SQL, evidence compaction and narrative/export surface.
+- No wrong answer is produced (masks, counts and attribution are unaffected), so
+  the two product choices — emit a not-met finding naming the failing operand,
+  or register the exists-only convention as NOT A BUG — belong with the CQL audit
+  owner, not with a count/attribution fix.
 
 ## Measurement Period gotcha
 
