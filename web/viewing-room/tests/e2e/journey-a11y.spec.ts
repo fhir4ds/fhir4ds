@@ -49,5 +49,6 @@ test("journey: dirty guard asks before a sample switch discards edits", async ({
   // Accepting the dialog loads the sample.
   page.once("dialog", (dialog) => dialog.accept());
   await gallery.selectOption("patient-addresses");
-  await expect(page.getByTestId("output-table").locator("tbody tr")).toHaveCount(3, { timeout: 60_000 });
+  // 3 rows, read the way the paged table states a result's size (owner batch 5's pager).
+  await expectResultRows(page.getByTestId("output-table"), 3, 60_000);
 });

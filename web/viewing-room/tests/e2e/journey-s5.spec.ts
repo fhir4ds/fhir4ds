@@ -9,7 +9,7 @@
  */
 
 import { test, expect } from "@playwright/test";
-import { expectResultRows } from "./resultRows";
+import { expectResultRows, expectResultToContain } from "./resultRows";
 
 test("journey: default sample is the reference playground's patient set", async ({ page }) => {
   await page.goto("/?data=local");
@@ -19,8 +19,9 @@ test("journey: default sample is the reference playground's patient set", async 
   // own) yields one row per name (35). Pin the Bechtelar572 maiden name.
   const table = page.getByTestId("output-table");
   await expectResultRows(table, 35, 60_000);
-  await expect(table).toContainText("Bechtelar572");
-  await expect(table).toContainText("Cole117");
+  // Both names are in the RESULT (35 rows over four pages): read every page, not one.
+  await expectResultToContain(table, "Bechtelar572", 60_000);
+  await expectResultToContain(table, "Cole117", 60_000);
   // Reference VD columns: id / birthDate / last_name / first_name.
   const headers = await table.locator("thead th").allTextContents();
   expect(headers).toEqual(["id", "birthDate", "last_name", "first_name"]);

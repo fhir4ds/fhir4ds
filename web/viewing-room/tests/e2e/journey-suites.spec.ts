@@ -8,6 +8,7 @@
 import { test, expect } from "@playwright/test";
 // R23: relays the pinned concept-map file ONLY when R23_RELAY_PARQUET=1 (a dev port the server does not allow).
 import { relayTerminologyMap } from "./terminologyServer";
+import { expectResultRows } from "./resultRows";
 test.beforeEach(async ({ page }) => {
   await relayTerminologyMap(page);
 });
@@ -19,7 +20,7 @@ test("journey: ?suite=omop filters the gallery and defaults to omop-patient", as
   // Default sample = first OMOP sample: person rows render.
   const table = page.getByTestId("output-table");
   // Local fixture slice: 8 Synthea patients, raw reshape (no concept ids).
-  await expect(table.locator("tbody tr")).toHaveCount(8, { timeout: 60_000 });
+  await expectResultRows(table, 8, 60_000);
   await expect(table).toContainText("person_source_value");
   await expect(table).toContainText("female");
 

@@ -27,7 +27,7 @@ import { readFileSync, mkdtempSync, writeFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expectResultRows } from "./resultRows";
+import { allResultCells, expectResultRows, expectResultToContain, nextResultTotalNot, resultTotal } from "./resultRows";
 
 const COMPOSE = "/?data=local&sample=compose-cms125";
 // R23: on a port the terminology server allows (5177, the committed config) this installs nothing.
@@ -268,13 +268,14 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(page.getByTestId("compose-add-view")).toHaveCount(0);
     await expect(page.getByTestId("compose-add-query")).toHaveCount(0);
 
-    await expect(rows(page)).toHaveCount(66, { timeout: ROW_TIMEOUT });
+    await expectResultRows(page.getByTestId("output-table"), 66, ROW_TIMEOUT);
     const header = await page.getByTestId("output-table").locator("thead").innerText();
     for (const column of ["patient", "birth_date", "visits", "conditions", "last_mammogram", "mastectomy"]) {
       expect(header).toContain(column);
     }
-    const body = await page.getByTestId("output-table").innerText();
-    expect(body).toMatch(/true/);
+    // A boolean cell (`mastectomy`) is a fact about the RESULT: the paged table shows ten rows at a
+    // time, so this reads every page rather than one page's text (which also carries the footer).
+    await expectResultToContain(page.getByTestId("output-table"), /^true$/);
     await expect(notice(page)).toHaveCount(0);
   });
 
@@ -331,7 +332,7 @@ test.describe("Composition canvas — viewing room", () => {
     await firstRun(page);
 
     expect(await rerun(page)).toBe("ok");
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
     await reveal(page);
     for (const step of ["generate", "create", "execute"] as const) expect(await stepStatus(page, step)).toBe("ok");
     await expect(page.getByTestId("compose-step-execute")).toHaveText(`③ Execute — ok · 66 rows · Query ${ENTRY}`);
@@ -344,8 +345,9 @@ test.describe("Composition canvas — viewing room", () => {
 
     const original = await sqlOf(page, ENTRY);
     await setSql(page, ENTRY, original.replace("FROM patients p", "FROM patients p\nWHERE p.birth_date < '1960-01-01'"));
-    await expect(rows(page)).not.toHaveCount(66, { timeout: ROW_TIMEOUT });
-    const filtered = await rows(page).count();
+    // The edit filtered the RESULT, and the result's size is what the pager states (owner batch 5):
+    // `tbody tr` is one page now, so two different totals both read as 10 rows.
+    const filtered = await nextResultTotalNot(page.getByTestId("output-table"), 66, ROW_TIMEOUT);
     expect(filtered).toBeGreaterThan(0);
     expect(filtered).toBeLessThan(66);
 
@@ -402,7 +404,7 @@ test.describe("Composition canvas — viewing room", () => {
     await page.evaluate(() => (window as any).__vrComposeEditors["node:0"].setValue('{"resource": "Patient", '));
     await expect(page.getByTestId("compose-json-error")).toBeVisible();
     await expect(page.getByTestId("compose-json-error")).toContainText("Not valid JSON yet");
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
     await expect(tab(page, "patients")).toBeVisible();
 
     await setNodeJson(page, "patients", PATIENTS_VIEW());
@@ -411,7 +413,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: ROW_TIMEOUT });
     await expect(runText(page)).toHaveText(/^View patients · 66 rows · ran [\d.]+ s$/);
     expect(await outputTabOpen(page)).toBe("vr-tab-table");
-    await expect(rows(page)).toHaveCount(66, { timeout: ROW_TIMEOUT });
+    await expectResultRows(page.getByTestId("output-table"), 66, ROW_TIMEOUT);
     await expect(page.getByTestId("output-table").locator("thead")).toContainText("patient_id");
   });
 
@@ -429,7 +431,7 @@ test.describe("Composition canvas — viewing room", () => {
       ],
     });
     await waitForRun(page);
-    await expect(rows(page)).toHaveCount(66, { timeout: ROW_TIMEOUT });
+    await expectResultRows(page.getByTestId("output-table"), 66, ROW_TIMEOUT);
 
     expect(await runOn(page, ENTRY)).toBe("ok");
     await page.getByRole("tab", { name: "SQL", exact: true }).click();
@@ -454,7 +456,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(notice(page)).toContainText("Cycle detected");
     await expect(notice(page)).toContainText(/label '(a|b)'/);
     // Nothing empty appears: the last good table stays.
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
   });
 
   test("13: a missing dependency names its label and canonical (VR-9)", async ({ page }) => {
@@ -467,7 +469,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(page.getByTestId("compose-step-generate")).toContainText("SQLQueryMaterializationError");
     await expect(notice(page)).toContainText("label='nowhere'");
     await expect(notice(page)).toContainText("nowhere");
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
   });
 
   test("6: is listed in the gallery under its own group (VR-11)", async ({ page }) => {
@@ -482,14 +484,16 @@ test.describe("Composition canvas — viewing room", () => {
     await page.goto("/?data=local&suite=compose");
     await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
     await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
-    await expect(rows(page)).toHaveCount(66, { timeout: ROW_TIMEOUT });
+    await expectResultRows(page.getByTestId("output-table"), 66, ROW_TIMEOUT);
   });
 
   test("15: first run creates every view; an unchanged re-run reuses them all and issues zero planner calls and zero CREATE statements (VR-13)", async ({ page }) => {
     await firstRun(page);
     await expect(report(page)).toContainText("planner calls: 1");
     await expect(report(page)).toContainText("5 regenerated");
-    const before = await page.getByTestId("output-table").innerText();
+    // The rows, page by page — NOT the results block's innerText, whose footer carries the run's time
+    // (a re-run legitimately takes a different 2.3 s) and whose table shows one page at a time.
+    const before = await allResultCells(page.getByTestId("output-table"));
 
     expect(await runOn(page, ENTRY)).toBe("ok");
     await expect(report(page)).toContainText("Re-run");
@@ -497,7 +501,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(report(page)).toContainText("planner calls: 0");
     await expect(report(page)).toContainText("CREATE statements: 0");
     expect(await stepStatus(page, "execute")).toBe("ok");
-    expect(await page.getByTestId("output-table").innerText()).toBe(before);
+    expect(await allResultCells(page.getByTestId("output-table"))).toEqual(before);
   });
 
   test("16: editing the query regenerates no view; editing one view regenerates only it (VR-14, S-1, S-7)", async ({ page }) => {
@@ -512,7 +516,8 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(report(page)).toContainText("0 regenerated + query");
     await expect(report(page)).toContainText("planner calls: 1");
     await expect(report(page)).toContainText("CREATE statements: 0");
-    await expect(rows(page)).not.toHaveCount(66);
+    // The query's edit changed the RESULT's size — the total, not the page's ten rows.
+    expect(await nextResultTotalNot(page.getByTestId("output-table"), 66)).toBeLessThan(66);
 
     // Back to the original, then edit ONE view: only that view is regenerated.
     await setSql(page, ENTRY, original);
@@ -534,7 +539,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(report(page)).toContainText("0 regenerated");
     await expect(report(page)).toContainText("planner calls: 0");
     await expect(report(page)).toContainText("CREATE statements: 0");
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
   });
 
   test("17: editing a nested dependency regenerates the Query that depends on it and re-creates both (VR-15, S-2, S-3)", async ({ page }) => {
@@ -551,7 +556,7 @@ test.describe("Composition canvas — viewing room", () => {
       ],
     });
     await waitForRun(page);
-    await expect(rows(page)).toHaveCount(66, { timeout: ROW_TIMEOUT });
+    await expectResultRows(page.getByTestId("output-table"), 66, ROW_TIMEOUT);
 
     // Edit the view BELOW: add one more column; the one above follows.
     const edited = await currentDocument(page);
@@ -565,14 +570,14 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(report(page)).toContainText("CREATE statements: 2");
     const header = await page.getByTestId("output-table").locator("thead").innerText();
     expect(header).toContain("multiple_birth");
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
   });
 
   test("18: after a page reload the report says First run and every CREATE is issued (VR-16, S-11)", async ({ page }) => {
     await firstRun(page);
     await page.reload();
     await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
-    await expect(rows(page)).toHaveCount(66, { timeout: ROW_TIMEOUT });
+    await expectResultRows(page.getByTestId("output-table"), 66, ROW_TIMEOUT);
     await expect(report(page)).toContainText("First run");
     await expect(report(page)).toContainText("CREATE statements: 5");
     await expect(report(page)).toContainText("planner calls: 1");
@@ -580,8 +585,7 @@ test.describe("Composition canvas — viewing room", () => {
 
   test("19: a reloaded dataset gives the new rows with zero CREATE statements (VR-17, S-13)", async ({ page }) => {
     await firstRun(page);
-    const bodyBefore = await page.getByTestId("output-table").innerText();
-    expect(bodyBefore).toMatch(/true/);
+    await expectResultToContain(page.getByTestId("output-table"), /^true$/);
 
     // Take every non-Patient resource out of the dataset (the resources pane's Editor tab holds the Monaco hook).
     await page.getByRole("tab", { name: "Editor" }).click();
@@ -599,8 +603,9 @@ test.describe("Composition canvas — viewing room", () => {
     await waitForRun(page);
     await expect(report(page)).toContainText("CREATE statements: 0");
     await expect(report(page)).toContainText("planner calls: 0");
-    await expect(rows(page)).toHaveCount(66);
-    await expect(page.getByTestId("output-table")).not.toContainText("true");
+    await expectResultRows(page.getByTestId("output-table"), 66);
+    // Every page, not one: no cell of the whole result says `true` any more.
+    expect((await allResultCells(page.getByTestId("output-table"))).flat()).not.toContain("true");
   });
 
   test("14: a wheel without the planner disables composition with the reason; it never shows an empty table (VR-12)", async ({ page }) => {
@@ -661,7 +666,7 @@ test.describe("Composition canvas — viewing room", () => {
     for (const column of PATIENTS_COLUMNS) expect(header).toContain(column);
     expect(header).not.toContain("visits");
     expect(header).not.toContain("patient");
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
     await expect(runText(page)).toHaveText(/^View patients · 66 rows · ran [\d.]+ s$/);
     await expect(runLine(page)).toHaveAttribute("data-target", "patients");
     await expect(runLine(page)).toHaveAttribute("data-kind", "view");
@@ -680,7 +685,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(runLine(page)).toHaveAttribute("data-target", "patients");
 
     expect(await runOn(page, ENTRY)).toBe("ok");
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
     const header = await page.getByTestId("output-table").locator("thead").innerText();
     for (const column of ["patient", "visits", "conditions"]) expect(header).toContain(column);
     // The footer always names the node that ACTUALLY ran.
@@ -745,7 +750,7 @@ test.describe("Composition canvas — viewing room", () => {
     await waitForRun(page);
     expect(await runOn(page, "adults")).toBe("ok");
     await expect(runLine(page)).toHaveAttribute("data-target", "adults");
-    const before = await rows(page).count();
+    const before = await resultTotal(page.getByTestId("output-table"));
     expect(before).toBeGreaterThan(0);
     await reveal(page);
     // Its dependency's block is reused; only its own query is new to this node's Library — nothing is created.
@@ -760,7 +765,7 @@ test.describe("Composition canvas — viewing room", () => {
     // Its dependency's block regenerated and was re-created; its own query was reused.
     await expect(report(page)).toHaveText("Re-run · 0 reused · 1 regenerated · planner calls: 1 · CREATE statements: 1 · dropped: 0");
     await expect(page.getByTestId("output-table").locator("thead")).toContainText("multiple_birth");
-    await expect(rows(page)).toHaveCount(before);
+    await expectResultRows(page.getByTestId("output-table"), before);
     await expect(runText(page)).toHaveText(new RegExp(`^Query adults · ${before} rows · ran [\\d.]+ s$`));
   });
 
@@ -788,7 +793,7 @@ test.describe("Composition canvas — viewing room", () => {
     expect(await stepStatus(page, "execute")).toBe("not_run");
     // The table is where I was, with its last good rows.
     expect(await outputTabOpen(page)).toBe("vr-tab-table");
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
     await expect(rows(page).first()).toBeVisible();
   });
 
@@ -840,7 +845,7 @@ test.describe("Composition canvas — viewing room", () => {
     for (const column of ["encounter_id", "patient_ref", "started"]) expect(header).toContain(column);
     expect(header).not.toContain("family");
     expect(header).not.toContain("visits");
-    expect(await rows(page).count()).toBeGreaterThan(0);
+    expect(await resultTotal(page.getByTestId("output-table"))).toBeGreaterThan(0);
   });
 
   test("27: an edit re-runs the active node after the debounce, with the badge (VR-27)", async ({ page }) => {
@@ -855,7 +860,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect.poll(async () => runSeq(page), { timeout: ROW_TIMEOUT }).not.toBe(before);
     await expect(page.getByTestId("recalc-status")).toHaveCount(0);
     await expect(runText(page)).toHaveText(new RegExp(`^Query ${ENTRY} · \\d+ rows · ran [\\d.]+ s$`));
-    const filtered = await rows(page).count();
+    const filtered = await resultTotal(page.getByTestId("output-table"));
     expect(filtered).toBeGreaterThan(0);
     expect(filtered).toBeLessThan(66);
     // The badge also shows while a TAB's run is on its way.
@@ -870,7 +875,7 @@ test.describe("Composition canvas — viewing room", () => {
     await firstRun(page);
     await tab(page, "procedures").click();
     await expect(runText(page)).toHaveText(/^View procedures · \d+ rows · ran [\d.]+ s$/);
-    const good = await rows(page).count();
+    const good = await resultTotal(page.getByTestId("output-table"));
     expect(good).toBeGreaterThan(0);
     expect(await outputTabOpen(page)).toBe("vr-tab-table");
 
@@ -884,7 +889,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(notice(page)).toContainText("View procedures");
     await expect(notice(page)).toContainText("not-a-fhir-type");
     // The last good table stays — and the footer says that it is the previous run's, in one place.
-    await expect(rows(page)).toHaveCount(good);
+    await expectResultRows(page.getByTestId("output-table"), good);
     await expect(page.getByTestId("compose-stale-rows")).toHaveCount(0);
 
     // Fixing it re-runs by itself; the sentence goes.
@@ -1142,7 +1147,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(page.getByRole("tab", { name: "Query query1", exact: true })).toHaveAttribute("aria-selected", "true");
     before = await runSeq(page);
     await expect(runText(page)).toHaveText(/^Query query1 · 1 row · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
-    await expect(rows(page)).toHaveCount(1);
+    await expectResultRows(page.getByTestId("output-table"), 1);
     await expect(depends(page)).toHaveText("Depends on ▾");
     await expect(page.getByTestId("compose-dep-badge")).toHaveCount(0);
     await expect(page.getByTestId("compose-dep-badges")).toHaveText(/nothing/);
@@ -1426,7 +1431,7 @@ test.describe("Composition canvas — viewing room", () => {
     await tab(page, ENTRY).click();
     await expect(runLine(page)).toHaveAttribute("data-target", ENTRY, { timeout: ROW_TIMEOUT });
     expect(await nextRun(page, () => setDocument(page, fixed))).toBe("ok");
-    await expect(rows(page)).toHaveCount(1);
+    await expectResultRows(page.getByTestId("output-table"), 1);
     const cells = await page.getByTestId("output-table").locator("tbody td").allInnerTexts();
     expect(cells).toEqual(["10", "20"]);
     expect(await runOn(page, "reader")).toBe("ok");
@@ -1545,7 +1550,7 @@ test.describe("Composition canvas — viewing room", () => {
     const noticeBox = (await notice(page).boundingBox())!;
     const tableBox = (await page.getByTestId("output-table").locator("table").boundingBox())!;
     expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(tableBox.y);
-    await expect(rows(page)).toHaveCount(66);
+    await expectResultRows(page.getByTestId("output-table"), 66);
     // The footer names the node that could not run, and whose rows these are.
     await expect(runText(page)).toHaveText(`Query ${ENTRY} could not run. The table shows 66 rows from the last successful run of Query ${ENTRY}.`);
     await expect(runText(page)).not.toContainText("Diagnostics");
@@ -1622,7 +1627,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(page.getByTestId("compose-dep-badge").nth(1)).toHaveAttribute("aria-label", "Query omop_conceptmap");
     // Same rows as the Library gave (the gallery's pin): 8, with the integer person_id.
     await expect(runText(page)).toHaveText(/^Query person_omop · 8 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
-    await expect(rows(page)).toHaveCount(8);
+    await expectResultRows(page.getByTestId("output-table"), 8);
     await expect(page.getByTestId("output-table").locator("thead")).toContainText("person_id");
     await expect(page.getByTestId("output-table").locator("thead")).toContainText("person_source_value");
     // The View tab runs and shows ITS rows (the reshape alone: no concept columns).
@@ -1651,7 +1656,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
     // The example still answers 464 rows — the gallery's pin — reading the server's map.
     await expect(runText(page)).toHaveText(/^Query visit_occurrence_omop · 464 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
-    await expect(rows(page)).toHaveCount(464);
+    await expectResultRows(page.getByTestId("output-table"), 464);
     expect(fileCalls.length, "the engine read the pinned file").toBeGreaterThan(0);
     expect(descriptorCalls, "the browser never calls the descriptor").toEqual([]);
     // "How this ran" records the read: step ① holds the CREATE statement of omop_conceptmap, and it names the pinned file.
@@ -1673,7 +1678,7 @@ test.describe("Composition canvas — viewing room", () => {
     // The whole server map is 3.3 million rows: the tab shows the first five thousand AND says so (never a silent cut).
     await expect(runText(page)).toHaveText(/^Query omop_conceptmap · 5000 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
     await expect(page.getByTestId("compose-notice")).toContainText("Showing the first 5000 rows; the result is larger.");
-    await expect(rows(page)).toHaveCount(5000);
+    await expectResultRows(page.getByTestId("output-table"), 5000);
     // "How this ran" records the read: step ① lists the CREATE statement, and it names the pinned file.
     // (Checked on the ENTRY run above, where the plan creates the omop_conceptmap view; a tab run executes the node's own SQL,
     // which the editor shows — asserted above.)
@@ -1774,7 +1779,7 @@ test.describe("Composition canvas — viewing room", () => {
     }
     // A loaded sample shows its rows: the switch never left me off the table.
     await expect(page.locator("#vr-tab-table")).toHaveJSProperty("ariaSelected", "true");
-    await expect(rows(page)).toHaveCount(3);
+    await expectResultRows(page.getByTestId("output-table"), 3);
   });
 
   test("46b: each sample is its OWN composition — its runs carry its slug, so no sample retires another's views (RV-A4-03)", async ({ page }) => {
