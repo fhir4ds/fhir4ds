@@ -58,8 +58,14 @@ invocation_registry = {
     "toBoolean": {"fn": misc.to_boolean},
     "toDecimal": {"fn": misc.to_decimal, "arity": {0: []}},
     "toString": {"fn": misc.to_string, "arity": {0: []}},
-    "toDate": {"fn": misc.to_date, "arity": {0: [], 1: ["String"]}},
-    "toDateTime": {"fn": misc.to_date_time, "arity": {0: [], 1: ["String"]}},
+    # QA it14 QA-14-002: the optional §5.5.4/§5.5.5 format argument applies
+    # only to a String input, so it is declared `Any` here and validated in
+    # misc._format_argument on the String branch — a non-String format on an
+    # already-typed Date/DateTime input is IGNORED by the native evaluator
+    # (`1.toDate(1)` is valid), which eager `check_string_param` could not
+    # express.
+    "toDate": {"fn": misc.to_date, "arity": {0: [], 1: ["Any"]}},
+    "toDateTime": {"fn": misc.to_date_time, "arity": {0: [], 1: ["Any"]}},
     "toTime": {"fn": misc.to_time, "arity": {0: []}},
     "toQuantity": {"fn": misc.to_quantity, "arity": {0: [], 1: ["String"]}},
     "indexOf": {"fn": strings.index_of, "arity": {1: ["String"]}, "nullable_input": True},
@@ -151,8 +157,8 @@ invocation_registry = {
     "convertsToInteger": {"fn": misc.create_converts_to_fn(misc.to_integer, 'int'), "arity": {0: []}},
     "convertsToDecimal": {"fn": misc.create_converts_to_fn(misc.to_decimal, Decimal), "arity": {0: []}},
     "convertsToString": {"fn": misc.create_converts_to_fn(misc.to_string, 'str'), "arity": {0: []}},
-    "convertsToDate": {"fn": misc.converts_to_date, "arity": {0: [], 1: ["String"]}},
-    "convertsToDateTime": {"fn": misc.converts_to_date_time, "arity": {0: [], 1: ["String"]}},
+    "convertsToDate": {"fn": misc.converts_to_date, "arity": {0: [], 1: ["Any"]}},
+    "convertsToDateTime": {"fn": misc.converts_to_date_time, "arity": {0: [], 1: ["Any"]}},
     "convertsToTime": {"fn": misc.create_converts_to_fn(misc.to_time, FP_Time), "arity": {0: []}},
     "convertsToQuantity": {"fn": misc.converts_to_quantity, "arity": {0: [], 1: ["String"]}},
     "conformsTo": {"fn": misc.conforms_to, "arity": {1: ["String"]}},

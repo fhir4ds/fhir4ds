@@ -84,6 +84,87 @@ def _numeric_arithmetic_result(x, y, result):
     return result
 
 
+def _render_arithmetic_operand(value):
+    """Render one §6.6 arithmetic operand for a type-error message.
+
+    ``str()`` of a Python list renders every element through ``__repr__``, and
+    ``FP_Quantity.__repr__`` embeds the class path while ``FP_TimeBase``
+    subclasses have no ``__repr__`` at all (the default renders
+    ``<...FP_Date object at 0x...>``). Both leak Python internals into a
+    user-facing message — and that class path used to disqualify the whole
+    message family in ``fhirpath_is_valid``'s classifier (QA it14
+    QA-14-001). Render each element with its ``str`` form instead, mirroring
+    the existing per-value rendering in ``amp``.
+    """
+    if isinstance(value, list):
+        return "[" + ", ".join(_render_arithmetic_operand_item(v) for v in value) + "]"
+    return _render_arithmetic_operand_item(value)
+
+
+def _render_arithmetic_operand_item(value):
+    if isinstance(value, dict):
+        return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return str(value)
+
+
+def _is_temporal_arithmetic_operand(value):
+    """True when an arithmetic operand holds a date/dateTime/time value.
+
+    Uses the same detector the `+`/`-` bodies use for temporal-string
+    operands (``FP_TimeBase.get_match_data``), so the classification matches
+    where the engine actually attempts date/time arithmetic.
+    """
+    if isinstance(value, nodes.FP_TimeBase):
+        return True
+    if isinstance(value, str):
+        try:
+            return nodes.FP_TimeBase.get_match_data(value) is not None
+        except ValueError:
+            # A time-shaped string carrying a timezone: a Time literal has no
+            # timezone, so the engine does not treat this text as a temporal
+            # operand (native answers "valid" for `1 - '10:00+05:00'`). Fall
+            # back to the numeric-operand family rather than letting the
+            # ValueError escape from the error builder.
+            return False
+    return False
+
+
+def _operand_is_temporal(value):
+    if isinstance(value, list):
+        return any(_is_temporal_arithmetic_operand(item) for item in value)
+    return _is_temporal_arithmetic_operand(value)
+
+
+def _arithmetic_type_error(operator, left, right):
+    """Build the execution type error for a failed §6.6 arithmetic operation.
+
+    Two families, mirroring the native evaluator's own split:
+
+    * a TEMPORAL operand means the expression was a date/time arithmetic
+      attempt whose operands cannot be combined. Native reports this as
+      "Invalid operands for date/time arithmetic" and its `fhirpath_is_valid`
+      classifier does NOT accept that family, so such expressions are INVALID
+      on both engines (the pinned temporal-arithmetic validity contract).
+    * otherwise it is the §6.6 operand-type error ``Cannot <left> <op> <right>``,
+      which both classifiers accept — the expression is grammatically valid
+      and the mismatch signals at evaluation.
+
+    Keep the delimited operator token in the `Cannot` form: the family is
+    recognised structurally (`udf.py::_is_arithmetic_type_error_message`)
+    rather than by a substring of an operand rendering (QA it14 QA-14-001).
+    """
+    rendered = (
+        _render_arithmetic_operand(left)
+        + " "
+        + operator
+        + " "
+        + _render_arithmetic_operand(right)
+    )
+    if _operand_is_temporal(left) or _operand_is_temporal(right):
+        return FHIRPathError("Invalid operands for date/time arithmetic: " + rendered)
+    return FHIRPathError("Cannot " + rendered)
+
+
 def _quantity_add_or_sub(x, y, sign):
     if x.unit == y.unit:
         result = x.value + sign * y.value
@@ -177,7 +258,7 @@ def minus(ctx, xs_, ys_):
     ys = remove_duplicate_extension(ys_)
 
     if len(xs) != 1 or len(ys) != 1:
-        raise FHIRPathError("Cannot " + str(xs) + " - " + str(ys))
+        raise _arithmetic_type_error("-", xs, ys)
 
     x = util.get_data(util.val_data_converted(xs[0]))
     y = util.get_data(util.val_data_converted(ys[0]))
@@ -207,7 +288,7 @@ def minus(ctx, xs_, ys_):
         if x_ is not None:
             return _temporal_plus(x_, nodes.FP_Quantity(-y.value, y.unit))
 
-    raise FHIRPathError("Cannot " + str(xs) + " - " + str(ys))
+    raise _arithmetic_type_error("-", xs, ys)
 
 
 def mul(ctx, x, y):
@@ -229,7 +310,7 @@ def mul(ctx, x, y):
         isinstance(x, nodes.FP_Quantity) or isinstance(y, nodes.FP_Quantity)
     ) and not isinstance(x, bool) and not isinstance(y, bool):
         return x * y
-    raise FHIRPathError("Cannot " + str(x) + " * " + str(y))
+    raise _arithmetic_type_error("*", x, y)
 
 
 def div(ctx, x, y):
@@ -241,9 +322,9 @@ def div(ctx, x, y):
     if not (util.is_number(x) and util.is_number(y)) and not (
         isinstance(x, nodes.FP_Quantity) or isinstance(y, nodes.FP_Quantity)
     ):
-        raise FHIRPathError("Cannot " + str(x) + " / " + str(y))
+        raise _arithmetic_type_error("/", x, y)
     if isinstance(x, bool) or isinstance(y, bool):
-        raise FHIRPathError("Cannot " + str(x) + " / " + str(y))
+        raise _arithmetic_type_error("/", x, y)
     if y == 0:
         return []
     # FP-01 EXPLORER QA-002 (2026-08-16): Per §6.6.2 "The result of a
@@ -295,12 +376,12 @@ def intdiv(ctx, x, y):
     if not (util.is_number(x) and util.is_number(y)) and not (
         isinstance(x, nodes.FP_Quantity) or isinstance(y, nodes.FP_Quantity)
     ):
-        raise FHIRPathError("Cannot " + str(x) + " div " + str(y))
+        raise _arithmetic_type_error("div", x, y)
     # FP-18 SKEPTIC QA-005 (2026-08-18): §6.6.5 div supports Integer and
     # Decimal only; a Quantity operand must signal an execution error, not
     # crash with a raw TypeError from int()/float() coercion.
     if isinstance(x, nodes.FP_Quantity) or isinstance(y, nodes.FP_Quantity):
-        raise FHIRPathError("Cannot " + str(x) + " div " + str(y))
+        raise _arithmetic_type_error("div", x, y)
     if y == 0:
         return []
     if isinstance(x, int) and isinstance(y, int):
@@ -324,11 +405,11 @@ def mod(ctx, x, y):
     if not (util.is_number(x) and util.is_number(y)) and not (
         isinstance(x, nodes.FP_Quantity) or isinstance(y, nodes.FP_Quantity)
     ):
-        raise FHIRPathError("Cannot " + str(x) + " mod " + str(y))
+        raise _arithmetic_type_error("mod", x, y)
     # FP-18 SKEPTIC QA-005 (2026-08-18): §6.6.6 mod supports Integer and
     # Decimal only; Quantity operands must raise FHIRPathError.
     if isinstance(x, nodes.FP_Quantity) or isinstance(y, nodes.FP_Quantity):
-        raise FHIRPathError("Cannot " + str(x) + " mod " + str(y))
+        raise _arithmetic_type_error("mod", x, y)
     if y == 0:
         return []
 
@@ -363,7 +444,7 @@ def plus(ctx, xs_, ys_):
     ys = remove_duplicate_extension(ys_)
 
     if len(xs) != 1 or len(ys) != 1:
-        raise FHIRPathError("Cannot " + str(xs) + " + " + str(ys))
+        raise _arithmetic_type_error("+", xs, ys)
 
     x = util.get_data(util.val_data_converted(xs[0]))
     y = util.get_data(util.val_data_converted(ys[0]))
@@ -402,7 +483,7 @@ def plus(ctx, xs_, ys_):
         if x_ is not None:
             return _temporal_plus(x_, y)
 
-    raise FHIRPathError("Cannot " + str(xs) + " + " + str(ys))
+    raise _arithmetic_type_error("+", xs, ys)
 
 
 def abs(ctx, x):
