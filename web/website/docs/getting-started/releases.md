@@ -310,11 +310,16 @@ something was set aside, and where.
 
 ### Breaking changes
 
-- **A Library whose `relatedArtifact` entries repeat a `label` is now rejected**
-  with `SQLQueryValidationError` (naming the label and both indexes). Earlier
-  versions accepted it and silently let the last view replace the first.
-  Uniqueness is per Library; a nested SQLView may reuse an outer label. If you
-  relied on the old behaviour, give each view its own label.
+- **Labels are unique across the whole plan, and the comparison ignores case.**
+  A Library whose `relatedArtifact` entries repeat a `label` is rejected with
+  `SQLQueryValidationError` (naming the label and both indexes); so is a label
+  that two different Libraries in one dependency graph claim for different
+  resources (naming both Libraries and both canonicals). Earlier versions
+  accepted them and silently let the last view replace the first. A nested
+  SQLView may reuse an outer label only when it names the SAME canonical.
+  Labels compare the way SQL resolves an identifier, so `Pats` and `pats` are
+  one table: give each View and Query its own label, in a distinct spelling.
+  If you relied on the old behaviour, rename one of them.
 
 ### Not in this release
 

@@ -215,9 +215,11 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   CREATE failure; the browser workers wrap duckdb-wasm errors with the same classmethod.
 - Duplicate `relatedArtifact.label` is now `SQLQueryValidationError` (names the label and
   both indexes). Desktop is stricter by design (owner Decision 4): a Library that silently
-  used the last view now fails. Uniqueness is per Library; a nested SQLView may
-  reuse a label ONLY when it names the same canonical — see the QA-03-001 note
-  below.
+  used the last view now fails. Uniqueness is checked per Library AND across the
+  whole plan (the API reference and the release notes say so). A nested SQLView
+  may reuse a label ONLY when it names the same canonical — see the QA-03-001
+  note below — and the comparison folds case, the way the engine resolves
+  identifiers.
 - The package stays stateless on purpose: no memo inside (`grep -nE "memo|cache" runner.py`
   is empty by gate). The browser owns the cache (`web/shared/compose/composeCache.ts`).
 - Post-talk work: unify the OMOP manifest composition path on this planner (plan §5.6).
