@@ -54,7 +54,7 @@ function ensureWorker(): Worker {
           phase: "ready",
           wheelVersion: boot.wheelVersion,
           bootMs: boot.bootMs,
-          compose: boot.capabilities?.compose ?? { ok: false, reason: "the boot response carried no compose capability" },
+          compose: boot.capabilities?.compose ?? { ok: false, reason: "This page is running an older build of the app: reload to load the current one and the Views and Queries will appear." },
         });
       } else {
         emitBoot({ phase: "error", error: boot.error });
