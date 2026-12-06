@@ -35,6 +35,8 @@ import { materializeMeasureReports } from "./lib/measureReports";
 import { extractCqlSymbols } from "./lib/cqlSymbols";
 import { importMadiePackage } from "./lib/madiePackage";
 import { fetchNdjsonResources } from "./lib/remoteDataset";
+import { prefetchComposerSources } from "./lib/prefetchSources";
+import { EMPTY_SOURCE_PREFETCH, type SourcePrefetchState } from "./components/ResultsConsole";
 import { emptyResultReason } from "./lib/emptyResult";
 import { exportMadiePackage } from "./lib/madieExport";
 import {
@@ -3500,6 +3502,45 @@ export default function App() {
     setDatasetSessionEpoch((n) => n + 1);
   }, [dataset]);
   /**
+   * The workspace's DECLARED remote files, loaded when it OPENS (owner batch 9, 2026-12-05: "load declared
+   * remote sources when an example/workspace opens, not on the first node that reads them").
+   *
+   * It waits until the open's own CQL work has settled (`evaluating`/`reportsPending`/`exampleLoading` all
+   * clear): the worker is one thread, and a 27 MB transfer queued ahead of a measure evaluation would put the
+   * load where it must never be. The progress line is the transfer's own (`Downloading … · 12.3 of 27.0 MB`),
+   * each loaded file's measured cost comes back (`precomputed once in n s`), and a failure is a sentence
+   * naming the file — never silence. The first node that reads a file finds this session's table and says
+   * `reused`, because the worker dedupes the load by file (in flight OR already held).
+   */
+  const [sourcePrefetch, setSourcePrefetch] = useState<SourcePrefetchState>(EMPTY_SOURCE_PREFETCH);
+  const prefetchedSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    const doc = canvasDocument(canvasOf(viewDefs) ?? null);
+    const declared = doc?.sources ?? [];
+    if (declared.length === 0) {
+      // An example with nothing declared changes nothing: no block, no line, no request.
+      if (prefetchedSessionRef.current !== null) {
+        prefetchedSessionRef.current = null;
+        setSourcePrefetch(EMPTY_SOURCE_PREFETCH);
+      }
+      return;
+    }
+    if (evaluating || reportsPending || exampleLoading) return;
+    const session = String(datasetSessionEpoch);
+    const key = `${session}|${declared.map((s) => `${s.url}|${s.release}|${s.md5}`).join(",")}`;
+    if (prefetchedSessionRef.current === key) return;
+    prefetchedSessionRef.current = key;
+    setSourcePrefetch({ progress: null, sources: [], error: null, done: false });
+    void prefetchComposerSources({
+      sources: declared,
+      remoteSession: session,
+      // The transfer's own line, on the request's id — the same channel a run's download uses.
+      request: (msg) => workerRequest(msg, (p) => setSourcePrefetch((s) => (s.done ? s : { ...s, progress: p.text ?? null }))),
+    })
+      .then((sources) => setSourcePrefetch({ progress: null, sources, error: null, done: true }))
+      .catch((e: unknown) => setSourcePrefetch({ progress: null, sources: [], error: e instanceof Error ? e.message : String(e), done: true }));
+  }, [viewDefs, datasetSessionEpoch, evaluating, reportsPending, exampleLoading]);
+  /**
    * Why the open node's table is empty (owner, 2026-12-04: "im getting 0 rows from any of the omop
    * views/queries" — and the app said nothing). Derived from the loaded dataset's resource-type counts and
    * the resource types the node reads, never from SQL text; null for a row-bearing run and for a FAILED one
@@ -4696,6 +4737,7 @@ export default function App() {
           : composeRun
       }
       emptyReason={emptyNodeReason}
+      sourcePrefetch={sourcePrefetch}
       lastRunKind={consoleKind}
       vdResource={consoleVdResource}
       verifyCompare={verifyCompare}

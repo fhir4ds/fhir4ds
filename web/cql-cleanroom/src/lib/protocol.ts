@@ -12,7 +12,7 @@
 // Envelope shapes (mirror of Python envelopes.py)
 // ---------------------------------------------------------------------------
 
-import type { ComposeDocument } from "../../../shared/compose/composeDocument";
+import type { ComposeDocument, ComposeRemoteSource } from "../../../shared/compose/composeDocument";
 import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
 import { composeTargetOfNode, readNodeTarget, type ComposeTarget, type NodeTarget } from "../../../shared/compose/composeSteps";
 export const ENVELOPE_SCHEMA = 1;
@@ -450,6 +450,17 @@ export type WorkerRequest =
        * data changes). The worker drops the tables holding remote files when it changes, so one
        * workspace's copy of a remote source never answers another's question (owner, 2026-12-04).
        */
+      remote_session?: string | null;
+    }
+  | {
+      /**
+       * Load this workspace's DECLARED remote files NOW, when it opens (owner batch 9, 2026-12-05), so the
+       * first node that reads one does not pay the transfer. Same verification, cache and session table as a
+       * run's own load — and the same `remote_session`, so the run finds the table and reuses it.
+       */
+      id: number;
+      type: "compose_prefetch_sources";
+      sources: ComposeRemoteSource[];
       remote_session?: string | null;
     };
 

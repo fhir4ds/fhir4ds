@@ -156,14 +156,18 @@ export function sessionTableLine(table: { label: string; status: string; rows: n
  * cache (unavailable, damaged entry dropped, write refused) so a cache that merely did not work is never
  * invisible.
  */
-export function remoteSourceLine(source: { labels: string[]; release: string; size_bytes: number; status: string; origin?: "cache" | "network"; note?: string }): string {
+export function remoteSourceLine(source: { labels: string[]; release: string; size_bytes: number; status: string; origin?: "cache" | "network"; note?: string; ms?: number }): string {
   const what = `${source.labels.join(", ")} (${source.release}, ${fileSize(source.size_bytes)})`;
+  // Owner batch 9 (2026-12-05): a file loaded when the workspace OPENED states what that load cost, in the
+  // same words a held session table uses (`precomputed once in N s`). A run's own line has no `ms` and is
+  // unchanged.
+  const took = typeof source.ms === "number" && Number.isFinite(source.ms) ? ` — precomputed once in ${(source.ms / 1000).toFixed(1)} s` : "";
   const line =
     source.status === "reused"
       ? `Loaded remote source ${what} — reused for this session`
       : source.origin === "cache"
-        ? `Loaded remote source ${what} — from cache (verified against the pin), and later runs of this session reuse it`
-        : `Loaded remote source ${what} — from network (verified against the pin), and later runs of this session reuse it`;
+        ? `Loaded remote source ${what} — from cache (verified against the pin)${took}, and later runs of this session reuse it`
+        : `Loaded remote source ${what} — from network (verified against the pin)${took}, and later runs of this session reuse it`;
   return source.note ? `${line} · ${source.note}` : line;
 }
 

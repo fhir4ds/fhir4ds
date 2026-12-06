@@ -43,7 +43,7 @@ import { composeNodeDependencies, composeNodeLibrary, validateComposeDocument, t
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
-import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget } from "../../../shared/compose/composeSteps";
+import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget, type RemoteSourceReport } from "../../../shared/compose/composeSteps";
 import { readNodeTarget } from "../lib/protocol";
 import { COMPOSE_REPORTS_TABLE, DATASET_TABLE, MISSING_REPORTS_CODE, MISSING_REPORTS_SENTENCE, NODE_ROW_CAP, composeSourcePlan } from "../lib/composeRun";
 
@@ -282,6 +282,14 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
         (text) => self.postMessage({ id: msg.id, type: "compose_progress", text } satisfies ComposeProgressMessage),
       );
       return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
+    }
+    case "compose_prefetch_sources": {
+      // The declared files are loaded when the workspace OPENS, not by the first node that reads them
+      // (owner batch 9, 2026-12-05). Same transfer/progress channel as a run's, on this request's id.
+      const prefetched = await prefetchRemoteSources(msg.sources ?? [], msg.remote_session ?? null, (text) =>
+        self.postMessage({ id: msg.id, type: "compose_progress", text } satisfies ComposeProgressMessage),
+      );
+      return { id: msg.id, type: msg.type, ok: true, sources: JSON.stringify(prefetched) } as WorkerResponse;
     }
     case "evaluate_snippet":
       // Console selection run: append the snippet as a hidden define,
@@ -805,7 +813,29 @@ export function remoteSourceTableName(url: string): string {
   return `__cr_remote_${base}_${hash.toString(16)}`;
 }
 
-/** Pinned tables are this session's; another session's are dropped before the run reads anything. */
+/**
+ * This session's copies are DROPPED when the session changes (the workspace or its data changed), so one
+ * workspace's remote file or held table never answers another's question. Used by the run path and by the
+ * eager prefetch (owner batch 9), which must land in the SAME session the first run will use.
+ */
+async function adoptRemoteSession(remoteSession: string | null): Promise<void> {
+  if (remoteSourceSession === remoteSession) return;
+  await dropRemoteSourceTables();
+  await dropSessionViewTables();
+  remoteSourceSession = remoteSession;
+}
+
+/**
+ * One load per declared file, shared by every caller that wants it (owner batch 9, 2026-12-05).
+ *
+ * The file is loaded when the workspace OPENS, by the app's own prefetch request, and the first node that
+ * reads it arrives while that load may still be in flight. Without this map the run would download the same
+ * 27 MB a second time (two `fetch`es, two verifications, two tables) — the duplicate load the owner's batch-7
+ * doctrine forbids. A joiner awaits the SAME promise and reports the table as reused, because it did none of
+ * the work.
+ */
+const remoteSourceInflight = new Map<string, Promise<{ table: string; status: "materialised"; rows: number; origin: RemoteSourceOrigin; notes: string[] }>>();
+
 async function dropRemoteSourceTables(): Promise<void> {
   if (remoteSourceTables.size === 0) return;
   await initDuckDB();
@@ -1037,6 +1067,30 @@ async function materialiseRemoteSource(
   const key = `${source.url}|${source.release}|${source.md5}`;
   const known = remoteSourceTables.get(key);
   if (known) return { table: known.table, status: "reused", rows: known.rows, origin: known.origin, notes: known.notes };
+  // A load already in flight for this file (the workspace's own prefetch, usually) is JOINED, never
+  // repeated: one download, one verification, one table (owner batch 9). The joiner did no work, so it
+  // reports the table as reused.
+  const running = remoteSourceInflight.get(key);
+  if (running) return { ...(await running), status: "reused" };
+  const load = createRemoteSourceTable(source, progress);
+  remoteSourceInflight.set(key, load);
+  try {
+    return await load;
+  } finally {
+    remoteSourceInflight.delete(key);
+  }
+}
+
+/**
+ * Download, verify, cache and load ONE declared remote file into this session's table. The bytes never reach
+ * the engine as a URL: they are registered under a name of our choosing, read once into a table, and the
+ * registered file is released (the table owns the data).
+ */
+async function createRemoteSourceTable(
+  source: ComposeRemoteSource,
+  progress?: (text: string | null) => void,
+): Promise<{ table: string; status: "materialised"; rows: number; origin: RemoteSourceOrigin; notes: string[] }> {
+  const key = `${source.url}|${source.release}|${source.md5}`;
   await initDuckDB();
   const name = source.used_by[0] ?? source.url.split("/").pop() ?? "the remote source";
   let loaded: Awaited<ReturnType<typeof loadRemoteSource>>;
@@ -1078,6 +1132,51 @@ async function materialiseRemoteSource(
   const rows = Number(row?.n ?? source.row_count);
   remoteSourceTables.set(key, { table, rows, origin: loaded.origin, notes: loaded.notes });
   return { table, status: "materialised", rows, origin: loaded.origin, notes: loaded.notes };
+}
+
+/**
+ * The workspace's declared remote files, loaded ONCE when it OPENS (owner batch 9, 2026-12-05: "load
+ * declared remote sources when an example/workspace opens, not on the first node that reads them").
+ *
+ * It is the SAME work a run does when it reaches a declared file — download, verify against the pin, cache,
+ * create the session's table — and it lands in the SAME session (`adoptRemoteSession`), so the first node that
+ * reads the file finds the table and reports it `reused`. The line the app shows while this happens is the
+ * transfer's own progress (`Downloading omop_conceptmap · 12.3 of 27.0 MB`), and each file's measured cost
+ * travels back so the app can say what the load cost (`precomputed once in n s`).
+ */
+async function prefetchRemoteSources(
+  sources: ComposeRemoteSource[],
+  remoteSession: string | null,
+  progress?: (text: string | null) => void,
+): Promise<RemoteSourceReport[]> {
+  await adoptRemoteSession(remoteSession);
+  const report: RemoteSourceReport[] = [];
+  for (const source of sources) {
+    const started = performance.now();
+    let held: Awaited<ReturnType<typeof materialiseRemoteSource>>;
+    try {
+      held = await materialiseRemoteSource(source, progress);
+    } catch (err) {
+      // Louder than a run's failure could be: this one happens with no run to attach it to, so the app must
+      // say WHICH file failed and why. Nothing is retried silently and no table is left half-built.
+      const who = source.used_by.length > 0 ? source.used_by.join(", ") : source.url;
+      throw new Error(`${who} could not be loaded when the workspace opened: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const ms = held.status === "materialised" ? Math.round(performance.now() - started) : undefined;
+    report.push({
+      url: source.url,
+      table: held.table,
+      status: held.status,
+      origin: held.origin,
+      note: held.notes.length > 0 ? held.notes.join("; ") : undefined,
+      release: source.release,
+      size_bytes: source.size_bytes,
+      rows: held.rows,
+      labels: source.used_by,
+      ms,
+    });
+  }
+  return report;
 }
 
 /**
@@ -1146,11 +1245,7 @@ async function composeAndRun(
 
   await waitForBoot();
   // A DIFFERENT session (the workspace or its data changed) never reads the previous one's copies.
-  if (remoteSourceSession !== remoteSession) {
-    await dropRemoteSourceTables();
-    await dropSessionViewTables();
-    remoteSourceSession = remoteSession;
-  }
+  await adoptRemoteSession(remoteSession);
   const provenance = requested.provenance;
   // An evaluation's provenance means its reports are the array it produced
   // (readMeasureReportsRequest); nothing is staged when none is needed.

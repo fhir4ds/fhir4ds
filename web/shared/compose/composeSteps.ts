@@ -216,6 +216,12 @@ export interface RemoteSourceReport {
   rows: number;
   /** The nodes whose SQL of this run reads it. */
   labels: string[];
+  /**
+   * How long creating this session's table took, when the app measured it (owner batch 9, 2026-12-05: a
+   * declared remote file is loaded when the workspace OPENS, not by the first node that reads it, and the line
+   * says what that cost). Absent for a run that reused the session's table.
+   */
+  ms?: number;
 }
 
 /** What `StepInput.remote` needs of the app: the document's declaration, and a table per source. */

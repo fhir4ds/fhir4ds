@@ -22,6 +22,8 @@ import type { RunEntry } from "../state/workspace";
 import { formatRunTimestamp } from "../lib/runHistory";
 import { ComposeNotice, HowItRan, ResultsTable, SqlView, type RunEnvelope } from "@fhir4ds/compose-ui";
 import { authoredSqlOf, sqlDocumentForms, sqlForms, type SqlForms } from "../../../shared/compose/sqlForms";
+import { remoteSourceLine } from "../../../shared/compose/composeReport";
+import type { RemoteSourceReport } from "../../../shared/compose/composeSteps";
 import { pendingOf, staleSqlSentence } from "../../../shared/compose/composeStatus";
 
 /**
@@ -61,6 +63,22 @@ export type ConsoleTab =
   | "compare";
 export type ConsoleContext = "library" | "measure" | "view" | "tests";
 export type ConsolePlacement = "bottom" | "right";
+
+/**
+ * The workspace's declared remote files, as the OPEN loaded them (owner batch 9, 2026-12-05). `progress` is
+ * the transfer's own line while it happens; `sources` are the loaded files (each line names the file, its
+ * release, its size, where the bytes came from and what the load cost); `error` is a load that failed, with
+ * the file named. Absent state (`EMPTY_SOURCE_PREFETCH`) renders nothing at all.
+ */
+export interface SourcePrefetchState {
+  progress: string | null;
+  sources: RemoteSourceReport[];
+  error: string | null;
+  done: boolean;
+}
+
+/** Nothing declared, nothing loading, nothing to say. */
+export const EMPTY_SOURCE_PREFETCH: SourcePrefetchState = { progress: null, sources: [], error: null, done: false };
 
 /**
  * R30: the SQL that produced a node run's rows — the statements Generate produced
@@ -143,10 +161,17 @@ export function ResultsConsole({
   lastRunKind = "cql",
   vdResource = null,
   emptyReason = null,
+  sourcePrefetch = EMPTY_SOURCE_PREFETCH,
 }: {
   /** S33: true while an evaluation is executing — the Results empty state
    *  shows a spinner instead of the static hint. */
   evaluating?: boolean;
+  /**
+   * The workspace's declared remote files, as the OPEN loaded them (owner batch 9, 2026-12-05). Rendered
+   * above the results: the transfer's line while it happens, then one line per loaded file naming it, its
+   * release, its size, where the bytes came from and what the load cost. Absent state renders nothing.
+   */
+  sourcePrefetch?: SourcePrefetchState;
   libraries: LibraryText[];
   main: LibraryText;
   dataset: DatasetSpec | null;
@@ -503,6 +528,37 @@ export function ResultsConsole({
         hidden={activeTab !== "results"}
         data-testid="console-panel-results"
       >
+        {/* Owner batch 9 (2026-12-05): the workspace's declared remote files are loaded when it OPENS, and
+            this says so — the transfer's line while it happens (the same element a run's transfer uses),
+            then one line per loaded file. A failure names the file instead of vanishing. Nothing renders
+            when the workspace declares nothing. */}
+        {sourcePrefetch.progress || sourcePrefetch.error || sourcePrefetch.sources.length > 0 ? (
+          <div className="console-source-prefetch" data-testid="compose-source-prefetch" data-done={String(sourcePrefetch.done)}>
+            {sourcePrefetch.progress ? (
+              <div className="console-source-prefetch-transfer" data-testid="compose-source-prefetch-progress">
+                <Spinner label="loading the workspace's remote source" />
+                <span className="compose-download-progress">{sourcePrefetch.progress}</span>
+              </div>
+            ) : null}
+            {sourcePrefetch.error ? (
+              <p className="pane-error" data-testid="compose-source-prefetch-error">
+                {sourcePrefetch.error}
+              </p>
+            ) : null}
+            {sourcePrefetch.sources.map((source) => (
+              <div
+                className="compose-remote-source"
+                data-testid="compose-source-prefetch-line"
+                data-status={source.status}
+                data-origin={source.origin ?? ""}
+                data-url={source.url}
+                key={source.url}
+              >
+                {remoteSourceLine(source)}
+              </div>
+            ))}
+          </div>
+        ) : null}
         {/* R30: a View or Query run — the shared composer chrome, in the console. */}
         {showingNode ? (
           <div className="console-node-results" data-testid="console-node-results">

@@ -771,3 +771,55 @@ test("the SQL tab shows the EXECUTED statement — the session table, never the 
   await page.getByTestId("console-tab-sql").click();
   await expect(page.getByTestId("sql-view-forms")).toHaveCount(0);
 });
+
+/**
+ * Owner batch 9 (2026-12-05): "load declared remote sources when an example/workspace opens, not on the
+ * first node that reads them … so the first node run is not the one paying for it. Keep: once per session,
+ * the built-table cache, verification, the loud failure naming the file, and NO duplicate load when the
+ * first run then executes. … Measure the example's open time before/after and the first node run's time
+ * before/after."
+ *
+ * The promise pinned here: the file is loaded while the workspace OPENS (its own line, with its own cost),
+ * exactly ONE transfer happens for the whole session, and a node run afterwards costs ZERO parquet requests
+ * and says the session's copy was reused.
+ */
+test("the example loads its declared source when it OPENS, and a node run afterwards transfers nothing (owner batch 9)", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await relayTerminologyMap(page);
+  const requested: string[] = [];
+  parquetRequests(page, requested);
+  const started = Date.now();
+  await openExample(page);
+  // The load is the OPEN's own work: its line is on screen before any node has been asked for a second time.
+  const prefetch = page.getByTestId("compose-source-prefetch");
+  await expect(prefetch).toBeVisible({ timeout: STEP_TIMEOUT });
+  const loaded = page.getByTestId("compose-source-prefetch-line");
+  await expect(loaded).toHaveCount(1, { timeout: STEP_TIMEOUT });
+  const loadLine = (await loaded.textContent()) ?? "";
+  const loadMs = Date.now() - started;
+  expect(loadLine).toContain("omop_conceptmap");
+  expect(loadLine).toContain(PIN.release);
+  expect(loadLine).toMatch(/from (network|cache) \(verified against the pin\)/);
+  // The load states what it cost when THIS session built the table (`precomputed once in n s`).
+  if (/from (network|cache)/.test(loadLine) && !/reused for this session/.test(loadLine)) {
+    expect(loadLine).toMatch(/precomputed once in \d+\.\d s/);
+  }
+  // Exactly ONE transfer for the whole session — the run that reads the file first never downloads it again.
+  expect(requested).toEqual([PIN.file_url]);
+
+  // The first node run after the open: no transfer at all, and the run says the session's copy was reused.
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
+  expect(requested.length).toBe(1);
+  const runStarted = Date.now();
+  expect(await runNode(page, "query", "person")).toBe("ok");
+  const runMs = Date.now() - runStarted;
+  expect(requested.length).toBe(1);
+  const [source] = await sourceLines(page);
+  expect(source).toContain("reused for this session");
+
+  test.info().annotations.push({
+    type: "timing",
+    description: `open → declared source loaded ${(loadMs / 1000).toFixed(1)} s (${requested.length} parquet request); first node ${DEFAULT_NODE} and person after the load: ${runMs} ms, 0 parquet requests`,
+  });
+});

@@ -136,6 +136,14 @@ body { margin: 0; }
 /* Owner batch 8 (2026-12-05): an empty result is ONE muted line where the table would be — never a
    dashed/bordered box. Same vocabulary in every section (see lib/emptyResult.ts). */
 .results-empty { color: #8aa0b8; font-size: 12px; padding: 8px 2px; margin: 0; border: none; }
+/* Owner batch 9 (2026-12-05): the workspace's declared remote files are loaded when it OPENS, so the
+   console says so above the results — the transfer's own line while it happens (`.compose-download-progress`
+   is the shared element), then one quiet mono line per loaded file. */
+.console-source-prefetch { margin: 0 0 8px; }
+.console-source-prefetch-transfer { display: flex; align-items: center; gap: 8px; min-height: 16px; }
+.console-source-prefetch .compose-remote-source {
+  font-family: ui-monospace, "Cascadia Code", monospace; font-size: 11px; color: #8aa0b8; padding: 2px 0;
+}
 .results-table { min-width: max-content; }
 .table-pager {
   display: flex; align-items: center; gap: 10px;
