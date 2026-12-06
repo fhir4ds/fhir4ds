@@ -185,6 +185,34 @@ export function quoteIdentifier(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
+/**
+ * The plan's views in the order the engine can APPLY them (QA-06-004).
+ *
+ * `planViews` arrives in DOCUMENT order — a cached run rebuilds it block by block over
+ * `relatedArtifact`, and that is the order `plan_sqlquery_parts` answers in. But `CREATE OR REPLACE VIEW`
+ * binds its body immediately, so a view whose `joins[].view` target is declared AFTER it cannot be
+ * created in that order: the same two nodes, picked in the other order, raised `CatalogException: Table
+ * with name lk0 does not exist` and the document was unusable. The planner ranks each view by the order
+ * the document's own join edges require (`create_order`, a stable topological sort: a target before its
+ * consumer, unrelated nodes untouched), and this applies that rank.
+ *
+ * The sort is STABLE, so a node's views keep their block order and stay contiguous; a plan with no rank
+ * (a planner older than the field) keeps the order it answered in.
+ */
+function inCreationOrder(
+  views: Array<{ view: PlannedViewJson; blockKey: string | null }>,
+): Array<{ view: PlannedViewJson; blockKey: string | null }> {
+  if (!views.some(({ view }) => typeof view.create_order === "number")) return views;
+  return views
+    .map((entry, position) => ({ entry, position }))
+    .sort((a, b) => {
+      const left = typeof a.entry.view.create_order === "number" ? a.entry.view.create_order : a.position;
+      const right = typeof b.entry.view.create_order === "number" ? b.entry.view.create_order : b.position;
+      return left - right || a.position - b.position;
+    })
+    .map(({ entry }) => entry);
+}
+
 export interface ComposeStepsEnvelope {
   schema: 1;
   ok: boolean;
@@ -400,6 +428,8 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
 
   const keys = computeKeys(library, deps, tables, namespace);
   const entryLabels = entries.map((e) => String(e?.label));
+  /** The plan's row bound for a join-bearing view (QA-06-003); null when the plan carries none. */
+  let maxViewRows: number | null = null;
 
   const viewTarget = target.kind === "view" ? target : null;
   try {
@@ -417,6 +447,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         } else {
           const planned: PartsPlan = await planner.parts([viewTarget.index], artifacts);
           envelope.cache.planner_calls += 1;
+          maxViewRows = planned.max_view_rows ?? null;
           cache.putBlock(key, planned.views);
           block = cache.getBlock(key)!;
           envelope.cache.mode = "full";
@@ -430,6 +461,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         generate.regenerated = [label];
         const planned: PartsPlan = await planner.parts([viewTarget.index], artifacts);
         envelope.cache.planner_calls += 1;
+        maxViewRows = planned.max_view_rows ?? null;
         planViews = planned.views.map((view) => ({ view, blockKey: null }));
       }
       if (planViews.filter(({ view }) => view.label === label).length !== 1) {
@@ -446,6 +478,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         if (!cachedQuery) parts.push("query");
         planned = await planner.parts(parts, artifacts);
         envelope.cache.planner_calls += 1;
+        maxViewRows = planned.max_view_rows ?? null;
         // Group the fresh views per block (they arrive contiguous, in request order).
         const fresh = stale.map((i) => ({ key: keys.blockKeys[i], views: [] as PlannedViewJson[] }));
         const byIndex = new Map(stale.map((i, position) => [i, fresh[position]] as const));
@@ -491,6 +524,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
       generate.regenerated = entryLabels;
       const full: FullPlan = await planner.full(artifacts);
       envelope.cache.planner_calls += 1;
+      maxViewRows = full.max_view_rows ?? null;
       planViews = full.views.map((view) => ({ view, blockKey: null }));
       querySql = full.sql;
       queryLint = full.lint;
@@ -503,6 +537,10 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     envelope.diagnostics.push(plannerDiag(failure.diagnostic, "the planner failed"));
     return envelope;
   }
+
+  // Apply order, not document order: a view whose join target is declared after it can only be created
+  // once that target exists (QA-06-004). Stable, so every node keeps its block order.
+  planViews = inCreationOrder(planViews);
 
   generate.status = "ok";
   generate.views = planViews.map(({ view }) => ({ label: view.label, resource: view.resource, create_sql: view.create_sql }));
@@ -654,6 +692,33 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     return readsConceptMap(sql) && translationIdentity !== null ? `${base}\u0000concept-map:${translationIdentity}` : base;
   };
   const sessionTables: SessionTableViewReport[] = [];
+  /**
+   * Refuse a view whose join multiplied it past the plan's bound (QA-06-003).
+   *
+   * A non-unique `joins[].view` key makes every row of the view match several target rows — correct
+   * relational semantics — and composing a few such views used to end in the engine's
+   * `OutOfMemoryException: Failed to allocate block`, which names no node, no join and no cause, after
+   * a minute of work. `CREATE VIEW` is lazy, so nothing bounds the product until something reads it;
+   * the planner therefore hands each JOIN-BEARING view a BOUNDED row count (it stops at the bound, so
+   * the check is cheap) and the bound itself, and the run stops here instead — with the view, its join
+   * targets, the rows it saw and the cap all named.
+   */
+  const assertRowBound = async (view: PlannedViewJson): Promise<void> => {
+    const limit = maxViewRows;
+    const targets = view.join_targets ?? [];
+    if (limit === null || targets.length === 0 || !view.row_count_sql) return;
+    const result = await engine.query(view.row_count_sql);
+    const seen = Number((result.rows[0] as Record<string, unknown> | undefined)?.["rows"] ?? 0);
+    if (seen <= limit) return;
+    throw new Error(
+      `"${view.label}" produced more than ${limit.toLocaleString()} rows (the check stops counting at ` +
+        `${(limit + 1).toLocaleString()}) after joining ${targets.map((target) => `"${target}"`).join(", ")}: ` +
+        `a join whose ON key is not unique multiplies every row of the view by the number of rows its ` +
+        `target holds for that key, and composing a few such views exhausts the engine instead of ` +
+        `answering. Make the join key unique, or raise the planner's max_view_rows if the multiplication ` +
+        `is what the view is for.`,
+    );
+  };
   for (const [position, { view, blockKey }] of planViews.entries()) {
     const createSql = view.create_sql;
     // A session-stable dependency is HELD as a table once (the app decides from its session key and
@@ -736,6 +801,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     }
     try {
       await engine.exec(createSql);
+      await assertRowBound(view);
       const columns = await engine.probeColumns(view.columns_sql);
       cache.engineSet(view.label, { blockKey, compositionId: composition_id, dropSql: view.drop_sql, createSql });
       create.created.push({ label: view.label, columns });
