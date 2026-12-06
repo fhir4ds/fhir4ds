@@ -9231,15 +9231,76 @@ class OperatorsMixin:
             result: SQLExpression = SQLLiteral(value=False)
         else:
             result = self._and_all([
-                self.translate(
-                    BinaryExpression(operator="~", left=left_item, right=right_item),
-                    usage=ExprUsage.BOOLEAN,
-                )
+                self._synthetic_element_equivalence(left_item, right_item)
                 for left_item, right_item in zip(expr.left.elements, expr.right.elements)
             ])
         if is_negated:
             return SQLUnaryOp(operator="NOT", operand=result)
         return result
+
+    def _synthetic_element_equivalence(self, left_item: object, right_item: object) -> SQLExpression:
+        """Element-wise ``~`` the translator synthesises for a list or tuple operand.
+
+        Not an authored call: its operands take their type from the enclosing literal
+        (``{1, 3, 5, null} !~ {...}`` — official EquivalentDateTimeTrue /
+        NotEquivalentWithNullIsFalse), so the authored-call signature check is skipped.
+        """
+        comparison = BinaryExpression(operator="~", left=left_item, right=right_item)
+        comparison._synthetic_element_comparison = True
+        return self.translate(comparison, usage=ExprUsage.BOOLEAN)
+
+    def _untyped_null_literal(self, node: object) -> bool:
+        """True for the ``null`` literal with no declared or cast type."""
+        return isinstance(node, Literal) and node.value is None and not getattr(node, "type", None)
+
+    def _raise_unresolved_equivalence(self, expr: BinaryExpression, left_sig: str, right_sig: str) -> None:
+        """Reject an equivalence call that matches no declared signature.
+
+        CQL 1.5.3 Appendix B declares ``Equivalent<T>(left T, right T) Boolean`` and
+        ``NotEquivalent<T>`` likewise. When both operand types are statically known and
+        no ``T`` satisfies the signature the call does not resolve; the reference
+        engine (and the official fixtures, ``invalid="true"`` / ``"semantic"``) report
+        that at translation time. The message is the reference engine's own.
+        """
+        operator_name = "NotEquivalent" if expr.operator == "!~" else "Equivalent"
+        raise TranslationError(
+            f"Could not resolve call to operator {operator_name} with signature "
+            f"({left_sig}, {right_sig})."
+        )
+
+    def _tuple_signature(self, tuple_expr: TupleExpression) -> str:
+        def _system_name(value_ast: object) -> str:
+            inferred = self._infer_static_cql_type_for_logical_operand(value_ast) or "Any"
+            return inferred if "." in inferred else f"System.{inferred}"
+
+        # Rendered as the reference engine prints it: `tuple{Id:System.Integer,Name:System.String}`.
+        elements = ",".join(
+            f"{element.name}:{_system_name(element.type)}" for element in tuple_expr.elements
+        )
+        return f"tuple{{{elements}}}"
+
+    def _validate_equivalence_signature(self, expr: BinaryExpression) -> None:
+        """Static signature check for ``~`` / ``!~``; no-op unless BOTH types are known
+        and the call is definitely unresolvable (WP-53)."""
+        synthetic = bool(getattr(expr, "_synthetic_element_comparison", False))
+        if (
+            not synthetic
+            and self._untyped_null_literal(expr.left)
+            and self._untyped_null_literal(expr.right)
+        ):
+            # Nothing to infer T from -> the reference engine's semantic error.
+            self._raise_unresolved_equivalence(expr, "null", "null")
+        left_tuple, _ = self._resolve_tuple_equivalence_operand(expr.left)
+        right_tuple, _ = self._resolve_tuple_equivalence_operand(expr.right)
+        if left_tuple is None or right_tuple is None:
+            return
+        left_names = {element.name for element in left_tuple.elements}
+        right_names = {element.name for element in right_tuple.elements}
+        if left_names != right_names:
+            # 9.6 Equivalent: tuples are equivalent iff they are "of the same type".
+            self._raise_unresolved_equivalence(
+                expr, self._tuple_signature(left_tuple), self._tuple_signature(right_tuple)
+            )
 
     def _resolve_tuple_equivalence_operand(self, node):
         """Resolve a TupleExpression operand directly or through a define alias.
@@ -9265,16 +9326,12 @@ class OperatorsMixin:
             return None
         left_elems = {element.name: element.type for element in left_tuple.elements}
         right_elems = {element.name: element.type for element in right_tuple.elements}
-        if set(left_elems) != set(right_elems):
-            result: SQLExpression = SQLLiteral(value=False)
-        else:
-            result = self._and_all([
-                self.translate(
-                    BinaryExpression(operator="~", left=left_elems[name], right=right_elems[name]),
-                    usage=ExprUsage.BOOLEAN,
-                )
-                for name in sorted(left_elems)
-            ])
+        # Differing element sets no longer reach here: _validate_equivalence_signature
+        # rejects them (WP-53).
+        result = self._and_all([
+            self._synthetic_element_equivalence(left_elems[name], right_elems[name])
+            for name in sorted(left_elems)
+        ])
         # Alias operands carry runtime-null possibility. Per CQL §9
         # Equivalent: null ~ null -> true; null ~ value -> false (never
         # null). Literal-vs-literal cannot be null, so the wrap is only
@@ -9654,6 +9711,8 @@ class OperatorsMixin:
     def _translate_equivalence_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""
         is_negated = operator == "!~"
+
+        self._validate_equivalence_signature(expr)
 
         left_is_interval = self._is_fhir_interval_expression(left)
         right_is_interval = self._is_fhir_interval_expression(right)

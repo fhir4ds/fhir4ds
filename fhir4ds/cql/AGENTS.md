@@ -8770,9 +8770,21 @@ prints the composition under the summary, e.g. `7 failing cell(s): 3 fixture ass
 names: the classes come from the fixture's own declarations. A cell with NO fixture-level
 explanation prints a WARNING and fails
 `test_cql_corpus_gate_integrity::test_the_shipped_corpus_has_no_unexplained_failing_cell`, so a
-regression cannot hide inside the rate. Current 7 = **4 pre-2.0 + 3 static-error**, 0 unexplained;
-the per-cell table is in `official/CQL_TESTS_README.md`. Both groups are owned for 0.0.28:
-**FHIR4-134** (static type check on operator resolution, 2036 → 2039) and **FHIR4-135**
+regression cannot hide inside the rate. Current 4 = **4 pre-2.0**, 0 unexplained; the per-cell
+table is in `official/CQL_TESTS_README.md`. **The 3 static-error cells are FIXED (WP-53, formerly
+FHIR4-134, 2026-12-05; gate 2036 → 2039):** `_validate_equivalence_signature` in
+`expressions/_operators.py` raises a typed `TranslationError` ("Could not resolve call to operator
+… with signature (…)", the reference engine's message) for `~` / `!~` when BOTH operand types are
+statically known and no `T` satisfies `Equivalent<T>(T, T)`: two tuple literals (or define aliases
+of one) with different element sets (CQL 1.5.3 §9.6 "of the same type"), and an AUTHORED untyped
+`null ~ null`. DOCTRINE: the element comparisons the translator synthesises for list/tuple literals
+are not authored calls — `{1, 3, 5, null} !~ {1, 3, 5, null}` takes its type from the enclosing
+literal (official NotEquivalentWithNullIsFalse) and must keep evaluating; they are marked
+`_synthetic_element_comparison`. Unknown / `Any` / dynamic operands are never rejected. `=` / `!=`
+on tuples with differing element sets are deliberately unchanged (no fixture, no corpus evidence).
+Evidence at the fix: 121-measure population-SQL digest base vs fix 0 changed, DQM 47/47 + 74/74.
+Pinned by `fhir4ds/cql/tests/unit/test_wp53_equivalence_static_signature.py`. The remaining group is
+**FHIR4-135**
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |

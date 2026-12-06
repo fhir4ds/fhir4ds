@@ -67,13 +67,10 @@
       "kind": "DESKTOP_DEFECT",
       "suite": "cql",
       "target": [
-        "CqlComparisonOperatorsTest.xml::EquivTupleJohnJohnFalse",
-        "CqlComparisonOperatorsTest.xml::EquivTupleJohnJohnFalse2",
-        "CqlComparisonOperatorsTest.xml::NotEquivalentNullNull",
         "CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval",
         "CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2"
       ],
-      "reason": "Fail on BOTH surfaces against the official corpus (first seen at f724ee4, re-triaged at 0a8f7d3): desktop conformance defects, not parity gaps. In flight with the fhir4ds test fixes (Joel, 2026-11-24). CoalesceMoreThanFiveArgs left this list when FHIR4-44 made it a translation error.",
+      "reason": "Fail on BOTH surfaces against the official corpus (first seen at f724ee4, re-triaged at 0a8f7d3): desktop conformance defects, not parity gaps. In flight with the fhir4ds test fixes (Joel, 2026-11-24). CoalesceMoreThanFiveArgs left this list when FHIR4-44 made it a translation error. The three ~ / !~ signature cells left this list when WP-53 made them translation errors.",
       "owner": "fhir4ds lane",
       "since": "2026-11-24",
       "expires": "2026-12-24"
