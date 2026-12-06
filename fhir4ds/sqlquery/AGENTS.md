@@ -38,9 +38,10 @@
   Other dialects raise `UnsupportedDialectError` at execution time.
   SQLView profile forbids `parameter 0..0`; the parser rejects SQLView
   JSON carrying parameters before the runner sees them. Parameter
-  values are validated light-touch in `runner._coerce` (typed
-  `SQLQueryTypeError` for clearly incompatible types like str→integer);
-  DuckDB's prepared-statement binding handles the actual coercion.
+  values are validated and CAST in `runner._coerce` — every declared type is
+  applied, not just the numeric/temporal ones (see the v0.0.28 entry below);
+  a value the declared type cannot hold is a typed `SQLQueryTypeError` naming
+  the parameter, its declared type and the Library.
   28 unit + integration tests in `tests/test_smoke.py` and
   `tests/test_integration.py`. Post-implementation:
   viewdef+fhirpath+sqlquery 2710/2710.
@@ -233,14 +234,26 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   `label -> (canonical, owning library)` map across the whole plan and raises
   `SQLQueryValidationError` naming both libraries and both canonicals. The same
   label on the SAME canonical is allowed (idempotent, identical body).
+  Labels compare through `viewdef.utils.fold_sql_identifier` (ASCII
+  lower-case), because the engine folds identifiers: `Pats` and `pats` are ONE
+  relation (v0.0.28 QA-09-001), so the collision check, the per-Library
+  uniqueness rule and the composer's own map all fold. Parameter names fold the
+  same way — a name IS a DuckDB named-parameter token, and `p`/`P` are one
+  token (QA-09-002).
   Order note: the cycle check runs BEFORE the collision check, because a ring's
   labels point back into the ring and would otherwise present as a collision
   (`test_a_cycle_in_the_canvas_is_a_typed_error` pins the cycle error).
 - VIEW-TARGET JOINS FROM THE PLANNER (v0.0.28 QA-01-002, 2026-12-06):
   `plan_sqlquery` / `plan_sqlquery_parts` / `SQLQueryRunner.plan|execute` pass
-  every label they materialise to `SQLGenerator(view_tables=...)` (label ->
-  `"<label>"`), so a dependency's `joins[].view` resolves to the relation the
-  plan actually created instead of the generator's `omop` schema convention.
+  every label they materialise to `SQLGenerator(view_tables=...)`, so a
+  dependency's `joins[].view` resolves to the relation the plan actually
+  created instead of the generator's `omop` schema convention. The map answers
+  BOTH spellings a reference may use — the resolved ViewDefinition's `name`
+  (`ViewDefinition.Joining.view` names the NAME, not the label; ARCH-027) and
+  the label the plan materialised as the relation name (a target that declares
+  no `name` can only be referenced that way) — with keys folded, and a name
+  that folds onto a different relation refused rather than resolved by
+  declaration order.
   The map accumulates per level (this level's labels + ancestors), so a
   ViewDefinition can only reference labels declared at its own or an ancestor
   level — a label declared deeper is not visible.
@@ -249,3 +262,40 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   `relatedArtifact` (the same constraint the manifest composition path has).
   A join whose target precedes it in declaration order fails loud
   (`Catalog Error: Table with name <label> does not exist`).
+
+## v0.0.28 remediation (2026-12-06) — parameter, label and body contracts
+
+Findings QA-07-001/002/004, QA-08-001/002, QA-09-001/002/003/004 and ARCH-027/
+028/029/030/031/033/034. What is now enforced, and why:
+
+- **Every declared parameter type reaches DuckDB.** `_coerce` used to end in a
+  bare `return value` for the ten VARCHAR-registry types, so a declared
+  `string` bound to the integer `5` bound as INTEGER, DuckDB coerced the COLUMN
+  instead, and a `VARCHAR` column `{'5','05'}` answered TWO rows where the
+  string bind answers one (`typeof($p)` said INTEGER). All text types now
+  require `str` (base64Binary travels as its base64 TEXT; `bytes` is refused,
+  not decoded) and cast through the shared prepared `CAST(? AS <registry
+  type>)`. `decimal` maps to `DECIMAL(38,8)`, not DOUBLE: FHIR decimal is
+  exact, and binary64 made `Decimal('9007199254740993')` match `…992` and two
+  17-digit rows match each other. Unrepresentable → typed error.
+- **Declarations the engine cannot honour are refused.** Case-variant parameter
+  names (`p`/`P` are one token) fall to the validator and, because a
+  directly-built `SQLQuery` bypasses the parser, to the runner as well. A
+  declared parameter the body never names is refused by the runner (scanning
+  with the same literal/comment-aware walk as the `:name` rewriter) instead of
+  escaping as DuckDB's `InvalidInputException`.
+- **A body with no statement is a typed refusal.** `"   "`, `"-- note"`, `";"`
+  and `"/* c */"` used to plan clean and then raise
+  `AttributeError: 'NoneType' … 'fetchall'`. `sqltext.has_sql_statement` (one
+  lexical answer for both layers) refuses them in the parser AND in the runner.
+- **A plan-wide refusal happens before the first CREATE.** `execute` resolves
+  the whole dependency graph, then creates the views, so a label collision or
+  cycle leaves no relation behind — matching `plan_sqlquery`, which never had
+  side effects.
+- **`run_sql`'s last unroutable shape is a `SQLDispatchError`**, not a bare
+  `TypeError` (the documented `except SQLError:` missed objects and lists).
+- Doctrine for view-target joins lives in `fhir4ds/viewdef/AGENTS.md`
+  (ARCH-033): `view_tables` keys are the view NAME a reference uses, both
+  spellings are accepted, keys fold, a join ON comparison is `TRY(...)` so an
+  uncastable key is a non-match rather than an aborted query (ARCH-028), and a
+  declared `column.type` is enforced on the collection branch too (ARCH-029).

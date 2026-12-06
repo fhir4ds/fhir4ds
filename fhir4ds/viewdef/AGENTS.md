@@ -1104,6 +1104,33 @@ The SQLQuery hashes with a NULL guard, so optional foreign keys stay NULL.
   search-path dependent. A caller wanting an unqualified or different
   relation supplies `view_tables` / `view_schema`.
 
+  **Amended 2026-12-06 (ARCH-033): `SQLGenerator(view_tables=...)` is a real
+  constructor contract, and it is keyed by the view NAME the reference uses.**
+  The knob the entry above predicted is now supplied by a caller (the SQLQuery
+  planner), so the contract is written down:
+  - `view_tables: Mapping[str, str]` maps a `joins[].view` reference to the SQL
+    reference of the relation the caller materialised. Keys are **the view name
+    a reference uses** — SQL-on-FHIR `ViewDefinition.Joining.view` names the
+    target ViewDefinition's `name`, not a library label — and an entry under the
+    materialised relation's label is honoured too, because a target that
+    declares no `name` can only be referenced that way. `sqlquery`'s planner
+    supplies BOTH spellings.
+  - Keys are compared through `fold_sql_identifier` (ASCII lower-case), the way
+    the engine resolves identifiers, so `Genders_Flat` and `genders_flat` are
+    one target. Two entries that fold together with different relations are
+    refused at construction rather than resolved by declaration order.
+  - Lookup order is unchanged: the map first, then `<view_schema>.<name>` with
+    `view_schema` defaulting to `omop` (the entry above).
+  - A join ON comparison is wrapped in `TRY(...)`, so a key that cannot take
+    the typed column's type is a NON-MATCH (NULL) instead of a
+    `ConversionException` that aborts the whole query (ARCH-028). The generator
+    cannot know a hand-written view's column types, so `TRY` — not a per-type
+    `TRY_CAST` — is what keeps that safe.
+  - A declared `column.type` is enforced on BOTH cardinalities: the scalar and
+    the `collection=true` branches raise the same runtime `error(...)` instead
+    of the collection branch letting `TRY_CAST` turn a mistyped element into
+    NULL (ARCH-029).
+
 - SOF-VD-07 HISTORIAN (2026-08-23): repeat paths accept full FHIRPath
   expressions (where()-filters, `|` unions, children(), $this), not just dotted
   paths — verified conformant with native==fallback parity on both engines
