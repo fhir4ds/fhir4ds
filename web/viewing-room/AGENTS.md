@@ -210,6 +210,18 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
     deliberate — an allow-list would drop `specializes`/`inexact`/`relatedto`, which ARE mappings. The
     pinned server expresses "no correspondence" as `result: false` + no match, or as a 400 per entry;
     `fhir4ds/sqlquery/tests/omop_translate.py` mirrors the same reading for the desktop gate.
+  - **A FAILED per-entry answer is a failure, never "no correspondence" (v0.0.28 QA-17-001).** Only an
+    ANSWER becomes a row: a 2xx that states something (`result`, a `match`), or a 4xx the server labels
+    `processing` (measured 2026-12-06: the pinned server's shape for a source SYSTEM no vocabulary covers,
+    e.g. administrative-gender; a refusal of the REQUEST is labelled `invalid`). A 5xx, a 429, any other
+    4xx, an unlabelled refusal, a missing entry and a 2xx with neither `result` nor `match` all THROW
+    `ConceptTranslationError` naming the code, status and the server's detail, and NOTHING is cached — the
+    defect was that one transient response became a cached all-zero map. No retry on purpose: nothing is
+    cached on that path, so the next run asks again. `readEntry` is the one place that decides.
+  - **`match.source` is checked when present (v0.0.28 QA-17-002).** A match a server attributes to
+    ANOTHER concept map (an uri/string source; `|version` and a trailing slash ignored) is skipped, and the
+    field stays optional. The pinned server puts the match's SOURCE CODING under the same part name as a
+    `valueCoding`, which names the code asked about — never read as a map.
   - **The request's parameter names are the operation's** (QA-13-003): `url`, `system`, `code`,
     `targetsystem` (lowercase), `conceptMapVersion` (only when `source.concept_map_version` is declared).
     The server accepts any casing of `targetsystem`, but a strict one ignores an unknown name and answers

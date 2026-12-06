@@ -346,7 +346,10 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   - **A failure is loud and typed**: `ConceptTranslationError` names the operation, the endpoint and, when
     the server answered, its status and detail — including its own `Origin … is not allowed` refusal. The
     run stops with `compose_concept_translation_failed` naming the node and the table. Never a 0-fill.
-  - **An unmapped code is concept id `0`** (OMOP's "No matching concept") and is counted. The map node
+  - **An unmapped code is concept id `0`** (OMOP's "No matching concept") and is counted — but only when
+    the server ANSWERS "no correspondence" (`result: false`, an `unmatched`/`disjoint` match, or a 4xx it
+    labels `processing`); a failed answer fails the run and caches nothing (v0.0.28 QA-17-001, doctrine in
+    `web/viewing-room/AGENTS.md`). The map node
     ANTI-joins its seven FHIR-vocabulary anchors (`FHIR_VOCABULARY_ANCHORS`) against the translated rows so
     the anchors win and one code never answers twice — a duplicate map row fans out every dependent LEFT
     JOIN.

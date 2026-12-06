@@ -10,6 +10,7 @@ concept ids that were never resolved.
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List
@@ -64,18 +65,102 @@ def collect_codes(resources: List[Dict[str, Any]], code_paths: List[Dict[str, st
     return sorted(seen)
 
 
-def _concept_id_of(entry: Dict[str, Any], target_system: str) -> str | None:
-    """The concept id one batch-response entry carries, or None when it maps nothing.
+_ANSWER_ISSUE_CODES = frozenset({"processing"})
 
-    Mirrors ``conceptIdOf`` in ``web/shared/compose/conceptMap.ts``: a per-ENTRY refusal (any non-2xx
-    ``response.status``) and a ``result: false`` answer both mean "no correspondence", and a match whose
-    ``equivalence`` is ``unmatched``/``disjoint`` is skipped rather than read as a concept id — so a real
-    match later in the same entry still wins.
-    """
-    response = entry.get("response") or {}
-    if not str(response.get("status", "")).startswith("2"):
+
+def _answer_issue(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The first issue an entry reports (its own OperationOutcome, else its ``response.outcome``)."""
+    outcome = (entry.get("response") or {}).get("outcome") or {}
+    issues = outcome.get("issue") or []
+    if issues:
+        return issues[0] or {}
+    issues = (entry.get("resource") or {}).get("issue") or []
+    return (issues[0] if issues else None) or {}
+
+
+def _entry_status(entry: Dict[str, Any]) -> int | None:
+    """The HTTP status one batch-response entry reports (``"200"`` and ``"200 OK"`` both read as 200)."""
+    status = (entry.get("response") or {}).get("status")
+    if not isinstance(status, str):
         return None
+    match = re.match(r"^(\d{3})(?:\b|$)", status.strip())
+    return int(match.group(1)) if match else None
+
+
+def _same_concept_map(candidate: str, declared: str) -> bool:
+    """Is ``candidate`` the concept map ``declared``, ignoring a ``|version`` suffix and a trailing slash?"""
+
+    def canonical(value: str) -> str:
+        return re.sub(r"\|.*$", "", value.strip()).rstrip("/")
+
+    return canonical(candidate) == canonical(declared)
+
+
+def _match_source_map(parts: List[Dict[str, Any]]) -> str | None:
+    """The concept map a ``match`` says it came from (``match.source``, 0..1), or None.
+
+    Only a URI/string source can contradict the map that was asked for: the pinned server puts the match's
+    SOURCE CODING under the same part name as a ``valueCoding`` (measured 2026-12-06), which names the code
+    that was asked about, not a map.
+    """
+    for part in parts:
+        if part.get("name") != "source":
+            continue
+        for key in ("valueUri", "valueString"):
+            value = part.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def _concept_id_of(
+    entry: Dict[str, Any],
+    target_system: str,
+    concept_map: str | None = None,
+) -> str | None:
+    """The concept id one batch-response entry carries, or None when it ANSWERS "no correspondence".
+
+    Mirrors ``readEntry``/``conceptIdOf`` in ``web/shared/compose/conceptMap.ts``:
+
+    * an ANSWER is a 2xx entry that states something about the code (a match in ``target_system``, a
+      ``result: false``, an ``unmatched``/``disjoint`` match), or a 4xx whose OperationOutcome is labelled
+      ``processing`` — the pinned server's shape for a source system no vocabulary covers;
+    * a match whose ``equivalence`` is ``unmatched``/``disjoint`` is skipped rather than read as a concept
+      id, so a real match later in the same entry still wins; so is a match the server attributes to a
+      DIFFERENT concept map via ``match.source`` (``concept_map`` unknown ⇒ no source filtering);
+    * everything else is a FAILURE, not "no correspondence" (v0.0.28 QA-17-001): a 5xx, a 429, a 4xx that
+      refuses the request (``invalid``/``forbidden``/unlabelled), an entry with no readable status, and a
+      2xx that carries neither ``result`` nor ``match``. Raising keeps one transient response from
+      becoming a table of zeros — the app throws its own typed ``ConceptTranslationError`` for these.
+    """
+    status = _entry_status(entry)
+    if status is None:
+        raise AssertionError(
+            f"a $translate entry reports no readable per-entry status ({entry.get('response')!r}); "
+            "a failed answer is not 'no correspondence'"
+        )
     parameters = (entry.get("resource") or {}).get("parameter") or []
+    if status < 200 or status >= 300:
+        issue = _answer_issue(entry)
+        if 400 <= status < 500 and str(issue.get("code") or "").strip().lower() in _ANSWER_ISSUE_CODES:
+            return None
+        detail = f"{status} {issue.get('code') or ''}".strip()
+        diagnostics = issue.get("diagnostics")
+        if isinstance(diagnostics, str) and diagnostics:
+            detail = f"{detail}: {diagnostics}"
+        raise AssertionError(
+            f"a $translate entry was not answered ({detail}); a failed answer is not 'no correspondence', "
+            "so this data's map is unknown"
+        )
+    if not any(
+        parameter.get("name") == "match"
+        or (parameter.get("name") == "result" and isinstance(parameter.get("valueBoolean"), bool))
+        for parameter in parameters
+    ):
+        raise AssertionError(
+            f"a $translate entry answered {status} with neither a result nor a match; that states nothing "
+            "about the code, so it is not 'no correspondence'"
+        )
     for parameter in parameters:
         if parameter.get("name") == "result" and parameter.get("valueBoolean") is False:
             return None
@@ -90,6 +175,9 @@ def _concept_id_of(entry: Dict[str, Any], target_system: str) -> str | None:
         )
         if equivalence in ("unmatched", "disjoint"):
             continue
+        source = _match_source_map(parts)
+        if source is not None and concept_map is not None and not _same_concept_map(source, concept_map):
+            continue
         for part in parts:
             coding = part.get("valueCoding") or {}
             if part.get("name") == "concept" and coding.get("system") == target_system:
@@ -101,11 +189,14 @@ def translate_into(con, resources: List[Dict[str, Any]], source: Dict[str, Any])
     """Materialise ``concept_map_translations`` from a REAL ``$translate`` run over these resources.
 
     The reading rules are the app's (``web/shared/compose/conceptMap.ts``), because this helper stands in
-    for it: a per-entry refusal or a ``result: false`` answer is concept id ``0``, and so is a ``match``
-    whose ``equivalence`` is ``unmatched``/``disjoint`` — R4 4.10.15.1 says ``result`` "can only be true
-    if at least one returned match has an equivalence which is not unmatched or disjoint", so such a
-    match is a note that a mapping is excluded, never a concept id (v0.0.28 QA-13-001). A response whose
-    entries cannot be paired with the batch is a FAILURE, not a partial map.
+    for it. A stated "no correspondence" is concept id ``0``: a ``result: false`` answer, a ``match`` whose
+    ``equivalence`` is ``unmatched``/``disjoint`` (R4 4.10.15.1 says ``result`` "can only be true if at
+    least one returned match has an equivalence which is not unmatched or disjoint", so such a match is a
+    note that a mapping is excluded, never a concept id — v0.0.28 QA-13-001), and a per-entry 4xx the server
+    labels ``processing`` (a source system no vocabulary covers, measured 2026-12-06). A FAILED answer is
+    not one of those and RAISES (v0.0.28 QA-17-001): a 5xx, a 429, a 4xx that refuses the request, an entry
+    that reports nothing at all, and a response whose entries cannot be paired with the batch. One
+    transient response must never become a table of zeros.
     """
     codes = collect_codes(resources, source["code_paths"])
     resolved: Dict[tuple, str] = {}
@@ -154,7 +245,7 @@ def translate_into(con, resources: List[Dict[str, Any]], source: Dict[str, Any])
                 "the batch's answers cannot be paired with its questions, so this data's map is unknown"
             )
         for (system, code), entry in zip(batch, answers):
-            resolved[(system, code)] = _concept_id_of(entry, source["target_system"]) or "0"
+            resolved[(system, code)] = _concept_id_of(entry, source["target_system"], source["concept_map"]) or "0"
 
     con.execute(
         f"CREATE OR REPLACE TABLE {quote_sql_identifier(TRANSLATIONS_TABLE)} "
