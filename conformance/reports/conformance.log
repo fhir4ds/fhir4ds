@@ -49189,3 +49189,38 @@ At:
       Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
     - CqlIntervalOperatorsTest.xml::TimeProperInNull
       Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-06T12:09:35-06:00]  ViewDefinition  |  144/144 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-06T12:09:47-06:00]  FHIRPath (R4)  |  1038/1038 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-06T12:10:12-06:00]  CQL  |  2036/2043 (99.7%)  |  FAIL
+  Failures (7):
+    - CqlComparisonOperatorsTest.xml::EquivTupleJohnJohnFalse
+      Expected error or NULL per CQL §16, got False
+    - CqlComparisonOperatorsTest.xml::EquivTupleJohnJohnFalse2
+      Expected error or NULL per CQL §16, got False
+    - CqlComparisonOperatorsTest.xml::NotEquivalentNullNull
+      Expected error or NULL per CQL §16, got False
+    - CqlDateTimeOperatorsTest.xml::DateTimeDurationBetweenUncertainInterval
+      Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {"start":16,"end":44,"lowClosed":true,"highClosed":true} (str)
+    - CqlDateTimeOperatorsTest.xml::TimeDurationBetweenHourDiffPrecision2
+      Expected 1 (int), got {"start":0,"end":1,"lowClosed":true,"highClosed":true} (str)
+    - CqlIntervalOperatorsTest.xml::TimeProperContainsNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+    - CqlIntervalOperatorsTest.xml::TimeProperInNull
+      Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]
+================================================================================
+[2026-12-06T12:12:07-06:00]  DQM (QI-Core 2025)  |  47/47 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-06T12:17:53-06:00]  DQM (US-Core 2025)  |  74/74 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-06T12:41:32-06:00]  DQM (QI-Core 2025)  |  47/47 (100.0%)  |  PASS
+  Failures: none
+================================================================================
+[2026-12-06T12:52:19-06:00]  DQM (QI-Core 2025)  |  47/47 (100.0%)  |  PASS
+  Failures: none
