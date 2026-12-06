@@ -199,24 +199,29 @@
   max-height: 100%;
 }
 
+/* Owner batch 8 (2026-12-05): "the font for the view/query output is different from the other
+   sections. can we align them?" The node results table ADOPTS the console's own table
+   (`web/cql-cleanroom/src/styles.css` `.results-table`), value for value: 12 px in the APP's UI font
+   (the console's cells are not monospaced), 4 px 8 px cells on #232a35, and the console's header
+   treatment (#101822 / #a8b8cf). The console is NOT changed — one shared component, both apps. */
 table.compose-results {
   border-collapse: collapse;
-  font-size: 13px;
-  font-family: ui-monospace, "Cascadia Code", monospace;
   width: 100%;
+  font-size: 12px;
+  font-family: inherit;
 }
 
 table.compose-results th,
 table.compose-results td {
-  border: 1px solid var(--cui-border);
-  padding: 4px 10px;
+  border: 1px solid #232a35;
+  padding: 4px 8px;
   text-align: left;
-  vertical-align: top;
   white-space: nowrap;
 }
 
 table.compose-results th {
-  background: var(--cui-bg-panel);
+  background: #101822;
+  color: #a8b8cf;
   position: sticky;
   top: 0;
   z-index: 1;
@@ -238,13 +243,16 @@ table.compose-results td .compose-json-cell {
   color: var(--cui-accent);
 }
 
+/* Owner batch 8 (2026-12-05): an empty result is a LINE, not a box. "we don't need any boxes with a
+   dashed border. and the text should be simple." It sits where the table would be, in the same muted
+   12 px text the tables use, with no border, no radius and no dashed anything. */
 .compose-empty-hint {
   color: var(--cui-text-muted);
-  font-size: 13px;
-  padding: 16px;
-  border: 1px dashed var(--cui-border);
-  border-radius: 6px;
-  margin: 8px;
+  font-size: 12px;
+  padding: 8px 2px;
+  border: none;
+  border-radius: 0;
+  margin: 0;
 }
 
 /* A run in flight (owner batch 4, 2026-12-04): the app's own spinner and NOTHING else. The dashed box

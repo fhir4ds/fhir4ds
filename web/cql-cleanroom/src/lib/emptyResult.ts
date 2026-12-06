@@ -11,7 +11,7 @@
  */
 
 import { isViewNode, type ComposeDocument, type ComposeNode } from "../../../shared/compose/composeDocument";
-import { nodeName, NODE_KIND_LABEL, type NodeRef } from "../../../shared/compose/composeStatus";
+import { NODE_KIND_LABEL, type NodeRef } from "../../../shared/compose/composeStatus";
 import { readsDeclaredRemoteSource } from "../../../shared/compose/composeSteps";
 
 /** A resource type and how many resources of it the loaded dataset holds. */
@@ -68,40 +68,38 @@ export interface EmptyResultInput {
   counts: readonly TypeCount[];
 }
 
-/** "Condition" / "Condition and Procedure" / "Condition, Procedure and Device". */
+/** "Condition" / "Condition or Procedure" / "Condition, Procedure or Device" (one line, no parentheses). */
 function listTypes(types: readonly string[]): string {
   if (types.length <= 1) return types[0] ?? "";
-  return `${types.slice(0, -1).join(", ")} and ${types[types.length - 1]}`;
-}
-
-/** "Patient 25, Encounter 1,284". */
-function listCounts(counts: readonly TypeCount[]): string {
-  return counts.map((c) => `${c.type} ${c.count.toLocaleString("en-US")}`).join(", ");
+  return `${types.slice(0, -1).join(", ")} or ${types[types.length - 1]}`;
 }
 
 /**
- * The sentence for a zero-row answer, or null when there is nothing to explain. Shown under the status
- * line in the results area — never folded into the diagnostics, because nothing failed.
+ * The line for a zero-row answer, or null when there is nothing to explain.
+ *
+ * OWNER BATCH 8 (2026-12-05): "for the results, across all sections, what should happen when there are
+ * 0 rows? i think it should be simple. we don't need any boxes with a dashed border. and the text should
+ * be simple." So the reason is now ONE short line in the SAME vocabulary everywhere — never a sentence
+ * that explains the plumbing:
+ *
+ *   ran, 0 rows, the dataset lacks the data → `No Procedure records in this dataset.`
+ *   ran, 0 rows, the inputs are there       → `No matching rows.`
+ *
+ * The LOGIC that chooses between them is unchanged (the loaded dataset's per-type counts against the
+ * resource types the node reads, derived, never guessed from SQL); only the wording and the styling
+ * changed. Null means "say the generic line", which is `No matching rows.` too.
  */
 export function emptyResultReason(input: EmptyResultInput): string | null {
   if (input.failed || input.rowCount > 0) return null;
   const node = input.node;
   if (!node) return null;
-  const name = nodeName(node);
-  if (!input.datasetLoaded) {
-    return `This workspace has no data loaded, so ${name} has nothing to read.`;
-  }
   const byType = new Map(input.counts.map((c) => [c.type, c.count]));
   const reads = input.doc ? nodeResourceTypes(input.doc, node.label) : [];
-  const missing = reads.filter((type) => (byType.get(type) ?? 0) === 0);
-  if (missing.length > 0) {
-    const kinds = listTypes(missing);
-    const noun = missing.length === 1 ? "resource" : "resources";
-    return `This dataset has no ${kinds} ${noun} (0 loaded), so ${name} answers no rows.`;
-  }
-  if (reads.length === 0) return null;
-  const present = reads.map((type) => ({ type, count: byType.get(type) ?? 0 }));
-  return `${name} read ${listCounts(present)} and no row matched.`;
+  // A workspace with no data at all reads as the missing types it needs (`No Patient records in this
+  // dataset.`), which is the same fact stated by the dataset that has the type and no matching row.
+  const missing = input.datasetLoaded ? reads.filter((type) => (byType.get(type) ?? 0) === 0) : reads;
+  if (missing.length > 0) return `No ${listTypes(missing)} records in this dataset.`;
+  return "No matching rows.";
 }
 
 export { NODE_KIND_LABEL };

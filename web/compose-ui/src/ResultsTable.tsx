@@ -6,9 +6,11 @@
  * rows · ran 2.3 s`) — the same number the pager pages (`1–10 of 66`).
  *
  * The footer itself is `ResultsFooter` (shared, one implementation for both apps), rendered in every
- * state: a pending run (the spinner, whose line is empty and names the run in its accessible name), a
- * zero-row answer (its `empty-result-reason` sentence above, the run's line below) and a settled run
- * (pager + statistics together). The app hands the run's facts in as `footer`.
+ * state: a pending run (the spinner, whose line is empty, names the run in its accessible name, and
+ * whose footer draws NO line — owner batch 8, 2026-12-05: "there is a divider that shows below the
+ * spinner. can we drop the divider?"), a zero-row answer (its `empty-result-reason` sentence above,
+ * the run's line below) and a settled run (pager + statistics together). The app hands the run's
+ * facts in as `footer`.
  *
  * The `testId` element is this node's settled RESULT BLOCK — the table's scroll region plus its footer
  * row — so an app that scopes a lookup to it (`table.getByTestId("output-table-range")`) still finds
@@ -23,12 +25,18 @@ import { useEffect, useState } from "react";
 import { Spinner } from "./Spinner";
 import { ResultsFooter, type ResultsFooterProps } from "./ResultsFooter";
 import { pageOf, rowsOfPage } from "../../shared/compose/paging";
-import { runningLine, type NodeRef } from "../../shared/compose/composeStatus";
+import { NOT_RUN_YET, runningLine, type NodeRef } from "../../shared/compose/composeStatus";
 
 interface Props {
   columns: string[];
   rows: Array<Record<string, unknown>>;
   ranAt: number | null;
+  /**
+   * The View's FHIR resource — kept on the props because both apps pass it, and no longer read: owner
+   * batch 8 (2026-12-05) replaced the "no resource matches the View's resource=X" hedge with ONE short
+   * line (`No matching rows.` / `No Procedure records in this dataset.`), so the type name never
+   * appears in the empty state's text.
+   */
   vdResource: string | null;
   /**
    * A run is in flight whose result is NOT the one on screen (`pendingOf`): a node switch, or a first
@@ -77,7 +85,7 @@ function Cell({ value }: { value: unknown }) {
   return <span>{String(value)}</span>;
 }
 
-export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = null, running = false, runningNode = null, progress = null, testId = "output-table", cellClassName, footer }: Props) {
+export function ResultsTable({ columns, rows, ranAt, emptyReason = null, running = false, runningNode = null, progress = null, testId = "output-table", cellClassName, footer }: Props) {
   // The pager (owner batch 5, 2026-12-05): the rows a run returned are ONE result, shown a page at a
   // time at the same size the app's CQL and measure tables use. A new run (a new `ranAt`) starts at
   // page 1 — a page 3 of the last node's result means nothing for this one — and a page that no longer
@@ -119,7 +127,11 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = n
   if (!ranAt) {
     return (
       <>
-        <div className="compose-empty-hint empty-hint">Run the view to see results.</div>
+        {/* Owner batch 8 (2026-12-05): ONE short line, in the same muted text the table uses — no dashed
+            box, no sentence. `Not run yet.` is the phrase the status line already uses for this state. */}
+        <div className="compose-empty-hint empty-hint" data-testid="empty-hint">
+          {NOT_RUN_YET}
+        </div>
         <ResultsFooter {...footer} testId={testId} />
       </>
     );
@@ -153,15 +165,7 @@ export function ResultsTable({ columns, rows, ranAt, vdResource, emptyReason = n
         </div>
       ) : (
         <div className="compose-empty-hint empty-hint" data-testid="empty-hint">
-          {emptyReason ? (
-            <span data-testid="empty-result-reason">{emptyReason}</span>
-          ) : (
-            <>
-              0 rows — no resource matches the View&apos;s resource
-              {vdResource ? `="${vdResource}"` : ""}
-              , or the collections it selects are empty.
-            </>
-          )}
+          <span data-testid="empty-result-reason">{emptyReason ?? "No matching rows."}</span>
         </div>
       )}
       <ResultsFooter

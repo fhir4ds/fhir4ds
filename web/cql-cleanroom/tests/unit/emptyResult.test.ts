@@ -54,29 +54,25 @@ describe("emptyResultReason", () => {
   it("names the resource type the dataset has none of — the sentence the owner asked for", () => {
     expect(
       emptyResultReason({ ...base, node: { kind: "query", label: "condition_occurrence" }, rowCount: 0 }),
-    ).toBe("This dataset has no Condition resource (0 loaded), so Query condition_occurrence answers no rows.");
+    ).toBe("No Condition records in this dataset.");
   });
 
   it("says it for a View too, by the resource its ViewDefinition names", () => {
     expect(
       emptyResultReason({ ...base, node: { kind: "view", label: "condition_occurrence_source" }, rowCount: 0 }),
-    ).toBe("This dataset has no Condition resource (0 loaded), so View condition_occurrence_source answers no rows.");
+    ).toBe("No Condition records in this dataset.");
   });
 
   it("names EVERY absent type the node reads, and only those", () => {
     // Condition and ConceptMap are both absent; Patient is absent too but this Query does not read it.
     const none = [{ type: "Patient", count: 0 }, { type: "ConceptMap", count: 0 }];
     const reason = emptyResultReason({ ...base, counts: none, node: { kind: "query", label: "condition_occurrence" }, rowCount: 0 });
-    expect(reason).toBe(
-      "This dataset has no Condition and ConceptMap resources (0 loaded), so Query condition_occurrence answers no rows.",
-    );
+    expect(reason).toBe("No Condition or ConceptMap records in this dataset.");
     expect(reason).not.toContain("Patient");
   });
 
-  it("says what it DID read when every type the node reads is loaded", () => {
-    expect(emptyResultReason({ ...base, node: { kind: "query", label: "person" }, rowCount: 0 })).toBe(
-      "Query person read Patient 25, ConceptMap 3 and no row matched.",
-    );
+  it("says only No matching rows. when every type the node reads is loaded", () => {
+    expect(emptyResultReason({ ...base, node: { kind: "query", label: "person" }, rowCount: 0 })).toBe("No matching rows.");
   });
 
   it("says nothing when rows came back", () => {
@@ -89,10 +85,10 @@ describe("emptyResultReason", () => {
     ).toBeNull();
   });
 
-  it("says the workspace is empty when no data is loaded at all", () => {
+  it("names the types it needs when no data is loaded at all", () => {
     expect(
       emptyResultReason({ ...base, datasetLoaded: false, node: { kind: "view", label: "person_source" }, rowCount: 0 }),
-    ).toBe("This workspace has no data loaded, so View person_source has nothing to read.");
+    ).toBe("No Patient records in this dataset.");
   });
 
   it("says nothing when there is no node to explain", () => {
@@ -144,7 +140,7 @@ describe("a remote-backed concept map is not a dataset requirement", () => {
       node: { kind: "query", label: "measurement" },
       rowCount: 0,
     });
-    expect(reason).toBe("Query measurement read Observation 15 and no row matched.");
+    expect(reason).toBe("No matching rows.");
     expect(reason).not.toContain("ConceptMap");
   });
 
@@ -158,7 +154,7 @@ describe("a remote-backed concept map is not a dataset requirement", () => {
         node: { kind: "query", label: "condition_occurrence" },
         rowCount: 0,
       }),
-    ).toBe("This dataset has no Condition resource (0 loaded), so Query condition_occurrence answers no rows.");
+    ).toBe("No Condition records in this dataset.");
   });
 
   it("keeps walking into a Query with no declared remote file (the OMOP example's own map)", () => {

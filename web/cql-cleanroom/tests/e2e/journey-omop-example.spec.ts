@@ -264,9 +264,7 @@ test("a table this dataset has no resources for says WHICH resource is missing",
 
   expect(await runNode(page, "query", "condition_occurrence")).toBe("ok");
   await expect(line(page)).toHaveText(/^Query condition_occurrence · 0 rows · ran/, { timeout: STEP_TIMEOUT });
-  await expect(page.getByTestId("empty-result-reason")).toHaveText(
-    /^This dataset has no Condition resource \(0 loaded\), so Query condition_occurrence answers no rows\.$/,
-  );
+  await expect(page.getByTestId("empty-result-reason")).toHaveText("No Condition records in this dataset.");
   // It is an ANSWER, not a complaint: no diagnostics block, no error.
   await expect(page.getByTestId("compose-notice")).toHaveCount(0);
 

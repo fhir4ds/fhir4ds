@@ -541,6 +541,12 @@ export function ResultsConsole({
         )}
         {payloadRows && payloadColumns && payloadColumns.length > 0 && (
           <>
+          {/* Owner batch 8 (2026-12-05): a CQL evaluation that answered no patients says so in ONE
+              short line, where the table would be — no dashed box, no sentence. The footer below still
+              states the run (`0 rows · N columns`), so an empty result looks like a result. */}
+          {payloadRows.length === 0 ? (
+            <p className="results-empty" data-testid="results-empty">No patients in this evaluation.</p>
+          ) : null}
           <PaginatedTable
             testId="results-table"
             rowCount={payloadRows.length}

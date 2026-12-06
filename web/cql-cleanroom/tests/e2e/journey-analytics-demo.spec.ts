@@ -166,10 +166,9 @@ test("a zero-row OMOP table says WHY it has no rows on this data", async ({ page
   await row(page, "query", "device_exposure").click();
   await expect(status(page)).toHaveAttribute("data-target", "device_exposure", { timeout: STEP_TIMEOUT });
   await expect(line(page)).toContainText("Query device_exposure · 0 rows · ran", { timeout: STEP_TIMEOUT });
-  // The reason names the MISSING resource of this dataset — not a hedge and not an error.
+  // The line names the MISSING resource of this dataset — one short sentence, no hedge, no error.
   const reason = page.getByTestId("empty-result-reason");
-  await expect(reason).toContainText("no DeviceUsage resource (0 loaded)", { timeout: STEP_TIMEOUT });
-  await expect(reason).toContainText("device_exposure answers no rows");
+  await expect(reason).toHaveText("No DeviceUsage records in this dataset.", { timeout: STEP_TIMEOUT });
   // Nothing to page, so no pager — the reason is above and the run's line is the footer's statistics.
   const zeroFooter = page.getByTestId("output-table-footer");
   await expect(zeroFooter.getByTestId("output-table-pager")).toHaveCount(0);
@@ -274,8 +273,7 @@ test("the concept ids populate from the one concept map — person, encounter cl
   expect(await runNode("measurement")).toBe("ok");
   await expect(line(page)).toContainText("Query measurement · 0 rows · ran", { timeout: STEP_TIMEOUT });
   const measurementReason = page.getByTestId("empty-result-reason");
-  await expect(measurementReason).toContainText("read Observation 15 and no row matched", { timeout: STEP_TIMEOUT });
-  await expect(measurementReason).not.toContainText("ConceptMap");
+  await expect(measurementReason).toHaveText("No matching rows.", { timeout: STEP_TIMEOUT });
 
   // And the map itself is the only concept-map node: the QUERY, with the whole result paged.
   await expect(row(page, "view", "dataset_conceptmap")).toHaveCount(0);

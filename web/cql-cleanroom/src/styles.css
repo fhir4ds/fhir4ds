@@ -133,6 +133,9 @@ body { margin: 0; }
 }
 .param-panel input::placeholder { color: #5d6f8a; }
 .results-table-wrap { overflow-x: auto; overflow-y: auto; max-height: 320px; border: 1px solid #1c2534; border-radius: 4px; }
+/* Owner batch 8 (2026-12-05): an empty result is ONE muted line where the table would be — never a
+   dashed/bordered box. Same vocabulary in every section (see lib/emptyResult.ts). */
+.results-empty { color: #8aa0b8; font-size: 12px; padding: 8px 2px; margin: 0; border: none; }
 .results-table { min-width: max-content; }
 .table-pager {
   display: flex; align-items: center; gap: 10px;

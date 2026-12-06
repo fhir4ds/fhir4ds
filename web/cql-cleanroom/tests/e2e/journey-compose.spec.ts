@@ -2105,12 +2105,9 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     );
     await expect(page.getByTestId("empty-hint")).toHaveCount(1, { timeout: STEP_TIMEOUT });
     await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", "ok");
-    // The dataset holds no Specimen, and the hint says exactly that — naming the View ON SCREEN (its node
-    // label, the words the rail and the status line use) and the count it loaded.
-    const shown = await page.getByTestId("compose-status").getAttribute("data-target");
-    await expect(page.getByTestId("empty-result-reason")).toHaveText(
-      `This dataset has no Specimen resource (0 loaded), so View ${shown} answers no rows.`,
-    );
+    // The dataset holds no Specimen, and the line says exactly that — ONE short sentence in the owner's
+    // vocabulary (batch 8, 2026-12-05), with no type name, no count and no parentheses.
+    await expect(page.getByTestId("empty-result-reason")).toHaveText("No Specimen records in this dataset.");
   });
 
   /**
