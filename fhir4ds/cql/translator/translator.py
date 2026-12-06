@@ -2266,9 +2266,21 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 if isinstance(_o, _DefIdentifier3):
                     _om = self._context.definition_meta.get(_o.name)
                     if _om is not None and not getattr(_om, "has_resource", False):
-                        return bool(
+                        if (
                             getattr(_om, "stores_list_value", False)
                             or _om.shape == _ContextRowShape.PATIENT_MULTI_VALUE
+                        ):
+                            return True
+                        # WP-49: a reference to a SCALAR define (a single-valued
+                        # navigation, `define "Gen": Patient.gender`) is promoted to a
+                        # one-element list by `union` (CQL 1.5.3 Appendix B, Union: list
+                        # promotion), so the result is an element list exactly as when the
+                        # navigation is spelled inline.
+                        _ot = str(getattr(_om, "cql_type", "") or "")
+                        return not (
+                            _ot.startswith("List<")
+                            or _ot.startswith("Interval<")
+                            or _ot in ("", "Any")
                         )
                 return False
             _uexpr = definition.expression
@@ -2397,6 +2409,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 cql_type = _single_element_type
                 shape = _ScalarNavRowShape.PATIENT_SCALAR
 
+
             # FHIR4-75: a define whose body is a list cast to a list type —
             # `({} as List<String>)`, `(null as List<String>)` — IS a stored
             # list; the cast only names the element type. The body alone
@@ -2485,13 +2498,29 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     result = _coerce_query_rows_to_list(result)
                 from .expressions._utils import _promote_fhirpath_text_list
                 from ..translator.context import RowShape as _RowShape
-                result = _promote_fhirpath_text_list(result)
-                cql_type = (
-                    f"List<{_navigation_element_type}>"
-                    if _navigation_element_type
-                    else "List<Any>"
+                # WP-49: a SINGLE-VALUED navigation (`Patient.gender`) reaches this
+                # branch too, although it holds a scalar in CQL (the path is 0..1 in the
+                # FHIR schema). It keeps its scalar extraction (no list promotion, not a
+                # stored list) and is typed with the element's CQL type, so it answers
+                # exactly like the inline spelling at every operand position and a define
+                # built on it (`if P.active then "Gen" else 'none'`) is not `Any` — which
+                # the materialisation reads as a RESOURCE type.
+                _scalar_nav_type = (
+                    None
+                    if (_definition_is_query_list or _navigation_element_type)
+                    else self._navigation_scalar_cql_type(definition.expression)
                 )
-                _definition_stores_list_value = True
+                if _scalar_nav_type is not None:
+                    cql_type = _scalar_nav_type
+                    shape = _RowShape.PATIENT_SCALAR
+                else:
+                    result = _promote_fhirpath_text_list(result)
+                    cql_type = (
+                        f"List<{_navigation_element_type}>"
+                        if _navigation_element_type
+                        else "List<Any>"
+                    )
+                    _definition_stores_list_value = True
                 # The CTE stores ONE row per patient whose value column holds
                 # the full element list — the same physical shape as a static
                 # list-literal define. Marking it PATIENT_SCALAR is what makes

@@ -1479,6 +1479,49 @@ class InferenceMixin:
             return None
         return FHIR_TYPE_TO_CQL_TYPE.get(name, name)
 
+    def _navigation_scalar_cql_type(self, ast_node: Any) -> Optional[str]:
+        """CQL type of a SINGLE-VALUED navigation definition (WP-49), or ``None``.
+
+        ``define "Gen": Patient.gender`` holds a String in CQL: the path is 0..1 in the
+        FHIR schema. Its physical value is a one-element list, which is why FHIR4-89 left
+        the definition ``List<Any>`` (typing it ``List<String>`` would disagree with the
+        scalar payload). ``List<Any>`` is not neutral, though: a define built on it
+        (``if Patient.active then "Gen" else 'none'``) infers ``Any``, and ``Any`` is read
+        as a RESOURCE type by the definition materialisation.
+
+        Answers only for a navigation ``Property`` body whose argument type is a
+        single FHIR primitive (lower-case in the schema: ``code``, ``boolean``, ``date``...)
+        with a CQL spelling in ``FHIR_TYPE_TO_CQL_TYPE``. Complex types (``CodeableConcept``
+        is CamelCase), choices, and paths that do not resolve keep ``List<Any>``. Like
+        ``_navigation_list_element_type`` this can only REPLACE the ``List<Any>`` / ``Any`` placeholder, never a type inferred elsewhere.
+        """
+        from ..parser.ast_nodes import Identifier as _NavIdentifier, Property as _NavProperty
+
+        # An alias of the navigation (`define "B2": "B"`, `define "B": Patient.birthDate`)
+        # IS that navigation (CQL 1.5.3 §4: a named expression is its expression); follow
+        # the chain of bare identifiers, with a bound so a cycle cannot loop.
+        definitions = getattr(self._context, "_definition_cql_asts", {}) or {}
+        hops = 0
+        while isinstance(ast_node, _NavIdentifier) and hops < 16:
+            if ast_node.name not in definitions or self._context.is_alias(ast_node.name):
+                return None
+            ast_node = definitions[ast_node.name]
+            hops += 1
+        if not isinstance(ast_node, _NavProperty):
+            return None
+        from .argument_types import argument_type
+        from .overload import NamedType
+
+        cql_type = argument_type(self._context, ast_node)
+        if not isinstance(cql_type, NamedType) or cql_type.namespace != "FHIR":
+            return None
+        name = cql_type.name or ""
+        # FHIR primitives are lower-case (`code`, `boolean`, `date`); complex types are
+        # CamelCase (`CodeableConcept`). Only a primitive has a plain CQL scalar spelling.
+        if not name or not name[0].islower() or "/" in name:
+            return None
+        return FHIR_TYPE_TO_CQL_TYPE.get(name)
+
     def _single_element_cql_type(self, ast_node: Any) -> Optional[str]:
         """CQL type of an expression that selects ONE element (FHIR4-91), or ``None``.
 

@@ -8801,6 +8801,25 @@ also called `Diabetes` (8 `test_sql_structure` tests pin that shape). `type_map.
 expression-level `_infer_static_cql_type_for_logical_operand` still self-recurses on a cycle, which is
 now unreachable through `translate_library`. Pinned by `fhir4ds/cql/tests/unit/test_wp52_cyclic_defines.py`.
 Evidence: 121-measure digest 0 changed, DQM 47/47 + 74/74, CQL gate 2039/2043.
+
+**Single-valued navigation defines (WP-49, formerly FHIR4-130, 2026-12-05).** `define "Gen": Patient.gender`
+holds a String in CQL (the path is 0..1 in the FHIR R4 schema). It used to be filed as a stored list
+(`List<Any>`, `stores_list_value`): a plain reference projected `[male]` (`VARCHAR[]`) where the inline
+spelling projects `male`, `"Gen" union "Gen"` nested (`[['male']]`), and a define built on it
+(`if Patient.active then "Gen" else 'none'`) inferred `Any`, which the materialisation reads as a
+RESOURCE (`has_resource` True, value column `resource`). DOCTRINE: a navigation whose argument type is a
+single FHIR PRIMITIVE (lower-case in the schema: `code`, `boolean`, `date`...; CamelCase complex types
+such as `CodeableConcept`, choices and multi-valued paths are unchanged) keeps its scalar extraction — no
+`_promote_fhirpath_text_list`, `stores_list_value` False — and is typed with the element's CQL type
+(`inference.py::_navigation_scalar_cql_type`, consulted in the dynamic-list branch of
+`translate_definition`). It follows a chain of bare identifier aliases (`"B2"` -> `"B"` ->
+`Patient.birthDate`), so `define "R": "Gen"` is the scalar too. And `_is_element_list_union_operand`
+treats a reference to a scalar define as an element-list operand: `union` promotes a scalar to a
+one-element list (CQL 1.5.3 Appendix B, Union). The FHIR4-89 pin that a single-valued path keeps
+`List<Any>` and the WP-23 `if result` SQL exemption are SUPERSEDED. Referee: the define and inline
+spellings agree per patient, value and SQL type, at every operand position
+(`test_wp49_single_valued_navigation.py`, three patients). Evidence: 121-measure digest 0 changed
+(population columns), DQM 47/47 + 74/74.
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |

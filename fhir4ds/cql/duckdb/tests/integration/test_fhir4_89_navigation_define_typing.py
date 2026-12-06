@@ -111,11 +111,13 @@ class TestNavigationDefineTyping:
         ``First([Patient]).name.family`` — the chain root is not a FHIR type name, so no
         element type is known (the FHIR4-81 escape hatch depends on this staying ``Any``).
         A single-valued path (``Observation.subject.reference``) must not be typed as a
-        list, which would disagree with its physical scalar shape.
+        list, which would disagree with its physical scalar shape. Since WP-49 it is typed
+        as the scalar it holds (``String``); see
+        ``test_wp49_single_valued_navigation.py``.
         """
         meta = _translate()
         assert str(meta["Untypeable"].cql_type) == "List<Any>"
-        assert str(meta["SingleValued"].cql_type) == "List<Any>"
+        assert str(meta["SingleValued"].cql_type) == "String"
 
 
 class TestNavigationDefineConsumers:
