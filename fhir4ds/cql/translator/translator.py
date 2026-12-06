@@ -503,6 +503,12 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             stmt.name for stmt in library.statements if isinstance(stmt, Definition)
         }
 
+        # WP-52: reject a cycle in the definition graph BEFORE anything follows it.
+        # Type inference, the promotion scans and the lowering all walk definition ->
+        # referenced definition; on a cycle the inference exhausts the Python stack
+        # (RecursionError) or the lowering emits a CTE that references itself.
+        self._check_definition_cycles(library)
+
         # Perform global definition promotion scan to identify shared definitions
         self._scan_for_promoted_definitions(library)
 
@@ -2691,6 +2697,80 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         expr_translator = ExpressionTranslator(context)
         return expr_translator.translate(expr)
+
+    def _check_definition_cycles(self, library) -> None:
+        """Raise ``TranslationError`` when a definition references itself through other
+        definitions, naming the path (``"A" → "B" → "A"``).
+
+        An edge is an ``Identifier`` that names a definition of this library. A query
+        alias shadows a definition of the same name inside its query (``({1}) X return X``
+        refers to the alias), so identifiers bound by an enclosing query are not edges.
+        """
+        from dataclasses import fields, is_dataclass
+        from ..parser.ast_nodes import Identifier, LetClause, Query, QuerySource, Retrieve
+
+        definitions = [stmt for stmt in library.statements if isinstance(stmt, Definition)]
+        by_name = {stmt.name for stmt in definitions}
+
+        def _aliases(query: Query) -> set:
+            sources = query.source if isinstance(query.source, list) else [query.source]
+            names = {src.alias for src in sources if isinstance(src, QuerySource) and src.alias}
+            for let in getattr(query, "let_clauses", None) or []:
+                if isinstance(let, LetClause) and let.alias:
+                    names.add(let.alias)
+            for clause in list(getattr(query, "with_clauses", None) or []) + list(
+                getattr(query, "relationships", None) or []
+            ):
+                if getattr(clause, "alias", None):
+                    names.add(clause.alias)
+            return names
+
+        def _references(node: object, bound: frozenset, out: list) -> None:
+            if isinstance(node, Identifier):
+                if node.name in by_name and node.name not in bound:
+                    out.append(node.name)
+                return
+            if isinstance(node, Query):
+                bound = bound | _aliases(node)
+            if isinstance(node, Retrieve):
+                # `[Condition: "Diabetes"]`: the terminology operand names a value set or
+                # code, never a definition, even when a definition has the same name.
+                return
+            if isinstance(node, (list, tuple)):
+                for item in node:
+                    _references(item, bound, out)
+                return
+            if not is_dataclass(node):
+                return
+            for field in fields(node):
+                _references(getattr(node, field.name), bound, out)
+
+        graph = {}
+        for stmt in definitions:
+            refs = []
+            _references(stmt.expression, frozenset(), refs)
+            graph[stmt.name] = refs
+
+        state = {}  # 1 = on the current path, 2 = done
+        path = []
+
+        def _visit(name: str) -> None:
+            if state.get(name) == 1:
+                cycle = path[path.index(name):] + [name]
+                raise TranslationError(
+                    "Circular definition reference detected: " + " → ".join(f'"{n}"' for n in cycle)
+                )
+            if state.get(name) == 2:
+                return
+            state[name] = 1
+            path.append(name)
+            for ref in graph[name]:
+                _visit(ref)
+            path.pop()
+            state[name] = 2
+
+        for name in graph:
+            _visit(name)
 
     def _scan_for_promoted_definitions(self, library: Library) -> None:
         """

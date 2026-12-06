@@ -8785,6 +8785,22 @@ on tuples with differing element sets are deliberately unchanged (no fixture, no
 Evidence at the fix: 121-measure population-SQL digest base vs fix 0 changed, DQM 47/47 + 74/74.
 Pinned by `fhir4ds/cql/tests/unit/test_wp53_equivalence_static_signature.py`. The remaining group is
 **FHIR4-135**
+
+**Cyclic define references (WP-52, formerly FHIR4-133, 2026-12-05).** CQL 1.5.3 §4 Logical Specification
+(ExpressionDef): "circular expression references are not allowed, but that named expressions can be
+defined in any order, so long as the actual references do not result in a cycle."
+`CQLToSQLTranslator._check_definition_cycles` runs in `translate_library` right after
+`_definition_names` is registered and BEFORE the promotion scans, raising a typed
+`TranslationError` ("Circular definition reference detected: \"A\" → \"B\" → \"A\""). DOCTRINE: guard the
+cycle at the definition graph, not inside the type inferers — with only `type_map` guarded, the
+`Max("B")`/`Max("A")` pair stopped crashing but translated to CTEs that reference themselves and
+DuckDB failed at execution (or did not). An edge is an `Identifier` naming a definition, excluding
+(a) identifiers bound by an enclosing query's aliases (source, let, with/relationship) and (b) a
+Retrieve's terminology operand — `[Condition: "Diabetes"]` names a VALUE SET even when a define is
+also called `Diabetes` (8 `test_sql_structure` tests pin that shape). `type_map.py` is untouched; the
+expression-level `_infer_static_cql_type_for_logical_operand` still self-recurses on a cycle, which is
+now unreachable through `translate_library`. Pinned by `fhir4ds/cql/tests/unit/test_wp52_cyclic_defines.py`.
+Evidence: 121-measure digest 0 changed, DQM 47/47 + 74/74, CQL gate 2039/2043.
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |
