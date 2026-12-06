@@ -52,6 +52,7 @@ from .errors import (
 )
 from .types import SQLQuery, SQLParameter, SQLView, _SQLLibraryBase
 from .validator import select_best_content
+from .sqltext import has_sql_statement
 from ..viewdef.types import ViewDefinition, fhir_type_to_duckdb
 from ..viewdef.utils import quote_identifier
 
@@ -427,6 +428,19 @@ class SQLQueryRunner:
         content = select_best_content(library.content)
         sql_body = content.data
 
+        # A body with no statement (`"   "`, `"-- note"`, `";"`, `"/* c */"`)
+        # is not executable: DuckDB accepts it and returns None, so the old
+        # unconditional `.fetchall()` raised
+        # `AttributeError: 'NoneType' object has no attribute 'fetchall'`.
+        # The parser refuses it; a directly-constructed SQLQuery bypasses the
+        # parser, so the runner refuses it too (v0.0.28 QA-09-004).
+        if not has_sql_statement(sql_body):
+            raise SQLQueryValidationError(
+                f"Library {library.url!r} holds no SQL statement: its content "
+                f"body is empty, comments only, or statement separators only "
+                f"({sql_body!r})"
+            )
+
         # Bind parameters (SQLQuery only; SQLView has parameter 0..0).
         if isinstance(library, SQLQuery):
             params = self._bind_parameters(library, parameters or {}, sql_body=sql_body)
@@ -446,6 +460,14 @@ class SQLQueryRunner:
             result = self._con.execute(sql_body, params)
         else:
             result = self._con.execute(sql_body)
+        if result is None:
+            # The engine answers None for a statement with nothing to run.
+            # `has_sql_statement` above catches the shapes we can see without
+            # the engine; this keeps the promise even for one it cannot.
+            raise SQLQueryValidationError(
+                f"Library {library.url!r} produced no statement to execute "
+                f"({sql_body!r})"
+            )
         return list(result.fetchall())
 
     @staticmethod

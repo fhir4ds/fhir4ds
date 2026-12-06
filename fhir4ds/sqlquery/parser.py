@@ -26,6 +26,7 @@ from .types import (
     SQLView,
     matches_profile_canonical,
 )
+from .sqltext import has_sql_statement
 from .validator import validate_sql_library
 
 
@@ -142,6 +143,16 @@ def _parse_content(entries: Any) -> list[SQLContent]:
             raise SQLQueryParseError(
                 f"content[{i}].data is not valid base64-encoded UTF-8: {exc}"
             ) from exc
+        if not has_sql_statement(decoded):
+            # DuckDB accepts a body with no statement and answers None, so a
+            # comment-only body used to plan clean (lint=[]) and then die in
+            # the runner on AttributeError (v0.0.28 QA-09-004). A Library's
+            # content is SQL to execute; refusing it here makes the plan and
+            # the composer's diagnostics say so.
+            raise SQLQueryParseError(
+                f"content[{i}].data holds no SQL statement: the decoded body "
+                f"is empty, comments only, or statement separators only"
+            )
         sql_text: Optional[str] = None
         for ext in entry.get("extension") or []:
             if isinstance(ext, dict) and ext.get("url", "").endswith("sqlText"):
