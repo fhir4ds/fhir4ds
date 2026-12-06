@@ -22,7 +22,7 @@ import type { RunEntry } from "../state/workspace";
 import { formatRunTimestamp } from "../lib/runHistory";
 import { ComposeNotice, HowItRan, ResultsTable, SqlView, type RunEnvelope } from "@fhir4ds/compose-ui";
 import { sqlForms } from "../../../shared/compose/sqlForms";
-import { pendingOf, runningLine, staleSqlSentence, statusLine } from "../../../shared/compose/composeStatus";
+import { pendingOf, staleSqlSentence } from "../../../shared/compose/composeStatus";
 
 /**
  * REORG phase 6b — the console, now the single home for run OUTPUT.
@@ -553,6 +553,10 @@ export function ResultsConsole({
             rowCount={payloadRows.length}
             stats={
               <>
+                {/* Owner batch 9 (2026-12-05): the SQL tab has no provenance header any more, and the one
+                    fact its header carried that this footer lacked is WHICH library the statement came from —
+                    so it is here, first, where the run's size and time already are. */}
+                {main.name ? `${main.name} · ` : ""}
                 {payloadRows.length} rows · {payloadColumns.length} columns
                 {displayRun
                   ? ` · ${formatRunTimestamp(displayRun.createdAt)}`
@@ -657,24 +661,13 @@ export function ResultsConsole({
         hidden={activeTab !== "sql"}
         data-testid="console-panel-sql"
       >
-        {/* R30: the SQL that produced the rows on the Results tab, and a line naming which run it is.
-            RV-R31-01: the line is the SAME sentence the results footer shows (`statusLine` with
-            `rowsFrom`), so a failed run names both the failure and the run whose rows/SQL are shown. */}
-        <p className="console-run-line" data-testid="console-sql-what">
-          {showingNode ? (
-            nodePending ? (
-              /* Owner batch 4: the results line is empty while a different node runs (the spinner is
-                 the state), but the SQL tab must still say whose statement is below and which run is
-                 coming — an unlabelled statement from the node the user just left is exactly the
-                 stale presentation this batch removes. */
-              `${runningLine(nodePending.node)}${nodeRun?.rowsFrom ? ` ${staleSqlSentence(nodeRun.rowsFrom)}` : ""}`
-            ) : (
-              `${statusLine(nodeRun?.status ?? null, nodeRun?.rowsFrom ?? null, null)}${nodeRun?.ranAt ? ` · ${formatRunTimestamp(nodeRun.ranAt)}` : ""}`
-            )
-          ) : (
-            `${main.name} · CQL evaluation${displayRun ? ` · ${formatRunTimestamp(displayRun.createdAt)}` : ""}`
-          )}
-        </p>
+        {/* Owner batch 9 (2026-12-05): NO provenance header on the SQL tab. It repeated the run's own line
+            (`CMS125… · CQL evaluation · 22:05:26`) that the results footer and the run selector above already
+            state, in a second header over the statement. The one fact the footer lacked for a CQL evaluation —
+            WHICH library the SQL came from — now rides the footer itself (see the CQL results table's
+            statistics); a node run's line is in the footer beside the pager. What the header also carried is
+            kept, because it is not provenance: `console-sql-stale` says whose statement is below when THIS run
+            produced none. */}
         {showingNode ? (
           // R30: the generated CREATE VIEW statements, then the statement that
           // produced the rows. ONE HowItRan lives on its own tab — a second copy
@@ -692,7 +685,9 @@ export function ResultsConsole({
             </>
           ) : (
             <p className="pane-hint" data-testid="console-sql-none">
-              This run produced no SQL — it could not run.
+              {nodePending
+                ? `Running ${nodePending.node?.label ?? "this run"}… its SQL appears when the run lands.`
+                : "This run produced no SQL — it could not run."}
             </p>
           )
         ) : payload?.sql ? (

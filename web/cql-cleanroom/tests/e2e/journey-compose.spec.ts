@@ -1956,11 +1956,15 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
 
   /**
    * R30/RV-R31-01 (0.0.28): the SQL tab shows the SQL THAT PRODUCED THE ROWS ON
-   * SCREEN, with the same versioning — and when a run failed, it says whose SQL
-   * the statement is instead of putting this run's heading over the last
-   * successful run's statement. Until now no test read the SQL tab's header at
-   * all (`console-sql-what` appeared in zero specs), so the one place a user
-   * audits provenance was unpinned.
+   * SCREEN — and when a run failed, it says whose SQL the statement is instead of
+   * presenting the last successful run's statement as this run's.
+   *
+   * Owner batch 9 (2026-12-05): the provenance HEADER is gone (`console-sql-what`),
+   * because it repeated the line the results footer and the run selector already
+   * state. The test's promise is unchanged and is now kept by the two surfaces that
+   * carry the facts: the footer's own line (the same sentence) and the stale note
+   * over the statement. The header's ABSENCE is asserted here too, so it cannot
+   * come back unnoticed.
    */
   test("45: a failed run never puts its heading over the last successful run's SQL — the SQL tab says whose statement it is (RV-R31-01)", async ({ page }) => {
     await evaluatedWorkspace(page);
@@ -1969,10 +1973,13 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     const reported = (await reportsCount(page)) as number;
     await expectResultRows(page, reported);
 
-    // A SUCCESSFUL run: the header names this run, the statement is this run's.
+    // A SUCCESSFUL run: the footer names this run, the statement is this run's, and the
+    // SQL tab carries no second header (owner batch 9).
     await revealSql(page);
-    await expect(page.getByTestId("console-sql-what")).toContainText(`Query ${ENTRY} · ${reported} rows · ran `);
-    await expect(page.getByTestId("console-sql-what")).not.toContainText("could not run");
+    await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
+    await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText(
+      `Query ${ENTRY} · ${reported} rows · ran `,
+    );
     const goodSql = await page.getByTestId("sql-view").innerText();
     expect(goodSql).toContain("-- ① Generated");
     expect(goodSql).toContain("-- ③ Executed");
@@ -1984,12 +1991,11 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     patients.select[0].column.push({ name: "nope", path: "id", type: "not-a-fhir-type" });
     expect(await nextRun(page, () => setActiveEditorText(page, JSON.stringify(patients, null, 2)))).toBe("failed");
 
-    // The SQL tab now: the failure, whose rows AND whose SQL are on screen. Never the broken
-    // View's heading over the previous run's statement, and never a new `③ Executed`.
+    // The SQL tab now: the failure, whose rows AND whose SQL are on screen. The stale note
+    // says whose statement is below — never the broken View's heading over it, and never a new
+    // `③ Executed`; and no header at all (owner batch 9).
     await revealSql(page);
-    await expect(page.getByTestId("console-sql-what")).toContainText(
-      `View patients could not run. The table shows ${reported} rows from the last successful run of Query ${ENTRY}.`,
-    );
+    await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
     // …and the results' OWN footer says the same sentence (owner batch 6, 2026-12-05): it is the footer's
     // statistics slot, in the same row as the pager — which still pages the rows the sentence names.
     const failedFooter = page.getByTestId("output-table-footer");
@@ -2006,30 +2012,32 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     expect(staleSql).not.toContain("not-a-fhir-type");
     await expect(page.getByTestId("sql-view")).not.toContainText("not-a-fhir-type");
 
-    // A good run clears the sentence and heads the SQL tab with the View that ran.
+    // A good run clears the sentence, and the View that ran is the footer's line.
     patients.select[0].column.pop();
     expect(await nextRun(page, () => setActiveEditorText(page, JSON.stringify(patients, null, 2)))).toBe("ok");
     await revealSql(page);
-    await expect(page.getByTestId("console-sql-what")).toContainText("View patients · ");
+    await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText("View patients · ");
+    await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
     await expect(page.getByTestId("console-sql-stale")).toHaveCount(0);
     await expect(page.getByTestId("sql-view")).toContainText("-- ③ Executed");
   });
 
-  test("46: the SQL tab follows a successful run — the statement of the View or Query that just ran, under its own heading (R30, RV-R31-01)", async ({ page }) => {
+  test("46: the SQL tab follows a successful run — the statement of the View or Query that just ran (R30, RV-R31-01)", async ({ page }) => {
     await evaluatedWorkspace(page);
     await addComposition(page);
     expect(await firstRun(page)).toBe("ok");
     // The entry Query: the generated CREATE VIEWs, then the statement that produced the rows.
+    // Owner batch 9: the run is named by the footer beside the pager, not by a header over the SQL.
     await revealSql(page);
-    await expect(page.getByTestId("console-sql-what")).toContainText(`Query ${ENTRY} · `);
-    await expect(page.getByTestId("console-sql-what")).not.toContainText("could not run");
+    await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
+    await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText(`Query ${ENTRY} · `);
     const querySql = await page.getByTestId("sql-view").innerText();
     expect(querySql).toContain('CREATE OR REPLACE VIEW "reports" AS');
     expect(querySql).toContain("-- ③ Executed");
-    // A different node re-heads the tab: the SQL follows what ran, not what was there before.
+    // A different node replaces the statement: the SQL follows what ran, not what was there before.
     expect(await runOn(page, "patients")).toBe("ok");
     await revealSql(page);
-    await expect(page.getByTestId("console-sql-what")).toContainText("View patients · ");
+    await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText("View patients · ");
     const viewSql = await page.getByTestId("sql-view").innerText();
     expect(viewSql).not.toBe(querySql);
     expect(viewSql).toContain("-- ③ Executed");
@@ -2061,7 +2069,11 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     // The SQL tab follows the evaluation and says so; a CQL run has no composer steps, so
     // nothing about "how this ran" appears under its SQL (2026-12-04: one tab, not two).
     await revealSql(page);
-    await expect(page.getByTestId("console-sql-what")).toContainText("CQL evaluation");
+    // Owner batch 9: no provenance header — the library the SQL came from is the results footer's first
+    // fact (`<library> · N rows · M columns · …`), which is where the header's one unique datum moved.
+    await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
+    // The library the statement came from is the footer's first fact: `<library> · N rows · M columns · …`.
+    await expect(page.getByTestId("results-table-stats")).toContainText(/^CleanroomDemo · \d+ rows · \d+ columns/);
     await expect(page.getByTestId("sql-viewer")).toBeVisible();
     await expect(page.getByTestId("console-sql-stale")).toHaveCount(0);
     await expect(page.getByTestId("compose-how-it-ran")).toHaveCount(0);
@@ -2075,7 +2087,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(page.getByTestId("results-table")).toHaveCount(0);
     await revealSql(page);
     await expect(page.getByTestId("sql-view")).toBeVisible();
-    await expect(page.getByTestId("console-sql-what")).toContainText("View patients · ");
+    await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText("View patients · ");
     await reveal(page);
     await expect(page.getByTestId("compose-how-it-ran")).toBeVisible();
   });
@@ -2967,4 +2979,26 @@ test.describe("the SQL surface (owner batch 9)", () => {
     expect(nodeLook.borderRadius).toBe("6px");
   });
 
+  test("64: the SQL tab carries NO provenance header — the footer names the run, and for a CQL evaluation it names the library too (owner batch 9)", async ({ page }) => {
+    await evaluatedWorkspace(page);
+    await addComposition(page);
+    expect(await firstRun(page)).toBe("ok");
+
+    // A node run: the statement, and no header over it. The run's identity is the results footer's line.
+    await revealSql(page);
+    await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
+    await expect(page.getByTestId("console-panel-sql").locator("p.console-run-line")).toHaveCount(0);
+    await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText(/^(Query|View) \S+ · /);
+
+    // A CQL evaluation: no header either, and the ONE fact the header carried that the footer did not —
+    // WHICH library the SQL came from — is now the footer's first fact.
+    await page.locator("[data-testid^=editor-tab-library-]").first().click();
+    await expect(page.getByTestId("cql-editor")).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId("editor-run").click();
+    await expect(page.getByTestId("results-table")).toBeVisible({ timeout: STEP_TIMEOUT });
+    await revealSql(page);
+    await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
+    await expect(page.getByTestId("console-panel-sql").locator("p.console-run-line")).toHaveCount(0);
+    await expect(page.getByTestId("results-table-stats")).toContainText(/^CleanroomDemo · \d+ rows · \d+ columns · /);
+  });
 });
