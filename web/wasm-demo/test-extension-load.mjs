@@ -164,7 +164,7 @@ async function testDuckDBLoad() {
   section("DuckDB-WASM LOAD test");
 
   const { AsyncDuckDB, VoidLogger } = require("./node_modules/@duckdb/duckdb-wasm/dist/duckdb-node.cjs");
-  const wasmPath = path.join(__dirname, "node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm");
+  const wasmPath = path.join(__dirname, "node_modules/@duckdb/duckdb-wasm/dist/duckdb-base.wasm");
   const wrapperPath = path.join(__dirname, "duckdb-node-worker-wrapper.cjs");
 
   if (!existsSync(wasmPath)) fail(`DuckDB WASM not found at ${wasmPath}`);

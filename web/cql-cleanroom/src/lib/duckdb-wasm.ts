@@ -7,8 +7,8 @@ declare const __FHIR4DS_CQL_EXT_HASH__: string;
 
 // Vite resolves these ?url imports to same-origin local paths. DuckDB's
 // Emscripten loader can then resolve extension side modules correctly.
-import duckdbWorkerUrl from "@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url";
-import duckdbWasmUrl from "@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url";
+import duckdbWorkerUrl from "@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url";
+import duckdbWasmUrl from "@duckdb/duckdb-wasm/dist/duckdb-base.wasm?url";
 import { registerCQLMacros } from "./cql-macros";
 
 export interface DuckDBConnectionBundle {
@@ -55,6 +55,12 @@ export async function createDuckDBConnection(
     });
 
     const conn = await db.connect();
+    // DuckDB 2.0 changed two defaults that translated CQL depends on: the `->` lambda
+    // syntax is rejected (list operators still lower with `->` lambdas until the
+    // translator emits `lambda x:` only), and division by zero raises instead of
+    // returning NULL (CQL defines x / 0 and x mod 0 as null). Restore the 1.5.x
+    // behaviour the translator's SQL was written against.
+    await conn.query("SET lambda_syntax='ENABLE_SINGLE_ARROW'; SET error_on_division_by_zero=false;");
     await loadFHIR4DSExtensions(db, conn, wasmAppUrl);
     return { db, conn };
   } catch (err) {

@@ -30,7 +30,7 @@ const { AsyncDuckDB, VoidLogger, DuckDBDataProtocol } =
 const WASM_EH_WORKER =
   path.join(__dirname, "../duckdb-node-worker-wrapper.cjs");
 const WASM_EH =
-  path.join(__dirname, "../node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm");
+  path.join(__dirname, "../node_modules/@duckdb/duckdb-wasm/dist/duckdb-base.wasm");
 
 const FHIRPATH_MACROS = [
   `CREATE OR REPLACE MACRO fhirpath_text(resource, path) AS (

@@ -13,7 +13,7 @@
     "typecheck": "tsc -b --noEmit"
   },
   "dependencies": {
-    "@duckdb/duckdb-wasm": "1.33.1-dev64.0",
+    "@duckdb/duckdb-wasm": "1.33.1-dev128.0",
     "@monaco-editor/react": "^4.7.0",
     "apache-arrow": "^21.1.0",
     "lucide-react": "^1.48.0",

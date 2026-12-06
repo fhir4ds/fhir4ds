@@ -156,7 +156,7 @@ async function main() {
   section("DuckDB-WASM initialization");
 
   const duckdb = require("@duckdb/duckdb-wasm/dist/duckdb-node.cjs");
-  const wasmPath = require.resolve("@duckdb/duckdb-wasm/dist/duckdb-eh.wasm");
+  const wasmPath = require.resolve("@duckdb/duckdb-wasm/dist/duckdb-base.wasm");
   const wrapperPath = path.join(__dirname, "duckdb-node-worker-wrapper.cjs");
 
   const workerBridge = new NodeWorkerBridge(wrapperPath);

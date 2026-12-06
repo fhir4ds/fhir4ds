@@ -7,8 +7,8 @@
  */
 
 import * as duckdb from "@duckdb/duckdb-wasm";
-import duckdbWorkerUrl from "@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url";
-import duckdbWasmUrl from "@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url";
+import duckdbWorkerUrl from "@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url";
+import duckdbWasmUrl from "@duckdb/duckdb-wasm/dist/duckdb-base.wasm?url";
 
 const logEl = document.getElementById("log")!;
 const log = (msg: string, cls = "info") => {
@@ -77,6 +77,12 @@ async function main() {
       allowUnsignedExtensions: true,
     });
     const conn = await db.connect();
+    // DuckDB 2.0 changed two defaults that translated CQL depends on: the `->` lambda
+    // syntax is rejected (list operators still lower with `->` lambdas until the
+    // translator emits `lambda x:` only), and division by zero raises instead of
+    // returning NULL (CQL defines x / 0 and x mod 0 as null). Restore the 1.5.x
+    // behaviour the translator's SQL was written against.
+    await conn.query("SET lambda_syntax='ENABLE_SINGLE_ARROW'; SET error_on_division_by_zero=false;");
     const ver = (await conn.query("SELECT version() AS v")).getChild("v")!.get(0);
     log(`DuckDB ${ver} ready`, "ok");
 

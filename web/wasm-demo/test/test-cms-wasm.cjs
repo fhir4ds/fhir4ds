@@ -54,8 +54,7 @@ function initDB() {
   const dk = require(path.join(WASM_DEMO, "node_modules/@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs"));
   const logger = new dk.VoidLogger();
   const bundles = {
-    mvp: { mainModule: path.join(DUCKDB_DIST, "duckdb-mvp.wasm"), pthreadWorker: null },
-    eh:  { mainModule: path.join(DUCKDB_DIST, "duckdb-eh.wasm"),  pthreadWorker: null },
+    base: { mainModule: path.join(DUCKDB_DIST, "duckdb-base.wasm"), pthreadWorker: null },
   };
   // createDuckDB signature: (bundles, logger, runtime) — logger is second arg
   return dk.createDuckDB(bundles, logger, dk.NODE_RUNTIME).then(db => {

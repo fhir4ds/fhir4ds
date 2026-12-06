@@ -40,11 +40,11 @@ export async function createDuckDBConnection(): Promise<DuckDBConnectionBundle> 
   try {
     const duckdb = await import("@duckdb/duckdb-wasm");
     const workerBase = `${getAssetBase()}/workers`;
-    const worker = new Worker(`${workerBase}/duckdb-browser-eh.worker.js`, {
+    const worker = new Worker(`${workerBase}/duckdb-browser-base.worker.js`, {
       type: "classic",
     });
     const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
-    await db.instantiate(`${workerBase}/duckdb-eh.wasm`, null);
+    await db.instantiate(`${workerBase}/duckdb-base.wasm`, null);
     await (db.open as any)({
       path: ":memory:",
       query: { castBigIntToDouble: true },
@@ -54,6 +54,12 @@ export async function createDuckDBConnection(): Promise<DuckDBConnectionBundle> 
     });
 
     const conn = await db.connect();
+    // DuckDB 2.0 changed two defaults that translated CQL depends on: the `->` lambda
+    // syntax is rejected (list operators still lower with `->` lambdas until the
+    // translator emits `lambda x:` only), and division by zero raises instead of
+    // returning NULL (CQL defines x / 0 and x mod 0 as null). Restore the 1.5.x
+    // behaviour the translator's SQL was written against.
+    await conn.query("SET lambda_syntax='ENABLE_SINGLE_ARROW'; SET error_on_division_by_zero=false;");
     await loadFHIR4DSExtensions(db, conn);
     return { db, conn };
   } catch (err) {
@@ -65,7 +71,7 @@ async function loadFHIR4DSExtensions(db: any, conn: any) {
   // DuckDB-WASM's Emscripten loader resolves the .duckdb_extension.wasm
   // path relative to the worker script URL, not the URL passed to
   // registerFileURL. So the extension files MUST live alongside
-  // duckdb-browser-eh.worker.js under /workers/. registerFileURL is still
+  // duckdb-browser-base.worker.js under /workers/. registerFileURL is still
   // called (it's harmless and may help on some DuckDB versions) but the
   // filesystem layout is what actually makes the load succeed.
   const workerBase = `${getAssetBase()}/workers`;
@@ -87,7 +93,7 @@ async function loadFHIR4DSExtensions(db: any, conn: any) {
     await conn.query("LOAD 'cql.duckdb_extension.wasm'");
   } catch (err) {
     throw new Error(
-      `FHIR4DS DuckDB extension load failed from ${workerBase}/. Check that fhirpath.duckdb_extension.wasm and cql.duckdb_extension.wasm are deployed alongside duckdb-browser-eh.worker.js and served with cross-origin isolation. ${errorMessage(err)}`,
+      `FHIR4DS DuckDB extension load failed from ${workerBase}/. Check that fhirpath.duckdb_extension.wasm and cql.duckdb_extension.wasm are deployed alongside duckdb-browser-base.worker.js and served with cross-origin isolation. ${errorMessage(err)}`,
     );
   }
 }

@@ -87,6 +87,22 @@
       "owner": "fhir4ds lane",
       "since": "2026-11-24",
       "expires": "2026-12-24"
+    },
+    {
+      "id": "cql-engine-diff-duckdb-2-0-1",
+      "kind": "ENGINE_DIFF",
+      "suite": "cql",
+      "surface": "real",
+      "target": [
+        "CqlAggregateFunctionsTest.xml::MedianIsNull",
+        "CqlArithmeticFunctionsTest.xml::TruncatedDivide10D1By0D",
+        "CqlArithmeticFunctionsTest.xml::TruncatedDivideNull",
+        "CqlStringOperatorsTest.xml::DateTimeToString2"
+      ],
+      "reason": "Desktop 1.5.6 versus the duckdb-wasm 2.0.1 core. Each case passes the official expectation on both surfaces; only what crosses to the harness differs. MedianIsNull and the two TruncatedDivide cases are an engine-VERSION artefact: the value is NULL on both, but 2.0.1 reports typeof as DECIMAL(38,8)/(38,0) where 1.5.6 reports the untyped NULL; with the desktop side on Python duckdb 2.0.1 (the .duckdb201_extension slot, Python >= 3.11) all three are GREEN and this entry must shrink to DateTimeToString2. DateTimeToString2 is a host difference, on any engine pair: DateTime(2000, 1, 1, 15, 25, 25, 300) has no timezoneOffset, so CQL uses the evaluation-request offset, which is the host zone on desktop and UTC in the wasm core, which has no host timezone. Removed by setting TimeZone on browser connections to the browser's IANA zone (a behaviour decision).",
+      "owner": "fhir4ds lane",
+      "since": "2026-12-04",
+      "expires": "2027-03-04"
     }
   ]
 }
