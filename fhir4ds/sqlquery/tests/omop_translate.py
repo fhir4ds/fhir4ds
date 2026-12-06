@@ -16,17 +16,24 @@ from typing import Any, Dict, List
 
 import pytest
 
+from ...viewdef.utils import quote_sql_identifier
+
 TRANSLATIONS_TABLE = "concept_map_translations"
 BATCH = 500
 
 
 def stage(con, resources: List[Dict[str, Any]], table: str = "__vd_src") -> None:
-    """The resources as the worker stages them: one JSON row each, in batches."""
-    con.execute(f"CREATE TABLE {table} (resource JSON)")
+    """The resources as the worker stages them: one JSON row each, in batches.
+
+    The table name is interpolated as ONE quoted identifier (a caller may hand
+    any physical name), never concatenated raw (REV-P-007).
+    """
+    relation = quote_sql_identifier(table)
+    con.execute(f"CREATE TABLE {relation} (resource JSON)")
     lines = [json.dumps(resource) for resource in resources]
     for at in range(0, len(lines), 150):
         chunk = lines[at : at + 150]
-        con.execute(f"INSERT INTO {table} VALUES " + ", ".join("(?)" for _ in chunk), chunk)
+        con.execute(f"INSERT INTO {relation} VALUES " + ", ".join("(?)" for _ in chunk), chunk)
 
 
 def collect_codes(resources: List[Dict[str, Any]], code_paths: List[Dict[str, str]]) -> List[tuple]:
@@ -104,11 +111,11 @@ def translate_into(con, resources: List[Dict[str, Any]], source: Dict[str, Any])
             resolved[(system, code)] = concept or "0"
 
     con.execute(
-        f"CREATE OR REPLACE TABLE {TRANSLATIONS_TABLE} "
+        f"CREATE OR REPLACE TABLE {quote_sql_identifier(TRANSLATIONS_TABLE)} "
         "(source_system VARCHAR, source_code VARCHAR, concept_id VARCHAR)"
     )
     con.executemany(
-        f"INSERT INTO {TRANSLATIONS_TABLE} VALUES (?, ?, ?)",
+        f"INSERT INTO {quote_sql_identifier(TRANSLATIONS_TABLE)} VALUES (?, ?, ?)",
         [(system, code, concept) for (system, code), concept in sorted(resolved.items())],
     )
     translated = sum(1 for concept in resolved.values() if concept != "0")
