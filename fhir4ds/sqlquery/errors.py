@@ -7,6 +7,8 @@ catching the existing SQL-on-FHIR root also catch SQLQuery errors.
 `except ValueError:` form still works transitively.
 """
 
+from __future__ import annotations
+
 from ..viewdef.errors import SQLOnFHIRError
 
 
@@ -34,7 +36,26 @@ class SQLQueryCycleError(SQLError):
 
 
 class SQLQueryMaterializationError(SQLError):
-    """Raised when a ``relatedArtifact`` ViewDefinition/SQLView cannot be resolved."""
+    """Raised when a ``relatedArtifact`` ViewDefinition/SQLView cannot be resolved.
+
+    Also the class a CREATE failure is reported with, on every engine: build it
+    through :meth:`for_view` so the label and canonical are named in one format.
+    """
+
+    @classmethod
+    def for_view(cls, label: str, resource: str, cause: BaseException | str) -> "SQLQueryMaterializationError":
+        """A CREATE that failed for ``label`` / ``resource``, with the engine's text.
+
+        ``cause`` is the exception the engine raised (kept as ``__cause__``) or
+        its message as text, for adapters that receive the text across a seam.
+        """
+        error = cls(
+            f"Failed to materialize relatedArtifact.label={label!r} "
+            f"resource={resource!r}: {cause}"
+        )
+        if isinstance(cause, BaseException):
+            error.__cause__ = cause
+        return error
 
 
 class SQLQueryTypeError(SQLError):

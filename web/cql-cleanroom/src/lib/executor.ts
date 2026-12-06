@@ -20,6 +20,7 @@ import type {
 } from "./protocol";
 
 interface ConnBundle {
+  db: any;
   conn: any;
 }
 
@@ -28,13 +29,32 @@ let bundle: ConnBundle | null = null;
 // share ONE duckdb-wasm instantiate — a second parallel instantiate in
 // the same worker context crashes the runtime.
 let initPromise: Promise<void> | null = null;
+// Incremented each time a connection is CREATED. A view's existence belongs
+// to one engine instance, so the composition cache namespaces everything it
+// holds by this number (feature plan §6.6 d).
+let generation = 0;
+
+/** The current engine's generation (0 before the first connection exists). */
+export function engineGeneration(): number {
+  return generation;
+}
+
+/**
+ * The live duckdb-wasm handle (`db` + its connection), or null before `initDuckDB()`.
+ *
+ * `db` is what registers FILES: a remote source arrives as verified bytes, and
+ * `registerFileBuffer` is how the engine sees them (owner, 2026-12-05 — no URL is handed to DuckDB).
+ */
+export function duckdbHandle(): ConnBundle | null {
+  return bundle;
+}
 
 export async function initDuckDB(): Promise<void> {
   if (bundle) return;
   if (!initPromise) {
     initPromise = (async () => {
       const { createDuckDBConnection } = await import("./duckdb-wasm");
-      const { conn } = await createDuckDBConnection();
+      const { db, conn } = await createDuckDBConnection();
       await conn.query(`
         CREATE TABLE IF NOT EXISTS resources (
           patient_ref VARCHAR,
@@ -43,7 +63,8 @@ export async function initDuckDB(): Promise<void> {
           resource JSON
         )
       `);
-      bundle = { conn };
+      bundle = { db, conn };
+      generation += 1;
     })().catch((err) => {
       initPromise = null; // allow retry on genuine failure
       throw err;

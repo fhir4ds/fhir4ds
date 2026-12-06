@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
+import { RESULT_PAGE_SIZE } from "@fhir4ds/compose-ui";
 
 /**
  * Output table with horizontal-scroll containment + pagination.
  * - Wide tables scroll INSIDE the pane (scrollbar under the table),
  *   never bleeding into neighboring grid columns.
  * - >PAGE_SIZE rows paginate (prev/next + range of total).
+ *
+ * The page size is the SHARED constant (`web/shared/compose/paging.ts`, re-exported by
+ * `@fhir4ds/compose-ui`), because a View or Query's results page at the same size in the same console
+ * (owner batch 5, 2026-12-05) — one number, two sections, no drift.
  */
-const PAGE_SIZE = 10;
+const PAGE_SIZE = RESULT_PAGE_SIZE;
 
 export interface RowRange {
   start: number;

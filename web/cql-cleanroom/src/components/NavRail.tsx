@@ -9,6 +9,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { DrawerSection, DrawerRow } from "./nav/DrawerSection";
+import { ComposeNodeList, ComposeNodeRow } from "./nav/ComposeNodeRow";
 import { Spinner } from "./Spinner";
 import { DropdownMenu } from "./DropdownMenu";
 import type { NavItem, NavSectionId } from "../lib/navSections";
@@ -76,7 +77,8 @@ const IMPORT_ITEMS: Partial<
     { item: "library-json", label: "Import FHIR Library .json…" },
   ],
   valuesets: [{ item: "valueset-json", label: "Import ValueSet .json…" }],
-  views: [{ item: "view-json", label: "Import ViewDefinition .json…" }],
+  // The Views drawer's file imports live in its OWN caret (owner batch 2, 2026-12-04):
+  // "+" adds a View or a Query, the caret beside it imports — see ComposeAddMenu.
   tests: [
     { item: "resource-json", label: "Import resource .json…" },
     { item: "bundle-json", label: "Import Bundle .json…" },
@@ -85,6 +87,42 @@ const IMPORT_ITEMS: Partial<
     { item: "expected-json", label: "Import MeasureReport .json…" },
   ],
 };
+
+/**
+ * The drawer's rows, with ONE composition's node rows collected into a single
+ * `role="listbox"` (T4c a11y fix: the nodes are a list of selectable items, one
+ * of which the main area shows — not tabs, and the main area has no tablist).
+ * Everything else passes through untouched, in order.
+ */
+function composeNodeRows(items: NavItem[], render: (item: NavItem, index: number) => React.ReactNode): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  let run: React.ReactNode[] = [];
+  let runKey: string | null = null;
+  const flush = () => {
+    if (run.length === 0) return;
+    out.push(
+      <ComposeNodeList key={`nodes-${runKey}`} label="Views and Queries">
+        {run}
+      </ComposeNodeList>,
+    );
+    run = [];
+    runKey = null;
+  };
+  items.forEach((item, i) => {
+    const node = item.meta?.composeNode === true;
+    if (node) {
+      const group = String(item.meta?.viewDefId ?? "");
+      if (runKey !== null && group !== runKey) flush();
+      runKey = group;
+      run.push(render(item, i));
+      return;
+    }
+    flush();
+    out.push(render(item, i));
+  });
+  flush();
+  return out;
+}
 
 export function NavRail({
   sections,
@@ -102,7 +140,6 @@ export function NavRail({
   onAddLibrary,
   onAddMeasures,
   onAddTests,
-  onAddView,
   onAddExpected,
   onAddValuesets,
   onImportItem,
@@ -113,6 +150,12 @@ export function NavRail({
   onDetailWidth,
   detailSlot,
   testsSlot,
+  composeAdd,
+  composeNotice,
+  composeDisabled = false,
+  onItemRename,
+  onItemRemove,
+  renameProblem = null,
 }: {
   sections: Record<NavSectionId, NavRailSectionModel>;
   /** The single open section (null = collapsed rail). */
@@ -132,7 +175,6 @@ export function NavRail({
   onAddMeasures: () => void;
   /** Opens a fresh resource-builder tab (dataset authoring). */
   onAddTests: () => void;
-  onAddView: () => void;
   onAddExpected: () => void;
   /** Creates a fresh workspace ValueSet and opens its editor tab. */
   onAddValuesets: () => void;
@@ -152,6 +194,18 @@ export function NavRail({
   /** REORG 6e: L3 detail panel, rendered over the section panel. */
   detailSlot?: ReactNode;
   testsSlot?: ReactNode;
+  /** R24: the composer's "+ Node" menu, in the Views drawer's toolbar (the Cleanroom's node tabs live here). */
+  composeAdd?: ReactNode;
+  /** R29: a refusal of the drawer's own (a View or Query another one depends on cannot be removed), shown in the Views drawer. */
+  composeNotice?: ReactNode;
+  /** R29: the Views and Queries are read-only (connected server, or a build that cannot compose). */
+  composeDisabled?: boolean;
+  /** R24: start renaming a composition node row (double-click). */
+  onItemRename?: (item: NavItem) => void;
+  /** R24: remove a composition node row (its ×). */
+  onItemRemove?: (item: NavItem) => void;
+  /** R24: why the name being typed for a node is refused (null: allowed). */
+  renameProblem?: string | null;
 }) {
   const panelId = navPanel;
   const sec = panelId ? sections[panelId] : null;
@@ -224,14 +278,9 @@ export function NavRail({
         +
       </button>
     ) : panelId === "views" ? (
-      <button
-        className="nav-add-btn"
-        data-testid="nav-add-views"
-        title="new ViewDefinition"
-        onClick={onAddView}
-      >
-        +
-      </button>
+      // R26: ONE "+" with a menu — View… / Query… / Add Query from Library… (the
+      // old "+" and "+SQL" pair is gone; the menu says what it adds).
+      composeAdd
     ) : panelId === "expected" ? (
       <button
         className="nav-add-btn"
@@ -338,7 +387,8 @@ export function NavRail({
                     <Spinner label="loading workspace files" />
                   </div>
                 )}
-            {sec.items.map((item, i) => (
+            {composeNotice}
+            {composeNodeRows(sec.items, (item, i) => (
               <Fragment key={item.id}>
                 {item.group && item.group !== sec.items[i - 1]?.group && (
                   <div
@@ -348,19 +398,36 @@ export function NavRail({
                     {item.group}
                   </div>
                 )}
-                <DrawerRow
-                item={item}
-                active={item.entry}
-                testId={rowTestId(item, i)}
-                onClick={() => onItemSelect(item)}
-                onDoubleClick={() => onItemDoubleClick(item)}
-                onContextMenu={(e) => onItemContextMenu(item, e.clientX, e.clientY)}
-                renaming={renaming === item.id}
-                renameValue={renameValue}
-                onRenameChange={onRenameChange}
-                onRenameCommit={onRenameCommit}
-                onRenameCancel={onRenameCancel}
-              />
+                {item.meta?.composeNode ? (
+                  <ComposeNodeRow
+                    item={item}
+                    renaming={renaming === item.id}
+                    renameValue={renameValue}
+                    renameProblem={renameProblem}
+                    disabled={composeDisabled}
+                    onSelect={() => onItemSelect(item)}
+                    onStartRename={() => onItemRename?.(item)}
+                    onContextMenu={(e) => onItemContextMenu(item, e.clientX, e.clientY)}
+                    onRenameChange={onRenameChange}
+                    onRenameCommit={onRenameCommit}
+                    onRenameCancel={onRenameCancel}
+                    onRemove={() => onItemRemove?.(item)}
+                  />
+                ) : (
+                  <DrawerRow
+                  item={item}
+                  active={item.entry}
+                  testId={rowTestId(item, i)}
+                  onClick={() => onItemSelect(item)}
+                  onDoubleClick={() => onItemDoubleClick(item)}
+                  onContextMenu={(e) => onItemContextMenu(item, e.clientX, e.clientY)}
+                  renaming={renaming === item.id}
+                  renameValue={renameValue}
+                  onRenameChange={onRenameChange}
+                  onRenameCommit={onRenameCommit}
+                  onRenameCancel={onRenameCancel}
+                />
+                )}
               </Fragment>
             ))}
             {panelId === "tests" && testsSlot}

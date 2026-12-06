@@ -29,10 +29,11 @@ import {
   expectedReportsFromCases,
 } from "../lib/expectedReports";
 import { toParametersResource } from "../lib/params";
+import { capRetiredDocuments, foldViewDefs, type RetiredDocument } from "../lib/canvas";
 
 const DB_NAME = "cql-cleanroom";
 const STORE = "workspace";
-export const WORKSPACE_SCHEMA_VERSION = 7;
+export const WORKSPACE_SCHEMA_VERSION = 9;
 
 /** WORKBENCH_REORG §3.3/§3.5 — a saved evaluation run. Local-only
  * (IndexedDB document; NEVER in zip or share links — INV-4). */
@@ -100,11 +101,32 @@ export interface WorkspaceMeasureEntry {
   primaryLibraryName?: string;
 }
 
-/** A stored ViewDefinition resource (WORKBENCH_V6). */
+/**
+ * A stored ViewDefinition resource (WORKBENCH_V6), or — with
+ * `kind: "sqlquery"` — a SQLQuery composition (several ViewDefinitions plus
+ * one SQL body; `resource` is then the composition document, see
+ * web/shared/compose/composeDocument.ts). Both live in the Views drawer and
+ * persist the same way; only the pane that edits them differs.
+ */
 export interface WorkspaceViewDefEntry {
   id: string; // "vd_<n>"
   name: string;
   resource: Record<string, unknown>;
+  kind?: "sqlquery";
+  /**
+   * R24 (0.0.28): the composition's ACTIVE node, by label — the node the
+   * Views drawer shows as open and the main area runs. Absent (or a label
+   * the document no longer has): the composition opens on its LAST node
+   * (its entry). Follows a rename; cleared when the node is removed.
+   */
+  activeNode?: string;
+}
+
+/** Type guard: the entry is a SQLQuery composition rather than one ViewDefinition. */
+export function isSqlQueryEntry(entry: WorkspaceViewDefEntry | undefined | null): entry is WorkspaceViewDefEntry & {
+  kind: "sqlquery";
+} {
+  return entry?.kind === "sqlquery";
 }
 
 /** §3.5 View drawer config — MeasureReport VD overrides (F8).
@@ -140,6 +162,21 @@ export interface WorkspaceState {
   terminology: { valuesets: Array<Record<string, unknown>> };
   /** LEGACY v5 param values (migration input only; see paramBindings). */
   viewConfig: WorkspaceViewConfig | null;
+  /**
+   * v8 -> v9 (R29): what the fold of the stored ViewDefinitions and
+   * compositions into ONE set of Views and Queries had to leave out, or null
+   * when nothing was merged or dropped. Shown once in the Views drawer; the
+   * user dismisses it, and a saved workspace remembers that.
+   */
+  viewsNotice?: { at: number; text: string } | null;
+  /**
+   * v8 -> v9 (R29, RV-R31-02): the stored documents the fold could NOT keep,
+   * verbatim, with the reason and the label they had. The fold is a one-time
+   * event, so this is written by the migration and read by the drawer's notice;
+   * no autosave clears it (only an explicit Reset Workspace does). The notice
+   * says where it is — a disclosed loss is still a loss unless it is retrievable.
+   */
+  retiredDocuments?: RetiredDocument[];
   /** S25: set by an explicit File > Reset Workspace. Suppresses the
    *  pristine-boot example auto-load so a reset survives a reload —
    *  "reset" means clean demo, not "featured example again". */
@@ -254,6 +291,32 @@ const MIGRATIONS: Record<number, (s: Record<string, unknown>) => Record<string, 
     for (const values of Object.values(perMeasure)) Object.assign(merged, values);
     return { ...s, paramValues: merged };
   },
+  // v7 -> v8 (0.0.28, R24): a composition entry may carry `activeNode` (the
+  // node the Views drawer shows as open). Optional and per entry, so an
+  // older record needs no transform — it opens on its last node, as before.
+  7: (s) => ({ ...s }),
+  // v8 -> v9 (0.0.28, R29): the workspace holds ONE set of Views and Queries.
+  // Every stored ViewDefinition becomes a View, every stored composition's
+  // Views and Queries are merged into the one canvas when the merge cannot
+  // change what a Query means (see `foldViewDefs`), and whatever could not be
+  // kept is named in `viewsNotice` — the drawer shows it once.
+  8: (s) => {
+    const stored = ((s.viewDefs as WorkspaceViewDefEntry[] | undefined) ?? []).slice();
+    if (stored.length === 0) return { ...s, viewDefs: [] as WorkspaceViewDefEntry[] };
+    const folded = foldViewDefs(stored);
+    return {
+      ...s,
+      viewDefs: folded.entries,
+      viewsNotice: folded.notice ? { at: Date.now(), text: folded.notice } : null,
+      // RV-R31-02: what the fold could not keep travels WITH the folded record —
+      // the v8 payload is gone from `viewDefs`, so this is the only copy, and it
+      // is written in the same record (there is no window where it is missing).
+      retiredDocuments: capRetiredDocuments([
+        ...(((s.retiredDocuments as RetiredDocument[] | undefined) ?? [])),
+        ...folded.retired,
+      ]),
+    };
+  },
 };
 
 export function migrate(state: Record<string, unknown>): WorkspaceState {
@@ -284,6 +347,10 @@ export function migrate(state: Record<string, unknown>): WorkspaceState {
         valuesets: [],
       },
     viewConfig: (current.viewConfig as WorkspaceViewConfig | null) ?? null,
+    viewsNotice: (current.viewsNotice as WorkspaceState["viewsNotice"] | undefined) ?? null,
+    retiredDocuments: capRetiredDocuments(
+      (current.retiredDocuments as RetiredDocument[] | undefined) ?? [],
+    ),
     postReset: current.postReset === true ? true : undefined,
     savedAt: (current.savedAt as number) ?? Date.now(),
   };
@@ -391,6 +458,13 @@ export function exportWorkspaceZip(state: Omit<WorkspaceState, "schemaVersion" |
   if (state.viewDefs.length) {
     files["viewdefs.json"] = utf8Encode(JSON.stringify(state.viewDefs, null, 1));
   }
+  // RV-R31-02: documents the v8 → v9 fold could not keep ride in the export too, so an
+  // export/import round trip (or a move to another machine) does not silently drop them.
+  if (state.retiredDocuments?.length) {
+    files["retired-documents.json"] = utf8Encode(
+      JSON.stringify(state.retiredDocuments, null, 1),
+    );
+  }
   // PASS2 G2: terminology rides as a LOOSE valuesets.json entry (the
   // dataset.ndjson convention) — mega ValueSets would bloat workspace.json.
   if (state.terminology?.valuesets?.length) {
@@ -467,6 +541,7 @@ export function importWorkspaceZip(bytes: Uint8Array): Omit<WorkspaceState, "sch
   let measures: WorkspaceMeasureEntry[] = [];
   let expectedReports: WorkspaceState["expectedReports"] = {};
   let viewDefs: WorkspaceViewDefEntry[] = [];
+  let retiredDocuments: RetiredDocument[] = [];
   let paramBindings: Record<string, Record<string, string>> = {};
   let measureV5: Record<string, unknown> | null = null;
   let viewConfigV5: WorkspaceViewConfig | null =
@@ -518,6 +593,22 @@ export function importWorkspaceZip(bytes: Uint8Array): Omit<WorkspaceState, "sch
         }) as WorkspaceViewDefEntry[];
       }
     }
+    // RV-R31-02: a zip exported after a fold carries the documents it set aside; a v8 zip
+    // carries none, and `migrate()` below sets those aside as it folds them.
+    if (files["retired-documents.json"]) {
+      const parsedRetired = JSON.parse(decode(files["retired-documents.json"]));
+      if (Array.isArray(parsedRetired)) {
+        retiredDocuments = capRetiredDocuments(
+          parsedRetired.filter(
+            (d): d is RetiredDocument =>
+              !!d &&
+              typeof d === "object" &&
+              typeof (d as RetiredDocument).label === "string" &&
+              typeof (d as RetiredDocument).json === "string",
+          ),
+        );
+      }
+    }
     paramBindings =
       (meta.paramBindings as Record<string, Record<string, string>> | undefined) ??
       {};
@@ -547,6 +638,7 @@ export function importWorkspaceZip(bytes: Uint8Array): Omit<WorkspaceState, "sch
     activeMeasureId: meta.activeMeasureId ?? measures[0]?.id ?? null,
     expectedReports,
     viewDefs,
+    retiredDocuments,
     paramBindings,
     savedAt: Date.now(),
   });
@@ -564,6 +656,7 @@ export function importWorkspaceZip(bytes: Uint8Array): Omit<WorkspaceState, "sch
     activeMeasureId: migrated.activeMeasureId,
     expectedReports: migrated.expectedReports,
     viewDefs: migrated.viewDefs,
+    retiredDocuments: migrated.retiredDocuments ?? [],
     paramValues: migrated.paramValues,
     runHistory: [], // local-only: imports never restore runs (INV-4)
     activeTabPref: migrated.activeTabPref,

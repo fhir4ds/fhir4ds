@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 // S27 fix-specific journey (Joel review round 2):
 //   1. Views nav lists ViewDefinitions ONLY (Parameters file gone).
@@ -48,21 +48,25 @@ test("S27-5: views nav lists ViewDefinitions only; disk VD opens", async ({ page
   // The Parameters data file is NOT a ViewDefinition — it must not appear.
   const paramsRows = panel.locator(".nav-item", { hasText: "Parameters-MeasurementPeriod" });
   await expect(paramsRows).toHaveCount(0);
-  // The disk VD opens with its text loaded, no error banner.
+  // R28/R29: the disk VD becomes a VIEW of the workspace's canvas and opens in
+  // the SHARED pane, whose editor for a View is its ViewDefinition JSON — loaded,
+  // tall enough to work in, and with no error notice.
   await panel.locator(".nav-item", { hasText: "MeasureReportPopulations" }).first().click();
-  const viewPane = page.locator('[data-testid="view-pane"]');
-  await expect(viewPane).toBeVisible({ timeout: 20000 });
-  await expect(page.locator('[data-testid="view-error"]')).toHaveCount(0);
-  // VD form editor (2026-10-31 always-custom): the row opens the view
-  // tab directly in the raw JSON editor; the ONLY switch left is the
-  // Form ⇄ Raw presentation toggle (form guarded, §2.2/§2.3).
-  await expect(page.locator('[data-testid="vd-source-toggle"]')).toHaveCount(0);
-  const ed = page.locator('[data-testid="vd-editor"]');
-  await expect(ed).toBeVisible();
-  await expect(page.locator('[data-testid="vd-presentation-toggle"]')).toBeVisible();
-  const box = await ed.boundingBox();
+  await expect(page.getByTestId("sqlquery-pane")).toBeVisible({ timeout: 20000 });
+  await expect(page.getByTestId("compose-view-bar")).toBeVisible();
+  await expectActiveEditorJson(page, /MeasureReport/);
+  await expect(page.getByTestId("compose-notice")).toHaveCount(0);
+  const box = await page.getByTestId("compose-editor").boundingBox();
   expect(box?.height ?? 0).toBeGreaterThan(160);
 });
+
+/** The shared pane's active editor holds a View's JSON (Monaco publishes it through the app's hook). */
+async function expectActiveEditorJson(page: Page, re: RegExp): Promise<void> {
+  await page.waitForFunction(() => Boolean((window as any).__crComposeActiveEditor), null, { timeout: 30000 });
+  await expect
+    .poll(async () => page.evaluate(() => String((window as any).__crComposeActiveEditor.getValue())), { timeout: 30000 })
+    .toMatch(re);
+}
 
 test("S27-6: cells view splits on open and runs with output", async ({ page }) => {
   await boot(page);

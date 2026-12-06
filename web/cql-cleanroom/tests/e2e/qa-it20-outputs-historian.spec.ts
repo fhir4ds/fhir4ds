@@ -59,23 +59,29 @@ test("U4: results table carries patient rows and population columns", async ({ p
   expect((bodyText ?? "").match(/p\d|patient/i)).toBeTruthy();
 });
 
-test("U5: view output states are named surfaces (no fabricated output)", async ({ page }) => {
+test("U5: a View's output is a named surface (no fabricated rows)", async ({ page }) => {
   await bootReady(page);
-  // ViewOutput declares explicit loading/error/empty states (ViewOutput.tsx
-  // testids view-output-{loading,error,empty}) — with no view active the
-  // honest surface is one of those three, never fabricated rows.
-  const out = page.locator(
-    '[data-testid="output-view"], [data-testid="view-output-empty"], ' +
-    '[data-testid="view-output-error"], [data-testid="view-output-loading"]');
-  // If a view definition exists in the showcase, activating it must yield
-  // one of the named surfaces; if none exists, absence of output-view rows
-  // is itself the honest empty outcome.
-  const hasViews = await page.locator('[data-testid^="nav-item-view-"]').count();
+  // R28/R30: a View runs in the shared pane and its rows are the console's
+  // Results tab. Whatever the state — not run yet, failed with the notice, or a
+  // table — it is a NAMED surface with a status line; rows are never invented.
+  await page.locator('[data-testid="nav-toggle-views"]').click();
+  const rows = page.locator('[data-testid="compose-node-row"]');
+  const hasViews = await rows.count();
   if (hasViews > 0) {
-    await page.locator('[data-testid^="nav-item-view-"]').first().click({ timeout: 15_000 });
-    await page.waitForTimeout(2_000);
-    expect(await out.count()).toBeGreaterThan(0);
+    await rows.first().click({ timeout: 15_000 });
+    await expect(page.getByTestId("compose-status")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-status", /ok|failed|not_run/);
+    // Owner batch 4 (2026-12-04): it is still a NAMED surface, but the name is not a sentence — while
+    // the run is pending the results area is the app's spinner and the line is empty (`data-pending`),
+    // and once the run settles the line names the node that ran.
+    await expect(page.getByTestId("compose-status")).toHaveAttribute("data-pending", "false", { timeout: 180_000 });
+    await expect(page.getByTestId("compose-status-line")).not.toHaveText("");
+    // A failed run says why in the notice; a clean one renders no notice at all.
+    const notice = page.getByTestId("compose-notice");
+    const status = await page.getByTestId("compose-status").getAttribute("data-status");
+    if (status === "failed") await expect(notice).toBeVisible();
+    else await expect(notice).toHaveCount(0);
   } else {
-    expect(await page.locator('[data-testid="output-view"]').count()).toBe(0);
+    expect(await page.locator('[data-testid="output-table"]').count()).toBe(0);
   }
 });

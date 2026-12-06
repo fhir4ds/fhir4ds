@@ -48,6 +48,69 @@ SNAPSHOT_DIRS = [
 WHEEL_REF = re.compile(r"fhir4ds_v2-(\d+\.\d+\.\d+)-py3-none-any\.whl")
 JS_SUFFIXES = (".js", ".mjs")
 
+# Snapshots that ship a SQLQuery composer (the viewing room and the Cleanroom).
+# Their wheel must carry the planner: an app rebuilt over an old wheel shows
+# a composer that fails on every run (the 0.0.27 incident, inverted). The
+# capability is required from the release that introduces it.
+COMPOSER_SNAPSHOTS = {
+    "web/website/static/viewing-room-app",
+    "web/website/static/cql-cleanroom",
+    "fhir4ds/devserver/static-cleanroom",
+}
+PLANNER_SINCE = (0, 0, 28)
+PLANNER_MEMBER = "fhir4ds/sqlquery/runner.py"
+PLANNER_EXPORTER = "fhir4ds/sqlquery/__init__.py"
+
+
+def wheel_lacks_planner(wheel: Path) -> str | None:
+    """Why `wheel` cannot compose, or None when it defines and exports the planner.
+
+    Read with `zipfile` + `ast` only: this script runs in CI without the
+    package installed, so it never imports the wheel it checks.
+    """
+    import ast
+    import zipfile
+
+    with zipfile.ZipFile(wheel) as zf:
+        names = set(zf.namelist())
+        for member in (PLANNER_MEMBER, PLANNER_EXPORTER):
+            if member not in names:
+                return f"{wheel.name}: {member} missing"
+        runner = ast.parse(zf.read(PLANNER_MEMBER).decode("utf-8"))
+        exporter = ast.parse(zf.read(PLANNER_EXPORTER).decode("utf-8"))
+    defined = any(
+        isinstance(node, ast.FunctionDef) and node.name == "plan_sqlquery_parts" for node in runner.body
+    )
+    exported = any(
+        isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)
+        and isinstance(node.value, (ast.List, ast.Tuple))
+        and any(isinstance(e, ast.Constant) and e.value == "plan_sqlquery_parts" for e in node.value.elts)
+        for node in exporter.body
+    )
+    if not defined:
+        return f"{wheel.name}: plan_sqlquery_parts is not defined in {PLANNER_MEMBER}"
+    if not exported:
+        return f"{wheel.name}: plan_sqlquery_parts is not in __all__ ({PLANNER_EXPORTER})"
+    return None
+
+
+def planner_problems(snapshot_rel: str, present: set[str]) -> list[str]:
+    """Composer snapshots must ship a wheel that can compose (from PLANNER_SINCE on)."""
+    if snapshot_rel not in COMPOSER_SNAPSHOTS:
+        return []
+    problems: list[str] = []
+    for sub in (REPO_ROOT / snapshot_rel, REPO_ROOT / snapshot_rel / "assets"):
+        for wheel in sorted(sub.glob("fhir4ds_v2-*.whl")):
+            match = WHEEL_REF.match(wheel.name)
+            version = tuple(int(x) for x in match.group(1).split(".")) if match else (0, 0, 0)
+            if version < PLANNER_SINCE:
+                continue
+            why = wheel_lacks_planner(wheel)
+            if why:
+                problems.append(f"{snapshot_rel}: the shipped wheel cannot compose — {why}")
+    return problems
+
 
 def wheels_present(snapshot: Path) -> set[str]:
     """Wheel basenames in the two locations the deploy steps use."""
@@ -88,6 +151,7 @@ def check_snapshot(snapshot_rel: str) -> list[str]:
     versions = sorted({WHEEL_REF.match(n).group(1) for n in present})
     if len(versions) > 1:
         problems.append(f"{snapshot_rel}: multiple wheel versions committed: {versions}")
+    problems.extend(planner_problems(snapshot_rel, present))
     return problems
 
 

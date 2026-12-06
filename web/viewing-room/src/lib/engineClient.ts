@@ -1,15 +1,20 @@
 /**
  * Typed client for the Viewing Room worker (main-thread side).
- * Auto-boots on first flatten call; boot status observable for the UI.
+ * Boot status is observable for the UI; every run is `composeSqlquery` (Amendment 5: no flatten path).
  */
 
-import type { CapabilityResponse, FlattenEnvelope, WorkerResponse } from "./protocol";
+import type { CapabilityResponse, ComposeCapability, ComposeStepsEnvelope, WorkerResponse } from "./protocol";
+import type { ComposeDocument } from "../../../shared/compose/composeDocument";
+import { thrownRun } from "../../../shared/compose/composeReport";
+import { composeTargetOfNode, type NodeTarget } from "./protocol";
 
 export interface BootStatus {
   phase: "idle" | "booting" | "ready" | "error";
   wheelVersion?: string;
   error?: string;
   bootMs?: number;
+  /** Whether the installed wheel can compose (probed once at boot). */
+  compose?: ComposeCapability;
 }
 
 type BootListener = (status: BootStatus) => void;
@@ -43,12 +48,13 @@ function ensureWorker(): Worker {
   worker.onmessage = (e: MessageEvent) => {
     const resp = e.data as WorkerResponse;
     if (resp.type === "boot") {
-      const boot = resp as { id: number; type: "boot"; ok: boolean; wheelVersion?: string; bootMs?: number; error?: string };
+      const boot = resp as { id: number; type: "boot"; ok: boolean; wheelVersion?: string; bootMs?: number; error?: string; capabilities?: { compose: ComposeCapability } };
       if (boot.ok) {
         emitBoot({
           phase: "ready",
           wheelVersion: boot.wheelVersion,
           bootMs: boot.bootMs,
+          compose: boot.capabilities?.compose ?? { ok: false, reason: "the boot response carried no compose capability" },
         });
       } else {
         emitBoot({ phase: "error", error: boot.error });
@@ -80,28 +86,32 @@ export function boot(): Promise<WorkerResponse> {
   });
 }
 
-/** Parse + generate + execute a ViewDefinition against staged resources. */
-export async function flattenView(
-  viewDefinition: Record<string, unknown>,
+/**
+ * Run a SQLQuery composition for `target` (the node the user is on). Every call is a full, correct
+ * run up to that step; unchanged parts are served from the worker's cache and
+ * the envelope's `cache` / `steps.*.reused` fields say what was reused.
+ */
+export async function composeSqlquery(
+  compose: ComposeDocument,
   resources: Array<Record<string, unknown>>,
-  setupSql?: string[],
-): Promise<FlattenEnvelope> {
+  target: NodeTarget,
+  compositionId: string,
+): Promise<ComposeStepsEnvelope> {
   const w = ensureWorker();
   if (bootStatus.phase === "idle") {
-    void boot(); // start boot; flatten waits for it in the worker
+    void boot(); // start boot; the op waits for it in the worker
   }
   const id = nextId++;
   const resp = await new Promise<WorkerResponse>((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    w.postMessage({ id, type: "flatten_view", view_definition: viewDefinition, resources, setup_sql: setupSql });
+    w.postMessage({ id, type: "compose_sqlquery", compose, stop_after: "execute", target, composition_id: compositionId, resources });
   });
   const cap = resp as { ok: boolean; envelope?: string; error?: string };
+  // The request itself threw: the node it asked for is reported as "could not run" (REV-103).
   if (!cap.ok || !cap.envelope) {
-    return {
-      schema: 1,
-      ok: false,
-      diagnostics: [{ code: "worker_error", message: cap.error ?? "no envelope" }],
-    };
+    const node = compose.nodes[target.index];
+    if (!node) throw new Error(`compose_sqlquery response for node ${target.index} of a document with ${compose.nodes.length} node(s)`);
+    return thrownRun(null, composeTargetOfNode(node), node.label, cap.error ?? "no envelope");
   }
-  return JSON.parse(cap.envelope) as FlattenEnvelope;
+  return JSON.parse(cap.envelope) as ComposeStepsEnvelope;
 }

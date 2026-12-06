@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 interface Props {
   value: number;
@@ -14,6 +14,8 @@ interface Props {
 
 const MIN = 0.3;
 const MAX = 2.5;
+/** One arrow-key press, in the splitter's own unit (the ratio before/after). */
+const KEY_STEP = 0.15;
 
 /**
  * Drag handle between grid tracks. The track AFTER the splitter is fixed
@@ -34,6 +36,16 @@ export function Splitter({
     afterPx: number;
   } | null>(null);
   const horizontal = orientation === "horizontal";
+  // The keys move the handle: Down/Right give the pane BEFORE it more room, Up/Left less
+  // (one step is 15 % of the pane after it's size — a visible move at any window size),
+  // within the same limits as a drag.
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const more = horizontal ? e.key === "ArrowDown" : e.key === "ArrowRight";
+    const less = horizontal ? e.key === "ArrowUp" : e.key === "ArrowLeft";
+    if (!more && !less) return;
+    e.preventDefault();
+    onChange(Math.min(max, Math.max(min, Math.round((value + (more ? KEY_STEP : -KEY_STEP)) * 100) / 100)));
+  };
   return (
     <div
       className={`splitter ${horizontal ? "horizontal" : ""}`}
@@ -41,6 +53,11 @@ export function Splitter({
       aria-orientation={orientation}
       aria-label={label}
       data-testid={testid}
+      tabIndex={0}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      onKeyDown={onKeyDown}
       onPointerDown={(e) => {
         const afterEl = e.currentTarget
           .nextElementSibling as HTMLElement | null;

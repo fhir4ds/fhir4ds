@@ -1,11 +1,14 @@
 /**
  * JOURNEY test: sample suites — the ?suite= query param filters the
- * gallery to one optgroup (General / US Core / OMOP), the default
+ * gallery to one optgroup (General / US Core / OMOP / SQLQuery composition), the default
  * sample becomes the first of the active suite, and a clear-filter
  * affordance restores the full gallery.
  */
 
 import { test, expect } from "@playwright/test";
+import { expectResultRows } from "./resultRows";
+test.beforeEach(async ({ page }) => {
+});
 
 test("journey: ?suite=omop filters the gallery and defaults to omop-patient", async ({ page }) => {
   await page.goto("/?suite=omop&data=local");
@@ -14,7 +17,7 @@ test("journey: ?suite=omop filters the gallery and defaults to omop-patient", as
   // Default sample = first OMOP sample: person rows render.
   const table = page.getByTestId("output-table");
   // Local fixture slice: 8 Synthea patients, raw reshape (no concept ids).
-  await expect(table.locator("tbody tr")).toHaveCount(8, { timeout: 60_000 });
+  await expectResultRows(table, 8, 60_000);
   await expect(table).toContainText("person_source_value");
   await expect(table).toContainText("female");
 
@@ -35,7 +38,7 @@ test("journey: ?suite=omop filters the gallery and defaults to omop-patient", as
   await page.waitForURL((url) => !url.searchParams.has("suite"));
   await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 120_000 });
   const allOptions = await page.locator("header select option").allTextContents();
-  expect(allOptions).toHaveLength(11);
+  expect(allOptions).toHaveLength(12);
 });
 
 test("journey: unfiltered gallery is grouped by suite", async ({ page }) => {
@@ -44,7 +47,7 @@ test("journey: unfiltered gallery is grouped by suite", async ({ page }) => {
   const groups = await page.locator("header select optgroup").evaluateAll((els) =>
     els.map((e) => (e as HTMLOptGroupElement).label),
   );
-  expect(groups).toEqual(["General", "US Core", "OMOP"]);
+  expect(groups).toEqual(["General", "US Core", "OMOP", "Views and Queries"]);
   // No filter pill without the param.
   await expect(page.getByTestId("suite-filter")).toHaveCount(0);
 });

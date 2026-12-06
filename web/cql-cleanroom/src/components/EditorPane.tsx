@@ -456,6 +456,17 @@ export function EditorPane({
     // detection parse used the WORKER and booted Pyodide (~10s) in a
     // connected session where the server does the parsing.
     if (enginePending) return;
+    // An EMPTY buffer is not a library: the engine refuses empty text
+    // ("cql_text must be a non-empty string"), and a workspace may hold NO
+    // library at all (an example that is only Views and Queries over its
+    // dataset). Reporting the engine's refusal as a diagnostic turned a clean
+    // example load into an error notice; an empty buffer has nothing to parse,
+    // so it has nothing to complain about.
+    if (text.trim() === "") {
+      setDiags([]);
+      onDiagnostics?.([]);
+      return;
+    }
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(async () => {
       const t0 = performance.now();

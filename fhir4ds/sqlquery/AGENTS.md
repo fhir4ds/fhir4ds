@@ -177,3 +177,44 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   `run_sql(lint=True)` logs findings at WARNING before execution. Zero
   false positives on valid DuckDB is the bar — every pattern must match
   syntax DuckDB rejects or misreads; do not add "style" rules here.
+
+## Planning without a connection (2026-12-01)
+
+- `SQLQueryRunner.plan(library)` and `plan_sqlquery(library, dependencies, source_table=…)`
+  are the connection-free half of `execute`: parse, resolve `relatedArtifact`s in
+  declaration order, cycle-check, and render each dependency as a `CREATE OR REPLACE VIEW`.
+  They exist so an engine that is not the runner's connection (DuckDB-WASM in a browser
+  worker) can apply `plan.ddl` and run `plan.sql` itself. `SQLQueryRunner(None, …)` is
+  valid for planning only.
+- `_iter_views` is a GENERATOR and `execute` consumes it lazily on purpose: view N is
+  created before view N+1 is resolved, exactly as before the split. Materialising the
+  whole plan first would change which views survive a mid-chain failure. Do not "simplify"
+  it to a list.
+- Parameters are NOT part of a plan (binding casts temporal values through the
+  connection); `plan_sqlquery` rejects a parameterised SQLQuery with a typed error rather
+  than returning SQL whose `:name` placeholders would never be bound.
+- `_resolve_view_sql` became a generator too (it emits nested SQLView dependencies before
+  returning the body via `yield from`); its return value is only reachable through
+  `yield from`.
+
+## Per-block planning for cached generation (2026-12-01, FEATURE_SQLQUERY_COMPOSITION_BROWSER)
+
+- `plan_sqlquery_parts(library, dependencies, *, parts, source_table=…)` plans PART of a
+  Library: top-level `relatedArtifact` indexes and/or `"query"`. Same parse, validation,
+  cycle detection and typed errors as `plan_sqlquery`; never a partial result (the first
+  failing part raises). Returns `{"views": [{root_index, label, resource, sql, create_sql,
+  drop_sql, columns_sql}], "sql"?, "lint"?}`. `_iter_views`, `plan`, `execute` and
+  `plan_sqlquery` are untouched. Pinned by `test_plan.py::TestPlanSqlqueryParts`: the views
+  of `parts=[0..n-1]` concatenated EQUAL `plan_sqlquery(...)["views"]` (Python's plan is the
+  top-level entries in declaration order, each block contiguous) — the one fact the browser's
+  TS merge relies on. If the plan order ever changes, that test fails first.
+- `PlannedView.drop_sql` / `.columns_sql` exist so an adapter can retire a view and probe
+  its presence without building SQL; `plan_sqlquery` returns structured `views[]` beside `ddl`.
+- `SQLQueryMaterializationError.for_view(label, resource, cause)` is the ONE format for a
+  CREATE failure; the browser workers wrap duckdb-wasm errors with the same classmethod.
+- Duplicate `relatedArtifact.label` is now `SQLQueryValidationError` (names the label and
+  both indexes). Desktop is stricter by design (owner Decision 4): a Library that silently
+  used the last view now fails. Uniqueness is per Library; a nested SQLView may reuse a label.
+- The package stays stateless on purpose: no memo inside (`grep -nE "memo|cache" runner.py`
+  is empty by gate). The browser owns the cache (`web/shared/compose/composeCache.ts`).
+- Post-talk work: unify the OMOP manifest composition path on this planner (plan §5.6).

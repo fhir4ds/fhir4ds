@@ -3,6 +3,8 @@ import type {
   WorkspaceMeasureEntry,
   WorkspaceViewDefEntry,
 } from "../state/workspace";
+import { isQueryNode, isViewNode } from "../../../shared/compose/composeDocument";
+import { canvasDocument } from "./canvas";
 
 /**
  * WORKBENCH_REORG phase 2 — the 7 nav drawers' shared item model. Pure
@@ -235,16 +237,95 @@ export function expectedItems(
   });
 }
 
-export function viewItems(viewDefs: WorkspaceViewDefEntry[]): NavItem[] {
-  return viewDefs.map((v, i) => ({
-    id: `view:${v.id}`,
-    kind: "view" as const,
-    label: v.name || v.id,
-    sublabel: String(
-      (v.resource as { resource?: string } | undefined)?.resource ?? "",
-    ),
-    meta: { index: i, viewDefId: v.id },
-  }));
+/**
+ * "Dataset resources" | "MeasureReport" — the words a View's row says it reads (the
+ * canvas's vocabulary). ONE MeasureReport concept (owner batch 2, 2026-12-04): the
+ * row does not claim which table it comes from — the `Reads` control says that, and
+ * the choice itself resolves to the CQL output or the dataset's own resources.
+ */
+export const COMPOSE_SOURCE_LABELS = { dataset: "Dataset resources", measureReports: "MeasureReport" } as const;
+
+/**
+ * R29 (0.0.28): the workspace's Views and Queries as TWO FLAT LISTS — no
+ * parent row per saved document ("can't it all be flat and then we can
+ * reference any view or query in a query?"). Both lists come from the one
+ * canvas document (`state/workspace.ts` keeps it in `viewDefs`, the canvas
+ * entry's `resource`); the rows keep the drawer's test ids and the open one is
+ * marked as selected, so "I pick a View or a Query" is the same promise as
+ * before with the hierarchy gone.
+ *
+ * `meta.composeNode` tells the rail this is a View or a Query row (it renders
+ * its badge, its source and its ×). `group` gives the two lists their
+ * headings ("Views", then "Queries").
+ */
+export function canvasItems(canvas: WorkspaceViewDefEntry | null): { views: NavItem[]; queries: NavItem[] } {
+  const doc = canvasDocument(canvas);
+  if (!canvas || !doc) return { views: [], queries: [] };
+  const active = canvas.activeNode;
+  const views: NavItem[] = [];
+  const queries: NavItem[] = [];
+  doc.nodes.forEach((n, index) => {
+    if (!isViewNode(n) && !isQueryNode(n)) return;
+    const source = isViewNode(n) ? n.source : undefined;
+    const item: NavItem = {
+      id: `view:${canvas.id}@${n.label}`,
+      kind: "view" as const,
+      label: n.label,
+      entry: n.label === active,
+      group: isQueryNode(n) ? "Queries" : "Views",
+      meta: {
+        viewDefId: canvas.id,
+        composeNode: true,
+        nodeLabel: n.label,
+        nodeIndex: index,
+        nodeKind: n.kind,
+        ...(isViewNode(n) ? { nodeSource: source ?? null, readType: viewReadType(n.viewDefinition) } : {}),
+      },
+      // Not shown by the row itself (the row renders the source as a badge); kept for the drawer's filter.
+      sublabel: source ? COMPOSE_SOURCE_LABELS[source] : undefined,
+    };
+    if (isQueryNode(n)) queries.push(item);
+    else views.push(item);
+  });
+  return { views, queries };
+}
+
+/** The resource type a View reads (`MeasureReport` for a reports View) — R31's subtle "read by a View" marker. */
+export function viewReadType(viewDefinition: unknown): string | null {
+  const resource = (viewDefinition as { resource?: unknown } | null)?.resource;
+  return typeof resource === "string" && resource.trim() !== "" ? resource : null;
+}
+
+/** The node a composition opens on: its stored active node when the document still has it, else its LAST node (the entry). `null` for no nodes. */
+export function composeActiveLabel(doc: { nodes: Array<{ label: string }> }, activeNode: string | undefined): string | null {
+  if (activeNode !== undefined && doc.nodes.some((n) => n.label === activeNode)) return activeNode;
+  return doc.nodes.length ? doc.nodes[doc.nodes.length - 1].label : null;
+}
+
+/**
+ * The name the workspace's Views-and-Queries editor tab shows — the ACTIVE node's own label, exactly
+ * (owner batch 3, 2026-12-04: "why does the tab name not match the view name?"). The tab shows the
+ * View or Query in the main area, not the canvas, so it must be named after that node. With no node to
+ * show (a canvas that did not parse) it falls back to the stored name, and then to the id.
+ */
+export function composeTabLabel(
+  doc: { nodes: Array<{ label: string }> } | null,
+  activeNode: string | undefined,
+  canvasName: string | undefined,
+  fallbackId: string,
+): string {
+  const active = doc ? composeActiveLabel(doc, activeNode) : null;
+  return active ?? canvasName ?? fallbackId;
+}
+
+/** The tooltip/accessible name of that tab: the node's KIND and its label (`View patients`, `Query adults`). */
+export function composeTabTitle(
+  doc: { nodes: Array<{ label: string; kind: string }> } | null,
+  activeNode: string | undefined,
+): string | null {
+  const label = doc ? composeActiveLabel(doc, activeNode) : null;
+  const node = label && doc ? doc.nodes.find((n) => n.label === label) : null;
+  return node ? `${node.kind === "query" ? "Query" : "View"} ${node.label}` : null;
 }
 
 /**

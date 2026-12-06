@@ -1,0 +1,328 @@
+{
+  "document": {
+    "compose": 3,
+    "name": "Shared compose fixture",
+    "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+    "nodes": [
+      {
+        "kind": "view",
+        "label": "patients",
+        "resource": "https://example.org/ViewDefinition/patients",
+        "viewDefinition": {
+          "name": "patients",
+          "resource": "Patient",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "patient_id",
+                  "path": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "birth_date",
+                  "path": "birthDate",
+                  "type": "date"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "kind": "view",
+        "label": "observations",
+        "resource": "https://example.org/ViewDefinition/observations",
+        "viewDefinition": {
+          "name": "observations",
+          "resource": "Observation",
+          "select": [
+            {
+              "column": [
+                {
+                  "name": "obs_pid",
+                  "path": "subject.reference",
+                  "type": "string"
+                },
+                {
+                  "name": "loinc",
+                  "path": "code.coding.first().code",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "kind": "query",
+        "label": "joined",
+        "resource": "https://example.org/SQLView/joined",
+        "sql": "SELECT p.patient_id, p.birth_date FROM patients p",
+        "dependsOn": [
+          "patients"
+        ]
+      },
+      {
+        "kind": "query",
+        "label": "summary",
+        "resource": "https://example.org/SQLView/summary",
+        "sql": "SELECT j.patient_id, COUNT(*) AS n FROM joined j GROUP BY j.patient_id",
+        "dependsOn": [
+          "joined"
+        ]
+      },
+      {
+        "kind": "query",
+        "label": "sharedComposeFixture",
+        "resource": "https://example.org/SQLQuery/sharedComposeFixture",
+        "sql": "SELECT s.patient_id, s.n, o.loinc\nFROM summary s\nJOIN observations o ON o.obs_pid = 'Patient/' || s.patient_id\nORDER BY s.patient_id",
+        "dependsOn": [
+          "patients",
+          "observations",
+          "joined",
+          "summary"
+        ]
+      }
+    ]
+  },
+  "libraries": {
+    "joined": "{\n  \"resourceType\": \"Library\",\n  \"id\": \"shared-compose-fixture-joined\",\n  \"url\": \"https://example.org/SQLView/joined\",\n  \"name\": \"sharedComposeFixtureJoined\",\n  \"status\": \"active\",\n  \"type\": {\n    \"coding\": [\n      {\n        \"system\": \"http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes\",\n        \"code\": \"sql-query\"\n      }\n    ]\n  },\n  \"meta\": {\n    \"profile\": [\n      \"http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery\"\n    ]\n  },\n  \"content\": [\n    {\n      \"contentType\": \"application/sql;dialect=duckdb\",\n      \"data\": \"U0VMRUNUIHAucGF0aWVudF9pZCwgcC5iaXJ0aF9kYXRlIEZST00gcGF0aWVudHMgcA==\"\n    }\n  ],\n  \"title\": \"Shared compose fixture · joined\",\n  \"description\": \"One artifact read by vitest and pytest: two Views, two Queries, one entry Query.\",\n  \"relatedArtifact\": [\n    {\n      \"type\": \"depends-on\",\n      \"label\": \"patients\",\n      \"resource\": \"https://example.org/ViewDefinition/patients\"\n    }\n  ]\n}",
+    "summary": "{\n  \"resourceType\": \"Library\",\n  \"id\": \"shared-compose-fixture-summary\",\n  \"url\": \"https://example.org/SQLView/summary\",\n  \"name\": \"sharedComposeFixtureSummary\",\n  \"status\": \"active\",\n  \"type\": {\n    \"coding\": [\n      {\n        \"system\": \"http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes\",\n        \"code\": \"sql-query\"\n      }\n    ]\n  },\n  \"meta\": {\n    \"profile\": [\n      \"http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery\"\n    ]\n  },\n  \"content\": [\n    {\n      \"contentType\": \"application/sql;dialect=duckdb\",\n      \"data\": \"U0VMRUNUIGoucGF0aWVudF9pZCwgQ09VTlQoKikgQVMgbiBGUk9NIGpvaW5lZCBqIEdST1VQIEJZIGoucGF0aWVudF9pZA==\"\n    }\n  ],\n  \"title\": \"Shared compose fixture · summary\",\n  \"description\": \"One artifact read by vitest and pytest: two Views, two Queries, one entry Query.\",\n  \"relatedArtifact\": [\n    {\n      \"type\": \"depends-on\",\n      \"label\": \"joined\",\n      \"resource\": \"https://example.org/SQLView/joined\"\n    }\n  ]\n}",
+    "sharedComposeFixture": "{\n  \"resourceType\": \"Library\",\n  \"id\": \"shared-compose-fixture-sharedcomposefixture\",\n  \"url\": \"https://example.org/SQLQuery/sharedComposeFixture\",\n  \"name\": \"sharedComposeFixtureSharedComposeFixture\",\n  \"status\": \"active\",\n  \"type\": {\n    \"coding\": [\n      {\n        \"system\": \"http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes\",\n        \"code\": \"sql-query\"\n      }\n    ]\n  },\n  \"meta\": {\n    \"profile\": [\n      \"http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery\"\n    ]\n  },\n  \"content\": [\n    {\n      \"contentType\": \"application/sql;dialect=duckdb\",\n      \"data\": \"U0VMRUNUIHMucGF0aWVudF9pZCwgcy5uLCBvLmxvaW5jCkZST00gc3VtbWFyeSBzCkpPSU4gb2JzZXJ2YXRpb25zIG8gT04gby5vYnNfcGlkID0gJ1BhdGllbnQvJyB8fCBzLnBhdGllbnRfaWQKT1JERVIgQlkgcy5wYXRpZW50X2lk\"\n    }\n  ],\n  \"title\": \"Shared compose fixture · sharedComposeFixture\",\n  \"description\": \"One artifact read by vitest and pytest: two Views, two Queries, one entry Query.\",\n  \"relatedArtifact\": [\n    {\n      \"type\": \"depends-on\",\n      \"label\": \"patients\",\n      \"resource\": \"https://example.org/ViewDefinition/patients\"\n    },\n    {\n      \"type\": \"depends-on\",\n      \"label\": \"observations\",\n      \"resource\": \"https://example.org/ViewDefinition/observations\"\n    },\n    {\n      \"type\": \"depends-on\",\n      \"label\": \"joined\",\n      \"resource\": \"https://example.org/SQLView/joined\"\n    },\n    {\n      \"type\": \"depends-on\",\n      \"label\": \"summary\",\n      \"resource\": \"https://example.org/SQLView/summary\"\n    }\n  ]\n}"
+  },
+  "refused": [
+    {
+      "name": "invalid base64",
+      "library": {
+        "resourceType": "Library",
+        "id": "shared-compose-fixture-summary",
+        "url": "https://example.org/SQLView/summary",
+        "name": "sharedComposeFixtureSummary",
+        "status": "active",
+        "type": {
+          "coding": [
+            {
+              "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+              "code": "sql-query"
+            }
+          ]
+        },
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+          ]
+        },
+        "content": [
+          {
+            "contentType": "application/sql;dialect=duckdb",
+            "data": "c2VsZWN"
+          }
+        ],
+        "title": "Shared compose fixture · summary",
+        "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+        "relatedArtifact": [
+          {
+            "type": "depends-on",
+            "label": "joined",
+            "resource": "https://example.org/SQLView/joined"
+          }
+        ]
+      },
+      "problem": "content.data is not valid base64 of UTF-8 text."
+    },
+    {
+      "name": "base64 of invalid UTF-8",
+      "library": {
+        "resourceType": "Library",
+        "id": "shared-compose-fixture-summary",
+        "url": "https://example.org/SQLView/summary",
+        "name": "sharedComposeFixtureSummary",
+        "status": "active",
+        "type": {
+          "coding": [
+            {
+              "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+              "code": "sql-query"
+            }
+          ]
+        },
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+          ]
+        },
+        "content": [
+          {
+            "contentType": "application/sql;dialect=duckdb",
+            "data": "//8="
+          }
+        ],
+        "title": "Shared compose fixture · summary",
+        "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+        "relatedArtifact": [
+          {
+            "type": "depends-on",
+            "label": "joined",
+            "resource": "https://example.org/SQLView/joined"
+          }
+        ]
+      },
+      "problem": "content.data is not valid base64 of UTF-8 text."
+    },
+    {
+      "name": "missing content",
+      "library": {
+        "resourceType": "Library",
+        "id": "shared-compose-fixture-summary",
+        "url": "https://example.org/SQLView/summary",
+        "name": "sharedComposeFixtureSummary",
+        "status": "active",
+        "type": {
+          "coding": [
+            {
+              "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+              "code": "sql-query"
+            }
+          ]
+        },
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+          ]
+        },
+        "content": [],
+        "title": "Shared compose fixture · summary",
+        "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+        "relatedArtifact": [
+          {
+            "type": "depends-on",
+            "label": "joined",
+            "resource": "https://example.org/SQLView/joined"
+          }
+        ]
+      },
+      "problem": "content has no entry whose contentType is \"application/sql\" — that entry holds the SQL."
+    },
+    {
+      "name": "content absent",
+      "library": {
+        "resourceType": "Library",
+        "id": "shared-compose-fixture-summary",
+        "url": "https://example.org/SQLView/summary",
+        "name": "sharedComposeFixtureSummary",
+        "status": "active",
+        "type": {
+          "coding": [
+            {
+              "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+              "code": "sql-query"
+            }
+          ]
+        },
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+          ]
+        },
+        "title": "Shared compose fixture · summary",
+        "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+        "relatedArtifact": [
+          {
+            "type": "depends-on",
+            "label": "joined",
+            "resource": "https://example.org/SQLView/joined"
+          }
+        ]
+      },
+      "problem": "content is missing: it holds the SQL as `data`, base64-encoded."
+    },
+    {
+      "name": "wrong profile",
+      "library": {
+        "resourceType": "Library",
+        "id": "shared-compose-fixture-summary",
+        "url": "https://example.org/SQLView/summary",
+        "name": "sharedComposeFixtureSummary",
+        "status": "active",
+        "type": {
+          "coding": [
+            {
+              "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+              "code": "sql-query"
+            }
+          ]
+        },
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLView"
+          ]
+        },
+        "content": [
+          {
+            "contentType": "application/sql;dialect=duckdb",
+            "data": "U0VMRUNUIGoucGF0aWVudF9pZCwgQ09VTlQoKikgQVMgbiBGUk9NIGpvaW5lZCBqIEdST1VQIEJZIGoucGF0aWVudF9pZA=="
+          }
+        ],
+        "title": "Shared compose fixture · summary",
+        "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+        "relatedArtifact": [
+          {
+            "type": "depends-on",
+            "label": "joined",
+            "resource": "https://example.org/SQLView/joined"
+          }
+        ]
+      },
+      "problem": "meta.profile must list the Query profile \"http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery\" (got [\"http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLView\"])."
+    },
+    {
+      "name": "unknown dependency label",
+      "library": {
+        "resourceType": "Library",
+        "id": "shared-compose-fixture-summary",
+        "url": "https://example.org/SQLView/summary",
+        "name": "sharedComposeFixtureSummary",
+        "status": "active",
+        "type": {
+          "coding": [
+            {
+              "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+              "code": "sql-query"
+            }
+          ]
+        },
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+          ]
+        },
+        "content": [
+          {
+            "contentType": "application/sql;dialect=duckdb",
+            "data": "U0VMRUNUIGoucGF0aWVudF9pZCwgQ09VTlQoKikgQVMgbiBGUk9NIGpvaW5lZCBqIEdST1VQIEJZIGoucGF0aWVudF9pZA=="
+          }
+        ],
+        "title": "Shared compose fixture · summary",
+        "description": "One artifact read by vitest and pytest: two Views, two Queries, one entry Query.",
+        "relatedArtifact": [
+          {
+            "type": "depends-on",
+            "label": "nowhere",
+            "resource": "nowhere"
+          }
+        ]
+      },
+      "problem": "relatedArtifact[0]: no View or Query here is called \"nowhere\" — a depends-on entry names an existing View or Query by its table name."
+    },
+    {
+      "name": "not a Library",
+      "library": {
+        "resourceType": "ViewDefinition",
+        "resource": "Patient",
+        "select": []
+      },
+      "problem": "resourceType must be \"Library\" (got \"ViewDefinition\")."
+    }
+  ]
+}

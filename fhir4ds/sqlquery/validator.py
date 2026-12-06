@@ -81,6 +81,19 @@ def validate_sql_library(library: _SQLLibraryBase, *, strict: bool = True) -> li
                 f"relatedArtifact[{i}].resource must be a non-empty canonical"
             )
 
+    # Each label is the table name the SQL references, so two entries with one
+    # label would silently replace each other's view (the last CREATE wins).
+    # Uniqueness is per Library; a nested SQLView is its own Library.
+    seen: dict[str, int] = {}
+    for i, ra in enumerate(library.related_artifact):
+        first = seen.setdefault(ra.label, i)
+        if first != i:
+            violations.append(
+                f"relatedArtifact labels must be unique within a Library: "
+                f"label {ra.label!r} appears at relatedArtifact[{first}] "
+                f"and relatedArtifact[{i}]"
+            )
+
     # parameter forbidden on SQLView
     if is_sql_view and getattr(library, "parameter", None):
         violations.append(

@@ -6,6 +6,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { expectResultRows, expectResultToContain } from "./resultRows";
 
 test("journey: default sample boots, auto-runs, and renders patient rows", async ({ page }) => {
   await page.goto("/?data=local");
@@ -25,8 +26,9 @@ test("journey: default sample boots, auto-runs, and renders patient rows", async
   // (25 Synthea patients, 35 name rows; S5 reference alignment).
   const table = page.getByTestId("output-table");
   await expect(table).toBeVisible({ timeout: 30_000 });
-  await expect(table.locator("tbody tr")).toHaveCount(35, { timeout: 30_000 });
-  await expect(table).toContainText("Bechtelar572");
+  await expectResultRows(table, 35, 30_000);
+  // The maiden name is in the RESULT (35 rows over four pages), not necessarily on page 1.
+  await expectResultToContain(table, "Bechtelar572", 60_000);
 
   // SQL tab shows the verbatim generated SQL.
   await page.getByRole("tab", { name: "SQL" }).click();

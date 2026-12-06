@@ -72,6 +72,11 @@ so you can trace exactly how the translator lowered your CQL.
   the reasoning tree), population Sankey flows, evidence compare
   (baseline vs. current with moved/added/removed/flipped classifications),
   and evidence.json import.
+- **Compose Views and Queries** — author ViewDefinitions and the SQL
+  Queries built on them on one canvas, over the dataset's resources or
+  over the MeasureReports the current evaluation produced; the run report
+  says what was reused; export a node and its dependencies as FHIR
+  Library / Bundle files.
 - **Explore** — FHIRPath playground, statement-level AST trees, and a
   visual algorithm editor that emits CQL (with a parse round-trip guard
   before applying).

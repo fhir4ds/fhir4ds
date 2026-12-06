@@ -1,3 +1,5 @@
+@import "../../compose-ui/src/compose-ui.css";
+
 :root {
   color-scheme: dark;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -131,6 +133,17 @@ body { margin: 0; }
 }
 .param-panel input::placeholder { color: #5d6f8a; }
 .results-table-wrap { overflow-x: auto; overflow-y: auto; max-height: 320px; border: 1px solid #1c2534; border-radius: 4px; }
+/* Owner batch 8 (2026-12-05): an empty result is ONE muted line where the table would be — never a
+   dashed/bordered box. Same vocabulary in every section (see lib/emptyResult.ts). */
+.results-empty { color: #8aa0b8; font-size: 12px; padding: 8px 2px; margin: 0; border: none; }
+/* Owner batch 9 (2026-12-05): the workspace's declared remote files are loaded when it OPENS, so the
+   console says so above the results — the transfer's own line while it happens (`.compose-download-progress`
+   is the shared element), then one quiet mono line per loaded file. */
+.console-source-prefetch { margin: 0 0 8px; }
+.console-source-prefetch-transfer { display: flex; align-items: center; gap: 8px; min-height: 16px; }
+.console-source-prefetch .compose-remote-source {
+  font-family: ui-monospace, "Cascadia Code", monospace; font-size: 11px; color: #8aa0b8; padding: 2px 0;
+}
 .results-table { min-width: max-content; }
 .table-pager {
   display: flex; align-items: center; gap: 10px;
@@ -147,16 +160,8 @@ body { margin: 0; }
   margin-left: 6px; font-size: 10px; color: #63a1ff;
   border: 1px solid #2c4a6e; border-radius: 8px; padding: 0 6px;
 }
-.sql-viewer { margin-top: 8px; }
-.sql-viewer button {
-  background: #1c2634; color: #a8b8cf; border: 1px solid #2c3644;
-  border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 11px;
-}
-.sql-pre {
-  background: #0d1117; border: 1px solid #232a35; border-radius: 6px;
-  padding: 10px; font-size: 11px; overflow: auto; max-height: 260px;
-  white-space: pre-wrap; word-break: break-all; margin: 8px 0 0;
-}
+/* The SQL viewer (.sql-viewer / .sql-pre) moved to compose-ui.css (owner batch 9, 2026-12-05): ONE frame
+   for every SQL surface, shared with the viewing room. Do not re-declare it here. */
 /* Compare chip (6h #62): N/M passed — pager row's right end, clickable
    (filters the compare matrix to failing rows). */
 .tests-summary {
@@ -364,6 +369,8 @@ body { margin: 0; }
   border: 1px solid #232a35; border-radius: 6px; color: #aab4c3;
   cursor: pointer; font-size: 13px; line-height: 1;
 }
+/* A labelled sibling of "+" (Views: "+SQL" = new SQLQuery composition). */
+.nav-add-btn-wide { width: auto; padding: 0 6px; font-size: 11px; }
 .nav-add-btn:hover { color: #e6ebf2; border-color: #3b82f6; }
 /* Split + | ▾ in the section toolbar (#64): the ▾ opens the section's
    file-import menu. Sized to hug the panel — the shared .dropdown-list
@@ -727,61 +734,11 @@ body { margin: 0; }
   margin: 0;
 }
 
-.vd-columns {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-.vd-columns th {
-  text-align: left;
-  color: #9fb0c3;
-  padding: 4px 6px;
-  border-bottom: 1px solid #2a2f3a;
-}
-.vd-columns td {
-  padding: 4px 6px;
-  border-bottom: 1px solid #1d222b;
-  vertical-align: top;
-}
-.vd-columns input {
-  width: 100%;
-  box-sizing: border-box;
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 6px;
-  font-size: 13px;
-}
-.vd-columns input::placeholder {
-  color: #5b6a7d;
-}
-.vd-config { display: flex; flex-direction: column; gap: 8px; font-size: 13px; min-width: 0; }
 
 /* FEATURE_VD_FORM_EDITOR — always-custom (Joel 2026-10-31): the Level-1
    segmented source control is gone; only the Form ⇄ Raw presentation
    switch remains (the shared .mode-switch widget). */
 /* §2.2 form fields + §2.3.1 scope pill / preserved pill. */
-.vd-form-fields {
-  display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) minmax(100px, 140px);
-  gap: 8px;
-}
-.vd-form-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-  color: #9fb0c3;
-}
-.vd-form-field input, .vd-form-field select {
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 6px;
-  font-size: 13px;
-}
 .vd-table-head h3 {
   margin: 4px 0 0;
   font-size: 13px;
@@ -798,41 +755,8 @@ body { margin: 0; }
   color: #9fc3ff;
 }
 .vd-scope-pill code { color: #cfe2ff; }
-.vd-columns td.vd-row-actions {
-  white-space: nowrap;
-  text-align: right;
-}
-.vd-columns td.vd-row-actions button {
-  background: transparent;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #9fb0c3;
-  padding: 1px 6px;
-  margin-left: 2px;
-  cursor: pointer;
-  font-size: 12px;
-}
-.vd-columns td.vd-row-actions button:hover:not(:disabled) { color: #dce7f5; }
-.vd-columns td.vd-row-actions button:disabled { opacity: 0.35; cursor: default; }
-.vd-columns select {
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 4px;
-  font-size: 12px;
-}
 /* S27: the Custom VD box takes ALL free vertical space in the pane. */
 .view-pane { overflow: hidden; }
-.view-pane > .vd-config { overflow: auto; min-height: 0; }
-.view-pane > .vd-editor {
-  flex: 1 1 auto;
-  min-height: 160px;
-  resize: none;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.45;
-}
 /* REORG 6f: shared section-label style (survived the 6h chip→table swap) */
 .assoc-label { color: #7b8698; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin-right: 4px; }
 /* REORG 6h: measure editor as four sections — identity, inputs,
@@ -2241,26 +2165,6 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   background: rgba(90, 160, 255, 0.25);
   color: #dce7f5;
 }
-.vd-form-fields {
-  display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) minmax(100px, 140px);
-  gap: 8px;
-}
-.vd-form-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-  color: #9fb0c3;
-}
-.vd-form-field input, .vd-form-field select {
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
-  border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 6px;
-  font-size: 13px;
-}
 .vd-table-head h3 {
   margin: 4px 0 0;
   font-size: 13px;
@@ -2277,27 +2181,301 @@ details[open] > summary > .patient-tree-caret::before { content: "▾"; }
   color: #9fc3ff;
 }
 .vd-scope-pill code { color: #cfe2ff; }
-.vd-columns td.vd-row-actions {
+
+/* ---------- The composition pane (the SHARED composer pane, R21/R24) ---------- */
+/* Since 0.0.28 the composition's node surface IS `@fhir4ds/compose-ui`'s ComposePane (the
+   viewing room's own pane): its styles arrive from `compose-ui.css`, @imported at the top of
+   this file, and every rule of it is namespaced `compose-*` so it cannot restyle the
+   Cleanroom's own chrome (the console's subtabs, the app's splitters). What lives here is
+   only what the Cleanroom renders itself: this host's frame, the doctrine line, and the
+   Views drawer's node rows (`.compose-node-row`, below). */
+.sqlquery-composer {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+/* ---------- The composition canvas (Amendment 4): one + menu, Depends on, the footer status ---------- */
+/* 2026-12-04: a View's / Query's drawer row shows the NAME only (the list's heading says which kind
+   it is; the kind and what a View reads are the row's accessible name and tooltip). */
+
+/* The "+" menu's anchor (the Views drawer's toolbar, R24). */
+/* v8→v9 (R29): the one-time notice about what the fold of the stored Views and
+   Queries had to leave out — information, not an error, with its own dismissal. */
+/* Assistive-technology only: a sentence that has no visible place (RV-T4C-07). */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
   white-space: nowrap;
-  text-align: right;
+  border: 0;
 }
-.vd-columns td.vd-row-actions button {
-  background: transparent;
-  border: 1px solid #2a2f3a;
+
+.compose-views-notice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #334155);
   border-radius: 4px;
-  color: #9fb0c3;
-  padding: 1px 6px;
-  margin-left: 2px;
+  color: var(--text-muted, #9aa4b2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.compose-views-notice span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* RV-R31-02: the documents a v8 → v9 fold could not keep — listed in the Views drawer,
+   outside the dismissible notice, so dismissing the disclosure never hides them. */
+.compose-retired {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #334155);
+  border-radius: 4px;
+  color: var(--text-muted, #9aa4b2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.compose-retired summary {
   cursor: pointer;
-  font-size: 12px;
+  color: var(--accent, #58a6ff);
+  text-decoration: underline;
 }
-.vd-columns td.vd-row-actions button:hover:not(:disabled) { color: #dce7f5; }
-.vd-columns td.vd-row-actions button:disabled { opacity: 0.35; cursor: default; }
-.vd-columns select {
-  background: #0f131a;
-  border: 1px solid #2a2f3a;
+.compose-retired-one {
+  margin-top: 6px;
+}
+.compose-retired-what {
+  margin: 0 0 4px;
+}
+.compose-retired-json {
+  max-height: 180px;
+  overflow: auto;
+  margin: 0 0 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--border, #334155);
   border-radius: 4px;
-  color: #dce7f5;
-  padding: 3px 4px;
+  background: var(--surface-2, #0d1117);
+  color: var(--text, #e6edf3);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  white-space: pre;
+}
+
+button.link-button {
+  flex: none;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent, #58a6ff);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sqlquery-add-root {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* The Views drawer's TWO controls (owner batch 2, 2026-12-04): "+" adds a View or a
+   Query; the caret imports. The caret wears the SAME look as every other rail
+   section's import caret (`.nav-actions .dropdown-menu > button`), so the two sit
+   together as one control pair on one line. */
+.nav-import-caret,
+.nav-actions .dropdown-menu > button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: #1d232e;
+  border: 1px solid #232a35;
+  border-radius: 6px;
+  color: #aab4c3;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.nav-import-caret:hover,
+.nav-actions .dropdown-menu > button:hover {
+  color: #e6ebf2;
+  border-color: #3b82f6;
+}
+
+.nav-import-caret:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: 1px;
+}
+
+/* The "+" menu renders through a portal, fixed to the viewport: nothing above it in the DOM clips it. */
+.sqlquery-add-menu {
+  position: fixed;
+  z-index: 110;
+  min-width: 22ch;
+  max-width: min(60vw, 420px);
+  max-height: 50vh;
+  overflow: auto;
+  padding: 4px;
+  background: var(--bg-elevated, #161b22);
+  border: 1px solid var(--border, #334155);
+  border-radius: 4px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+button.sqlquery-add-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  color: var(--text, #e6edf3);
+  font: inherit;
   font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.sqlquery-add-item:hover,
+button.sqlquery-add-item:focus-visible {
+  background: var(--accent-soft, rgba(88, 166, 255, 0.16));
+  outline: none;
+}
+
+
+.sqlquery-add-hint {
+  display: block;
+  color: var(--text-muted, #94a3b8);
+  font-size: 10px;
+}
+
+.sqlquery-label-problem {
+  color: var(--err, #f85149);
+  font-size: 11px;
+}
+/* ---------- R24 (0.0.28): the composer's nodes are rows of the Views drawer (the LEFT pane) ---------- */
+/* The Views toolbar stays on ONE line (the owner's 2026-12-04 review): the filter takes the room that is
+   left and the ONE add control (+ , whose menu carries View… / Query… / Add Query from Library… /
+   Import View .json…) sits at its end — nothing wraps onto a second line at 1280 or 1440. */
+.nav-drawer-toolbar:has(.sqlquery-add-root) {
+  flex-wrap: nowrap;
+}
+.nav-drawer-toolbar:has(.sqlquery-add-root) .nav-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.nav-drawer-toolbar .sqlquery-add-root {
+  margin-left: 0;
+}
+.nav-drawer-toolbar button.sqlquery-add {
+  color: #58a6ff;
+  font-weight: 700;
+}
+.nav-drawer-toolbar button.sqlquery-add:disabled {
+  color: #5d6f8a;
+  cursor: not-allowed;
+}
+/* One View or Query row: the SAME box as every other drawer row (R29 flattened the lists, so the
+   old 10px indent under a parent row is gone). Its own remove control sits at the right edge. */
+.compose-node-row {
+  display: flex;
+  align-items: center;
+}
+.compose-node-row .compose-node-tab {
+  flex: 1;
+  min-width: 0;
+}
+.compose-node-tab .nav-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compose-node-row .compose-node-remove {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: #5d6f8a;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+.compose-node-row .compose-node-remove:hover:not(:disabled) {
+  color: var(--err, #f85149);
+  border-color: var(--err, #f85149);
+}
+.compose-node-row .compose-node-remove:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.compose-node-row .compose-node-rename {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.compose-node-rename .sqlquery-label-problem {
+  flex: 1 1 100%;
+}
+.compose-node-row .compose-node-rename input[aria-invalid="true"] {
+  border-color: var(--err, #f85149);
+}
+
+/* "How this ran" (under the SQL tab, feature plan §6.7 d): information, not a diagnostic. */
+.compose-how-it-ran {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.compose-how-it-ran h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.compose-run-step {
+  padding: 2px 0;
+  font-family: var(--mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compose-run-step[data-status="failed"] {
+  color: var(--err);
+}
+
+.compose-create-sql {
+  margin: 2px 0 2px 14px;
+  padding: 4px 6px;
+  max-height: 7em;
+  overflow: auto;
+  font-family: var(--mono, monospace);
+  font-size: 10px;
+  white-space: pre;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+}
+
+.compose-run-note {
+  margin: 0;
 }

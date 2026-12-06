@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
+import type { ComposeCapability } from "../lib/protocol";
 
 export type BootState =
   | { phase: "idle" }
   | { phase: "booting"; step: string; startedAt: number }
-  | { phase: "ready"; wheelVersion: string; bootMs: number }
+  | { phase: "ready"; wheelVersion: string; bootMs: number; compose?: ComposeCapability }
   | { phase: "error"; error: string };
 
 export function BootOverlay({ state }: { state: BootState }) {
@@ -57,9 +58,15 @@ let sharedWorker: Worker | null = null;
 // server-detection window when useBootProgress is still skipped). Without
 // the cache the failure dispatches to zero listeners and the overlay
 // mounts into an eternal "Loading engine…" state.
-let lastBootMsg: { type: string; ok: boolean; error?: string; wheelVersion?: string; bootMs?: number } | null = null;
+let lastBootMsg: { type: string; ok: boolean; error?: string; wheelVersion?: string; bootMs?: number; capabilities?: { compose: ComposeCapability } } | null = null;
 let bootListeners: Array<(m: any) => void> = [];
 let requestListeners = new Map<number, (m: any) => void>();
+/**
+ * What a run is doing while it is doing it (a remote file's transfer), keyed by the request it belongs
+ * to. A `compose_progress` message is NOT the answer: it is delivered here and the request keeps
+ * waiting. `null` text means the transfer is over (or the run has nothing to report).
+ */
+let progressListeners = new Map<number, (progress: { text: string | null }) => void>();
 let nextReqId = 1;
 
 function getWorker(): Worker {
@@ -79,12 +86,19 @@ function getWorker(): Worker {
     for (const fn of bootListeners) fn(msg);
   };
   sharedWorker.onmessage = (e: MessageEvent) => {
-    const m = e.data as { id?: number; type?: string };
+    const m = e.data as { id?: number; type?: string; text?: string | null };
+    // A run's own progress line: delivered to that request's listener and NEVER mistaken for its answer
+    // (the request would resolve on the first byte report and the run would be reported as no envelope).
+    if (m && m.type === "compose_progress" && typeof m.id === "number") {
+      progressListeners.get(m.id)?.({ text: typeof m.text === "string" ? m.text : null });
+      return;
+    }
     if (m && m.type === "boot") lastBootMsg = m as typeof lastBootMsg;
     for (const fn of bootListeners) fn(m);
     if (m && typeof m.id === "number" && requestListeners.has(m.id)) {
       const fn = requestListeners.get(m.id)!;
       requestListeners.delete(m.id);
+      progressListeners.delete(m.id);
       fn(m);
     }
   };
@@ -95,11 +109,16 @@ function getWorker(): Worker {
 /**
  * Request/response over the singleton worker (id-correlated). Used by the
  * app panels and the e2e capability suite.
+ *
+ * `onProgress` receives whatever the request reports WHILE it runs (a composition's remote-file
+ * transfer: `Downloading omop_concept_map · 12.3 of 27.0 MB`), and is dropped when the answer lands, so
+ * a stale line can never outlive its run.
  */
-export function workerRequest(msg: Record<string, unknown>): Promise<any> {
+export function workerRequest(msg: Record<string, unknown>, onProgress?: (progress: { text: string | null }) => void): Promise<any> {
   const worker = getWorker();
   const id = nextReqId++;
   return new Promise((resolve) => {
+    if (onProgress) progressListeners.set(id, onProgress);
     requestListeners.set(id, resolve);
     worker.postMessage({ ...msg, id });
   });
@@ -127,6 +146,7 @@ export function useBootProgress(skip = false): BootState {
           phase: "ready",
           wheelVersion: msg.wheelVersion,
           bootMs: msg.bootMs,
+          compose: msg.capabilities?.compose ?? { ok: false, reason: "the boot response carried no compose capability" },
         });
       } else {
         setState({ phase: "error", error: msg.error ?? "unknown boot failure" });
