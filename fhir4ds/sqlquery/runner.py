@@ -408,12 +408,16 @@ class SQLQueryRunner:
                 f"Expected SQLQuery or SQLView, got {type(library).__name__}"
             )
 
-        # Materialize all relatedArtifact dependencies. The plan is consumed
-        # lazily so each view is created before the next one is resolved — the
-        # same order (and failure order) the runner has always had.
-        for view in self._iter_views(
+        # Resolve the WHOLE dependency graph BEFORE the first CREATE. A
+        # plan-wide refusal (label collision, cycle) is statically decidable
+        # from the document, so it must not leave the earlier views created
+        # while the document is refused: `plan_sqlquery` refuses the same
+        # document with zero side effects, and the two entry points have to
+        # agree (v0.0.28 QA-07-004).
+        views = iter(self._iter_views(
             library.related_artifact, set(), owner=library.url
-        ):
+        ))
+        for view in views:
             try:
                 self._con.execute(view.create_sql)
             except Exception as exc:
@@ -425,7 +429,7 @@ class SQLQueryRunner:
 
         # Bind parameters (SQLQuery only; SQLView has parameter 0..0).
         if isinstance(library, SQLQuery):
-            params = self._bind_parameters(library, parameters or {})
+            params = self._bind_parameters(library, parameters or {}, sql_body=sql_body)
         else:
             params = {}
 
@@ -439,8 +443,77 @@ class SQLQueryRunner:
         # still bound via the prepared-statement dict, never interpolated.
         sql_body = self._rewrite_named_placeholders(sql_body, params)
         if params:
-            return list(self._con.execute(sql_body, params).fetchall())
-        return list(self._con.execute(sql_body).fetchall())
+            result = self._con.execute(sql_body, params)
+        else:
+            result = self._con.execute(sql_body)
+        return list(result.fetchall())
+
+    @staticmethod
+    def _parameter_names(sql_body: str) -> set:
+        """The parameter names ``sql_body`` names, as the engine folds them.
+
+        DuckDB binds named-parameter tokens case-insensitively, so the result
+        is a set of lower-cased names. Both accepted spellings are collected —
+        the spec's ``:name`` and DuckDB's ``$name`` — and the regions where a
+        name is DATA are skipped with the same lexical helpers
+        :meth:`_rewrite_named_placeholders` uses (single-quoted/``E'…'``/
+        dollar-quoted literals, double-quoted identifiers, comments, ``::``).
+        """
+        names: set = set()
+        i, n = 0, len(sql_body)
+        while i < n:
+            ch = sql_body[i]
+            if ch == "$":
+                end = _dollar_quote_end(sql_body, i)
+                if end is not None:
+                    i = end
+                    continue
+                j = i + 1
+                while j < n and (sql_body[j].isalnum() or sql_body[j] == "_"):
+                    j += 1
+                if j > i + 1:
+                    names.add(sql_body[i + 1 : j].lower())
+                    i = j
+                    continue
+                i += 1
+                continue
+            if ch == "'" or ch == '"':
+                escape_string = ch == "'" and _is_escape_string_prefix(sql_body, i)
+                quote = ch
+                i += 1
+                while i < n:
+                    if escape_string and sql_body[i] == "\\":
+                        i += 2
+                        continue
+                    if sql_body[i] == quote:
+                        if i + 1 < n and sql_body[i + 1] == quote:
+                            i += 2
+                            continue
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if ch == "-" and sql_body.startswith("--", i):
+                end = sql_body.find("\n", i)
+                i = n if end == -1 else end
+                continue
+            if ch == "/" and sql_body.startswith("/*", i):
+                end = sql_body.find("*/", i + 2)
+                i = n if end == -1 else end + 2
+                continue
+            if ch == ":":
+                if sql_body.startswith("::", i):
+                    i += 2
+                    continue
+                j = i + 1
+                while j < n and (sql_body[j].isalnum() or sql_body[j] == "_"):
+                    j += 1
+                if j > i + 1:
+                    names.add(sql_body[i + 1 : j].lower())
+                    i = j
+                    continue
+            i += 1
+        return names
 
     @staticmethod
     def _rewrite_named_placeholders(sql_body: str, params: Dict[str, Any]) -> str:
@@ -726,9 +799,31 @@ class SQLQueryRunner:
         self,
         library: SQLQuery,
         values: Dict[str, Any],
+        *,
+        sql_body: str,
     ) -> Dict[str, Any]:
         bound: Dict[str, Any] = {}
-        declared = {p.name: p for p in library.parameter}
+        declared: Dict[str, SQLParameter] = {}
+        # A parameter name is a DuckDB named-parameter token, and the engine
+        # folds those case-insensitively: two declared parameters named `p`
+        # and `P` are ONE token, so `SELECT $p, $P` bound both from the same
+        # value (v0.0.28 QA-09-002). The parser refuses the document; the
+        # runner refuses it too because a directly-constructed SQLQuery
+        # bypasses the parser, and the collapse is silent.
+        folded: Dict[str, str] = {}
+        for param in library.parameter:
+            key = param.name.lower()
+            twin = folded.get(key)
+            if twin is not None:
+                raise SQLQueryValidationError(
+                    f"Library {library.url!r} declares parameters {twin!r} and "
+                    f"{param.name!r}, which differ only in case. A parameter "
+                    "name is a DuckDB named-parameter token and the engine "
+                    "folds those case-insensitively, so both would take one "
+                    "value; give them distinct names."
+                )
+            folded[key] = param.name
+            declared[param.name] = param
 
         # All declared parameters must be supplied (DuckDB prepared
         # statements raise on missing params, but we surface a clearer
@@ -737,16 +832,13 @@ class SQLQueryRunner:
             if name not in values:
                 raise SQLQueryTypeError(
                     f"Missing required parameter {name!r} "
-                    f"(declared type {param.type!r})"
+                    f"(declared type {param.type!r}) in Library {library.url!r}"
                 )
 
         for name, value in values.items():
             if name not in declared:
-                # Tolerate caller-supplied extras by ignoring them. Note the
-                # converse does NOT hold: DuckDB rejects a bound parameter
-                # the SQL body never references ("excess parameters"), so a
-                # Library that declares a parameter unused in its SQL body
-                # fails at execution with DuckDB's InvalidInputException.
+                # Tolerate caller-supplied extras by ignoring them: they are
+                # not part of the Library's contract.
                 continue
             param = declared[name]
             # Coerce via the FHIR-type-to-DuckDB registry. The registry
@@ -755,7 +847,29 @@ class SQLQueryRunner:
                 duckdb_type = fhir_type_to_duckdb(param.type)
             except ValueError as exc:
                 raise SQLQueryTypeError(str(exc)) from exc
-            bound[name] = self._coerce(value, duckdb_type, param)
+            try:
+                bound[name] = self._coerce(value, duckdb_type, param)
+            except SQLQueryTypeError as exc:
+                # QA-07-001: the refusal must name the Library as well as the
+                # parameter and its declared type, so a caller with several
+                # running Queries can tell which one rejected the value.
+                raise SQLQueryTypeError(f"{exc} (Library {library.url!r})") from exc
+
+        # A declared parameter the body never names cannot be bound: DuckDB
+        # rejects the excess token from inside the engine with an
+        # InvalidInputException that names no Library and is not an SQLError
+        # (v0.0.28 QA-07-002). The condition is statically decidable, so it is
+        # refused here instead.
+        referenced = self._parameter_names(sql_body)
+        unused = [name for name in declared if name.lower() not in referenced]
+        if unused:
+            raise SQLQueryTypeError(
+                f"Library {library.url!r} declares parameter(s) "
+                f"{unused!r} that its SQL body never references. A declared "
+                "parameter is bound as a named-parameter token, so the engine "
+                "rejects an unused one as an excess parameter; remove the "
+                "declaration or name it in the body."
+            )
 
         return bound
 
@@ -784,25 +898,60 @@ class SQLQueryRunner:
         "TIME": (datetime.time,),
     }
 
+    # DuckDB types a bound value must be CAST to so the declared type reaches
+    # the engine even though the Python value cannot carry it (a FHIR
+    # ``string`` arrives as str, but an ``id``/``code``/``uri`` is a distinct
+    # declared type and an integer value must not bind as INTEGER).
+    _VARCHAR_DUCKDB_TYPES = frozenset({"VARCHAR"})
+
+    @staticmethod
+    def _is_decimal_type(duckdb_type: str) -> bool:
+        """True for the registry's exact-decimal type (and float siblings)."""
+        return duckdb_type.startswith(("DECIMAL", "DOUBLE", "FLOAT", "REAL"))
+
+    def _cast_parameter(self, value: Any, duckdb_type: str, param: SQLParameter) -> Any:
+        """CAST one bound value to its declared registry type via the engine.
+
+        The statement is PREPARED (``?``), so the value is never interpolated;
+        ``duckdb_type`` comes from :func:`fhir_type_to_duckdb`, never from
+        caller input. A value the declared type cannot hold becomes a typed
+        :class:`SQLQueryTypeError` naming the parameter, its declared type and
+        what was supplied — instead of a raw ``ConversionException`` that names
+        only the user's SQL body.
+        """
+        try:
+            return self._con.execute(
+                f"SELECT CAST(? AS {duckdb_type})", [value]
+            ).fetchone()[0]
+        except Exception as exc:
+            raise SQLQueryTypeError(
+                f"Parameter {param.name!r} declared {param.type!r} "
+                f"({duckdb_type}); got {type(value).__name__}={value!r}: {exc}"
+            ) from exc
+
     def _coerce(self, value: Any, duckdb_type: str, param: SQLParameter) -> Any:
         """Validate and coerce a parameter value to its declared type.
 
-        The registry-derived ``duckdb_type`` is the authority. Numeric and
-        boolean incompatibilities fail fast in Python; temporal values are
-        coerced through a DuckDB ``CAST`` (prepared statement — the value is
-        bound, never interpolated) so callers get a typed
+        The registry-derived ``duckdb_type`` is the authority, and EVERY
+        declared type is applied to the bound value (numeric and boolean
+        incompatibilities fail fast in Python; the VARCHAR, decimal and
+        temporal families are CAST through the engine with a prepared
+        statement). Callers therefore get a typed
         :class:`SQLQueryTypeError` with parameter name and declared-vs-got
-        detail rather than a generic DuckDB error or a silent VARCHAR bind.
+        detail, and the engine sees the declared type instead of whatever
+        Python type the caller happened to pass.
         """
         name = param.name
         if value is None:
             return None
         # bool is an int subclass; it must not pass as a numeric parameter.
-        if duckdb_type == "BOOLEAN" and not isinstance(value, bool):
-            raise SQLQueryTypeError(
-                f"Parameter {name!r} declared {param.type!r} (boolean); "
-                f"got {type(value).__name__}={value!r}"
-            )
+        if duckdb_type == "BOOLEAN":
+            if not isinstance(value, bool):
+                raise SQLQueryTypeError(
+                    f"Parameter {name!r} declared {param.type!r} (boolean); "
+                    f"got {type(value).__name__}={value!r}"
+                )
+            return value
         if duckdb_type in self._INTEGER_RANGES:
             if isinstance(value, bool) or not isinstance(value, int):
                 raise SQLQueryTypeError(
@@ -818,15 +967,29 @@ class SQLQueryRunner:
                     f"range {low}..{high}); got {value!r} out of range"
                 )
             return value
-        if duckdb_type == "DOUBLE":
+        if duckdb_type in self._VARCHAR_DUCKDB_TYPES:
+            # The ten VARCHAR-registry declared types (string, id, code,
+            # markdown, url, uri, canonical, oid, uuid, base64Binary) are all
+            # TEXT values in FHIR. Binding a non-str silently let DuckDB
+            # coerce the COLUMN to the value's type instead (a declared
+            # ``string`` bound to 5 answered two rows of a VARCHAR column
+            # where the string bind answers one), so the kind is enforced
+            # here. base64Binary travels as its base64 TEXT (it is a JSON
+            # string in FHIR); ``bytes`` is a Python transport detail, not a
+            # FHIR value, so it is refused rather than silently decoded.
+            if not isinstance(value, str):
+                raise SQLQueryTypeError(
+                    f"Parameter {name!r} declared {param.type!r} (string); "
+                    f"got {type(value).__name__}={value!r}"
+                )
+            return self._cast_parameter(value, duckdb_type, param)
+        if self._is_decimal_type(duckdb_type):
             if isinstance(value, bool):
                 raise SQLQueryTypeError(
                     f"Parameter {name!r} declared {param.type!r} (decimal); "
                     f"got bool={value!r}"
                 )
-            if isinstance(value, Decimal):
-                value = float(value)
-            if not isinstance(value, (int, float)):
+            if not isinstance(value, (Decimal, int, float)):
                 raise SQLQueryTypeError(
                     f"Parameter {name!r} declared {param.type!r} (decimal); "
                     f"got {type(value).__name__}={value!r}"
@@ -846,7 +1009,11 @@ class SQLQueryRunner:
                     f"Parameter {name!r} declared {param.type!r} (decimal); "
                     f"got non-finite value {value!r}"
                 )
-            return value
+            # Decimal and int reach the CAST exactly (DuckDB converts a Python
+            # Decimal to a decimal of its own scale, then widens it); a float
+            # has already lost precision and the CAST only preserves what it
+            # still carries.
+            return self._cast_parameter(value, duckdb_type, param)
         if duckdb_type in self._TEMPORAL_DUCKDB_TYPES:
             kinds = self._TEMPORAL_KINDS[duckdb_type]
             if (
@@ -874,21 +1041,11 @@ class SQLQueryRunner:
                 # same value binds identically regardless of spelling or
                 # host timezone (matches the string path deterministically).
                 value = value.replace(tzinfo=None)
-            # Coerce every accepted value (string or native) through
-            # DuckDB's CAST semantics using a prepared statement so the
-            # declared registry type always reaches DuckDB; duckdb_type
-            # comes from the internal registry, never from caller input.
-            try:
-                coerced = self._con.execute(
-                    f"SELECT CAST(? AS {duckdb_type})", [value]
-                ).fetchone()[0]
-            except Exception as exc:
-                raise SQLQueryTypeError(
-                    f"Parameter {name!r} declared {param.type!r} ({duckdb_type}); "
-                    f"got {type(value).__name__}={value!r}: {exc}"
-                ) from exc
-            return coerced
-        return value
+            return self._cast_parameter(value, duckdb_type, param)
+        raise SQLQueryTypeError(
+            f"Parameter {name!r} declared {param.type!r}: no coercion rule for "
+            f"DuckDB type {duckdb_type!r} (registry/runner drift)"
+        )
 
     @staticmethod
     def _expand_partial_temporal(value: str, duckdb_type: str) -> str:

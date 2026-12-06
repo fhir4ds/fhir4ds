@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+from decimal import Decimal
 from typing import Any, Dict
 
 import pytest
@@ -75,18 +76,6 @@ def _viewdefinition_dict(*, url: str, resource: str) -> Dict[str, Any]:
         "resource": resource,
         "select": [{"column": [{"path": "id", "name": "id", "type": "id"}]}],
     }
-
-
-@pytest.fixture
-def duckdb_con():
-    pytest.importorskip("duckdb")
-    import duckdb
-    from ...fhirpath.duckdb import register_fhirpath
-    con = duckdb.connect(":memory:")
-    register_fhirpath(con)
-    # Generic resources table the ViewDefinition generator targets.
-    con.execute("CREATE TABLE resources (resource JSON)")
-    return con
 
 
 @pytest.fixture
@@ -212,7 +201,9 @@ class TestParameterBinding:
             ("string", "hello", "hello"),
             ("integer", 42, 42),
             ("boolean", True, True),
-            ("decimal", 3.14, pytest.approx(3.14)),
+            # A declared decimal binds through DECIMAL(38,8) (exact), so the
+            # value comes back as a Decimal, not a binary64 float.
+            ("decimal", 3.14, Decimal("3.14")),
         ],
     )
     def test_supported_types_bind_correctly(
@@ -401,7 +392,8 @@ class TestParameterCoercionFidelity:
             params=[{"name": "d", "type": "decimal", "use": "in"}],
         )
         rows = self._runner(duckdb_con).execute(lib, parameters={"d": Decimal("0.1")})
-        assert rows[0][0] == pytest.approx(0.1)
+        # Exact: the bound parameter is a decimal, not a binary64 float.
+        assert rows[0][0] == Decimal("0.1")
 
     def test_bool_rejected_for_decimal(self, duckdb_con):
         lib = _sqlquery_dict(
@@ -1063,3 +1055,5 @@ class TestCrossLibraryLabelCollision:
         runner = SQLQueryRunner(
             duckdb_con, lambda canonical: deps[canonical], source_table="resources")
         assert runner.execute(outer) == [("p1",)]
+
+

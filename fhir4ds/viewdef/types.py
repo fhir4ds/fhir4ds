@@ -1307,7 +1307,14 @@ _FHIR_TYPE_TO_DUCKDB: Dict[str, str] = {
     "positiveInt": "INTEGER",
     "unsignedInt": "INTEGER",
     "integer64": "BIGINT",
-    "decimal": "DOUBLE",
+    # FHIR decimal is EXACT (it is a base-10 value with 18 digits of
+    # precision, not a binary float), so a declared ``decimal`` parameter is
+    # bound through DECIMAL(38,8) — the widest exact decimal DuckDB keeps —
+    # rather than DOUBLE. Binding DOUBLE silently lost digit 17: a parameter
+    # of 9007199254740993 matched a row holding 9007199254740992, and two rows
+    # differing in the 17th significant digit were both matched by either
+    # value (v0.0.28 QA-09-003).
+    "decimal": "DECIMAL(38,8)",
     "boolean": "BOOLEAN",
     "date": "DATE",
     "dateTime": "TIMESTAMP",
