@@ -118,6 +118,31 @@ def _library_name(canonical: Optional[str]) -> str:
     return "the executing Library" if canonical is None else f"Library {canonical!r}"
 
 
+def _resolved_view_definition_name(resolved: Any) -> Optional[str]:
+    """The ``ViewDefinition.name`` a ``joins[].view`` reference names, if known.
+
+    SQL-on-FHIR ``ViewDefinition.Joining.view`` names the referenced
+    ViewDefinition's ``name`` — NOT the ``relatedArtifact.label`` the plan
+    materialises the relation under. Both spellings are keys of the
+    ``view_tables`` map (a target that declares no name can only be referenced
+    by its label), so the planner has to know the name it just resolved. A
+    Library/SQLView carries a ``name`` too, and it is not a ViewDefinition, so
+    only the ViewDefinition shapes count: a parsed instance, or a dict carrying
+    ``select`` + ``resource`` and no ``resourceType == 'Library'`` marker.
+    """
+    if isinstance(resolved, ViewDefinition):
+        return resolved.name or None
+    if isinstance(resolved, dict):
+        if resolved.get("resourceType") == "Library":
+            return None
+        if "select" not in resolved or "resource" not in resolved:
+            return None
+        name = resolved.get("name")
+        if isinstance(name, str) and name:
+            return name
+    return None
+
+
 def _planned_view_json(view: PlannedView, **extra: Any) -> Dict[str, Any]:
     """One planned view as the JSON an adapter (a browser worker) replays it with."""
     result: Dict[str, Any] = {
@@ -269,7 +294,7 @@ def plan_sqlquery_parts(
     # refuses (QA-03-001).
     label_resources: Dict[str, Tuple[str, Optional[str], str]] = {}
     shared_tables: Dict[str, str] = {
-        entries[index].label: quote_identifier(entries[index].label)
+        fold_sql_identifier(entries[index].label): quote_identifier(entries[index].label)
         for index in indexes
     }
     views: List[Dict[str, Any]] = []
@@ -665,7 +690,16 @@ class SQLQueryRunner:
         # sibling declared. The map is accumulated level by level: this
         # level's labels plus every ancestor level's, which is exactly the set
         # a ViewDefinition materialized here can reference.
-        level_tables: Dict[str, str] = dict(view_tables or {})
+        #
+        # Keys are FOLDED (the engine folds identifiers): the label itself and,
+        # once a dependency resolves to a ViewDefinition that declares one, that
+        # ViewDefinition's `name` — which is what `joins[].view` actually
+        # references (ARCH-027). Registering both is what lets a label differ
+        # from the target's name at all.
+        level_tables: Dict[str, str] = {
+            fold_sql_identifier(key): value
+            for key, value in (view_tables or {}).items()
+        }
         # One flat namespace also means a label may denote exactly ONE
         # canonical for the whole plan: SQLView/Library label uniqueness is
         # validated per Library, so two libraries in one resolution graph can
@@ -682,7 +716,7 @@ class SQLQueryRunner:
             label_resources if label_resources is not None else {}
         )
         for ra in related_artifacts:
-            level_tables[ra.label] = quote_identifier(ra.label)
+            level_tables[fold_sql_identifier(ra.label)] = quote_identifier(ra.label)
         for ra in related_artifacts:
             label = ra.label
             resource = ra.resource
@@ -714,6 +748,25 @@ class SQLQueryRunner:
                     f"Resolver failed for relatedArtifact.label={label!r} "
                     f"resource={resource!r}: {exc}"
                 ) from exc
+            # Teach the map the name the generator will ASK for. Registered as
+            # each dependency resolves, which matches the documented order
+            # constraint: `CREATE OR REPLACE VIEW` binds its body immediately,
+            # so a join target must be declared before its consumer anyway.
+            relation = quote_identifier(label)
+            resolved_name = _resolved_view_definition_name(resolved)
+            if resolved_name is not None:
+                name_key = fold_sql_identifier(resolved_name)
+                conflicting = level_tables.get(name_key)
+                if conflicting is not None and conflicting != relation:
+                    raise SQLQueryValidationError(
+                        f"joins[].view {resolved_name!r} is ambiguous in this "
+                        f"plan: it would resolve to relation {conflicting} and "
+                        f"to {relation} (relatedArtifact.label {label!r}). SQL "
+                        "identifiers are folded case-insensitively, so a "
+                        "Join.view reference could read either; give the "
+                        "ViewDefinitions distinct names."
+                    )
+                level_tables[name_key] = relation
             # Every failure path below (kind detection, parsing, dialect
             # selection, SQL generation) is part of materializing the
             # dependency for this label+canonical, so all of it is translated

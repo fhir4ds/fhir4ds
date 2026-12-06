@@ -269,6 +269,22 @@ class TestViewJoinTypedOn:
         assert "NULLIF(fhirpath_text(t.resource, 'id'), '')" in sql
         assert "NULLIF(\"tgt\"" not in sql
 
+    def test_a_key_that_cannot_be_cast_is_a_non_match_not_an_abort(self, typed_conn):
+        # ARCH-028: the typed side stays bare so DuckDB can coerce, which means
+        # a base key that cannot take the column's type raised
+        # ConversionException and killed the whole query. A NULL join key
+        # matches no row, so TRY() turns it into a non-match. `id` here is the
+        # routing key against an INTEGER view column, and 'x1' is not numeric.
+        typed_conn.execute(
+            "INSERT INTO resources VALUES (?)",
+            [json.dumps({"resourceType": "Patient", "id": "x1"})],
+        )
+        sql = self._sql("id", "pid")
+        assert "TRY(" in sql
+        rows = sorted(typed_conn.execute(sql).fetchall(), key=lambda r: r[0])
+        # Pre-fix this raised: Could not convert string 'x1' to INT32.
+        assert rows == [("1", 1), ("2", 2), ("3", None), ("x1", None)]
+
 
 class TestViewJoinColumnContract:
     """The OUTER column declaration still owns the output schema (QA-01-004).
@@ -328,6 +344,14 @@ class TestViewJoinColumnContract:
         # Pre-fix: TRY_CAST('oops' AS INTEGER) -> NULL with no error
         sql = self._sql("pid_int", "join_mistyped", type="integer")
         with pytest.raises(Exception, match="violates collection=false / declared type integer"):
+            joinable.execute(sql).fetchall()
+
+    def test_collection_declared_type_is_enforced_like_the_scalar_branch(self, joinable):
+        # ARCH-029: the two cardinalities answered 'a value that cannot carry
+        # the declared type' differently — the scalar branch raised, the
+        # collection branch let TRY_CAST turn the element into NULL.
+        sql = self._sql("pid_int", "join_mistyped", collection=True, type="integer")
+        with pytest.raises(Exception, match="violates collection=true / declared type integer"):
             joinable.execute(sql).fetchall()
 
 

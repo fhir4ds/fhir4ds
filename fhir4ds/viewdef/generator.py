@@ -120,6 +120,36 @@ def _quote_relation_reference(name: str) -> str:
     return ".".join(quote_sql_identifier(part) for part in parts)
 
 
+def _fold_view_tables(mapping: Mapping[str, str] | None) -> dict:
+    """Index a caller's ``view_tables`` by the key the engine will resolve.
+
+    ``joins[].view`` reads a dict key, but the relation it names is a SQL
+    identifier the engine folds — so ``"Genders_Flat"`` and ``"genders_flat"``
+    are one target. Keys are folded once, here, and the lookup folds the name it
+    asks for (:meth:`SQLGenerator._get_view_join_table_ref`). Two entries that
+    fold together with different relations are ambiguous and refused rather than
+    resolved by declaration order.
+    """
+    from .utils import fold_sql_identifier
+
+    folded: dict = {}
+    spellings: dict = {}
+    for key, value in (mapping or {}).items():
+        folded_key = fold_sql_identifier(key)
+        previous = folded.get(folded_key)
+        if previous is not None and previous != value:
+            raise ValidationError(
+                f"view_tables has two entries for the view {folded_key!r}: "
+                f"{spellings[folded_key]!r} -> {previous} and {key!r} -> {value}. "
+                "SQL identifiers are folded case-insensitively, so a "
+                "joins[].view reference could read either; give the views "
+                "distinct names."
+            )
+        folded[folded_key] = value
+        spellings[folded_key] = key
+    return folded
+
+
 def _sql_string_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
@@ -368,12 +398,16 @@ class SQLGenerator:
                 is used directly (with a ``resource_type = 'X'`` filter) instead
                 of the default pluralized per-type table (e.g., ``patients``).
                 Use ``"resources"`` to match the FHIRDataLoader default schema.
-            view_tables: Resolution for ``joins[].view`` targets — a mapping of
-                ViewDefinition name to the SQL reference of the relation the
-                caller materialised (``{"omop_conceptmap": '"omop"."cm"'}"``).
-                Use it when the referenced view does not live at
-                ``<view_schema>.<name>``; the SQLQuery planner supplies every
-                dependency label it created (they are materialised unqualified).
+            view_tables: Resolution for ``joins[].view`` targets — keyed by the
+                view NAME a reference uses (SQL-on-FHIR
+                ``ViewDefinition.Joining.view``), mapped to the SQL reference of
+                the relation the caller materialised
+                (``{"omop_conceptmap": '"omop"."cm"'}``). Use it when the
+                referenced view does not live at ``<view_schema>.<name>``. The
+                SQLQuery planner supplies every dependency it created under BOTH
+                spellings — the label it materialised as the relation name, and
+                the resolved ViewDefinition's ``name`` — and keys are compared
+                case-insensitively, the way the engine resolves identifiers.
         """
         if dialect != "duckdb":
             raise ValueError(f"Unsupported dialect: {dialect}. Only 'duckdb' is supported.")
@@ -397,7 +431,7 @@ class SQLGenerator:
         self._view_join_aliases: set = set()
         # Caller/runner-provided view table resolution: view name -> table
         # reference SQL (overrides the <view_schema>.<name> convention).
-        self._view_tables: dict = dict(view_tables or {})
+        self._view_tables: dict = _fold_view_tables(view_tables)
         # Schema for view-target table references when not in _view_tables.
         self.view_schema: str = "omop"
 
@@ -929,8 +963,18 @@ class SQLGenerator:
                     return ref
                 return f"NULLIF(fhirpath_text({ref}, {expr}), '')"
 
+            # A join key that cannot take part in the comparison is a
+            # NON-MATCH, not an abort: the typed side is a real SQL column
+            # (INTEGER/DATE/...), and DuckDB's implicit VARCHAR->that cast makes
+            # any unparseable base value raise ConversionException, which kills
+            # the whole query instead of joining nothing. `TRY(<comparison>)`
+            # answers NULL for exactly that case (a NULL join key matches no
+            # row), without the generator needing the target's column types —
+            # which it cannot know for a hand-written view. This is the SQL
+            # counterpart of the FHIRPath empty-collection join semantics.
             conditions.append(
-                f"{side_expr(left_sql, left_expr)} =\n    {side_expr(right_sql, right_expr)}"
+                f"TRY({side_expr(left_sql, left_expr)} =\n"
+                f"    {side_expr(right_sql, right_expr)})"
             )
         return "\n  AND ".join(conditions)
 
@@ -995,13 +1039,19 @@ class SQLGenerator:
         if column.collection:
             # Same element typing the FHIRPath collection path uses: declared
             # numeric/boolean types cast their elements, everything else keeps
-            # the text transport `fhirpath()` also returns.
+            # the text transport `fhirpath()` also returns. A declared type is
+            # ENFORCED here exactly as the scalar branch enforces it: an element
+            # that cannot carry it raises the same runtime error() instead of
+            # silently becoming a NULL element (ARCH-029 — one doctrine for both
+            # cardinalities, so a mistyped value never disappears quietly).
             element_cast = self._get_collection_element_cast(column.type) or "VARCHAR"
             array_type = f"{element_cast}[]"
+            element_cast_expr = f"TRY_CAST({column_sql} AS {element_cast})"
+            message = self._runtime_error_message(column)
             expr = (
                 f"CASE WHEN {column_sql} IS NULL THEN CAST([] AS {array_type})\n"
-                f"         ELSE CAST(list_value(TRY_CAST({column_sql} AS {element_cast})) "
-                f"AS {array_type}) END"
+                f"         WHEN {element_cast_expr} IS NULL THEN error('{message}')\n"
+                f"         ELSE CAST(list_value({element_cast_expr}) AS {array_type}) END"
             )
             return f"{expr} as {quoted_name}"
 
@@ -1030,7 +1080,9 @@ class SQLGenerator:
         them -- so they are quoted with the lenient physical quoter rather than
         validated as ``sql-name`` logical names.
         """
-        table = self._view_tables.get(view_name)
+        from .utils import fold_sql_identifier
+
+        table = self._view_tables.get(fold_sql_identifier(view_name))
         if table is not None:
             return table
         schema = _quote_relation_reference(self.view_schema)
