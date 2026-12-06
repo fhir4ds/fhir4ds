@@ -850,3 +850,112 @@ class TestHistorianLaunch:
         })
         runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: (_ for _ in ()).throw(KeyError(c)))
         assert runner.execute(lib) == [("duckdb",)]
+
+
+class TestCrossLibraryLabelCollision:
+    """Two Libraries in one plan must not claim one label (QA-03-001).
+
+    Labels are validated unique per Library, but every label of every Library
+    is materialised into ONE engine namespace (``CREATE OR REPLACE VIEW
+    "<label>"``). A nested SQLView reusing an outer label with a different
+    canonical therefore silently REBOUND the outer view (last CREATE wins) and
+    the outer query read the nested definition with no error - silent wrong
+    rows. The plan now refuses it, naming both libraries and labels.
+    """
+
+    @staticmethod
+    def _female_vd() -> Dict[str, Any]:
+        return {
+            "url": "https://example.org/vd/female",
+            "resource": "Patient",
+            "where": [{"path": "gender = 'female'"}],
+            "select": [{"column": [{"path": "id", "name": "pid", "type": "id"}]}],
+        }
+
+    @staticmethod
+    def _all_vd() -> Dict[str, Any]:
+        return {
+            "url": "https://example.org/vd/all",
+            "resource": "Patient",
+            "select": [{"column": [{"path": "id", "name": "pid", "type": "id"}]}],
+        }
+
+    def _fixture(self):
+        nested = _sqlview_dict(
+            url="https://example.org/sql/nested",
+            sql='SELECT pid FROM "V"',
+            related=[{"type": "depends-on", "label": "V",
+                      "resource": "https://example.org/vd/all"}],
+        )
+        outer = _sqlquery_dict(
+            url="https://example.org/sql/outer",
+            sql='SELECT * FROM "V" ORDER BY 1',
+            related=[
+                {"type": "depends-on", "label": "V",
+                 "resource": "https://example.org/vd/female"},
+                {"type": "depends-on", "label": "Q",
+                 "resource": "https://example.org/sql/nested"},
+            ],
+        )
+        deps = {
+            "https://example.org/vd/female": self._female_vd(),
+            "https://example.org/vd/all": self._all_vd(),
+            "https://example.org/sql/nested": nested,
+        }
+        return outer, deps
+
+    def test_execute_refuses_the_collision_instead_of_reading_wrong_rows(
+        self, duckdb_con
+    ):
+        duckdb_con.execute(
+            "INSERT INTO resources VALUES (?::JSON), (?::JSON)",
+            [
+                json.dumps({"resourceType": "Patient", "id": "p1", "gender": "female"}),
+                json.dumps({"resourceType": "Patient", "id": "p2", "gender": "male"}),
+            ],
+        )
+        outer, deps = self._fixture()
+        runner = SQLQueryRunner(
+            duckdb_con, lambda canonical: deps[canonical], source_table="resources")
+
+        with pytest.raises(SQLQueryValidationError) as excinfo:
+            runner.execute(outer)
+
+        message = str(excinfo.value)
+        assert "'V'" in message
+        assert "https://example.org/vd/female" in message
+        assert "https://example.org/vd/all" in message
+        assert "https://example.org/sql/outer" in message
+        assert "https://example.org/sql/nested" in message
+
+    def test_the_same_label_on_one_canonical_still_executes(self, duckdb_con):
+        duckdb_con.execute(
+            "INSERT INTO resources VALUES (?::JSON), (?::JSON)",
+            [
+                json.dumps({"resourceType": "Patient", "id": "p1", "gender": "female"}),
+                json.dumps({"resourceType": "Patient", "id": "p2", "gender": "male"}),
+            ],
+        )
+        nested = _sqlview_dict(
+            url="https://example.org/sql/nested",
+            sql='SELECT pid FROM "V"',
+            related=[{"type": "depends-on", "label": "V",
+                      "resource": "https://example.org/vd/female"}],
+        )
+        outer = _sqlquery_dict(
+            url="https://example.org/sql/outer",
+            sql='SELECT * FROM "V" ORDER BY 1',
+            related=[
+                {"type": "depends-on", "label": "V",
+                 "resource": "https://example.org/vd/female"},
+                {"type": "depends-on", "label": "Q",
+                 "resource": "https://example.org/sql/nested"},
+            ],
+        )
+        deps = {
+            "https://example.org/vd/female": self._female_vd(),
+            "https://example.org/sql/nested": nested,
+        }
+        runner = SQLQueryRunner(
+            duckdb_con, lambda canonical: deps[canonical], source_table="resources")
+        assert runner.execute(outer) == [("p1",)]

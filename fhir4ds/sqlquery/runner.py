@@ -111,6 +111,11 @@ class SQLQueryPlan:
         return select_best_content(self.library.content).data
 
 
+def _library_name(canonical: Optional[str]) -> str:
+    """Human-readable owner of a label for cross-library collision reports."""
+    return "the executing Library" if canonical is None else f"Library {canonical!r}"
+
+
 def _planned_view_json(view: PlannedView, **extra: Any) -> Dict[str, Any]:
     """One planned view as the JSON an adapter (a browser worker) replays it with."""
     result: Dict[str, Any] = {
@@ -255,9 +260,24 @@ def plan_sqlquery_parts(
         indexes.append(part)
 
     runner = SQLQueryRunner(None, _dependency_resolver(dependencies), source_table=source_table)
+    # Parts are planned independently but they land in the caller's ONE flat
+    # namespace, so the label bookkeeping is shared: a view-target join may
+    # reference a label another requested part declares, and a label claimed by
+    # two different resources is the same plan-level collision the full plan
+    # refuses (QA-03-001).
+    label_resources: Dict[str, Tuple[str, Optional[str]]] = {}
+    shared_tables: Dict[str, str] = {
+        entries[index].label: quote_identifier(entries[index].label)
+        for index in indexes
+    }
     views: List[Dict[str, Any]] = []
     for index in indexes:
-        for view in runner._iter_views([entries[index]], set()):
+        for view in runner._iter_views(
+            [entries[index]], set(),
+            view_tables=shared_tables,
+            label_resources=label_resources,
+            owner=parsed.url,
+        ):
             views.append(_planned_view_json(view, root_index=index))
 
     # Same order as plan_sqlquery: dependencies first, then the parameter
@@ -354,7 +374,9 @@ class SQLQueryRunner:
         # Materialize all relatedArtifact dependencies. The plan is consumed
         # lazily so each view is created before the next one is resolved — the
         # same order (and failure order) the runner has always had.
-        for view in self._iter_views(library.related_artifact, set()):
+        for view in self._iter_views(
+            library.related_artifact, set(), owner=library.url
+        ):
             try:
                 self._con.execute(view.create_sql)
             except Exception as exc:
@@ -474,7 +496,8 @@ class SQLQueryRunner:
             )
         return SQLQueryPlan(
             library=library,
-            views=tuple(self._iter_views(library.related_artifact, set())),
+            views=tuple(self._iter_views(
+                library.related_artifact, set(), owner=library.url)),
         )
 
     def _iter_views(
@@ -483,6 +506,8 @@ class SQLQueryRunner:
         in_progress: set,
         *,
         view_tables: Optional[Mapping[str, str]] = None,
+        label_resources: Optional[Dict[str, Tuple[str, Optional[str]]]] = None,
+        owner: Optional[str] = None,
     ) -> "Iterator[PlannedView]":
         # Every label becomes a relation in ONE flat engine namespace
         # (``CREATE OR REPLACE VIEW "<label>"``), so a dependency's
@@ -491,16 +516,38 @@ class SQLQueryRunner:
         # level's labels plus every ancestor level's, which is exactly the set
         # a ViewDefinition materialized here can reference.
         level_tables: Dict[str, str] = dict(view_tables or {})
+        # One flat namespace also means a label may denote exactly ONE
+        # canonical for the whole plan: SQLView/Library label uniqueness is
+        # validated per Library, so two libraries in one resolution graph can
+        # each legally claim table "V" and the later CREATE OR REPLACE would
+        # silently REBIND the earlier view (wrong rows, no error). Refuse the
+        # plan instead - the labels are the user's to disambiguate.
+        seen: Dict[str, Tuple[str, Optional[str]]] = (
+            label_resources if label_resources is not None else {}
+        )
         for ra in related_artifacts:
             level_tables[ra.label] = quote_identifier(ra.label)
         for ra in related_artifacts:
             label = ra.label
             resource = ra.resource
+            # Cycle first: a ring is the root error, and its labels point back
+            # into the ring (so they would also look like a collision).
             if resource in in_progress:
                 raise SQLQueryCycleError(
                     f"Cycle detected in relatedArtifact resolution: "
                     f"label {label!r} -> {resource!r} (already being resolved)"
                 )
+            previous = seen.get(label)
+            if previous is not None and previous[0] != resource:
+                raise SQLQueryValidationError(
+                    f"relatedArtifact.label {label!r} denotes two different "
+                    f"resources in one plan: {previous[0]!r} (declared by "
+                    f"{_library_name(previous[1])}) and {resource!r} (declared by "
+                    f"{_library_name(owner)}). Labels become relations in one flat "
+                    "namespace, so the plan would silently read whichever view was "
+                    "created last; give one of them a different label."
+                )
+            seen[label] = (resource, owner)
             try:
                 resolved = self._resolver(resource)
             except Exception as exc:
@@ -519,8 +566,13 @@ class SQLQueryRunner:
                 sql = yield from self._resolve_view_sql(
                     resolved, resource, in_progress | {resource},
                     view_tables=level_tables,
+                    label_resources=seen,
                 )
-            except (SQLQueryCycleError, SQLQueryMaterializationError):
+            except (
+                SQLQueryCycleError,
+                SQLQueryMaterializationError,
+                SQLQueryValidationError,
+            ):
                 raise
             except Exception as exc:
                 raise SQLQueryMaterializationError.for_view(label, resource, exc) from exc
@@ -533,6 +585,7 @@ class SQLQueryRunner:
         in_progress: set,
         *,
         view_tables: Optional[Mapping[str, str]] = None,
+        label_resources: Optional[Dict[str, Tuple[str, Optional[str]]]] = None,
     ) -> "Iterator[str]":
         """Turn a resolver result into the SQL body for a dependency view.
 
@@ -549,7 +602,9 @@ class SQLQueryRunner:
             # Recursively materialize the inner library's dependencies
             # first, then use its best-supported SQL body as the view.
             yield from self._iter_views(
-                resolved.related_artifact, in_progress, view_tables=view_tables)
+                resolved.related_artifact, in_progress,
+                view_tables=view_tables, label_resources=label_resources,
+                owner=canonical)
             return select_best_content(resolved.content).data
         if isinstance(resolved, dict):
             is_library = resolved.get("resourceType") == "Library"
@@ -571,7 +626,9 @@ class SQLQueryRunner:
                 inner = parse_library(resolved)
                 # Recursively materialize the inner SQLView's dependencies first.
                 yield from self._iter_views(
-                    inner.related_artifact, in_progress, view_tables=view_tables)
+                    inner.related_artifact, in_progress,
+                    view_tables=view_tables, label_resources=label_resources,
+                    owner=canonical)
                 return select_best_content(inner.content).data
             raise SQLQueryMaterializationError(
                 f"Cannot materialize canonical {canonical!r}: expected "

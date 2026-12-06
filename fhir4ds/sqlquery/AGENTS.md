@@ -214,7 +214,38 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   CREATE failure; the browser workers wrap duckdb-wasm errors with the same classmethod.
 - Duplicate `relatedArtifact.label` is now `SQLQueryValidationError` (names the label and
   both indexes). Desktop is stricter by design (owner Decision 4): a Library that silently
-  used the last view now fails. Uniqueness is per Library; a nested SQLView may reuse a label.
+  used the last view now fails. Uniqueness is per Library; a nested SQLView may
+  reuse a label ONLY when it names the same canonical — see the QA-03-001 note
+  below.
 - The package stays stateless on purpose: no memo inside (`grep -nE "memo|cache" runner.py`
   is empty by gate). The browser owns the cache (`web/shared/compose/composeCache.ts`).
 - Post-talk work: unify the OMOP manifest composition path on this planner (plan §5.6).
+
+## Known Fragile Areas
+
+- PLAN-WIDE LABEL UNIQUENESS (v0.0.28 QA-03-001, 2026-12-06): Library-level
+  label uniqueness is validated per Library, but every label of every Library
+  in one plan lands in ONE flat engine namespace
+  (`CREATE OR REPLACE VIEW "<label>"`). A nested SQLView reusing an outer label
+  for a DIFFERENT canonical used to emit a second `CREATE` that silently
+  rebound the outer view (last wins), so the outer query read the nested
+  definition — wrong rows, no error. `_iter_views` now carries a
+  `label -> (canonical, owning library)` map across the whole plan and raises
+  `SQLQueryValidationError` naming both libraries and both canonicals. The same
+  label on the SAME canonical is allowed (idempotent, identical body).
+  Order note: the cycle check runs BEFORE the collision check, because a ring's
+  labels point back into the ring and would otherwise present as a collision
+  (`test_a_cycle_in_the_canvas_is_a_typed_error` pins the cycle error).
+- VIEW-TARGET JOINS FROM THE PLANNER (v0.0.28 QA-01-002, 2026-12-06):
+  `plan_sqlquery` / `plan_sqlquery_parts` / `SQLQueryRunner.plan|execute` pass
+  every label they materialise to `SQLGenerator(view_tables=...)` (label ->
+  `"<label>"`), so a dependency's `joins[].view` resolves to the relation the
+  plan actually created instead of the generator's `omop` schema convention.
+  The map accumulates per level (this level's labels + ancestors), so a
+  ViewDefinition can only reference labels declared at its own or an ancestor
+  level — a label declared deeper is not visible.
+  ORDERING: `CREATE OR REPLACE VIEW` binds its body immediately, so a
+  dependency that joins a sibling label must be DECLARED AFTER that sibling in
+  `relatedArtifact` (the same constraint the manifest composition path has).
+  A join whose target precedes it in declaration order fails loud
+  (`Catalog Error: Table with name <label> does not exist`).

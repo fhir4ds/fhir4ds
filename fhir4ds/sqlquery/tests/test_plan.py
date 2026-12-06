@@ -393,8 +393,17 @@ class TestDuplicateLabels:
         with pytest.raises(SQLQueryValidationError, match="'pt'"):
             plan_sqlquery(query, _DEPS)
 
-    def test_the_same_label_in_a_nested_sqlview_is_a_separate_library(self):
-        """Uniqueness is per Library: an inner SQLView may reuse an outer label."""
+    def test_the_same_label_for_two_resources_across_libraries_is_refused(self):
+        """QA-03-001: uniqueness is per Library, but ONE plan has one namespace.
+
+        This previously pinned the opposite: an inner SQLView reusing an outer
+        label with a DIFFERENT canonical planned two ``CREATE OR REPLACE VIEW
+        "pt"`` statements, so the later one silently rebound the earlier view
+        and the outer query read the inner definition (wrong rows, no error).
+        Labels are the user's to disambiguate, so the plan now refuses it.
+        """
+        from fhir4ds.sqlquery import SQLQueryValidationError
+
         inner = _library(
             "SELECT pid FROM pt",
             related=[_related("pt", "https://example.org/vd/patient")],
@@ -408,12 +417,37 @@ class TestDuplicateLabels:
             ],
         )
 
+        with pytest.raises(SQLQueryValidationError) as excinfo:
+            _runner({**_DEPS, "https://example.org/sql/inner": inner}).plan(outer)
+
+        message = str(excinfo.value)
+        assert "'pt'" in message
+        # both owners and both canonicals are named
+        assert "https://example.org/vd/patient" in message
+        assert "https://example.org/vd/observation" in message
+        assert "https://example.org/sql/inner" in message
+
+    def test_the_same_label_for_the_same_resource_across_libraries_is_allowed(self):
+        """The same label on the same canonical is idempotent, not a collision."""
+        inner = _library(
+            "SELECT pid FROM pt",
+            related=[_related("pt", "https://example.org/vd/patient")],
+            profile=SQLVIEW_PROFILE_CANONICAL,
+        )
+        outer = _library(
+            "SELECT 1 FROM base JOIN pt ON true",
+            related=[
+                _related("base", "https://example.org/sql/inner"),
+                _related("pt", "https://example.org/vd/patient"),
+            ],
+        )
+
         plan = _runner({**_DEPS, "https://example.org/sql/inner": inner}).plan(outer)
 
         assert [(v.label, v.resource) for v in plan.views] == [
             ("pt", "https://example.org/vd/patient"),
             ("base", "https://example.org/sql/inner"),
-            ("pt", "https://example.org/vd/observation"),
+            ("pt", "https://example.org/vd/patient"),
         ]
 
 
