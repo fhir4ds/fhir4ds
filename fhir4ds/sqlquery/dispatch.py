@@ -235,7 +235,11 @@ def run_sql(
             f"or pass a manifest path. Keys present: {sorted(artifact)[:8]}"
         )
 
-    raise TypeError(
+    # Documented taxonomy, not a bare TypeError: callers write `except SQLError`
+    # (the dispatch docstring's Raises, and what the operations capability maps),
+    # and every other unroutable shape is already a SQLDispatchError
+    # (v0.0.28 QA-08-002).
+    raise SQLDispatchError(
         "artifact must be a SQLQuery/SQLView/ViewDefinition, a Library or "
         "ViewDefinition dict, or a path to a Library/ViewDefinition/manifest "
         f"JSON file; got {type(artifact).__name__}"

@@ -169,7 +169,9 @@ class TestRunSqlRouting:
             run_sql(con, tmp_path / "lib.sql")
 
     def test_bad_type_rejected(self, con):
-        with pytest.raises(TypeError):
+        # SQLDispatchError (a SQLError) — the documented class for "the artifact
+        # is not routable"; a bare TypeError was the one shape outside it.
+        with pytest.raises(SQLDispatchError, match="must be a SQLQuery"):
             run_sql(con, 42)
 
 
