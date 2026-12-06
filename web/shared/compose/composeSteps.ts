@@ -35,6 +35,7 @@
  */
 
 import { computeKeys, type ComposeCache, type EngineMapRecord, type LintItem, type PlannedViewJson } from "./composeCache";
+import { sessionSignatures } from "./composeSqlRefs";
 import { CONCEPT_MAP_TABLE, readsConceptMap, type ConceptTranslationReport } from "./conceptMap";
 import type { ComposePlanner, FullPlan, PartsPlan, PlannerFailure } from "./composePython";
 
@@ -591,14 +592,12 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
    * every planned label its SQL NAMES, that label's signature. The plan is in dependency order, so a
    * signature only ever folds in signatures already computed. An edited ViewDefinition anywhere in the
    * chain changes the chain's signatures, so a held table is rebuilt instead of answering stale rows.
+   *
+   * "NAMES" is read from the SQL (identifiers, quoted or not, ignoring literals and comments) in
+   * `composeSqlRefs.ts`: matching only the quoted spelling made an unquoted `FROM person_source`
+   * invisible to the signature, so the table was reused with stale rows (REV-W-003).
    */
-  const signatures = new Map<string, string>();
-  for (const { view } of planViews) {
-    const inherited = planViews
-      .filter((other) => other.view.label !== view.label && view.sql.includes(quoteIdentifier(other.view.label)))
-      .map((other) => signatures.get(other.view.label) ?? "");
-    signatures.set(view.label, `${view.sql}\u0000${inherited.join("\u0001")}`);
-  }
+  const signatures = sessionSignatures(planViews.map(({ view }) => ({ label: view.label, sql: view.sql })));
   const sessionTables: SessionTableViewReport[] = [];
   for (const [position, { view, blockKey }] of planViews.entries()) {
     const createSql = view.create_sql;
