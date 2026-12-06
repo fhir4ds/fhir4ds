@@ -63,6 +63,7 @@ from .derived_resources import (
     subject_field_for,
 )
 from .notes_text_extractor import DEFAULT_NOTE_PATHS, NoteText, extract_note_texts
+from ..terminology.types import MATCH_GRADE_RANK
 
 __all__ = [
     "NotesPipeline",
@@ -705,7 +706,9 @@ class NotesPipeline:
             ) from exc
         bundle = response.json()
         min_grade = kwargs.get("min_grade")
-        grade_rank = {"certain": 0, "exact": 0, "probable": 1, "possible": 2, "broader": 3}
+        # QA it19 QA-19-001: rank from the single vocabulary source rather than
+        # a local copy (a hard-coded copy is what drifted from the docs).
+        grade_rank = MATCH_GRADE_RANK
         concepts: list[Any] = []
         for entry in bundle.get("entry", []) if isinstance(bundle, dict) else []:
             resource = entry.get("resource", {}) if isinstance(entry, dict) else {}

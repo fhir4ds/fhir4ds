@@ -62,6 +62,7 @@ from .autocoding_extension import (
 )
 from .category import normalize_text, resolve_category
 from ..terminology.system_mappings import is_standard_code_system
+from ..terminology.types import MATCH_GRADE_ALIASES, MATCH_GRADE_RANK
 
 if TYPE_CHECKING:  # pragma: no cover - import-time only
     from fhir4ds.cql.terminology.endpoint import TerminologyEndpoint
@@ -89,25 +90,21 @@ DEFAULT_PATHS: dict[str, list[str]] = {
 # Match-grade order: results at-or-above the configured threshold are
 # kept (lower index = stronger match). Used by _keep_if_match_grade.
 #
-# Vocabulary alignment (medterm4ds 0.0.9, QA it1-d12 SKEPTIC): the
-# authoritative order is medterm4ds's ``services/extraction.py
-# _GRADE_ORDER`` — {"certain": 0, "exact": 0, "probable": 1,
-# "possible": 2, "broader": 3}. medterm4ds NEVER emits 'ambiguous' or
-# 'no-match'; those spellings are kept ONLY as legacy aliases so cache
-# rows written by older fhir4ds runs (whose in-process adapter
-# fabricated 'ambiguous') still parse. Previously 'possible'/'exact'/
-# 'broader' fell through to the rank-3 default, silently dropping
-# genuine results at relaxed thresholds and dropping 'exact' (the
-# STRONGEST grade) even at min='certain'.
+# Vocabulary (QA it19 QA-19-001): the single source of truth is
+# ``fhir4ds.cql.terminology.types`` — ``MATCH_GRADE_RANK`` holds
+# medterm4ds's authoritative ``services/extraction.py::_GRADE_ORDER``
+# {"certain": 0, "exact": 0, "probable": 1, "possible": 2,
+# "broader": 3}, and ``MATCH_GRADE_ALIASES`` maps the two legacy
+# spellings accepted on read. medterm4ds NEVER emits 'ambiguous' or
+# 'no-match'; they survive ONLY so cache rows written by older fhir4ds
+# runs (whose in-process adapter fabricated 'ambiguous') still parse.
+# Previously 'possible'/'exact'/'broader' fell through to a rank-3
+# default, silently dropping genuine results at relaxed thresholds and
+# dropping 'exact' (the STRONGEST grade) even at min='certain'. Keep this
+# map derived — a hard-coded copy is what drifted from the docs.
 _MATCH_GRADE_ORDER: dict[str, int] = {
-    "certain":    0,
-    "exact":      0,
-    "probable":   1,
-    "possible":   2,
-    "broader":    3,
-    # Legacy aliases (pre-0.0.9-alignment cache rows only).
-    "ambiguous":  2,
-    "no-match":   3,
+    **MATCH_GRADE_RANK,
+    **{alias: MATCH_GRADE_RANK[canonical] for alias, canonical in MATCH_GRADE_ALIASES.items()},
 }
 
 #: V22-QA-004: enum-constrained config knobs, validated at construction.
