@@ -92,8 +92,12 @@ export interface ComposeEditorProps {
    * dropped, even when the new document uses the same node labels (REV-W-002). Apps that replace the
    * document must pass a value that changes per load; the pane's `resetKey` remount is not enough for
    * a re-load of the SAME sample, whose labels are identical by definition.
+   *
+   * REQUIRED (ARCH-031): it is the cache key drafts are held under, so an app that omitted it fell
+   * back to one constant identity — silently re-opening the exact class REV-W-002 closed, with no
+   * compile error to notice. A required prop makes the seam unbreakable by omission.
    */
-  documentId?: string;
+  documentId: string;
 }
 
 /** What an app's "+" (a tab strip, a drawer's add buttons) calls to add a node. Each adds the node and opens it. */
@@ -156,7 +160,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
    * editor's mount counter), keyed by the NODE — never by its index — and emptied when the document
    * identity changes (REV-W-002; the rule and its tests live in shared/compose/composeDrafts.ts).
    */
-  const documentIdentity = documentId ?? "adhoc";
+  const documentIdentity = documentId;
   const nodeKeys = nodeEditorKeys(nodes);
   const nodeKeysKey = nodeKeys.join("\u0000");
   const [heldDrafts, setHeldDrafts] = useState(() => emptyNodeEditorDrafts(documentIdentity));

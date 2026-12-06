@@ -62,7 +62,19 @@ describe("@fhir4ds/compose-ui wiring", () => {
 
   it("the pane forwards the identity to the editor it mounts", () => {
     const pane = read(path.join("..", "compose-ui", "src", "ComposePane.tsx"));
-    expect(pane).toMatch(/documentId\?: string;/);
     expect(pane).toMatch(/documentId=\{documentId\}/);
+  });
+
+  it("the identity is a REQUIRED prop, so a host cannot omit the cache key", () => {
+    // ARCH-031: drafts are keyed by this identity; an optional prop with an
+    // 'adhoc' fallback let a third host compile while silently re-opening the
+    // REV-W-002 class (one constant identity, drafts surviving a load).
+    const pane = read(path.join("..", "compose-ui", "src", "ComposePane.tsx"));
+    const editor = read(path.join("..", "compose-ui", "src", "ComposeEditor.tsx"));
+    for (const source of [pane, editor]) {
+      expect(source).toMatch(/documentId: string;/);
+      expect(source).not.toMatch(/documentId\?: string;/);
+    }
+    expect(editor).not.toMatch(/documentId \?\? "adhoc"/);
   });
 });

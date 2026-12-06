@@ -74,8 +74,10 @@ export interface ComposePaneProps {
    * The identity of the loaded document, forwarded to the editor: a new value drops every per-node
    * draft. `resetKey` remounts the pane, which clears them too — but an app that re-loads the SAME
    * sample keeps its slug, so the identity has to carry the load as well (REV-W-002).
+   *
+   * REQUIRED (ARCH-031): it is a cache key, so its absence must not be expressible.
    */
-  documentId?: string;
+  documentId: string;
 }
 
 export interface ComposePaneHandle extends ComposeEditorHandle {}
