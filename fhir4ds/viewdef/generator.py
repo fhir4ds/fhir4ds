@@ -77,18 +77,27 @@ def _quote_column_identifier(name: str) -> str:
     return f'"{name}"'
 
 
+def _require_relation_reference(name: str) -> None:
+    """The one shape check both table-reference quoters apply."""
+    if not isinstance(name, str) or not name:
+        raise ValidationError("Invalid SQL table reference: table name must be a non-empty string.")
+
+
 def _quote_table_reference(name: str) -> str:
     """Quote a caller-supplied table reference, allowing schema qualification.
 
     Strict boundary: the ``source_table`` a caller hands the generator is
     trusted for CONTENT but not for IDENTIFIER SHAPE, so anything outside the
     ``^[A-Za-z_][A-Za-z0-9_]*$`` allowlist is rejected outright (see
-    ``tests/unit/test_security.py``). Relation references the ENGINE materialises
-    -- a runner's view schema and a materialized view's name -- are physical DDL
-    identifiers instead and go through :func:`_quote_relation_reference`.
+    ``tests/unit/test_security.py``). A dotted reference is a SQL
+    ``schema.table`` here — the caller writes it that way.
+
+    Relation references the ENGINE materialises (a runner's view schema, a
+    materialized view's name) are physical DDL identifiers instead and go
+    through :func:`_quote_relation_reference`; the two differ in exactly that
+    dotted split, which is why they are separate functions.
     """
-    if not isinstance(name, str) or not name:
-        raise ValidationError("Invalid SQL table reference: table name must be a non-empty string.")
+    _require_relation_reference(name)
 
     parts = name.split(".")
     if any(part == "" for part in parts):
@@ -97,7 +106,7 @@ def _quote_table_reference(name: str) -> str:
 
 
 def _quote_relation_reference(name: str) -> str:
-    """Quote a PHYSICAL relation reference (schema, view or table) for SQL.
+    """Quote ONE PHYSICAL relation identifier (a schema, view or table name).
 
     A relation the runner actually created is an identifier to QUOTE, not a
     logical name to validate: schemas and view names may be mixed-case, contain
@@ -107,17 +116,18 @@ def _quote_relation_reference(name: str) -> str:
     embedded double quotes, so a crafted name stays one identifier. Rejecting a
     quoting-needing schema here instead made every runner-supported schema
     (``"OMOP Schema"``) ungeneratable as soon as a join existed.
-    """
-    if not isinstance(name, str) or not name:
-        raise ValidationError("Invalid SQL table reference: table name must be a non-empty string.")
 
-    parts = name.split(".")
-    if any(part == "" for part in parts):
-        raise ValidationError(f"Invalid SQL table reference: {name!r}.")
+    The whole string is ONE identifier, dots included: a physical name may
+    legitimately contain a dot (``"my.v"``), and splitting it on ``.`` turned
+    one relation into a schema/name pair that need not exist (ARCH-030). A
+    schema-qualified reference is composed by the CALLER, component by
+    component (see :meth:`SQLGenerator._get_view_join_table_ref`).
+    """
+    _require_relation_reference(name)
 
     from .utils import quote_sql_identifier
 
-    return ".".join(quote_sql_identifier(part) for part in parts)
+    return quote_sql_identifier(name)
 
 
 def _fold_view_tables(mapping: Mapping[str, str] | None) -> dict:
