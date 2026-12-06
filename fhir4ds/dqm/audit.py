@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from .types import AuditOrStrategy, AuditPersona, PopulationMap  # noqa: F401
 
@@ -14,6 +15,20 @@ _MULTI_TARGET_RE = re.compile(
     r"^[A-Za-z][A-Za-z0-9_]*/[A-Za-z0-9\-.]+"
     r"(?:,[A-Za-z][A-Za-z0-9_]*/[A-Za-z0-9\-.]+)+$"
 )
+
+# QA-20-003 (iteration 20): the fields an audit CELL carries. A dict whose keys
+# are all drawn from this set IS a cell (never a population row, whose keys are
+# population column names such as ``denominator_exclusion``).
+_AUDIT_CELL_FIELDS = frozenset({"result", "evidence", "effective_result"})
+
+
+def _is_audit_cell(value: Any) -> bool:
+    """True when ``value`` looks like an audit cell rather than a row dict."""
+    if not isinstance(value, dict) or not value:
+        return False
+    if not set(value) <= _AUDIT_CELL_FIELDS:
+        return False
+    return "result" in value or "evidence" in value
 
 
 class AuditEngine:
@@ -33,7 +48,22 @@ class AuditEngine:
         For exclusion populations, evidence is only relevant when the patient
         IS excluded (i.e., the exclusion criterion is True). When the patient
         is NOT excluded, the exclusion evidence is irrelevant.
+
+        ``row`` is the row-oriented contract documented in AGENTS.md ("DQM Audit
+        Evidence Boundary"): a dict KEYED BY POPULATION COLUMN NAME, e.g.
+        ``{"denominator_exclusion": cell}``. Passing the cell itself is a caller
+        bug that used to return ``[]`` — indistinguishable from "population not
+        satisfied" — so it now raises instead of looking like absent evidence
+        (QA-20-003, iteration 20).
         """
+        if _is_audit_cell(row):
+            raise TypeError(
+                "AuditEngine.prune_evidence() expects a row dict keyed by "
+                f"population column name (e.g. {{'{population_code.replace('-', '_')}': "
+                "cell}}), not a raw audit cell "
+                f"(got keys {sorted(row)}). Pruning a bare cell silently "
+                "returns [] and erases the causal evidence."
+            )
         col_key = population_code.replace("-", "_")
         pop_value = row.get(col_key)
 
