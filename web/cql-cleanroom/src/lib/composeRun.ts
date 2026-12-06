@@ -30,7 +30,7 @@ import { composeNodeDependencies, isViewNode, type ComposeDocument, type Compose
 import { composeFailure, composeTargetOfNode } from "../../../shared/compose/composeSteps";
 import { thrownRun } from "../../../shared/compose/composeReport";
 import type { NodeTarget } from "../../../shared/compose/composeSteps";
-import { readMeasureReportsRequest, type ComposeSqlQueryResult, type DatasetSpec, type MeasureReportsRequest, type ReportsProvenance } from "./protocol";
+import { readMeasureReportsRequest, type ComposeConceptsInput, type ComposeSqlQueryResult, type DatasetSpec, type MeasureReportsRequest, type ReportsProvenance } from "./protocol";
 
 /** The Cleanroom's two tables, as a composition's Views name them. */
 export const DATASET_TABLE = "resources";
@@ -81,10 +81,16 @@ export interface ComposerNodeInput {
    */
   dataset?: DatasetSpec | null;
   /**
-   * Which session this run belongs to (owner, 2026-12-04). A declared remote file is read once per
-   * session into a table; the worker drops those tables when the session changes.
+   * Which session this run belongs to (owner, 2026-12-04). Session tables — and the resolved concept map —
+   * are read once per session; the worker drops them when the session changes.
    */
   remoteSession?: string;
+  /**
+   * The dataset's concept-map input (owner, 2026-12-05), sent only when the document declares a `source`:
+   * a node that reads `concept_map_translations` cannot answer before it exists. The load-time resolution
+   * normally did the work; sending the codes makes the run correct even if it did not.
+   */
+  concepts?: ComposeConceptsInput | null;
 }
 
 /** Does this run read the DATASET table (as opposed to the MeasureReports one)? */
@@ -143,7 +149,17 @@ export async function runComposerNode(
 
   let answer: unknown;
   try {
-    answer = await request({ type: "compose_sqlquery", compose: document, stop_after: "execute", target, composition_id: compositionId, measure_reports: measureReports, dataset, remote_session: input.remoteSession ?? null });
+    answer = await request({
+      type: "compose_sqlquery",
+      compose: document,
+      stop_after: "execute",
+      target,
+      composition_id: compositionId,
+      measure_reports: measureReports,
+      dataset,
+      remote_session: input.remoteSession ?? null,
+      concepts: document.source ? input.concepts ?? null : null,
+    });
   } catch (e) {
     return thrownRun(null, composeTarget, nodeLabel, e instanceof Error ? e.message : String(e)) as ComposeSqlQueryResult;
   }

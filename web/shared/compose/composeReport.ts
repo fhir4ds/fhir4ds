@@ -14,6 +14,7 @@
  * SQLView or ViewDefinition as a label the UI writes.
  */
 
+import { translationLine } from "./conceptMap";
 import { composeReportLine, type ComposeStepsEnvelope, type ComposeTarget, type StepStatus } from "./composeSteps";
 import { NODE_KIND_LABEL, nodeName, NOT_RUN_YET, rows, type NodeKind, type NodeRef } from "./composeStatus";
 
@@ -82,7 +83,7 @@ export const statusOf = (status: string | undefined): StepStatus => (status === 
 export interface HowItRan {
   /** `compose-step-generate` (`data-status` = generate.status). */
   generate: { status: StepStatus; line: string };
-  /** Each view of the plan: label + the statement that RAN (`executed_sql`), falling back to the plan's own text. */
+  /** Each view of the plan: label + the statement that created it (which is also what ran). */
   createSql: Array<{ label: string; create_sql: string }>;
   /** `compose-step-create` (`data-status` = create.status). */
   create: {
@@ -95,10 +96,10 @@ export interface HowItRan {
   /** `compose-step-execute` (`data-status` = execute.status). */
   execute: { status: StepStatus; line: string };
   /**
-   * `compose-remote-source`: one VISIBLE line per remote file the run read through a table (owner,
-   * 2026-12-04 — the once-per-session read is a step a person can see, not an invisible optimisation).
+   * `compose-concept-translations`: the ONE line the concept-map resolution is reported with, present only
+   * on the run that resolved this dataset's codes (owner, 2026-12-05: report it once, not per node).
    */
-  sources: Array<{ url: string; status: "materialised" | "reused"; origin?: "cache" | "network"; line: string }>;
+  translations?: { line: string };
   /**
    * One visible line per plan view the run held as a session TABLE (owner, 2026-12-04): the expensive
    * dependency work — a deduplicated, supplement-merged concept map, a source View over the loaded
@@ -110,65 +111,17 @@ export interface HowItRan {
   firstRun: boolean;
 }
 
-/** "27.0 MB" — a file size as a person reads it (decimal units, the ones the server's own descriptor uses). */
-export function fileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "unknown size";
-  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
-  if (bytes >= 1000) return `${(bytes / 1000).toFixed(1)} kB`;
-  return `${bytes} B`;
-}
-
-/**
- * What the run says about one session table (owner, 2026-12-04): which View or Query the table holds, how
- * many rows it has, and whether this run built it or read it. The map node's `SELECT DISTINCT` over 3.3 M
- * rows is the work this names — once per session, never once per query.
- */
 /**
  * One visible line per plan view the run read as a session TABLE (owner, 2026-12-04: "precompute the
  * remote map ONCE, not per query"; owner, 2026-12-05: the first run of a session is the slow one and the
  * app must SAY why). So a build states its own cost — `precomputed once in 26.4 s` — and every later run
  * says the table was reused: the run's status line is the run's, and this line is the one-time work's.
  */
-export function sessionTableLine(table: { label: string; status: string; rows: number; ms?: number; source?: "rebuilt" | "cache"; notes?: string[] }): string {
+export function sessionTableLine(table: { label: string; status: string; rows: number; ms?: number }): string {
   const what = `${table.label} (${rows(table.rows)})`;
-  const withNotes = (line: string) => (table.notes && table.notes.length > 0 ? `${line} · ${table.notes.join("; ")}` : line);
-  if (table.status !== "held") return withNotes(`Held ${what} as a session table — reused for this session`);
+  if (table.status !== "held") return `Held ${what} as a session table — reused for this session`;
   const took = typeof table.ms === "number" && Number.isFinite(table.ms) ? ` in ${(table.ms / 1000).toFixed(1)} s` : "";
-  // Owner batch 8, item C: a table rebuilt from the browser's stored bytes says so — a warm session and a
-  // cold one must be distinguishable from the run's own line, not from a console. A cache that merely did
-  // not work rides the same line as a note (never silence).
-  if (table.source === "cache") {
-    return withNotes(`Held ${what} as a session table — from cache (built table)${took}; later runs of this session read the table`);
-  }
-  return withNotes(`Held ${what} as a session table — precomputed once${took}; later runs of this session read the table`);
-}
-
-/**
- * What the run says about one remote source: the file's nodes, its release and size, and whether this run
- * read it or reused the session's copy. Owner's wording (2026-12-04): "Loaded remote source
- * omop_conceptmap (2026.11.16.1, 27.0 MB) — reused for this session".
- */
-/**
- * One visible line per remote file the run read through a table — and, since 2026-12-05, WHERE the bytes
- * came from: `from cache` (the browser cache held a copy, re-verified) or `from network` (this run
- * downloaded it through our own fetch). Both are verified against the document's pin, which is the only
- * way these bytes are allowed to reach the engine; `note` carries anything a person should see about the
- * cache (unavailable, damaged entry dropped, write refused) so a cache that merely did not work is never
- * invisible.
- */
-export function remoteSourceLine(source: { labels: string[]; release: string; size_bytes: number; status: string; origin?: "cache" | "network"; note?: string; ms?: number }): string {
-  const what = `${source.labels.join(", ")} (${source.release}, ${fileSize(source.size_bytes)})`;
-  // Owner batch 9 (2026-12-05): a file loaded when the workspace OPENED states what that load cost, in the
-  // same words a held session table uses (`precomputed once in N s`). A run's own line has no `ms` and is
-  // unchanged.
-  const took = typeof source.ms === "number" && Number.isFinite(source.ms) ? ` — precomputed once in ${(source.ms / 1000).toFixed(1)} s` : "";
-  const line =
-    source.status === "reused"
-      ? `Loaded remote source ${what} — reused for this session`
-      : source.origin === "cache"
-        ? `Loaded remote source ${what} — from cache (verified against the pin)${took}, and later runs of this session reuse it`
-        : `Loaded remote source ${what} — from network (verified against the pin)${took}, and later runs of this session reuse it`;
-  return source.note ? `${line} · ${source.note}` : line;
+  return `Held ${what} as a session table — precomputed once${took}; later runs of this session read the table`;
 }
 
 export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [], queryLabel?: string): HowItRan {
@@ -188,10 +141,9 @@ export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [],
   return {
     // A failed Generate names the planner's error type (it quotes Python — the one place the spec's class names appear).
     generate: { status: statusOf(generate.status), line: `① Generate — ${reusedOrRegenerated}${generate.failed ? ` · ${generate.failed.error_type}` : ""}` },
-    // Owner batch 9 (2026-12-05): the statement each view was CREATED with is the one that ran — a declared
-    // remote read points at the session's table (`executed_sql`), not at the authored `read_parquet('<url>')`.
-    // The authored form of the whole run is reachable in the SQL tab's toggle.
-    createSql: generate.views.map((v) => ({ label: v.label, create_sql: v.executed_sql ?? v.create_sql })),
+    // The statement each view was CREATED with is the one that ran: nothing in a node's SQL is rewritten for
+    // the engine any more, so there is no second form to reach for.
+    createSql: generate.views.map((v) => ({ label: v.label, create_sql: v.create_sql })),
     create: {
       status: statusOf(create.status),
       line: createLine,
@@ -207,8 +159,8 @@ export function howItRan(steps: ComposeStepsEnvelope, viewKinds: ViewKinds = [],
         queryLabel,
       )}`,
     },
-    sources: (steps.sources ?? []).map((source) => ({ url: source.url, status: source.status, origin: source.origin, line: remoteSourceLine(source) })),
-    sessionTables: (steps.session_tables ?? []).map((t) => ({ label: t.label, status: t.status, source: t.source, line: sessionTableLine(t) })),
+    ...(steps.translations ? { translations: { line: translationLine(steps.translations) } } : {}),
+    sessionTables: (steps.session_tables ?? []).map((t) => ({ label: t.label, status: t.status, line: sessionTableLine(t) })),
     report: composeReportLine(steps),
     firstRun: steps.cache.first_run,
   };

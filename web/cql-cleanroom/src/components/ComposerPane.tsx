@@ -54,7 +54,7 @@ import { composeActiveLabel } from "../lib/navSections";
 import { MEASURE_REPORT_READ, MEASURE_REPORT_TYPE, readTargetOf, readValueOf, readsChoices } from "../lib/readsChoice";
 import { viewResourceOfNode } from "../lib/canvas";
 import { workerRequest } from "./BootOverlay";
-import type { ComposeSqlQueryResult, DatasetSpec, ReportsProvenance } from "../lib/protocol";
+import type { ComposeConceptsInput, ComposeSqlQueryResult, DatasetSpec, ReportsProvenance } from "../lib/protocol";
 
 export interface ComposerPaneProps {
   /** The stored composition (`entry.resource` is the ComposeDocument). */
@@ -78,6 +78,12 @@ export interface ComposerPaneProps {
    * declared remote file ONCE per session and drops the copies when this changes.
    */
   remoteSession?: string;
+  /**
+   * The dataset's concept-map input (owner, 2026-12-05): the codes its resources carry and the identity the
+   * resolution is cached under. Sent with a run whose document declares a `source`, so a node that reads
+   * `concept_map_translations` can never run before the table exists.
+   */
+  concepts?: ComposeConceptsInput | null;
   /** Where those reports came from; null when the measure was never evaluated. */
   reportsProvenance: ReportsProvenance | null;
   /** Why composition is unavailable on this build, when it is. */
@@ -157,6 +163,7 @@ export function ComposerPane({
   reportsPending = false,
   resourceTypeCounts = [],
   remoteSession,
+  concepts,
   reportsProvenance,
   composeUnavailable,
   onChange,
@@ -406,7 +413,7 @@ export function ComposerPane({
       env = await runComposerNode(
         doc,
         { kind: "node", index },
-        { measureReports, reportsProvenance, dataset, remoteSession },
+        { measureReports, reportsProvenance, dataset, remoteSession, concepts },
         // The run's own progress rides the request (one transport, one id): the transfer says what it is
         // doing while it does it, and the answer still arrives exactly once.
         (msg) => workerRequest(msg, (p) => setProgress(p.text)),

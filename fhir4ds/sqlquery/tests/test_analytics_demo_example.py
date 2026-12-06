@@ -2,7 +2,7 @@
 
 The owner (release 0.0.28, 2026-12-04): "New workspace 'Analytics on FHIR Demo': a bundled example
 that contains the CMS125 workspace (its libraries, measure, value sets, tests …) PLUS all the OMOP
-Views and Queries from the OMOP example (its 13 Views and 10 Queries here, including ``omop_conceptmap``
+Views and Queries from the OMOP example (its 13 Views and 10 Queries here, including ``athena_concept_map``
 reading the pinned terminology-server map), using the CMS125 test data as its dataset (no HF
 download)."
 
@@ -52,8 +52,8 @@ PIN = REPO / "web" / "viewing-room" / "scripts" / "omop_concept_map_pin.json"
 COMPOSE = "resources/extras/compose.json"
 CMS125_VIEW = "resources/extras/view-MeasureReportPopulations.json"
 DEFAULT_NODE = "MeasureReportPopulations"
-CONCEPTMAP_QUERY = "omop_conceptmap"
-DATASET_CONCEPTMAP = "dataset_conceptmap"
+CONCEPTMAP_QUERY = "athena_concept_map"
+TRANSLATIONS_TABLE = "concept_map_translations"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SUPPLEMENT = FIXTURES / "omop-supplements-conceptmap.json"
 OMOP_VIEWS = OMOP / "conceptmap-view.json"
@@ -168,13 +168,14 @@ def test_every_omop_view_and_query_is_a_node_of_the_same_canvas():
     seen_queries = {node["label"] for node in nodes if node["kind"] == "query"}
     assert len(seen_views) == 14 and len(seen_queries) == 10, (len(seen_views), len(seen_queries))
     assert set(manifest["sql_queries"]) | {CONCEPTMAP_QUERY} == seen_queries
-    # The dataset's own ConceptMap is NOT a node here (owner batch 5, 2026-12-05): the CMS125 package
-    # holds no ConceptMap resource, so that View could only ever answer 0 rows — and read as if the
-    # concept ids depended on it. The map is the QUERY, which reads the pinned server file.
-    assert DATASET_CONCEPTMAP not in seen_views
-    mapNode = next(node for node in nodes if node["label"] == CONCEPTMAP_QUERY)
-    assert mapNode["dependsOn"] == [], "the map reads the server file alone: no dataset supplement"
-    assert f'FROM "{DATASET_CONCEPTMAP}"' not in json.dumps(nodes)
+    # No dataset ConceptMap node exists — for ANY example (owner, 2026-12-05): the map is the terminology
+    # server's translation of this data's codes, materialised as `concept_map_translations`, which the map
+    # Query reads by name. Nothing depends on a ConceptMap resource.
+    assert "dataset_conceptmap" not in seen_views
+    map_node = next(node for node in nodes if node["label"] == CONCEPTMAP_QUERY)
+    assert map_node["dependsOn"] == [], "the map is a Query over the resolved table: no dependencies"
+    assert f'FROM "{TRANSLATIONS_TABLE}"' in map_node["sql"]
+    assert "read_parquet" not in json.dumps(nodes)
 
     # Every dependency names a node of THIS document, and every canonical is unique.
     assert len({node["resource"] for node in nodes}) == len(nodes)
@@ -188,10 +189,9 @@ def test_every_omop_view_and_query_is_a_node_of_the_same_canvas():
 def test_the_omop_nodes_are_the_omop_examples_own():
     """The two examples' OMOP nodes are identical — one generator, so they cannot drift.
 
-    ONE node differs, deliberately: ``omop_conceptmap``. The OMOP example's dataset carries ConceptMaps,
-    so its map is the server file plus that supplement; this demo's dataset carries none, so its map is
-    the server file plus the FHIR-vocabulary anchors and has no dataset supplement at all (owner batch 5,
-    2026-12-05). ``dataset_conceptmap`` is a node of the OMOP example only, for the same reason.
+    They are identical INCLUDING the map: both read ``concept_map_translations`` (the server's translation of
+    their own data) plus the same FHIR-vocabulary anchors, because the map no longer has anything
+    dataset-specific in it (owner, 2026-12-05). The demo adds one node — the measure's View — and nothing else.
     """
     ours = {node["label"]: node for node in _nodes() if node["label"] != DEFAULT_NODE}
     with _zip(OMOP_EXAMPLE) as archive:
@@ -199,35 +199,28 @@ def test_the_omop_nodes_are_the_omop_examples_own():
             node["label"]: node
             for node in json.loads(archive.read(COMPOSE).decode("utf-8"))["document"]["nodes"]
         }
-    assert set(theirs) - set(ours) == {DATASET_CONCEPTMAP}, sorted(set(theirs) - set(ours))
+    assert set(theirs) - set(ours) == set(), sorted(set(theirs) - set(ours))
+    # `ours` already excludes the measure's View (it is the demo's own node); everything else is identical.
     assert set(ours) - set(theirs) == set(), sorted(set(ours) - set(theirs))
     for label, node in theirs.items():
-        if label in (CONCEPTMAP_QUERY, DATASET_CONCEPTMAP):
-            continue
         assert ours[label] == node, f"{label} differs between the OMOP example and the demo"
 
 
-def test_the_demo_s_concept_map_is_the_server_s_alone_plus_the_fhir_anchors():
-    """What the demo's map node IS: no dataset arm, and one anchor arm (the owner's item 1)."""
-    with _zip(OMOP_EXAMPLE) as archive:
-        their_map = next(
-            node
-            for node in json.loads(archive.read(COMPOSE).decode("utf-8"))["document"]["nodes"]
-            if node["label"] == CONCEPTMAP_QUERY
-        )
+def test_the_demo_s_concept_map_is_the_resolved_table_plus_the_fhir_anchors():
+    """What the demo's map node IS: the resolved translations, one anchor arm, and no file."""
     our_map = next(node for node in _nodes() if node["label"] == CONCEPTMAP_QUERY)
-    pin = json.loads(PIN.read_text(encoding="utf-8"))
-    assert f"read_parquet('{pin['file_url']}')" in our_map["sql"]
-    # …the OMOP example keeps its dataset supplement arm; the demo has none.
-    assert f'FROM "{DATASET_CONCEPTMAP}"' in their_map["sql"]
-    assert f'FROM "{DATASET_CONCEPTMAP}"' not in our_map["sql"]
-    # …and the demo carries the anchors as a CTE, ANTI-joined against the server map (server wins).
-    assert "fhir_vocabulary AS (" in our_map["sql"]
-    assert "FROM fhir_vocabulary AS f" in our_map["sql"]
-    assert our_map["sql"].count("ANTI JOIN server_map") == 1
-    # The header makes it discoverable: it is the Athena map, and every system the example uses.
-    assert "the Athena concept map from the terminology demo server" in our_map["sql"]
-    assert "every system this example uses" in our_map["sql"]
+    assert f'FROM "{TRANSLATIONS_TABLE}"' in our_map["sql"]
+    assert "read_parquet" not in our_map["sql"] and ".parquet" not in our_map["sql"]
+    # …the anchors as a CTE, ANTI-joined against the translated rows (the anchors win for their codes).
+    assert "anchors AS (" in our_map["sql"]
+    assert "FROM anchors AS f" in our_map["sql"]
+    assert our_map["sql"].count("ANTI JOIN anchors") == 1
+    # The vocabulary names come from the View's rule plus the server's own vocabulary map.
+    assert "THEN 'SNOMED'" in our_map["sql"]
+    assert "THEN 'RxNorm'" in our_map["sql"]
+    # The header says what it is and where the rows come from.
+    assert "translated by the" in our_map["sql"]
+    assert "concept_map_translations" in our_map["sql"]
 
 
 def test_the_measure_view_is_cms125s_own_viewdefinition():
@@ -255,14 +248,18 @@ def test_no_query_still_reads_omop_dot_something():
         assert not leftover, f"{node['label']} still reads {leftover} — a label is the table name"
 
 
-def test_the_concept_map_query_reads_the_pinned_server_release():
+def test_the_concept_map_query_declares_the_server_release_it_was_generated_against():
     pin = json.loads(PIN.read_text(encoding="utf-8"))
+    document = _document()["document"]
+    source = document["source"]
+    assert source["release"] == pin["release"]
+    assert source["endpoint"] == "https://fhir4ds-terminology-demo-server.hf.space"
+    assert source["operation"] == "ConceptMap/$translate"
+    assert source["table"] == TRANSLATIONS_TABLE
+    assert source["used_by"] == [CONCEPTMAP_QUERY]
+    assert "sources" not in document
     node = next(n for n in _nodes() if n["label"] == CONCEPTMAP_QUERY)
-    assert f"read_parquet('{pin['file_url']}')" in node["sql"]
     assert "SELECT DISTINCT" in node["sql"].upper()
-    sources = _document()["document"]["sources"]
-    assert sources and sources[0]["url"] == pin["file_url"]
-    assert sources[0]["release"] == pin["release"]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -300,15 +297,13 @@ def test_the_data_is_the_cms125_test_data_and_nothing_is_fetched():
 # as a result none of the concept id columns populate in the queries")
 # --------------------------------------------------------------------------------------------------
 #
-# Two facts this module can measure offline, and one it must not need the network for:
+# Two facts this module measures:
 #
 # 1. the anchors the demo's map carries are EXACTLY what the mapping's own ConceptMap View yields for
 #    the `fhir4ds-omop-supplements` resource the OMOP example's data ships (so nothing was invented);
-# 2. on CMS125 data the concept ids POPULATE from the map — gender 8507/8532, encounter class 9202,
-#    condition category 38000245/43542353 — with the dataset ConceptMap EMPTY, which is the whole point:
-#    an empty supplement must not disable the server map;
-# 3. and the OMOP example's map (which HAS the supplement arm) answers from the server map even when
-#    `dataset_conceptmap` holds no rows at all (the anti-join tolerates an empty supplement).
+# 2. on a CMS125-shaped dataset the concept ids POPULATE from the translated table — gender 8507/8532,
+#    encounter class 9202, condition category 38000245/43542353, SNOMED from the server — with NO
+#    ConceptMap resource anywhere in the data.
 
 
 def _connection():
@@ -320,60 +315,14 @@ def _connection():
     return connection
 
 
-def _stage_conceptmap(con, supplement: dict[str, Any]) -> None:
-    con.execute(
-        "CREATE OR REPLACE TABLE resources "
-        "(patient_ref VARCHAR, resourceType VARCHAR, id VARCHAR, resource JSON)"
-    )
-    con.execute(
-        "INSERT INTO resources VALUES (NULL, ?, ?, ?)",
-        [supplement["resourceType"], supplement["id"], json.dumps(supplement)],
-    )
-
-
 def _dataset_conceptmap_view(con) -> None:
-    """The mapping's own ConceptMap View, as the OMOP example builds it (`dataset_conceptmap`)."""
+    """The mapping's own ConceptMap View, as the wheel source defines it (used to derive the anchors)."""
     from fhir4ds.viewdef import SQLGenerator
     from fhir4ds.viewdef.parser import parse_view_definition
 
     view = json.loads(OMOP_VIEWS.read_text(encoding="utf-8"))
     sql = SQLGenerator(source_table="resources").generate(parse_view_definition(json.dumps(view)))
-    con.execute(f'CREATE OR REPLACE VIEW "{DATASET_CONCEPTMAP}" AS {sql}')
-
-
-def _omop_example_map_sql() -> str:
-    with _zip(OMOP_EXAMPLE) as archive:
-        nodes = json.loads(archive.read(COMPOSE).decode("utf-8"))["document"]["nodes"]
-    return next(node for node in nodes if node["label"] == CONCEPTMAP_QUERY)["sql"]
-
-
-def _demo_map_sql() -> str:
-    return next(node for node in _nodes() if node["label"] == CONCEPTMAP_QUERY)["sql"]
-
-
-def _local_server_map(tmp_path: Path) -> Path:
-    """A tiny stand-in for the pinned server file: the same three columns, two SNOMED codes."""
-    con = _connection()
-    target = tmp_path / "concept-map.parquet"
-    con.execute(
-        "CREATE TABLE server (source_system_uri VARCHAR, source_code VARCHAR, concept_id INTEGER)"
-    )
-    con.executemany(
-        "INSERT INTO server VALUES (?, ?, ?)",
-        [
-            ("http://snomed.info/sct", "170935008", 4062333),
-            ("http://snomed.info/sct", "137671000119105", 761041),
-        ],
-    )
-    con.execute(f"COPY server TO '{target}' (FORMAT PARQUET)")
-    return target
-
-
-def _replace_server_file(sql: str, local: Path) -> str:
-    pin = json.loads(PIN.read_text(encoding="utf-8"))
-    declared = f"read_parquet('{pin['file_url']}')"
-    assert declared in sql, "the node no longer reads the pinned server file"
-    return sql.replace(declared, f"read_parquet('{local}')")
+    con.execute(f'CREATE OR REPLACE VIEW "conceptmap_view" AS {sql}')
 
 
 def _generator_anchors() -> set[tuple[str, str, str]]:
@@ -389,13 +338,20 @@ def _generator_anchors() -> set[tuple[str, str, str]]:
 
 
 def test_the_anchors_are_the_conceptmap_views_own_rows():
-    """Not invented: the seven anchors are exactly what `dataset_conceptmap` yields for the supplement."""
+    """Not invented: the seven anchors are exactly what the mapping's ConceptMap View yields."""
     supplement = json.loads(SUPPLEMENT.read_text(encoding="utf-8"))
     con = _connection()
-    _stage_conceptmap(con, supplement)
+    con.execute(
+        "CREATE OR REPLACE TABLE resources "
+        "(patient_ref VARCHAR, resourceType VARCHAR, id VARCHAR, resource JSON)"
+    )
+    con.execute(
+        "INSERT INTO resources VALUES (NULL, ?, ?, ?)",
+        [supplement["resourceType"], supplement["id"], json.dumps(supplement)],
+    )
     _dataset_conceptmap_view(con)
     rows = con.execute(
-        f'SELECT source_system, concept_code, concept_id FROM "{DATASET_CONCEPTMAP}"'
+        'SELECT source_system, concept_code, concept_id FROM "conceptmap_view"'
     ).fetchall()
     assert rows, "the View answered nothing for the supplement ConceptMap"
     assert set(rows) == _generator_anchors(), (
@@ -453,22 +409,27 @@ def _cms125_like_resources() -> list[dict[str, Any]]:
     ]
 
 
-def test_the_concept_ids_populate_with_no_dataset_conceptmap(tmp_path: Path):
-    """The owner's item 1: the ids come from the map, not from a dataset ConceptMap that has no rows."""
+def test_the_concept_ids_populate_from_the_translated_table():
+    """The owner's item 1: the ids come from the RESOLVED map, and nothing needs a dataset ConceptMap."""
+    from fhir4ds.sqlquery.tests.omop_translate import prepare
     from fhir4ds.viewdef import SQLGenerator
     from fhir4ds.viewdef.parser import parse_view_definition
 
-    local = _local_server_map(tmp_path)
+    document = _document()["document"]
+    resource_list = _cms125_like_resources()
     con = _connection()
     con.execute(
         "CREATE OR REPLACE TABLE resources "
         "(patient_ref VARCHAR, resourceType VARCHAR, id VARCHAR, resource JSON)"
     )
-    for resource in _cms125_like_resources():
+    for resource in resource_list:
         con.execute(
             "INSERT INTO resources VALUES (NULL, ?, ?, ?)",
             [resource["resourceType"], resource["id"], json.dumps(resource)],
         )
+    # Resolve the concept map for THIS data (a real $translate run; SKIPS if the server is unreachable).
+    report = prepare(con, resource_list, document)
+    print(f"translated {report['translated']} of {report['codes']} codes ({report['unmapped']} unmapped)")
     # Every dataset View of the demo's canvas…
     generator = SQLGenerator(source_table="resources")
     for node in _nodes():
@@ -478,18 +439,14 @@ def test_the_concept_ids_populate_with_no_dataset_conceptmap(tmp_path: Path):
             f'CREATE OR REPLACE VIEW "{node["label"]}" AS '
             + generator.generate(parse_view_definition(json.dumps(node["viewDefinition"])))
         )
-    # …the map node, reading the local stand-in for the pinned server file…
+    # …and the map node, reading the table the translation materialised.
     con.execute(
         f'CREATE OR REPLACE VIEW "{CONCEPTMAP_QUERY}" AS '
-        + _replace_server_file(_demo_map_sql(), local)
+        + next(node for node in _nodes() if node["label"] == CONCEPTMAP_QUERY)["sql"]
     )
-    # …and NO dataset ConceptMap anywhere (the demo ships none, and could not: CMS125 has none).
-    columns = {row[0] for row in con.execute("DESCRIBE resources").fetchall()}
-    assert columns
+    # No ConceptMap resource anywhere: the CMS125 package has none, and none is needed.
     assert (
-        con.execute("SELECT count(*) FROM resources WHERE resourceType = 'ConceptMap'").fetchone()[
-            0
-        ]
+        con.execute("SELECT count(*) FROM resources WHERE resourceType = 'ConceptMap'").fetchone()[0]
         == 0
     )
 
@@ -502,30 +459,8 @@ def test_the_concept_ids_populate_with_no_dataset_conceptmap(tmp_path: Path):
     )
     assert values("visit_occurrence", "visit_concept_id") == [9202], "class AMB → 9202"
     assert values("condition_occurrence", "condition_concept_id") == [4062333], (
-        "SNOMED from the map"
+        "SNOMED from the server's translation"
     )
     assert values("condition_occurrence", "condition_type_concept_id") == [43542353], (
         "condition category encounter-diagnosis → 43542353"
     )
-
-
-def test_an_empty_dataset_conceptmap_still_answers_from_the_server_map(tmp_path: Path):
-    """The OMOP example's map (with the supplement arm) tolerates a supplement of ZERO rows."""
-    local = _local_server_map(tmp_path)
-    con = _connection()
-    con.execute(
-        "CREATE OR REPLACE TABLE resources "
-        "(patient_ref VARCHAR, resourceType VARCHAR, id VARCHAR, resource JSON)"
-    )
-    # The supplement View over a dataset with no ConceptMap: it exists, and it is empty.
-    _dataset_conceptmap_view(con)
-    assert con.execute(f'SELECT count(*) FROM "{DATASET_CONCEPTMAP}"').fetchone()[0] == 0
-    con.execute(
-        f'CREATE OR REPLACE VIEW "{CONCEPTMAP_QUERY}" AS '
-        + _replace_server_file(_omop_example_map_sql(), local)
-    )
-    rows = con.execute(
-        f'SELECT concept_code, concept_id FROM "{CONCEPTMAP_QUERY}" '
-        "WHERE source_system = 'http://snomed.info/sct' ORDER BY concept_code"
-    ).fetchall()
-    assert rows == [("137671000119105", "761041"), ("170935008", "4062333")], rows

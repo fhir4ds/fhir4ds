@@ -31,7 +31,6 @@ import { ResultsTable } from "./ResultsTable";
 import { SqlView } from "./SqlView";
 import type { ComposeNode } from "../../shared/compose/composeDocument";
 import { pendingOf } from "../../shared/compose/composeStatus";
-import { authoredSqlOf, sqlForms } from "../../shared/compose/sqlForms";
 import type { ComposeEditorState, OutputTab, RunEnvelope } from "./types";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -256,7 +255,7 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
             />
           </div>
           <div className="compose-tab-panel tab-panel" id="vr-panel-sql" role="tabpanel" aria-labelledby="vr-tab-sql" hidden={outputTab !== "sql"} data-testid="compose-out-sql">
-            <SqlView forms={sqlForms(run?.sql ?? null, authoredSqlOf(run?.steps ?? null, run?.sql ?? null))} />
+            <SqlView sql={run?.sql ?? null} />
             {/* The three steps and the cache counters, as three collapsed steps under the SQL (R11). */}
             <HowItRan steps={run?.steps ?? null} runSeq={seq} viewKinds={run?.viewKinds ?? []} queryLabel={status?.node?.kind === "query" ? status.node.label : undefined} />
           </div>

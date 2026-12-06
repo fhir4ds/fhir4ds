@@ -35,8 +35,8 @@ import { materializeMeasureReports } from "./lib/measureReports";
 import { extractCqlSymbols } from "./lib/cqlSymbols";
 import { importMadiePackage } from "./lib/madiePackage";
 import { fetchNdjsonResources } from "./lib/remoteDataset";
-import { prefetchComposerSources } from "./lib/prefetchSources";
-import { EMPTY_SOURCE_PREFETCH, type SourcePrefetchState } from "./components/ResultsConsole";
+import { EMPTY_CONCEPT_MAP, resolveComposerConceptMap, type ConceptMapState } from "./lib/conceptMapLoad";
+import { collectConceptCodes, datasetIdentityOf, withoutConceptMapResources } from "../../shared/compose/conceptMap";
 import { emptyResultReason } from "./lib/emptyResult";
 import { exportMadiePackage } from "./lib/madieExport";
 import {
@@ -1285,8 +1285,12 @@ export default function App() {
         setActiveMeasureId(msrId);
       }
       setTerminology({ valuesets: pkg.valuesets });
-      // The declared remote files when the example has them, else whatever the package carries.
-      const resources = remoteResources ?? pkg.tests.flatMap((t) => t.resources);
+      // The declared remote files when the example has them, else whatever the package carries. ConceptMap
+      // resources are dropped: the concept map is the terminology server's translation of this data's
+      // codes (owner, 2026-12-05), so a ConceptMap in the package is neither the map nor a source of codes.
+      const resources = withoutConceptMapResources(
+        remoteResources ?? pkg.tests.flatMap((t) => t.resources),
+      );
       setDataset(resources.length ? { resources } : null);
       // eCQM reporting period default (fixture-encoded 2026 calendar
       // year — matches the example workspaces' expected MeasureReports).
@@ -3502,44 +3506,53 @@ export default function App() {
     setDatasetSessionEpoch((n) => n + 1);
   }, [dataset]);
   /**
-   * The workspace's DECLARED remote files, loaded when it OPENS (owner batch 9, 2026-12-05: "load declared
-   * remote sources when an example/workspace opens, not on the first node that reads them").
+   * The workspace's concept map, resolved when it OPENS (owner, 2026-12-05). The codes the LOADED dataset
+   * carries are translated against the terminology server and materialised as
+   * `concept_map_translations`; every OMOP Query then joins a small table instead of the 27 MB Parquet the
+   * browser used to download, and a code this data has never had is resolved on the load that introduces it.
    *
    * It waits until the open's own CQL work has settled (`evaluating`/`reportsPending`/`exampleLoading` all
-   * clear): the worker is one thread, and a 27 MB transfer queued ahead of a measure evaluation would put the
-   * load where it must never be. The progress line is the transfer's own (`Downloading … · 12.3 of 27.0 MB`),
-   * each loaded file's measured cost comes back (`precomputed once in n s`), and a failure is a sentence
-   * naming the file — never silence. The first node that reads a file finds this session's table and says
-   * `reused`, because the worker dedupes the load by file (in flight OR already held).
+   * clear): the worker is one thread and a measure evaluation comes first. The line is the report's own —
+   * `Translated 71 of 79 codes; 8 could not be mapped` — stated ONCE (the resolution only), in the app's
+   * status bar, and a failure names the operation and the endpoint rather than leaving a silent 0.
    */
-  const [sourcePrefetch, setSourcePrefetch] = useState<SourcePrefetchState>(EMPTY_SOURCE_PREFETCH);
-  const prefetchedSessionRef = useRef<string | null>(null);
+  const [conceptMap, setConceptMap] = useState<ConceptMapState>(EMPTY_CONCEPT_MAP);
+  const conceptMapKeyRef = useRef<string | null>(null);
+  const conceptSource = canvasDocument(canvasOf(viewDefs) ?? null)?.source ?? null;
+  const conceptCodes = useMemo(() => collectConceptCodes(dataset?.resources ?? [], conceptSource?.code_paths), [dataset, conceptSource]);
+  const conceptDatasetKey = useMemo(() => datasetIdentityOf(dataset?.resources ?? []), [dataset]);
   useEffect(() => {
-    const doc = canvasDocument(canvasOf(viewDefs) ?? null);
-    const declared = doc?.sources ?? [];
-    if (declared.length === 0) {
-      // An example with nothing declared changes nothing: no block, no line, no request.
-      if (prefetchedSessionRef.current !== null) {
-        prefetchedSessionRef.current = null;
-        setSourcePrefetch(EMPTY_SOURCE_PREFETCH);
+    if (!conceptSource) {
+      // A workspace with no concept map changes nothing: no line, no request.
+      if (conceptMapKeyRef.current !== null) {
+        conceptMapKeyRef.current = null;
+        setConceptMap(EMPTY_CONCEPT_MAP);
       }
       return;
     }
     if (evaluating || reportsPending || exampleLoading) return;
+    if (conceptCodes.length === 0) return;
     const session = String(datasetSessionEpoch);
-    const key = `${session}|${declared.map((s) => `${s.url}|${s.release}|${s.md5}`).join(",")}`;
-    if (prefetchedSessionRef.current === key) return;
-    prefetchedSessionRef.current = key;
-    setSourcePrefetch({ progress: null, sources: [], error: null, done: false });
-    void prefetchComposerSources({
-      sources: declared,
+    const key = `${session}|${conceptDatasetKey}|${conceptSource.release}|${conceptCodes.length}`;
+    if (conceptMapKeyRef.current === key) return;
+    conceptMapKeyRef.current = key;
+    void resolveComposerConceptMap({
+      source: conceptSource,
+      codes: conceptCodes,
+      datasetKey: conceptDatasetKey,
       remoteSession: session,
-      // The transfer's own line, on the request's id — the same channel a run's download uses.
-      request: (msg) => workerRequest(msg, (p) => setSourcePrefetch((s) => (s.done ? s : { ...s, progress: p.text ?? null }))),
+      request: (msg) => workerRequest(msg),
     })
-      .then((sources) => setSourcePrefetch({ progress: null, sources, error: null, done: true }))
-      .catch((e: unknown) => setSourcePrefetch({ progress: null, sources: [], error: e instanceof Error ? e.message : String(e), done: true }));
-  }, [viewDefs, datasetSessionEpoch, evaluating, reportsPending, exampleLoading]);
+      .then((state) => setConceptMap(state))
+      .catch((e: unknown) => setConceptMap({ line: null, error: e instanceof Error ? e.message : String(e) }));
+    // `conceptCodes`/`conceptDatasetKey` change identity with the dataset; the key above is what decides.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conceptSource, conceptCodes, conceptDatasetKey, datasetSessionEpoch, evaluating, reportsPending, exampleLoading]);
+  /** The dataset's concept-map input, as a run carries it (null when the workspace declares no map). */
+  const conceptInput = useMemo(
+    () => (conceptSource ? { codes: conceptCodes, dataset_key: conceptDatasetKey } : null),
+    [conceptSource, conceptCodes, conceptDatasetKey],
+  );
   /**
    * Why the open node's table is empty (owner, 2026-12-04: "im getting 0 rows from any of the omop
    * views/queries" — and the app said nothing). Derived from the loaded dataset's resource-type counts and
@@ -4737,7 +4750,6 @@ export default function App() {
           : composeRun
       }
       emptyReason={emptyNodeReason}
-      sourcePrefetch={sourcePrefetch}
       lastRunKind={consoleKind}
       vdResource={consoleVdResource}
       verifyCompare={verifyCompare}
@@ -5517,6 +5529,7 @@ export default function App() {
               reportsPending={reportsPending || exampleLoading}
               dataset={dataset}
               remoteSession={String(datasetSessionEpoch)}
+              concepts={conceptInput}
               resourceTypeCounts={datasetTypeRows}
               reportsProvenance={reportsProvenanceForCompose}
               composeUnavailable={composeUnavailable}
@@ -5590,6 +5603,7 @@ export default function App() {
         storageDegraded={storageDegraded}
         diskSource={serverMode.kind === "connected"}
         note={statusNote}
+        conceptMap={conceptMap}
         onDismissNote={() => setStatusNote(null)}
         dataHint={serverMode.kind === "connected" && wsDataHint}
         onRestartKernel={() => {

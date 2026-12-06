@@ -57,14 +57,14 @@ const OMOP_QUERIES = [
   "measurement",
   "observation",
   "death",
-  "omop_conceptmap",
+  "athena_concept_map",
 ];
 
 const pkg = importMadiePackage(new Uint8Array(readFileSync(EXAMPLE)));
 const document = (pkg.extras.compose?.document ?? {}) as {
   compose: number;
   nodes: Array<{ kind: string; label: string; source?: string; dependsOn?: string[] }>;
-  sources: Array<{ url: string; used_by: string[] }>;
+  source: { endpoint: string; operation: string; table: string; used_by: string[] };
 };
 
 describe("the committed Analytics on FHIR Demo", () => {

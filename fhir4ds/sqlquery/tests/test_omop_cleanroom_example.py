@@ -7,18 +7,20 @@ making one of the omop tables the default?" The example is ONE bundled workspace
 ``fhir4ds/viewdef/resources/omop`` and the FHIR resources the viewing room ships for its OMOP samples.
 It carries:
 
-* the workspace's ONE canvas (``resources/extras/compose.json``): the 14 ViewDefinitions of the mapping
-  (labelled with the TABLE each Query reads; the ConceptMap View is ``dataset_conceptmap``) and the
-  manifest's 9 SQLQueries (labelled with their table names) plus R23's ``omop_conceptmap`` Query, which
-  reads the terminology demo server's pinned Parquet and supplements it from the dataset by ANTI-JOIN;
-* its FHIR resources (``tests/omop/*.json``), ConceptMap resources STRIPPED — the map is the server's,
-  never a snapshot in the repo;
+* the workspace's ONE canvas (``resources/extras/compose.json``): the 13 ViewDefinitions of the mapping
+  (labelled with the TABLE each Query reads) and the manifest's 9 SQLQueries (labelled with their table
+  names) plus ``athena_concept_map``, a Query over the resolved translations plus the FHIR-vocabulary
+  anchors (owner, 2026-12-05 — there is no Parquet file, no URL and no dataset ConceptMap any more);
+* a ``source`` declaration: where those translations come from (endpoint, release, operation, vocabulary
+  map), machine provenance the browser never fetches;
+* its FHIR resources (``tests/omop/*.json``), ConceptMap resources STRIPPED — the map is the server's
+  TRANSLATION of the data's codes, never a snapshot in the repo;
 * ``activeNode: drug_exposure`` — the node the example opens on.
 
 This module pins three things a reviewer cannot see from the browser alone:
 
 1. **The node mapping** — every view and every query is present, labels are unique, no ``omop.<name>``
-   reference survives, and the servo pin is the shared viewing-room pin;
+   reference survives, and the ``source`` declaration matches the shared viewing-room pin;
 2. **The SQL is the wheel's own** — each Query's body is the manifest Library's SQL with ONLY the
    ``omop.<name>`` → ``"<name>"`` rewrite, and the concept-map node's body is the same one the viewing
    room writes (the two apps cannot drift); and
@@ -27,9 +29,9 @@ This module pins three things a reviewer cannot see from the browser alone:
    what the viewing room's sample composition answers for the same two tables when both are staged from
    the same resources.
 
-The composition path reads the REAL pinned server file (the concept map is part of the example), so the
-row-equivalence tests skip — with the reason — when the server is unreachable. The mapping/offline tests
-never need the network.
+The composition path TRANSLATES the fixtures' codes against the REAL terminology server (that is where the
+concept ids come from), so the row tests skip — with the reason — when the server is unreachable. The
+mapping/offline tests never need the network.
 
 Run serially (one module; the fixtures are the example's own).
 """
@@ -56,8 +58,8 @@ GENERATOR = REPO / "web" / "cql-cleanroom" / "scripts" / "build_omop_example.py"
 EXAMPLE = REPO / "web" / "cql-cleanroom" / "public" / "examples" / "omop-workspace.zip"
 PIN = REPO / "web" / "viewing-room" / "scripts" / "omop_concept_map_pin.json"
 VIEWING_ROOM_SAMPLES = REPO / "web" / "viewing-room" / "public" / "samples"
-SERVER_TABLE = "omop_conceptmap"
-DATASET_TABLE = "dataset_conceptmap"
+SERVER_TABLE = "athena_concept_map"
+TRANSLATIONS_TABLE = "concept_map_translations"
 DEFAULT_NODE = "drug_exposure"
 CONCEPTMAP_VIEW_STEM = "conceptmap-view"
 
@@ -163,17 +165,20 @@ def test_every_view_and_every_query_is_a_node_of_the_one_canvas():
     assert len(labels) == len(set(labels)), f"labels are not unique: {labels}"
 
     manifest = _manifest()
-    # Every view, labelled with the TABLE the SQL reads (materialize overrides win, as in the runner).
+    # Every view, labelled with the TABLE the SQL reads (materialize overrides win, as in the runner). The
+    # ConceptMap view is NOT one of them: the map is the resolved translations, not a flattening of the
+    # dataset's ConceptMaps, so a View over them could only ever answer 0 rows (owner, 2026-12-05).
     materialize = manifest.get("materialize") or {}
     expected_views = set()
     for stem in manifest["views"]:
         if stem == CONCEPTMAP_VIEW_STEM:
-            expected_views.add(DATASET_TABLE)
             continue
         override = [table for table, target in materialize.items() if target == stem]
         expected_views.add(override[0] if override else _stem_table_name(stem))
-    # Every manifest SQLQuery, labelled with its table name, plus R23's concept-map Query.
+    # Every manifest SQLQuery, labelled with its table name, plus the concept-map Query.
     expected_queries = set(manifest["sql_queries"]) | {SERVER_TABLE}
+    # The manifest's own name for the map table is REWRITTEN to the node's label, so it holds no node.
+    expected_queries.discard("omop_conceptmap")
 
     seen_views = {node["label"] for node in nodes if node["kind"] == "view"}
     seen_queries = {node["label"] for node in nodes if node["kind"] == "query"}
@@ -181,9 +186,9 @@ def test_every_view_and_every_query_is_a_node_of_the_one_canvas():
         f"views: missing {sorted(expected_views - seen_views)}, extra {sorted(seen_views - expected_views)}"
     )
     assert seen_queries == expected_queries, (
-        f"queries: missing {sorted(expected_queries - seen_queries)}, extra {sorted(seen_queries - seen_queries & expected_queries)}"
+        f"queries: missing {sorted(expected_queries - seen_queries)}, extra {sorted(seen_queries - expected_queries)}"
     )
-    assert len(seen_views) == 14 and len(seen_queries) == 10, (len(seen_views), len(seen_queries))
+    assert len(seen_views) == 13 and len(seen_queries) == 10, (len(seen_views), len(seen_queries))
 
     # Every View SAYS which table it reads (the Cleanroom's source rule), and it is the DATASET: this
     # example has no CQL library, so nothing could ever fill the MeasureReports table.
@@ -218,37 +223,50 @@ def test_the_default_node_is_a_query_the_example_holds():
     assert node["kind"] == "query"
 
 
-def test_the_concept_map_is_the_pinned_server_file_and_never_a_snapshot():
+def test_the_concept_map_is_the_terminology_server_s_translation_never_a_snapshot():
+    """The map is a DECLARATION plus a table: no file, no URL in any SQL, no ConceptMap in the package."""
     example = _example()
     pin = _pin()
     document = example["document"]
-    # R23's provenance block, exactly the shared pin.
-    assert document["sources"] == [
+    source = document["source"]
+    assert "sources" not in document, "the Parquet-file declaration must be gone"
+    # Machine provenance, exactly the shared pin's release and the View's own vocabulary rule.
+    assert source["endpoint"] == "https://fhir4ds-terminology-demo-server.hf.space"
+    assert source["operation"] == "ConceptMap/$translate"
+    assert source["concept_map"] == "urn:medterm4ds:athena-conceptmap"
+    assert source["target_system"] == "urn:athena:concept-id"
+    assert source["table"] == TRANSLATIONS_TABLE
+    assert source["release"] == pin["release"]
+    assert source["used_by"] == [SERVER_TABLE]
+    assert source["code_paths"] == [
         {
-            "url": pin["file_url"],
-            "release": pin["release"],
-            "md5": pin["md5"],
-            "row_count": pin["row_count"],
-            "size_bytes": pin["size_bytes"],
-            "used_by": [SERVER_TABLE],
+            "resource": "Patient",
+            "field": "gender",
+            "system": "http://hl7.org/fhir/administrative-gender",
         }
     ]
+    assert source["vocabularies"]["SNOMED"] == "http://snomed.info/sct"
+    for label, uri in pin["vocabularies"].items():
+        assert source["vocabularies"][label] == uri, label
+
     server = next(node for node in document["nodes"] if node["label"] == SERVER_TABLE)
-    assert server["kind"] == "query" and server["dependsOn"] == [DATASET_TABLE]
-    assert f"read_parquet('{pin['file_url']}')" in server["sql"]
-    assert "ANTI JOIN server_map ON" in server["sql"], (
-        "the supplement is an anti-join, never a hardcoded pair list"
-    )
-    assert server["sql"].count("https://") == 1, "one URL, and it is the pinned file"
+    assert server["kind"] == "query" and server["dependsOn"] == []
+    assert f'FROM "{TRANSLATIONS_TABLE}"' in server["sql"]
+    assert "read_parquet" not in server["sql"]
+    assert ".parquet" not in server["sql"]
+    assert "fhir4ds-terminology-demo-server" not in server["sql"]
+    # The FHIR-vocabulary anchors ride it, because no Athena source-code map can express them.
+    for concept in ("8507", "8532", "9201", "9202", "9203", "38000245", "43542353"):
+        assert concept in server["sql"], concept
     # No FHIR resource rides along at all — not the data, and not a ConceptMap snapshot.
     assert example["remoteData"], (
         "the example declares no data files: its Views would read an empty dataset"
     )
     bundled = [name for name in example["names"] if name.startswith("tests/")]
     assert not bundled, "the example still bundles resources: " + ", ".join(bundled)
-    # …and the map file itself is neither committed nor shipped next to the app.
+    # …and no map file is committed or shipped next to the app.
     assert not list(REPO.glob("web/cql-cleanroom/public/**/*.parquet")), (
-        "the concept map must never be under public/"
+        "a concept map must never be under public/"
     )
     tracked = subprocess.run(
         ["git", "-C", str(REPO), "ls-files", "*.parquet"],
@@ -284,7 +302,7 @@ def test_the_example_s_sql_is_the_wheel_source_s_own():
     generator = _generator()
     manifest = _manifest()
     tables = generator._tables(manifest)
-    label_by_table, _ = generator._labels(manifest, tables)
+    label_by_table, _ = generator.node_labels(manifest)
     nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
     for table, library_file in manifest["sql_queries"].items():
         library_sql = _library_sql(library_file)
@@ -339,7 +357,7 @@ def test_each_table_reads_only_the_code_systems_it_can_use():
             assert not re.search(r"\bconcept_code\s+IN\s*\(", sql), f"{table} filters CODES, not systems"
     # The two tables that read no concept have no join; the map node is the map, unfiltered.
     for label in ("device_exposure", "death"):
-        assert "omop_conceptmap\"" not in nodes[label]["sql"], label
+        assert f'"{SERVER_TABLE}"' not in nodes[label]["sql"], label
     assert "IN (" not in _conceptmap_node_sql(nodes[SERVER_TABLE])
 
 
@@ -400,32 +418,11 @@ def _connection(http: bool = False):
     return connection
 
 
-def _stage(con, resources: list[dict[str, Any]], table: str = "__vd_src") -> None:
-    lines = [json.dumps(resource) for resource in resources]
-    con.execute(f"CREATE TABLE {table} (resource JSON)")
-    for i in range(0, len(lines), 150):
-        chunk = lines[i : i + 150]
-        con.execute(f"INSERT INTO {table} VALUES " + ", ".join("(?)" for _ in chunk), chunk)
+def _prepare(con, resources: list[dict[str, Any]], document: dict[str, Any]) -> dict[str, int]:
+    """Stage the resources and resolve this data's concept map — the two things the app does first."""
+    from fhir4ds.sqlquery.tests.omop_translate import prepare
 
-
-def _server_file() -> str:
-    """The pinned server file, reachable — else the tests that read it SKIP, saying why."""
-    pin = _pin()
-    import urllib.error
-    import urllib.request
-
-    try:
-        request = urllib.request.Request(pin["file_url"], headers={"Range": "bytes=0-0"})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            etag = response.headers.get("ETag", "").strip('"')
-    except (urllib.error.URLError, OSError) as err:
-        pytest.skip(
-            f"the terminology demo server is unreachable, so the example's concept map cannot be read: {err}"
-        )
-    assert etag == pin["md5"], (
-        f"the server file's ETag {etag!r} is not the pinned md5 {pin['md5']!r}"
-    )
-    return pin["file_url"]
+    return prepare(con, resources, document)
 
 
 def _sqlview_library(node: dict[str, Any]) -> dict[str, Any]:
@@ -517,11 +514,11 @@ def test_the_example_answers_rows_for_the_tables_its_fixtures_cover(label: str):
     Staged from the LOCAL sample corpus (this module's docstring): these numbers are about the
     composition, not about the Hugging Face data the browser fetches.
     """
-    _server_file()
     document = _example()["document"]
     fixtures = _local_fixtures()
-    con = _connection(http=True)
-    _stage(con, fixtures)
+    con = _connection()
+    report = _prepare(con, fixtures, document)
+    print(f"translated {report['translated']} of {report['codes']} codes ({report['unmapped']} unmapped)")
     rows = _run_node(con, document, label)
     print(f"{label}: {len(rows)} rows from the {len(fixtures)} local fixtures these tests stage")
     assert len(rows) == EXPECTED_ROWS[label], (
@@ -532,21 +529,18 @@ def test_the_example_answers_rows_for_the_tables_its_fixtures_cover(label: str):
 @pytest.mark.parametrize("label", EMPTY_TABLES)
 def test_a_table_with_no_fixture_answers_no_rows_not_an_error(label: str):
     """Six of the mapping's tables have no resource among these fixtures: they answer 0 rows."""
-    _server_file()
     document = _example()["document"]
-    con = _connection(http=True)
-    _stage(con, _local_fixtures())
+    con = _connection()
+    _prepare(con, _local_fixtures(), document)
     assert _run_node(con, document, label) == []
 
 
 def test_the_example_answers_what_the_viewing_room_s_sample_answers():
     """The example is a superset of the gallery's samples, not a near-copy: same rows, same columns.
 
-    Both legs are staged from the SAME resources (the samples' ndjson, ConceptMaps INCLUDED, so the
-    supplement half of the anti-join has something to add — the example itself ships without a ConceptMap
-    because the map is the server's).
+    Both legs are staged from the SAME resources (the samples' ndjson) and both translate the SAME code set,
+    so the only thing that could differ is the composition itself.
     """
-    url = _server_file()
     example = _example()
     resources: dict[tuple, dict[str, Any]] = {}
     for path in sorted(VIEWING_ROOM_SAMPLES.glob("omop-*/resources.ndjson")):
@@ -564,13 +558,13 @@ def test_the_example_answers_what_the_viewing_room_s_sample_answers():
             (VIEWING_ROOM_SAMPLES / slug / "compose.json").read_text(encoding="utf-8")
         )
         # The sample's own Query node is the manifest Library's SQL (its concept map is the same Query).
-        mine = _connection(http=True)
-        _stage(mine, shared)
+        mine = _connection()
+        _prepare(mine, shared, example["document"])
         my_rows = _run_node(mine, example["document"], label)
         my_columns = [d[0] for d in mine.description]
 
-        theirs = _connection(http=True)
-        _stage(theirs, shared)
+        theirs = _connection()
+        _prepare(theirs, shared, example["document"])
         sample_query = sample["nodes"][-1]
         their_document = {"nodes": [*sample["nodes"][:-1], sample_query]}
         their_rows = _run_node(theirs, their_document, sample_query["label"])
@@ -582,4 +576,4 @@ def test_the_example_answers_what_the_viewing_room_s_sample_answers():
         assert sorted(map(repr, my_rows)) == sorted(map(repr, their_rows)), (
             f"{label}: rows differ from the viewing room's sample"
         )
-        print(f"{label}: {len(my_rows)} rows, identical to {slug} (read {url})")
+        print(f"{label}: {len(my_rows)} rows, identical to {slug}")

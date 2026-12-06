@@ -122,31 +122,17 @@ def reports_view_node() -> dict[str, Any]:
 def build_document(pin: dict[str, Any]) -> dict[str, Any]:
     """The OMOP composition, preceded by the CMS125 measure's View, opening on that View.
 
-    Two changes to the OMOP example's canvas, both because THIS dataset has no ConceptMap of its own
-    (owner batch 5, 2026-12-05: "i only see one visible omop conceptmap view named data_conceptmap and it
-    has no filters" — it is the dataset's own ConceptMaps, and the CMS125 package has none, so the View
-    could only ever answer 0 rows):
+    The OMOP half is ``build_omop_example.build_document`` verbatim — same Views, same Queries, same
+    ``source`` declaration — because there is nothing dataset-specific left to adjust: the concept map is
+    the terminology server's translation of THIS dataset's codes, resolved when the workspace loads, so
+    the CMS125 package needs no ConceptMap resource and no supplement for the concept ids to populate
+    (owner, 2026-12-05: the map is derived from the data, never from a ConceptMap in it).
 
-    1. the ``dataset_conceptmap`` View and the ``omop_conceptmap`` Query's supplement arm are DROPPED
-       (``dataset_supplement=False``), so ``omop_conceptmap`` reads the pinned server map alone and no
-       node in this canvas can be empty-for-a-missing-ConceptMap; and
-    2. the map carries the FHIR-vocabulary anchors (``omop.FHIR_VOCABULARY_ANCHORS``): the server map
-       holds no row for the FHIR systems (administrative-gender, v3-ActCode, condition-category) —
-       measured, see the constant's note — so without them ``person.gender_concept_id``,
-       ``visit_occurrence.visit_concept_id`` and ``condition_occurrence.condition_type_concept_id``
-       would answer 0 for every row.
-
-    ``omop_conceptmap`` stays in the QUERIES group and keeps its label (every dependent Query's SQL names
-    it); its header says what it is — the Athena map from the terminology server, every system this
-    example uses.
+    ``MeasureReportPopulations`` comes first and is the node the workspace opens on: it answers from the
+    CQL evaluation, without the terminology server.
     """
-    document = omop.build_document(
-        pin, fhir_vocabulary_anchors=omop.FHIR_VOCABULARY_ANCHORS, dataset_supplement=False
-    )
-    nodes = [
-        reports_view_node(),
-        *[node for node in document["nodes"] if node["label"] != omop.DATASET_CONCEPTMAP_TABLE],
-    ]
+    document = omop.build_document(pin)
+    nodes = [reports_view_node(), *document["nodes"]]
     labels = [node["label"] for node in nodes]
     duplicates = sorted({label for label in labels if labels.count(label) > 1})
     if duplicates:
@@ -199,7 +185,7 @@ def _note(document: dict[str, Any]) -> str:
     """What the example is, for a person who unzips it (the app never reads this file)."""
     views = [node["label"] for node in document["nodes"] if node["kind"] == "view"]
     queries = [node["label"] for node in document["nodes"] if node["kind"] == "query"]
-    source = document["sources"][0]
+    source = document["source"]
     omop_views = [label for label in views if label != DEFAULT_NODE]
     return (
         f"# {DOCUMENT_NAME} — CQL Cleanroom example\n\n"
@@ -211,16 +197,17 @@ def _note(document: dict[str, Any]) -> str:
         f"It opens on `{DEFAULT_NODE}` — the CMS125 measure's population counts — which answers without the\n"
         f"terminology server. The OMOP tables are in the Views and Queries list.\n\n"
         "## The concept map comes from the terminology demo server\n\n"
-        f"`{omop.CONCEPTMAP_TABLE}` (a Query, in the Queries group) reads the Athena concept map from\n"
-        f"{omop.DESCRIPTOR_URL}\n"
-        f"(release {source['release']}, {source['row_count']} rows, md5 {source['md5']}), and carries the\n"
+        f"`{omop.CONCEPTMAP_TABLE}` (a Query, in the Queries group) reads `{omop.CONCEPT_MAP_TABLE}`, which\n"
+        "this workspace's app builds when it loads: the codes in these 206 resources are translated by\n"
+        f"{source['endpoint']}\n"
+        f"({source['operation']}, release {source['release']}), and the\n"
         f"{len(omop.FHIR_VOCABULARY_ANCHORS)} FHIR-vocabulary anchors (gender, encounter class, condition\n"
-        "category) that no AthenA source-code map can express — so every concept-id column answers.\n"
-        "There is NO dataset ConceptMap node: the CMS125 package holds no ConceptMap resource, so such a\n"
-        "View could only ever be empty (an empty supplement is not needed — no node depends on one).\n"
-        "The map is not in this package and is never shipped: if the server cannot be reached — or the\n"
-        "browser's origin is not one the server allows — that Query fails and says so, naming the URL.\n"
-        "Every OMOP table joins it, so without it they answer no rows rather than answering wrongly.\n"
+        "category) are added because no Athena source-code map can express them — so every concept-id\n"
+        "column answers. There is NO dataset ConceptMap node and none is needed: the map is derived from\n"
+        "the codes this data carries.\n"
+        "No map data is in this package: if the server cannot be reached — or the browser's origin is not\n"
+        "one the server allows — the translation fails and says so, naming the operation and the endpoint.\n"
+        "Every OMOP table joins the map, so without it they answer no rows rather than answering wrongly.\n"
         "A table with no rows on THIS data says why in the results area (e.g. this dataset holds no\n"
         "`DeviceUsage` resource, so `device_exposure` is empty).\n\n"
         "## Views\n\n"

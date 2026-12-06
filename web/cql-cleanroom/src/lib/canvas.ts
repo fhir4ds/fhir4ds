@@ -35,7 +35,6 @@ import {
   validateComposeDocument,
   type ComposeDocument,
   type ComposeNode,
-  type ComposeRemoteSource,
   type ComposeViewNode,
 } from "../../../shared/compose/composeDocument";
 import { isSqlQueryEntry, type WorkspaceViewDefEntry } from "../state/workspace";
@@ -247,12 +246,12 @@ export function foldViewDefs(entries: ReadonlyArray<WorkspaceViewDefEntry>): Can
   const droppedNames: string[] = [];
   const collisions: string[] = [];
   /**
-   * RV-R31-07: the remote files the stored document declares (R23). A merged
-   * document collects EVERY merged document's `sources` (de-duplicated by url),
-   * not just the first's: the merge was validated with all of them, so the
-   * stored document must be the document that was validated.
+   * The stored document's concept-map declaration (owner, 2026-12-05). A workspace has ONE concept map:
+   * the first document's declaration is kept, and every merged document's nodes then read the same
+   * resolved table. Two different declarations cannot both be the workspace's map, so the first wins and
+   * the merge is validated against it.
    */
-  const sources: ComposeRemoteSource[] = first?.doc.sources ? [...first.doc.sources] : [];
+  const conceptSource = first?.doc.source;
 
   for (const other of parsed.slice(1)) {
     const added = JSON.parse(JSON.stringify(other.doc.nodes)) as ComposeNode[];
@@ -274,13 +273,6 @@ export function foldViewDefs(entries: ReadonlyArray<WorkspaceViewDefEntry>): Can
     nodes.push(...added);
     for (const n of added) labels.add(n.label);
     keptNames.push(other.entry.name || other.entry.id);
-    // RV-R31-07: a merged document keeps EVERY document's remote-file declarations, not just the
-    // first's — the merge was validated with both, so the stored document must be the one validated.
-    for (const src of other.doc.sources ?? []) {
-      const url = typeof src?.url === "string" ? src.url : "";
-      if (!url) continue;
-      if (!sources.some((s) => (typeof s?.url === "string" ? s.url : "") === url)) sources.push(src);
-    }
   }
 
   // Saved ViewDefinitions become View nodes (a plain ViewDefinition ran over the CQL's MeasureReports).
@@ -310,7 +302,7 @@ export function foldViewDefs(entries: ReadonlyArray<WorkspaceViewDefEntry>): Can
     compose: 3,
     name,
     ...(source?.description ? { description: source.description } : {}),
-    ...(sources.length > 0 ? { sources } : {}),
+    ...(conceptSource ? { source: conceptSource } : {}),
     nodes,
   };
   const stored = first?.entry.activeNode;

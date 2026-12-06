@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { ConceptMapState } from "../lib/conceptMapLoad";
 
 /**
  * S29: persistent app footer (status bar).
@@ -29,6 +30,13 @@ export interface StatusBarProps {
    *  the saved stamp explains the dash instead of lying. */
   diskSource: boolean;
   note: string | null;
+  /**
+   * The workspace's concept-map resolution (owner, 2026-12-05): ONE line, once, during the load —
+   * `Translated 71 of 79 codes; 8 could not be mapped`. It is a NOTE here rather than a block above the
+   * results (the owner's words: "a notice during load, not above results"), and it stays put: a reload of
+   * the same data re-reads the cached translation and says nothing.
+   */
+  conceptMap?: ConceptMapState;
   onDismissNote: () => void;
   dataHint: boolean;
   onRestartKernel: () => void;
@@ -54,6 +62,7 @@ export function StatusBar({
   storageDegraded,
   diskSource,
   note,
+  conceptMap,
   onDismissNote,
   dataHint,
   onRestartKernel,
@@ -108,6 +117,16 @@ export function StatusBar({
             </button>
           </span>
         )}
+        {conceptMap?.error ? (
+          <span className="footer-note footer-concept-map is-error" data-testid="concept-translation-error" role="alert">
+            {conceptMap.error}
+          </span>
+        ) : null}
+        {conceptMap?.line ? (
+          <span className="footer-note footer-concept-map" data-testid="concept-translation-report" role="status">
+            {conceptMap.line}
+          </span>
+        ) : null}
         {note && (
           <span
             className="footer-note status-note"

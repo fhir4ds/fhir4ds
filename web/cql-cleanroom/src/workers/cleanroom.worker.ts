@@ -26,24 +26,22 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from "../lib/protocol";
-import { readMeasureReportsRequest, type MeasureReportsRequest } from "../lib/protocol";
-import { runSqlOnDuckDB, initDuckDB, engineGeneration, duckdbHandle } from "../lib/executor";
-import { downloadingLine, loadRemoteSource, type RemoteSourceOrigin } from "../../../shared/compose/remoteSource";
-import { md5Hex, md5Text } from "../../../shared/compose/md5";
+import { readMeasureReportsRequest, type ComposeConceptsInput, type MeasureReportsRequest } from "../lib/protocol";
+import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
+import { md5Text } from "../../../shared/compose/md5";
 import {
-  builtTableFileName,
-  evictBuiltTable,
-  loadBuiltTable,
-  mayCacheBuiltTable,
-  rowCountMismatch,
-  storeBuiltTable,
-  type BuiltTableIdentity,
-} from "../../../shared/compose/tableCache";
-import { composeNodeDependencies, composeNodeLibrary, validateComposeDocument, type ComposeDocument, type ComposeRemoteSource } from "../../../shared/compose/composeDocument";
+  CONCEPT_MAP_TABLE,
+  conceptTranslationStatements,
+  resolveConceptTranslations,
+  type ComposeConceptSource,
+  type ConceptCode,
+  type ConceptTranslationReport,
+} from "../../../shared/compose/conceptMap";
+import { composeNodeDependencies, composeNodeLibrary, validateComposeDocument, type ComposeDocument } from "../../../shared/compose/composeDocument";
 import { ComposeCache } from "../../../shared/compose/composeCache";
 import { serialQueue } from "../../../shared/compose/serialQueue";
 import { createPlanner, probeComposeCapability, type RunPython } from "../../../shared/compose/composePython";
-import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget, type RemoteSourceReport } from "../../../shared/compose/composeSteps";
+import { composeFailure, composeTargetOfNode, runComposeSteps, type ComposeEngine, type NodeTarget } from "../../../shared/compose/composeSteps";
 import { readNodeTarget } from "../lib/protocol";
 import { COMPOSE_REPORTS_TABLE, DATASET_TABLE, MISSING_REPORTS_CODE, MISSING_REPORTS_SENTENCE, NODE_ROW_CAP, composeSourcePlan } from "../lib/composeRun";
 
@@ -60,22 +58,13 @@ let wheelVersion = "";
  */
 const composeCache = new ComposeCache();
 /**
- * Remote files materialised into a TABLE in this session (owner, 2026-12-04: the concept map was re-read
- * on every run — 27 MB per run for the map, because `read_parquet(url)` in a view is a LAZY read;
- * owner, 2026-12-05: "download remote data in JS and load it into a table, instead of letting DuckDB
- * read the URL").
- *
- * The bytes come from `loadRemoteSource` (web/shared/compose/remoteSource.ts): fetched by us with
- * progress, VERIFIED against the pin's size and md5, cached by url + release + md5, and only then
- * registered with the engine as a file and copied into a table. DuckDB never sees a URL for a declared
- * source, so there is ONE way remote data arrives and it can be seen, checked and cached.
- *
- * The table is created once per (url, release, md5) and reused by every later run; a DIFFERENT session
- * (the app's `remote_session`, bumped when the workspace/dataset changes) drops them, so one workspace's
- * copy never answers another's question.
+ * The concept-map translation THIS session holds (owner, 2026-12-05). One dataset, one code set, one
+ * resolution: the table is materialised once and every later run reads it, and a DIFFERENT dataset (the
+ * app's `remote_session`, bumped whenever the workspace or its data changes) resolves its OWN codes —
+ * including a code this session has never seen.
  */
-const remoteSourceTables = new Map<string, { table: string; rows: number; origin: RemoteSourceOrigin; notes: string[] }>();
-let remoteSourceSession: string | null = null;
+let conceptTranslations: { key: string; report: ConceptTranslationReport } | null = null;
+let conceptTranslationsInflight: { key: string; promise: Promise<{ report?: ConceptTranslationReport } | undefined> } | null = null;
 /**
  * The plan views this session holds as plain TABLES (owner, 2026-12-04: "precompute the remote map
  * ONCE, not per query"). `signature` is what the row depends on — its SQL and its dependencies' SQL —
@@ -276,20 +265,36 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
         target,
         msg.dataset ?? null,
         msg.remote_session ?? null,
-        // A remote file is downloaded INSIDE this run (a handful of seconds for 27 MB), so the transfer
-        // reports its own progress to the app on the request's id — never a second message type the
-        // request/response pair would mistake for the answer.
+        msg.concepts ?? null,
+        // A concept-map resolution INSIDE this run reports its own progress on the request's id — never a
+        // second message type the request/response pair would mistake for the answer.
         (text) => self.postMessage({ id: msg.id, type: "compose_progress", text } satisfies ComposeProgressMessage),
       );
       return { id: msg.id, type: msg.type, ok: true, envelope: JSON.stringify(envelope) } as WorkerResponse;
     }
-    case "compose_prefetch_sources": {
-      // The declared files are loaded when the workspace OPENS, not by the first node that reads them
-      // (owner batch 9, 2026-12-05). Same transfer/progress channel as a run's, on this request's id.
-      const prefetched = await prefetchRemoteSources(msg.sources ?? [], msg.remote_session ?? null, (text) =>
-        self.postMessage({ id: msg.id, type: "compose_progress", text } satisfies ComposeProgressMessage),
-      );
-      return { id: msg.id, type: msg.type, ok: true, sources: JSON.stringify(prefetched) } as WorkerResponse;
+    case "compose_resolve_concepts": {
+      // The workspace's concept map is resolved when it OPENS, not by the first node that reads it
+      // (owner, 2026-12-05). The codes travel with the request (the app already holds the loaded
+      // resources); the worker translates the ones the cache does not hold and materialises the table.
+      // The session decides WHICH dataset's table is held: the app sends the same token a run sends, so a
+      // resolution made here is the one the first node finds (and a new workspace drops it).
+      await adoptSession(msg.remote_session ?? null);
+      const resolved = await ensureConceptTranslations({
+        source: msg.source,
+        codes: msg.codes,
+        datasetKey: msg.dataset_key,
+        session: msg.remote_session ?? null,
+        progress: (p) =>
+          self.postMessage({
+            id: msg.id,
+            type: "compose_progress",
+            text: `Translating concepts · ${p.done} of ${p.total}`,
+          } satisfies ComposeProgressMessage),
+      });
+      self.postMessage({ id: msg.id, type: "compose_progress", text: null } satisfies ComposeProgressMessage);
+      // `undefined` (a resolution this session already had) is sent as `null`: the app reads that as "nothing to
+      // report", which is what keeps the count to once per resolution rather than once per load.
+      return { id: msg.id, type: msg.type, ok: true, concepts: JSON.stringify(resolved ?? null) } as WorkerResponse;
     }
     case "evaluate_snippet":
       // Console selection run: append the snippet as a hidden define,
@@ -800,55 +805,22 @@ function wheelTag(): string {
   return `${__FHIR4DS_WHEEL_HASH__}‖${wheelVersion}`;
 }
 
-/** The table that holds one remote file for this session: deterministic, and safe as a bare identifier. */
-export function remoteSourceTableName(url: string): string {
-  let hash = 0;
-  for (let i = 0; i < url.length; i += 1) hash = (Math.imul(hash, 31) + url.charCodeAt(i)) >>> 0;
-  const base =
-    (url.split("/").pop() ?? "source")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "_")
-      .replace(/^_+|_+$/g, "")
-      .slice(0, 40) || "source";
-  return `__cr_remote_${base}_${hash.toString(16)}`;
-}
-
 /**
- * This session's copies are DROPPED when the session changes (the workspace or its data changed), so one
- * workspace's remote file or held table never answers another's question. Used by the run path and by the
- * eager prefetch (owner batch 9), which must land in the SAME session the first run will use.
+ * A semantic ("the workspace or its data changed") session boundary. A new session never reads the
+ * previous one's tables: the held plan views go, and so does the resolved concept map — the new dataset's
+ * codes are its own, and a code this session has never seen must be resolved on THIS load.
  */
-async function adoptRemoteSession(remoteSession: string | null): Promise<void> {
-  if (remoteSourceSession === remoteSession) return;
-  await dropRemoteSourceTables();
+let sessionEpoch: string | null = null;
+
+async function adoptSession(session: string | null): Promise<void> {
+  if (session === sessionEpoch) return;
   await dropSessionViewTables();
-  remoteSourceSession = remoteSession;
-}
-
-/**
- * One load per declared file, shared by every caller that wants it (owner batch 9, 2026-12-05).
- *
- * The file is loaded when the workspace OPENS, by the app's own prefetch request, and the first node that
- * reads it arrives while that load may still be in flight. Without this map the run would download the same
- * 27 MB a second time (two `fetch`es, two verifications, two tables) — the duplicate load the owner's batch-7
- * doctrine forbids. A joiner awaits the SAME promise and reports the table as reused, because it did none of
- * the work.
- */
-const remoteSourceInflight = new Map<string, Promise<{ table: string; status: "materialised"; rows: number; origin: RemoteSourceOrigin; notes: string[] }>>();
-
-async function dropRemoteSourceTables(): Promise<void> {
-  if (remoteSourceTables.size === 0) return;
-  await initDuckDB();
-  for (const { table } of remoteSourceTables.values()) {
-    try {
-      await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${table.replace(/"/g, '""')}"`);
-    } catch (err) {
-      // A table we cannot drop is not silently forgotten: it is named, and the map forgets it anyway so
-      // the next run recreates it under the same name (CREATE OR REPLACE), never reads a stale copy.
-      console.warn(`[remote source] could not drop "${table}": ${err instanceof Error ? err.message : String(err)}`);
-    }
+  if (conceptTranslations !== null) {
+    conceptTranslations = null;
+    await initDuckDB();
+    await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${CONCEPT_MAP_TABLE}"`);
   }
-  remoteSourceTables.clear();
+  sessionEpoch = session;
 }
 
 /**
@@ -878,99 +850,35 @@ async function dropSessionViewTables(): Promise<void> {
 }
 
 /**
- * Hold one plan view as a plain TABLE for this session (owner, 2026-12-04 — the concept map was
- * deduplicated and supplement-merged by EVERY query, over 3.3M rows).
+ * Hold one plan view as a plain TABLE for this session (owner, 2026-12-04: a source View's FHIRPath
+ * flattening was repeated by EVERY query that read it).
  *
  * The table's content is the view's own SQL, run ONCE. `signature` covers that SQL plus every planned
- * dependency's (the reducer folds them in plan order), so a changed ViewDefinition, a new remote
- * release or a new dataset rebuilds rather than serving a stale answer — the same rule the SQL cache
- * obeys (a stale hit is a wrong answer, never a speed-up).
+ * dependency's (the reducer folds them in plan order), so a changed ViewDefinition or a new dataset
+ * rebuilds rather than serving a stale answer — the same rule the SQL cache obeys (a stale hit is a wrong
+ * answer, never a speed-up). Its cost is reported (`precomputed once in n s`): it is the reason the first
+ * run of a session is slower than every later one.
  */
-async function holdSessionView(
-  view: {
-    label: string;
-    sql: string;
-    signature: string;
-  },
-  context: { sources?: ComposeRemoteSource[] } = {},
-): Promise<{ status: "held" | "reused"; rows: number; ms?: number; source?: "rebuilt" | "cache"; notes?: string[] }> {
+async function holdSessionView(view: {
+  label: string;
+  sql: string;
+  signature: string;
+}): Promise<{ status: "held" | "reused"; rows: number; ms?: number }> {
   await initDuckDB();
   const held = sessionTableViewTables.get(view.label);
   if (held && held.signature === view.signature) return { status: "reused", rows: held.rows };
   const label = view.label.replace(/"/g, '""');
-
-  // ---- the BUILT-TABLE cache (owner batch 8, item C) ------------------------
-  // The compute, not the transfer, is the warm load's floor (batch 7: 14.5–16.3 s of the ~29 s is this
-  // table's FHIRPath flattening). So the bytes the engine produced are kept, and a later session that
-  // would compute the SAME answer (same signature, same dataset, same pins, same engine build, same
-  // cache version) rebuilds the table from them instead. Every input of the answer is in the key — see
-  // `shared/compose/tableCache.ts` — so a hit is the same table, and a damaged entry is a miss.
-  const identity: BuiltTableIdentity = {
-    label: view.label,
-    signature: view.signature,
-    dataset: datasetIdentity(),
-    sources: (context.sources ?? []).map((s) => ({ url: s.url, release: s.release, md5: s.md5 })),
-    engine: wheelTag(),
-  };
-  const gate = mayCacheBuiltTable(identity, { needsDataset: view.sql.includes(DATASET_TABLE) });
-  const notes: string[] = [];
   const started = performance.now();
-  if (gate.ok) {
-    const lookup = await loadBuiltTable(identity);
-    notes.push(...lookup.notes);
-    if (lookup.hit) {
-      const restored = await restoreBuiltTable(view.label, label, identity, lookup.entry);
-      if (restored.ok) {
-        const ms = Math.round(performance.now() - started);
-        sessionTableViewTables.set(view.label, { signature: view.signature, rows: restored.rows, ms });
-        return { status: "held", rows: restored.rows, ms, source: "cache", notes };
-      }
-      notes.push(...restored.notes);
-    }
-  } else {
-    notes.push(`not cached: ${gate.why}`);
-  }
-
-  // The build is ONE statement, and its cost is reported (`… precomputed once in 26.4 s`): it is the
-  // reason the first run of a session is slow and every later run of the same node is not.
   // A VIEW of the same name from an earlier run cannot coexist with a table — but a table this session
   // already holds under that name can (its signature changed, so it is rebuilt). Only ask the engine for
   // a view when we are not the owner of that name.
   if (!held) await runSqlOnDuckDBRaw(`DROP VIEW IF EXISTS "${label}"`);
   await runSqlOnDuckDBRaw(`CREATE OR REPLACE TABLE "${label}" AS ${view.sql}`);
   const rows = await countHeldTable(label);
-  const builtMs = Math.round(performance.now() - started);
-  // Offer the bytes to the cache — only when the build was expensive enough to be worth exporting (a
-  // cheap table would spend more on COPY than the rebuild it saves), and never silently: what the cache
-  // could not do rides the run's own line.
-  if (gate.ok && builtMs >= MIN_CACHEABLE_BUILD_MS) {
-    notes.push(...(await storeHeldTableBytes(identity, label, rows)));
-  }
   const ms = Math.round(performance.now() - started);
   sessionTableViewTables.set(view.label, { signature: view.signature, rows, ms });
-  return { status: "held", rows, ms, source: "rebuilt", notes };
+  return { status: "held", rows, ms };
 }
-
-/**
- * The dataset's identity for the built-table cache: the md5 of the exact JSON staged into `resources`.
- * Memoised by the string itself, so a new dataset always yields a new identity and never a stale one.
- */
-let stagedDatasetDigest: { source: string; md5: string } | null = null;
-
-function datasetIdentity(): string {
-  if (!stagedDataset) return "";
-  if (stagedDatasetDigest?.source !== stagedDataset) stagedDatasetDigest = { source: stagedDataset, md5: md5Text(stagedDataset) };
-  return stagedDatasetDigest.md5;
-}
-
-/**
- * A table cheaper than this to build is not worth exporting: `COPY … TO parquet` walks every row, so the
- * bytes cost O(rows) to produce and the cache would spend more time writing than the rebuild it saves.
- * Measured (batch 8, this tree): `dataset_conceptmap` 18.9–20.1 s for 108,690 rows (cached — the whole
- * point), `omop_conceptmap` 1.8–2.0 s for 3.3 M rows (cheap to rebuild, expensive to export: deliberately
- * left to batch 7's dedup, not cached), `drug_exposure__*` 0.0–0.5 s (not cached).
- */
-const MIN_CACHEABLE_BUILD_MS = 5000;
 
 /** The rows a held table has, counted the same way the build reports it. */
 async function countHeldTable(label: string): Promise<number> {
@@ -981,202 +889,58 @@ async function countHeldTable(label: string): Promise<number> {
   return Number(row?.n ?? 0);
 }
 
-async function dropEngineFileQuietly(name: string): Promise<void> {
-  try {
-    const handle = duckdbHandle();
-    if (handle?.db) await handle.db.dropFile(name);
-  } catch {
-    // The file is an engine-side scratch copy; failing to remove it wastes bytes, not correctness.
-  }
-}
-
 /**
- * Rebuild a held table from stored bytes: register the Parquet, `CREATE TABLE … AS SELECT * FROM
- * read_parquet(<registered>)`, then COUNT it and compare with the count the entry was stored with. A
- * mismatch drops both the table and the entry and returns `ok: false` — the caller computes it again, so a
- * cache can make a session faster but can never answer something else.
- */
-async function restoreBuiltTable(
-  displayLabel: string,
-  label: string,
-  identity: BuiltTableIdentity,
-  entry: { bytes: Uint8Array; rows: number },
-): Promise<{ ok: true; rows: number } | { ok: false; notes: string[] }> {
-  const handle = duckdbHandle();
-  if (!handle?.db) return { ok: false, notes: [`${displayLabel} could not be restored: the engine handle is gone`] };
-  const file = builtTableFileName(identity);
-  try {
-    await handle.db.registerFileBuffer(file, entry.bytes);
-  } catch (err) {
-    return { ok: false, notes: [`a cached build of ${displayLabel} could not be registered (${errorText(err)}); computing it again`] };
-  }
-  try {
-    await runSqlOnDuckDBRaw(`CREATE OR REPLACE TABLE "${label}" AS SELECT * FROM read_parquet('${file}')`);
-  } catch (err) {
-    await dropEngineFileQuietly(file);
-    await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${label}"`).catch(() => undefined);
-    return { ok: false, notes: [`a cached build of ${displayLabel} could not be rebuilt (${errorText(err)}); computing it again`] };
-  }
-  await dropEngineFileQuietly(file);
-  const rows = await countHeldTable(label);
-  if (rows !== entry.rows) {
-    await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${label}"`).catch(() => undefined);
-    return { ok: false, notes: await evictBuiltTable(identity, { why: rowCountMismatch(entry.rows, rows) }) };
-  }
-  return { ok: true, rows };
-}
-
-/** Export a freshly built table to Parquet and store its bytes (best effort, reported, never silent). */
-async function storeHeldTableBytes(identity: BuiltTableIdentity, label: string, rows: number): Promise<string[]> {
-  const handle = duckdbHandle();
-  if (!handle?.db) return [`${identity.label} was built but could not be cached (no engine handle); the next session computes it again`];
-  const file = builtTableFileName(identity);
-  try {
-    await runSqlOnDuckDBRaw(`COPY (SELECT * FROM "${label}") TO '${file}' (FORMAT PARQUET)`);
-  } catch (err) {
-    await dropEngineFileQuietly(file);
-    return [`${identity.label} was built but could not be exported for caching (${errorText(err)}); the next session computes it again`];
-  }
-  try {
-    const bytes: Uint8Array = await handle.db.copyFileToBuffer(file);
-    return await storeBuiltTable(identity, { bytes, rows, md5: md5Hex(bytes) });
-  } catch (err) {
-    return [`${identity.label} was built but could not be cached (${errorText(err)}); the next session computes it again`];
-  } finally {
-    await dropEngineFileQuietly(file);
-  }
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-/**
- * Materialise ONE declared remote file into a table, once per session.
+ * Materialise this dataset's concept-map translations into `concept_map_translations` (owner, 2026-12-05).
  *
- * The order is the point: our own `fetch` (streamed, so the pending run can say `Downloading … · 12.3 of
- * 27.0 MB`), the pin's size and md5 verified, the Cache API consulted/stored by url + release + md5, and
- * only then `registerFileBuffer` + `CREATE TABLE … AS SELECT * FROM read_parquet('<registered name>')`.
- * A file that is not the pinned one stops the run (typed failure, no table, no partial read) and DuckDB
- * is never given a URL for a declared source.
- */
-async function materialiseRemoteSource(
-  source: ComposeRemoteSource,
-  progress?: (text: string | null) => void,
-): Promise<{ table: string; status: "materialised" | "reused"; rows: number; origin: RemoteSourceOrigin; notes: string[] }> {
-  const key = `${source.url}|${source.release}|${source.md5}`;
-  const known = remoteSourceTables.get(key);
-  if (known) return { table: known.table, status: "reused", rows: known.rows, origin: known.origin, notes: known.notes };
-  // A load already in flight for this file (the workspace's own prefetch, usually) is JOINED, never
-  // repeated: one download, one verification, one table (owner batch 9). The joiner did no work, so it
-  // reports the table as reused.
-  const running = remoteSourceInflight.get(key);
-  if (running) return { ...(await running), status: "reused" };
-  const load = createRemoteSourceTable(source, progress);
-  remoteSourceInflight.set(key, load);
-  try {
-    return await load;
-  } finally {
-    remoteSourceInflight.delete(key);
-  }
-}
-
-/**
- * Download, verify, cache and load ONE declared remote file into this session's table. The bytes never reach
- * the engine as a URL: they are registered under a name of our choosing, read once into a table, and the
- * registered file is released (the table owns the data).
- */
-async function createRemoteSourceTable(
-  source: ComposeRemoteSource,
-  progress?: (text: string | null) => void,
-): Promise<{ table: string; status: "materialised"; rows: number; origin: RemoteSourceOrigin; notes: string[] }> {
-  const key = `${source.url}|${source.release}|${source.md5}`;
-  await initDuckDB();
-  const name = source.used_by[0] ?? source.url.split("/").pop() ?? "the remote source";
-  let loaded: Awaited<ReturnType<typeof loadRemoteSource>>;
-  try {
-    loaded = await loadRemoteSource(
-      { url: source.url, release: source.release, md5: source.md5, size_bytes: source.size_bytes },
-      { onProgress: (p) => progress?.(downloadingLine(name, p)) },
-    );
-  } finally {
-    // The line belongs to the transfer: once it is over (success or failure) the pending state is the
-    // spinner again, and a failure's sentence comes from the envelope, not from a stale byte count.
-    progress?.(null);
-  }
-  // A cache we could not use is visible, never a quiet extra download.
-  for (const note of loaded.notes) console.warn(`[remote source] ${note}`);
-  const db = duckdbHandle()?.db;
-  if (!db) throw new Error("the engine is not available, so the remote source could not be registered");
-  const table = remoteSourceTableName(source.url);
-  const file = `${table}.parquet`;
-  // The bytes are the engine's input: registered under a name of OUR choosing, read once into a table,
-  // and then released (the table owns the data; holding the file too would double 27 MB in wasm memory).
-  await db.registerFileBuffer(file, loaded.bytes);
-  try {
-    await runSqlOnDuckDBRaw(
-      `CREATE OR REPLACE TABLE "${table.replace(/"/g, '""')}" AS SELECT * FROM read_parquet('${file.replace(/'/g, "''")}')`,
-    );
-  } finally {
-    try {
-      await db.dropFile(file);
-    } catch (err) {
-      // Not fatal — the table is built — but a file we cannot release is named, not forgotten.
-      console.warn(`[remote source] could not release "${file}" from the engine: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  const counted = (await runSqlOnDuckDBRaw(`SELECT count(*) AS n FROM "${table.replace(/"/g, '""')}"`)) as {
-    toArray: () => Promise<Array<{ n: unknown }>>;
-  };
-  const [row] = await counted.toArray();
-  const rows = Number(row?.n ?? source.row_count);
-  remoteSourceTables.set(key, { table, rows, origin: loaded.origin, notes: loaded.notes });
-  return { table, status: "materialised", rows, origin: loaded.origin, notes: loaded.notes };
-}
-
-/**
- * The workspace's declared remote files, loaded ONCE when it OPENS (owner batch 9, 2026-12-05: "load
- * declared remote sources when an example/workspace opens, not on the first node that reads them").
+ * The map used to be a 27 MB Parquet file the browser downloaded and every OMOP Query joined; it is now
+ * the terminology server's answer for the codes THIS data carries: collected at load, translated in
+ * batches of 500, and stored as `(source_system, source_code, concept_id)`.
  *
- * It is the SAME work a run does when it reaches a declared file — download, verify against the pin, cache,
- * create the session's table — and it lands in the SAME session (`adoptRemoteSession`), so the first node that
- * reads the file finds the table and reports it `reused`. The line the app shows while this happens is the
- * transfer's own progress (`Downloading omop_conceptmap · 12.3 of 27.0 MB`), and each file's measured cost
- * travels back so the app can say what the load cost (`precomputed once in n s`).
+ * One resolution per dataset, structurally:
+ *   - a cache hit inside `resolveConceptTranslations` issues ZERO requests (an unchanged dataset costs
+ *     nothing on a reload, and a changed one asks for its own code set — the owner's requirement);
+ *   - a call that arrives while a resolution is IN FLIGHT joins it and reports nothing;
+ *   - a call whose dataset is already resolved answers immediately, so the count is reported ONCE, by
+ *     the resolution that did the work, never by the runs that merely read the table afterwards.
+ *
+ * A failure to translate is a THROW — the run stops naming the node and the operation. A partial map is
+ * never written: every statement (drop, create, inserts) runs only after the whole code set resolved.
  */
-async function prefetchRemoteSources(
-  sources: ComposeRemoteSource[],
-  remoteSession: string | null,
-  progress?: (text: string | null) => void,
-): Promise<RemoteSourceReport[]> {
-  await adoptRemoteSession(remoteSession);
-  const report: RemoteSourceReport[] = [];
-  for (const source of sources) {
-    const started = performance.now();
-    let held: Awaited<ReturnType<typeof materialiseRemoteSource>>;
-    try {
-      held = await materialiseRemoteSource(source, progress);
-    } catch (err) {
-      // Louder than a run's failure could be: this one happens with no run to attach it to, so the app must
-      // say WHICH file failed and why. Nothing is retried silently and no table is left half-built.
-      const who = source.used_by.length > 0 ? source.used_by.join(", ") : source.url;
-      throw new Error(`${who} could not be loaded when the workspace opened: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    const ms = held.status === "materialised" ? Math.round(performance.now() - started) : undefined;
-    report.push({
-      url: source.url,
-      table: held.table,
-      status: held.status,
-      origin: held.origin,
-      note: held.notes.length > 0 ? held.notes.join("; ") : undefined,
-      release: source.release,
-      size_bytes: source.size_bytes,
-      rows: held.rows,
-      labels: source.used_by,
-      ms,
+async function ensureConceptTranslations(input: {
+  source: ComposeConceptSource;
+  codes: ConceptCode[];
+  datasetKey: string;
+  session: string | null;
+  progress?: (progress: { done: number; total: number }) => void;
+}): Promise<{ report?: ConceptTranslationReport } | undefined> {
+  const key = md5Text(
+    `${input.session ?? ""}|${input.datasetKey}|${input.source.endpoint}|${input.source.release}|` +
+      input.codes.map((code) => `${code.system}|${code.code}`).join("\n"),
+  );
+  if (conceptTranslations?.key === key) return undefined;
+  if (conceptTranslationsInflight?.key === key) {
+    await conceptTranslationsInflight.promise;
+    return undefined;
+  }
+  const promise = (async (): Promise<{ report?: ConceptTranslationReport }> => {
+    await initDuckDB();
+    const resolved = await resolveConceptTranslations(input.source, input.codes, input.datasetKey, {
+      onProgress: (done, total) => input.progress?.({ done, total }),
     });
+    // A cache we could not use is visible, never a quiet extra request.
+    for (const note of resolved.notes) console.warn(`[concept map] ${note}`);
+    for (const statement of conceptTranslationStatements(resolved.report, resolved.translations)) {
+      await runSqlOnDuckDBRaw(statement);
+    }
+    conceptTranslations = { key, report: resolved.report };
+    return { report: resolved.report };
+  })();
+  conceptTranslationsInflight = { key, promise };
+  try {
+    return await promise;
+  } finally {
+    if (conceptTranslationsInflight?.key === key) conceptTranslationsInflight = null;
   }
-  return report;
 }
 
 /**
@@ -1203,6 +967,7 @@ async function composeAndRun(
   target: NodeTarget,
   dataset: DatasetSpec | null = null,
   remoteSession: string | null = null,
+  concepts: ComposeConceptsInput | null = null,
   reportProgress?: ReportProgress,
 ): Promise<ComposeSqlQueryResult> {
   // The failure envelope names the node that could not run, like a successful one does:
@@ -1245,7 +1010,7 @@ async function composeAndRun(
 
   await waitForBoot();
   // A DIFFERENT session (the workspace or its data changed) never reads the previous one's copies.
-  await adoptRemoteSession(remoteSession);
+  await adoptSession(remoteSession);
   const provenance = requested.provenance;
   // An evaluation's provenance means its reports are the array it produced
   // (readMeasureReportsRequest); nothing is staged when none is needed.
@@ -1295,11 +1060,22 @@ async function composeAndRun(
         detail: `lint:${w.code}`,
         location: { start_line: w.line, start_column: 0, end_line: w.line },
       }) as unknown as ComposeSqlQueryResult["diagnostics"][number],
-    // A declared remote file is downloaded by US (verified against its pin), cached, and read ONCE per
-    // session from a table; the run's SQL names that table (owner, 2026-12-04 / 2026-12-05). The report
-    // says which run read it and whether the bytes came from the network or the browser cache
-    // (`envelope.sources` → "How this ran"), and the transfer's progress rides `reportProgress`.
-    remote: { declared: doc.sources ?? [], materialise: (source) => materialiseRemoteSource(source, reportProgress) },
+    // The concept map is the terminology server's translation of THIS dataset's codes, materialised once as
+    // `concept_map_translations` (owner, 2026-12-05). A node whose SQL reads it therefore answers from a
+    // TABLE; the run guarantees it exists and reports the resolution it performed (once — the load usually
+    // did it already), and a failure stops the run naming the node and the operation.
+    translations: doc.source
+      ? {
+          ensure: () =>
+            ensureConceptTranslations({
+              source: doc.source!,
+              codes: concepts?.codes ?? [],
+              datasetKey: concepts?.dataset_key ?? "",
+              session: remoteSession,
+              progress: (p) => reportProgress?.(`Translating concepts · ${p.done} of ${p.total}`),
+            }),
+        }
+      : undefined,
     // The session-stable dependencies (a source View over the loaded data, the deduplicated concept map)
     // are held as tables once and read as tables by every later run. A view that reads the session's
     // MeasureReports is NEVER held: those change without a session change.
@@ -1309,7 +1085,7 @@ async function composeAndRun(
       //  - a label the app's own tables own ("resources", the reports table, a remote copy) is never held: the
       //    plan's own CREATE has to be the thing that refuses that name, loudly, as it always did.
       reusable: (view) => !view.sql.includes(COMPOSE_REPORTS_TABLE) && !APP_OWNED_TABLES.has(view.label),
-      hold: (view) => holdSessionView(view, { sources: doc.sources ?? [] }),
+      hold: (view) => holdSessionView(view),
       held: () => [...sessionTableViewTables.keys()],
       release: releaseSessionView,
     },

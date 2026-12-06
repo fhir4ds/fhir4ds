@@ -1,13 +1,13 @@
 /**
  * The "Analytics on FHIR Demo" workspace (owner batch 4, release 0.0.28): ONE bundled example holding
  * the CMS125 workspace (its 10 libraries, its Measure, its 32 value sets, its 66 test cases) AND every
- * OMOP CDM table the fhir4ds mapping produces (13 Views + 10 Queries, `omop_conceptmap` among them,
+ * OMOP CDM table the fhir4ds mapping produces (13 Views + 10 Queries, `athena_concept_map` among them,
  * reading the pinned terminology-server map) — over the CMS125 test data the package already carries.
  * Nothing is fetched: unlike `omop-workspace` this example declares no `remoteData`.
  *
  * It carries NO `dataset_conceptmap` View and its map has no dataset supplement (owner batch 5,
  * 2026-12-05): the CMS125 package holds no ConceptMap resource, so that View could only ever answer 0
- * rows, and it read as if the concept ids depended on it. The map is `omop_conceptmap` in the QUERIES
+ * rows, and it read as if the concept ids depended on it. The map is `athena_concept_map` in the QUERIES
  * group: the pinned AthenA file plus the FHIR-vocabulary anchors, so the concept-id columns populate.
  *
  * What these journeys promise, in the owner's words:
@@ -26,10 +26,10 @@
  */
 
 import { expect, test, type Page } from "@playwright/test";
+import { relayTranslations } from "./translateRelay";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { relayTerminologyMap } from "./terminologyServer";
 
 const STEP_TIMEOUT = 240_000;
 const EXAMPLE = "analytics-on-fhir-demo";
@@ -39,6 +39,8 @@ const DEFAULT_NODE = "MeasureReportPopulations";
 const DEFAULT_ROWS = 66;
 /** A node's result pages at the app's own page size (RESULT_PAGE_SIZE), so the table shows this many. */
 const PAGE_ROWS = 10;
+/** The map node's own answer for the CMS125 data: 59 codes + 7 anchors − 5 anchored duplicates. */
+const MAP_ROWS = 61;
 /**
  * Row counts per OMOP table on the CMS125 test data (measured 2026-12-04 in chromium through the relay;
  * the zeros are honest answers, not errors — each says why in the results area).
@@ -80,14 +82,21 @@ const OMOP_QUERIES = [
   "measurement",
   "observation",
   "death",
-  "omop_conceptmap",
+  "athena_concept_map",
 ];
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../../..");
 const PIN = JSON.parse(
   readFileSync(path.join(REPO_ROOT, "web/viewing-room/scripts/omop_concept_map_pin.json"), "utf8"),
-) as { file_url: string; release: string };
+) as { descriptor_url: string; release: string };
+/** Can this environment reach the terminology server the demo's concept map is translated by? */
+async function terminologyReachable(page: Page): Promise<boolean> {
+  return page.request
+    .get(PIN.descriptor_url, { timeout: 30_000 })
+    .then((r) => r.ok())
+    .catch(() => false);
+}
 
 const note = (page: Page) => page.getByTestId("status-note");
 const status = (page: Page) => page.getByTestId("compose-status");
@@ -102,6 +111,8 @@ async function openDrawer(page: Page, section: string): Promise<void> {
 
 async function openExample(page: Page, url = `/?example=${EXAMPLE}`): Promise<void> {
   test.setTimeout(900_000);
+  // Nothing is installed on an allow-listed port (3000); on another port set CONCEPT_MAP_RELAY=1.
+  await relayTranslations(page);
   await page.goto(url);
   await page.waitForSelector(".version-badge", { timeout: 240_000 });
   await expect(note(page)).toContainText(`loaded example ${EXAMPLE}`, { timeout: 300_000 });
@@ -177,15 +188,14 @@ test("a zero-row OMOP table says WHY it has no rows on this data", async ({ page
 
 });
 
-test("an OMOP table over the CMS125 data answers rows (the concept map from the pinned server)", async ({ page }) => {
-  const mapReachable = await page
-    .request.get(PIN.file_url, { headers: { Range: "bytes=0-0" }, timeout: 30_000 })
-    .then((r) => r.ok() || r.status() === 206)
-    .catch(() => false);
-  test.skip(!mapReachable, `terminology server unreachable: ${PIN.file_url} did not answer`);
-  await relayTerminologyMap(page);
+test("an OMOP table over the CMS125 data answers rows (the map translated for THIS data)", async ({ page }) => {
+  test.skip(!(await terminologyReachable(page)), `terminology server unreachable: ${PIN.descriptor_url} did not answer`);
   await openExample(page);
   await expect(line(page)).toContainText("ran", { timeout: STEP_TIMEOUT });
+  // The load translated the 206 resources' codes ONCE, from the terminology server.
+  await expect(page.getByTestId("concept-translation-report")).toHaveText(/^Translated \d+ of \d+ codes; \d+ could not be mapped$/, {
+    timeout: STEP_TIMEOUT,
+  });
   await openDrawer(page, "views");
   await row(page, "query", "person").click();
   await expect(status(page)).toHaveAttribute("data-target", "person", { timeout: STEP_TIMEOUT });
@@ -193,10 +203,11 @@ test("an OMOP table over the CMS125 data answers rows (the concept map from the 
   await expect(tableRows(page)).toHaveCount(PAGE_ROWS, { timeout: STEP_TIMEOUT });
   await expect(page.getByTestId("output-table-range")).toHaveText(`1–${PAGE_ROWS} of ${OMOP_ROWS.person}`);
 
-  // The map Query itself reads the PINNED release, and says the result was capped (3.3 M rows).
-  await row(page, "query", "omop_conceptmap").click();
-  await expect(status(page)).toHaveAttribute("data-target", "omop_conceptmap", { timeout: STEP_TIMEOUT });
-  await expect(page.getByTestId("compose-notice")).toContainText("rows_truncated", { timeout: STEP_TIMEOUT });
+  // The map node itself: the translated codes plus the anchors, small enough to page whole (no cap).
+  await row(page, "query", "athena_concept_map").click();
+  await expect(status(page)).toHaveAttribute("data-target", "athena_concept_map", { timeout: STEP_TIMEOUT });
+  await expect(line(page)).toContainText(`Query athena_concept_map · ${MAP_ROWS} rows · ran`, { timeout: STEP_TIMEOUT });
+  await expect(page.getByTestId("compose-notice")).toHaveCount(0);
 });
 
 /**
@@ -204,18 +215,13 @@ test("an OMOP table over the CMS125 data answers rows (the concept map from the 
  * of the concept id columns populate in the queries."
  *
  * The concept ids DO populate, and they populate from the ONE concept-map node this canvas has:
- * `omop_conceptmap` in the Queries group — the pinned AthenA map plus the FHIR-vocabulary anchors
- * (gender, encounter class, condition category) that no AthenA source-code map can express. The CMS125
- * package holds no ConceptMap resource, so the canvas ships no `dataset_conceptmap` View at all (it could
- * only ever answer 0 rows) and the map carries no dataset supplement.
+ * `athena_concept_map` in the Queries group — the terminology server's translation of this data's own
+ * codes plus the FHIR-vocabulary anchors (gender, encounter class, condition category) that no Athena
+ * source-code map can express. The CMS125 package holds no ConceptMap resource and ships no
+ * `dataset_conceptmap` View at all, and the map carries no dataset supplement: it never needed one.
  */
 test("the concept ids populate from the one concept map — person, encounter class and condition category", async ({ page }) => {
-  const mapReachable = await page
-    .request.get(PIN.file_url, { headers: { Range: "bytes=0-0" }, timeout: 30_000 })
-    .then((r) => r.ok() || r.status() === 206)
-    .catch(() => false);
-  test.skip(!mapReachable, `terminology server unreachable: ${PIN.file_url} did not answer`);
-  await relayTerminologyMap(page);
+  test.skip(!(await terminologyReachable(page)), `terminology server unreachable: ${PIN.descriptor_url} did not answer`);
   await openExample(page);
   await expect(line(page)).toContainText("ran", { timeout: STEP_TIMEOUT });
   await openDrawer(page, "views");
@@ -268,16 +274,15 @@ test("the concept ids populate from the one concept map — person, encounter cl
   }
 
   // A map-joined table that answers 0 rows never blames the ConceptMap it does not need (owner batch 5,
-  // 2026-12-05): the concept map is the server-backed QUERY, so `measurement` reports what it READ, not a
+  // 2026-12-05): the concept map is the resolved TABLE, so `measurement` reports what it READ, not a
   // missing resource a dataset supplement would have provided.
   expect(await runNode("measurement")).toBe("ok");
   await expect(line(page)).toContainText("Query measurement · 0 rows · ran", { timeout: STEP_TIMEOUT });
   const measurementReason = page.getByTestId("empty-result-reason");
   await expect(measurementReason).toHaveText("No matching rows.", { timeout: STEP_TIMEOUT });
 
-  // And the map itself is the only concept-map node: the QUERY, with the whole result paged.
+  // And the map itself is the only concept-map node: the QUERY over the resolved table.
   await expect(row(page, "view", "dataset_conceptmap")).toHaveCount(0);
-  await row(page, "query", "omop_conceptmap").click();
-  await expect(status(page)).toHaveAttribute("data-target", "omop_conceptmap", { timeout: STEP_TIMEOUT });
-  await expect(page.getByTestId("output-table-range")).toHaveText("1–10 of 5,000", { timeout: STEP_TIMEOUT });
+  expect(await runNode("athena_concept_map")).toBe("ok");
+  await expect(page.getByTestId("output-table-range")).toHaveText(`1–${PAGE_ROWS} of ${MAP_ROWS}`, { timeout: STEP_TIMEOUT });
 });

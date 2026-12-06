@@ -1,64 +1,46 @@
 /**
- * The OMOP example (2026-12-04, owner: "can we add all of the omop views/queries (and athena data) into
- * cql cleanroom making one of the omop tables the default?").
+ * The OMOP example over the terminology server's TRANSLATED concept map (owner, 2026-12-05).
  *
- * One example holds the WHOLE OMOP mapping — every ViewDefinition of the wheel source and every SQLQuery
- * the manifest names — as the Views and Queries of the workspace's one canvas. It opens on `drug_exposure`
- * (its `activeNode`).
+ * The 27 MB Athena Parquet file is gone. The map is now the terminology server's answer for the codes THIS
+ * data carries: the app collects them at load, translates them in batches of 500
+ * (`ConceptMap/$translate`), and materialises `concept_map_translations` — which the `athena_concept_map`
+ * Query reads. So these journeys assert the opposite of what they used to:
  *
- * WHERE THE DATA COMES FROM — this is the point of these tests:
+ *  - a cold load issues TRANSLATION requests (one per 500 codes) and NO Parquet request at all;
+ *  - the count is reported ONCE (`Translated N of M codes; K could not be mapped`), during the load;
+ *  - an unchanged dataset issues ZERO requests on a reload (the result is cached by dataset + release +
+ *    code set);
+ *  - a code the server has no correspondence for answers concept id 0 — counted, never hidden;
+ *  - a node's SQL tab shows EXACTLY ONE statement: what ran. No header, no `Executed | Authored` toggle,
+ *    no URL anywhere.
  *
- *  - the FHIR resources are NOT in the app bundle (owner, 2026-12-04: "we want it to work like the viewing
- *    room and get the data from the hf repo … we can't bundle the data in the wasm because it will be on our
- *    site"). The example declares the SAME three NDJSON files the viewing room's OMOP samples read, from the
- *    public `fhir4ds/omop-demo` Hugging Face dataset, and the app fetches them at load time (~10 MB);
- *  - the concept map is the terminology demo server's (R23), never bundled.
- *
- * The demo server's allow-list is fhir4ds.com, localhost:3000 and the dev ports 5177 / 5190 / 5191 — not
- * whatever port a session runs on. On any other port the engine's read of the map is answered 403, so
- * `omop_conceptmap` fails with a notice naming the node and the URL (the last test here). To measure ROWS,
- * run with `R23_RELAY_PARQUET=1`: `tests/e2e/terminologyServer.ts` then answers the engine's requests to the
- * pinned file from the harness's own client (no Origin), which exercises httpfs, the range reads and the app
- * but NOT the server's origin policy.
- *
- * The Hugging Face fetch is REAL here (no relay, no mock). If this environment cannot reach it, the data
- * tests SKIP with that exact reason — the fetch/parse logic is covered either way by
- * `tests/unit/remoteDataset.test.ts` (small mocked bodies: order, de-duplication, conflicts, a URL that
- * fails naming the URL, an unparsable line naming the file and line).
+ * The terminology demo server answers only origins on its allow-list (fhir4ds.com and the loopback ports
+ * 3000 / 5177 / 5190 / 5191). These journeys therefore run on **port 3000** (a temporary Playwright config
+ * with baseURL 3000), so the REAL origin policy is exercised — there is no relay, and a 403 would be a
+ * failure here rather than something a harness papered over.
  */
-
 import { expect, test, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { relayTerminologyMap } from "./terminologyServer";
-import { REMOTE_SOURCE_CACHE, remoteSourceCacheKey } from "../../../shared/compose/remoteSource";
-import { serveSlowParquet, type SlowParquet } from "./slowParquetServer";
+import { relayTranslations } from "./translateRelay";
 
 const STEP_TIMEOUT = 240_000;
 const EXAMPLE = "omop-workspace";
 const DEFAULT_NODE = "drug_exposure";
 
-/** The rows the dataset the example declares answers (measured 2026-12-04 against HF `main`, 2772 resources). */
+/**
+ * The rows the dataset the example declares answers (measured 2026-12-06 against HF `main`, 2,770
+ * resources after the ConceptMaps are dropped: the same 2,823 lines it always had, minus 3 ConceptMaps,
+ * de-duplicated by (resourceType, id)).
+ */
 const ROWS: Record<string, number> = { drug_exposure: 1461, person: 25, visit_occurrence: 1284, condition_occurrence: 0 };
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(HERE, "../../../..");
-const PIN = JSON.parse(
-  readFileSync(path.join(REPO_ROOT, "web/viewing-room/scripts/omop_concept_map_pin.json"), "utf8"),
-) as { file_url: string; release: string; md5: string; size_bytes: number };
-
-/** The cache the app's remote sources live in, and the key it uses — imported, never re-spelled here. */
-const SOURCE_CACHE_NAME = REMOTE_SOURCE_CACHE;
-const SOURCE_CACHE_KEY = remoteSourceCacheKey({ url: PIN.file_url, release: PIN.release, md5: PIN.md5, size_bytes: PIN.size_bytes });
-
+/** The map node's own answer: 79 codes the data carries + 7 FHIR-vocabulary anchors − 5 anchored duplicates. */
+const MAP_ROWS = 81;
 /** The three data files the example declares (the viewing room's own names). */
 const DATA_FILES = ["patient-resources.ndjson", "encounter-resources.ndjson", "medication-resources.ndjson"];
-const DATA_URLS = DATA_FILES.map(
-  (name) => `https://huggingface.co/datasets/fhir4ds/omop-demo/resolve/main/${name}`,
-);
+const DATA_URLS = DATA_FILES.map((name) => `https://huggingface.co/datasets/fhir4ds/omop-demo/resolve/main/${name}`);
+const TRANSLATE_URL = "**/fhir";
 
 const row = (page: Page, kind: "view" | "query", label: string) => page.getByTestId(`sqlquery-tab-${kind}-${label}`);
+
 const status = (page: Page) => page.getByTestId("compose-status");
 const line = (page: Page) => page.getByTestId("compose-status-line");
 const tableRows = (page: Page) => page.getByTestId("output-table").locator("tbody tr");
@@ -94,6 +76,8 @@ async function hfReachable(page: Page): Promise<boolean> {
 /** Load the example and wait for the canvas to open on its default node. */
 async function openExample(page: Page, url = `/?example=${EXAMPLE}`): Promise<void> {
   test.setTimeout(900_000);
+  // Nothing is installed on an allow-listed port (3000); on another port set CONCEPT_MAP_RELAY=1.
+  await relayTranslations(page);
   await page.goto(url);
   await page.waitForSelector(".version-badge", { timeout: 240_000 });
   await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: 300_000 });
@@ -124,21 +108,182 @@ async function runNode(page: Page, kind: "view" | "query", label: string): Promi
   return settled(page, label);
 }
 
+/** Every `$translate` request the page makes, from now on — the operation, counted at the browser. */
+function countTranslations(page: Page): { requests: () => number } {
+  let count = 0;
+  page.on("request", (request) => {
+    if (request.method() !== "POST" || !request.url().includes("/fhir")) return;
+    const body = request.postData() ?? "";
+    if (body.includes("ConceptMap/$translate")) count += 1;
+  });
+  return { requests: () => count };
+}
+
+/** Every Parquet request the page makes — there must never be one again. */
+function countParquet(page: Page): { requests: () => number } {
+  let count = 0;
+  page.on("request", (request) => {
+    if (request.url().includes(".parquet")) count += 1;
+  });
+  return { requests: () => count };
+}
+
+test("a cold load translates this data's codes in ONE batch request, reads NO parquet, and says the count once", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
+  const translations = countTranslations(page);
+  const parquet = countParquet(page);
+
+  await openExample(page);
+
+  // The ONE line, in the app's status bar (a notice during the load, never above a node's results). It is
+  // the signal that the resolution LANDED: the load's own note is set before the resolution starts, so a
+  // count read at that moment would be a race (measured: 0 requests one instant, 1 the next).
+  const report = page.getByTestId("concept-translation-report");
+  await expect(report).toBeVisible({ timeout: STEP_TIMEOUT });
+  await expect(report).toHaveText(/^Translated 71 of 79 codes; 8 could not be mapped$/, { timeout: STEP_TIMEOUT });
+
+  // 79 distinct codes the data carries, one batch of 500. The map is never downloaded.
+  expect(translations.requests(), "the load did not translate the dataset's codes").toBe(1);
+  expect(parquet.requests(), "something still reads a Parquet map").toBe(0);
+  // …and it is NOT repeated over the results.
+  await expect(page.getByTestId("compose-notice")).toHaveCount(0);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
+});
+
+test("a reload of the same dataset issues ZERO translation requests and answers the same rows", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
+  // One context, two loads: the Cache API holds the resolved code set across the reload.
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
+
+  const translations = countTranslations(page);
+  const parquet = countParquet(page);
+  await openExample(page);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  await expectResultRows(page, ROWS[DEFAULT_NODE]);
+  // The promise: the code set is CACHED, so the reload asks the server NOTHING and downloads nothing.
+  expect(translations.requests(), "a warm load asked the server again").toBe(0);
+  expect(parquet.requests()).toBe(0);
+  // The page did resolve the map again (a reloaded page has a new engine), from the cache — same answer,
+  // and the count is stated once for THAT resolution, in the status bar.
+  await expect(page.getByTestId("concept-translation-report")).toHaveText(/^Translated 71 of 79 codes; 8 could not be mapped$/);
+});
+
+test("the map node answers from the resolved table: vocabulary names, concept ids, and the anchors", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
+  await openExample(page);
+  expect(await runNode(page, "query", "athena_concept_map")).toBe("ok");
+  await expectResultRows(page, MAP_ROWS);
+  // The rows are the data's codes (RxNorm / CVX / SNOMED) plus the FHIR-vocabulary anchors.
+  const cells = await page.getByTestId("output-table").locator("tbody tr").first().innerText();
+  expect(cells).toMatch(/RxNorm|CVX|SNOMED|administrative-gender|v3-ActCode|condition-category/);
+  // The SQL names the TABLE and nothing else: no URL, no read_parquet, no dependency on a dataset map.
+  await page.getByTestId("console-tab-sql").click();
+  const sql = await page.getByTestId("sql-view").innerText();
+  expect(sql).toContain('"concept_map_translations"');
+  expect(sql).not.toContain("read_parquet");
+  // The systems it names ARE URIs (that is what a code system looks like); what must never appear is a
+  // FILE — the server's Parquet URL went with the download.
+  expect(sql).not.toContain(".parquet");
+  expect(sql).not.toContain("fhir4ds-terminology-demo-server");
+});
+
+test("a code the server has no correspondence for answers concept id 0 — counted, and never silently dropped", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
+  await openExample(page);
+  // The report counted them: 8 of this data's 79 codes. The server refuses every v3-ActCode,
+  // administrative-gender and dose-rate-type code; the anchors answer the 5 that have an OMOP standard
+  // concept, so 3 stay unmapped (v3-ActCode HH + VR, dose-rate-type 'ordered').
+  await expect(page.getByTestId("concept-translation-report")).toHaveText(/8 could not be mapped/, { timeout: STEP_TIMEOUT });
+  expect(await runNode(page, "query", "athena_concept_map")).toBe("ok");
+  await expectResultRows(page, MAP_ROWS);
+  // The map holds those codes WITH concept id 0 — an answer ("no concept"), not a missing row. Walked over
+  // every page: the rows are not sorted, so page 1 alone is not evidence.
+  const zeros = await conceptIdZeros(page);
+  expect(zeros, "the map has no row for a code the server refused").toBeGreaterThan(0);
+});
+
+/** How many `concept_id` cells of the current result read exactly `0`, across EVERY page. */
+async function conceptIdZeros(page: Page): Promise<number> {
+  const columnOf = async () =>
+    page.evaluate(() => {
+      const table = document.querySelector('[data-testid="output-table"]');
+      if (!table) return -1;
+      const headers = Array.from(table.querySelectorAll("thead th")).map((th) => th.textContent ?? "");
+      return headers.indexOf("concept_id");
+    });
+  const at = await columnOf();
+  if (at < 0) return 0;
+  const countZeros = async () =>
+    page.evaluate((index) => {
+      const table = document.querySelector('[data-testid="output-table"]')!;
+      return Array.from(table.querySelectorAll("tbody tr")).filter(
+        (tr) => (tr.querySelectorAll("td")[index]?.textContent ?? "").trim() === "0",
+      ).length;
+    }, at);
+  let total = await countZeros();
+  for (let guard = 0; guard < 40; guard += 1) {
+    const next = page.getByTestId("output-table-next");
+    if ((await next.count()) === 0 || (await next.isDisabled())) break;
+    await next.click();
+    total += await countZeros();
+  }
+  return total;
+}
+
+test("without the terminology server the concept map fails BY NAME — there is no fallback to 0", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
+  // The server is unreachable from the first request on: the resolution cannot answer, and the app says
+  // which operation and which endpoint — never a table of zeros that reads like a mapped dataset.
+  await page.route(TRANSLATE_URL, (route) => route.abort("connectionrefused"));
+  await page.goto(`/?example=${EXAMPLE}`);
+  await page.waitForSelector(".version-badge", { timeout: 240_000 });
+  const failure = page.getByTestId("concept-translation-error");
+  await expect(failure).toBeVisible({ timeout: STEP_TIMEOUT });
+  await expect(failure).toContainText("ConceptMap/$translate");
+  await expect(failure).toContainText("fhir4ds-terminology-demo-server.hf.space");
+  // A node that reads the map stops rather than answering without one.
+  expect(await settled(page, DEFAULT_NODE)).toBe("failed");
+  await expect(page.getByTestId("compose-notice")).toContainText("concept_map_translations");
+});
+
+test("a map-reading node's steady-state run is fast: it reads a resolved table, it does not rebuild a map", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
+  await openExample(page);
+  test.setTimeout(900_000);
+  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
+  for (const label of ["person", "visit_occurrence", "drug_exposure"]) {
+    expect(await runNode(page, "query", label)).toBe("ok");
+    // The engine's own figure, from the run's statistics: `ran 0.2 s`. Measured 0.1–0.4 s on this host;
+    // 5 s leaves ~12x headroom for a slower runner while a rebuilt map would be 20–30 s.
+    const shown = (await line(page).innerText()).match(/ran ([\d.]+) s/);
+    expect(shown, `${label}: no engine time on the line`).not.toBeNull();
+    expect(Number(shown![1]), `${label} took ${shown![1]} s`).toBeLessThan(5);
+  }
+});
+
 test("the OMOP example fetches its data, opens on drug_exposure, and every table is a View or a Query", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
-  await relayTerminologyMap(page);
   await openExample(page);
 
   // The data came over the network: the three declared files, and NO resource rode in the package.
   const note = (await page.getByTestId("status-note").textContent()) ?? "";
   expect(note).toContain("from 3 data files");
 
-  // The canvas is the workspace's one set of Views and Queries: 14 Views and 10 Queries, listed flat.
+  // The canvas is the workspace's one set of Views and Queries: 13 Views and 10 Queries, listed flat. The
+  // ConceptMap View is GONE — the map is the resolved table, not a flattening of the data's ConceptMaps.
   const nodes = page.locator('[role="option"][data-testid^="sqlquery-tab-"]');
-  await expect(nodes).toHaveCount(24);
+  await expect(nodes).toHaveCount(23);
   for (const label of [
-    "dataset_conceptmap",
     "person_source",
     "visit_occurrence_source",
     "condition_occurrence_source",
@@ -165,10 +310,13 @@ test("the OMOP example fetches its data, opens on drug_exposure, and every table
     "measurement",
     "observation",
     "death",
-    "omop_conceptmap",
+    "athena_concept_map",
   ]) {
     await expect(row(page, "query", label)).toBeVisible();
   }
+  // Neither the retired View nor a dataset ConceptMap node exists any more.
+  await expect(row(page, "view", "dataset_conceptmap")).toHaveCount(0);
+  await expect(row(page, "query", "omop_conceptmap")).toHaveCount(0);
 
   // The default node is the example's own `activeNode` — drug_exposure — and it is what ran.
   await expect(row(page, "query", DEFAULT_NODE)).toHaveAttribute("aria-selected", "true");
@@ -190,13 +338,34 @@ test("the OMOP example fetches its data, opens on drug_exposure, and every table
   );
   // Paging does not re-run anything: the same run's statistics are still there, in the same footer.
   await expect(footer.getByTestId("compose-status-line")).toHaveText(
-    new RegExp(`^Query ${DEFAULT_NODE} · ${ROWS[DEFAULT_NODE]} rows · ran \\d+(\\.\\d)? s$`),
+    new RegExp(`^Query ${DEFAULT_NODE} · ${ROWS[DEFAULT_NODE]} rows · ran`),
   );
-  await page.getByTestId("output-table-first").click();
+});
 
-  // A clean load says nothing and shows ONE settled result: no notice block, no engine diagnostic.
-  await expect(page.getByTestId("compose-notice")).toHaveCount(0);
-  await expect(page.getByTestId("console-error")).toHaveCount(0);
+test("the SQL tab shows EXACTLY ONE statement — what ran — with no header, no toggle and no URL", async ({ page }) => {
+  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
+  await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
+  await openExample(page);
+  expect(await runNode(page, "query", DEFAULT_NODE)).toBe("ok");
+  await page.getByTestId("console-tab-sql").click();
+  const view = page.getByTestId("sql-view");
+  await expect(view).toBeVisible({ timeout: STEP_TIMEOUT });
+  const sql = await view.innerText();
+
+  // ONE statement: no `① Generated` block above it, no `③ Executed` marker, no authored/executed pair.
+  expect(sql).not.toContain("-- ① Generated");
+  expect(sql).not.toContain("-- ③ Executed");
+  expect(sql).not.toContain("read_parquet");
+  expect(sql).not.toMatch(/https?:\/\/\S+\.parquet/);
+  // The statement is the node's own: it joins the resolved map table by name and filters its systems.
+  expect(sql).toContain('"athena_concept_map"');
+  expect(sql).toContain("source_system IN (");
+
+  // No toggle, and no provenance header over the statement.
+  await expect(page.getByTestId("sql-view-forms")).toHaveCount(0);
+  await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
+  // "How this ran" is still the plan's detail, under the statement.
+  await expect(page.getByTestId("compose-how-it-ran")).toBeVisible();
 });
 
 test("the example's data files are read ONCE per load, and a node run reads nothing again", async ({ page }) => {
@@ -205,7 +374,6 @@ test("the example's data files are read ONCE per load, and a node run reads noth
   // rule: the three files were fetched TWICE on every boot (React StrictMode mounts the app twice, so
   // `loadExample` ran twice and read 10 MB twice), and the owner counted FOUR across a session (a boot that
   // reloads once, e.g. the COOP/COEP service worker installing, doubles that again).
-  await relayTerminologyMap(page);
   const reads: string[] = [];
   page.on("response", (response) => {
     const url = response.url();
@@ -238,27 +406,11 @@ test("the example's data files are read ONCE per load, and a node run reads noth
   expect(reads).toHaveLength(DATA_URLS.length);
 });
 
-test("every table's Query runs on the fetched data: person and visit_occurrence answer rows, a table with no resource answers none", async ({ page }) => {
-  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  await relayTerminologyMap(page);
-  await openExample(page);
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  for (const label of ["person", "visit_occurrence", "condition_occurrence"]) {
-    expect(await runNode(page, "query", label)).toBe("ok");
-    await expect(line(page)).toHaveText(new RegExp(`^Query ${label} · ${ROWS[label]} rows · ran`), {
-      timeout: STEP_TIMEOUT,
-    });
-    await expectResultRows(page, ROWS[label]);
-    await expect(page.getByTestId("compose-notice")).toHaveCount(0);
-  }
-});
-
 test("a table this dataset has no resources for says WHICH resource is missing", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   // Owner, 2026-12-04: "im getting 0 rows from any of the omop views/queries" — with nothing on screen saying
   // why. The dataset the example declares carries Patient, Encounter and medication resources only, so
   // condition_occurrence answers 0 rows; the results area must SAY that, from the dataset's own counts.
-  await relayTerminologyMap(page);
   await openExample(page);
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
 
@@ -280,7 +432,6 @@ test("the rail runs THE node you clicked — a Query's row and its View's row ar
   // raised the fair question whether the app binds each row to its own node or to a prefix match. It binds by
   // label (the rows are `role=option`s with per-node test ids); this test pins the visible consequence: the
   // status line names the node that ran, with ITS kind and ITS rows.
-  await relayTerminologyMap(page);
   await openExample(page);
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
 
@@ -310,293 +461,14 @@ test("the example is in the picker under its own name, and loading it from there
   await page.hover('[data-testid="file-recent"]');
   const item = page.getByTestId(`example-workspace-${EXAMPLE}`);
   await expect(item).toHaveText("OMOP (all tables)");
-  await relayTerminologyMap(page);
   await item.click();
   await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: STEP_TIMEOUT });
   await expect(row(page, "query", DEFAULT_NODE)).toHaveAttribute("aria-selected", "true", { timeout: STEP_TIMEOUT });
   expect(await settled(page, DEFAULT_NODE)).toBe("ok");
 });
 
-/** The pinned file's own requests: what the app asked the server for (never DuckDB's range reads now). */
-const parquetRequests = (page: Page, into: string[]): void => {
-  page.on("request", (request) => {
-    if (/\.parquet(\?|$)/.test(request.url())) into.push(request.url());
-  });
-};
-
-/** Read the run's remote-source line (it lives under the console's SQL tab, "How this ran"), then put the
- *  console back on Results so the next step sees the table. */
-async function sourceLines(page: Page): Promise<string[]> {
-  await page.getByTestId("console-tab-sql").click();
-  const lines = page.getByTestId("compose-remote-source");
-  await expect(lines.first()).toBeVisible({ timeout: STEP_TIMEOUT });
-  const texts = await lines.allTextContents();
-  await page.getByTestId("console-tab-results").click();
-  return texts;
-}
-
-/**
- * Owner, 2026-12-05: "download remote data in JS and load it into a table, instead of letting DuckDB read
- * the URL". The map is now fetched by the APP — streamed, with progress, verified against the pin's size
- * and md5, cached by url + release + md5 — and only then registered with the engine as a file and copied
- * into a table. This pins the visible half of that contract: ONE request for the pinned file, a run report
- * that says the bytes came `from network` (verified), SQL that names the session's table and never the URL,
- * and a second run of the map that costs no request at all.
- */
-test("a declared remote file is downloaded and verified by the app, and the run says it came from network", async ({ page }) => {
-  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  test.skip(
-    process.env.R23_RELAY_PARQUET !== "1",
-    "the terminology demo server allows only fhir4ds.com, localhost:3000 and ports 5177/5190/5191; set R23_RELAY_PARQUET=1 to measure the rows on another port",
-  );
-  // The listener is attached BEFORE the boot: the map's transfer belongs to the load's own run (the first
-  // run that reads the file is the one that downloads it).
-  const requested: string[] = [];
-  parquetRequests(page, requested);
-  await relayTerminologyMap(page);
-  const started = Date.now();
-  await openExample(page);
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  const loadMs = Date.now() - started;
-  await expectResultRows(page, ROWS[DEFAULT_NODE]);
-
-  // ONE request, to the PINNED file: the app's own `fetch` (no DuckDB HTTP range read, no descriptor call).
-  expect(requested).toEqual([PIN.file_url]);
-  expect(new Set(requested)).toEqual(new Set([PIN.file_url]));
-
-  // The run report says where the bytes came from — and that they were verified against the pin.
-  const [source] = await sourceLines(page);
-  expect(source).toContain("omop_conceptmap");
-  expect(source).toContain(PIN.release);
-  expect(source).toContain("from network (verified against the pin)");
-
-  // …and the SQL the engine RAN reads the session's TABLE, never the URL. Owner batch 9 (2026-12-05): the
-  // "① Generated" block is executed SQL too now — the whole document shows what ran, and the authored
-  // `read_parquet('<url>')` lives behind the SQL tab's `Authored` toggle.
-  await page.getByTestId("console-tab-sql").click();
-  const sql = (await page.getByTestId("sql-view").first().textContent()) ?? "";
-  expect(sql).toContain("-- ③ Executed");
-  const executed = sql.split("-- ③ Executed")[1] ?? "";
-  expect(executed).toContain("__cr_remote_");
-  expect(executed).not.toContain(PIN.file_url);
-  expect(sql).not.toContain(PIN.file_url);
-  await page.getByTestId("console-tab-results").click();
-
-  // A second run of the map reads the session's table: not one more request.
-  const readsAfterLoad = requested.length;
-  expect(await runNode(page, "query", "omop_conceptmap")).toBe("ok");
-  expect(requested.length).toBe(readsAfterLoad);
-  await expect(line(page)).toHaveText(/^Query omop_conceptmap · \d[\d,]* rows · ran/, { timeout: STEP_TIMEOUT });
-  // The capped result PAGES like every other one (owner batch 5, 2026-12-05): the table shows one page
-  // and the pager names all 5,000 — the cap and the page are two different facts.
-  await expect(tableRows(page)).toHaveCount(PAGE_ROWS);
-  await expect(page.getByTestId("output-table-range")).toHaveText("1–10 of 5,000");
-  await expect(page.getByTestId("output-table-page")).toHaveText("page 1 of 500");
-  await page.getByTestId("output-table-last").click();
-  await expect(page.getByTestId("output-table-range")).toHaveText("4,991–5,000 of 5,000");
-  await expect(page.getByTestId("compose-notice")).toContainText(/first 5000 rows/);
-  test.info().annotations.push({
-    type: "timing",
-    description: `first load ${loadMs} ms to the default node's answer, ${requested.length} parquet request(s) for the whole session`,
-  });
-});
-
-/**
- * Owner, 2026-12-05: the pending run must be able to say what it is DOING — `Downloading omop_concept_map ·
- * 12.3 of 27.0 MB` (named by the node that reads it) — without turning the loading state back into prose
- * (batch 4's rule). This serves the
- * pinned bytes slowly so the transfer can actually be watched: the line appears beside the spinner, it
- * counts up in MB, the run's own sentence stays the spinner's accessible name, and the status line stays
- * empty throughout.
- */
-test("a remote transfer says what it is doing, and how much, beside the spinner", async ({ browser, request }) => {
-  const fetched = await request.get(PIN.file_url, { timeout: 300_000 }).catch(() => null);
-  test.skip(!fetched || !fetched.ok(), `the pinned map could not be fetched for the slow server (${fetched?.status() ?? "no answer"})`);
-  const bytes = new Uint8Array(await fetched!.body());
-  const slow = await serveSlowParquet(bytes);
-  test.skip(typeof slow === "string", typeof slow === "string" ? slow : "");
-  const server = slow as SlowParquet;
-  // The pinned URL's request is answered by the throttled copy (both sides HTTPS, so the app's own fetch
-  // is unchanged: same URL, same origin, same CORS rules).
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
-  const page = await context.newPage();
-  try {
-    await page.route(PIN.file_url, (route) => route.continue({ url: server.url }));
-    const seen: string[] = [];
-    const whileVisible: Array<{ progress: string; spinner: string | null; line: string; hints: number }> = [];
-    let done = false;
-    const watcher = (async () => {
-      while (!done) {
-        const progress = await page.getByTestId("compose-download-progress").textContent().catch(() => null);
-        if (progress) {
-          if (!seen.includes(progress)) seen.push(progress);
-          if (whileVisible.length < 200) {
-            whileVisible.push({
-              progress,
-              spinner: await page.getByTestId("compose-spinner").getAttribute("aria-label").catch(() => null),
-              line: (await page.getByTestId("compose-status-line").textContent().catch(() => null)) ?? "#missing",
-              hints: await page.locator(".compose-empty-hint").count().catch(() => -1),
-            });
-          }
-        }
-        await new Promise((resolve) => setTimeout(resolve, 120));
-      }
-    })();
-    await page.goto(`/?example=${EXAMPLE}`);
-    await page.waitForSelector(".version-badge", { timeout: 240_000 });
-    expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-    done = true;
-    await watcher;
-
-    // The transfer was watched: several distinct lines, each naming the file and its size.
-    expect(seen.length, `progress lines seen: ${JSON.stringify(seen)}`).toBeGreaterThan(1);
-    for (const line of seen) expect(line).toMatch(/^Downloading omop_conceptmap · \d+\.\d of 27\.0 MB$/);
-    // …and the amount GREW (a live count, not one frozen figure).
-    const amount = (line: string) => Number(/· (\d+\.\d) of/.exec(line)![1]);
-    expect(amount(seen[seen.length - 1])).toBeGreaterThan(amount(seen[0]));
-    // Beside the spinner, never instead of it: the run's name is unchanged, the line is empty, no hint.
-    for (const sample of whileVisible) {
-      expect(sample.spinner).toBe(`Running Query ${DEFAULT_NODE}…`);
-      expect(sample.line).toBe("");
-      expect(sample.hints).toBe(0);
-    }
-
-    // It was the throwaway server that answered, once, and the run then says where the bytes came from.
-    expect(server.requests).toBe(1);
-    await expectResultRows(page, ROWS[DEFAULT_NODE]);
-    expect((await sourceLines(page)).join(" ")).toContain("from network (verified against the pin)");
-  } finally {
-    await context.close();
-    await server.close();
-  }
-});
-
-/**
- * The cache is an OPTIMISATION with a fixed key (`url + release + md5`), so a warm reload must not touch
- * the network for the file at all — and must still answer the same rows. Measured, not assumed: the
- * request counter is the evidence (zero), and the run report says `from cache`.
- */
-test("a warm cache makes a reload cost ZERO parquet requests and answer the same rows", async ({ page }) => {
-  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  test.skip(process.env.R23_RELAY_PARQUET !== "1", "set R23_RELAY_PARQUET=1 to measure the rows on another port");
-  const requested: string[] = [];
-  parquetRequests(page, requested);
-  await relayTerminologyMap(page);
-  const firstStart = Date.now();
-  await openExample(page);
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  await expectResultRows(page, ROWS[DEFAULT_NODE]);
-  const firstMs = Date.now() - firstStart;
-  expect(requested.length).toBe(1); // the first load downloaded it (through the app's own fetch)
-  expect((await sourceLines(page)).join(" ")).toContain("from network");
-
-  // A real reload: a NEW session (the app holds nothing across pages) with the SAME browser cache.
-  const warmStart = Date.now();
-  await page.reload();
-  await page.waitForSelector(".version-badge", { timeout: 240_000 });
-  await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: STEP_TIMEOUT });
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  const warmMs = Date.now() - warmStart;
-  await expectResultRows(page, ROWS[DEFAULT_NODE]); // the same rows, not merely a successful run
-
-  // ZERO parquet requests: the session table was rebuilt from the cached bytes.
-  expect(requested.length).toBe(1);
-  const [source] = await sourceLines(page);
-  expect(source).toContain("from cache (verified against the pin)");
-  // Reported, never asserted: the clock belongs to the machine, the request count to the contract.
-  test.info().annotations.push({
-    type: "timing",
-    description: `first load ${firstMs} ms (download + build), warm reload ${warmMs} ms (cached bytes + build), ${requested.length} parquet request(s) in total`,
-  });
-});
-
-/**
- * The cache is only ever an optimiser, so a DAMAGED entry must be detected and replaced — never used. The
- * damage written here is the SAME LENGTH as the pinned file (27 MB of zeros), so only the md5 can tell it
- * apart: exactly the check the pin exists for.
- */
-test("a damaged cache entry is detected, dropped, and the file downloaded again", async ({ page }) => {
-  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  test.skip(process.env.R23_RELAY_PARQUET !== "1", "set R23_RELAY_PARQUET=1 to measure the rows on another port");
-  const requested: string[] = [];
-  parquetRequests(page, requested);
-  await relayTerminologyMap(page);
-  await openExample(page);
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  await expectResultRows(page, ROWS[DEFAULT_NODE]);
-  const readsAfterFirstLoad = requested.length;
-  expect(readsAfterFirstLoad).toBe(1);
-
-  // Write garbage under the key the APP uses (both the key and the cache's name are imported, so this
-  // cannot drift from the app): right length, wrong bytes.
-  const written = await page.evaluate(
-    async ({ cacheName, key, size }) => {
-      const cache = await caches.open(cacheName);
-      await cache.put(key, new Response(new Uint8Array(size), { headers: { "content-type": "application/octet-stream" } }));
-      const stored = await cache.match(key);
-      return stored ? (await stored.arrayBuffer()).byteLength : 0;
-    },
-    { cacheName: SOURCE_CACHE_NAME, key: SOURCE_CACHE_KEY, size: PIN.size_bytes },
-  );
-  expect(written).toBe(PIN.size_bytes);
-
-  await page.reload();
-  await page.waitForSelector(".version-badge", { timeout: 240_000 });
-  await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: STEP_TIMEOUT });
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  await expectResultRows(page, ROWS[DEFAULT_NODE]);
-
-  // It did NOT use the damaged bytes: it went back to the network, and it says why.
-  expect(requested.length).toBeGreaterThan(readsAfterFirstLoad);
-  const [source] = await sourceLines(page);
-  expect(source).toContain("damaged copy");
-  expect(source).toContain("from network");
-});
-
-test("without the server the concept map fails BY NAME — there is no fallback to a partial map", async ({ page }) => {
-  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  // The server's own answer for a disallowed origin: a 403 for the file.
-  await page.route(PIN.file_url, (route) => route.fulfill({ status: 403, body: "forbidden" }));
-  await openExample(page);
-  expect(await settled(page, DEFAULT_NODE)).toBe("failed");
-  const notice = page.getByTestId("compose-notice");
-  await expect(notice).toBeVisible({ timeout: STEP_TIMEOUT });
-  const text = (await notice.textContent()) ?? "";
-  expect(text).toContain("omop_conceptmap"); // the node that could not run, by name
-  expect(text).toContain(PIN.release); // and the pinned file it tried to read
-  // A failed run never shows an empty table as if it were an answer.
-  await expect(line(page)).not.toHaveText(/· 0 rows · ran/);
-});
-
-test("a data file that cannot be read fails the load BY NAME, and nothing is swapped in", async ({ page }) => {
-  // One of the three declared files answers 500: the load must name it and leave the workspace alone — no
-  // partial dataset, and no silent fall back to anything.
-  await page.route(DATA_URLS[1], (route) => route.fulfill({ status: 500, body: "boom" }));
-  await page.goto(`/?example=${EXAMPLE}`);
-  await page.waitForSelector(".version-badge", { timeout: 240_000 });
-  const note = page.getByTestId("status-note");
-  await expect(note).toContainText("example load failed", { timeout: STEP_TIMEOUT });
-  await expect(note).toContainText(DATA_URLS[1]);
-  await expect(note).toContainText("HTTP 500");
-  // The canvas never got the example's nodes: nothing was swapped in from a half-read dataset.
-  await expect(page.locator('[role="option"][data-testid="sqlquery-tab-query-drug_exposure"]')).toHaveCount(0);
-});
-
-/**
- * Owner, 2026-12-04: "a pending run must show a spinner, not prose". The slow OMOP nodes used to sit in
- * "Run the view to see results. / Not run yet." for 15–35 s. The results area now shows the app's own
- * spinner — for the SLOW run (the load's own `drug_exposure`, which builds the session's tables) and for
- * a FAST one (a node switch whose engine time is a fraction of a second). The state comes from the run's
- * own state, never from a timer.
- *
- * Owner batch 4 (2026-12-04): the pending state is the spinner and NOTHING else — no sentence, no dashed
- * box — so the run's name is the spinner's accessible name (`runningLine`) rather than visible text, and
- * the status element carries `data-pending-node`. `journey-compose-pending.spec.ts` pins the same two
- * rules on the fast CMS125 workspace.
- */
 test("a run in flight shows a spinner and the node it is running — for a slow node and a fast one", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  await relayTerminologyMap(page);
   /** Every running line and every line of the not-run prose the results area showed, from now on. */
   const watch = async () => {
     await page.evaluate(() => {
@@ -644,182 +516,16 @@ test("a run in flight shows a spinner and the node it is running — for a slow 
   await expect(page.getByTestId("results-running")).toHaveCount(0);
 });
 
-/**
- * Owner, 2026-12-04: "precompute the remote map ONCE, not per query" — every Query used to rebuild the
- * deduplicated map (`SELECT DISTINCT` over 3.3 M rows) and its supplement anti-join. The session now holds
- * the map as a plain TABLE (`omop_conceptmap`), built by the first run that needs it, and later runs read
- * it: the run says so under ③ Execute ("How this ran"), and the row counts never move.
- */
-test("the concept map is built once per session, and every later node reads the table", async ({ page }) => {
-  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  await relayTerminologyMap(page);
-  await openExample(page);
-  // The FIRST run of a session is the one that BUILDS the deduplicated map, so it is the slow one — and
-  // the run says so, with the build's own cost (`precomputed once in 26.4 s`), instead of leaving a
-  // 26-second "ran" figure unexplained on the node.
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  await expectResultRows(page, ROWS[DEFAULT_NODE]);
-  const held = page.getByTestId("compose-session-table-omop_conceptmap");
-  await expect(held).toHaveAttribute("data-status", "held");
-  await expect(held).toContainText("as a session table");
-  await expect(held).toContainText(/precomputed once in \d+\.\d s/);
-
-  // A second node reads the SAME map table: no rebuild, and it says so.
-  expect(await runNode(page, "query", "visit_occurrence")).toBe("ok");
-  await expectResultRows(page, ROWS.visit_occurrence);
-  await expect(held).toHaveAttribute("data-status", "reused");
-  await expect(held).toContainText("reused for this session");
-});
-
-/**
- * Owner, 2026-12-05: "the populated nodes must be back at the pre-regression numbers" — and the risk this
- * guards is that the map's `SELECT DISTINCT` / supplement union / anti-join creeps back into every reader,
- * which looks identical from outside (same rows, same report) and only shows up as ~25 s per query.
- *
- * WHY 5 s IS SAFE ON CI: the measured steady-state cost of every map-reading node on this host is 0.2–0.3 s
- * (nine nodes, cold and warm), i.e. the ceiling leaves ~17× headroom on the slowest one; a CI box several
- * times slower still passes, while a re-deduplicated map (≈20–30 s here) cannot. A build is deliberately
- * NOT asserted against this number: it is a session-sized operation (26.4 s measured) that no threshold
- * can separate from a loaded machine — it is pinned by the `compose-session-table` line and by
- * `tests/unit/composeMapOnce.test.ts` instead.
- */
-test("a map-reading node's steady-state run is fast — the map is not re-deduplicated per query", async ({ page }) => {
-  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  test.skip(process.env.R23_RELAY_PARQUET !== "1", "set R23_RELAY_PARQUET=1 to measure the rows on another port");
-  await relayTerminologyMap(page);
-  await openExample(page);
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok"); // the session's one build happens here
-  const ranSeconds = async (): Promise<number> => {
-    const text = (await line(page).textContent()) ?? "";
-    const match = /ran ([\d.]+) s/.exec(text);
-    expect(match, `the status line says no time: ${text}`).not.toBeNull();
-    return Number(match![1]);
-  };
-  const built = await ranSeconds();
-  await expect(page.getByTestId("compose-session-table-omop_conceptmap")).toHaveAttribute("data-status", "held");
-
-  // The SAME node again: the table is held, so this is the steady state every later run sees.
-  expect(await runNode(page, "query", DEFAULT_NODE)).toBe("ok");
-  await expectResultRows(page, ROWS[DEFAULT_NODE]);
-  await expect(page.getByTestId("compose-session-table-omop_conceptmap")).toHaveAttribute("data-status", "reused");
-  const steady = await ranSeconds();
-  expect(steady, `Query ${DEFAULT_NODE} took ${steady} s with the map held (the build took ${built} s)`).toBeLessThan(5);
-
-  // …and the other populated nodes are in the same class.
-  for (const label of ["person", "visit_occurrence"] as const) {
-    expect(await runNode(page, "query", label)).toBe("ok");
-    await expectResultRows(page, ROWS[label]);
-    const seconds = await ranSeconds();
-    expect(seconds, `Query ${label} took ${seconds} s with the map held`).toBeLessThan(5);
-  }
-  test.info().annotations.push({
-    type: "timing",
-    description: `map build on the first run ${built} s; steady-state runs: ${DEFAULT_NODE} ${steady} s, person/visit_occurrence < 5 s`,
-  });
-});
-
-/**
- * Owner batch 9 (2026-12-05): "show the EXECUTED SQL by default. The SQL tab shows the authored statement,
- * which still contains read_parquet('<url>') even though the run substituted a session table — that is why
- * the owner 'still sees the omop_conceptmap query read from a remote parquet file'. Show what actually ran
- * … and keep the authored form reachable with a small toggle".
- */
-test("the SQL tab shows the EXECUTED statement — the session table, never the URL — with the authored form behind a toggle (owner batch 9)", async ({ page }) => {
-  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  test.skip(process.env.R23_RELAY_PARQUET !== "1", "set R23_RELAY_PARQUET=1 to read the rows on another port");
-  await relayTerminologyMap(page);
-  await openExample(page);
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-
-  await page.getByTestId("console-tab-sql").click();
-  // Default = what RAN. Nothing on the surface names the remote file: the CREATE VIEWs and the statement
-  // all read the session's table.
-  const executed = (await page.getByTestId("sql-view").textContent()) ?? "";
-  expect(executed).toContain("-- ① Generated");
-  expect(executed).toContain("-- ③ Executed");
-  expect(executed).toContain("__cr_remote_");
-  expect(executed).not.toContain(PIN.file_url);
-  expect(executed).not.toContain("read_parquet('https://");
-  await expect(page.getByTestId("sql-view-frame")).toHaveAttribute("data-form", "executed");
-  // The per-view CREATE rows under ① ("the held-view CREATE that ran") are executed too.
-  const howItRan = (await page.getByTestId("compose-how-it-ran").textContent()) ?? "";
-  expect(howItRan).not.toContain(PIN.file_url);
-
-  // The authored form is one click away — and it is the document's own text, `read_parquet('<url>')` and all.
-  const forms = page.getByTestId("sql-view-forms");
-  await expect(forms).toBeVisible();
-  await page.getByTestId("sql-view-form-authored").click();
-  await expect(page.getByTestId("sql-view-form-authored")).toHaveAttribute("aria-pressed", "true");
-  const authored = (await page.getByTestId("sql-view").textContent()) ?? "";
-  expect(authored).toContain(`read_parquet('${PIN.file_url}')`);
-  expect(authored).not.toContain("__cr_remote_");
-  await expect(page.getByTestId("sql-view-frame")).toHaveAttribute("data-form", "authored");
-
-  // …and back: the default is what ran, and a NEW run starts there too.
-  await page.getByTestId("sql-view-form-executed").click();
-  await expect(page.getByTestId("sql-view")).not.toContainText(PIN.file_url);
-  await page.getByTestId("console-tab-results").click();
-  expect(await runNode(page, "query", "visit_occurrence")).toBe("ok");
-  await page.getByTestId("console-tab-sql").click();
-  await expect(page.getByTestId("sql-view-frame")).toHaveAttribute("data-form", "executed");
-  expect((await page.getByTestId("sql-view").textContent()) ?? "").not.toContain(PIN.file_url);
-
-  // A run that substituted NOTHING has one form and no toggle: `person`'s own statement has no remote read,
-  // but it depends on the map, so pick `death` — no concept-map join at all.
-  await page.getByTestId("console-tab-results").click();
-  expect(await runNode(page, "query", "death")).toBe("ok");
-  await page.getByTestId("console-tab-sql").click();
-  await expect(page.getByTestId("sql-view-forms")).toHaveCount(0);
-});
-
-/**
- * Owner batch 9 (2026-12-05): "load declared remote sources when an example/workspace opens, not on the
- * first node that reads them … so the first node run is not the one paying for it. Keep: once per session,
- * the built-table cache, verification, the loud failure naming the file, and NO duplicate load when the
- * first run then executes. … Measure the example's open time before/after and the first node run's time
- * before/after."
- *
- * The promise pinned here: the file is loaded while the workspace OPENS (its own line, with its own cost),
- * exactly ONE transfer happens for the whole session, and a node run afterwards costs ZERO parquet requests
- * and says the session's copy was reused.
- */
-test("the example loads its declared source when it OPENS, and a node run afterwards transfers nothing (owner batch 9)", async ({ page }) => {
-  test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
-  await relayTerminologyMap(page);
-  const requested: string[] = [];
-  parquetRequests(page, requested);
-  const started = Date.now();
-  await openExample(page);
-  // The load is the OPEN's own work: its line is on screen before any node has been asked for a second time.
-  const prefetch = page.getByTestId("compose-source-prefetch");
-  await expect(prefetch).toBeVisible({ timeout: STEP_TIMEOUT });
-  const loaded = page.getByTestId("compose-source-prefetch-line");
-  await expect(loaded).toHaveCount(1, { timeout: STEP_TIMEOUT });
-  const loadLine = (await loaded.textContent()) ?? "";
-  const loadMs = Date.now() - started;
-  expect(loadLine).toContain("omop_conceptmap");
-  expect(loadLine).toContain(PIN.release);
-  expect(loadLine).toMatch(/from (network|cache) \(verified against the pin\)/);
-  // The load states what it cost when THIS session built the table (`precomputed once in n s`).
-  if (/from (network|cache)/.test(loadLine) && !/reused for this session/.test(loadLine)) {
-    expect(loadLine).toMatch(/precomputed once in \d+\.\d s/);
-  }
-  // Exactly ONE transfer for the whole session — the run that reads the file first never downloads it again.
-  expect(requested).toEqual([PIN.file_url]);
-
-  // The first node run after the open: no transfer at all, and the run says the session's copy was reused.
-  expect(await settled(page, DEFAULT_NODE)).toBe("ok");
-  await expectResultRows(page, ROWS[DEFAULT_NODE]);
-  expect(requested.length).toBe(1);
-  const runStarted = Date.now();
-  expect(await runNode(page, "query", "person")).toBe("ok");
-  const runMs = Date.now() - runStarted;
-  expect(requested.length).toBe(1);
-  const [source] = await sourceLines(page);
-  expect(source).toContain("reused for this session");
-
-  test.info().annotations.push({
-    type: "timing",
-    description: `open → declared source loaded ${(loadMs / 1000).toFixed(1)} s (${requested.length} parquet request); first node ${DEFAULT_NODE} and person after the load: ${runMs} ms, 0 parquet requests`,
-  });
+test("a data file that cannot be read fails the load BY NAME, and nothing is swapped in", async ({ page }) => {
+  // One of the three declared files answers 500: the load must name it and leave the workspace alone — no
+  // partial dataset, and no silent fall back to anything.
+  await page.route(DATA_URLS[1], (route) => route.fulfill({ status: 500, body: "boom" }));
+  await page.goto(`/?example=${EXAMPLE}`);
+  await page.waitForSelector(".version-badge", { timeout: 240_000 });
+  const note = page.getByTestId("status-note");
+  await expect(note).toContainText("example load failed", { timeout: STEP_TIMEOUT });
+  await expect(note).toContainText(DATA_URLS[1]);
+  await expect(note).toContainText("HTTP 500");
+  // The canvas never got the example's nodes: nothing was swapped in from a half-read dataset.
+  await expect(page.locator('[role="option"][data-testid="sqlquery-tab-query-drug_exposure"]')).toHaveCount(0);
 });

@@ -60,11 +60,11 @@ export function HowItRan({ steps, runSeq, viewKinds, queryLabel }: { steps: Comp
           <div className="compose-run-step" data-testid="compose-step-execute" data-status={ran.execute.status}>
             {ran.execute.line}
           </div>
-          {ran.sources.map((source) => (
-            <div className="compose-remote-source" data-testid="compose-remote-source" data-status={source.status} data-origin={source.origin ?? ""} data-url={source.url} key={source.url}>
-              {source.line}
+          {ran.translations ? (
+            <div className="compose-concept-translations" data-testid="compose-concept-translations">
+              {ran.translations.line}
             </div>
-          ))}
+          ) : null}
           {ran.sessionTables.map((table) => (
             <div className="compose-session-table" data-testid={`compose-session-table-${table.label}`} data-status={table.status} key={table.label}>
               {table.line}

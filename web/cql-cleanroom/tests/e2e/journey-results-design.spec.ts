@@ -19,17 +19,11 @@
  */
 
 import { expect, test, type Page } from "@playwright/test";
-import { relayTerminologyMap } from "./terminologyServer";
 
 const STEP_TIMEOUT = 240_000;
 const EXAMPLE = "analytics-on-fhir-demo";
 /** The node the workspace opens on: 66 rows, no concept map, no network. */
 const DEFAULT_NODE = "MeasureReportPopulations";
-// No node this journey runs needs the pinned concept map; the relay installs nothing unless asked.
-test.beforeEach(async ({ page }) => {
-  await relayTerminologyMap(page);
-});
-
 const status = (page: Page) => page.getByTestId("compose-status");
 const line = (page: Page) => page.getByTestId("compose-status-line");
 const note = (page: Page) => page.getByTestId("status-note");

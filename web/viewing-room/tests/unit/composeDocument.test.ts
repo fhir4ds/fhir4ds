@@ -21,7 +21,7 @@ import {
   composeNodeLibrary,
   composeQueryLibrary,
   composeReachable,
-  composeRemoteReads,
+  CONCEPT_MAP_SOURCE_EXTENSION,
   composeLabelProblem,
   isComposeDocument,
   isLiftableToCompose,
@@ -46,6 +46,7 @@ import {
   type ComposeQueryNode,
   type ComposeViewNode,
 } from "../../../shared/compose/composeDocument";
+import { readsConceptMap, type ComposeConceptSource } from "../../../shared/compose/conceptMap";
 import { FIXTURE_DOCUMENT, FIXTURE_ENTRY_LABEL, FIXTURE_SQL, fixtureTables } from "./composeTestKit";
 import { SAMPLES } from "../../src/lib/samples";
 
@@ -502,7 +503,6 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
       "drug_exposure_omop",
     ],
   ];
-  const SERVER_FILE = "https://fhir4ds-terminology-demo-server.hf.space/athena/concept-map/2026.11.16.1.parquet";
 
   for (const [slug, views, query] of OMOP_SAMPLES) {
     it(`${slug}: every label is a sql-name and unique, the Query is last and depends on exactly the nodes its SQL names`, () => {
@@ -511,58 +511,88 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
       const doc = document as ComposeDocument;
       expect(doc.compose).toBe(3);
       expect(validateComposeDocument(doc)).toBeNull();
-      expect(doc.nodes.map((n) => n.label)).toEqual([...views, "dataset_conceptmap", "omop_conceptmap", query]);
+      expect(doc.nodes.map((n) => n.label)).toEqual([...views, "athena_concept_map", query]);
       for (const node of doc.nodes) expect(node.label, node.label).toMatch(SQL_NAME);
       const last = doc.nodes.at(-1)!;
       if (!isQueryNode(last)) throw new Error(`${slug}: the last node is not a Query`);
       const entry: ComposeQueryNode = last;
-      expect(entry.dependsOn).toEqual([...views, "omop_conceptmap"]);
+      expect(entry.dependsOn).toEqual([...views, "athena_concept_map"]);
       // The SQL names its views by LABEL — the schema-qualified form is gone.
       expect(entry.sql).not.toMatch(/\bomop\s*\./i);
       for (const label of views) expect(entry.sql, label).toContain(`"${label}"`);
       for (const node of doc.nodes.slice(0, -1)) {
-        if (node.label === "omop_conceptmap") {
-          // R23: a QUERY under the former View's label, reading the pinned server file, built on the dataset View.
-          if (!isQueryNode(node)) throw new Error(`${slug}: omop_conceptmap is not a Query`);
-          expect(node.dependsOn).toEqual(["dataset_conceptmap"]);
-          expect(node.resource).toBe("https://example.org/SQLQuery/omop_conceptmap");
-          expect(node.sql).toContain(`read_parquet('${SERVER_FILE}')`);
-          expect(node.sql).toContain("ANTI JOIN server_map ON");
-          expect(node.sql.split("read_parquet(").length - 1, "exactly one remote read").toBe(1);
+        if (node.label === "athena_concept_map") {
+          // The concept map is a QUERY over the derived table — no file, no URL, no dependency.
+          if (!isQueryNode(node)) throw new Error(`${slug}: athena_concept_map is not a Query`);
+          expect(node.dependsOn).toEqual([]);
+          expect(node.resource).toBe("https://example.org/SQLQuery/athena_concept_map");
+          expect(node.sql).toContain('FROM "concept_map_translations"');
+          expect(node.sql).not.toContain("read_parquet");
+          // The systems it names ARE URIs (that is what a code system looks like); what must never appear
+          // is a FILE — the server's Parquet URL is gone with the download.
+          expect(node.sql).not.toContain(".parquet");
+          expect(node.sql).not.toContain("fhir4ds-terminology-demo-server");
+          expect(readsConceptMap(node.sql)).toBe(true);
           continue;
         }
         if (!isViewNode(node)) throw new Error(`${slug}: ${node.label} is not a View`);
         expect((node.viewDefinition.select as unknown[]).length).toBeGreaterThan(0);
         expect(node.resource).toBe(`https://example.org/ViewDefinition/${node.label}`);
       }
-      // The provenance block: the pinned file, and the ONE node that reads it (composeRemoteReads is a lookup, not a scan).
-      expect(doc.sources).toEqual([
-        { url: SERVER_FILE, release: "2026.11.16.1", md5: "be0e4f71defd4840575c0a7f58c3e516", row_count: 3345294, size_bytes: 26997271, used_by: ["omop_conceptmap"] },
-      ]);
-      expect(composeRemoteReads(doc)).toEqual({ omop_conceptmap: [SERVER_FILE] });
+      // The declaration: where the translations come from, as machine provenance (never fetched by a node).
+      expect(doc.source).toMatchObject({
+        endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
+        release: expect.any(String) as unknown,
+        operation: "ConceptMap/$translate",
+        concept_map: "urn:medterm4ds:athena-conceptmap",
+        target_system: "urn:athena:concept-id",
+        table: "concept_map_translations",
+        code_paths: [{ resource: "Patient", field: "gender", system: "http://hl7.org/fhir/administrative-gender" }],
+        used_by: ["athena_concept_map"],
+      });
+      expect(Object.keys(doc.source!.vocabularies)).toContain("SNOMED");
+      // An exported Query that reads the map carries the declaration and the ONE line saying what to do first.
+      const exported = composeNodeBundle(entry, doc);
+      const library = (exported.entry as Array<Record<string, unknown>>)[0];
+      expect(String(library.description)).toContain("must be resolved FIRST");
+      expect(JSON.stringify(library.extension)).toContain(CONCEPT_MAP_SOURCE_EXTENSION);
     });
   }
 
-  it("a sources block is validated: a bad URL, a bad md5, or a label that is not a node is refused, naming the place", () => {
-    const good = { url: "https://example.org/map.parquet", release: "1", md5: "0123456789abcdef0123456789abcdef", row_count: 1, size_bytes: 1, used_by: ["patients"] };
-    expect(validateComposeDocument(doc({ sources: [good] }))).toBeNull();
-    expect(validateComposeDocument(doc({ sources: [{ ...good, url: "http://example.org/a.parquet" }] }))).toBe(
-      "sources[0].url must be an HTTPS file URL.",
+  it("a source declaration is validated: the endpoint, the operation, the table, and the labels it names", () => {
+    const good: ComposeConceptSource = {
+      endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
+      release: "2026.11.16.1",
+      operation: "ConceptMap/$translate",
+      concept_map: "urn:medterm4ds:athena-conceptmap",
+      target_system: "urn:athena:concept-id",
+      table: "concept_map_translations",
+      vocabularies: { SNOMED: "http://snomed.info/sct" },
+      used_by: ["patients"],
+    };
+    expect(validateComposeDocument(doc({ source: good }))).toBeNull();
+    expect(validateComposeDocument(doc({ source: { ...good, endpoint: "http://example.org" } }))).toBe(
+      "source.endpoint must be an HTTPS base URL.",
     );
-    expect(validateComposeDocument(doc({ sources: [{ ...good, md5: "abc" }] }))).toBe("sources[0].md5 must be 32 lowercase hex digits.");
-    expect(validateComposeDocument(doc({ sources: [{ ...good, used_by: ["nope"] }] }))).toBe(
-      'sources[0].used_by names "nope", which is not a View or Query of this workspace.',
+    expect(validateComposeDocument(doc({ source: { ...good, operation: "ConceptMap/$closure" } }))).toBe(
+      "source.operation must be ConceptMap/$translate.",
     );
-    expect(validateComposeDocument(doc({ sources: [{ ...good, row_count: 1.5 }] }))).toBe("sources[0].row_count must be a positive integer.");
-    expect(validateComposeDocument(doc({ sources: "nope" } as unknown as Partial<ComposeDocument>))).toBe(
-      "sources must be an array of the files this composition reads beyond its resources.",
+    expect(validateComposeDocument(doc({ source: { ...good, table: "map" } }))).toBe(
+      "source.table must be concept_map_translations.",
     );
-    expect(composeRemoteReads(doc({ sources: [good] }))).toEqual({ patients: ["https://example.org/map.parquet"] });
-    expect(composeRemoteReads(doc())).toEqual({});
-    // A v3 document round-trips with its sources: the migration hands it back as it is.
-    const migrated = migrateComposeDocument(JSON.parse(JSON.stringify(doc({ sources: [good] }))));
+    expect(validateComposeDocument(doc({ source: { ...good, vocabularies: {} } }))).toBe(
+      "source.vocabularies must name at least one vocabulary id -> system URI.",
+    );
+    expect(validateComposeDocument(doc({ source: { ...good, used_by: ["nope"] } }))).toBe(
+      'source.used_by names "nope", which is not a View or Query of this workspace.',
+    );
+    expect(validateComposeDocument(doc({ source: "nope" } as unknown as Partial<ComposeDocument>))).toBe(
+      "source must be an object describing the terminology server.",
+    );
+    // A v3 document round-trips with its declaration: the migration hands it back as it is.
+    const migrated = migrateComposeDocument(JSON.parse(JSON.stringify(doc({ source: good }))));
     if (!migrated) throw new Error("a v3 document did not migrate to itself");
-    expect(migrated.sources).toEqual([good]);
+    expect(migrated.source).toEqual(good);
   });
 
   it("no gallery sample is an OMOP Library: every vdUrl is a compose.json or a ViewDefinition", () => {

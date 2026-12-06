@@ -6,12 +6,7 @@
  */
 
 import { test, expect } from "@playwright/test";
-// R23: relays the pinned concept-map file ONLY when R23_RELAY_PARQUET=1 (a dev port the server does not allow).
-import { relayTerminologyMap } from "./terminologyServer";
 import { expectResultRows } from "./resultRows";
-test.beforeEach(async ({ page }) => {
-  await relayTerminologyMap(page);
-});
 
 // Engine-verified row counts per sample (validated against the local
 // fhir4ds viewdef generator + duckdb before pinning).

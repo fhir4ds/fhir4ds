@@ -1,0 +1,663 @@
+/**
+ * The OMOP concept map, TRANSLATED FOR THE DATA THAT IS LOADED (owner, 2026-12-05).
+ *
+ * The 3.3-million-row Athena concept map used to be a Parquet file the browser downloaded, pinned by
+ * release + md5 + byte length, and every OMOP Query joined it. The owner replaced that design: the map
+ * is the terminology server's answer for the codes THIS dataset actually contains, collected at load,
+ * translated in batches of 500 (`ConceptMap/$translate`), and materialised as one small table —
+ * `concept_map_translations (source_system, source_code, concept_id)`.
+ *
+ * Why this is better than the file, in the owner's terms: no 27 MB transfer, no 3.3 M-row scan, no
+ * "release" to re-pin, and a code the data has never had before is handled on the load that introduces
+ * it (a changed dataset re-resolves its own code set — nothing is carried over).
+ *
+ * The flow, and each step is testable on its own:
+ *
+ *   1. COLLECT — `collectConceptCodes(resources, source.code_paths)`: every object in every resource
+ *      that carries a string `system` AND a string `code`, plus the declared system-less code paths
+ *      (`Patient.gender` is a bare `code`: its system is the one the person Query's join names).
+ *   2. TRANSLATE — `translateConceptCodes`: one FHIR batch Bundle per 500 codes, every entry a
+ *      `ConceptMap/$translate`; an answer of "no correspondence" (or an entry the server refuses) is
+ *      concept id `0` and is COUNTED, never dropped silently.
+ *   3. CACHE — a verified result keyed by `(endpoint, map, release, dataset identity, code-set hash)`,
+ *      so a reload of an unchanged dataset issues ZERO requests and a changed dataset issues its own.
+ *   4. MATERIALISE — `conceptTranslationStatements`: drop + create + insert, the table the
+ *      `athena_concept_map` Query reads.
+ *
+ * NOTHING here invents a mapping: a code the server does not map keeps concept id 0, which is OMOP's own
+ * "No matching concept". A server that cannot be reached, or that refuses the batch, THROWS a typed
+ * `ConceptTranslationError` naming the operation — never a partial map and never a silent 0-fill.
+ */
+
+import { md5Text } from "./md5";
+
+/** The name the owner chose for the derived table. Every OMOP Query reads it. */
+export const CONCEPT_MAP_TABLE = "concept_map_translations";
+
+/** The operation this module performs, named in every failure and in the example's declaration. */
+export const CONCEPT_TRANSLATE_OPERATION = "ConceptMap/$translate";
+
+/** The Athena concept map the terminology server serves (medterm4ds), and its target system. */
+export const ATHENA_CONCEPT_MAP = "urn:medterm4ds:athena-conceptmap";
+export const ATHENA_TARGET_SYSTEM = "urn:athena:concept-id";
+
+/** The default endpoint when a document declares none (the terminology demo server). */
+export const TERMINOLOGY_DEMO_ENDPOINT = "https://fhir4ds-terminology-demo-server.hf.space";
+
+/** 500 codes per request: the batch size that keeps the body well under the server's 10 MB cap. */
+export const TRANSLATION_BATCH_SIZE = 500;
+
+/** The Cache API the resolved slices live in. A version bump abandons every entry. */
+export const CONCEPT_TRANSLATIONS_CACHE = "fhir4ds-concept-translations-v1";
+
+/** OMOP's "No matching concept": what an unmapped code answers, and what is COUNTED as unmapped. */
+export const NO_MATCHING_CONCEPT = "0";
+
+/**
+ * A resource field that holds a primitive `code` with no `system` beside it, and the system the OMOP
+ * mapping reads it as. `Patient.gender` is the one such field the OMOP Views emit
+ * (`person-source-view.json`: `gender_source_value <- gender`) and the `person` Query names its system in
+ * the join (`cm.source_system = 'http://hl7.org/fhir/administrative-gender'`).
+ *
+ * Every other OMOP code column reads `…coding.system` / `…coding.code`, i.e. a coding OBJECT, which the
+ * walk in `collectConceptCodes` finds by itself. `Encounter.class` is a `Coding` in R4, so `visit_
+ * occurrence.source_system` carries its own system and needs no entry here. The example's generator emits
+ * this list into the document (it is derived from the Views it ships, never guessed at runtime).
+ */
+export interface ConceptCodePath {
+  /** The FHIR resource type the field belongs to. */
+  resource: string;
+  /** The field's name on the resource (`gender`). */
+  field: string;
+  /** The code system the OMOP mapping reads that field as. */
+  system: string;
+}
+
+/** The generator's derivation, also the fallback when a document declares none. */
+export const OMOP_CODE_PATHS: readonly ConceptCodePath[] = [
+  { resource: "Patient", field: "gender", system: "http://hl7.org/fhir/administrative-gender" },
+];
+
+/**
+ * The `source` declaration a document carries (machine provenance, never fetched by the browser):
+ * where the translations come from, which server release answered, and the vocabulary names the map's
+ * `source_system` URIs are reported under.
+ */
+export interface ComposeConceptSource {
+  /** The FHIR base URL the `$translate` batches are posted to (`…/fhir` is appended). */
+  endpoint: string;
+  /** The server's release, as IT names it — part of the cache key, so a new release re-asks. */
+  release: string;
+  /** The operation performed, verbatim (`ConceptMap/$translate`). */
+  operation: string;
+  /** The concept map translated against. */
+  concept_map: string;
+  /** The target system a match's code is read from. */
+  target_system: string;
+  /** The derived table the translations land in. */
+  table: string;
+  /** Vocabulary id -> the source system URI it names (the descriptor's own map, as `vocabulary_id`). */
+  vocabularies: Record<string, string>;
+  /** The system-less code fields to collect (see `ConceptCodePath`). */
+  code_paths?: ConceptCodePath[];
+  /** Labels of the nodes whose SQL reads the table. */
+  used_by: string[];
+}
+
+/** One distinct code the data carries, and the system it belongs to. */
+export interface ConceptCode {
+  system: string;
+  code: string;
+}
+
+/** One resolved code: what the table stores (`concept_id` is `"0"` when the server has no correspondence). */
+export interface ConceptTranslation extends ConceptCode {
+  conceptId: string;
+}
+
+/** What one resolution did, for the line a person reads. */
+export interface ConceptTranslationReport {
+  /** Distinct codes the dataset carries. */
+  codes: number;
+  /** Codes the server answered with a concept id. */
+  translated: number;
+  /** Codes the server had no correspondence for (or refused) — stored as concept id 0. */
+  unmatched: number;
+  /** Batch requests this resolution issued (0 on a cache hit). */
+  requests: number;
+  /** True when the whole result came from the browser cache (no request at all). */
+  cached: boolean;
+  /** The table the rows landed in. */
+  table: string;
+}
+
+/** A translation failure, typed: the operation, the endpoint, and what went wrong. */
+export class ConceptTranslationError extends Error {
+  readonly endpoint: string;
+  /** HTTP status when the server answered with one; null when nothing answered. */
+  readonly status: number | null;
+
+  constructor(endpoint: string, message: string, status: number | null = null) {
+    super(message);
+    this.name = "ConceptTranslationError";
+    this.endpoint = endpoint;
+    this.status = status;
+  }
+}
+
+const CODE_KEY_SEPARATOR = "\u0000";
+
+/** The key one (system, code) pair is stored and looked up under. */
+export function conceptKey(code: ConceptCode): string {
+  return `${code.system}${CODE_KEY_SEPARATOR}${code.code}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Every distinct `(system, code)` pair the loaded resources carry.
+ *
+ * The walk is over the whole resource JSON: a coding object is `{system, code}` wherever it sits (a
+ * `CodeableConcept.coding`, a `Coding`, an extension `valueCoding`, a `meta.tag`), and a mapping written
+ * for one resource type would miss the rest. Codes are de-duplicated by `system|code`; the result is
+ * sorted, so the same data always yields the same list (and therefore the same cache key).
+ *
+ * `paths` adds the declared system-less code fields (`Patient.gender`): a primitive `code` has no system
+ * of its own, and the OMOP mapping reads it as a known vocabulary.
+ */
+export function collectConceptCodes(
+  resources: readonly unknown[],
+  paths: readonly ConceptCodePath[] = OMOP_CODE_PATHS,
+): ConceptCode[] {
+  const seen = new Map<string, ConceptCode>();
+  const add = (system: unknown, code: unknown): void => {
+    if (typeof system !== "string" || system === "") return;
+    if (typeof code !== "string" || code === "") return;
+    const key = `${system}${CODE_KEY_SEPARATOR}${code}`;
+    if (!seen.has(key)) seen.set(key, { system, code });
+  };
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (!isRecord(node)) return;
+    add(node.system, node.code);
+    for (const value of Object.values(node)) walk(value);
+  };
+  for (const resource of resources) {
+    walk(resource);
+    if (!isRecord(resource) || typeof resource.resourceType !== "string") continue;
+    for (const path of paths) {
+      if (path.resource !== resource.resourceType) continue;
+      add(path.system, resource[path.field]);
+    }
+  }
+  return [...seen.values()].sort((a, b) =>
+    a.system === b.system ? (a.code < b.code ? -1 : a.code > b.code ? 1 : 0) : a.system < b.system ? -1 : 1,
+  );
+}
+
+/**
+ * The loaded resources WITHOUT their ConceptMap resources.
+ *
+ * The concept map is the terminology server's translation of the codes the data carries (owner,
+ * 2026-12-05): a `ConceptMap` in the data is neither the map the OMOP tables join nor a source of clinical
+ * codes, so it is dropped when the dataset is staged — its `element.code`/`target.code` pairs would
+ * otherwise be translated as if they were patient findings, and a View over ConceptMap would read as
+ * though the concept ids depended on it.
+ */
+export function withoutConceptMapResources<T>(resources: readonly T[]): T[] {
+  return resources.filter((resource) => {
+    const type = isRecord(resource) ? resource.resourceType : undefined;
+    return type !== "ConceptMap";
+  });
+}
+
+/** The identity of the loaded dataset for the cache key: the sorted `Type/id` list, hashed. */
+export function datasetIdentityOf(resources: readonly unknown[]): string {
+  const ids: string[] = [];
+  for (const resource of resources) {
+    if (!isRecord(resource)) continue;
+    const type = typeof resource.resourceType === "string" ? resource.resourceType : "";
+    const id = typeof resource.id === "string" ? resource.id : "";
+    ids.push(`${type}/${id}`);
+  }
+  ids.sort();
+  return md5Text(ids.join("\n"));
+}
+
+/**
+ * The hash of a code set: a changed dataset means a changed set, and so a different cache entry.
+ *
+ * SORTED inside, so the key never depends on the order the codes were collected in: the same data hashes
+ * the same way however it was walked, and a reversed list cannot miss a cache entry it should hit.
+ */
+export function conceptCodeSetHash(codes: readonly ConceptCode[]): string {
+  const lines = codes.map((c) => `${c.system}\u0001${c.code}`).sort();
+  return md5Text(lines.join("\n"));
+}
+
+/**
+ * The cache key of one resolved code set. EVERY input of the answer is in it: a different endpoint, map,
+ * target system or server release is a different answer, and so is another dataset (its identity) or
+ * another code set (its hash). A key that missed one of these would serve a stale map — the silent
+ * wrong-answer class this project treats as a defect, not a speed-up.
+ */
+export function conceptTranslationCacheKey(
+  source: Pick<ComposeConceptSource, "endpoint" | "concept_map" | "target_system" | "release">,
+  datasetIdentity: string,
+  codeSetHash: string,
+): string {
+  const params = new URLSearchParams({
+    map: source.concept_map,
+    target: source.target_system,
+    release: source.release,
+    dataset: datasetIdentity,
+    codes: codeSetHash,
+  });
+  return `${source.endpoint.replace(/\/+$/, "")}/${CONCEPT_TRANSLATE_OPERATION}?${params.toString()}`;
+}
+
+/** Does `sql` read the derived table? Then its rows depend on the resolved translations. */
+export function readsConceptMap(sql: string): boolean {
+  return new RegExp(`\\b${CONCEPT_MAP_TABLE}\\b`).test(sql);
+}
+
+/** The batches one code set is translated in (500 per request). */
+export function translationBatches(
+  codes: readonly ConceptCode[],
+  size: number = TRANSLATION_BATCH_SIZE,
+): ConceptCode[][] {
+  if (!Number.isInteger(size) || size <= 0) {
+    throw new ConceptTranslationError("", `the translation batch size must be a positive integer (got ${String(size)})`);
+  }
+  const out: ConceptCode[][] = [];
+  for (let at = 0; at < codes.length; at += size) out.push(codes.slice(at, at + size));
+  return out;
+}
+
+/** What a `$translate` batch was told about the map — the parts of the declaration it needs. */
+export interface TranslationTarget {
+  endpoint: string;
+  concept_map: string;
+  target_system: string;
+}
+
+/** One entry of the batch response, as far as this module reads it. */
+interface BatchResponseEntry {
+  response?: { status?: string; outcome?: { issue?: Array<{ diagnostics?: string }> } };
+  resource?: {
+    resourceType?: string;
+    parameter?: Array<{
+      name?: string;
+      valueBoolean?: boolean;
+      valueString?: string;
+      part?: Array<{
+        name?: string;
+        valueCode?: string;
+        valueCoding?: { code?: string; system?: string };
+      }>;
+    }>;
+  };
+}
+
+/** The concept id a `Parameters` answer carries, or null when it reports no match. */
+function conceptIdOf(entry: BatchResponseEntry, targetSystem: string): string | null {
+  for (const parameter of entry.resource?.parameter ?? []) {
+    if (parameter.name !== "match") continue;
+    for (const part of parameter.part ?? []) {
+      if (part.name !== "concept") continue;
+      const coding = part.valueCoding ?? {};
+      if (coding.system !== targetSystem) continue;
+      if (typeof coding.code === "string" && coding.code !== "") return coding.code;
+    }
+  }
+  return null;
+}
+
+/** Why an entry answered nothing, for the count's own bookkeeping (never shown per code). */
+function entryProblem(entry: BatchResponseEntry): string | null {
+  const status = entry.response?.status;
+  if (typeof status !== "string" || status.startsWith("2")) return null;
+  const diagnostics = entry.response?.outcome?.issue?.[0]?.diagnostics;
+  return diagnostics ? `${status} ${diagnostics}` : status;
+}
+
+/**
+ * POST one batch and return one concept id per code (index-aligned; `null` = no correspondence).
+ *
+ * A response that is not OK is a THROW: the whole batch failed, so nothing about those codes is known
+ * and a 0-fill would be a lie. A per-ENTRY failure is not — the server answers 400 for "this system has
+ * no Athena correspondence", which is a real answer about that code and becomes concept id 0.
+ */
+async function translateBatch(
+  batch: readonly ConceptCode[],
+  target: TranslationTarget,
+  fetchImpl: typeof fetch,
+): Promise<Array<string | null>> {
+  const url = `${target.endpoint.replace(/\/+$/, "")}/fhir`;
+  const entries = batch.map((code, index) => ({
+    fullUrl: `urn:uuid:concept-${index}`,
+    request: { method: "POST", url: CONCEPT_TRANSLATE_OPERATION },
+    resource: {
+      resourceType: "Parameters",
+      parameter: [
+        { name: "url", valueUri: target.concept_map },
+        { name: "system", valueUri: code.system },
+        { name: "code", valueCode: code.code },
+        { name: "targetSystem", valueUri: target.target_system },
+      ],
+    },
+  }));
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/fhir+json", Accept: "application/fhir+json" },
+      body: JSON.stringify({ resourceType: "Bundle", type: "batch", entry: entries }),
+      credentials: "omit",
+    });
+  } catch (err) {
+    throw new ConceptTranslationError(
+      target.endpoint,
+      `${CONCEPT_TRANSLATE_OPERATION} could not be reached at ${url} (${err instanceof Error ? err.message : String(err)}); no concept map is available for this dataset`,
+    );
+  }
+  if (!response.ok) {
+    // The demo server refuses an origin it does not allow with a JSON body saying so: it goes in the
+    // message, because "403" alone would send a reader looking in the wrong place.
+    let detail = "";
+    try {
+      const body = (await response.json()) as { detail?: unknown; issue?: Array<{ diagnostics?: string }> };
+      if (typeof body.detail === "string" && body.detail !== "") detail = body.detail;
+      else if (typeof body.issue?.[0]?.diagnostics === "string") detail = body.issue[0].diagnostics;
+    } catch {
+      // A refusal without a readable body still fails, just with less to say.
+    }
+    throw new ConceptTranslationError(
+      target.endpoint,
+      `${CONCEPT_TRANSLATE_OPERATION} at ${url} answered HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}${detail ? ` (${detail})` : ""}; no concept map is available for this dataset`,
+      response.status,
+    );
+  }
+  let bundle: { entry?: BatchResponseEntry[] };
+  try {
+    bundle = (await response.json()) as { entry?: BatchResponseEntry[] };
+  } catch (err) {
+    throw new ConceptTranslationError(
+      target.endpoint,
+      `${CONCEPT_TRANSLATE_OPERATION} at ${url} answered something that is not a FHIR Bundle (${err instanceof Error ? err.message : String(err)})`,
+      response.status,
+    );
+  }
+  const answer = bundle.entry ?? [];
+  if (answer.length !== batch.length) {
+    // A short or long answer would silently pair codes with other codes' concept ids.
+    throw new ConceptTranslationError(
+      target.endpoint,
+      `${CONCEPT_TRANSLATE_OPERATION} answered ${answer.length} entries for ${batch.length} codes; the batch's answers cannot be paired with its questions`,
+      response.status,
+    );
+  }
+  return answer.map((entry) => (entryProblem(entry) === null ? conceptIdOf(entry, target.target_system) : null));
+}
+
+/** The Cache API surface this module uses — injected so the tests need no browser. */
+export interface CacheLike {
+  match(request: string): Promise<Response | undefined>;
+  put(request: string, response: Response): Promise<void>;
+  delete(request: string): Promise<boolean>;
+}
+
+export interface CacheStorageLike {
+  open(name: string): Promise<CacheLike>;
+}
+
+export interface ResolveTranslationsOptions {
+  fetchImpl?: typeof fetch;
+  /** Injected in tests; defaults to the platform's `caches` (absent → every load asks the server). */
+  caches?: CacheStorageLike | null;
+  batchSize?: number;
+  onProgress?: (done: number, total: number) => void;
+}
+
+/** The rows of a stored resolution: `[system, code, conceptId]` triples, exactly what the table holds. */
+type StoredResolution = Array<[string, string, string]>;
+
+function rowsOf(translations: readonly ConceptTranslation[]): StoredResolution {
+  return translations.map((t) => [t.system, t.code, t.conceptId]);
+}
+
+function translationsOf(rows: unknown): ConceptTranslation[] | null {
+  if (!Array.isArray(rows)) return null;
+  const out: ConceptTranslation[] = [];
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length !== 3) return null;
+    const [system, code, conceptId] = row as unknown[];
+    if (typeof system !== "string" || typeof code !== "string" || typeof conceptId !== "string") return null;
+    out.push({ system, code, conceptId });
+  }
+  return out;
+}
+
+/** A cache we cannot use is a NOTE (the load still works, it just asks the server); never silence. */
+export interface ResolutionOutcome {
+  translations: ConceptTranslation[];
+  report: ConceptTranslationReport;
+  notes: string[];
+}
+
+async function cacheStorageOf(injected: CacheStorageLike | null | undefined): Promise<CacheStorageLike | null> {
+  if (injected !== undefined) return injected;
+  return ((globalThis as { caches?: CacheStorageLike }).caches ?? null) as CacheStorageLike | null;
+}
+
+/**
+ * Resolve a code set against the terminology server: a cache hit answers with ZERO requests, a miss asks
+ * in batches of 500 and stores the result.
+ *
+ * An unchanged dataset therefore costs nothing on a reload, and a changed one asks for its OWN codes —
+ * including a code the data has never carried before, which is the owner's explicit requirement.
+ */
+export async function resolveConceptTranslations(
+  source: Pick<ComposeConceptSource, "endpoint" | "concept_map" | "target_system" | "release">,
+  codes: readonly ConceptCode[],
+  datasetIdentity: string,
+  options: ResolveTranslationsOptions = {},
+): Promise<ResolutionOutcome> {
+  const target: TranslationTarget = {
+    endpoint: source.endpoint,
+    concept_map: source.concept_map,
+    target_system: source.target_system,
+  };
+  const notes: string[] = [];
+  const key = conceptTranslationCacheKey(source, datasetIdentity, conceptCodeSetHash(codes));
+  const storage = await cacheStorageOf(options.caches);
+  let cache: CacheLike | null = null;
+  if (!storage) {
+    notes.push(
+      "the browser cache is unavailable in this context, so this dataset's codes are translated on every load",
+    );
+  } else {
+    try {
+      cache = await storage.open(CONCEPT_TRANSLATIONS_CACHE);
+    } catch (err) {
+      notes.push(
+        `the browser cache could not be opened (${err instanceof Error ? err.message : String(err)}), so this dataset's codes are translated on every load`,
+      );
+    }
+  }
+  if (cache) {
+    let hit: Response | undefined;
+    try {
+      hit = await cache.match(key);
+    } catch (err) {
+      notes.push(
+        `the browser cache could not be read (${err instanceof Error ? err.message : String(err)}), so this dataset's codes were translated again`,
+      );
+    }
+    if (hit) {
+      let stored: unknown = null;
+      try {
+        stored = await hit.json();
+      } catch (err) {
+        notes.push(
+          `the cached translation of this dataset could not be read (${err instanceof Error ? err.message : String(err)}), so it was translated again`,
+        );
+      }
+      const translations = translationsOf(stored);
+      // A cached list that does not cover THIS code set is a damaged entry: drop it and ask.
+      if (translations && translations.length === codes.length && covers(codes, translations)) {
+        return {
+          translations,
+          report: reportOf(codes, translations, 0, true),
+          notes,
+        };
+      }
+      if (translations) {
+        notes.push("the cached translation of this dataset did not cover its codes, so it was dropped and translated again");
+        try {
+          await cache.delete(key);
+        } catch {
+          // A stale entry we cannot drop is re-tried next time; the answer is still right.
+        }
+      }
+    }
+  }
+
+  const batches = translationBatches(codes, options.batchSize);
+  const collected: Array<string | null> = [];
+  const fetchImpl = options.fetchImpl ?? fetch;
+  for (const [index, batch] of batches.entries()) {
+    const answers = await translateBatch(batch, target, fetchImpl);
+    collected.push(...answers);
+    options.onProgress?.(
+      Math.min((index + 1) * (options.batchSize ?? TRANSLATION_BATCH_SIZE), codes.length),
+      codes.length,
+    );
+  }
+  const translations: ConceptTranslation[] = codes.map((code, index) => ({
+    system: code.system,
+    code: code.code,
+    conceptId: collected[index] ?? NO_MATCHING_CONCEPT,
+  }));
+  if (cache) {
+    try {
+      await cache.put(
+        key,
+        new Response(JSON.stringify(rowsOf(translations)), {
+          headers: { "content-type": "application/json", "x-fhir4ds-release": source.release },
+        }),
+      );
+    } catch (err) {
+      notes.push(
+        `the resolved translation could not be stored (${err instanceof Error ? err.message : String(err)}), so the next load asks the server again`,
+      );
+    }
+  }
+  return { translations, report: reportOf(codes, translations, batches.length, false), notes };
+}
+
+/** Does a cached list answer every code of this set? (Same set, same order — the key is its hash.) */
+function covers(codes: readonly ConceptCode[], translations: readonly ConceptTranslation[]): boolean {
+  return codes.every((code, index) => translations[index]?.system === code.system && translations[index]?.code === code.code);
+}
+
+function reportOf(
+  codes: readonly ConceptCode[],
+  translations: readonly ConceptTranslation[],
+  requests: number,
+  cached: boolean,
+): ConceptTranslationReport {
+  const unmatched = translations.filter((t) => t.conceptId === NO_MATCHING_CONCEPT).length;
+  return {
+    codes: codes.length,
+    translated: translations.length - unmatched,
+    unmatched,
+    requests,
+    cached,
+    table: CONCEPT_MAP_TABLE,
+  };
+}
+
+/** `Translated 71 of 79 codes; 8 could not be mapped` — the ONE line a resolution is reported with. */
+export function translationLine(report: ConceptTranslationReport): string {
+  const codes = `${report.translated} of ${report.codes} ${report.codes === 1 ? "code" : "codes"}`;
+  const misses = `${report.unmatched} could not be mapped`;
+  return `Translated ${codes}; ${misses}`;
+}
+
+function sqlLiteral(text: string): string {
+  return `'${text.replace(/'/g, "''")}'`;
+}
+
+/**
+ * The statements that materialise `concept_map_translations`: drop, create, then one INSERT per
+ * `batch` rows (a single giant VALUES list spikes DuckDB-WASM's parse memory).
+ *
+ * The shape is fixed by the owner: `(source_system VARCHAR, source_code VARCHAR, concept_id VARCHAR)`.
+ * `concept_id` is text on purpose — OMOP concept ids are identifiers, and an unmapped code's 0 must be
+ * distinguishable from "no row" at the join site.
+ */
+export function conceptTranslationStatements(
+  report: { table: string },
+  translations: readonly ConceptTranslation[],
+  batch = 500,
+): string[] {
+  const table = `"${report.table.replace(/"/g, '""')}"`;
+  const statements = [
+    `DROP TABLE IF EXISTS ${table}`,
+    `CREATE TABLE ${table} (source_system VARCHAR, source_code VARCHAR, concept_id VARCHAR)`,
+  ];
+  for (let at = 0; at < translations.length; at += batch) {
+    const values = translations
+      .slice(at, at + batch)
+      .map((t) => `(${sqlLiteral(t.system)}, ${sqlLiteral(t.code)}, ${sqlLiteral(t.conceptId)})`)
+      .join(", ");
+    statements.push(`INSERT INTO ${table} VALUES ${values}`);
+  }
+  return statements;
+}
+
+/** The declaration's problem, or null when it is well-shaped. */
+export function conceptSourceProblem(source: unknown, at = "source"): string | null {
+  if (!isRecord(source)) return `${at} must be an object describing the terminology server.`;
+  for (const key of ["endpoint", "release", "operation", "concept_map", "target_system", "table"] as const) {
+    if (typeof source[key] !== "string" || String(source[key]).trim() === "") {
+      return `${at}.${key} must be a non-empty string.`;
+    }
+  }
+  if (!/^https:\/\//.test(String(source.endpoint))) return `${at}.endpoint must be an HTTPS base URL.`;
+  if (source.operation !== CONCEPT_TRANSLATE_OPERATION) {
+    return `${at}.operation must be ${CONCEPT_TRANSLATE_OPERATION}.`;
+  }
+  if (source.table !== CONCEPT_MAP_TABLE) return `${at}.table must be ${CONCEPT_MAP_TABLE}.`;
+  const vocabularies = source.vocabularies;
+  if (!isRecord(vocabularies) || Object.keys(vocabularies).length === 0) {
+    return `${at}.vocabularies must name at least one vocabulary id -> system URI.`;
+  }
+  for (const [label, uri] of Object.entries(vocabularies)) {
+    if (typeof uri !== "string" || uri.trim() === "") return `${at}.vocabularies["${label}"] must be a system URI.`;
+  }
+  if (source.code_paths !== undefined) {
+    if (!Array.isArray(source.code_paths)) return `${at}.code_paths must be a list of code fields.`;
+    for (const [i, path] of source.code_paths.entries()) {
+      if (!isRecord(path)) return `${at}.code_paths[${i}] must be an object.`;
+      for (const key of ["resource", "field", "system"] as const) {
+        if (typeof path[key] !== "string" || String(path[key]).trim() === "") {
+          return `${at}.code_paths[${i}].${key} must be a non-empty string.`;
+        }
+      }
+    }
+  }
+  if (!Array.isArray(source.used_by) || source.used_by.length === 0) {
+    return `${at}.used_by must list the labels of the nodes that read the table.`;
+  }
+  for (const label of source.used_by) {
+    if (typeof label !== "string" || label.trim() === "") return `${at}.used_by must name node labels.`;
+  }
+  return null;
+}

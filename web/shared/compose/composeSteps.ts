@@ -35,7 +35,7 @@
  */
 
 import { computeKeys, type ComposeCache, type EngineMapRecord, type LintItem, type PlannedViewJson } from "./composeCache";
-import type { ComposeRemoteSource } from "./composeDocument";
+import { CONCEPT_MAP_TABLE, readsConceptMap, type ConceptTranslationReport } from "./conceptMap";
 import type { ComposePlanner, FullPlan, PartsPlan, PlannerFailure } from "./composePython";
 
 export type StopAfter = "generate" | "create" | "execute";
@@ -141,14 +141,10 @@ export interface CacheReport {
 export interface GenerateStep {
   status: StepStatus;
   /**
-   * The plan's views: `create_sql` is what the DOCUMENT authored (the planner's own text).
-   *
-   * `executed_sql` (owner batch 9, 2026-12-05) is the SAME statement with this run's declared remote reads
-   * pointed at the session's tables (`substituteRemoteReads`), present only when it differs — i.e. when the
-   * authored `read_parquet('<url>')` was replaced by the table that actually held the file. What ran is
-   * `executed_sql ?? create_sql`; the authored form stays reachable in the SQL tab's `Authored` toggle.
+   * The plan's views: `create_sql` is the statement the engine applied, which — since the concept map is
+   * a TABLE the app resolves rather than a file a statement reads — is always the document's own text.
    */
-  views: Array<{ label: string; resource: string; create_sql: string; executed_sql?: string }>;
+  views: Array<{ label: string; resource: string; create_sql: string }>;
   sql: string | null;
   lint: Diagnostic[];
   /** Labels of the top-level entries served from the cache / planned afresh. */
@@ -183,100 +179,9 @@ export interface ExecuteStep {
   truncated?: boolean;
 }
 
-/**
- * A remote file this run read through a TABLE instead of the lazy `read_parquet(url)` (owner,
- * 2026-12-04: "it is also very slow to execute each one" — a lazy view re-reads 27 MB on every run;
- * owner, 2026-12-05: the app downloads it itself, verifies it, caches it and loads it into a table).
- * The app materialises a declared source ONCE per session (`StepInput.remote`); each run says which it
- * did here — including WHERE the bytes came from (`origin`) — and its SQL names the table it read
- * (`substituteRemoteReads`).
- */
-export interface RemoteSourceReport {
-  url: string;
-  /** The table the run's SQL reads instead of the URL (quoted in the SQL as `"<table>"`). */
-  table: string;
-  /** "materialised" = this run created it; "reused" = the session already held it. */
-  status: "materialised" | "reused";
-  /**
-   * Where the bytes came from when this session created the table: OUR `fetch` of the pinned file
-   * ("network") or the browser cache, re-verified ("cache") — owner, 2026-12-05. Absent for a run that
-   * reused the session's table before this field existed (never for one this app made).
-   */
-  origin?: "cache" | "network";
-  /**
-   * Something about the read a person should see: a browser cache that could not be opened, read or
-   * written, or a damaged entry that was dropped and fetched again. Never a diagnostic — the run
-   * answered — but never silent either.
-   */
-  note?: string;
-  /** The server's release the document declared (provenance, from the document). */
-  release: string;
-  size_bytes: number;
-  /** Rows in the table (measured when the engine answers; the document's declaration otherwise). */
-  rows: number;
-  /** The nodes whose SQL of this run reads it. */
-  labels: string[];
-  /**
-   * How long creating this session's table took, when the app measured it (owner batch 9, 2026-12-05: a
-   * declared remote file is loaded when the workspace OPENS, not by the first node that reads it, and the line
-   * says what that cost). Absent for a run that reused the session's table.
-   */
-  ms?: number;
-}
-
-/** What `StepInput.remote` needs of the app: the document's declaration, and a table per source. */
-export interface RemoteSourceInput {
-  /** The files the document declares (`doc.sources`). */
-  declared: readonly ComposeRemoteSource[];
-  /**
-   * The table that holds this file, created ONCE per session by the app (a DuckDB-WASM worker, a
-   * connection kept for the session). Called at most once per source per run, before CREATE.
-   * A THROW is a typed failure of the run naming the file — never a silent fall-through to the URL.
-   */
-  materialise: (source: ComposeRemoteSource) => Promise<{
-    table: string;
-    status: "materialised" | "reused";
-    rows?: number;
-    /** "network" (we downloaded it) or "cache" (the browser cache held a verified copy). */
-    origin?: "cache" | "network";
-    /** Visibility for a cache that could not be used or a damaged entry — joined into the report line. */
-    notes?: string[];
-  }>;
-}
-
-/**
- * The `read_parquet('<url>')` calls a run makes, replaced by the table that already holds the file.
- * Only DECLARED URLs are replaced — a URL the document did not declare is left exactly as written.
- */
-const READ_PARQUET_CALL = /\bread_parquet\s*\(\s*'([^']*)'\s*\)/gi;
-
-/** `"<name>"`, doubling any quote in it — the SQL identifier for a materialised source's table. */
+/** `"<name>"`, doubling any quote in it — the SQL identifier a plan's statements use for a label. */
 export function quoteIdentifier(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
-}
-
-/** `sql` with each declared URL's `read_parquet` call replaced by the table that holds it. */
-export function substituteRemoteReads(sql: string, tables: ReadonlyMap<string, string>): string {
-  if (tables.size === 0) return sql;
-  return sql.replace(READ_PARQUET_CALL, (whole: string, url: string) => {
-    const table = tables.get(url);
-    return table === undefined ? whole : quoteIdentifier(table);
-  });
-}
-
-/** The declared URLs still present in `sql` after substitution: the form this run could NOT replace. */
-export function unsubstitutedRemoteReads(sql: string, urls: readonly string[]): string[] {
-  return urls.filter((url) => sql.includes(url));
-}
-
-/**
- * Does `sql` read one of the document's DECLARED remote files (`sources`)? Then its rows come from that
- * file, and any dataset View it unions in is a SUPPLEMENT (owner batch 5, 2026-12-05: an empty
- * `dataset_conceptmap` must not read as the reason a Query answers no rows, because the server map
- * answers without it).
- */
-export function readsDeclaredRemoteSource(sql: string, urls: readonly string[]): boolean {
-  return unsubstitutedRemoteReads(sql, urls).length > 0;
 }
 
 export interface ComposeStepsEnvelope {
@@ -286,26 +191,24 @@ export interface ComposeStepsEnvelope {
   steps: { generate: GenerateStep; create: CreateStep; execute: ExecuteStep };
   cache: CacheReport;
   /**
-   * The statements this run EXECUTED, display only: each view's `CREATE VIEW` (with its declared remote
-   * reads pointed at the session's tables), then the query / the target view's statement.
+   * The ONE statement this run executed, display only: the node's own SQL. There is no authored/executed
+   * pair any more (owner, 2026-12-05): the concept map is a resolved TABLE, so nothing in the SQL is
+   * rewritten for the engine and the text on screen IS what ran.
    */
   sql?: string;
-  /**
-   * The same statements AS AUTHORED — the text the document holds, with `read_parquet('<url>')` still in it —
-   * present ONLY when a declared remote read was substituted, i.e. when it differs from `sql` (owner batch 9,
-   * 2026-12-05). A run that substituted nothing has one form and this field is absent.
-   */
-  authored_sql?: string;
   columns?: string[];
   rows?: Array<Record<string, unknown>>;
   diagnostics: Diagnostic[];
-  /** The remote files this run read through a table (absent when it read none). */
-  sources?: RemoteSourceReport[];
+  /**
+   * The concept-map translation this run triggered, present ONLY on the run that resolved it (the owner
+   * asked for the count once, not per node). A run that reads the same table later says nothing.
+   */
+  translations?: ConceptTranslationReport;
   /**
    * The plan views this run read as SESSION TABLES (owner, 2026-12-04: "precompute the remote map
    * ONCE, not per query"). `held` = this run built it, `reused` = it was already built for this
-   * session — the expensive, session-stable dependency work (a deduplicated concept map, a source
-   * View over the loaded data) therefore happens once, and every run after it reads a table.
+   * session — the expensive, session-stable dependency work (a source View over the loaded data, a
+   * UNION of five medication Views) therefore happens once, and every run after it reads a table.
    */
   session_tables?: SessionTableViewReport[];
 }
@@ -321,26 +224,17 @@ export interface SessionTableViewReport {
    * slow and every later one is not (owner, 2026-12-05). Absent for a reused table.
    */
   ms?: number;
-  /**
-   * Where the table's CONTENT came from (owner batch 8, item C): `rebuilt` when this session computed it,
-   * `cache` when the browser held the bytes of an identical earlier build (verified: md5 + row count) and
-   * the table was rebuilt from them. Absent on a reused table (it was built or restored earlier in THIS
-   * session).
-   */
-  source?: "rebuilt" | "cache";
-  /** Anything about the cache a person should see (unavailable, damaged entry dropped, write refused). */
-  notes?: string[];
 }
 
 /**
  * The app's session-table hook (owner, 2026-12-04: the map was rebuilt by every query; "precompute it
- * ONCE"). A planned dependency whose content is a function of the SESSION (a declared remote file, the
- * loaded data) is held as a plain TABLE once, and every later run reads it — the map's `SELECT DISTINCT`
- * and its supplement anti-join happen once, not once per query.
+ * ONCE"). A planned dependency whose content is a function of the SESSION (the loaded data) is held as a
+ * plain TABLE once, and every later run reads it — a source View's FHIRPath flattening happens once, not
+ * once per query.
  *
  * `signature` is what makes that safe: the view's own SQL plus the signatures of every planned label its
- * SQL names, in plan (dependency) order. An edited ViewDefinition, a new remote release or a new dataset
- * (the app's session key) changes it, so a stale table is never read — the app rebuilds instead.
+ * SQL names, in plan (dependency) order. An edited ViewDefinition or a new dataset (the app's session key)
+ * changes it, so a stale table is never read — the app rebuilds instead.
  */
 export interface SessionTablesInput {
   /** Whether this planned view may be held (the app's rule: session-stable inputs only). */
@@ -350,15 +244,24 @@ export interface SessionTablesInput {
     status: "held" | "reused";
     rows: number;
     ms?: number;
-    /** `cache` when the table was rebuilt from stored bytes of an identical earlier build. */
-    source?: "rebuilt" | "cache";
-    /** Anything about the cache a person should see — reported on the run, never swallowed. */
-    notes?: string[];
   }>;
   /** The labels this session currently holds (a document that drops a node leaves no table behind). */
   held?: () => string[];
   /** Drop one held table. `true` when it was held and is now gone. */
   release?: (label: string) => Promise<boolean>;
+}
+
+/**
+ * What `StepInput.translations` needs of the app: guarantee the derived table, and say what resolving it
+ * cost when this call did the work.
+ */
+export interface ConceptTranslationsInput {
+  /**
+   * Ensure `concept_map_translations` holds this dataset's translations. Resolves it when the session has
+   * not, joins an in-flight resolution otherwise, and returns the report ONLY when THIS call resolved it —
+   * the owner asked for the count once, not per node. A THROW is a typed failure of the run.
+   */
+  ensure: () => Promise<{ report?: ConceptTranslationReport } | undefined>;
 }
 
 export type { ComposePlanner };
@@ -390,17 +293,12 @@ export interface StepInput {
   /** What the run executes; the SQLQuery when omitted (plan §6.7 a). */
   target?: ComposeTarget;
   /**
-   * For each label of the plan, the remote files its SQL reads (R23,
-   * `composeRemoteReads`). When Execute fails, the failure names them.
+   * The app's concept-map hook (owner, 2026-12-05). Present: before CREATE the app guarantees the derived
+   * `concept_map_translations` table exists for THIS dataset (collecting codes, translating the misses,
+   * materialising it), and the resolution it performs is reported once on this run. Absent: a workspace
+   * that declares no `source` — nothing reads the table and nothing is claimed.
    */
-  remote_reads?: Record<string, string[]>;
-  /**
-   * The app's table-per-file hook (owner, 2026-12-04). Present: a declared source this run reads is
-   * materialised ONCE per session and the run's SQL reads that table — visibly (`envelope.sources`, and
-   * the SQL itself names the table). Absent: the SQL runs verbatim (the viewing room's measured choice,
-   * R23) and no source step is claimed.
-   */
-  remote?: RemoteSourceInput;
+  translations?: ConceptTranslationsInput;
   /**
    * The app's SESSION TABLE hook (owner, 2026-12-04). Present: the plan's dependencies that the app
    * calls session-stable are held as plain TABLES once per session and read as tables by every later
@@ -584,96 +482,43 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   envelope.diagnostics.push(...generate.lint);
   labels = planViews.map(({ view }) => view.label);
   if (stop_after === "generate") {
-    envelope.sql = [...planViews.map(({ view }) => view.create_sql), statement].join(";\n\n");
+    envelope.sql = statement;
     return envelope;
   }
 
-  // ---- REMOTE SOURCES ----------------------------------------------------
-  // A declared file the SQL of this run reads is materialised ONCE per session and read as a TABLE, so a
-  // lazy `read_parquet(url)` view does not re-read 27 MB on every run (owner, 2026-12-04). The app does the
-  // download itself — verified against the pin, cached by release + checksum (owner, 2026-12-05) — the run's
-  // SQL then NAMES the table (`substituteRemoteReads`), and the report says which it did and where the bytes
-  // came from (`envelope.sources`).
-  const remoteTables = new Map<string, string>();
-  const sources: RemoteSourceReport[] = [];
-  const createSqlFor = (sql: string) => substituteRemoteReads(sql, remoteTables);
-  const remote = input.remote;
-  if (remote && remote.declared.length > 0) {
-    /** url → the labels of this run whose SQL reads it. */
-    const reading = new Map<string, string[]>();
-    const note = (label: string, sql: string) => {
-      for (const source of remote.declared) {
-        if (!sql.includes(source.url)) continue;
-        const readers = reading.get(source.url) ?? [];
-        readers.push(label);
-        reading.set(source.url, readers);
-      }
-    };
-    for (const { view } of planViews) note(view.label, view.create_sql);
-    note(input.target_name ?? targetLabel, statement);
-    for (const source of remote.declared) {
-      const readers = reading.get(source.url);
-      if (!readers) continue;
-      let held: { table: string; status: "materialised" | "reused"; rows?: number; origin?: "cache" | "network"; notes?: string[] };
-      try {
-        held = await remote.materialise(source);
-      } catch (err) {
-        // Never silent: the run stops, naming the file and the node that reads it.
-        envelope.ok = false;
-        create.status = "failed";
-        create.failed = { label: input.target_name ?? targetLabel, resource: null, error_type: "RemoteSourceFailed" };
-        const who = [...new Set(readers)].map((l) => `"${l}"`).join(", ");
-        const target = input.target_name ?? targetLabel;
-        envelope.diagnostics.push({
-          code: "compose_remote_read_failed",
-          severity: "error",
-          message: `${who} reads the remote file ${source.url}, and it could not be read into this session (${engineMessage(err)}); so "${target}" stops rather than answering from a partial map.`,
-        });
-        return envelope;
-      }
-      remoteTables.set(source.url, held.table);
-      sources.push({
-        url: source.url,
-        table: held.table,
-        status: held.status,
-        origin: held.origin,
-        note: held.notes && held.notes.length > 0 ? held.notes.join("; ") : undefined,
-        release: source.release,
-        size_bytes: source.size_bytes,
-        rows: held.rows ?? source.row_count,
-        labels: [...new Set(readers)],
-      });
-    }
-    // A reference we could NOT replace would be read afresh every run while the report claimed otherwise.
-    const declaredUrls = [...remoteTables.keys()];
-    const unreadable = [
-      ...planViews.flatMap(({ view }) => unsubstitutedRemoteReads(createSqlFor(view.create_sql), declaredUrls)),
-      ...unsubstitutedRemoteReads(createSqlFor(statement), declaredUrls),
-    ];
-    if (unreadable.length > 0) {
+  // ---- CONCEPT MAP TRANSLATIONS ------------------------------------------
+  // A node whose SQL reads `concept_map_translations` answers from the terminology server's translations of
+  // the codes THIS dataset carries. The app resolves them once per dataset (a cache hit issues no request)
+  // and materialises the table; this run only has to guarantee the table exists before any SQL reads it, and
+  // to report the resolution ONCE — on the run that performed it (`envelope.translations`), never on the
+  // runs that merely read the table afterwards.
+  const translate = input.translations;
+  if (translate) {
+    try {
+      const resolved = await translate.ensure();
+      if (resolved?.report) envelope.translations = resolved.report;
+    } catch (err) {
+      // Never silent, never a partial map: the run stops, naming the node that needs it and the operation.
       envelope.ok = false;
       create.status = "failed";
+      create.failed = { label: input.target_name ?? targetLabel, resource: null, error_type: "ConceptTranslationFailed" };
+      // Name the node whose SQL reads the table when the plan already started (GENERATE ran before this), so a
+      // dependent table's failure points at the concept map rather than at the table the user clicked.
+      const mapper = conceptMapReaders([...planViews.map(({ view }) => ({ label: view.label, sql: view.create_sql })), { label: targetLabel, sql: statement }]);
+      const who = mapper.length > 0 ? mapper.map((label) => `"${label}"`).join(", ") : `"${input.target_name ?? targetLabel}"`;
       envelope.diagnostics.push({
-        code: "compose_remote_read_unsupported",
+        code: "compose_concept_translation_failed",
         severity: "error",
-        message: `The SQL reads ${[...new Set(unreadable)].join(", ")} in a form this app cannot point at the session's copy (only read_parquet('<url>') is); the run stops rather than re-reading the file on every run.`,
+        message: `${who} reads ${CONCEPT_MAP_TABLE}, and the codes of this dataset could not be translated (${engineMessage(err)}); the run stops rather than answering without a concept map.`,
       });
       return envelope;
     }
   }
-  if (sources.length > 0) envelope.sources = sources;
-  const executed = createSqlFor(statement);
-  // Owner batch 9 (2026-12-05): what RAN and what was WRITTEN are two statements whenever a declared remote
-  // read was substituted (the owner saw `read_parquet('<url>')` in the SQL tab of a run whose engine read the
-  // session's table). Both forms travel: `sql` is what ran, `authored_sql` the document's own text, emitted
-  // only when it differs so a run that substituted nothing keeps ONE form and no toggle.
-  for (const view of generate.views) {
-    const ran = createSqlFor(view.create_sql);
-    if (ran !== view.create_sql) view.executed_sql = ran;
-  }
-  envelope.sql = [...planViews.map(({ view }) => createSqlFor(view.create_sql)), executed].join(";\n\n");
-  const authoredSql = [...planViews.map(({ view }) => view.create_sql), statement].join(";\n\n");
-  if (authoredSql !== envelope.sql) envelope.authored_sql = authoredSql;
+  // EXACTLY ONE statement: what ran (owner, 2026-12-05). The plan's per-view `CREATE VIEW` statements are
+  // "How this ran" (one collapsed row per view), never a prefix on the node's SQL: the surface shows the
+  // statement that answered, and nothing that did not run.
+  envelope.sql = statement;
+  const executed = statement;
 
   // ---- CREATE ------------------------------------------------------------
   const engine = input.engine;
@@ -756,7 +601,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   }
   const sessionTables: SessionTableViewReport[] = [];
   for (const [position, { view, blockKey }] of planViews.entries()) {
-    const createSql = createSqlFor(view.create_sql);
+    const createSql = view.create_sql;
     // A session-stable dependency is HELD as a table once (the app decides from its session key and
     // the signature) and read as a table by every later run — the expensive work of a deduplicated
     // concept map or a source View over the loaded data happens once per session, not once per query.
@@ -764,7 +609,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     const signature = signatures.get(view.label) ?? "";
     if (hold && hold.reusable({ label: view.label, sql: view.sql, signature })) {
       try {
-        const held = await hold.hold({ label: view.label, sql: createSqlFor(view.sql), signature });
+        const held = await hold.hold({ label: view.label, sql: view.sql, signature });
         const columns = await engine.probeColumns(view.columns_sql);
         create.created.push({ label: view.label, columns });
         if (held.status === "reused") {
@@ -775,7 +620,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
           create.create_statements += 1;
           create.created_labels.push(view.label);
         }
-        sessionTables.push({ label: view.label, status: held.status, rows: held.rows, ms: held.ms, source: held.source, notes: held.notes });
+        sessionTables.push({ label: view.label, status: held.status, rows: held.rows, ms: held.ms });
         continue;
       } catch (err) {
         // Never silent: the run stops with the view named, exactly as a failed CREATE does.
@@ -841,7 +686,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
       // say so for each. Nothing stale answers.
       const due = new Set<string>([view.label]);
       for (const later of planViews.slice(position + 1)) {
-        if (ours(later.view.label).some(([, record]) => record.createSql !== createSqlFor(later.view.create_sql))) due.add(later.view.label);
+        if (ours(later.view.label).some(([, record]) => record.createSql !== later.view.create_sql)) due.add(later.view.label);
       }
       for (const label of due) {
         const records = ours(label);
@@ -898,29 +743,28 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   } catch (err) {
     execute.status = "failed";
     envelope.ok = false;
-    // A failure inside a lazy view surfaces HERE, under the node the user ran — not under the
-    // node whose SQL failed. So the run says which nodes of this plan read a remote file, and
-    // which: a lookup by label (`remote_reads`), never a scan of the error text.
-    const readers = remoteReaders(input.remote_reads ?? {}, [...labels, targetLabel]);
+    // A failure of the resolved concept-map table surfaces HERE, under the node the user ran — not under
+    // the node whose SQL failed. The plan itself says who reads the table: a lookup on the statements that
+    // ran, never a scan of the error text.
+    const readers = conceptMapReaders([...planViews.map(({ view }) => ({ label: view.label, sql: view.create_sql })), { label: targetLabel, sql: statement }]);
     envelope.diagnostics.push({
-      code: readers.length > 0 ? "compose_remote_read_failed" : "evaluation_error",
+      code: readers.length > 0 ? "compose_concept_map_failed" : "evaluation_error",
       severity: "error",
       message:
         (readers.length > 0
-          ? `${readers.map((r) => `"${r.label}" reads ${r.urls.join(", ")}`).join("; ")} — that file could not be read (is the server reachable, and is this page's origin allowed?). `
+          ? `${readers.map((label) => `"${label}"`).join(", ")} reads ${CONCEPT_MAP_TABLE}, and this run's statement failed against it. `
           : "") + engineMessage(err),
     });
   }
   return envelope;
 }
 
-/** The distinct (label, urls) among `labels` that read a remote file, in plan order. */
-function remoteReaders(remoteReads: Record<string, string[]>, labels: string[]): Array<{ label: string; urls: string[] }> {
-  const out: Array<{ label: string; urls: string[] }> = [];
-  for (const label of labels) {
-    const urls = remoteReads[label];
-    if (!urls || urls.length === 0 || out.some((r) => r.label === label)) continue;
-    out.push({ label, urls });
+/** The distinct labels of `statements` whose SQL reads the derived concept-map table, in plan order. */
+function conceptMapReaders(statements: ReadonlyArray<{ label: string; sql: string }>): string[] {
+  const out: string[] = [];
+  for (const { label, sql } of statements) {
+    if (!readsConceptMap(sql) || out.includes(label)) continue;
+    out.push(label);
   }
   return out;
 }

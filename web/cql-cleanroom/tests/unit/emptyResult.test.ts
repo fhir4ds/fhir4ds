@@ -97,26 +97,32 @@ describe("emptyResultReason", () => {
 });
 
 /**
- * The "Analytics on FHIR Demo" shape (owner batch 5, 2026-12-05). Its concept map is `omop_conceptmap`,
- * a Query that reads a DECLARED remote file (`doc.sources`) and, on this dataset, has no supplement at
- * all: the CMS125 package carries no ConceptMap. Walking through it made every map-joined node with 0
- * rows claim "no ConceptMap resource (0 loaded)" — blaming a supplement for an answer the SERVER gives,
- * and reading (correctly, from the owner's seat) as if the empty dataset ConceptMap had disabled the
- * concept ids. A remote-backed Query is answered by its file; the dataset Views it unions in are
- * supplements, never requirements.
+ * The "Analytics on FHIR Demo" shape. Its concept map is `athena_concept_map`, a Query over the RESOLVED
+ * `concept_map_translations` table (owner, 2026-12-05), and the CMS125 package carries no ConceptMap at
+ * all. The map is derived from the data's own codes, so walking through it must not name a resource type
+ * the node never reads — before the map became a table (owner batch 5) it made every map-joined node with
+ * 0 rows claim "no ConceptMap resource (0 loaded)", blaming a supplement for an answer the SERVER gives.
  */
-const serverMapUrl = "https://example.org/athena/concept-map/2026.11.16.1.parquet";
 const serverDoc: ComposeDocument = {
   compose: 3,
   name: "Analytics on FHIR Demo",
   nodes: [
     { kind: "view", label: "measurement_source", resource: "https://example.org/ViewDefinition/m", viewDefinition: { name: "m", resource: "Observation", select: [] } },
     { kind: "view", label: "condition_occurrence_source", resource: "https://example.org/ViewDefinition/c", viewDefinition: { name: "c", resource: "Condition", select: [] } },
-    { kind: "query", label: "omop_conceptmap", resource: "https://example.org/SQLQuery/cm", sql: `SELECT 1 FROM read_parquet('${serverMapUrl}')`, dependsOn: [] },
-    { kind: "query", label: "condition_occurrence", resource: "https://example.org/SQLQuery/co", sql: "SELECT 1", dependsOn: ["condition_occurrence_source", "omop_conceptmap"] },
-    { kind: "query", label: "measurement", resource: "https://example.org/SQLQuery/me", sql: "SELECT 1", dependsOn: ["measurement_source", "omop_conceptmap"] },
+    { kind: "query", label: "athena_concept_map", resource: "https://example.org/SQLQuery/am", sql: 'SELECT 1 FROM "concept_map_translations"', dependsOn: [] },
+    { kind: "query", label: "condition_occurrence", resource: "https://example.org/SQLQuery/co", sql: "SELECT 1", dependsOn: ["condition_occurrence_source", "athena_concept_map"] },
+    { kind: "query", label: "measurement", resource: "https://example.org/SQLQuery/me", sql: "SELECT 1", dependsOn: ["measurement_source", "athena_concept_map"] },
   ],
-  sources: [{ url: serverMapUrl, release: "2026.11.16.1", md5: "be0e4f71defd4840575c0a7f58c3e516", row_count: 3345294, size_bytes: 26997271, used_by: ["omop_conceptmap"] }],
+  source: {
+    endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
+    release: "2026.11.16.1",
+    operation: "ConceptMap/$translate",
+    concept_map: "urn:medterm4ds:athena-conceptmap",
+    target_system: "urn:athena:concept-id",
+    table: "concept_map_translations",
+    vocabularies: { SNOMED: "http://snomed.info/sct" },
+    used_by: ["athena_concept_map"],
+  },
 };
 /** CMS125: no ConceptMap at all, 15 Observations, 24 Conditions. */
 const cms125 = [

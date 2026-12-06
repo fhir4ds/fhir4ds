@@ -21,9 +21,6 @@ import type { Artifact } from "../lib/runDiff";
 import type { RunEntry } from "../state/workspace";
 import { formatRunTimestamp } from "../lib/runHistory";
 import { ComposeNotice, HowItRan, ResultsTable, SqlView, type RunEnvelope } from "@fhir4ds/compose-ui";
-import { authoredSqlOf, sqlDocumentForms, sqlForms, type SqlForms } from "../../../shared/compose/sqlForms";
-import { remoteSourceLine } from "../../../shared/compose/composeReport";
-import type { RemoteSourceReport } from "../../../shared/compose/composeSteps";
 import { pendingOf, staleSqlSentence } from "../../../shared/compose/composeStatus";
 
 /**
@@ -65,42 +62,15 @@ export type ConsoleContext = "library" | "measure" | "view" | "tests";
 export type ConsolePlacement = "bottom" | "right";
 
 /**
- * The workspace's declared remote files, as the OPEN loaded them (owner batch 9, 2026-12-05). `progress` is
- * the transfer's own line while it happens; `sources` are the loaded files (each line names the file, its
- * release, its size, where the bytes came from and what the load cost); `error` is a load that failed, with
- * the file named. Absent state (`EMPTY_SOURCE_PREFETCH`) renders nothing at all.
- */
-export interface SourcePrefetchState {
-  progress: string | null;
-  sources: RemoteSourceReport[];
-  error: string | null;
-  done: boolean;
-}
-
-/** Nothing declared, nothing loading, nothing to say. */
-export const EMPTY_SOURCE_PREFETCH: SourcePrefetchState = { progress: null, sources: [], error: null, done: false };
-
-/**
- * R30: the SQL that produced a node run's rows — the statements Generate produced
- * (one `CREATE OR REPLACE VIEW` per View, in plan order), then the statement Execute
- * ran. Both come from the run's own envelope; nothing is re-derived here.
+ * The SQL that produced a node run's rows: EXACTLY ONE statement — what ran (owner, 2026-12-05).
  *
- * Owner batch 9 (2026-12-05): what the tab shows is what RAN. A declared remote file is read through a
- * session table, so the authored `read_parquet('<url>')` is not the statement the engine saw; the run's
- * envelope carries both forms (`executed_sql` per view, `authored_sql` for the whole document). The shape of
- * the document and the choice between the two forms are `shared/compose/sqlForms.ts` (pure, unit-tested);
- * `nodeRunSqlForms` only supplies the run's own fields.
+ * There is nothing to choose between any more: the concept map is a resolved TABLE, so no statement of a
+ * node is rewritten for the engine and the text in the document IS what executed. The `① Generated` /
+ * `③ Executed` two-block document and its `Executed | Authored` toggle went with the substitution; the
+ * plan's per-view CREATE statements are still one click away in "How this ran" below.
  */
-export function nodeRunSqlForms(run: RunEnvelope | null): SqlForms {
-  if (!run) return sqlForms(null, null);
-  const views = run.steps?.steps.generate.views ?? [];
-  const executed = run.sql ?? null;
-  return sqlDocumentForms(views, executed, authoredSqlOf(run.steps ?? null, executed));
-}
-
-/** The statement this run EXECUTED (default view of the SQL tab). */
 export function nodeRunSql(run: RunEnvelope | null): string | null {
-  return nodeRunSqlForms(run).executed;
+  return run?.sql ?? null;
 }
 
 const CONTEXT_TABS: Record<ConsoleContext, Array<{ id: ConsoleTab; label: string }>> = {
@@ -161,17 +131,10 @@ export function ResultsConsole({
   lastRunKind = "cql",
   vdResource = null,
   emptyReason = null,
-  sourcePrefetch = EMPTY_SOURCE_PREFETCH,
 }: {
   /** S33: true while an evaluation is executing — the Results empty state
    *  shows a spinner instead of the static hint. */
   evaluating?: boolean;
-  /**
-   * The workspace's declared remote files, as the OPEN loaded them (owner batch 9, 2026-12-05). Rendered
-   * above the results: the transfer's line while it happens, then one line per loaded file naming it, its
-   * release, its size, where the bytes came from and what the load cost. Absent state renders nothing.
-   */
-  sourcePrefetch?: SourcePrefetchState;
   libraries: LibraryText[];
   main: LibraryText;
   dataset: DatasetSpec | null;
@@ -528,37 +491,6 @@ export function ResultsConsole({
         hidden={activeTab !== "results"}
         data-testid="console-panel-results"
       >
-        {/* Owner batch 9 (2026-12-05): the workspace's declared remote files are loaded when it OPENS, and
-            this says so — the transfer's line while it happens (the same element a run's transfer uses),
-            then one line per loaded file. A failure names the file instead of vanishing. Nothing renders
-            when the workspace declares nothing. */}
-        {sourcePrefetch.progress || sourcePrefetch.error || sourcePrefetch.sources.length > 0 ? (
-          <div className="console-source-prefetch" data-testid="compose-source-prefetch" data-done={String(sourcePrefetch.done)}>
-            {sourcePrefetch.progress ? (
-              <div className="console-source-prefetch-transfer" data-testid="compose-source-prefetch-progress">
-                <Spinner label="loading the workspace's remote source" />
-                <span className="compose-download-progress">{sourcePrefetch.progress}</span>
-              </div>
-            ) : null}
-            {sourcePrefetch.error ? (
-              <p className="pane-error" data-testid="compose-source-prefetch-error">
-                {sourcePrefetch.error}
-              </p>
-            ) : null}
-            {sourcePrefetch.sources.map((source) => (
-              <div
-                className="compose-remote-source"
-                data-testid="compose-source-prefetch-line"
-                data-status={source.status}
-                data-origin={source.origin ?? ""}
-                data-url={source.url}
-                key={source.url}
-              >
-                {remoteSourceLine(source)}
-              </div>
-            ))}
-          </div>
-        ) : null}
         {/* R30: a View or Query run — the shared composer chrome, in the console. */}
         {showingNode ? (
           <div className="console-node-results" data-testid="console-node-results">
@@ -738,7 +670,7 @@ export function ResultsConsole({
           // produced the rows. ONE HowItRan lives on its own tab — a second copy
           // would be a second set of the same DOM ids, and the same information twice.
           nodeExecuted ? (
-            <SqlView forms={nodeRunSqlForms(nodeRun)} testId="sql-view" />
+            <SqlView sql={nodeRunSql(nodeRun)} testId="sql-view" />
           ) : nodeRun?.rowsFrom && nodeRun.sql ? (
             // RV-R31-01: THIS run executed nothing, so the statement below is the last
             // successful run's — said, never presented under this run's `③ Executed`.
@@ -746,7 +678,7 @@ export function ResultsConsole({
               <p className="pane-hint console-sql-stale" data-testid="console-sql-stale">
                 {staleSqlSentence(nodeRun.rowsFrom)}
               </p>
-              <SqlView forms={nodeRunSqlForms(nodeRun)} testId="sql-view" />
+              <SqlView sql={nodeRunSql(nodeRun)} testId="sql-view" />
             </>
           ) : (
             <p className="pane-hint" data-testid="console-sql-none">
@@ -756,7 +688,7 @@ export function ResultsConsole({
             </p>
           )
         ) : payload?.sql ? (
-          <SqlView forms={sqlForms(payload.sql, null)} testId="sql-viewer" />
+          <SqlView sql={payload.sql ?? null} testId="sql-viewer" />
         ) : (
           <p className="pane-hint" data-testid="sql-empty">
             Run an evaluation to see its translation SQL.
@@ -796,7 +728,7 @@ export function ResultsConsole({
         data-testid="console-panel-cql"
       >
         {payload?.cql ? (
-          <SqlView forms={sqlForms(payload.cql, null)} testId="cql-viewer" />
+          <SqlView sql={payload.cql ?? null} testId="cql-viewer" />
         ) : (
           <p className="pane-hint" data-testid="cql-empty">
             Run an evaluation to see the exact CQL that executed.

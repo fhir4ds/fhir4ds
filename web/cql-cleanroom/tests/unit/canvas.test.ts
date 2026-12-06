@@ -223,25 +223,27 @@ describe("RV-R31-02: what the fold cannot keep is kept aside, verbatim", () => {
     expect(migrate({ schemaVersion: 8, libraries: [] }).retiredDocuments).toEqual([]);
   });
 
-  it("RV-R31-07: a merged document keeps BOTH documents' remote-file declarations, de-duplicated by url", () => {
-    const source = (url: string, usedBy: string) => ({
-      url,
-      release: "2026.11.16.1",
-      md5: "0".repeat(32),
-      row_count: 2,
-      size_bytes: 3,
-      used_by: [usedBy],
+  it("a merged workspace keeps the FIRST document's concept-map declaration (a workspace has ONE map)", () => {
+    const declaration = (release: string) => ({
+      endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
+      release,
+      operation: "ConceptMap/$translate",
+      concept_map: "urn:medterm4ds:athena-conceptmap",
+      target_system: "urn:athena:concept-id",
+      table: "concept_map_translations",
+      vocabularies: { SNOMED: "http://snomed.info/sct" },
+      used_by: ["a"],
     });
     const a = composition("vd_a", "A", [view("a")]) as unknown as { resource: Record<string, unknown> };
-    a.resource.sources = [source("https://example.org/a.parquet", "a")];
+    a.resource.source = declaration("2026.11.16.1");
     const b = composition("vd_b", "B", [view("b")]) as unknown as { resource: Record<string, unknown> };
-    b.resource.sources = [source("https://example.org/b.parquet", "b"), source("https://example.org/a.parquet", "b")];
+    b.resource.source = declaration("2026.12.01.1");
     const { entries, retired } = foldViewDefs([a as never, b as never]);
     expect(retired).toEqual([]);
     const doc = canvasDocument(entries[0]);
-    // Both files survive; the shared url is declared once (the first document's spelling).
-    expect(doc?.sources?.map((s) => s.url)).toEqual(["https://example.org/a.parquet", "https://example.org/b.parquet"]);
-    expect(doc?.sources?.[1].used_by).toEqual(["b"]);
+    // One map, so one declaration: the first document's, and both documents' nodes read its table.
+    expect(doc?.source?.release).toBe("2026.11.16.1");
+    expect(doc?.nodes.map((n) => n.label)).toEqual(["a", "b"]);
   });
 });
 

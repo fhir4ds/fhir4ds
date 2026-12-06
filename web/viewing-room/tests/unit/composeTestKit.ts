@@ -41,7 +41,7 @@ import {
   type ComposeStepsEnvelope,
   type ComposeTarget,
   type Diagnostic,
-  type RemoteSourceInput,
+  type ConceptTranslationsInput,
   type SessionTablesInput,
   type StopAfter,
 } from "../../../shared/compose/composeSteps";
@@ -164,7 +164,7 @@ function view(label: string, resource: string, sql: string): PlannedViewJson {
 export class FakeEngine implements ComposeEngine {
   held = new Map<string, string>();
   /**
-   * Tables that exist outside the plan's views — what a materialised remote source is
+   * Tables that exist outside the plan's views — what a resolved concept map is
    * (owner, 2026-12-04): a query may read one, and it is not a view this plan created.
    */
   materialised = new Set<string>();
@@ -218,7 +218,7 @@ export class FakeEngine implements ComposeEngine {
     const rows: Array<Record<string, unknown>> = [];
     for (const label of labels) {
       if (this.materialised.has(label)) {
-        rows.push({ view: label, definition: "<materialised remote source>" });
+        rows.push({ view: label, definition: "<resolved concept map>" });
         continue;
       }
       const body = this.held.get(label);
@@ -251,7 +251,8 @@ export interface RunOptions {
   /** Override the Library the run plans from (e.g. one that declares parameters). */
   library?: Record<string, unknown>;
   /** The app's table-per-file hook (a run over a document that declares `sources`). */
-  remote?: RemoteSourceInput;
+  /** The concept-map hook a run uses when the document declares a `source` (absent: nothing to resolve). */
+  translations?: ConceptTranslationsInput;
   /** The app's held-table hook (a run whose session holds plan views as tables). */
   sessionTables?: SessionTablesInput;
 }
@@ -294,7 +295,7 @@ export class Harness {
       target,
       // A Query target's envelope label is the word "SQLQuery"; a run names the node a person knows.
       target_name: node.kind === "query" ? node.label : undefined,
-      remote: opts.remote,
+      translations: opts.translations,
       session_tables: opts.sessionTables,
       lintToDiagnostic: (item): Diagnostic => ({ code: "unsupported_feature", severity: "warning", message: `${item.message} (line ${item.line})` }),
     });

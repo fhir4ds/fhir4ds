@@ -24,24 +24,27 @@ dataset (``OMOP_DATA_BASE`` below, checked against that app's
 and the app fetches them at load time (``lib/remoteDataset.ts``). ~10 MB of FHIR
 resources would otherwise ride in the app bundle that fhir4ds.com serves.
 
-The concept map is the terminology demo server's (R23), never bundled either.
+The concept map is the terminology demo server's (owner, 2026-12-05): the app translates THIS dataset's
+codes against it (`ConceptMap/$translate`) and materialises them as `concept_map_translations`, which the
+`athena_concept_map` Query reads. No Parquet file, no URL in any SQL, no dataset ConceptMap.
 
 Labels are TABLE NAMES, because a label is the table name a Query reads:
-``person_source``, ``visit_occurrence_source``, …, ``dataset_conceptmap`` for the
-ConceptMap View, the manifest's ``sql_queries`` keys (``person``,
-``drug_exposure``, …) for the Queries, and ``omop_conceptmap`` for the Query that
-reads the server's map (R23 keeps that label so dependent SQL is unchanged).
-``omop.<name>`` in a Library's SQL is rewritten to ``"<name>"``; a reference to a
-table this generator produces no node for is a REFUSAL, never a smaller example.
+``person_source``, ``visit_occurrence_source``, …, the manifest's ``sql_queries``
+keys (``person``, ``drug_exposure``, …) for the Queries, and ``athena_concept_map``
+for the Query that projects the resolved translations (the owner's name for it).
+``omop.<name>`` in a Library's SQL is rewritten to ``"<name>"`` — including
+``omop.omop_conceptmap`` → ``"athena_concept_map"`` — and a reference to a table
+this generator produces no node for is a REFUSAL, never a smaller example.
 
 The default node is ``drug_exposure`` — the workspace's ``activeNode``, part of
 the example itself, not a special case in the app.
 
 The server release is PINNED in the viewing room's pin file
 (``web/viewing-room/scripts/omop_concept_map_pin.json`` — ONE pin for both apps,
-so the two apps cannot pin different releases). The browser never calls the
-descriptor: it reads the one pinned file. The map file itself is never
-committed, shipped in the package or placed under ``public/``.
+so the two apps cannot pin different releases). It travels in the document's
+``source`` declaration (endpoint, release, operation, vocabulary map) as machine
+provenance: the cache key includes it, so a new release re-asks the server. No
+map data is committed, shipped in the package or placed under ``public/``.
 
 Usage (from ``web/cql-cleanroom``)::
 
@@ -52,10 +55,10 @@ Usage (from ``web/cql-cleanroom``)::
 
 ``--check`` rebuilds the zip in memory and compares BYTES (the zip is written
 with fixed timestamps, so an unchanged example is byte-identical), then asks the
-server's descriptor for its current release and md5: a release or md5 other than
-the pinned one is exit 1 too (release prep re-pins deliberately with
-``--update-pin``, it never drifts). A server that cannot be reached is exit 3 —
-a check that could not look is not a passed check.
+server's descriptor for its current release: a release other than the pinned one
+is exit 1 too (release prep re-pins deliberately with ``--update-pin``, it never
+drifts). A server that cannot be reached is exit 3 — a check that could not look
+is not a passed check.
 
 No third-party import; nothing is imported from ``fhir4ds`` (the two name rules
 of ``fhir4ds.viewdef.runner`` are re-implemented below, so regenerating the
@@ -97,13 +100,21 @@ OMOP_DATA_FILES = (
 # R23: ONE pin for both apps (the viewing room writes it, this script reads and can re-pin it).
 PIN = REPO / "web" / "viewing-room" / "scripts" / "omop_concept_map_pin.json"
 DESCRIPTOR_URL = "https://fhir4ds-terminology-demo-server.hf.space/athena/concept-map"
-CONCEPTMAP_TABLE = "omop_conceptmap"
-DATASET_CONCEPTMAP_TABLE = "dataset_conceptmap"
-# The server file's column that holds the system a code belongs to (the View's ``group.source``).
-SERVER_SYSTEM = "source_system_uri"
+# The terminology server's FHIR base URL (the `$translate` batches are posted to `<endpoint>/fhir`).
+TERMINOLOGY_ENDPOINT = "https://fhir4ds-terminology-demo-server.hf.space"
+CONCEPT_TRANSLATE_OPERATION = "ConceptMap/$translate"
+ATHENA_CONCEPT_MAP = "urn:medterm4ds:athena-conceptmap"
+ATHENA_TARGET_SYSTEM = "urn:athena:concept-id"
+# The resolved translations table the app materialises (owner's name) and the node that projects it.
+CONCEPT_MAP_TABLE = "concept_map_translations"
+CONCEPTMAP_TABLE = "athena_concept_map"
+# The column the translations table holds a code's system in.
+SERVER_SYSTEM = "source_system"
+# The manifest's own name for the concept-map table; every dependent SQL still reads it.
+MANIFEST_CONCEPTMAP_TABLE = "omop_conceptmap"
+CONCEPTMAP_STEM = "conceptmap-view"
 # The node the example OPENS on (the owner's "making one of the omop tables the default").
 DEFAULT_NODE = "drug_exposure"
-MD5 = re.compile(r"^[0-9a-f]{32}$")
 SQL_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 # A table the SQL reads, as today's manifest path wrote it: `omop.<name>`, optionally quoted.
 QUALIFIED = re.compile(r"\bomop\s*\.\s*\"?([A-Za-z_][A-Za-z0-9_]*)\"?", re.IGNORECASE)
@@ -235,13 +246,15 @@ OBSERVED_SYSTEMS: dict[tuple[str, str], list[str]] = {
         "http://hl7.org/fhir/sid/cvx",
     ],
 }
-# The two clauses a map join can carry. `LEFT JOIN omop.omop_conceptmap AS <alias>` opens it.
-# `LEFT JOIN omop.omop_conceptmap AS cm` in the manifest's own spelling, and `LEFT JOIN "omop_conceptmap"
-# AS cm` in the labelled SQL the example ships — the same join, before and after the label rewrite.
+# The map join, in BOTH spellings: the manifest's own `LEFT JOIN omop.omop_conceptmap AS cm` (what the
+# systems are derived from) and the labelled `LEFT JOIN "athena_concept_map" AS cm` the example ships (what
+# the filter is written into). One join, before and after the label rewrite.
 MAP_JOIN = re.compile(
-    r"^\s*LEFT\s+JOIN\s+(?:omop\.|\")"
+    r"^\s*LEFT\s+JOIN\s+(?:omop\.(?P<manifest>"
+    + MANIFEST_CONCEPTMAP_TABLE
+    + r")|\"(?P<labelled>"
     + CONCEPTMAP_TABLE
-    + r"\"?\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$",
+    + r")\")\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$",
     re.IGNORECASE,
 )
 ON_LINE = re.compile(r"^\s*(ON|AND)\s", re.IGNORECASE)
@@ -332,7 +345,7 @@ def concept_map_system_sets(sql: str, tables: dict[str, str], what: str) -> dict
         head = MAP_JOIN.match(line)
         if not head:
             continue
-        alias = head.group(1)
+        alias = head.group(3)
         block: list[str] = []
         for later in lines[index + 1 :]:
             if not ON_LINE.match(later):
@@ -389,7 +402,7 @@ def apply_concept_map_system_filters(sql: str, sets: dict[str, list[str]]) -> st
         head = MAP_JOIN.match(line)
         if not head:
             continue
-        alias = head.group(1)
+        alias = head.group(3)
         systems = sets.get(alias)
         if not systems:
             continue
@@ -453,22 +466,23 @@ def remote_data_urls() -> list[str]:
 
 
 def load_pin() -> dict[str, Any]:
-    """The pinned server release, validated. Written by either app's ``--update-pin``."""
+    """The pinned server release, validated. Written by either app's ``--update-pin``.
+
+    The pin is the RELEASE and the vocabulary map — there is no file to pin any more (the app translates
+    the codes the data carries instead of downloading a Parquet map), so a release that answers differently
+    is the only thing that can move: it is in the cache key, and ``--check`` reports a new one.
+    """
     if not PIN.is_file():
         raise SystemExit(
             f"build_omop_example: {PIN} is missing; run this script with --update-pin once"
         )
     pin = json.loads(PIN.read_text(encoding="utf-8"))
-    problems = [
-        f"{key} must be a non-empty string"
-        for key in ("descriptor_url", "file_url", "release")
-        if not isinstance(pin.get(key), str) or not pin[key]
-    ]
-    if not isinstance(pin.get("md5"), str) or not MD5.match(pin["md5"]):
-        problems.append("md5 must be 32 lowercase hex digits")
-    for key in ("row_count", "size_bytes"):
-        if not isinstance(pin.get(key), int) or isinstance(pin[key], bool) or pin[key] <= 0:
-            problems.append(f"{key} must be a positive integer")
+    problems: list[str] = []
+    if pin.get("descriptor_url") != DESCRIPTOR_URL:
+        problems.append(f"descriptor_url must be {DESCRIPTOR_URL}")
+    for key in ("descriptor_url", "release"):
+        if not isinstance(pin.get(key), str) or not pin[key]:
+            problems.append(f"{key} must be a non-empty string")
     vocabularies = pin.get("vocabularies")
     if (
         not isinstance(vocabularies, dict)
@@ -478,10 +492,6 @@ def load_pin() -> dict[str, Any]:
         )
     ):
         problems.append("vocabularies must be an object of vocabulary id -> system uri")
-    if pin.get("descriptor_url") != DESCRIPTOR_URL:
-        problems.append(f"descriptor_url must be {DESCRIPTOR_URL}")
-    if not pin.get("file_url", "").startswith(f"{DESCRIPTOR_URL}/"):
-        problems.append("file_url must be a file under the descriptor's directory")
     if problems:
         raise SystemExit(f"build_omop_example: {PIN.name} is not valid: " + "; ".join(problems))
     return pin
@@ -507,7 +517,7 @@ def fetch_descriptor() -> dict[str, Any]:
                 "pin alone, or --update-pin when the server is back."
             )
         ) from err
-    for key in ("release", "md5", "row_count", "size_bytes"):
+    for key in ("release", "vocabularies"):
         if key not in descriptor:
             raise SystemExit(
                 f"build_omop_example: the descriptor at {DESCRIPTOR_URL} lacks {key!r}"
@@ -515,48 +525,22 @@ def fetch_descriptor() -> dict[str, Any]:
     return descriptor
 
 
-def _verify_file(pin: dict[str, Any]) -> None:
-    """One range request: the file's ETag is its md5 and its length its size (the descriptor's own claims)."""
-    request = urllib.request.Request(pin["file_url"], headers={"Range": "bytes=0-0"})
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            etag = response.headers.get("ETag", "").strip('"')
-            total = response.headers.get("Content-Range", "").rsplit("/", 1)[-1]
-    except (urllib.error.URLError, OSError) as err:
-        raise SystemExit(
-            _unreachable(f"the pinned file {pin['file_url']} could not be read ({err})")
-        ) from err
-    if etag != pin["md5"] or total != str(pin["size_bytes"]):
-        raise SystemExit(
-            f"build_omop_example: the file {pin['file_url']} does not match its pin (ETag {etag!r} / length "
-            f"{total!r}; pinned md5 {pin['md5']} / size {pin['size_bytes']}); it is not immutable as documented"
-        )
-
-
 def update_pin() -> dict[str, Any]:
-    """``--update-pin``: fetch the descriptor, verify the file it names, write the SHARED pin."""
+    """``--update-pin``: fetch the descriptor, write the SHARED pin (release + vocabulary map)."""
     descriptor = fetch_descriptor()
     release = str(descriptor["release"])
     pin = {
         "descriptor_url": DESCRIPTOR_URL,
         "release": release,
-        "file_url": f"{DESCRIPTOR_URL}/{release}.parquet",
-        "md5": str(descriptor["md5"]),
-        "row_count": int(descriptor["row_count"]),
-        "size_bytes": int(descriptor["size_bytes"]),
         "vocabularies": {
             str(k): str(v) for k, v in sorted((descriptor.get("vocabularies") or {}).items())
         },
     }
-    if not MD5.match(pin["md5"]):
-        raise SystemExit(
-            f"build_omop_example: the descriptor's md5 {pin['md5']!r} is not 32 hex digits; nothing pinned"
-        )
     PIN.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
     print(
-        f"pinned     {PIN.name}: release {pin['release']} md5 {pin['md5']} ({pin['row_count']} rows, {pin['size_bytes']} bytes)"
-        "\n           NOTE: the pin is shared with web/viewing-room — run its build_omop_compose_samples.py too,"
-        "\n           or its --check will report a new release."
+        f"pinned     {PIN.name}: release {pin['release']} ({len(pin['vocabularies'])} vocabularies)\n"
+        "           NOTE: the pin is shared with web/viewing-room — run its build_omop_compose_samples.py too,\n"
+        "           or its --check will report a new release."
     )
     return pin
 
@@ -564,11 +548,11 @@ def update_pin() -> dict[str, Any]:
 def _check_server(pin: dict[str, Any]) -> int:
     """``--check`` against the live descriptor: 0 when it is the pinned release, 1 when it is not."""
     descriptor = fetch_descriptor()
-    current = (str(descriptor["release"]), str(descriptor["md5"]))
-    if current != (pin["release"], pin["md5"]):
+    current = str(descriptor["release"])
+    if current != pin["release"]:
         print(
-            f"NEW RELEASE  the terminology demo server now serves release {current[0]} (md5 {current[1]}); the example "
-            f"pins {pin['release']} (md5 {pin['md5']}). Decide deliberately: "
+            f"NEW RELEASE  the terminology demo server now serves release {current}; the example "
+            f"pins {pin['release']}. Decide deliberately: "
             "scripts/build_omop_example.py --update-pin, then regenerate and re-run the tests.",
             file=sys.stderr,
         )
@@ -654,29 +638,22 @@ def vocabulary_expression(
 
 
 # --------------------------------------------------------------------------------------------------
-# The FHIR-vocabulary anchors: the OMOP concepts the AthenA map cannot express (owner batch 5, 2026-12-05)
+# The FHIR-vocabulary anchors: the OMOP concepts NO Athena source map can express
 # --------------------------------------------------------------------------------------------------
 #
 # Every OMOP table joins the concept map on (code, system). Three of those joins are on **FHIR
 # vocabularies**, not on a source code system: ``administrative-gender`` (person.gender_concept_id),
 # ``v3-ActCode`` (visit_occurrence.visit_concept_id) and ``condition-category``
 # (condition_occurrence.condition_type_concept_id). An OMOP *standard concept* for one of those codes is
-# a vocabulary fact, not a source→concept mapping, so the pinned AthenA map holds NO row for them
-# (measured 2026-12-05 against release 2026.11.16.1: 'female', 'male', 'AMB', 'encounter-diagnosis' and
-# 'problem-list-item' all answer 0 rows, and the server's 11 source systems are NDC, SNOMED, RxNorm,
-# LOINC, ICD-10-PCS/-CM/-9/-10, HCPCS, ATC and CVX).
+# a vocabulary fact, not a source→concept mapping, so the terminology server refuses those systems
+# outright (measured 2026-12-05, release 2026.11.16.1: every v3-ActCode, administrative-gender and
+# condition-category code answers HTTP 400 "has no Athena vocabulary correspondence"; of the 79 codes in
+# the OMOP example's data, exactly 8 are refused and 5 of them are these).
 #
-# The OMOP example's DATA supplies them, as the ``fhir4ds-omop-supplements`` ConceptMap those three
-# NDJSON files carry (``group.source`` = the FHIR system, ``element.code`` → ``target.code`` = the OMOP
-# concept). A workspace whose dataset is something else — the "Analytics on FHIR Demo" is the CMS125
-# package, which carries no ConceptMap at all — therefore had no source for those three columns and
-# they all came back 0.
-#
-# So an app may pass these anchors to ``build_document``: the map then carries them itself, and the
-# columns populate. The rows are NOT invented here: they are exactly what the ``dataset_conceptmap``
-# View yields for that ConceptMap (``conceptmap-view.json`` run over the resource, 2026-12-05), which
-# ``fhir4ds/sqlquery/tests/test_analytics_demo_example.py`` re-derives from the committed resource on
-# every run — if either side moves, that test fails.
+# So the map carries them itself, and the columns populate. The rows are NOT invented here: they are
+# exactly what ``conceptmap-view.json`` yields for the ``fhir4ds-omop-supplements`` ConceptMap the OMOP
+# example's data carries, which ``fhir4ds/sqlquery/tests/test_analytics_demo_example.py`` re-derives from
+# the committed resource on every run — if either side moves, that test fails.
 #
 # Order per row: (source_system, concept_code, concept_id). ``vocabulary_id`` is the source system (the
 # View's own fallback: it names no vocabulary for any of these three systems) and ``equivalence`` is the
@@ -692,122 +669,128 @@ FHIR_VOCABULARY_ANCHORS: tuple[tuple[str, str, str], ...] = (
 )
 ANCHOR_EQUIVALENCE = "equivalent"
 
+# A code field that carries NO system of its own, and the vocabulary the OMOP mapping reads it as.
+# ``person-source-view.json`` reads ``gender_source_value <- gender`` (a primitive ``code``: no coding
+# object, so the generic walk cannot see a system for it) and the ``person`` Query names its system in
+# the join (``cm.source_system = 'http://hl7.org/fhir/administrative-gender'``). Emitted into the
+# document's ``source.code_paths``, so the app collects exactly what the mapping reads.
+#
+# Every other OMOP code column reads ``…coding.system``/``…coding.code`` — a coding OBJECT, which the
+# walk finds by itself. ``Encounter.class`` is a ``Coding`` in R4, so ``visit_occurrence.source_system``
+# carries its own system and needs no entry.
+SYSTEMLESS_CODE_PATHS: tuple[dict[str, str], ...] = (
+    {
+        "resource": "Patient",
+        "field": "gender",
+        "system": "http://hl7.org/fhir/administrative-gender",
+    },
+)
+
 
 def _anchors_cte(anchors: tuple[tuple[str, str, str], ...]) -> str:
     """The ``fhir_vocabulary`` CTE: the anchors as rows of the map's own shape."""
     values = ",\n".join(
-        f"        ({_sql_literal(system)}, {_sql_literal(system)}, {_sql_literal(code)}, "
-        f"{_sql_literal(concept)}, CAST(NULL AS VARCHAR), {_sql_literal(ANCHOR_EQUIVALENCE)})"
+        f"        ({_sql_literal(system)}, {_sql_literal(system)}, {_sql_literal(code)}, {_sql_literal(concept)})"
         for system, code, concept in anchors
     )
     return (
-        ",\nfhir_vocabulary AS (\n"
+        "anchors AS (\n"
         "    SELECT * FROM (VALUES\n"
         f"{values}\n"
-        "    ) AS a(vocabulary_id, source_system, concept_code, concept_id, concept_name, equivalence)\n"
+        "    ) AS a(vocabulary_id, source_system, concept_code, concept_id)\n"
         ")"
     )
 
 
 def conceptmap_query_sql(
     pin: dict[str, Any],
-    anchors: tuple[tuple[str, str, str], ...] = (),
-    *,
-    dataset_supplement: bool = True,
+    anchors: tuple[tuple[str, str, str], ...] = FHIR_VOCABULARY_ANCHORS,
 ) -> str:
-    """The ``omop_conceptmap`` Query body: the pinned server Parquet, plus the supplement the dataset adds.
+    """The ``athena_concept_map`` Query body: the dataset's resolved translations, plus the anchors.
 
-    ``dataset_supplement`` is the dataset's own ConceptMap arm. It is FALSE for a workspace whose dataset
-    carries no ConceptMap at all (the "Analytics on FHIR Demo": the CMS125 package has none, so the arm
-    could only ever be empty AND its ``dataset_conceptmap`` View would be a node that always answers 0
-    rows — owner batch 5, 2026-12-05: "i only see one visible omop conceptmap view named data_conceptmap
-    and it has no filters"). A workspace without the arm never reads ``dataset_conceptmap``, so it does
-    not depend on that node either.
+    ``concept_map_translations`` is the app's table: one row per ``(source_system, source_code)`` the
+    LOADED data carries, with the concept id the terminology server answered (``'0'`` when it has no
+    correspondence). This node only projects it into the shape the OMOP Queries join — vocabulary name,
+    system, code, concept id — and adds the FHIR-vocabulary anchors, which WIN over the table's zeros
+    via the anti-join (a server release that ever maps one of those codes still … does not, and the
+    anchor is the vocabulary fact either way).
 
-    ``anchors`` adds the FHIR-vocabulary rows (``FHIR_VOCABULARY_ANCHORS``) for a workspace whose dataset
-    carries no ConceptMap of its own. They are ANTI-joined against the server map exactly like the dataset
-    supplement is, so a server release that ever ships one of these codes wins and nothing is duplicated.
+    The anchors are anti-joined AGAINST the table, so one code never answers twice: the dependent
+    Queries are LEFT JOINs, and a duplicate map row would fan every one of them out (measured once at 25
+    patients → 50).
     """
-    view = _view_json("conceptmap-view")
+    view = _view_json(CONCEPTMAP_STEM)
     columns = _view_columns(view["select"], [])
-    server_columns = {
-        "source_system": "source_system_uri",
-        "concept_code": "source_code",
-        "concept_id": "concept_id",
-    }
-    if sorted(columns) != sorted([*server_columns, "vocabulary_id", "concept_name", "equivalence"]):
+    projection = ["vocabulary_id", "source_system", "concept_code", "concept_id", "concept_name", "equivalence"]
+    if sorted(columns) != sorted(projection):
         raise SystemExit(
-            f"build_omop_example: conceptmap-view.json now has the columns {columns}; this generator knows how to "
-            "produce exactly concept_id, concept_name, equivalence, concept_code, vocabulary_id, source_system from "
-            "the server file"
+            f"build_omop_example: conceptmap-view.json now has the columns {columns}; the OMOP Queries expect "
+            f"{projection} and this generator produces exactly those"
         )
-    projection: list[str] = []
-    for column in columns:
-        if column == "vocabulary_id":
-            projection.append(
-                f"    {vocabulary_expression(view, pin['vocabularies'], SERVER_SYSTEM)} AS {column}"
-            )
-        elif column in server_columns:
-            source = server_columns[column]
-            cast = f"CAST({source} AS VARCHAR)" if column == "concept_id" else source
-            projection.append(f"    {cast} AS {column}")
-        else:
-            # concept_name / equivalence: the server file carries none, so the node says NULL rather than invent one.
-            projection.append(f"    NULL::VARCHAR AS {column}")
-    listed = ",\n".join(f"    {column}" for column in columns)
+    vocabulary = vocabulary_expression(view, pin["vocabularies"], SERVER_SYSTEM)
+    # The map's shape: what the resolved table gives, plus the two columns nobody supplies (an AthenA
+    # translation carries no display name, and every row it answers is an equivalence).
+    tail = (
+        "        CAST(NULL AS VARCHAR) AS concept_name,\n"
+        f"        {_sql_literal(ANCHOR_EQUIVALENCE)} AS equivalence\n"
+    )
+    translated_arm = (
+        "    SELECT\n"
+        "        vocabulary_id,\n"
+        "        source_system,\n"
+        "        source_code AS concept_code,\n"
+        "        concept_id,\n"
+        + tail
+        + "    FROM translated\n"
+        + (
+            "    ANTI JOIN anchors ON anchors.source_system = translated.source_system AND anchors.concept_code = translated.source_code\n"
+            if anchors
+            else ""
+        )
+    )
     anchor_arm = ""
     anchor_note = ""
     if anchors:
         anchor_arm = (
             "    UNION ALL\n"
-            f"    SELECT\n{listed}\n"
-            "    FROM fhir_vocabulary AS f\n"
-            "    ANTI JOIN server_map ON server_map.source_system = f.source_system AND server_map.concept_code = f.concept_code\n"
+            "    SELECT\n"
+            "        vocabulary_id,\n"
+            "        source_system,\n"
+            "        concept_code,\n"
+            "        concept_id,\n"
+            + tail
+            + "    FROM anchors AS f\n"
         )
         anchor_note = (
-            f"-- plus {len(anchors)} FHIR-vocabulary anchors (the OMOP standard concepts above), ANTI-joined\n"
-            "-- against the server map, so a server release that ever ships one of these codes wins.\n"
-        )
-    # The header comments: the same text the OMOP example always wrote when it keeps its dataset
-    # supplement (a byte-identical rebuild of that example depends on it), and a discoverable one for a
-    # workspace whose dataset has no ConceptMap of its own (the map is then the ONLY concept-map node).
-    if dataset_supplement:
-        header = (
-            "-- omop_conceptmap: the OMOP concept map from the terminology demo server\n"
-            f"-- (Athena release {pin['release']}, {pin['row_count']} rows, md5 {pin['md5']}),\n"
-            "-- plus the rows of the dataset's own ConceptMap for the (system, code) pairs\n"
-            "-- the server map does not hold. Generated by web/cql-cleanroom/scripts/build_omop_example.py.\n"
-        )
-    else:
-        header = (
-            "-- omop_conceptmap: the Athena concept map from the terminology demo server —\n"
-            "-- every system this example uses: the server's source-code map, plus the FHIR\n"
-            "-- vocabularies an AthenA map cannot express (gender, encounter class, condition category)\n"
-            f"-- (Athena release {pin['release']}, {pin['row_count']} rows, md5 {pin['md5']}).\n"
-            "-- This workspace's data carries no ConceptMap, so there is no dataset supplement and no\n"
-            "-- dataset_conceptmap node. Generated by web/cql-cleanroom/scripts/build_omop_example.py.\n"
+            f"-- plus {len(anchors)} FHIR-vocabulary anchors (gender, encounter class, condition category),\n"
+            "-- which no Athena source-code map can express; they win over the table's rows for those codes.\n"
         )
     return (
-        header + anchor_note + "WITH server_map AS (\n"
+        "-- athena_concept_map: the OMOP concept ids for the codes in THIS dataset, translated by the\n"
+        f"-- terminology server ({CONCEPT_TRANSLATE_OPERATION}) and materialised as {CONCEPT_MAP_TABLE}.\n"
+        f"-- Generated by web/cql-cleanroom/scripts/build_omop_example.py (server release {pin['release']}).\n"
+        + anchor_note
+        + "WITH translated AS (\n"
         "SELECT\n"
-        + ",\n".join(projection)
+        f"    {vocabulary} AS vocabulary_id,\n"
+        "    source_system,\n"
+        "    source_code,\n"
+        "    concept_id\n"
+        f'FROM "{CONCEPT_MAP_TABLE}"\n'
+        ")"
+        + (",\n" + _anchors_cte(anchors) if anchors else "")
         + "\n"
-        + f"FROM read_parquet({_sql_literal(pin['file_url'])})\n"
-        ")" + (_anchors_cte(anchors) if anchors else "") + "\n"
-        # DISTINCT: the map is a LOOKUP, and a lookup must not answer twice for one code. A workspace whose
-        # dataset holds more than one ConceptMap (the example's three data files each carry one, and two of
-        # them map the same codes) otherwise fans out every dependent join — measured: 25 patients became 50
-        # `person` rows. Two maps that map one code to DIFFERENT concepts still show both rows (that is a data
-        # question, not a duplicate).
-        "SELECT DISTINCT *\nFROM (\n"
-        f"    SELECT\n{listed}\n    FROM server_map\n"
-        + (
-            "    UNION ALL\n"
-            f'    SELECT\n{listed}\n    FROM "{DATASET_CONCEPTMAP_TABLE}" AS d\n'
-            "    ANTI JOIN server_map ON server_map.source_system = d.source_system AND server_map.concept_code = d.concept_code\n"
-            if dataset_supplement
-            else ""
-        )
+        # DISTINCT: the map is a LOOKUP, and a lookup must not answer twice for one code (a dependent Query
+        # is a LEFT JOIN, so a second row duplicates the row it decorates).
+        "SELECT DISTINCT\n"
+        "    vocabulary_id,\n"
+        "    source_system,\n"
+        "    concept_code,\n"
+        "    concept_id,\n"
+        "    concept_name,\n"
+        "    equivalence\n"
+        "FROM (\n"
+        + translated_arm
         + anchor_arm
         + ") AS m\n"
     )
@@ -843,36 +826,63 @@ def _query_node(label: str, sql: str, depends_on: list[str]) -> dict[str, Any]:
     }
 
 
-def build_document(
-    pin: dict[str, Any],
-    *,
-    fhir_vocabulary_anchors: tuple[tuple[str, str, str], ...] = (),
-    dataset_supplement: bool = True,
-) -> dict[str, Any]:
-    """The one composition: every View of the mapping, then every Query (including the server concept map).
+def concept_source_declaration(pin: dict[str, Any]) -> dict[str, Any]:
+    """The document's ``source``: machine provenance for the terminology server, never fetched by a node.
 
-    ``fhir_vocabulary_anchors`` is passed through to the ``omop_conceptmap`` node — the examples that ship
-    it are the ones whose dataset carries no ConceptMap of its own (``FHIR_VOCABULARY_ANCHORS`` says why).
-    ``dataset_supplement=False`` says the same about the dataset's ConceptMap ARM: a workspace whose data
-    has no ConceptMap ships neither the arm nor the ``dataset_conceptmap`` View it reads (a node that can
-    only ever answer 0 rows). This generator passes neither, so its own example is byte-identical to what
-    it always wrote.
+    Endpoint, server release, operation and the SERVER's vocabulary map are what a reader — or a script —
+    needs to see WHERE a concept id came from. Plus the table the app materialises and the one code field
+    the mapping reads without a system.
+
+    ``vocabularies`` is the descriptor's own map (``vocabulary id -> system uri``) verbatim: it is the
+    server's provenance, and the map Query's own CASE adds the View's rule for the systems the descriptor
+    does not name (``CPT4``, and the HCPCS OID) on top of it.
+    """
+    return {
+        "endpoint": TERMINOLOGY_ENDPOINT,
+        "release": pin["release"],
+        "operation": CONCEPT_TRANSLATE_OPERATION,
+        "concept_map": ATHENA_CONCEPT_MAP,
+        "target_system": ATHENA_TARGET_SYSTEM,
+        "table": CONCEPT_MAP_TABLE,
+        "vocabularies": {str(k): str(v) for k, v in sorted(pin["vocabularies"].items())},
+        "code_paths": [dict(path) for path in SYSTEMLESS_CODE_PATHS],
+        "used_by": [CONCEPTMAP_TABLE],
+    }
+
+
+def node_labels(manifest: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """The label of every table and of every manifest stem, with the concept map's rename applied.
+
+    The manifest's map table is a NODE named ``athena_concept_map`` (owner, 2026-12-05): every dependent
+    Query's SQL names it, so the rewrite and this test must both come from HERE.
+    """
+    tables = _tables(manifest)
+    label_by_table, label_by_stem = _labels(manifest, tables)
+    label_by_stem[CONCEPTMAP_STEM] = CONCEPTMAP_TABLE
+    label_by_table[MANIFEST_CONCEPTMAP_TABLE] = CONCEPTMAP_TABLE
+    return label_by_table, label_by_stem
+
+
+def build_document(pin: dict[str, Any]) -> dict[str, Any]:
+    """The one composition: every View of the mapping, then every Query over them, then the concept map.
+
+    The concept map is ``athena_concept_map`` — a Query over the ``concept_map_translations`` table the app
+    resolves for this dataset (owner, 2026-12-05). It has NO dependency: the table is not a node, it is the
+    result of translating the data's own codes. There is no dataset ConceptMap View (the ConceptMap arm
+    went with the Parquet file) and every dependent Query still names the map table.
     """
     manifest = _manifest()
     _refuse_what_has_no_node(manifest)
     tables = _tables(manifest)
-    label_by_table, label_by_stem = _labels(manifest, tables)
+    label_by_table, label_by_stem = node_labels(manifest)
     nodes: list[dict[str, Any]] = []
-    # 1. The Views, in manifest order, each labelled with the TABLE the SQL reads. The ConceptMap View is the
-    #    one exception (R23): its label is `dataset_conceptmap`, because `omop_conceptmap` is the Query that
-    #    reads the server's map and every dependent SQL already names that.
+    # 1. The Views, in manifest order, each labelled with the TABLE the SQL reads. The ConceptMap View is
+    #    NOT one of them: its rows are the resolved translations now, not a flattening of ConceptMap
+    #    resources, so a View over the dataset could only ever answer 0 rows.
     for stem in manifest["views"]:
-        label = DATASET_CONCEPTMAP_TABLE if stem == "conceptmap-view" else label_by_stem[stem]
-        # A workspace whose data carries no ConceptMap ships neither the supplement arm nor this View
-        # (owner batch 5, 2026-12-05: the View can only ever answer 0 rows there, and it reads as if the
-        # concept ids depended on it).
-        if stem == "conceptmap-view" and not dataset_supplement:
+        if stem == CONCEPTMAP_STEM:
             continue
+        label = label_by_stem[stem]
         if not SQL_NAME.match(label):
             raise SystemExit(f"build_omop_example: the table name {label!r} is not a sql-name")
         nodes.append(_view_node(label, _view_json(stem)))
@@ -891,23 +901,10 @@ def build_document(
         filtered = apply_concept_map_system_filters(
             labelled, concept_map_system_sets(sql, tables, table)
         )
-        nodes.append(
-            _query_node(
-                table,
-                filtered,
-                [label_by_table[name] for name in read],
-            )
-        )
-    # 3. The server concept map as the Query R23 designed, under the label the dependent SQL already reads.
-    nodes.append(
-        _query_node(
-            CONCEPTMAP_TABLE,
-            conceptmap_query_sql(
-                pin, fhir_vocabulary_anchors, dataset_supplement=dataset_supplement
-            ),
-            [DATASET_CONCEPTMAP_TABLE] if dataset_supplement else [],
-        )
-    )
+        dependency_labels = [label_by_table[name] for name in read]
+        nodes.append(_query_node(table, filtered, dependency_labels))
+    # 3. The concept map itself, under the label every dependent Query names.
+    nodes.append(_query_node(CONCEPTMAP_TABLE, conceptmap_query_sql(pin), []))
 
     labels = [node["label"] for node in nodes]
     duplicates = sorted({label for label in labels if labels.count(label) > 1})
@@ -935,20 +932,11 @@ def build_document(
         "name": "OMOP (all tables)",
         "description": (
             "Every OMOP CDM table the fhir4ds mapping produces, over the FHIR resources in this workspace. "
-            "The concept map is read from the terminology demo server at the release pinned below, so this "
-            "example needs that server to be reachable."
+            "The concept map is the terminology server's translation of the codes this data carries, "
+            "resolved when the workspace loads, so this example needs that server to be reachable."
         ),
         "nodes": nodes,
-        "sources": [
-            {
-                "url": pin["file_url"],
-                "release": pin["release"],
-                "md5": pin["md5"],
-                "row_count": pin["row_count"],
-                "size_bytes": pin["size_bytes"],
-                "used_by": [CONCEPTMAP_TABLE],
-            }
-        ],
+        "source": concept_source_declaration(pin),
     }
 
 
@@ -977,7 +965,7 @@ def _note(document: dict[str, Any], remote: list[str]) -> str:
     """What the example is, for a person who unzips it (the app never reads this file)."""
     views = [n["label"] for n in document["nodes"] if n["kind"] == "view"]
     queries = [n["label"] for n in document["nodes"] if n["kind"] == "query"]
-    source = document["sources"][0]
+    source = document["source"]
     return (
         "# OMOP (all tables) — CQL Cleanroom example\n\n"
         f"Every table the fhir4ds OMOP mapping produces: {len(views)} Views and {len(queries)} Queries. "
@@ -987,12 +975,14 @@ def _note(document: dict[str, Any], remote: list[str]) -> str:
         "time from the public Hugging Face dataset — the same one the Viewing Room's OMOP samples read.\n\n"
         + "".join(f"- {url}\n" for url in remote)
         + "\n## It needs the terminology demo server\n\n"
-        "`omop_conceptmap` reads the Athena concept map from\n"
-        f"{DESCRIPTOR_URL}\n"
-        f"(release {source['release']}, {source['row_count']} rows, md5 {source['md5']}).\n"
-        "The map is not in this package and is never shipped: if the server cannot be reached — or the browser's\n"
-        "origin is not one the server allows — that Query fails and says so, naming the URL. Nothing falls back to\n"
-        "a partial map, so a table that joins the concept map answers nothing rather than answering wrongly.\n\n"
+        "`athena_concept_map` reads `concept_map_translations`, which the app builds when this workspace\n"
+        "loads: the codes in the data are translated by the terminology server\n"
+        f"({source['endpoint']}, {source['operation']}, map {source['concept_map']},\n"
+        f"release {source['release']}).\n"
+        "No concept map is in this package and none is downloaded: if the server cannot be reached — or the\n"
+        "browser's origin is not one the server allows — the translation fails and says so, naming the operation\n"
+        "and the endpoint. Nothing falls back to a partial map, so a table that joins the concept map answers\n"
+        "nothing rather than answering wrongly.\n\n"
         "## Views\n\n"
         + "".join(f"- `{label}`\n" for label in views)
         + "\n## Queries\n\n"
@@ -1030,7 +1020,6 @@ def main(argv: list[str]) -> int:
         return 1
     if "--update-pin" in flags:
         pin = update_pin()
-        _verify_file(pin)
     else:
         pin = load_pin()
     content = build_zip(build_files(pin))

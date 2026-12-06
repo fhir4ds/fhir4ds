@@ -12,7 +12,8 @@
 // Envelope shapes (mirror of Python envelopes.py)
 // ---------------------------------------------------------------------------
 
-import type { ComposeDocument, ComposeRemoteSource } from "../../../shared/compose/composeDocument";
+import type { ComposeDocument } from "../../../shared/compose/composeDocument";
+import type { ComposeConceptSource, ConceptCode } from "../../../shared/compose/conceptMap";
 import type { ComposeStepsEnvelope } from "../../../shared/compose/composeSteps";
 import { composeTargetOfNode, readNodeTarget, type ComposeTarget, type NodeTarget } from "../../../shared/compose/composeSteps";
 export const ENVELOPE_SCHEMA = 1;
@@ -447,22 +448,41 @@ export type WorkerRequest =
       dataset?: DatasetSpec | null;
       /**
        * Identity of the SESSION the run belongs to (the app's token: it changes when the workspace or its
-       * data changes). The worker drops the tables holding remote files when it changes, so one
-       * workspace's copy of a remote source never answers another's question (owner, 2026-12-04).
+       * data changes). The worker drops the held tables — and the resolved concept map — when it changes,
+       * so one workspace's data never answers another's question (owner, 2026-12-04 / 2026-12-05).
        */
       remote_session?: string | null;
+      /**
+       * The dataset's concept-map input, sent only when the document declares a `source`: the codes its
+       * resources carry and the identity the resolution is cached under. A node that reads
+       * `concept_map_translations` cannot answer before this is resolved, so it travels with the run — and
+       * the load-time `compose_resolve_concepts` has usually resolved it already (the run then reports
+       * nothing, because the count is reported once).
+       */
+      concepts?: ComposeConceptsInput | null;
     }
   | {
       /**
-       * Load this workspace's DECLARED remote files NOW, when it opens (owner batch 9, 2026-12-05), so the
-       * first node that reads one does not pay the transfer. Same verification, cache and session table as a
-       * run's own load — and the same `remote_session`, so the run finds the table and reuses it.
+       * Resolve this workspace's OMOP concept map NOW, when it opens (owner, 2026-12-05): translate the
+       * loaded dataset's codes against the terminology server and materialise
+       * `concept_map_translations`, so the first node that reads it finds the table. The codes come from
+       * the app (it holds the loaded resources); the resolution is cached per dataset, so a reload issues
+       * no requests at all.
        */
       id: number;
-      type: "compose_prefetch_sources";
-      sources: ComposeRemoteSource[];
+      type: "compose_resolve_concepts";
+      source: ComposeConceptSource;
+      codes: ConceptCode[];
+      /** The dataset's identity for the cache key (a changed dataset re-resolves its own codes). */
+      dataset_key: string;
       remote_session?: string | null;
     };
+
+/** The dataset's concept-map input: the codes to translate and the identity they are cached under. */
+export interface ComposeConceptsInput {
+  codes: ConceptCode[];
+  dataset_key: string;
+}
 
 /** What a compose request says about the session's MeasureReports (what the pane sends). */
 export interface MeasureReportsRequest {

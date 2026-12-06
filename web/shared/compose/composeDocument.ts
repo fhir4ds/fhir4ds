@@ -8,9 +8,9 @@
  * the right to be run; any node runs when its tab is active.
  *
  * ONE model for every web app (the viewing room and the CQL Cleanroom), like
- * `web/shared/valuesetBridge.ts`. It is pure TypeScript with no imports so
- * either app's bundler can load it from outside its root; editor chrome stays
- * per app.
+ * `web/shared/valuesetBridge.ts`. It is pure TypeScript; its ONE import is the
+ * sibling `conceptMap` module (the concept-map declaration's shape), so either
+ * app's bundler can load it from outside its root. Editor chrome stays per app.
  *
  * The document is the ONLY stored form (plan §5.2, INV-6). What leaves it is
  * the standards artifact, a pure function of the document AND the ENTRY node
@@ -43,6 +43,8 @@
  * Model v2 (`compose: 1`: ONE `sql` + `views[]`) is read only through
  * `migrateComposeDocument`.
  */
+
+import { conceptSourceProblem, readsConceptMap, type ComposeConceptSource } from "./conceptMap";
 
 /**
  * Which resources a node reads. An app with ONE staged table (the viewing
@@ -80,69 +82,35 @@ export interface ComposeQueryNode extends ComposeNodeBase {
 
 export type ComposeNode = ComposeViewNode | ComposeQueryNode;
 
-/**
- * A file a composition reads beyond its resources (R23): the terminology demo
- * server's pinned concept-map Parquet. PROVENANCE ONLY — the browser never
- * fetches a source's descriptor; a node's SQL reads `url` with `read_parquet`.
- */
-export interface ComposeRemoteSource {
-  /** An HTTPS URL. */
-  url: string;
-  /** The server's release the file was pinned at, at generation time. */
-  release: string;
-  /** The file's md5 (the server's ETag). */
-  md5: string;
-  row_count: number;
-  size_bytes: number;
-  /** Labels of the Query nodes whose SQL reads the file. */
-  used_by: string[];
-}
-
 export interface ComposeDocument {
   /** Format discriminator; the only non-FHIR key in the document. */
   compose: 3;
   name: string;
   description?: string;
   nodes: ComposeNode[];
-  /** Files read beyond the resources (R23). Absent when the composition reads none. */
-  sources?: ComposeRemoteSource[];
+  /**
+   * Where this workspace's concept-map translations come from (machine provenance, never fetched by a
+   * node): the terminology server, its release, the operation, and the vocabulary names the map's
+   * systems are reported under. Absent when the workspace reads no concept map.
+   *
+   * `used_by` names the node(s) whose SQL reads the derived table (`concept_map_translations`); the app
+   * collects the loaded dataset's codes for them, translates them, and materialises the table. The SQL
+   * itself only ever names the TABLE — there is no URL and no `read_parquet` anywhere.
+   */
+  source?: ComposeConceptSource;
 }
 
-const REMOTE_URL = /^https:\/\/[^\s'"]+$/;
-const REMOTE_MD5 = /^[0-9a-f]{32}$/;
-
-/** `sources[i]`'s problem, or null when the block is well-shaped. */
-function remoteSourceProblem(source: unknown, at: string, doc: ComposeDocument): string | null {
-  if (!isPlainObject(source)) return `${at} must be an object.`;
-  if (typeof source.url !== "string" || !REMOTE_URL.test(source.url)) return `${at}.url must be an HTTPS file URL.`;
-  if (typeof source.release !== "string" || source.release.trim() === "") return `${at}.release must be a non-empty string.`;
-  if (typeof source.md5 !== "string" || !REMOTE_MD5.test(source.md5)) return `${at}.md5 must be 32 lowercase hex digits.`;
-  for (const key of ["row_count", "size_bytes"] as const) {
-    const value = source[key];
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) return `${at}.${key} must be a positive integer.`;
-  }
-  if (!Array.isArray(source.used_by) || source.used_by.length === 0) {
-    return `${at}.used_by must list the labels of the nodes that read the file.`;
-  }
+/** `doc.source`'s problem, or null when the block is well-shaped and names real nodes. */
+function conceptSourceDocProblem(source: unknown, doc: ComposeDocument): string | null {
+  const problem = conceptSourceProblem(source, "source");
+  if (problem) return problem;
   const labels = new Set(doc.nodes.map((n) => n.label));
-  for (const label of source.used_by) {
-    if (typeof label !== "string" || !labels.has(label)) return `${at}.used_by names "${String(label)}", which is not a View or Query of this workspace.`;
-  }
-  return null;
-}
-
-/**
- * For each Query label, the remote files its plan reads (R23): `used_by`, as a
- * lookup — never a scan of SQL text. What a run reports when the read fails.
- */
-export function composeRemoteReads(doc: ComposeDocument): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const source of doc.sources ?? []) {
-    for (const label of source.used_by) {
-      (out[label] ??= []).push(source.url);
+  for (const label of (source as ComposeConceptSource).used_by) {
+    if (!labels.has(label)) {
+      return `source.used_by names "${String(label)}", which is not a View or Query of this workspace.`;
     }
   }
-  return out;
+  return null;
 }
 
 /** A model-v2 document as it was persisted (`compose: 1`). Read only through `migrateComposeDocument`. */
@@ -271,12 +239,9 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
       return `${at}.source must be "dataset" or "measureReports" (got ${JSON.stringify(node.source)}).`;
     }
   }
-  if (doc.sources !== undefined) {
-    if (!Array.isArray(doc.sources)) return "sources must be an array of the files this composition reads beyond its resources.";
-    for (const [i, source] of doc.sources.entries()) {
-      const problem = remoteSourceProblem(source, `sources[${i}]`, doc);
-      if (problem) return problem;
-    }
+  if (doc.source !== undefined) {
+    const problem = conceptSourceDocProblem(doc.source, doc);
+    if (problem) return problem;
   }
   return null;
 }
@@ -422,6 +387,33 @@ export function composeQueryLibrary(node: ComposeQueryNode, doc: ComposeDocument
   };
 }
 
+/** The url the exported declaration rides under (an absolute extension url, no StructureDefinition needed). */
+export const CONCEPT_MAP_SOURCE_EXTENSION = "https://fhir4ds.com/fhir/StructureDefinition/concept-map-source";
+
+/**
+ * The machine-readable declaration on an exported Library: WHERE the concept ids came from — the
+ * endpoint, the server release, the operation, the map and its target system, the table, and the
+ * vocabulary names. One `valueString` holding the declaration's own JSON, so a reader (or a script)
+ * gets the whole thing and no invented profile asserts a structure it cannot check.
+ */
+export function conceptMapSourceExtension(source: ComposeConceptSource): Record<string, unknown> {
+  const { used_by: _usedBy, ...declaration } = source;
+  return { url: CONCEPT_MAP_SOURCE_EXTENSION, valueString: JSON.stringify(declaration) };
+}
+
+/**
+ * The Library's description on an export that reads the concept map: the document's own description,
+ * then the ONE line saying the translations must be resolved first (and how).
+ */
+export function conceptMapExportDescription(description: string | undefined, source: ComposeConceptSource): string {
+  const line =
+    `This SQL reads \`${source.table}\`, which must be resolved FIRST: ` +
+    `${source.operation} against ${source.endpoint} (map ${source.concept_map}, target ${source.target_system}, ` +
+    `server release ${source.release}) for the codes the loaded data carries. ` +
+    `The workspace's \`source\` declaration is on this Library's \`${CONCEPT_MAP_SOURCE_EXTENSION}\` extension.`;
+  return description ? `${description}\n\n${line}` : line;
+}
+
 /**
  * The `resourceType` an exported ViewDefinition carries. It is what the desktop parser
  * (`fhir4ds.viewdef.parse_view_definition`, `types.py` `validate_root_metadata_fields`)
@@ -536,14 +528,34 @@ export function composeNodeBundle(entry: ComposeNode, doc: ComposeDocument): Rec
     return { resourceType: "Bundle", type: "collection", entry: [stampedViewDefinition(entry)] };
   }
   const reachable = composeReachable(entry, doc);
+  const entryLibrary = composeQueryLibrary(entry, doc, "entry");
+  // The export as a WHOLE needs the concept map when any Library it carries reads the derived table (the
+  // entry itself, or a dependency such as the `athena_concept_map` node). That is what the declaration and
+  // the one "resolve it first" line are attached to — the entry Library, which is the file a person opens.
+  const usesMap = doc.source !== undefined && [entry, ...reachable.queries].some((q) => isQueryNode(q) && readsConceptMap(q.sql));
   return {
     resourceType: "Bundle",
     type: "collection",
     entry: [
-      composeQueryLibrary(entry, doc, "entry"),
+      usesMap ? withConceptMapDeclaration(entryLibrary, doc) : entryLibrary,
       ...reachable.queries.map((q) => composeQueryLibrary(q, doc, "dependency")),
       ...reachable.views.map(stampedViewDefinition),
     ],
+  };
+}
+
+/**
+ * An exported Library that (transitively) reads `concept_map_translations` carries WHERE those rows came
+ * from and the one instruction a desktop reader needs: resolve the translations first. The SQL itself keeps
+ * the TABLE name — no URL, no file — so the exported query is the same statement the browser ran.
+ */
+function withConceptMapDeclaration(library: Record<string, unknown>, doc: ComposeDocument): Record<string, unknown> {
+  const source = doc.source!;
+  const description = typeof library.description === "string" ? library.description : undefined;
+  return {
+    ...library,
+    description: conceptMapExportDescription(description, source),
+    extension: [conceptMapSourceExtension(source)],
   };
 }
 

@@ -21,7 +21,6 @@
  */
 
 import { expect, test, type Page } from "@playwright/test";
-import { relayTerminologyMap, TERMINOLOGY_DESCRIPTOR_URL, TERMINOLOGY_MAP_URL } from "./terminologyServer";
 import { execFileSync } from "node:child_process";
 import { readFileSync, mkdtempSync, writeFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,10 +29,6 @@ import { fileURLToPath } from "node:url";
 import { allResultCells, expectResultRows, expectResultToContain, nextResultTotalNot, resultTotal } from "./resultRows";
 
 const COMPOSE = "/?data=local&sample=compose-cms125";
-// R23: on a port the terminology server allows (5177, the committed config) this installs nothing.
-test.beforeEach(async ({ page }) => {
-  await relayTerminologyMap(page);
-});
 const ROW_TIMEOUT = 90_000;
 const VIEW_LABELS = ["patients", "encounters", "conditions", "procedures", "observations"];
 
@@ -296,19 +291,24 @@ test.describe("Composition canvas — viewing room", () => {
       await expect(line.locator("> summary")).toHaveText(`CREATE VIEW ${label}`);
       await line.locator("> summary").click();
       await expect(line.locator("pre")).toContainText(`CREATE OR REPLACE VIEW "${label}" AS`);
+      // The View's own definition — a resource path no longer appears in the Query's statement, so this is
+      // where "the View reads Patient" is visible now.
+      if (label === "patients") await expect(line.locator("pre")).toContainText("'Patient'");
     }
 
     await page.getByRole("tab", { name: "SQL", exact: true }).click();
+    // ONE statement — the Query that answered (owner, 2026-12-05). The plan's `CREATE VIEW` statements are
+    // the collapsed rows asserted above, in plan order; nothing prefixes the statement any more.
     const sql = (await page.getByTestId("sql-view").innerText()).replace(/\s+/g, " ");
-    let last = -1;
-    for (const label of VIEW_LABELS) {
-      const at = sql.indexOf(`CREATE OR REPLACE VIEW "${label}" AS`);
-      expect(at, label).toBeGreaterThan(last);
-      last = at;
-    }
-    expect(sql.indexOf("right(p.patient_id, 6)")).toBeGreaterThan(last);
-    expect(sql).toContain("'Patient'");
+    expect(sql).not.toContain("CREATE OR REPLACE VIEW");
     expect(sql).toContain("FROM patients p");
+    expect(sql).toContain("right(p.patient_id, 6)");
+    // …and the View each part of that statement reads is listed, in dependency order, under ① Generate.
+    const planned = await page
+      .getByTestId("compose-step-generate")
+      .locator('[data-testid^="compose-create-sql-"] > summary')
+      .allInnerTexts();
+    expect(planned).toEqual(VIEW_LABELS.map((label) => `CREATE VIEW ${label}`));
   });
 
   test("9: step ② Create in the SQL tab tells me which views the engine holds and their columns (VR-3)", async ({ page }) => {
@@ -436,9 +436,17 @@ test.describe("Composition canvas — viewing room", () => {
     expect(await runOn(page, ENTRY)).toBe("ok");
     await page.getByRole("tab", { name: "SQL", exact: true }).click();
     const sql = (await page.getByTestId("sql-view").innerText()).replace(/\s+/g, " ");
-    expect(sql.indexOf('CREATE OR REPLACE VIEW "patients" AS')).toBeGreaterThan(-1);
-    expect(sql.indexOf('CREATE OR REPLACE VIEW "patients" AS')).toBeLessThan(sql.indexOf('CREATE OR REPLACE VIEW "adults" AS'));
-    expect(sql.indexOf('CREATE OR REPLACE VIEW "adults" AS')).toBeLessThan(sql.indexOf("FROM adults"));
+    // ONE statement: the entry Query's own body, which reads the Query it was built on.
+    expect(sql).not.toContain("CREATE OR REPLACE VIEW");
+    expect(sql).toContain("FROM adults");
+    // The plan's ORDER — a Query expanded before what uses it — is the Generate step's rows, in plan order:
+    // `patients`, then `adults`.
+    await page.getByTestId("compose-step-generate").locator("> summary").click();
+    const planned = await page
+      .getByTestId("compose-step-generate")
+      .locator('[data-testid^="compose-create-sql-"] > summary')
+      .allInnerTexts();
+    expect(planned).toEqual(["CREATE VIEW patients", "CREATE VIEW adults"]);
     await expect(tab(page, "adults")).toContainText("adults");
   });
 
@@ -1614,24 +1622,28 @@ test.describe("Composition canvas — viewing room", () => {
     await page.goto("/?data=local&sample=omop-person-sqlquery");
     await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
     await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
-    // Tabs: View person_source, View dataset_conceptmap, Query omop_conceptmap (R23), Query person_omop — and nothing else.
+    // Tabs: View person_source, Query athena_concept_map, Query person_omop — and nothing else. There is no
+    // dataset ConceptMap View any more: the map is the terminology server's translation of this data.
     const tabs = page.getByTestId("compose-tabs").locator('[role="tab"]');
-    await expect(tabs).toHaveText(["View person_source", "View dataset_conceptmap", "Query omop_conceptmap", "Query person_omop"]);
+    await expect(tabs).toHaveText(["View person_source", "Query athena_concept_map", "Query person_omop"]);
     await expect(page.getByTestId("vd-editor")).toHaveCount(0);
     await expect(page.getByRole("tab", { name: "Query person_omop", exact: true })).toHaveAttribute("aria-selected", "true");
     // The Query's SQL names its views by label; the schema-qualified name is nowhere.
     const sql = await sqlOf(page, "person_omop");
     expect(sql).toContain('"person_source"');
-    expect(sql).toContain('"omop_conceptmap"');
+    expect(sql).toContain('"athena_concept_map"');
     expect(sql).not.toMatch(/omop\s*\./);
-    // R23 + R22: the concept map is a QUERY now, and the dependencies show as badges.
-    await expect(badgeLabels(page)).toHaveText(["person_source", "omop_conceptmap"]);
-    await expect(page.getByTestId("compose-dep-badge").nth(1)).toHaveAttribute("aria-label", "Query omop_conceptmap");
-    // Same rows as the Library gave (the gallery's pin): 8, with the integer person_id.
+    // The concept map is a QUERY, and the dependencies show as badges.
+    await expect(badgeLabels(page)).toHaveText(["person_source", "athena_concept_map"]);
+    await expect(page.getByTestId("compose-dep-badge").nth(1)).toHaveAttribute("aria-label", "Query athena_concept_map");
+    // Same rows as before (the gallery's pin): 8, with the integer person_id — and the gender concept ids
+    // come from the resolved map (male 8507 / female 8532), which is what the anchors are for.
     await expect(runText(page)).toHaveText(/^Query person_omop · 8 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
     await expectResultRows(page.getByTestId("output-table"), 8);
     await expect(page.getByTestId("output-table").locator("thead")).toContainText("person_id");
     await expect(page.getByTestId("output-table").locator("thead")).toContainText("person_source_value");
+    const genderCells = await allResultCells(page.getByTestId("output-table"));
+    expect(genderCells.join(" ")).toMatch(/\b(8507|8532)\b/);
     // The View tab runs and shows ITS rows (the reshape alone: no concept columns).
     await tab(page, "person_source").click();
     await expect(runLine(page)).toHaveAttribute("data-target", "person_source", { timeout: ROW_TIMEOUT });
@@ -1639,65 +1651,68 @@ test.describe("Composition canvas — viewing room", () => {
     const header = (await page.getByTestId("output-table").locator("thead").innerText()).split(/\s+/);
     for (const column of ["person_source_value", "year_of_birth"]) expect(header).toContain(column);
     expect(header).not.toContain("person_id");
-    // The View over the loaded ConceptMap resources is an ordinary View too: the dataset's own small map.
-    await tab(page, "dataset_conceptmap").click();
-    await expect(runLine(page)).toHaveAttribute("data-target", "dataset_conceptmap", { timeout: ROW_TIMEOUT });
+    // The map node is a Query over the resolved table. This sample's data carries ONE code field the server
+    // cannot map (`Patient.gender`), so its translated rows are all concept id 0 — and the seven
+    // FHIR-vocabulary anchors are the answer (the two gender codes among them).
+    await tab(page, "athena_concept_map").click();
+    await expect(runLine(page)).toHaveAttribute("data-target", "athena_concept_map", { timeout: ROW_TIMEOUT });
     await expect(runLine(page)).toHaveAttribute("data-status", "ok");
-    await expect(runText(page)).toHaveText(/^View dataset_conceptmap · 7 rows · ran [\d.]+ s$/);
+    await expect(runText(page)).toHaveText(/^Query athena_concept_map · 7 rows · ran [\d.]+ s$/);
   });
 
-  test("65: the OMOP concept map comes from the terminology demo server — the tab is a Query over the pinned file, the dataset keeps only what the server lacks, and the run says where it read (R23)", async ({ page }) => {
-    const descriptorCalls: string[] = [];
-    const fileCalls: string[] = [];
+  test("65: the OMOP concept map is the terminology server's TRANSLATION of this data — one batch, no file, the table read by name (R23, owner 2026-12-05)", async ({ page }) => {
+    const translations: string[] = [];
+    const parquet: string[] = [];
     page.on("request", (r) => {
-      if (r.url() === TERMINOLOGY_DESCRIPTOR_URL) descriptorCalls.push(r.url());
-      if (r.url() === TERMINOLOGY_MAP_URL) fileCalls.push(r.url());
+      if (r.url().includes(".parquet")) parquet.push(r.url());
+      if (r.method() === "POST" && (r.postData() ?? "").includes("ConceptMap/$translate")) translations.push(r.url());
     });
     await page.goto("/?data=local&sample=omop-encounters");
     await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
     await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
-    // The example still answers 464 rows — the gallery's pin — reading the server's map.
+    // The sample still answers 464 rows — the gallery's pin — from the translated map.
     await expect(runText(page)).toHaveText(/^Query visit_occurrence_omop · 464 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
     await expectResultRows(page.getByTestId("output-table"), 464);
-    expect(fileCalls.length, "the engine read the pinned file").toBeGreaterThan(0);
-    expect(descriptorCalls, "the browser never calls the descriptor").toEqual([]);
-    // "How this ran" records the read: step ① holds the CREATE statement of omop_conceptmap, and it names the pinned file.
+    expect(translations.length, "the run did not translate this data's codes").toBe(1);
+    expect(parquet, "something still reads a Parquet map").toEqual([]);
+
+    // "How this ran" records the plan: the map's CREATE VIEW is one collapsed row, and its SQL reads the TABLE.
     await reveal(page);
     await page.getByTestId("compose-step-generate").locator("> summary").click();
-    await expect(page.getByTestId("compose-create-sql-omop_conceptmap").locator("> summary")).toHaveText("CREATE VIEW omop_conceptmap");
-    await expect(page.getByTestId("compose-create-sql-omop_conceptmap")).toContainText(`read_parquet('${TERMINOLOGY_MAP_URL}')`);
-    // The concept-map tab is a QUERY on the dataset View, with the pinned file in its SQL — never a copy of the map.
-    await tab(page, "omop_conceptmap").click();
-    await expect(runLine(page)).toHaveAttribute("data-target", "omop_conceptmap", { timeout: ROW_TIMEOUT });
+    await expect(page.getByTestId("compose-create-sql-athena_concept_map").locator("> summary")).toHaveText("CREATE VIEW athena_concept_map");
+    await expect(page.getByTestId("compose-create-sql-athena_concept_map")).toContainText('"concept_map_translations"');
+    await expect(page.getByTestId("compose-create-sql-athena_concept_map")).not.toContainText("read_parquet");
+
+    // The map node: a Query with NO dependencies, over the resolved table, and it says so once.
+    await tab(page, "athena_concept_map").click();
+    await expect(runLine(page)).toHaveAttribute("data-target", "athena_concept_map", { timeout: ROW_TIMEOUT });
     await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: ROW_TIMEOUT });
-    // R22: the trigger just says "Depends on"; the badge names the one dependency.
     await expect(depends(page)).toHaveText("Depends on ▾");
-    await expect(badgeLabels(page)).toHaveText(["dataset_conceptmap"]);
-    const sql = await sqlOf(page, "omop_conceptmap");
-    expect(sql).toContain(`read_parquet('${TERMINOLOGY_MAP_URL}')`);
-    expect(sql).toContain("ANTI JOIN server_map ON");
-    expect(sql).toContain('"dataset_conceptmap"');
-    // The whole server map is 3.3 million rows: the tab shows the first five thousand AND says so (never a silent cut).
-    await expect(runText(page)).toHaveText(/^Query omop_conceptmap · 5000 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
-    await expect(page.getByTestId("compose-notice")).toContainText("Showing the first 5000 rows; the result is larger.");
-    await expectResultRows(page.getByTestId("output-table"), 5000);
-    // "How this ran" records the read: step ① lists the CREATE statement, and it names the pinned file.
-    // (Checked on the ENTRY run above, where the plan creates the omop_conceptmap view; a tab run executes the node's own SQL,
-    // which the editor shows — asserted above.)
-    // The composition's provenance: the pinned file and its release, in the document the page loaded.
+    await expect(badgeLabels(page)).toHaveCount(0);
+    const sql = await sqlOf(page, "athena_concept_map");
+    expect(sql).toContain('"concept_map_translations"');
+    expect(sql).not.toContain("read_parquet");
+    expect(sql).not.toContain(".parquet");
+    // This sample's data: 2 gender codes + 5 v3-ActCode codes; the server maps none of them, and the 7
+    // FHIR-vocabulary anchors answer 5 of them (HH and VR stay 0 until a real vocabulary map exists).
+    await expect(runText(page)).toHaveText(/^Query athena_concept_map · 9 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
+
+    // The document's provenance: the server, its release, the operation and the table — no file.
     const document = await (await page.request.get("/samples/omop-encounters/compose.json")).json();
-    expect(document.sources).toEqual([
-      { url: TERMINOLOGY_MAP_URL, release: "2026.11.16.1", md5: "be0e4f71defd4840575c0a7f58c3e516", row_count: 3345294, size_bytes: 26997271, used_by: ["omop_conceptmap"] },
-    ]);
+    expect(document.source.endpoint).toBe("https://fhir4ds-terminology-demo-server.hf.space");
+    expect(document.source.operation).toBe("ConceptMap/$translate");
+    expect(document.source.table).toBe("concept_map_translations");
+    expect(document.source.release).toMatch(/^\d{4}\.\d{2}\.\d{2}\.\d+$/);
+    expect(document.sources).toBeUndefined();
   });
 
   for (const [refusal, what] of [
     [{ status: 403, body: JSON.stringify({ detail: "Origin 'http://localhost:5194' is not allowed to call this demo API." }) }, "this page's origin is not on the server's allow-list (403, the server's own answer)"],
     [null, "the server is unreachable"],
   ] as const) {
-    test(`66: with the terminology server refusing the file — ${what} — the OMOP example FAILS and names the node and the file; no empty table, no fallback to the dataset's map (R23)`, async ({ page }) => {
+    test(`66: with the terminology server refusing the translation — ${what} — the OMOP example FAILS and names the node and the operation; no empty table, no silent concept id 0 fill (R23)`, async ({ page }) => {
       let refused = 0;
-      await page.route(TERMINOLOGY_MAP_URL, async (route) => {
+      await page.route("**/fhir", async (route) => {
         refused += 1;
         if (refusal === null) await route.abort("namenotresolved");
         else await route.fulfill(refusal);
@@ -1705,11 +1720,11 @@ test.describe("Composition canvas — viewing room", () => {
       await page.goto("/?data=local&sample=omop-person-sqlquery");
       await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
       await expect(runLine(page)).toHaveAttribute("data-status", "failed", { timeout: ROW_TIMEOUT });
-      expect(refused, "the refusal was actually applied to the engine's read").toBeGreaterThan(0);
+      expect(refused, "the refusal was actually applied to the translation").toBeGreaterThan(0);
       await expect(runText(page)).toHaveText("Query person_omop could not run");
       const notice = page.getByTestId("compose-notice");
-      await expect(notice).toContainText("omop_conceptmap");
-      await expect(notice).toContainText(TERMINOLOGY_MAP_URL);
+      await expect(notice).toContainText("athena_concept_map");
+      await expect(notice).toContainText("concept_map_translations");
       // It is a FAILED run, not a table that happens to be empty.
       await expect(page.getByTestId("compose-status-line")).not.toContainText("0 rows · ran");
     });
@@ -1815,12 +1830,11 @@ async function codeShare(page: Page): Promise<number> {
 }
 const codeOutputBoundary = (page: Page) => page.getByRole("separator", { name: "Resize code and output (arrow keys)" });
 const DRUGS = "/?data=local&sample=omop-drug-exposure-sqlquery";
-/** The entry Query's dependencies, in the bar's order (R23: the concept-map pair — the dataset View and the server-map Query). */
-const DRUG_DEPENDENCIES = ["drug_exposure__medication_request", "drug_exposure__medication_statement", "drug_exposure__medication_administration", "drug_exposure__medication_dispense", "drug_exposure__immunization", "omop_conceptmap"];
+/** The entry Query's dependencies, in the bar's order (the five medication Views and the concept-map Query). */
+const DRUG_DEPENDENCIES = ["drug_exposure__medication_request", "drug_exposure__medication_statement", "drug_exposure__medication_administration", "drug_exposure__medication_dispense", "drug_exposure__immunization", "athena_concept_map"];
 const DRUG_TABS = [
-  ...DRUG_DEPENDENCIES.filter((l) => l !== "omop_conceptmap").map((v) => `View ${v}`),
-  "View dataset_conceptmap",
-  "Query omop_conceptmap",
+  ...DRUG_DEPENDENCIES.filter((l) => l !== "athena_concept_map").map((v) => `View ${v}`),
+  "Query athena_concept_map",
 ];
 
 async function openDrugs(page: Page): Promise<void> {
@@ -1876,11 +1890,12 @@ await expect.poll(() => page.locator(".output-tabs").evaluate((out) => Array.fro
   expect((await page.locator('[data-testid="compose-editor"] .compose-editor-pane:not([hidden]) .monaco-editor').boundingBox())!.height).toBeGreaterThanOrEqual(60);
 });
 
-test("54: OMOP medications has eight tabs — they all show at once, on as many rows as it takes; nothing scrolls sideways, and + still opens its menu right there (R15)", async ({ page }) => {
+test("54: OMOP medications has seven tabs — they all show at once, and the strip WRAPS rather than scrolling when a composition outgrows one row; + still opens its menu right there (R15)", async ({ page }) => {
   await openDrugs(page);
   const strip = page.getByTestId("compose-tabs");
   const tabs = strip.locator('[role="tab"]');
   await expect(tabs).toHaveText([...DRUG_TABS, "Query drug_exposure_omop"]);
+  // Two more Views later, so the strip is over a row: the wrap promise is measured on a strip that MUST wrap.
   // Every tab is whole inside the strip, without scrolling it.
   const layout = await page.evaluate(() => {
     const strip = document.querySelector('[data-testid="compose-tabs"]')!;
@@ -1897,9 +1912,25 @@ test("54: OMOP medications has eight tabs — they all show at once, on as many 
   });
   expect(layout.scroll, "the strip does not scroll sideways").toBe(true);
   expect(layout.inside, "every tab lies inside the strip").toBe(true);
-  expect(layout.rows, "eight tabs take more than one row").toBeGreaterThan(1);
+  // Grow the composition until the strip cannot fit on one row, then measure the wrap.
+  for (let i = 0; i < 4; i++) {
+    await page.getByTestId("compose-add").click();
+    await page.getByTestId("compose-add-view").click();
+  }
+  const grown = await page.evaluate(() => {
+    const strip = document.querySelector('[data-testid="compose-tabs"]')!;
+    const tabs = Array.from(strip.querySelectorAll('[role="tab"]'));
+    return {
+      scroll: strip.scrollWidth <= strip.clientWidth + 1,
+      rows: new Set(tabs.map((t) => Math.round(t.getBoundingClientRect().top))).size,
+    };
+  });
+  expect(grown.scroll, "the strip does not scroll sideways when it overflows").toBe(true);
+  expect(grown.rows, "an overflowing strip takes more than one row").toBeGreaterThan(1);
+  await tab(page, "drug_exposure_omop").click();
+  await expect(runLine(page)).toHaveAttribute("data-target", "drug_exposure_omop", { timeout: ROW_TIMEOUT });
   // The open tab reads as the open tab on whichever row it is: filled, bordered, and joined to the bar below.
-  for (const label of ["omop_conceptmap", "drug_exposure_omop"]) {
+  for (const label of ["athena_concept_map", "drug_exposure_omop"]) {
     await tab(page, label).click();
     await expect(runLine(page)).toHaveAttribute("data-target", label, { timeout: ROW_TIMEOUT });
     const open = await page.evaluate((l) => {
@@ -1930,14 +1961,14 @@ test("54: OMOP medications has eight tabs — they all show at once, on as many 
 
 test("55: the dropdown shows five options and then '+N more'; every name is still there once I expand it (R15; the cap is the owner's 5)", async ({ page }) => {
   await openDrugs(page);
-  // Ten other nodes: the sample's seven (five Views, the dataset View, the server-map Query) and three I add.
+  // Nine other nodes: the sample's six (five medication Views and the map Query) and three I add.
   for (let i = 0; i < 3; i++) {
     await page.getByTestId("compose-add").click();
     await page.getByTestId("compose-add-view").click();
   }
   await tab(page, "drug_exposure_omop").click();
   await expect(runLine(page)).toHaveAttribute("data-target", "drug_exposure_omop", { timeout: ROW_TIMEOUT });
-  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(11);
+  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(10);
   await page.getByTestId("compose-depends").click();
   const picker = page.getByTestId("compose-depends-menu");
   await expect(picker).toBeVisible();
@@ -1945,24 +1976,24 @@ test("55: the dropdown shows five options and then '+N more'; every name is stil
   await expect(picker.getByRole("option")).toHaveCount(6);
   await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(5);
   const more = page.getByTestId("compose-depends-more");
-  // Ten other nodes behind a cap of five: five on stage and "+5 more".
-  await expect(more).toHaveText("+5 more");
+  // Nine other nodes behind a cap of five: five on stage and "+4 more".
+  await expect(more).toHaveText("+4 more");
   // The list fits the window.
   const box = (await picker.boundingBox())!;
   expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height);
   // Enter expands it; every node is there under its own name, and the row is gone.
   await more.focus();
   await page.keyboard.press("Enter");
-  await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(10);
+  await expect(picker.locator('[role="option"][data-kind]')).toHaveCount(9);
   await expect(more).toHaveCount(0);
-  for (const v of [...DRUG_DEPENDENCIES, "dataset_conceptmap"]) await expect(page.getByTestId(`compose-depends-on-${v}`)).toBeVisible();
+  for (const v of DRUG_DEPENDENCIES) await expect(page.getByTestId(`compose-depends-on-${v}`)).toBeVisible();
   await expect(page.getByRole("option", { name: "View view1" })).toBeVisible();
   // Tick one: the bar says so, and the names stay intact.
-  await page.getByTestId("compose-depends-on-omop_conceptmap").click();
-  // (The sample's Query depends on all six Views; the click unticks it.)
+  await page.getByTestId("compose-depends-on-athena_concept_map").click();
+  // (The sample's Query depends on all five Views and the map; the click unticks the map.)
   await expect(page.getByTestId("compose-dep-badge")).toHaveCount(5);
-  await expect(badgeLabels(page)).not.toHaveText(["omop_conceptmap"]);
-  await expect(page.getByTestId("compose-depends-on-omop_conceptmap")).toHaveAttribute("aria-selected", "false");
+  await expect(badgeLabels(page)).not.toHaveText(["athena_concept_map"]);
+  await expect(page.getByTestId("compose-depends-on-athena_concept_map")).toHaveAttribute("aria-selected", "false");
 });
 
 test("56: I switch a Query from SQL to JSON and SEE its definition — the editor is a real editor, not a slit; my JSON edit is still there when I switch back (R16)", async ({ page }) => {
@@ -2028,7 +2059,7 @@ test("58: with eleven tabs on several rows I push the boundary to either end —
   await tab(page, "drug_exposure_omop").click();
   await expect(runLine(page)).toHaveAttribute("data-target", "drug_exposure_omop", { timeout: ROW_TIMEOUT });
   // Eight sample tabs (R23 added the concept-map pair) and three I add.
-  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(11);
+  await expect(page.getByTestId("compose-tabs").locator('[role="tab"]')).toHaveCount(10);
   const rows = await page.getByTestId("compose-tabs").evaluate((el) => new Set(Array.from(el.querySelectorAll('[role="tab"]')).map((t) => Math.round(t.getBoundingClientRect().top))).size);
   expect(rows).toBeGreaterThan(2);
   const boundary = codeOutputBoundary(page);

@@ -423,11 +423,23 @@ test.describe("SQLQuery composition — CQL Cleanroom", () => {
     await expect(entryTab(page)).toHaveAttribute("aria-label", `Query ${ENTRY}`);
     expect(await runOn(page, "sql")).toBe("ok");
     await revealSql(page);
+    // ONE statement: the entry Query's own SQL, joining the two Views by name (owner, 2026-12-05 — the
+    // `① Generated` block is gone from the SQL tab; the CREATE statements are one collapsed row each below).
     const sql = (await page.getByTestId("sql-view").innerText()).replace(/\s+/g, " ");
-    expect(sql.indexOf('CREATE OR REPLACE VIEW "reports" AS')).toBeGreaterThan(-1);
-    expect(sql.indexOf('CREATE OR REPLACE VIEW "patients" AS')).toBeGreaterThan(-1);
-    expect(sql).toContain("'MeasureReport'");
-    expect(sql).toContain("'Patient'");
+    expect(sql).toContain("FROM reports");
+    expect(sql).toContain("LEFT JOIN patients");
+    expect(sql).not.toContain("CREATE OR REPLACE VIEW");
+    // The plan itself: each View's CREATE statement is one row under "How this ran", with its SQL.
+    for (const label of ["reports", "patients"]) {
+      await expect(page.getByTestId(`compose-create-sql-${label}`)).toHaveCount(1);
+    }
+    await page.getByTestId("compose-step-generate").locator("> summary").click();
+    await page.getByTestId("compose-create-sql-reports").locator("> summary").click();
+    const created = await page.getByTestId("compose-create-sql-reports").locator("pre").innerText();
+    expect(created).toContain("'MeasureReport'");
+    await page.getByTestId("compose-create-sql-patients").locator("> summary").click();
+    const createdPatients = await page.getByTestId("compose-create-sql-patients").locator("pre").innerText();
+    expect(createdPatients).toContain("'Patient'");
   });
 
   test("3: after I run, the SQL tab shows each step's own result; the table has one row per reported patient (CR-3, reworded: no Diagnostics tab)", async ({ page }) => {
@@ -1980,9 +1992,13 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText(
       `Query ${ENTRY} · ${reported} rows · ran `,
     );
+    // EXACTLY ONE statement, and it is what ran (owner, 2026-12-05): no `① Generated` block above it and no
+    // `③ Executed` marker — the plan's per-view CREATE statements are one collapsed row each in "How this ran".
     const goodSql = await page.getByTestId("sql-view").innerText();
-    expect(goodSql).toContain("-- ① Generated");
-    expect(goodSql).toContain("-- ③ Executed");
+    expect(goodSql).not.toContain("-- ① Generated");
+    expect(goodSql).not.toContain("-- ③ Executed");
+    expect(goodSql).not.toContain("CREATE OR REPLACE VIEW");
+    await expect(page.getByTestId("compose-create-sql-reports")).toHaveCount(1);
     await expect(page.getByTestId("console-sql-stale")).toHaveCount(0);
 
     // Break a VIEW: its run fails and the last good rows stay (CR-25's state).
@@ -2007,7 +2023,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
       `The SQL below is from the last successful run of Query ${ENTRY}.`,
     );
     const staleSql = await page.getByTestId("sql-view").innerText();
-    // It IS the successful run's executed statement (the one inside its ①/③ block), not this run's.
+    // It IS the successful run's statement (the same one statement), not this run's.
     expect(goodSql).toContain(staleSql);
     expect(staleSql).not.toContain("not-a-fhir-type");
     await expect(page.getByTestId("sql-view")).not.toContainText("not-a-fhir-type");
@@ -2019,7 +2035,7 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText("View patients · ");
     await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
     await expect(page.getByTestId("console-sql-stale")).toHaveCount(0);
-    await expect(page.getByTestId("sql-view")).toContainText("-- ③ Executed");
+    await expect(page.getByTestId("sql-view")).not.toContainText("-- ③ Executed");
   });
 
   test("46: the SQL tab follows a successful run — the statement of the View or Query that just ran (R30, RV-R31-01)", async ({ page }) => {
@@ -2031,16 +2047,19 @@ test.describe("SQLQuery composition — the nodes are rows of the Views drawer (
     await revealSql(page);
     await expect(page.getByTestId("console-sql-what")).toHaveCount(0);
     await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText(`Query ${ENTRY} · `);
+    // ONE statement: the Query's own body. The `CREATE OR REPLACE VIEW "reports"` it built on is one
+    // collapsed row under "How this ran" — never a prefix on the statement that answered.
     const querySql = await page.getByTestId("sql-view").innerText();
-    expect(querySql).toContain('CREATE OR REPLACE VIEW "reports" AS');
-    expect(querySql).toContain("-- ③ Executed");
+    expect(querySql).not.toContain("CREATE OR REPLACE VIEW");
+    expect(querySql).toContain("FROM reports");
+    await expect(page.getByTestId("compose-create-sql-reports")).toHaveCount(1);
     // A different node replaces the statement: the SQL follows what ran, not what was there before.
     expect(await runOn(page, "patients")).toBe("ok");
     await revealSql(page);
     await expect(page.getByTestId("output-table-footer").getByTestId("compose-status-line")).toContainText("View patients · ");
     const viewSql = await page.getByTestId("sql-view").innerText();
     expect(viewSql).not.toBe(querySql);
-    expect(viewSql).toContain("-- ③ Executed");
+    expect(viewSql).not.toContain("-- ③ Executed");
     expect(viewSql).not.toContain("could not run");
   });
 
