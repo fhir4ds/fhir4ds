@@ -8867,6 +8867,9 @@ retrieve-shaped rows. DOCTRINE:
 - WP-46 case c: in the return clause's list_transform block the LET clauses are translated
   AGAIN inside the lambda scope, where the alias IS each element. The first translation ran
   while the alias was still bound to the whole navigation.
+- The same change closes WP-48 (a `let` over a PROPERTY-LIST source bound the whole navigation,
+  `fhirpath_text(<resource>, 'name.given') = 'Jim'`, constant per patient). Pinned, with the record
+  `N.field` controls, by `test_wp48_let_over_property_list_source.py`.
 - A stored-list define unioned / intersected / excepted with a list LITERAL or another such
   define in VALUE position was already right and is pinned.
 Referee: `fhir4ds/cql/duckdb/tests/integration/test_wp51_query_source_kind.py` (per patient, four
