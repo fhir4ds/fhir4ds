@@ -78,7 +78,15 @@ def _quote_column_identifier(name: str) -> str:
 
 
 def _quote_table_reference(name: str) -> str:
-    """Quote a table reference, allowing schema-qualified identifiers."""
+    """Quote a caller-supplied table reference, allowing schema qualification.
+
+    Strict boundary: the ``source_table`` a caller hands the generator is
+    trusted for CONTENT but not for IDENTIFIER SHAPE, so anything outside the
+    ``^[A-Za-z_][A-Za-z0-9_]*$`` allowlist is rejected outright (see
+    ``tests/unit/test_security.py``). Relation references the ENGINE materialises
+    -- a runner's view schema and a materialized view's name -- are physical DDL
+    identifiers instead and go through :func:`_quote_relation_reference`.
+    """
     if not isinstance(name, str) or not name:
         raise ValidationError("Invalid SQL table reference: table name must be a non-empty string.")
 
@@ -86,6 +94,30 @@ def _quote_table_reference(name: str) -> str:
     if any(part == "" for part in parts):
         raise ValidationError(f"Invalid SQL table reference: {name!r}.")
     return ".".join(_quote_identifier(part) for part in parts)
+
+
+def _quote_relation_reference(name: str) -> str:
+    """Quote a PHYSICAL relation reference (schema, view or table) for SQL.
+
+    A relation the runner actually created is an identifier to QUOTE, not a
+    logical name to validate: schemas and view names may be mixed-case, contain
+    spaces, or collide with reserved words (``viewdef.utils.quote_sql_identifier``
+    doctrine, pinned by the runner's
+    ``test_run_composition_quoting_needing_schema``). Safety comes from escaping
+    embedded double quotes, so a crafted name stays one identifier. Rejecting a
+    quoting-needing schema here instead made every runner-supported schema
+    (``"OMOP Schema"``) ungeneratable as soon as a join existed.
+    """
+    if not isinstance(name, str) or not name:
+        raise ValidationError("Invalid SQL table reference: table name must be a non-empty string.")
+
+    parts = name.split(".")
+    if any(part == "" for part in parts):
+        raise ValidationError(f"Invalid SQL table reference: {name!r}.")
+
+    from .utils import quote_sql_identifier
+
+    return ".".join(quote_sql_identifier(part) for part in parts)
 
 
 def _sql_string_literal(value: str) -> str:
@@ -925,12 +957,16 @@ class SQLGenerator:
         view's result or inline it; either approach conforms"). Resolution
         order: the runner-provided ``view_tables`` map (view lambda name:         table reference SQL), then the ``<view_schema>.<view_name>``
         convention (view_schema defaults to ``omop``).
+
+        Both components are PHYSICAL relation identifiers -- the runner created
+        them -- so they are quoted with the lenient physical quoter rather than
+        validated as ``sql-name`` logical names.
         """
         table = self._view_tables.get(view_name)
         if table is not None:
             return table
-        schema = _quote_table_reference(self.view_schema)
-        return f"{schema}.{_quote_table_reference(view_name)}"
+        schema = _quote_relation_reference(self.view_schema)
+        return f"{schema}.{_quote_relation_reference(view_name)}"
 
     def _route_join_path(self, resolved_path: str, current_resource_var: str) -> tuple:
         """Route a column/where path through a root join when prefixed.

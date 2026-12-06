@@ -270,6 +270,56 @@ class TestViewJoinTypedOn:
         assert "NULLIF(\"tgt\"" not in sql
 
 
+class TestViewJoinQuotedSchema:
+    """A quoting-needing ``view_schema`` must be QUOTED, not rejected (QA-01-003).
+
+    The runner materialises views into any schema name (``"OMOP Schema"`` is
+    pinned by ``viewdef/tests/runner/test_runner.py::
+    test_run_composition_quoting_needing_schema``), so the generator must be
+    able to REFERENCE that schema. A join table reference is a physical
+    identifier to quote, not a ``sql-name`` to validate; pre-fix every
+    ``Join.view`` under such a schema raised ``ValidationError: Invalid SQL
+    identifier: 'OMOP Schema'``.
+    """
+
+    VD = {
+        "resource": "Patient",
+        "select": [{"column": [
+            {"name": "pid", "path": "id"},
+            {"name": "cm_id", "path": "tgt.concept_id"},
+        ]}],
+        "joins": [{
+            "name": "tgt", "view": "target_view", "type": "left",
+            "on": [{"path": "gender"}, {"path": "tgt.concept_code"}],
+        }],
+    }
+
+    @pytest.mark.parametrize("schema", ["OMOP Schema", "OmopMixed", "select"])
+    def test_quoting_needing_schema_generates_and_executes(self, schema):
+        import fhir4ds as _fhir4ds
+        from fhir4ds.viewdef.utils import quote_sql_identifier
+
+        con = _fhir4ds.create_connection()
+        con.execute("CREATE OR REPLACE TABLE resources (resource JSON)")
+        con.execute("INSERT INTO resources VALUES (?), (?)", [
+            json.dumps({"resourceType": "Patient", "id": "p1", "gender": "male"}),
+            json.dumps({"resourceType": "Patient", "id": "p2", "gender": "other"}),
+        ])
+        quoted_schema = quote_sql_identifier(schema)
+        con.execute(f"CREATE SCHEMA IF NOT EXISTS {quoted_schema}")
+        con.execute(
+            f"CREATE OR REPLACE VIEW {quoted_schema}.\"target_view\" AS "
+            "SELECT * FROM (VALUES ('male', '8507'), ('female', '8532')) "
+            "AS v(concept_code, concept_id)"
+        )
+
+        gen = SQLGenerator(source_table="resources")
+        gen.view_schema = schema
+        sql = gen.generate(parse_view_definition(self.VD))
+        assert f"LEFT JOIN {quoted_schema}.\"target_view\"" in sql
+        rows = sorted(con.execute(sql).fetchall())
+        assert rows == [("p1", "8507"), ("p2", None)]
+
 class TestViewJoinReviewHardening:
     """Release v0.0.19 code-review hardening: identifier validation on
     view-column references (columns + ON sides) and typed rejection of

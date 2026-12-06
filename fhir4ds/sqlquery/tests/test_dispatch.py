@@ -152,7 +152,7 @@ class TestRunSqlRouting:
         # The composition map keys tables by their manifest stem (plus a
         # reserved __join_targets__ entry); the view name comes from the
         # ViewDefinition's `name`.
-        assert created["names"] == 'test_schema."names"'
+        assert created["names"] == '"test_schema"."names"'
         assert con.execute(
             'SELECT patient_id FROM test_schema."names"').fetchall() == [("p1",)]
 
