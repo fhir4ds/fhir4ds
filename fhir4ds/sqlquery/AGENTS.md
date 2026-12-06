@@ -209,6 +209,30 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   of `parts=[0..n-1]` concatenated EQUAL `plan_sqlquery(...)["views"]` (Python's plan is the
   top-level entries in declaration order, each block contiguous) — the one fact the browser's
   TS merge relies on. If the plan order ever changes, that test fails first.
+- A part is generated against the DOCUMENT's relation map, not the request's
+  (v0.0.28 QA-10-001, 2026-12-06). `_plan_wide_tables(entries)` resolves every
+  top-level entry in declaration order and snapshots the map the FULL plan holds
+  at each one — every entry's label plus the ViewDefinition `name` of every
+  entry up to it — and `plan_sqlquery_parts` generates each requested part
+  against its snapshot. Building the map from the requested labels alone left a
+  `joins[].view`-by-NAME dependency unregistered, so a part emitted
+  `LEFT JOIN "omop"."<name>"` where the whole plan emits `LEFT JOIN "<label>"`
+  and replaying the part's DDL died on
+  `CatalogException: schema "omop" does not exist`. Cost: one resolver call per
+  entry, no SQL generation; a query-only call (`parts=["query"]`) walks nothing.
+  BOUNDARY: labels and names registered by a NESTED level (a dependency that is
+  itself an SQLView) are not pre-learned — a part joining such a target by name
+  falls back to the generator convention and fails LOUD at CREATE, never
+  answers wrong rows.
+- `parts` must be a SEQUENCE: `parts=1` / `parts=None` are
+  `SQLQueryValidationError` (QA-10-004), and a bare string is refused too
+  (`"query"` would otherwise be read as six one-character parts).
+- A part plan of VIEWS (`parts=[index]`, the browser's View-target run) asks
+  nothing of the library body, so a statement-less body still plans there. Any
+  surface that READS the body — `execute`, `SQLQueryRunner.plan`,
+  `SQLQueryPlan.sql`, `plan_sqlquery`, and a part plan with `"query"` — refuses
+  it via ONE helper (`_require_statement`), so a plan is never a shape execution
+  rejects (QA-10-002).
 - `PlannedView.drop_sql` / `.columns_sql` exist so an adapter can retire a view and probe
   its presence without building SQL; `plan_sqlquery` returns structured `views[]` beside `ddl`.
 - `SQLQueryMaterializationError.for_view(label, resource, cause)` is the ONE format for a
@@ -263,7 +287,15 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   dependency that joins a sibling label must be DECLARED AFTER that sibling in
   `relatedArtifact` (the same constraint the manifest composition path has).
   A join whose target precedes it in declaration order fails loud
-  (`Catalog Error: Table with name <label> does not exist`).
+  (`Catalog Error: Table with name <label> does not exist`). The plan order is
+  therefore DECLARATION (pick) order and NOT dependency order — do not document
+  or rely on topological order; the browser's session-table signature folds to a
+  fixpoint precisely because a dependency may be planned after its reader
+  (QA-05B-001).
+- A label that cannot name a relation (a directly-constructed Library bypasses
+  the parser's `sql-name` rule) is `SQLQueryValidationError` through
+  `_quoted_label`, not a bare `ValueError` from the identifier helper
+  (REV-P-006).
 
 ## v0.0.28 remediation (2026-12-06) — parameter, label and body contracts
 
