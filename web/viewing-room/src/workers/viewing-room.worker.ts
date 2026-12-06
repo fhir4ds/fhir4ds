@@ -25,6 +25,7 @@ import {
 import { engineGeneration, queryTable, RESULT_ROW_CAP, runRaw, srcStagingStatements } from "../lib/executor";
 import {
   collectConceptCodes,
+  conceptTranslationMemoKey,
   conceptTranslationStatements,
   datasetIdentityOf,
   resolveConceptTranslations,
@@ -189,7 +190,10 @@ async function ensureConceptTranslations(
   if (!source) return undefined;
   const codes: ConceptCode[] = collectConceptCodes(resources, source.code_paths);
   const datasetKey = datasetIdentityOf(resources);
-  const key = `${source.endpoint}|${source.release}|${datasetKey}|${codes.length}|${codes.map((c) => `${c.system}|${c.code}`).join("\n")}`;
+  // The memo short-circuits before the Cache API, so it must carry everything the cache key carries
+  // (map, target system, release, dataset, code set) - a re-pointed `source` is a different answer
+  // (REV-W-001).
+  const key = conceptTranslationMemoKey(source, datasetKey, codes);
   if (resolvedConcepts?.key === key) return undefined;
   if (resolvingConcepts?.key === key) {
     await resolvingConcepts.promise;

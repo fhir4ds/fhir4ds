@@ -261,6 +261,53 @@ export function conceptTranslationCacheKey(
   return `${source.endpoint.replace(/\/+$/, "")}/${CONCEPT_TRANSLATE_OPERATION}?${params.toString()}`;
 }
 
+/**
+ * Why a run that declares `source` cannot materialise the map, or null when it can (REV-W-006).
+ *
+ * `translations` is wired whenever the document declares `source`, and the workers then materialised
+ * `concept_map_translations` from `concepts?.codes ?? []`. A run that carried NO concept input therefore
+ * built an empty table and answered 0 rows for the map node while reporting "Translated 0 of 0 codes" —
+ * a 0-row answer from a missing INPUT, presented as data, which is the class this project calls a defect.
+ *
+ * An EMPTY code set is a real answer (the dataset carries no codable codes, and the FHIR-vocabulary
+ * anchors still populate the table), so only `concepts` being ABSENT refuses.
+ */
+export function conceptTranslationInputProblem(
+  source: Pick<ComposeConceptSource, "concept_map" | "target_system"> | null | undefined,
+  concepts: { codes: readonly ConceptCode[] } | null | undefined,
+): string | null {
+  if (!source) return null;
+  if (concepts) return null;
+  return (
+    `this run declares the concept map "${source.concept_map}" (target system ${source.target_system}) ` +
+    `but carries no concept input for the dataset, so ${CONCEPT_MAP_TABLE} cannot be materialised. ` +
+    `The run stops rather than answering 0 rows from a missing input.`
+  );
+}
+
+/**
+ * The IN-SESSION memo key: "this session already materialised this answer" (REV-W-001).
+ *
+ * It carries everything `conceptTranslationCacheKey` carries — endpoint, concept map, target system,
+ * release, dataset identity, code-set hash — because the memo SHORT-CIRCUITS before the cache is ever
+ * consulted. The workers used to key the memo on `${endpoint}|${release}|${datasetKey}|<codes>`, which
+ * omitted the map and the target system, so re-pointing a workspace's `source` mid-session (another
+ * concept map, or another target vocabulary) kept the previous map's concept ids for the rest of the
+ * session: stale rows, no request, no notice. One expression, both workers.
+ *
+ * `session` is the app's remote-session identity where it has one (the Cleanroom's remote copies): a
+ * different session is a different engine state, so it must not be served from the memo either.
+ */
+export function conceptTranslationMemoKey(
+  source: Pick<ComposeConceptSource, "endpoint" | "concept_map" | "target_system" | "release">,
+  datasetIdentity: string,
+  codes: readonly ConceptCode[],
+  session?: string | null,
+): string {
+  const cacheKey = conceptTranslationCacheKey(source, datasetIdentity, conceptCodeSetHash(codes));
+  return session === undefined || session === null || session === "" ? cacheKey : `${session}\u0000${cacheKey}`;
+}
+
 /** Does `sql` read the derived table? Then its rows depend on the resolved translations. */
 export function readsConceptMap(sql: string): boolean {
   return new RegExp(`\\b${CONCEPT_MAP_TABLE}\\b`).test(sql);

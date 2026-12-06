@@ -31,6 +31,9 @@ import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
 import { md5Text } from "../../../shared/compose/md5";
 import {
   CONCEPT_MAP_TABLE,
+  ConceptTranslationError,
+  conceptTranslationInputProblem,
+  conceptTranslationMemoKey,
   conceptTranslationStatements,
   resolveConceptTranslations,
   type ComposeConceptSource,
@@ -913,10 +916,10 @@ async function ensureConceptTranslations(input: {
   session: string | null;
   progress?: (progress: { done: number; total: number }) => void;
 }): Promise<{ report?: ConceptTranslationReport } | undefined> {
-  const key = md5Text(
-    `${input.session ?? ""}|${input.datasetKey}|${input.source.endpoint}|${input.source.release}|` +
-      input.codes.map((code) => `${code.system}|${code.code}`).join("\n"),
-  );
+  // The memo short-circuits before the Cache API, so it carries everything the cache key carries
+  // (map, target system, release, dataset, code set) plus this session - a re-pointed `source` is a
+  // different answer (REV-W-001).
+  const key = md5Text(conceptTranslationMemoKey(input.source, input.datasetKey, input.codes, input.session));
   if (conceptTranslations?.key === key) return undefined;
   if (conceptTranslationsInflight?.key === key) {
     await conceptTranslationsInflight.promise;
@@ -1066,14 +1069,19 @@ async function composeAndRun(
     // did it already), and a failure stops the run naming the node and the operation.
     translations: doc.source
       ? {
-          ensure: () =>
-            ensureConceptTranslations({
+          ensure: () => {
+            // A run with no concept input cannot materialise the map: refuse it (naming the missing input)
+            // instead of building an empty table and answering 0 rows (REV-W-006).
+            const problem = conceptTranslationInputProblem(doc.source, concepts);
+            if (problem) throw new ConceptTranslationError(doc.source!.concept_map, problem);
+            return ensureConceptTranslations({
               source: doc.source!,
-              codes: concepts?.codes ?? [],
-              datasetKey: concepts?.dataset_key ?? "",
+              codes: concepts!.codes,
+              datasetKey: concepts!.dataset_key,
               session: remoteSession,
               progress: (p) => reportProgress?.(`Translating concepts · ${p.done} of ${p.total}`),
-            }),
+            });
+          },
         }
       : undefined,
     // The session-stable dependencies (a source View over the loaded data, the deduplicated concept map)

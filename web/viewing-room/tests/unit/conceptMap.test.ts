@@ -6,6 +6,9 @@
  * cheaply: the collection rule, the batching, the cache key (and what invalidates it), and the failure
  * paths. The transport is injected, so nothing here needs a network.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   ATHENA_CONCEPT_MAP,
@@ -18,6 +21,8 @@ import {
   collectConceptCodes,
   conceptCodeSetHash,
   conceptTranslationCacheKey,
+  conceptTranslationInputProblem,
+  conceptTranslationMemoKey,
   conceptTranslationStatements,
   datasetIdentityOf,
   readsConceptMap,
@@ -30,6 +35,9 @@ import {
   type ComposeConceptSource,
   type ConceptCode,
 } from "../../../shared/compose/conceptMap";
+
+const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const read = (rel: string) => readFileSync(rel, "utf8");
 
 const SOURCE: ComposeConceptSource = {
   endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
@@ -306,5 +314,82 @@ describe("the statements and the node", () => {
     expect(readsConceptMap(`SELECT * FROM "concept_map_translations"`)).toBe(true);
     // A node that reads the MAP node is not a reader of the table itself (it depends on that node).
     expect(readsConceptMap(`SELECT * FROM "athena_concept_map"`)).toBe(false);
+  });
+});
+
+/**
+ * REV-W-001: the in-session memo decides "already materialised" BEFORE the Cache API is consulted, so it
+ * must carry everything the cache key carries. Re-pointing a workspace's `source` mid-session (another
+ * concept map or another target vocabulary) used to keep the old map's concept ids for the rest of the
+ * session - stale rows, no request, no notice.
+ */
+describe("the in-session memo key", () => {
+  const CODES: ConceptCode[] = [
+    { system: "http://snomed.info/sct", code: "170935008" },
+    { system: "http://loinc.org", code: "8480-6" },
+  ];
+
+  it("changes when the concept MAP or the TARGET SYSTEM changes, which the old key ignored", () => {
+    const base = conceptTranslationMemoKey(SOURCE, "dataset-1", CODES);
+    expect(conceptTranslationMemoKey({ ...SOURCE, concept_map: "https://example.org/ConceptMap/other" }, "dataset-1", CODES)).not.toBe(base);
+    expect(conceptTranslationMemoKey({ ...SOURCE, target_system: "http://example.org/other-vocab" }, "dataset-1", CODES)).not.toBe(base);
+  });
+
+  it("changes with the endpoint, the release, the dataset identity and the code set", () => {
+    const base = conceptTranslationMemoKey(SOURCE, "dataset-1", CODES);
+    expect(conceptTranslationMemoKey({ ...SOURCE, endpoint: "https://other.example.org" }, "dataset-1", CODES)).not.toBe(base);
+    expect(conceptTranslationMemoKey({ ...SOURCE, release: "2027.01.01" }, "dataset-1", CODES)).not.toBe(base);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-2", CODES)).not.toBe(base);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", [...CODES, { system: "http://loinc.org", code: "8867-4" }])).not.toBe(base);
+    // …and is stable for the same answer, in either code order (the hash sorts inside).
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", [...CODES].reverse())).toBe(base);
+  });
+
+  it("carries the remote session where the app has one, and not otherwise", () => {
+    const base = conceptTranslationMemoKey(SOURCE, "dataset-1", CODES);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", CODES, null)).toBe(base);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", CODES, "session-a")).not.toBe(base);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", CODES, "session-b")).not.toBe(conceptTranslationMemoKey(SOURCE, "dataset-1", CODES, "session-a"));
+  });
+
+  it("is what both workers key the memo on (no worker builds its own)", () => {
+    const viewingRoom = read(path.join(APP, "..", "viewing-room", "src", "workers", "viewing-room.worker.ts"));
+    const cleanroom = read(path.join(APP, "..", "cql-cleanroom", "src", "workers", "cleanroom.worker.ts"));
+    expect(viewingRoom).toContain("conceptTranslationMemoKey(");
+    expect(cleanroom).toContain("conceptTranslationMemoKey(");
+    // The old keys: endpoint|release|dataset|<codes> / a hand-built md5 of the same.
+    expect(viewingRoom).not.toContain("${source.endpoint}|${source.release}");
+    expect(cleanroom).not.toMatch(/\$\{input\.datasetKey\}\|\$\{input\.source\.endpoint\}/);
+  });
+});
+
+/**
+ * REV-W-006: a run that declares `source` but carries no concept input built an EMPTY
+ * `concept_map_translations` and reported "Translated 0 of 0 codes" - a 0-row answer from a missing input.
+ * An EMPTY code set stays legal (the FHIR-vocabulary anchors still populate the table).
+ */
+describe("a run with no concept input refuses instead of materialising an empty map", () => {
+  it("names the map and the target system when the input is missing", () => {
+    const problem = conceptTranslationInputProblem(SOURCE, null);
+    expect(problem).not.toBeNull();
+    expect(problem).toContain(ATHENA_CONCEPT_MAP);
+    expect(problem).toContain(ATHENA_TARGET_SYSTEM);
+    expect(problem).toContain(CONCEPT_MAP_TABLE);
+    expect(conceptTranslationInputProblem(SOURCE, undefined)).toBe(problem);
+  });
+
+  it("allows an empty code set (a real answer, the anchors still populate the table)", () => {
+    expect(conceptTranslationInputProblem(SOURCE, { codes: [] })).toBeNull();
+    expect(conceptTranslationInputProblem(SOURCE, { codes: [{ system: "http://loinc.org", code: "8480-6" }] })).toBeNull();
+  });
+
+  it("says nothing about a document that declares no map", () => {
+    expect(conceptTranslationInputProblem(null, null)).toBeNull();
+  });
+
+  it("is what the Cleanroom's worker calls before it resolves anything", () => {
+    const cleanroom = read(path.join(APP, "..", "cql-cleanroom", "src", "workers", "cleanroom.worker.ts"));
+    expect(cleanroom).toContain("conceptTranslationInputProblem(doc.source, concepts)");
+    expect(cleanroom).toMatch(/if \(problem\) throw new ConceptTranslationError/);
   });
 });
