@@ -56,6 +56,15 @@ import type { NodeTarget } from "../../shared/compose/composeSteps";
 import { getPortalHost } from "../../shared/compose/portalHost";
 import { moreLabel, windowPicker } from "../../shared/compose/pickerWindow";
 import { applyQueryLibrary, badgeFocusTarget, decodeQueryLibrary, queryLibraryJson } from "../../shared/compose/queryLibrary";
+import {
+  dropNodeEditorDraft,
+  emptyNodeEditorDrafts,
+  nodeEditorKey,
+  nodeEditorKeys,
+  patchNodeEditorDraft,
+  reconcileNodeEditorDrafts,
+  type NodeEditorDraft,
+} from "../../shared/compose/composeDrafts";
 import { useAnchoredMenu } from "./useAnchoredMenu";
 import type { ComposeEditorState } from "./types";
 
@@ -78,6 +87,17 @@ export interface ComposeEditorProps {
   nodeBarExtra?: (node: ComposeNode) => ReactNode;
   /** Called after every render with the pane's editors (the app's test and focus hooks). */
   editorState?: (state: ComposeEditorState) => void;
+  /**
+   * The identity of the document the app loaded. A NEW value is a load: every per-node draft is
+   * dropped, even when the new document uses the same node labels (REV-W-002). Apps that replace the
+   * document must pass a value that changes per load; the pane's `resetKey` remount is not enough for
+   * a re-load of the SAME sample, whose labels are identical by definition.
+   *
+   * REQUIRED (ARCH-031): it is the cache key drafts are held under, so an app that omitted it fell
+   * back to one constant identity — silently re-opening the exact class REV-W-002 closed, with no
+   * compile error to notice. A required prop makes the seam unbreakable by omission.
+   */
+  documentId: string;
 }
 
 /** What an app's "+" (a tab strip, a drawer's add buttons) calls to add a node. Each adds the node and opens it. */
@@ -118,7 +138,7 @@ interface MonacoLike {
 }
 
 export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>(function ComposeEditor(
-  { text, onChange, activeLabel, onActiveLabelChange: setActive, onTargetChange, unavailable, editorFlex, tabs, nodeBarExtra, editorState },
+  { text, onChange, activeLabel, onActiveLabelChange: setActive, onTargetChange, unavailable, editorFlex, tabs, nodeBarExtra, editorState, documentId },
   ref: Ref<ComposeEditorHandle>,
 ) {
   const doc = useMemo(() => parseComposeLeniently(text), [text]);
@@ -135,15 +155,25 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     if (hasDoc && activeIndex >= 0) onTargetChange({ kind: "node", index: activeIndex });
   }, [hasDoc, activeIndex]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** Per-node JSON as the user typed it; cleared when the node list changes. */
-  const [drafts, setDrafts] = useState<Record<number, string>>({});
-  const [jsonErrors, setJsonErrors] = useState<Record<number, string>>({});
-  /** A label that is not a sql-name (or is taken) stays here, uncommitted, until it is fixed. */
-  const [labelDrafts, setLabelDrafts] = useState<Record<number, string>>({});
-  /** Query nodes whose tab shows the JSON editor rather than the SQL one. */
-  const [jsonMode, setJsonMode] = useState<Record<number, boolean>>({});
-  /** Bumped to re-mount a node's JSON editor (uncontrolled) when the picker or a badge wrote `dependsOn` under it (RV-A6-05). */
-  const [jsonMount, setJsonMount] = useState<Record<number, number>>({});
+  /**
+   * Per-node editor state (JSON draft, its error, a pending label, the Query JSON view, the JSON
+   * editor's mount counter), keyed by the NODE — never by its index — and emptied when the document
+   * identity changes (REV-W-002; the rule and its tests live in shared/compose/composeDrafts.ts).
+   */
+  const documentIdentity = documentId;
+  const nodeKeys = nodeEditorKeys(nodes);
+  const nodeKeysKey = nodeKeys.join("\u0000");
+  const [heldDrafts, setHeldDrafts] = useState(() => emptyNodeEditorDrafts(documentIdentity));
+  const drafts = useMemo(
+    () => reconcileNodeEditorDrafts(heldDrafts, documentIdentity, nodeKeys),
+    [heldDrafts, documentIdentity, nodeKeysKey], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const keyOf = (index: number): string => nodeKeys[index] ?? `#${index}`;
+  const draftOf = (index: number): NodeEditorDraft => drafts.byKey[keyOf(index)] ?? {};
+  const writeDraft = (index: number, patch: Partial<NodeEditorDraft>) =>
+    setHeldDrafts((prev) => patchNodeEditorDraft(reconcileNodeEditorDrafts(prev, documentIdentity, nodeKeys), keyOf(index), patch));
+  const forgetDraft = (index: number) =>
+    setHeldDrafts((prev) => dropNodeEditorDraft(reconcileNodeEditorDrafts(prev, documentIdentity, nodeKeys), keyOf(index)));
   /** The badge remove control that takes focus after a removal (R22): `[index, position]`, or `[index, null]` for the picker trigger. */
   const pendingBadgeFocus = useRef<[number, number | null] | null>(null);
   const badgeRemoveButtons = useRef<Array<HTMLButtonElement | null>>([]);
@@ -154,9 +184,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     if (!current) return;
     mutate(current);
     if (resetsDrafts) {
-      setDrafts({});
-      setJsonErrors({});
-      setLabelDrafts({});
+      setHeldDrafts(emptyNodeEditorDrafts(documentIdentity, nodeKeys));
     }
     onChange(serializeComposeDocument(current));
   };
@@ -224,37 +252,26 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     const editorsNow = republishEditors();
     editorState?.({
       editors: editorsNow,
-      activeEditor: activeIndex >= 0 ? editorsNow[jsonMode[activeIndex] ? `node:${activeIndex}:json` : `node:${activeIndex}`] : undefined,
+      activeEditor: activeIndex >= 0 ? editorsNow[draftOf(activeIndex).json ? `node:${activeIndex}:json` : `node:${activeIndex}`] : undefined,
       setDocument: (next: string) => onChange(next),
       getDocument: () => text,
     });
   });
 
-  const dropDraft = (index: number) => {
-    setDrafts((prev) => {
-      const rest = { ...prev };
-      delete rest[index];
-      return rest;
-    });
-    setJsonErrors((prev) => {
-      const rest = { ...prev };
-      delete rest[index];
-      return rest;
-    });
-  };
+  const dropDraft = (index: number) => forgetDraft(index);
 
   const setNodeJson = (index: number, next: string) => {
     if (next === undefined) return;
-    setDrafts((prev) => ({ ...prev, [index]: next }));
+    writeDraft(index, { text: next });
     let parsed: unknown;
     try {
       parsed = JSON.parse(next);
     } catch (e) {
-      setJsonErrors((prev) => ({ ...prev, [index]: `Not valid JSON yet: ${(e as Error).message}` }));
+      writeDraft(index, { text: next, error: `Not valid JSON yet: ${(e as Error).message}` });
       return;
     }
     if (!isJsonObject(parsed)) {
-      setJsonErrors((prev) => ({ ...prev, [index]: "Not a Library yet: a View or a Query is a JSON object." }));
+      writeDraft(index, { text: next, error: "Not a Library yet: a View or a Query is a JSON object." });
       return;
     }
     if (doc) {
@@ -263,16 +280,13 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
         // A Query's JSON is its Library (R19): decode it, or say why it cannot be — the draft stays either way.
         const decoded = decodeQueryLibrary(parsed, doc, node.label);
         if (!decoded.ok) {
-          setJsonErrors((prev) => ({ ...prev, [index]: `Not a Library this composer can read: ${decoded.problem}` }));
+          writeDraft(index, { text: next, error: `Not a Library this composer can read: ${decoded.problem}` });
           return;
         }
       }
     }
-    setJsonErrors((prev) => {
-      const rest = { ...prev };
-      delete rest[index];
-      return rest;
-    });
+    // Valid: the draft is the document's now, so the error goes (the text stays until it commits).
+    writeDraft(index, { text: next, error: undefined });
     commit((d) => {
       const node = d.nodes[index];
       if (!node) return;
@@ -313,15 +327,10 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
   const onLabelInput = (index: number, label: string) => {
     const problem = labelProblem(label, nodes, index);
     if (problem) {
-      setLabelDrafts((prev) => ({ ...prev, [index]: label }));
+      writeDraft(index, { label });
       return;
     }
-    setLabelDrafts((prev) => {
-      if (!(index in prev)) return prev;
-      const rest = { ...prev };
-      delete rest[index];
-      return rest;
-    });
+    if (draftOf(index).label !== undefined) writeDraft(index, { label: undefined });
     if (nodes[index].label !== label) renameNode(index, label);
   };
 
@@ -341,8 +350,8 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     if (removedIndex !== null) pendingBadgeFocus.current = [index, badgeFocusTarget(isQueryNode(query) ? query.dependsOn.length : 0, removedIndex)];
     // The JSON view under the edit shows the node's Library again. An INVALID draft is never thrown
     // away by the picker (the Amendment 6 draft rule): it stays, with its error.
-    if (!(index in jsonErrors)) dropDraft(index);
-    setJsonMount((m) => ({ ...m, [index]: (m[index] ?? 0) + 1 }));
+    if (draftOf(index).error === undefined) dropDraft(index);
+    writeDraft(index, { mount: (draftOf(index).mount ?? 0) + 1 });
   };
 
   // After a badge removal (R22): focus the next badge's remove control, else the previous one, else the picker.
@@ -369,12 +378,16 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
   // then runs it); "from Library" opens the new Query on its JSON view: a Library pasted there becomes the Query.
   const addNode = (make: (existing: ReadonlyArray<ComposeNode>) => ComposeNode, onJsonView = false) => {
     const node = make(nodes);
-    const index = nodes.length;
     commit((d) => {
       d.nodes.push(node);
     }, true);
     setActive(node.label);
-    if (onJsonView) setJsonMode((m) => ({ ...m, [index]: true }));
+    // The new node's draft is keyed by the NODE (the index this render knows is the one it appends at).
+    if (onJsonView) {
+      setHeldDrafts((prev) =>
+        patchNodeEditorDraft(reconcileNodeEditorDrafts(prev, documentIdentity, nodeKeys), nodeEditorKey(node), { json: true }),
+      );
+    }
   };
   useImperativeHandle(ref, () => ({
     addView: () => addNode(newComposeView),
@@ -383,7 +396,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     // The app asks for the JSON view of the node it just made active ("Add Query from
     // Library…": the paste lands in the Library view). Same switch the SQL | JSON buttons use.
     openJson: () => {
-      if (activeIndex >= 0) setJsonMode((m) => ({ ...m, [activeIndex]: true }));
+      if (activeIndex >= 0) writeDraft(activeIndex, { json: true });
     },
   }));
 
@@ -401,7 +414,8 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
   };
 
   // A persisted label the rules refuse is shown as invalid too (the run names it; the input says why).
-  const labelProblemNow = activeNode ? labelProblem(activeIndex in labelDrafts ? labelDrafts[activeIndex] : activeNode.label, nodes, activeIndex) : null;
+  const pendingLabel = (index: number): string | undefined => draftOf(index).label;
+  const labelProblemNow = activeNode ? labelProblem(pendingLabel(activeIndex) ?? activeNode.label, nodes, activeIndex) : null;
 
   const others = activeIndex >= 0 ? nodes.filter((_, j) => j !== activeIndex) : [];
   const activeQuery = activeNode && isQueryNode(activeNode) ? activeNode : null;
@@ -448,7 +462,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
           <label>
             Table name{" "}
             <input
-              value={activeIndex in labelDrafts ? labelDrafts[activeIndex] : String(activeNode.label)}
+              value={pendingLabel(activeIndex) ?? String(activeNode.label)}
               onChange={(e) => onLabelInput(activeIndex, e.target.value)}
               aria-label="Table name the SQL references"
               aria-invalid={labelProblemNow !== null}
@@ -470,14 +484,14 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                 <button
                   type="button"
                   className="compose-mode-button"
-                  aria-pressed={!jsonMode[activeIndex]}
+                  aria-pressed={!draftOf(activeIndex).json}
                   onClick={() => {
                     // The JSON editor unmounts with its view: its hook goes with it. A VALID draft is
                     // already the document's (it committed as I typed) and is dropped with the view, so
                     // the JSON I see next is the node's — SQL edits included. An invalid one stays (R16).
-                    if (!(activeIndex in jsonErrors)) dropDraft(activeIndex);
+                    if (draftOf(activeIndex).error === undefined) dropDraft(activeIndex);
                     delete byLabel.current[`${nodes[activeIndex]?.label}:json`];
-                    setJsonMode((m) => ({ ...m, [activeIndex]: false }));
+                    writeDraft(activeIndex, { json: false });
                   }}
                   data-testid="compose-mode-sql"
                 >
@@ -486,11 +500,11 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                 <button
                   type="button"
                   className="compose-mode-button"
-                  aria-pressed={!!jsonMode[activeIndex]}
+                  aria-pressed={!!draftOf(activeIndex).json}
                   onClick={() => {
                     // The JSON view opens on the node's definition — or on the JSON I was still
                     // writing: a draft (valid or not) is never thrown away by the switch (R16).
-                    setJsonMode((m) => ({ ...m, [activeIndex]: true }));
+                    writeDraft(activeIndex, { json: true });
                   }}
                   data-testid="compose-mode-json"
                 >
@@ -657,15 +671,15 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
         {nodes.map((node, i) => (
           <div key={String(node.label)} hidden={i !== activeIndex} className="compose-editor-pane" data-testid={`compose-pane-${String(node.label)}`}>
             {/* Exactly ONE editor per pane (R13): the SQL editor or its JSON view, never both. */}
-            {isQueryNode(node) && jsonMode[i] ? (
+            {isQueryNode(node) && draftOf(i).json ? (
               <div className="compose-json-pane">
                 {/* Mounts on demand each time the JSON view opens (no path, no kept model): its text is the
                     node's definition, or the draft I left. The box is `.compose-json-pane`: full size of the
                     pane (styles.css) — Monaco lays itself out absolutely inside it (R16). */}
                 <Editor
-                  key={jsonMount[i] ?? 0}
+                  key={draftOf(i).mount ?? 0}
                   language="json"
-                  defaultValue={drafts[i] ?? nodeTabJson(node, doc!)}
+                  defaultValue={draftOf(i).text ?? nodeTabJson(node, doc!)}
                   onChange={(next) => setNodeJson(i, next ?? "")}
                   onMount={(editor) => expose(i, String(node.label), "json", editor)}
                   theme="vs-dark"
@@ -675,7 +689,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
             ) : (
               <Editor
                 language={isQueryNode(node) ? "sql" : "json"}
-                value={isQueryNode(node) ? node.sql : (drafts[i] ?? nodeTabJson(node, doc!))}
+                value={isQueryNode(node) ? node.sql : (draftOf(i).text ?? nodeTabJson(node, doc!))}
                 onChange={(next) => (isQueryNode(node) ? setNodeSql(i, next) : setNodeJson(i, next ?? ""))}
                 onMount={(editor) => expose(i, String(node.label), "sql", editor)}
                 // Monaco keeps one model per path: a node's model follows its LABEL (stable under
@@ -685,19 +699,19 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
                 options={monacoOptions}
               />
             )}
-            {isQueryNode(node) && jsonMode[i] ? (
+            {isQueryNode(node) && draftOf(i).json ? (
               <div className="compose-json-hint" data-testid="compose-json-hint">
                 This is the Query&apos;s Library: its SQL is base64 in <code>content[0].data</code>; each <code>depends-on</code> entry names a View or a Query of this workspace by
                 its table name. Edits to <code>id</code>, <code>url</code>, <code>title</code>, <code>description</code> and <code>status</code> are not kept.
               </div>
             ) : null}
-            {jsonErrors[i] ? (
+            {draftOf(i).error ? (
               <div className="compose-json-error" role="alert" data-testid="compose-json-error">
-                {jsonErrors[i]}
+                {draftOf(i).error}
                 <button type="button" className="compose-json-discard" onClick={() => {
                   // An explicit discard is the one other way a draft goes (Amendment 6 draft rule).
                   dropDraft(i);
-                  setJsonMount((m) => ({ ...m, [i]: (m[i] ?? 0) + 1 }));
+                  writeDraft(i, { mount: (draftOf(i).mount ?? 0) + 1 });
                 }} data-testid="compose-json-discard">
                   Discard this edit
                 </button>

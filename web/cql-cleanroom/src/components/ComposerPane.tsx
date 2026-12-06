@@ -59,6 +59,14 @@ import type { ComposeConceptsInput, ComposeSqlQueryResult, DatasetSpec, ReportsP
 export interface ComposerPaneProps {
   /** The stored composition (`entry.resource` is the ComposeDocument). */
   entry: { id: string; resource: Record<string, unknown>; activeNode?: string };
+  /**
+   * The identity of the document currently loaded into this entry. The canvas entry id is the constant
+   * `vd_canvas` for every workspace, so a load must move THIS value or the pane keeps the previous
+   * document's drafts (REV-W-002).
+   */
+  documentId?: string;
+  /** Moves with a load too: the pane's mount key (editors' models, the opened output view). */
+  resetKey?: string;
   /** The session's MeasureReports — what a `measureReports` View reads. */
   measureReports: Array<Record<string, unknown>> | null;
   /**
@@ -157,6 +165,8 @@ function documentTextOf(resource: Record<string, unknown> | null | undefined): s
 const kindsOf = (doc: ComposeDocument) => doc.nodes.map((n) => (isQueryNode(n) ? ("query" as const) : ("view" as const)));
 
 export function ComposerPane({
+  documentId: documentIdentity,
+  resetKey,
   entry,
   measureReports,
   dataset = null,
@@ -525,7 +535,8 @@ export function ComposerPane({
       <div className="sqlquery-composer">
         <ComposePane
           ref={pane}
-          resetKey={entry.id}
+          resetKey={resetKey ?? entry.id}
+          documentId={documentIdentity ?? entry.id}
           text={text}
           onChange={commitText}
           activeLabel={activeLabel}

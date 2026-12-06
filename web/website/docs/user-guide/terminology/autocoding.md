@@ -120,7 +120,7 @@ from fhir4ds.cql.loader import AutoCoder, AutoCoderConfig
 config = AutoCoderConfig(
     enabled=True,                  # master toggle (False = no-op)
     search_mode="hybrid",          # "lexical" / "semantic" / "hybrid"
-    min_match_grade="certain",     # "certain" / "probable" / "ambiguous" / "no-match"
+    min_match_grade="certain",     # "certain" / "exact" / "probable" / "possible" / "broader"
     top_k=3,                       # max Codings per CodeableConcept
     engine_version=None,           # None = report the installed medterm4ds version
     category_overrides={"Observation": "vital"},
@@ -130,6 +130,18 @@ coder = AutoCoder(endpoint, con, config=config)
 ```
 
 Lower `min_match_grade` to `"probable"` for higher recall at the cost of precision. Raise `top_k` to keep more candidates per Coding set.
+
+**Match grades.** The filter uses the terminology engine's own grade vocabulary, strongest first:
+
+| grade | rank | meaning |
+|---|---|---|
+| `certain` | 0 | the concept was matched with full confidence |
+| `exact` | 0 | an exact lexical/terminological hit (as strong as `certain`) |
+| `probable` | 1 | strong candidate |
+| `possible` | 2 | plausible candidate |
+| `broader` | 3 | only a broader concept matched |
+
+`ambiguous` and `no-match` are accepted **legacy aliases** (`ambiguous` ranks as `possible`, `no-match` as `broader`) so cache rows written by older releases still parse — neither is a grade the engine emits. The ranks live in `fhir4ds.cql.terminology.types` (`MATCH_GRADES`, `MATCH_GRADE_RANK`, `MATCH_GRADE_ALIASES`, and `match_grade_rank()`); filter with those instead of a hard-coded name list so no emitted grade is dropped.
 
 ## 7. Batch augmentation
 
@@ -142,7 +154,7 @@ Every derived Coding carries a structured [autocoding extension](https://fhir4ds
 - `engine` — `"medterm4ds"`
 - `engine-version` — the medterm4ds release that produced the Coding
 - `index-version` — the terminology index version (pinned at first call)
-- `match-grade` — `certain` / `probable` / `ambiguous` / `no-match`
+- `match-grade` — `certain` / `exact` / `probable` / `possible` / `broader` (the engine never emits `ambiguous` or `no-match`; see [Match grades](#6-configuration) above)
 - `search-mode` — `lexical` / `semantic` / `hybrid`
 - `score` — the raw score from the search call
 

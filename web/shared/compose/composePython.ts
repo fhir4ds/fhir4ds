@@ -49,12 +49,15 @@ export interface PartsPlan {
   views: Array<PlannedViewJson & { root_index: number }>;
   sql?: string;
   lint?: LintItem[];
+  /** How many rows a JOIN-BEARING view may produce before the run stops (QA-06-003). */
+  max_view_rows?: number | null;
 }
 
 export interface FullPlan {
   views: PlannedViewJson[];
   sql: string;
   lint: LintItem[];
+  max_view_rows?: number | null;
 }
 
 export interface CapabilityProbe {

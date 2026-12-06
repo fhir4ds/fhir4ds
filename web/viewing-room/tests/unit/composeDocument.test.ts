@@ -20,6 +20,7 @@ import {
   composeNodeDependencies,
   composeNodeLibrary,
   composeQueryLibrary,
+  composeRenameProblem,
   composeReachable,
   CONCEPT_MAP_SOURCE_EXTENSION,
   composeLabelProblem,
@@ -300,6 +301,27 @@ describe("validateComposeDocument — shape only, every problem names its node",
   it("refuses a duplicate label, naming both nodes", () => {
     const d = doc({ nodes: [doc().nodes[0], query({ label: "patients", resource: "https://example.org/SQLQuery/patients" })] });
     expect(validateComposeDocument(d)).toBe('the 1st View or Query ("patients") and the 2nd View or Query ("patients") share the label "patients"; each View and Query needs its own (a label is a table name, and two editors would write one table).');
+  });
+
+  it("refuses two labels that differ only in case (QA-09-001)", () => {
+    // SQL resolves identifiers case-insensitively, so `Pats` and `pats` are ONE
+    // table: the document used to pass with both spellings and the engine
+    // answered one from the other (a 2-row `Pats` view and a 0-row `pats`).
+    const d = doc({ nodes: [doc().nodes[0], query({ label: "Patients", resource: "https://example.org/SQLQuery/patients-case" })] });
+    const problem = validateComposeDocument(d);
+    expect(problem).toContain("only in case");
+    expect(problem).toContain('"patients"');
+    expect(problem).toContain('"Patients"');
+    expect(problem).toContain("case-insensitively");
+  });
+
+  it("refuses a rename to a label that differs only in case", () => {
+    const d = doc({ nodes: [doc().nodes[0], query({ label: "others", resource: "https://example.org/SQLQuery/others" })] });
+    expect(composeRenameProblem(d, 1, "PATIENTS")).toContain("only in case");
+    expect(composeRenameProblem(d, 1, "patients")).toBeTruthy();
+    expect(composeRenameProblem(d, 1, "unrelated")).toBeNull();
+    // Renaming the OTHER node is allowed: only a twin blocks it.
+    expect(composeRenameProblem(d, 0, "PATIENTS")).toBeNull();
   });
 
   it("refuses two nodes under one canonical, naming both", () => {
@@ -593,6 +615,30 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
     const migrated = migrateComposeDocument(JSON.parse(JSON.stringify(doc({ source: good }))));
     if (!migrated) throw new Error("a v3 document did not migrate to itself");
     expect(migrated.source).toEqual(good);
+  });
+
+  it("refuses a Query that reads the derived table with no `source` declaration (QA-13-004)", () => {
+    // The mirror of REV-W-006: the table is materialised only when the document declares WHERE its rows
+    // come from, so without `source` the run died on DuckDB's catalog error instead of naming the missing
+    // declaration.
+    const mapQuery = query({ label: "athena_concept_map", sql: 'SELECT * FROM "concept_map_translations"' });
+    const problem = validateComposeDocument(doc({ nodes: [...doc().nodes, mapQuery] }));
+    expect(problem).toContain("athena_concept_map");
+    expect(problem).toContain("concept_map_translations");
+    expect(problem).toContain("`source`");
+    // A Query that reads anything else is unaffected, and declaring the map fixes it.
+    expect(validateComposeDocument(doc({ nodes: [...doc().nodes, query()] }))).toBeNull();
+    const declared: ComposeConceptSource = {
+      endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
+      release: "2026.11.16.1",
+      operation: "ConceptMap/$translate",
+      concept_map: "urn:medterm4ds:athena-conceptmap",
+      target_system: "urn:athena:concept-id",
+      table: "concept_map_translations",
+      vocabularies: { SNOMED: "http://snomed.info/sct" },
+      used_by: ["athena_concept_map"],
+    };
+    expect(validateComposeDocument(doc({ nodes: [...doc().nodes, mapQuery], source: declared }))).toBeNull();
   });
 
   it("no gallery sample is an OMOP Library: every vdUrl is a compose.json or a ViewDefinition", () => {

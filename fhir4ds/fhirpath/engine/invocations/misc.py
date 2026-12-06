@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from calendar import monthrange
@@ -63,6 +64,36 @@ def _read_tz(value, pos):
     if minute is None or hour > 14 or minute > 59 or (hour == 14 and minute != 0):
         return None, pos
     return f"{sign}{hour:02d}:{minute:02d}", pos
+
+
+def _format_argument(fmt):
+    """Validate the optional §5.5.4/§5.5.5 ``format`` argument.
+
+    The format only applies when the input item is a String that must be
+    parsed (``_parse_temporal_with_format``); for an already-typed
+    Date/DateTime input the argument is IGNORED and must not be type-checked.
+    Native's ``fhirpath_is_valid`` encodes exactly that split: ``1.toDate(1)``
+    is a valid expression (the format is never used) while ``'2015'.toDate(1)``
+    is rejected (the format would be used and is not a String) — FP-07
+    EXPLORER doctrine (2026-06-12). The invocation registry therefore declares
+    this argument ``Any`` so ``make_param`` does not eagerly
+    ``check_string_param`` it, and the checks here reproduce the eager
+    messages verbatim so validity classification is unchanged on the String
+    branch (QA it14 QA-14-002).
+    """
+    items = fmt if isinstance(fmt, list) else [fmt]
+    if len(items) > 1:
+        raise FHIRPathError(
+            "Unexpected collection"
+            + json.dumps(items)
+            + "; expected singleton of type String"
+        )
+    if len(items) == 0:
+        return None
+    data = util.get_data(items[0])
+    if not isinstance(data, str):
+        raise FHIRPathError("Expected string, got: " + json.dumps(data))
+    return data
 
 
 def _parse_temporal_with_format(value, fmt, want_datetime):
@@ -578,7 +609,11 @@ def to_date_time(ctx, coll, fmt=None):
             if dateTimeObject:
                 rtn.append(dateTimeObject)
         elif isinstance(value, str) and fmt is not None:
-            dateTimeObject = _parse_temporal_with_format(value, fmt, want_datetime=True)
+            # The format argument is only meaningful for a String input; see
+            # _format_argument (QA-14-002).
+            dateTimeObject = _parse_temporal_with_format(
+                value, _format_argument(fmt), want_datetime=True
+            )
             if dateTimeObject:
                 rtn.append(nodes.FP_DateTime(dateTimeObject))
         # First try FP_DateTime directly
@@ -646,7 +681,11 @@ def to_date(ctx, coll, fmt=None):
             if dateObject:
                 rtn.append(dateObject)
         elif isinstance(value, str) and fmt is not None:
-            dateObject = _parse_temporal_with_format(value, fmt, want_datetime=False)
+            # The format argument is only meaningful for a String input; see
+            # _format_argument (QA-14-002).
+            dateObject = _parse_temporal_with_format(
+                value, _format_argument(fmt), want_datetime=False
+            )
             if dateObject:
                 rtn.append(nodes.FP_Date(dateObject))
         # Try FP_Date first for date-only strings (e.g., "2015", "2015-02", "2015-02-04")

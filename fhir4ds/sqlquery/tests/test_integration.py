@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+from decimal import Decimal
 from typing import Any, Dict
 
 import pytest
@@ -75,18 +76,6 @@ def _viewdefinition_dict(*, url: str, resource: str) -> Dict[str, Any]:
         "resource": resource,
         "select": [{"column": [{"path": "id", "name": "id", "type": "id"}]}],
     }
-
-
-@pytest.fixture
-def duckdb_con():
-    pytest.importorskip("duckdb")
-    import duckdb
-    from ...fhirpath.duckdb import register_fhirpath
-    con = duckdb.connect(":memory:")
-    register_fhirpath(con)
-    # Generic resources table the ViewDefinition generator targets.
-    con.execute("CREATE TABLE resources (resource JSON)")
-    return con
 
 
 @pytest.fixture
@@ -212,7 +201,9 @@ class TestParameterBinding:
             ("string", "hello", "hello"),
             ("integer", 42, 42),
             ("boolean", True, True),
-            ("decimal", 3.14, pytest.approx(3.14)),
+            # A declared decimal binds through DECIMAL(38,8) (exact), so the
+            # value comes back as a Decimal, not a binary64 float.
+            ("decimal", 3.14, Decimal("3.14")),
         ],
     )
     def test_supported_types_bind_correctly(
@@ -248,16 +239,19 @@ class TestParameterBinding:
         with pytest.raises(SQLQueryTypeError, match="Missing required parameter"):
             runner.execute(lib, parameters={})
 
-    def test_unknown_fhir_type_rejected(self, duckdb_con):
-        # Non-primitive / unknown parameter types are rejected at parse time
-        # (typed rejection path); the runner never sees them.
+    def test_non_primitive_type_parses_but_cannot_be_bound(self, duckdb_con):
+        # `parameter.type` is bound to FHIRTypes (resources and data types), so a
+        # conformant Library declaring CodeableConcept PARSES (v0.0.28 QA-11-002).
+        # Binding is where this runtime's capability is stated, by name.
         lib = _sqlquery_dict(
-            url="https://example.org/SQL/BadType",
+            url="https://example.org/SQL/ComplexTypeParam",
             sql="SELECT $val AS v",
             params=[{"name": "val", "type": "CodeableConcept", "use": "in"}],
         )
-        with pytest.raises(SQLQueryParseError, match="FHIR primitive"):
-            parse_library(lib)
+        assert parse_library(lib).parameter[0].type == "CodeableConcept"
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        with pytest.raises(SQLQueryTypeError, match="CodeableConcept"):
+            runner.execute(lib, parameters={"val": {"coding": []}})
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +395,8 @@ class TestParameterCoercionFidelity:
             params=[{"name": "d", "type": "decimal", "use": "in"}],
         )
         rows = self._runner(duckdb_con).execute(lib, parameters={"d": Decimal("0.1")})
-        assert rows[0][0] == pytest.approx(0.1)
+        # Exact: the bound parameter is a decimal, not a binary64 float.
+        assert rows[0][0] == Decimal("0.1")
 
     def test_bool_rejected_for_decimal(self, duckdb_con):
         lib = _sqlquery_dict(
@@ -448,6 +443,59 @@ class TestParameterCoercionFidelity:
         )
         with pytest.raises(SQLQueryTypeError):
             self._runner(duckdb_con).execute(lib, parameters={"d": "20x0"})
+
+
+class TestNonFiniteDecimalParameters:
+    """QA-03-003: a ``decimal`` parameter has no NaN/Infinity.
+
+    ``_coerce`` mapped ``decimal`` to DOUBLE and accepted any float, so
+    ``float('nan')``/``float('inf')`` bound and every comparison became silently
+    false (a query over ``WHERE x > :p`` returned 0 rows instead of raising).
+    FHIR decimal has no NaN/Infinity lexical form and the runner's contract is a
+    typed ``SQLQueryTypeError`` for numeric incompatibilities.
+    """
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_decimal_is_refused(self, duckdb_con, bad):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/NonFinite",
+            sql="SELECT count(*) AS n FROM range(3) t(x) WHERE t.x > :p",
+            params=[{"name": "p", "type": "decimal", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        with pytest.raises(SQLQueryTypeError, match="non-finite"):
+            runner.execute(lib, parameters={"p": bad})
+
+    def test_nan_as_decimal_object_is_refused(self, duckdb_con):
+        from decimal import Decimal
+
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/NonFiniteDecimal",
+            sql="SELECT :p AS v",
+            params=[{"name": "p", "type": "decimal", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        with pytest.raises(SQLQueryTypeError, match="non-finite"):
+            runner.execute(lib, parameters={"p": Decimal("NaN")})
+
+    def test_integer_too_large_for_binary64_is_refused(self, duckdb_con):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/HugeDecimal",
+            sql="SELECT :p AS v",
+            params=[{"name": "p", "type": "decimal", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        with pytest.raises(SQLQueryTypeError, match="non-finite"):
+            runner.execute(lib, parameters={"p": 10 ** 400})
+
+    def test_finite_decimal_still_binds(self, duckdb_con):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/FiniteDecimal",
+            sql="SELECT count(*) AS n FROM range(3) t(x) WHERE t.x > :p",
+            params=[{"name": "p", "type": "decimal", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        assert runner.execute(lib, parameters={"p": 0.5}) == [(2,)]
 
 
 class TestNativeTemporalKindEnforcement:
@@ -585,6 +633,57 @@ class TestSpecExamplePlaceholders:
         runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
         with pytest.raises(Exception):
             runner.execute(lib, parameters={"x": "v"})
+
+
+class TestDollarQuotedPlaceholderSafety:
+    """QA-03-002: ``:name`` scanning must skip EVERY string-literal form.
+
+    The rewriter's documented skip list was single-quoted literals, double-quoted
+    identifiers, comments and ``::`` - so a placeholder token inside a
+    dollar-quoted literal (``$$...$$``, ``$tag$...$tag$``) was rewritten, which
+    silently changed the literal's CONTENT, and ``E'it\'s :p'`` ended the literal
+    at the backslash escape, corrupted it, then swallowed the real ``:p`` and
+    raised a raw ParserException.
+    """
+
+    @pytest.mark.parametrize(
+        "sql, expected",
+        [
+            ("SELECT $$lit :p here$$ AS s, :p AS v", ("lit :p here", "BOUND")),
+            ("SELECT $q$lit :p here$q$ AS s, :p AS v", ("lit :p here", "BOUND")),
+            ("SELECT E'it\\'s :p' AS s, :p AS v", ("it's :p", "BOUND")),
+        ],
+    )
+    def test_placeholder_inside_a_quoted_literal_is_data(self, duckdb_con, sql, expected):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/DollarQuote",
+            sql=sql,
+            params=[{"name": "p", "type": "string", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        assert runner.execute(lib, parameters={"p": "BOUND"}) == [expected]
+
+    def test_two_dollar_quoted_literals_are_both_preserved(self, duckdb_con):
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/DollarQuoteTwo",
+            sql="SELECT $$a :p$$ AS x, $t$b :p$t$ AS y, :p AS z",
+            params=[{"name": "p", "type": "string", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        assert runner.execute(lib, parameters={"p": "BOUND"}) == [
+            ("a :p", "b :p", "BOUND")
+        ]
+
+    def test_dollar_parameter_form_still_binds(self, duckdb_con):
+        # A `$name` parameter is not a dollar quote; rewriting/without rewriting
+        # must both leave it intact.
+        lib = _sqlquery_dict(
+            url="https://example.org/SQL/DollarParam",
+            sql="SELECT $p AS v",
+            params=[{"name": "p", "type": "string", "use": "in"}],
+        )
+        runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: None)
+        assert runner.execute(lib, parameters={"p": "BOUND"}) == [("BOUND",)]
 
 
 class TestTimezoneAwareDatetimeBinding:
@@ -850,3 +949,114 @@ class TestHistorianLaunch:
         })
         runner = SQLQueryRunner(connection=duckdb_con, resolver=lambda c: (_ for _ in ()).throw(KeyError(c)))
         assert runner.execute(lib) == [("duckdb",)]
+
+
+class TestCrossLibraryLabelCollision:
+    """Two Libraries in one plan must not claim one label (QA-03-001).
+
+    Labels are validated unique per Library, but every label of every Library
+    is materialised into ONE engine namespace (``CREATE OR REPLACE VIEW
+    "<label>"``). A nested SQLView reusing an outer label with a different
+    canonical therefore silently REBOUND the outer view (last CREATE wins) and
+    the outer query read the nested definition with no error - silent wrong
+    rows. The plan now refuses it, naming both libraries and labels.
+    """
+
+    @staticmethod
+    def _female_vd() -> Dict[str, Any]:
+        return {
+            "url": "https://example.org/vd/female",
+            "resource": "Patient",
+            "where": [{"path": "gender = 'female'"}],
+            "select": [{"column": [{"path": "id", "name": "pid", "type": "id"}]}],
+        }
+
+    @staticmethod
+    def _all_vd() -> Dict[str, Any]:
+        return {
+            "url": "https://example.org/vd/all",
+            "resource": "Patient",
+            "select": [{"column": [{"path": "id", "name": "pid", "type": "id"}]}],
+        }
+
+    def _fixture(self):
+        nested = _sqlview_dict(
+            url="https://example.org/sql/nested",
+            sql='SELECT pid FROM "V"',
+            related=[{"type": "depends-on", "label": "V",
+                      "resource": "https://example.org/vd/all"}],
+        )
+        outer = _sqlquery_dict(
+            url="https://example.org/sql/outer",
+            sql='SELECT * FROM "V" ORDER BY 1',
+            related=[
+                {"type": "depends-on", "label": "V",
+                 "resource": "https://example.org/vd/female"},
+                {"type": "depends-on", "label": "Q",
+                 "resource": "https://example.org/sql/nested"},
+            ],
+        )
+        deps = {
+            "https://example.org/vd/female": self._female_vd(),
+            "https://example.org/vd/all": self._all_vd(),
+            "https://example.org/sql/nested": nested,
+        }
+        return outer, deps
+
+    def test_execute_refuses_the_collision_instead_of_reading_wrong_rows(
+        self, duckdb_con
+    ):
+        duckdb_con.execute(
+            "INSERT INTO resources VALUES (?::JSON), (?::JSON)",
+            [
+                json.dumps({"resourceType": "Patient", "id": "p1", "gender": "female"}),
+                json.dumps({"resourceType": "Patient", "id": "p2", "gender": "male"}),
+            ],
+        )
+        outer, deps = self._fixture()
+        runner = SQLQueryRunner(
+            duckdb_con, lambda canonical: deps[canonical], source_table="resources")
+
+        with pytest.raises(SQLQueryValidationError) as excinfo:
+            runner.execute(outer)
+
+        message = str(excinfo.value)
+        assert "'V'" in message
+        assert "https://example.org/vd/female" in message
+        assert "https://example.org/vd/all" in message
+        assert "https://example.org/sql/outer" in message
+        assert "https://example.org/sql/nested" in message
+
+    def test_the_same_label_on_one_canonical_still_executes(self, duckdb_con):
+        duckdb_con.execute(
+            "INSERT INTO resources VALUES (?::JSON), (?::JSON)",
+            [
+                json.dumps({"resourceType": "Patient", "id": "p1", "gender": "female"}),
+                json.dumps({"resourceType": "Patient", "id": "p2", "gender": "male"}),
+            ],
+        )
+        nested = _sqlview_dict(
+            url="https://example.org/sql/nested",
+            sql='SELECT pid FROM "V"',
+            related=[{"type": "depends-on", "label": "V",
+                      "resource": "https://example.org/vd/female"}],
+        )
+        outer = _sqlquery_dict(
+            url="https://example.org/sql/outer",
+            sql='SELECT * FROM "V" ORDER BY 1',
+            related=[
+                {"type": "depends-on", "label": "V",
+                 "resource": "https://example.org/vd/female"},
+                {"type": "depends-on", "label": "Q",
+                 "resource": "https://example.org/sql/nested"},
+            ],
+        )
+        deps = {
+            "https://example.org/vd/female": self._female_vd(),
+            "https://example.org/sql/nested": nested,
+        }
+        runner = SQLQueryRunner(
+            duckdb_con, lambda canonical: deps[canonical], source_table="resources")
+        assert runner.execute(outer) == [("p1",)]
+
+

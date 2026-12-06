@@ -25,6 +25,7 @@ import {
 import { engineGeneration, queryTable, RESULT_ROW_CAP, runRaw, srcStagingStatements } from "../lib/executor";
 import {
   collectConceptCodes,
+  conceptTranslationMemoKey,
   conceptTranslationStatements,
   datasetIdentityOf,
   resolveConceptTranslations,
@@ -184,25 +185,28 @@ let resolvingConcepts: { key: string; promise: Promise<{ report?: ConceptTransla
 async function ensureConceptTranslations(
   doc: ComposeDocument,
   resources: readonly Record<string, unknown>[],
-): Promise<{ report?: ConceptTranslationReport } | undefined> {
+): Promise<{ report?: ConceptTranslationReport; identity: string } | undefined> {
   const source = doc.source;
   if (!source) return undefined;
   const codes: ConceptCode[] = collectConceptCodes(resources, source.code_paths);
   const datasetKey = datasetIdentityOf(resources);
-  const key = `${source.endpoint}|${source.release}|${datasetKey}|${codes.length}|${codes.map((c) => `${c.system}|${c.code}`).join("\n")}`;
-  if (resolvedConcepts?.key === key) return undefined;
+  // The memo short-circuits before the Cache API, so it must carry everything the cache key carries
+  // (map, target system, release, dataset, code set) - a re-pointed `source` is a different answer
+  // (REV-W-001).
+  const key = conceptTranslationMemoKey(source, datasetKey, codes);
+  if (resolvedConcepts?.key === key) return { identity: key };
   if (resolvingConcepts?.key === key) {
     await resolvingConcepts.promise;
-    return undefined;
+    return { identity: key };
   }
-  const promise = (async (): Promise<{ report?: ConceptTranslationReport }> => {
+  const promise = (async (): Promise<{ report?: ConceptTranslationReport; identity: string }> => {
     const resolved = await resolveConceptTranslations(source, codes, datasetKey);
     for (const note of resolved.notes) console.warn(`[concept map] ${note}`);
     for (const statement of conceptTranslationStatements(resolved.report, resolved.translations)) {
       await runRaw(statement);
     }
     resolvedConcepts = { key, report: resolved.report };
-    return { report: resolved.report };
+    return { report: resolved.report, identity: key };
   })();
   resolvingConcepts = { key, promise };
   try {

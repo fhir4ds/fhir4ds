@@ -9,6 +9,8 @@
  * ones as exact digit strings.
  */
 
+import { cappedStatement } from "../../../shared/compose/rowCap";
+
 let bundle: { conn: any } | null = null;
 // Promise memoization: concurrent callers must share ONE duckdb-wasm
 // instantiate — a second parallel instantiate in the same worker context
@@ -111,7 +113,7 @@ export async function queryTable(
   maxRows?: number,
 ): Promise<{ columns: string[]; rows: Array<Record<string, unknown>>; truncated?: boolean }> {
   // One row past the cap tells "exactly the cap" from "more than the cap" without a second query.
-  const result = (await runRaw(maxRows === undefined ? sql : `SELECT * FROM (\n${sql}\n) LIMIT ${maxRows + 1}`)) as ArrowTable;
+  const result = (await runRaw(maxRows === undefined ? sql : cappedStatement(sql, maxRows + 1))) as ArrowTable;
   const columns = result.schema.fields.map((f) => f.name);
   const scales: Record<string, number | undefined> = {};
   for (const f of result.schema.fields) {

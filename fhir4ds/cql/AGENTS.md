@@ -10057,3 +10057,32 @@ digest therefore cannot distinguish "column unused" from "column correct".
 Pins: `fhir4ds/cql/tests/unit/test_column_registry_multipath_fhir4_113.py`
 (6 tests; 5 of them fail on the pre-fix tree, including the value assertion that
 serves `male` instead of `female` there).
+
+## Match-grade vocabulary — one source of truth (QA it19 QA-19-001, v0.0.28)
+
+The published `match-grade` vocabulary was stale in three surfaces while the
+engine emitted five grades, so a consumer filtering auto-coded Codings by the
+documented list dropped `exact` (rank 0, the STRONGEST), `possible` and
+`broader`. The CODE was right; the docs (and a hard-coded copy of the rank map)
+were wrong. Two distinct layers were being conflated:
+
+- **Emitted grades** (medterm4ds `services/extraction.py::_GRADE_ORDER`):
+  `certain`/`exact` (both rank 0), `probable` (1), `possible` (2), `broader` (3).
+- **Accepted-on-read legacy aliases** (pre-medterm4ds-0.0.9 cache rows):
+  `ambiguous` → ranks as `possible`, `no-match` → ranks as `broader`. No
+  in-tree producer emits either; `ambiguous` is additionally the "endpoint
+  reported no grade" sentinel (`UNRANKED_MATCH_GRADE`, also the
+  `SearchResult.match_grade` default).
+
+`fhir4ds/cql/terminology/types.py` now owns the vocabulary
+(`MATCH_GRADES`, `MATCH_GRADE_RANK`, `MATCH_GRADE_ALIASES`,
+`UNRANKED_MATCH_GRADE`, `match_grade_rank()`), and BOTH consumers derive from it:
+`auto_coder._MATCH_GRADE_ORDER` (threshold table; `_VALID_MATCH_GRADES` is its
+keys) and `notes_pipeline`'s `grade_rank`. Do not reintroduce a literal copy —
+the drifted copy is what made the docs lie. Guards:
+`fhir4ds/cql/tests/unit/terminology/test_match_grade_vocabulary.py` (rank map vs
+the transcribed medterm4ds order, alias mapping, config acceptance, AND a doc
+assertion that `web/website/docs/user-guide/terminology/autocoding.md` lists
+every emitted grade and never presents an alias as emitted). When the emitted
+vocabulary changes upstream, update `MATCH_GRADE_RANK` and the doc together;
+the test fails otherwise.

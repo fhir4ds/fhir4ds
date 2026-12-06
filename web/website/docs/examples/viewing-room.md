@@ -74,17 +74,117 @@ columns rendered as JSON arrays), a five-View screening composition, and
 three OMOP Query samples that open as generated View nodes plus the
 sample's own Query.
 
-The OMOP Query samples read their concept map from the terminology demo
-server: a `Query omop_conceptmap` node reads the Athena concept map
-pinned in the example (release 2026.11.16.1, about 3.3 million codes)
-straight from `https://fhir4ds-terminology-demo-server.hf.space`, and
-adds a small supplement from the dataset's own ConceptMap for the few
-codes the server does not map (administrative gender, encounter
-diagnosis categories and the v3-ActCode visit types). The example
-therefore needs that server to be reachable from the page; when it is
-not, the node fails and the notice names the node and the file rather
-than showing an empty table. The medications sample gains concept ids
-for the immunization codes the dataset map did not hold.
+The OMOP samples do not carry a concept map: theirs is **translated for the
+data that is loaded**. On the first run the app collects the codes the loaded
+resources actually contain, asks the terminology demo server for their concept
+ids (one `ConceptMap/$translate` request per 500 codes) and writes the answers
+into a session table, `concept_map_translations`, which the `athena_concept_map`
+Query reads. No file is downloaded, and nothing large is fetched into the page
+or kept in the repository. The samples need that server to be reachable: when
+it cannot answer, the run stops and the results notice names the View or Query
+and the reason. The next section spells out what is sent, what is cached, and
+what a workspace declares to point at its own terminology server.
+
+## The concept map for the OMOP samples
+
+Nothing about the map is shipped with the app or kept in the repository — no
+Parquet file, no snapshot to re-pin, no download at load. It is the terminology
+server's answer for the codes *your* data carries, and it is rebuilt whenever
+the data changes.
+
+### What a run does
+
+1. **Collect** — every coding object in the loaded resources (`system` +
+   `code`, wherever it sits: a `CodeableConcept`, a `Coding`, an extension's
+   `valueCoding`), plus the system-less code fields the workspace declares
+   (`Patient.gender`).
+2. **Translate** — one `ConceptMap/$translate` batch per 500 codes, posted to
+   `<endpoint>/fhir` as a FHIR `batch` Bundle.
+3. **Cache** — the answer is kept in the browser keyed by endpoint, concept
+   map, the map's own version when declared, the server release, the identity
+   of the dataset and a hash of its code set. A reload of unchanged data costs
+   zero requests; a code the data has never carried is asked for on the load
+   that introduces it.
+4. **Materialise** — drop, create and insert into the session table
+   `concept_map_translations (source_system, source_code, concept_id)`. The
+   `athena_concept_map` Query reads that table, and it also carries the handful
+   of concept ids FHIR's own vocabularies need (gender, encounter class,
+   condition category), because no Athena vocabulary corresponds to them.
+
+### What an answer from the server has to say
+
+A code keeps concept id `0` — OMOP's own *No matching concept* — only when the
+server **answers** that it has no correspondence: a `result` of `false`, a
+match the map marks `unmatched` or `disjoint`, or a per-entry outcome the
+server labels `processing` (how the demo server says that a source *system* has
+no matching vocabulary).
+
+Everything else fails the run, by name — the endpoint, the operation, the HTTP
+status and the server's own message — and caches nothing:
+
+* a server that cannot be reached, an HTTP failure for the whole request, a
+  per-entry `5xx` or `429`;
+* a per-entry `4xx` that refuses the *request* rather than the code (for
+  example a `conceptMapVersion` the server cannot honour), and a refusal with
+  no stated reason;
+* an answer that is missing an entry, or a `2xx` entry that carries neither a
+  `result` nor a `match`.
+
+A failure is never indistinguishable from "this code is not in the map": read
+as one, a single transient response would be cached as a table of zeros and
+served on every reload. There is no retry — nothing is cached on the failure
+path, so the next run asks the server again.
+
+### The `source` declaration
+
+A workspace whose Views or Queries read `concept_map_translations` declares
+where those rows come from in a top-level `source` object. The declaration is
+validated before anything runs, and a Query that reads the table in a workspace
+with no `source` is refused with a message saying so.
+
+```json
+{
+  "source": {
+    "endpoint": "https://fhir4ds-terminology-demo-server.hf.space",
+    "release": "2026.11.16.1",
+    "operation": "ConceptMap/$translate",
+    "concept_map": "urn:medterm4ds:athena-conceptmap",
+    "target_system": "urn:athena:concept-id",
+    "table": "concept_map_translations",
+    "vocabularies": { "LOINC": "http://loinc.org", "SNOMED": "http://snomed.info/sct" },
+    "code_paths": [
+      { "resource": "Patient", "field": "gender", "system": "http://hl7.org/fhir/administrative-gender" }
+    ],
+    "used_by": ["athena_concept_map"]
+  }
+}
+```
+
+| field | required | meaning |
+|---|---|---|
+| `endpoint` | yes | HTTPS base URL of the terminology server. The batches are posted to `<endpoint>/fhir`. |
+| `release` | yes | The server's release, as the server names it. It keys the cache and the samples' build check; it is not sent on the wire (the server's artifact release is not the map's version). |
+| `operation` | yes | Always `ConceptMap/$translate`. |
+| `concept_map` | yes | The ConceptMap the codes are translated against. |
+| `concept_map_version` | no | The map's **own** version, sent as the operation's `conceptMapVersion`. A server that cannot translate a versioned map refuses the batch, which fails the run by name. The demo server's crosswalk is unversioned, so the shipped samples declare none. |
+| `target_system` | yes | The system a match's code is read from. A match in any other system is not a concept id. |
+| `table` | yes | The session table the answers land in; always `concept_map_translations`. |
+| `vocabularies` | yes | Vocabulary id → source system URI, the server descriptor's own pairing. Provenance for a reader; nothing at runtime consumes it. |
+| `code_paths` | no | The system-less code fields to collect, as `{resource, field, system}` — `Patient.gender` is read as administrative gender. |
+| `used_by` | yes | The labels of the Views and Queries whose SQL reads the table. Each label must name a View or Query of this workspace. |
+
+### Limits worth knowing
+
+* **Conditional mappings are applied unconditionally.** A ConceptMap can mark a
+  mapping with `dependsOn` (another coding that must be present), but R4's
+  `$translate` *output* has no dependency part — dependencies are an input the
+  operation would have to be given — so a conditional mapping arrives looking
+  like a plain one. A concept id that is only valid when another coding is
+  present can therefore appear. Nothing on the client can see the condition.
+* **Code-system versions are not carried.** The table holds
+  `(source_system, source_code, concept_id)`: `Coding.version` is not collected
+  and no `version` input is sent, so two versions of one code share a row. The
+  *map's* version is the separate `concept_map_version` field above.
 
 ## Capabilities
 

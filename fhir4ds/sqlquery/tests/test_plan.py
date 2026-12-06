@@ -245,7 +245,7 @@ class TestPlanSqlqueryJson:
     def test_returns_json_data_with_ddl_sql_and_lint(self):
         result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS)
 
-        assert set(result) == {"ddl", "sql", "lint", "views"}
+        assert set(result) == {"ddl", "sql", "lint", "views", "max_view_rows"}
         assert len(result["ddl"]) == 2
         assert result["sql"].startswith("SELECT p.pid, o.loinc")
         assert result["lint"] == []
@@ -283,8 +283,14 @@ class TestPlanSqlqueryJson:
 
         ``create_sql`` is what the Create step applies, ``drop_sql`` retires
         the label, and ``columns_sql`` reads the view's columns back from the
-        engine (which doubles as the presence probe). ``ddl`` stays the
-        ``create_sql`` list, unchanged.
+        engine (which doubles as the presence probe). ``create_order`` is the
+        view's rank in the document's CREATION order (a ``joins[].view`` target
+        before its consumer, QA-06-004); a document whose declaration order
+        already works ranks 0..n-1 in place, which is why ``ddl`` is still the
+        ``create_sql`` list here. ``join_targets``/``row_count_sql`` carry the
+        row multiplication a join can cause: an adapter on another engine can
+        refuse a runaway product with the same statement and bound the runner
+        applies (QA-06-003).
         """
         result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS)
 
@@ -294,10 +300,16 @@ class TestPlanSqlqueryJson:
             "https://example.org/vd/patient",
             "https://example.org/vd/observation",
         ]
+        assert [view["create_order"] for view in result["views"]] == [0, 1]
         for view in result["views"]:
             assert set(view) == {
                 "label", "resource", "sql", "create_sql", "drop_sql", "columns_sql",
+                "create_order", "join_targets", "row_count_sql",
             }
+            # Neither ViewDefinition declares `joins`, so neither can multiply
+            # its own rows and neither carries the bound's probe.
+            assert view["join_targets"] == []
+            assert view["row_count_sql"] is None
             assert view["create_sql"] == f'CREATE OR REPLACE VIEW "{view["label"]}" AS {view["sql"]}'
             assert view["drop_sql"] == f'DROP VIEW IF EXISTS "{view["label"]}"'
             assert view["columns_sql"] == f'SELECT * FROM "{view["label"]}" LIMIT 0'
@@ -393,8 +405,17 @@ class TestDuplicateLabels:
         with pytest.raises(SQLQueryValidationError, match="'pt'"):
             plan_sqlquery(query, _DEPS)
 
-    def test_the_same_label_in_a_nested_sqlview_is_a_separate_library(self):
-        """Uniqueness is per Library: an inner SQLView may reuse an outer label."""
+    def test_the_same_label_for_two_resources_across_libraries_is_refused(self):
+        """QA-03-001: uniqueness is per Library, but ONE plan has one namespace.
+
+        This previously pinned the opposite: an inner SQLView reusing an outer
+        label with a DIFFERENT canonical planned two ``CREATE OR REPLACE VIEW
+        "pt"`` statements, so the later one silently rebound the earlier view
+        and the outer query read the inner definition (wrong rows, no error).
+        Labels are the user's to disambiguate, so the plan now refuses it.
+        """
+        from fhir4ds.sqlquery import SQLQueryValidationError
+
         inner = _library(
             "SELECT pid FROM pt",
             related=[_related("pt", "https://example.org/vd/patient")],
@@ -408,12 +429,37 @@ class TestDuplicateLabels:
             ],
         )
 
+        with pytest.raises(SQLQueryValidationError) as excinfo:
+            _runner({**_DEPS, "https://example.org/sql/inner": inner}).plan(outer)
+
+        message = str(excinfo.value)
+        assert "'pt'" in message
+        # both owners and both canonicals are named
+        assert "https://example.org/vd/patient" in message
+        assert "https://example.org/vd/observation" in message
+        assert "https://example.org/sql/inner" in message
+
+    def test_the_same_label_for_the_same_resource_across_libraries_is_allowed(self):
+        """The same label on the same canonical is idempotent, not a collision."""
+        inner = _library(
+            "SELECT pid FROM pt",
+            related=[_related("pt", "https://example.org/vd/patient")],
+            profile=SQLVIEW_PROFILE_CANONICAL,
+        )
+        outer = _library(
+            "SELECT 1 FROM base JOIN pt ON true",
+            related=[
+                _related("base", "https://example.org/sql/inner"),
+                _related("pt", "https://example.org/vd/patient"),
+            ],
+        )
+
         plan = _runner({**_DEPS, "https://example.org/sql/inner": inner}).plan(outer)
 
         assert [(v.label, v.resource) for v in plan.views] == [
             ("pt", "https://example.org/vd/patient"),
             ("base", "https://example.org/sql/inner"),
-            ("pt", "https://example.org/vd/observation"),
+            ("pt", "https://example.org/vd/patient"),
         ]
 
 
@@ -585,6 +631,9 @@ class TestPlanSqlqueryParts:
             "views": [],
             "sql": "SELECT p.pid, o.loinc FROM pt p JOIN obs o ON o.obs_pid = 'Patient/' || p.pid",
             "lint": [],
+            # What a view that declares `joins` is held to; a query-only call
+            # plans no view, so nothing can be over it (QA-06-003).
+            "max_view_rows": 100_000,
         }
 
     def test_parts_accept_a_parsed_library_and_a_callable_source_table(self):
@@ -601,6 +650,28 @@ class TestPlanSqlqueryParts:
         from fhir4ds.sqlquery import SQLQueryValidationError
 
         with pytest.raises(SQLQueryValidationError, match="parts"):
+            plan_sqlquery_parts(_TWO_VIEW_QUERY, _DEPS, parts=parts)
+
+    @pytest.mark.parametrize(
+        "parts",
+        [
+            pytest.param(1, id="int"),
+            pytest.param(None, id="none"),
+            pytest.param("query", id="bare-string"),
+            pytest.param(1.0, id="float"),
+        ],
+    )
+    def test_parts_rejects_a_non_sequence_with_the_documented_typed_error(self, parts):
+        """A bad ``parts`` is a typed refusal, never a raw ``TypeError``.
+
+        ``parts=1`` iterated the int and leaked ``TypeError: 'int' object is
+        not iterable`` where the docstring promises
+        ``SQLQueryValidationError`` (QA-10-004). A bare string is refused for
+        the same reason: ``"query"`` would otherwise be read as six characters.
+        """
+        from fhir4ds.sqlquery import SQLQueryValidationError
+
+        with pytest.raises(SQLQueryValidationError, match="parts must be a sequence"):
             plan_sqlquery_parts(_TWO_VIEW_QUERY, _DEPS, parts=parts)
 
     def test_plan_is_deterministic(self):
@@ -626,3 +697,149 @@ def _parameterised():
     query = _library("SELECT pid FROM pt WHERE pid = :pid", related=[_related("pt", "https://example.org/vd/patient")])
     query["parameter"] = [{"name": "pid", "type": "string", "use": "in"}]
     return query, _DEPS
+
+
+class TestPlanWideInvariantsAreFailClosed:
+    """The plan-wide bookkeeping must not be omissible (ARCH-034).
+
+    ``view_tables`` (which relations a ``joins[].view`` can target) and
+    ``label_resources`` (which canonical owns each label) are plan invariants.
+    As OPTIONAL parameters a caller could omit them and silently fall back to
+    per-call scope — a dependency reading the wrong relation, or two libraries
+    claiming one label. Only a plan ROOT may start them empty, so the nested
+    resolver requires them.
+    """
+
+    def test_nested_resolution_requires_the_plan_maps(self):
+        import inspect
+
+        sig = inspect.signature(SQLQueryRunner._resolve_view_sql)
+        for name in ("view_tables", "label_resources"):
+            assert sig.parameters[name].default is inspect.Parameter.empty, (
+                f"{name} must be required: an omitted map degrades the "
+                "plan-wide invariant to per-call scope"
+            )
+
+    def test_only_the_root_entry_point_defaults_them(self):
+        import inspect
+
+        sig = inspect.signature(SQLQueryRunner._iter_views)
+        # `_iter_views` is BOTH the root entry point and the recursive one; the
+        # root may start empty, the reader above is what enforces threading.
+        for name in ("view_tables", "label_resources"):
+            assert sig.parameters[name].default is None
+
+
+class TestViewTargetJoinWiring:
+    """A dependency that joins a sibling dependency must find it (QA-01-002).
+
+    ``plan_sqlquery`` materialises every label as a BARE relation
+    (``CREATE OR REPLACE VIEW "<label>"``), but ``SQLGenerator`` resolved a
+    ``joins[].view`` target through ``<view_schema>.<name>`` with
+    ``view_schema`` defaulting to ``omop`` - so a View node joining another
+    View planned to ``"omop"."<label>"`` and applying the plan raised
+    ``CatalogException: schema "omop" does not exist``. The planner now passes
+    the relations it actually created as the generator's ``view_tables``.
+    """
+
+    BASE_VD: Dict[str, Any] = {
+        "resource": "Patient",
+        "select": [{"column": [
+            {"name": "pid", "path": "id", "type": "string"},
+            {"name": "gender_label", "path": "tgt.label", "type": "string"},
+        ]}],
+        "joins": [{
+            "name": "tgt", "view": "genders", "type": "left",
+            "on": [{"path": "gender"}, {"path": "tgt.code"}],
+        }],
+    }
+    GENDER_VD: Dict[str, Any] = {
+        "resource": "Patient",
+        "select": [{"column": [
+            {"name": "code", "path": "gender", "type": "string"},
+            {"name": "label", "path": "gender", "type": "string"},
+        ]}],
+    }
+    DEPS: Dict[str, Any] = {
+        "https://example.org/vd/patient": BASE_VD,
+        "https://example.org/vd/genders": GENDER_VD,
+    }
+    LIBRARY: Dict[str, Any] = _library(
+        "SELECT pid, gender_label FROM base ORDER BY pid",
+        # The joined dependency must be materialised BEFORE its consumer:
+        # ``CREATE OR REPLACE VIEW`` binds the body immediately, so the plan's
+        # declaration order has to put the join target first (the same
+        # constraint the manifest composition path documents).
+        related=[
+            _related("genders", "https://example.org/vd/genders"),
+            _related("base", "https://example.org/vd/patient"),
+        ],
+    )
+
+    def test_plan_resolves_the_sibling_label_not_the_default_schema(self):
+        plan = plan_sqlquery(self.LIBRARY, self.DEPS, source_table="resources")
+        base = next(v for v in plan["views"] if v["label"] == "base")
+        assert 'LEFT JOIN "genders"' in base["sql"]
+        assert '"omop"' not in base["sql"]
+
+    def test_plan_executes_end_to_end(self, duckdb_con):
+        duckdb_con.execute(
+            "INSERT INTO resources VALUES (?::JSON), (?::JSON)",
+            [
+                json.dumps({"resourceType": "Patient", "id": "p3", "gender": "male"}),
+                json.dumps({"resourceType": "Patient", "id": "p4", "gender": "female"}),
+            ],
+        )
+        plan = plan_sqlquery(self.LIBRARY, self.DEPS, source_table="resources")
+        for ddl in plan["ddl"]:
+            duckdb_con.execute(ddl)
+        rows = duckdb_con.execute(plan["sql"]).fetchall()
+        # Pre-fix this raised CatalogException: schema "omop" does not exist
+        assert rows == [("p1", None), ("p2", None), ("p3", "male"), ("p4", "female")]
+
+
+class TestUnvalidatedLabelsAreTypedRefusals:
+    """A label that cannot name a relation is a typed refusal (REV-P-006).
+
+    ``parser`` enforces the ``sql-name`` grammar, but the documented public
+    classes (``SQLQuery``/``SQLView`` + ``relatedArtifact``) bypass it, and
+    quoting such a label leaked a bare ``ValueError`` from the shared
+    identifier helper — neither an ``SQLError`` nor a ``ValueError`` a caller
+    can tell from a bug in their own code.
+    """
+
+    def test_plan_refuses_an_unquotable_label(self):
+        from fhir4ds.sqlquery import (
+            SQLContent,
+            SQLQuery,
+            SQLQueryRunner,
+            SQLQueryValidationError,
+            SQLRelatedArtifact,
+        )
+
+        direct = SQLQuery(
+            url="https://example.org/SQL/Direct",
+            status="active",
+            content=[SQLContent(content_type="application/sql", data="SELECT 1")],
+            related_artifact=[
+                SQLRelatedArtifact(label="1bad", resource="https://example.org/vd/x")
+            ],
+        )
+        runner = SQLQueryRunner(None, lambda c: {
+            "resource": "Patient", "select": [{"column": [{"path": "id", "name": "id"}]}],
+        })
+
+        with pytest.raises(SQLQueryValidationError, match="cannot name a relation"):
+            runner.plan(direct)
+        with pytest.raises(SQLQueryValidationError, match="cannot name a relation"):
+            plan_sqlquery_parts(direct, {}, parts=[0])
+
+    def test_a_directly_constructed_planned_view_refuses_it_too(self):
+        from fhir4ds.sqlquery import SQLQueryValidationError
+        from fhir4ds.sqlquery.runner import PlannedView
+
+        view = PlannedView(label="1bad", resource="https://example.org/vd/x", sql="SELECT 1")
+        with pytest.raises(SQLQueryValidationError, match="cannot name a relation"):
+            view.create_sql
+        with pytest.raises(SQLQueryValidationError, match="cannot name a relation"):
+            view.drop_sql

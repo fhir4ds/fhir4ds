@@ -2662,6 +2662,44 @@ def _not_implemented_function_name(exc: NotImplementedError) -> str | None:
     return None
 
 
+#: §6.6 arithmetic type errors are reported as ``Cannot <left> <op> <right>``
+#: by one builder in ``engine/invocations/math.py``
+#: (``_arithmetic_type_error``). The operator token is space-delimited so the
+#: family is recognisable without inspecting operand rendering.
+_ARITHMETIC_TYPE_ERROR_PREFIX = "Cannot "
+_ARITHMETIC_TYPE_ERROR_OPERATOR_TOKENS = (" + ", " - ", " * ", " / ", " div ", " mod ")
+
+
+def _is_arithmetic_type_error_message(message: str) -> bool:
+    """Recognise the engine's §6.6 arithmetic execution type-error family.
+
+    §6.6 operand-type mismatches signal an evaluation error, not a grammar
+    error, so such an expression is valid and ``fhirpath_is_valid`` must
+    answer True on both engines — this is the fallback twin of the native
+    classifier accepting "Incompatible operands for arithmetic operator <op>".
+
+    The test is STRUCTURAL, on the message's fixed shape, not on a substring
+    of an operand rendering. The previous guard excluded any message
+    containing the FP_ node class path, and ``str()`` of an operand
+    collection renders nodes through ``__repr__`` — so the whole family was
+    disqualified as soon as one operand was a Quantity or a temporal
+    (QA it14 QA-14-001).
+
+    The only other ``Cannot `` message the engine raises is ``&``'s
+    cardinality violation ("Cannot concatenate a collection with more than
+    one item"), which carries no operator token and stays INVALID. The
+    multi-item arithmetic raise shares this family deliberately: native
+    reports a dynamic multi-item operand (``name.given + 1``) as valid too,
+    so splitting it would create a new divergence.
+    """
+    if not message.startswith(_ARITHMETIC_TYPE_ERROR_PREFIX):
+        return False
+    body = message[len(_ARITHMETIC_TYPE_ERROR_PREFIX) :]
+    return any(
+        token in body for token in _ARITHMETIC_TYPE_ERROR_OPERATOR_TOKENS
+    )
+
+
 def _is_valid_empty_result_error(exc: FHIRPathError) -> bool:
     """Return true for spec-valid expressions that evaluate to empty on data.
 
@@ -2675,9 +2713,16 @@ def _is_valid_empty_result_error(exc: FHIRPathError) -> bool:
     message = str(exc)
     if message.startswith("Type of ") and "InequalityExpression" in message:
         return True
-    if message.startswith("Cannot [") and "fhir4ds.fhirpath.engine.nodes.FP_" not in message:
+    if _is_arithmetic_type_error_message(message):
         return True
     if message.startswith("Expected number or quantity, got: "):
+        return True
+    # QA it14 QA-14-002: `conformsTo(<unresolvable profile>)` is the official
+    # fixture-pinned execution error (tests-fhir-r4.xml testConformsTo3,
+    # invalid="execution"): the expression is grammatically valid and the
+    # profile cannot be resolved at evaluation. The prefix is unique to
+    # `misc.conforms_to`, so no other family is widened.
+    if message.startswith("Unable to resolve structure definition: "):
         return True
     # FP-02 SKEPTIC QA-002 (2026-08-16): unary +/- on a non-numeric literal is
     # an execution type error (§6.8 unary operators are valid syntax; §6.6

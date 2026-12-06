@@ -110,9 +110,18 @@ export default function App() {
   // The last LOADED sample content (dirty-guard baseline).
   const loadedRef = useRef<{ vd: string; res: string }>({ vd: "", res: "" });
 
+  /**
+   * How many documents this app has loaded. It is the pane's DOCUMENT IDENTITY: re-loading the SAME
+   * sample keeps the slug (and so the pane's `resetKey`), but it is a new document, and a draft typed
+   * into the previous one must not render inside it (REV-W-002 — the "loaded sample ran the previous
+   * sample's tab" class).
+   */
+  const [loadSeq, setLoadSeq] = useState(0);
+
   const loadSample = useCallback(async (s: Sample): Promise<{ vd: string; res: string }> => {
     setSample(s);
     setActiveLabel(null);
+    setLoadSeq((n) => n + 1);
     const [vd, res] = await Promise.all([
       fetch(sampleUrl(s.vdUrl)).then((r) => {
         if (!r.ok) throw new Error(`sample VD fetch failed: ${s.vdUrl}`);
@@ -535,6 +544,7 @@ export default function App() {
             <ComposePane
               ref={pane}
               resetKey={sample?.slug ?? "adhoc"}
+              documentId={`${sample?.slug ?? "adhoc"}#${loadSeq}`}
               text={vdText}
               onChange={setVdText}
               activeLabel={activeLabel}

@@ -6,7 +6,12 @@ from pathlib import Path
 import duckdb
 
 
-from ...generator import SQLGenerator, _quote_identifier, _quote_table_reference
+from ...generator import (
+    SQLGenerator,
+    _quote_identifier,
+    _quote_relation_reference,
+    _quote_table_reference,
+)
 from ...errors import ValidationError
 from ...parser import Column, parse_view_definition
 
@@ -91,6 +96,19 @@ class TestSourceTableSanitization:
 
     def test_schema_qualified_source_table_is_quoted(self):
         assert _quote_table_reference("main.resources") == '"main"."resources"'
+
+    def test_physical_relation_reference_is_one_identifier(self):
+        # ARCH-030: a physical relation name may contain a dot, so the physical
+        # quoter does NOT split on '.' (the source_table quoter does, because a
+        # caller writes `schema.table` there).
+        assert _quote_relation_reference("my.v") == '"my.v"'
+        assert _quote_relation_reference("OMOP Schema") == '"OMOP Schema"'
+        assert _quote_relation_reference('we"ird') == '"we""ird"'
+
+    def test_physical_relation_reference_rejects_empty(self):
+        for bad in ("", None):
+            with pytest.raises(ValidationError, match="Invalid SQL table reference"):
+                _quote_relation_reference(bad)  # type: ignore[arg-type]
 
     def test_malicious_source_table_rejected(self):
         with pytest.raises(ValidationError, match="Invalid SQL identifier"):

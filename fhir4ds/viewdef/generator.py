@@ -21,7 +21,7 @@ import re
 import copy
 import logging
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
+from typing import List, Mapping, Optional, Set, Tuple
 
 from .utils import pluralize_resource
 
@@ -77,15 +77,87 @@ def _quote_column_identifier(name: str) -> str:
     return f'"{name}"'
 
 
-def _quote_table_reference(name: str) -> str:
-    """Quote a table reference, allowing schema-qualified identifiers."""
+def _require_relation_reference(name: str) -> None:
+    """The one shape check both table-reference quoters apply."""
     if not isinstance(name, str) or not name:
         raise ValidationError("Invalid SQL table reference: table name must be a non-empty string.")
+
+
+def _quote_table_reference(name: str) -> str:
+    """Quote a caller-supplied table reference, allowing schema qualification.
+
+    Strict boundary: the ``source_table`` a caller hands the generator is
+    trusted for CONTENT but not for IDENTIFIER SHAPE, so anything outside the
+    ``^[A-Za-z_][A-Za-z0-9_]*$`` allowlist is rejected outright (see
+    ``tests/unit/test_security.py``). A dotted reference is a SQL
+    ``schema.table`` here — the caller writes it that way.
+
+    Relation references the ENGINE materialises (a runner's view schema, a
+    materialized view's name) are physical DDL identifiers instead and go
+    through :func:`_quote_relation_reference`; the two differ in exactly that
+    dotted split, which is why they are separate functions.
+    """
+    _require_relation_reference(name)
 
     parts = name.split(".")
     if any(part == "" for part in parts):
         raise ValidationError(f"Invalid SQL table reference: {name!r}.")
     return ".".join(_quote_identifier(part) for part in parts)
+
+
+def _quote_relation_reference(name: str) -> str:
+    """Quote ONE PHYSICAL relation identifier (a schema, view or table name).
+
+    A relation the runner actually created is an identifier to QUOTE, not a
+    logical name to validate: schemas and view names may be mixed-case, contain
+    spaces, or collide with reserved words (``viewdef.utils.quote_sql_identifier``
+    doctrine, pinned by the runner's
+    ``test_run_composition_quoting_needing_schema``). Safety comes from escaping
+    embedded double quotes, so a crafted name stays one identifier. Rejecting a
+    quoting-needing schema here instead made every runner-supported schema
+    (``"OMOP Schema"``) ungeneratable as soon as a join existed.
+
+    The whole string is ONE identifier, dots included: a physical name may
+    legitimately contain a dot (``"my.v"``), and splitting it on ``.`` turned
+    one relation into a schema/name pair that need not exist (ARCH-030). A
+    schema-qualified reference is composed by the CALLER, component by
+    component (see :meth:`SQLGenerator._get_view_join_table_ref`).
+    """
+    _require_relation_reference(name)
+
+    from .utils import quote_sql_identifier
+
+    return quote_sql_identifier(name)
+
+
+def _fold_view_tables(mapping: Mapping[str, str] | None) -> dict:
+    """Index a caller's ``view_tables`` by the key the engine will resolve.
+
+    ``joins[].view`` reads a dict key, but the relation it names is a SQL
+    identifier the engine folds — so ``"Genders_Flat"`` and ``"genders_flat"``
+    are one target. Keys are folded once, here, and the lookup folds the name it
+    asks for (:meth:`SQLGenerator._get_view_join_table_ref`). Two entries that
+    fold together with different relations are ambiguous and refused rather than
+    resolved by declaration order.
+    """
+    from .utils import fold_sql_identifier
+
+    folded: dict = {}
+    spellings: dict = {}
+    for key, value in (mapping or {}).items():
+        folded_key = fold_sql_identifier(key)
+        previous = folded.get(folded_key)
+        if previous is not None and previous != value:
+            raise ValidationError(
+                f"view_tables has two entries for the view {folded_key!r}: "
+                f"{spellings[folded_key]!r} -> {previous} and {key!r} -> {value}. "
+                "SQL identifiers are folded case-insensitively, so a "
+                "joins[].view reference could read either; give the views "
+                "distinct names."
+            )
+        folded[folded_key] = value
+        spellings[folded_key] = key
+    return folded
 
 
 def _sql_string_literal(value: str) -> str:
@@ -323,7 +395,8 @@ class SQLGenerator:
         return f"COALESCE({json_type_expr} IN ('OBJECT', 'ARRAY'), false)"
 
     def __init__(self, dialect: str = "duckdb", *, strict_collection: bool = False,
-                 source_table: str | None = None):
+                 source_table: str | None = None,
+                 view_tables: Mapping[str, str] | None = None):
         """Initialize SQL generator.
 
         Args:
@@ -335,6 +408,16 @@ class SQLGenerator:
                 is used directly (with a ``resource_type = 'X'`` filter) instead
                 of the default pluralized per-type table (e.g., ``patients``).
                 Use ``"resources"`` to match the FHIRDataLoader default schema.
+            view_tables: Resolution for ``joins[].view`` targets — keyed by the
+                view NAME a reference uses (SQL-on-FHIR
+                ``ViewDefinition.Joining.view``), mapped to the SQL reference of
+                the relation the caller materialised
+                (``{"omop_conceptmap": '"omop"."cm"'}``). Use it when the
+                referenced view does not live at ``<view_schema>.<name>``. The
+                SQLQuery planner supplies every dependency it created under BOTH
+                spellings — the label it materialised as the relation name, and
+                the resolved ViewDefinition's ``name`` — and keys are compared
+                case-insensitively, the way the engine resolves identifiers.
         """
         if dialect != "duckdb":
             raise ValueError(f"Unsupported dialect: {dialect}. Only 'duckdb' is supported.")
@@ -356,9 +439,9 @@ class SQLGenerator:
         # View-target joins (rev 2): aliases whose routed paths become SQL
         # column references into the materialized view's flat output.
         self._view_join_aliases: set = set()
-        # Runner-provided view table resolution: view name -> table reference
-        # SQL (overrides the <view_schema>.<name> convention).
-        self._view_tables: dict = {}
+        # Caller/runner-provided view table resolution: view name -> table
+        # reference SQL (overrides the <view_schema>.<name> convention).
+        self._view_tables: dict = _fold_view_tables(view_tables)
         # Schema for view-target table references when not in _view_tables.
         self.view_schema: str = "omop"
 
@@ -872,12 +955,36 @@ class SQLGenerator:
 
             def side_expr(ref: str, expr) -> str:
                 # View-target side: expr is None and ref IS the column ref.
+                #
+                # The `NULLIF(<text>, '')` idiom exists because `fhirpath_text`
+                # returns '' for an empty FHIRPath collection, which must
+                # surface as NULL (SQL-on-FHIR empty-collection semantics). It
+                # is a FHIRPath-TEXT rule only. A joined view column is an
+                # already-typed SQL column (a target ViewDefinition materialises
+                # `column.type`): applying the idiom to it forces DuckDB to cast
+                # the '' literal to that column's type, so every join on a
+                # non-VARCHAR key failed at bind time ("Could not convert string
+                # '' to INT32") even when the keys matched. Emitting the typed
+                # side bare lets DuckDB pick the common type for the comparison
+                # (VARCHAR base projection vs INTEGER/DATE/... column), which is
+                # the same coercion the generator already relies on for typed
+                # columns.
                 if expr is None:
-                    return f"NULLIF({ref}, '')"
+                    return ref
                 return f"NULLIF(fhirpath_text({ref}, {expr}), '')"
 
+            # A join key that cannot take part in the comparison is a
+            # NON-MATCH, not an abort: the typed side is a real SQL column
+            # (INTEGER/DATE/...), and DuckDB's implicit VARCHAR->that cast makes
+            # any unparseable base value raise ConversionException, which kills
+            # the whole query instead of joining nothing. `TRY(<comparison>)`
+            # answers NULL for exactly that case (a NULL join key matches no
+            # row), without the generator needing the target's column types —
+            # which it cannot know for a hand-written view. This is the SQL
+            # counterpart of the FHIRPath empty-collection join semantics.
             conditions.append(
-                f"{side_expr(left_sql, left_expr)} =\n    {side_expr(right_sql, right_expr)}"
+                f"TRY({side_expr(left_sql, left_expr)} =\n"
+                f"    {side_expr(right_sql, right_expr)})"
             )
         return "\n  AND ".join(conditions)
 
@@ -903,6 +1010,73 @@ class SQLGenerator:
         expr = self._fhirpath_expression_sql(resolved)
         return f"{self.table_alias}.resource", expr
 
+    @staticmethod
+    def _single_json_value(udf_call: str) -> str:
+        """Unwrap the ONE value of a non-collection ``fhirpath_json`` projection.
+
+        ``fhirpath_json`` serializes its result as a JSON array. A column with
+        ``collection`` false carries exactly one value (SQL-on-FHIR: "If the
+        collection is not set to true, the returned data type must be a single
+        value"; Process Columns: "Else if val has a single element e: e"), so
+        the array level must be removed - otherwise the column ships one extra
+        level of nesting and a consumer reads ``$[0].family`` where the model
+        says ``$.family``. The reference implementation (FHIR/sql-on-fhir.js
+        ``column()``) assigns the element itself.
+        """
+        return f"CAST(json_extract(CAST({udf_call} AS JSON), '$[0]') AS VARCHAR)"
+
+    def _generate_view_column_expr(self, column: Column, column_sql: str) -> str:
+        """Project one ``<join alias>.<column>`` value from a view-target join.
+
+        The joined ViewDefinition has already applied its own column
+        declarations, so this side is a plain SQL column reference and no
+        FHIRPath compilation applies. The OUTER declaration still owns THIS
+        view's output schema, so ``collection`` and ``type`` are honoured
+        exactly as they are on a normal FHIRPath path:
+
+        * ``collection=true`` materialises a LIST. Emitting the bare column made
+          the declared schema (array) disagree with the materialised one
+          (scalar), so a downstream consumer read one value where the model says
+          list. An absent value (unmatched outer join) is ``[]`` - the same
+          empty-collection shape the FHIRPath collection path produces.
+        * a declared ``type`` is enforced instead of silently ``TRY_CAST``ing a
+          mistyped target value to NULL: the generator's typed-column contract
+          is a runtime ``error()`` guard, so a value that cannot carry the
+          declared type raises instead of quietly disappearing.
+        """
+        quoted_name = _quote_column_identifier(column.name)
+
+        if column.collection:
+            # Same element typing the FHIRPath collection path uses: declared
+            # numeric/boolean types cast their elements, everything else keeps
+            # the text transport `fhirpath()` also returns. A declared type is
+            # ENFORCED here exactly as the scalar branch enforces it: an element
+            # that cannot carry it raises the same runtime error() instead of
+            # silently becoming a NULL element (ARCH-029 — one doctrine for both
+            # cardinalities, so a mistyped value never disappears quietly).
+            element_cast = self._get_collection_element_cast(column.type) or "VARCHAR"
+            array_type = f"{element_cast}[]"
+            element_cast_expr = f"TRY_CAST({column_sql} AS {element_cast})"
+            message = self._runtime_error_message(column)
+            expr = (
+                f"CASE WHEN {column_sql} IS NULL THEN CAST([] AS {array_type})\n"
+                f"         WHEN {element_cast_expr} IS NULL THEN error('{message}')\n"
+                f"         ELSE CAST(list_value({element_cast_expr}) AS {array_type}) END"
+            )
+            return f"{expr} as {quoted_name}"
+
+        sql_cast = self._get_sql_cast(column.type)
+        if sql_cast is None:
+            return f"{column_sql} as {quoted_name}"
+
+        cast_expr = f"TRY_CAST({column_sql} AS {sql_cast})"
+        message = self._runtime_error_message(column)
+        expr = (
+            f"CASE WHEN {column_sql} IS NOT NULL AND {cast_expr} IS NULL\n"
+            f"         THEN error('{message}') ELSE {cast_expr} END"
+        )
+        return f"{expr} as {quoted_name}"
+
     def _get_view_join_table_ref(self, view_name: str) -> str:
         """Return the FROM-side table reference for a view-target join.
 
@@ -911,12 +1085,18 @@ class SQLGenerator:
         view's result or inline it; either approach conforms"). Resolution
         order: the runner-provided ``view_tables`` map (view lambda name:         table reference SQL), then the ``<view_schema>.<view_name>``
         convention (view_schema defaults to ``omop``).
+
+        Both components are PHYSICAL relation identifiers -- the runner created
+        them -- so they are quoted with the lenient physical quoter rather than
+        validated as ``sql-name`` logical names.
         """
-        table = self._view_tables.get(view_name)
+        from .utils import fold_sql_identifier
+
+        table = self._view_tables.get(fold_sql_identifier(view_name))
         if table is not None:
             return table
-        schema = _quote_table_reference(self.view_schema)
-        return f"{schema}.{_quote_table_reference(view_name)}"
+        schema = _quote_relation_reference(self.view_schema)
+        return f"{schema}.{_quote_relation_reference(view_name)}"
 
     def _route_join_path(self, resolved_path: str, current_resource_var: str) -> tuple:
         """Route a column/where path through a root join when prefixed.
@@ -1118,13 +1298,7 @@ class SQLGenerator:
         # FHIRPath evaluation to the joined table's resource column.
         resolved_path, resource_var = self._route_join_path(resolved_path, resource_var)
         if isinstance(resolved_path, _ViewColumnRef):
-            # View-target join column reference (rev 2): emit verbatim.
-            quoted_name = _quote_column_identifier(column.name)
-            expr = resolved_path.sql
-            sql_cast = self._get_sql_cast(column.type)
-            if sql_cast:
-                expr = f"TRY_CAST({expr} AS {sql_cast})"
-            return f"{expr} as {quoted_name}"
+            return self._generate_view_column_expr(column, resolved_path.sql)
 
         # %rowIndex: 0-based row counter within the enclosing forEach context
         if resolved_path == "%rowIndex":
@@ -1162,7 +1336,16 @@ class SQLGenerator:
             sql_cast = self._get_sql_cast(column.type)
             if sql_cast:
                 expr = f"TRY_CAST({udf_call} AS {sql_cast})"
-            elif udf_func in {"fhirpath_text", "fhirpath_json"}:
+            elif udf_func == "fhirpath_json":
+                # Non-collection JSON projection: the single element, not the
+                # serialized collection (same rule as the path branch); the
+                # focus itself is the fallback for an empty result and is
+                # already a single JSON value.
+                expr = (
+                    f"COALESCE({self._single_json_value(udf_call)}, "
+                    f"CAST({eval_resource_var} AS VARCHAR))"
+                )
+            elif udf_func == "fhirpath_text":
                 expr = (
                     f"COALESCE({udf_call}, "
                     f"CAST({eval_resource_var} AS VARCHAR))"
@@ -1215,6 +1398,8 @@ class SQLGenerator:
             # spec tests: name.given.join(...) over a resource with no `name`
             # must produce NULL).
             expr = f"NULLIF({udf_call}, '')"
+        elif udf_func == "fhirpath_json":
+            expr = self._single_json_value(udf_call)
         guard = self._runtime_guard_condition(
             eval_resource_var,
             resolved_path,

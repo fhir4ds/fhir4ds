@@ -50,6 +50,26 @@ def quote_sql_identifier(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def fold_sql_identifier(name: str) -> str:
+    """The key a SQL identifier denotes once the engine has folded it.
+
+    DuckDB resolves identifiers CASE-INSENSITIVELY (unlike PostgreSQL), so
+    ``"Pats"`` and ``"pats"`` are one relation and ``$p``/``$P`` are one
+    named-parameter token. Anything that keys a map by an identifier the engine
+    will resolve — a materialised relation name, a named parameter, a
+    ``joins[].view`` target — must fold through this function, or two spellings
+    of one name become two entries and the engine silently binds one to the
+    other.
+
+    Both callers rely on the same fact: SQL-on-FHIR names satisfy the ``sql-name``
+    invariant (``^[A-Za-z][A-Za-z0-9_]*$``), which admits only ASCII, and
+    DuckDB's fold is ASCII lower-casing — so ``str.lower()`` here IS the
+    engine's fold, not an approximation of it. The TypeScript counterpart is
+    ``sqlNameKey`` in ``web/shared/compose``.
+    """
+    return name.lower()
+
+
 def pluralize_resource(resource: str) -> str:
     """Convert a FHIR resource type to its pluralized table name.
 

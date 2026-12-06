@@ -1,5 +1,8 @@
 """Shared metadata validators for SQL-on-FHIR ViewDefinition root fields."""
 
+import json
+from pathlib import Path
+
 VIEWDEFINITION_RESOURCE_TYPE = "https://sql-on-fhir.org/ig/StructureDefinition/ViewDefinition"
 SHAREABLE_VIEWDEFINITION_PROFILE = (
     "https://sql-on-fhir.org/ig/StructureDefinition/ShareableViewDefinition"
@@ -114,3 +117,34 @@ FHIR_VERSION_CODES = frozenset({
     "6.0", "6.0.0", "6.0.0-ballot1", "6.0.0-ballot2",
     "6.0.0-ballot3", "6.0.0-ballot4",
 })
+
+# Every FHIR type name the engine's R4 model knows: primitives, data types and
+# resources. `Library.parameter.type` is required-bound to the FHIRTypes value
+# set ("a FHIR type, including resources and data types"), so the PARSER must
+# accept any of them — while only the primitive registry
+# (`types.fhir_type_to_duckdb`) can be BOUND, which is where a type this runtime
+# cannot cast is refused, by name (v0.0.28 QA-11-002).
+#
+# Read from the generated model metadata (`fhirpath/models/r4/type2Parent.json`,
+# 209 types, the same file `fhirpath` and the CQL translator load) rather than
+# retyped here, so a model refresh moves every consumer together.
+_R4_MODEL_DIR = Path(__file__).resolve().parent.parent / "fhirpath" / "models" / "r4"
+
+
+def _load_r4_model(name: str) -> dict:
+    path = _R4_MODEL_DIR / name
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:  # pragma: no cover - packaging guard
+        raise RuntimeError(
+            f"fhir4ds: the FHIR R4 model metadata {path} could not be read ({exc}); "
+            "the installed package is incomplete"
+        ) from exc
+
+
+KNOWN_FHIR_TYPE_NAMES = frozenset(_load_r4_model("type2Parent.json"))
+
+
+def is_known_fhir_type(name: object) -> bool:
+    """True when ``name`` is a FHIR type of the R4 model (FHIR type names are case-sensitive)."""
+    return isinstance(name, str) and name in KNOWN_FHIR_TYPE_NAMES

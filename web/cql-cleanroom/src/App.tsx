@@ -458,6 +458,19 @@ export default function App() {
   // see lib/canvas.ts). Kept in `viewDefs` so the store, the zip and every
   // reader keep their shape; the Views drawer lists its Views and Queries.
   const [viewDefs, setViewDefs] = useState<WorkspaceViewDefEntry[]>([]);
+  /**
+   * How many times the canvas entries were REPLACED wholesale (an example load, a workspace
+   * restore/zip import, a reset). It is the composer pane's DOCUMENT IDENTITY: the canvas entry id
+   * is the constant `vd_canvas` for every workspace, so keying the pane on it alone made a load a
+   * non-event and a pending draft from the previous document rendered inside the new one
+   * (REV-W-002 — the "loaded sample ran the previous sample's tab" class).
+   */
+  const [canvasLoadId, setCanvasLoadId] = useState(0);
+  /** Replace the canvas entries the way a LOAD does: the pane's document identity moves with it. */
+  const replaceViewDefs = useCallback((next: WorkspaceViewDefEntry[]) => {
+    setCanvasLoadId((n) => n + 1);
+    setViewDefs(next);
+  }, []);
   /** v8→v9: what the fold of the stored Views and Queries had to leave out (shown once, dismissible). */
   const [viewsNotice, setViewsNotice] = useState<{ at: number; text: string } | null>(null);
   /**
@@ -1345,7 +1358,7 @@ export default function App() {
           throw new Error("the example's Views and Queries are empty");
         }
         const canvasNow = blankCanvas();
-        setViewDefs([
+        replaceViewDefs([
           {
             ...canvasNow,
             name: doc.name || canvasNow.name,
@@ -1375,7 +1388,7 @@ export default function App() {
           taken.add(node.label);
           return node;
         });
-        setViewDefs([
+        replaceViewDefs([
           { ...canvasNow, resource: { ...(canvasNow.resource as object), nodes }, activeNode: nodes[nodes.length - 1]?.label },
         ]);
       }
@@ -1513,7 +1526,7 @@ export default function App() {
           setExpectedReports(ws.expectedReports);
         }
         if (ws?.viewDefs?.length) {
-          setViewDefs(ws.viewDefs);
+          replaceViewDefs(ws.viewDefs);
         }
         setViewsNotice(ws?.viewsNotice ?? null);
         setRetiredDocuments(ws?.retiredDocuments ?? []);
@@ -2832,7 +2845,7 @@ export default function App() {
         setActiveMeasureId(msrId);
       }
       setExpectedReports(state.expectedReports ?? {});
-      setViewDefs(state.viewDefs ?? []);
+      replaceViewDefs(state.viewDefs ?? []);
       // RV-R31-02: a zip exported after a fold carries its kept-aside documents.
       setRetiredDocuments(state.retiredDocuments ?? []);
       setParamValues(state.paramValues ?? {});
@@ -3135,7 +3148,7 @@ export default function App() {
                 `Views and Queries ${viewDefs.length + 1}`;
               const imported: WorkspaceViewDefEntry = { id, name, resource, kind: "sqlquery" as const };
               const folded = foldViewDefs([...viewDefs, imported]);
-              setViewDefs(folded.entries);
+              replaceViewDefs(folded.entries);
               // RV-R31-02: what the fold could not keep is kept aside, retrievable — and an
               // import never CLEARS an undismissed notice (RV-R31-06): it can only add to it.
               setRetiredDocuments((prev) => capRetiredDocuments([...prev, ...folded.retired]));
@@ -4930,7 +4943,7 @@ export default function App() {
                   // reset must seed it itself — otherwise the reset state
                   // is not the state a fresh restore produces.
                   ensuredViewForRef.current = "msr_0";
-                  setViewDefs([
+                  replaceViewDefs([
                     {
                       id: "vd_default",
                       name: "Views and Queries",
@@ -5537,6 +5550,7 @@ export default function App() {
               // composer pane is the only View/Query surface — the classic
               // View pane's output channels are gone with it.
               recalcMs={recalcSeconds * 1000}
+              composeLoadId={canvasLoadId}
               storedView={
                 hostTab?.kind === "view"
                   ? (viewDefs.find((v) => v.id === hostTab.resourceId) ?? null)

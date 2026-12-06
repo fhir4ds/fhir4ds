@@ -346,7 +346,10 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   - **A failure is loud and typed**: `ConceptTranslationError` names the operation, the endpoint and, when
     the server answered, its status and detail — including its own `Origin … is not allowed` refusal. The
     run stops with `compose_concept_translation_failed` naming the node and the table. Never a 0-fill.
-  - **An unmapped code is concept id `0`** (OMOP's "No matching concept") and is counted. The map node
+  - **An unmapped code is concept id `0`** (OMOP's "No matching concept") and is counted — but only when
+    the server ANSWERS "no correspondence" (`result: false`, an `unmatched`/`disjoint` match, or a 4xx it
+    labels `processing`); a failed answer fails the run and caches nothing (v0.0.28 QA-17-001, doctrine in
+    `web/viewing-room/AGENTS.md`). The map node
     ANTI-joins its seven FHIR-vocabulary anchors (`FHIR_VOCABULARY_ANCHORS`) against the translated rows so
     the anchors win and one code never answers twice — a duplicate map row fans out every dependent LEFT
     JOIN.
@@ -421,9 +424,21 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   - the worker's `reusable` rule is "the view's SQL does not read `__cleanroom_compose_reports`" — reports
     change without a session change, so a view over them must never be held;
   - the SIGNATURE the reducer computes per view is its SQL plus the signatures of every planned label its
-    SQL names (plan order is dependency order), so editing a ViewDefinition anywhere in the chain rebuilds
-    instead of answering stale rows (a stale hit is a wrong answer, never a speed-up);
+    SQL names, folded to a FIXPOINT (a plan is `relatedArtifact` pick order, NOT dependency order, so a
+    dependency can be planned after its reader — a single pass gave the reader an empty inherited
+    signature and the table stayed `reused` with the old shape's rows, QA-05B-001), so editing a
+    ViewDefinition anywhere in the chain rebuilds instead of answering stale rows (a stale hit is a wrong
+    answer, never a speed-up);
+  - a view whose SQL reads `concept_map_translations` folds in that table's IDENTITY — the worker's
+    resolution memo key, returned on every `ensure()` call including a memo hit — because the map is a
+    non-plan table that is re-materialised mid-session: without it a dependent table kept answering with
+    the previous map's concept ids (QA-05B-002). No identity (no `source` declared) means the view is not
+    held, and the run says so (`compose_session_table_unkeyed`);
   - `remote_session` (the dataset epoch) drops every held table — and the resolved concept map — together;
+  - the release pass for tables whose label the document dropped runs on a QUERY-target run only: a View
+    target plans one block and cannot say which of the composition's other labels are retired, so a
+    dropped node's table lingers until the next Query run. Nothing reads it in between (no stale answer),
+    which is why this is a cleanup gap and not a correctness one (QA-05B-003);
   - the run reports them (`envelope.session_tables` → one `compose-session-table-<label>` line under ③
     Execute: "Held drug_exposure__medication_request (1143 rows) as a session table — precomputed once in
     0.4 s; later runs of this session read the table"). A failure to hold stops the run with

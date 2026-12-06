@@ -203,4 +203,34 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
     refusal, which the app shows.
   - The samples' rows are unchanged (8 / 464 / 524); the concept ids now come from the translation, with the
     seven FHIR-vocabulary anchors covering gender, encounter class and condition category.
+  - **What `$translate` answers mean (v0.0.28 QA-13-001).** A `match` the map marks `unmatched` or
+    `disjoint` is NOT a concept id: R4 says `result` "can only be true if at least one returned match has
+    an equivalence which is not unmatched or disjoint". `conceptIdOf` skips those matches (so a real
+    match later in the same answer still wins) and honours a present `result: false`. The deny-list is
+    deliberate — an allow-list would drop `specializes`/`inexact`/`relatedto`, which ARE mappings. The
+    pinned server expresses "no correspondence" as `result: false` + no match, or as a 400 per entry;
+    `fhir4ds/sqlquery/tests/omop_translate.py` mirrors the same reading for the desktop gate.
+  - **A FAILED per-entry answer is a failure, never "no correspondence" (v0.0.28 QA-17-001).** Only an
+    ANSWER becomes a row: a 2xx that states something (`result`, a `match`), or a 4xx the server labels
+    `processing` (measured 2026-12-06: the pinned server's shape for a source SYSTEM no vocabulary covers,
+    e.g. administrative-gender; a refusal of the REQUEST is labelled `invalid`). A 5xx, a 429, any other
+    4xx, an unlabelled refusal, a missing entry and a 2xx with neither `result` nor `match` all THROW
+    `ConceptTranslationError` naming the code, status and the server's detail, and NOTHING is cached — the
+    defect was that one transient response became a cached all-zero map. No retry on purpose: nothing is
+    cached on that path, so the next run asks again. `readEntry` is the one place that decides.
+  - **`match.source` is checked when present (v0.0.28 QA-17-002).** A match a server attributes to
+    ANOTHER concept map (an uri/string source; `|version` and a trailing slash ignored) is skipped, and the
+    field stays optional. The pinned server puts the match's SOURCE CODING under the same part name as a
+    `valueCoding`, which names the code asked about — never read as a map.
+  - **The request's parameter names are the operation's** (QA-13-003): `url`, `system`, `code`,
+    `targetsystem` (lowercase), `conceptMapVersion` (only when `source.concept_map_version` is declared).
+    The server accepts any casing of `targetsystem`, but a strict one ignores an unknown name and answers
+    in another target system, which the client's own system filter would then read as concept id 0.
+  - **The map's VERSION cannot be pinned against the pinned server** (QA-13-002): measured 2026-12-06,
+    `conceptMapVersion` answers 400 per entry ("the implicit ConceptMap 'urn:medterm4ds:crosswalk' is
+    unversioned"), and so do `url|<version>` and the `conceptMap` parameter. Sending one would zero the
+    whole table, so `source.concept_map_version` is the opt-in: when a declaration sets it the version
+    rides the wire, and a batch in which EVERY entry was refused fails the run loudly instead of being
+    read as "nothing mapped". The server's `release` stays a cache-key + build-time `--check` binding
+    until the server can serve a versioned map.
 

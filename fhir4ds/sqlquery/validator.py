@@ -11,6 +11,7 @@ import re
 from typing import Iterable
 
 from .errors import SQLQueryValidationError, UnsupportedDialectError
+from ..viewdef.utils import fold_sql_identifier
 from .types import (
     SQLQUERY_LIBRARY_TYPE_CODE,
     SQLQUERY_PROFILE_CANONICALS,
@@ -83,15 +84,29 @@ def validate_sql_library(library: _SQLLibraryBase, *, strict: bool = True) -> li
 
     # Each label is the table name the SQL references, so two entries with one
     # label would silently replace each other's view (the last CREATE wins).
-    # Uniqueness is per Library; a nested SQLView is its own Library.
+    # Uniqueness is per Library; a nested SQLView is its own Library. The
+    # comparison is CASE-INSENSITIVE because the engine folds identifiers:
+    # labels 'Pats' and 'pats' are one relation, so accepting both left one of
+    # them answering the other's rows (v0.0.28 QA-09-001).
     seen: dict[str, int] = {}
     for i, ra in enumerate(library.related_artifact):
-        first = seen.setdefault(ra.label, i)
+        first = seen.setdefault(fold_sql_identifier(ra.label), i)
         if first != i:
+            previous = library.related_artifact[first].label
+            if previous == ra.label:
+                detail = (
+                    f"label {ra.label!r} appears at relatedArtifact[{first}] "
+                    f"and relatedArtifact[{i}]"
+                )
+            else:
+                detail = (
+                    f"labels {previous!r} (relatedArtifact[{first}]) and "
+                    f"{ra.label!r} (relatedArtifact[{i}]) differ only in case"
+                )
             violations.append(
-                f"relatedArtifact labels must be unique within a Library: "
-                f"label {ra.label!r} appears at relatedArtifact[{first}] "
-                f"and relatedArtifact[{i}]"
+                "relatedArtifact labels must be unique within a Library "
+                "(a label is a table name, and SQL identifiers are folded "
+                f"case-insensitively): {detail}"
             )
 
     # parameter forbidden on SQLView
@@ -101,13 +116,38 @@ def validate_sql_library(library: _SQLLibraryBase, *, strict: bool = True) -> li
         )
 
     if not is_sql_view:
-        # SQLQuery parameter shape: each must have name + type + use="in"
+        # SQLQuery parameter shape: each must have name + type + use="in".
+        # A parameter name is the DuckDB named-parameter token it is bound as,
+        # and DuckDB folds those case-insensitively: `p` and `P` are ONE token,
+        # so `SELECT $p, $P` takes a single value for both (v0.0.28 QA-09-002).
+        # Uniqueness is therefore case-insensitive, the same rule the labels
+        # above use.
+        declared_names: dict[str, int] = {}
         for i, param in enumerate(getattr(library, "parameter", []) or []):
             if not param.name or not SQL_NAME_PATTERN.fullmatch(param.name):
                 violations.append(
                     f"parameter[{i}].name {param.name!r} must satisfy sql-name "
                     f"^[A-Za-z][A-Za-z0-9_]*$ (it is bound as a DuckDB named "
                     f"parameter token)"
+                )
+            folded = fold_sql_identifier(param.name)
+            first = declared_names.setdefault(folded, i)
+            if first != i:
+                previous_name = library.parameter[first].name
+                if previous_name == param.name:
+                    detail = (
+                        f"{param.name!r} appears at parameter[{first}] and "
+                        f"parameter[{i}]"
+                    )
+                else:
+                    detail = (
+                        f"{previous_name!r} at parameter[{first}] and "
+                        f"{param.name!r} at parameter[{i}] differ only in case"
+                    )
+                violations.append(
+                    "parameter names must be unique within a Library (a name is "
+                    "a DuckDB named-parameter token, and the engine folds those "
+                    f"case-insensitively): {detail}"
                 )
             if not param.type:
                 violations.append(f"parameter[{i}].type must be non-empty")

@@ -35,6 +35,7 @@
  */
 
 import { computeKeys, type ComposeCache, type EngineMapRecord, type LintItem, type PlannedViewJson } from "./composeCache";
+import { sessionSignatures } from "./composeSqlRefs";
 import { CONCEPT_MAP_TABLE, readsConceptMap, type ConceptTranslationReport } from "./conceptMap";
 import type { ComposePlanner, FullPlan, PartsPlan, PlannerFailure } from "./composePython";
 
@@ -184,6 +185,34 @@ export function quoteIdentifier(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
+/**
+ * The plan's views in the order the engine can APPLY them (QA-06-004).
+ *
+ * `planViews` arrives in DOCUMENT order — a cached run rebuilds it block by block over
+ * `relatedArtifact`, and that is the order `plan_sqlquery_parts` answers in. But `CREATE OR REPLACE VIEW`
+ * binds its body immediately, so a view whose `joins[].view` target is declared AFTER it cannot be
+ * created in that order: the same two nodes, picked in the other order, raised `CatalogException: Table
+ * with name lk0 does not exist` and the document was unusable. The planner ranks each view by the order
+ * the document's own join edges require (`create_order`, a stable topological sort: a target before its
+ * consumer, unrelated nodes untouched), and this applies that rank.
+ *
+ * The sort is STABLE, so a node's views keep their block order and stay contiguous; a plan with no rank
+ * (a planner older than the field) keeps the order it answered in.
+ */
+function inCreationOrder(
+  views: Array<{ view: PlannedViewJson; blockKey: string | null }>,
+): Array<{ view: PlannedViewJson; blockKey: string | null }> {
+  if (!views.some(({ view }) => typeof view.create_order === "number")) return views;
+  return views
+    .map((entry, position) => ({ entry, position }))
+    .sort((a, b) => {
+      const left = typeof a.entry.view.create_order === "number" ? a.entry.view.create_order : a.position;
+      const right = typeof b.entry.view.create_order === "number" ? b.entry.view.create_order : b.position;
+      return left - right || a.position - b.position;
+    })
+    .map(({ entry }) => entry);
+}
+
 export interface ComposeStepsEnvelope {
   schema: 1;
   ok: boolean;
@@ -233,8 +262,9 @@ export interface SessionTableViewReport {
  * once per query.
  *
  * `signature` is what makes that safe: the view's own SQL plus the signatures of every planned label its
- * SQL names, in plan (dependency) order. An edited ViewDefinition or a new dataset (the app's session key)
- * changes it, so a stale table is never read — the app rebuilds instead.
+ * SQL names, folded to a fixpoint so the plan's ORDER cannot blind it (a dependency may be planned after
+ * its reader — QA-05B-001). An edited ViewDefinition or a new dataset (the app's session key) changes it,
+ * so a stale table is never read — the app rebuilds instead.
  */
 export interface SessionTablesInput {
   /** Whether this planned view may be held (the app's rule: session-stable inputs only). */
@@ -245,7 +275,12 @@ export interface SessionTablesInput {
     rows: number;
     ms?: number;
   }>;
-  /** The labels this session currently holds (a document that drops a node leaves no table behind). */
+  /**
+   * The labels this session currently holds. A Query-target run releases the ones this document no
+   * longer plans; a View-target run does not (it plans ONE block and cannot say which of the
+   * composition's other labels are retired), so such a table lingers until the next Query run — it is
+   * read by nothing in between, so no stale answer is served (QA-05B-003).
+   */
   held?: () => string[];
   /** Drop one held table. `true` when it was held and is now gone. */
   release?: (label: string) => Promise<boolean>;
@@ -260,8 +295,16 @@ export interface ConceptTranslationsInput {
    * Ensure `concept_map_translations` holds this dataset's translations. Resolves it when the session has
    * not, joins an in-flight resolution otherwise, and returns the report ONLY when THIS call resolved it —
    * the owner asked for the count once, not per node. A THROW is a typed failure of the run.
+   *
+   * `identity` is the content identity of the table the call guarantees: whatever the app's own memo key
+   * is (map endpoint, concept map, target system, release, dataset/code set, session). It must be present
+   * on every return, INCLUDING a memo hit that resolved nothing — a held table that reads the map is only
+   * current for the identity it was built for (QA-05B-002): the map is re-materialised mid-session when a
+   * declaration changes, and without the identity a dependent table kept serving the previous concept ids.
+   * `undefined` (or a missing hook) means the app cannot vouch for the table, and a view that reads it is
+   * not held.
    */
-  ensure: () => Promise<{ report?: ConceptTranslationReport } | undefined>;
+  ensure: () => Promise<{ report?: ConceptTranslationReport; identity?: string | null } | undefined>;
 }
 
 export type { ComposePlanner };
@@ -385,6 +428,8 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
 
   const keys = computeKeys(library, deps, tables, namespace);
   const entryLabels = entries.map((e) => String(e?.label));
+  /** The plan's row bound for a join-bearing view (QA-06-003); null when the plan carries none. */
+  let maxViewRows: number | null = null;
 
   const viewTarget = target.kind === "view" ? target : null;
   try {
@@ -402,6 +447,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         } else {
           const planned: PartsPlan = await planner.parts([viewTarget.index], artifacts);
           envelope.cache.planner_calls += 1;
+          maxViewRows = planned.max_view_rows ?? null;
           cache.putBlock(key, planned.views);
           block = cache.getBlock(key)!;
           envelope.cache.mode = "full";
@@ -415,6 +461,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         generate.regenerated = [label];
         const planned: PartsPlan = await planner.parts([viewTarget.index], artifacts);
         envelope.cache.planner_calls += 1;
+        maxViewRows = planned.max_view_rows ?? null;
         planViews = planned.views.map((view) => ({ view, blockKey: null }));
       }
       if (planViews.filter(({ view }) => view.label === label).length !== 1) {
@@ -431,10 +478,23 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         if (!cachedQuery) parts.push("query");
         planned = await planner.parts(parts, artifacts);
         envelope.cache.planner_calls += 1;
+        maxViewRows = planned.max_view_rows ?? null;
         // Group the fresh views per block (they arrive contiguous, in request order).
         const fresh = stale.map((i) => ({ key: keys.blockKeys[i], views: [] as PlannedViewJson[] }));
         const byIndex = new Map(stale.map((i, position) => [i, fresh[position]] as const));
-        for (const view of planned.views) byIndex.get(view.root_index)!.views.push(view);
+        for (const view of planned.views) {
+          // The part plan answers the blocks it was ASKED for (one block ends with each requested view).
+          // An answer for another block is a planner contract break, and it must be named as one: a
+          // non-null assertion here reported it as "Cannot read properties of undefined" (REV-W-005).
+          const block = byIndex.get(view.root_index);
+          if (!block) {
+            throw new Error(
+              `the planner's part plan returned a view for block ${String(view.root_index)}, which was not ` +
+                `requested (requested blocks: ${stale.join(", ")}; view "${String(view.label)}")`,
+            );
+          }
+          block.views.push(view);
+        }
         for (const block of fresh) cache.putBlock(block.key, block.views);
         if (!cachedQuery && planned.sql !== undefined) {
           cache.putQuery({ key: keys.queryKey, sql: planned.sql, lint: planned.lint ?? [] });
@@ -444,8 +504,14 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
         (cache.getBlock(key)?.views ?? []).map((view) => ({ view, blockKey: key })),
       );
       const query = cache.getQuery(keys.queryKey);
-      querySql = query!.sql;
-      queryLint = query!.lint;
+      if (!query) {
+        throw new Error(
+          `the planner's part plan did not answer the Query; the cache holds no statement for ` +
+            `${entryLabels.length} dependency label(s): ${entryLabels.join(", ")}`,
+        );
+      }
+      querySql = query.sql;
+      queryLint = query.lint;
       generate.reused = entryLabels.filter((_, i) => cachedBlocks[i] !== undefined);
       generate.regenerated = entryLabels.filter((_, i) => cachedBlocks[i] === undefined);
       generate.query_reused = cachedQuery !== undefined;
@@ -458,6 +524,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
       generate.regenerated = entryLabels;
       const full: FullPlan = await planner.full(artifacts);
       envelope.cache.planner_calls += 1;
+      maxViewRows = full.max_view_rows ?? null;
       planViews = full.views.map((view) => ({ view, blockKey: null }));
       querySql = full.sql;
       queryLint = full.lint;
@@ -470,6 +537,10 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     envelope.diagnostics.push(plannerDiag(failure.diagnostic, "the planner failed"));
     return envelope;
   }
+
+  // Apply order, not document order: a view whose join target is declared after it can only be created
+  // once that target exists (QA-06-004). Stable, so every node keeps its block order.
+  planViews = inCreationOrder(planViews);
 
   generate.status = "ok";
   generate.views = planViews.map(({ view }) => ({ label: view.label, resource: view.resource, create_sql: view.create_sql }));
@@ -493,10 +564,13 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   // to report the resolution ONCE — on the run that performed it (`envelope.translations`), never on the
   // runs that merely read the table afterwards.
   const translate = input.translations;
+  /** The content identity of `concept_map_translations` this run guarantees (QA-05B-002), or null. */
+  let translationIdentity: string | null = null;
   if (translate) {
     try {
       const resolved = await translate.ensure();
       if (resolved?.report) envelope.translations = resolved.report;
+      translationIdentity = resolved?.identity ?? null;
     } catch (err) {
       // Never silent, never a partial map: the run stops, naming the node that needs it and the operation.
       envelope.ok = false;
@@ -588,26 +662,84 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     [...cache.engineEntries()].filter(([l, record]) => l === label && record.compositionId === composition_id);
   /**
    * What a held session table's content depends on (owner, 2026-12-04): the view's own SQL plus, for
-   * every planned label its SQL NAMES, that label's signature. The plan is in dependency order, so a
-   * signature only ever folds in signatures already computed. An edited ViewDefinition anywhere in the
+   * every planned label its SQL NAMES, that label's signature. An edited ViewDefinition anywhere in the
    * chain changes the chain's signatures, so a held table is rebuilt instead of answering stale rows.
+   *
+   * The fold is a FIXPOINT, not a pass in plan order: a plan is in `relatedArtifact` (pick) order, so a
+   * dependency may be planned AFTER its reader, and a single pass gave that reader an empty inherited
+   * signature — the held table stayed `reused` with the previous shape's rows (QA-05B-001). Sorted
+   * inherited lists keep an entry reorder from invalidating tables that read the same things.
+   *
+   * "NAMES" is read from the SQL (identifiers, quoted or not, ignoring literals and comments) in
+   * `composeSqlRefs.ts`: matching only the quoted spelling made an unquoted `FROM person_source`
+   * invisible to the signature, so the table was reused with stale rows (REV-W-003).
+   *
+   * Computed on FIRST USE: only the session-table branch below consumes it, and an app that passes no
+   * `session_tables` hook (the viewing room) never pays for the document-wide fold (QA-04-001).
+   *
+   * A view whose SQL reads `concept_map_translations` also folds in the IDENTITY of that table — the key
+   * the app guarantees it under (`ConceptTranslationsInput.ensure`). The table is re-materialised
+   * mid-session when the map's release/code set changes, and it is not a plan label, so nothing else in
+   * the fold could see that: the dependent held table kept answering with the PREVIOUS map's concept ids
+   * (QA-05B-002). No identity means the app cannot vouch for the table, so the view is not held at all.
    */
-  const signatures = new Map<string, string>();
-  for (const { view } of planViews) {
-    const inherited = planViews
-      .filter((other) => other.view.label !== view.label && view.sql.includes(quoteIdentifier(other.view.label)))
-      .map((other) => signatures.get(other.view.label) ?? "");
-    signatures.set(view.label, `${view.sql}\u0000${inherited.join("\u0001")}`);
-  }
+  let signatures: Map<string, string> | null = null;
+  const signatureFor = (label: string, sql: string): string => {
+    if (signatures === null) {
+      signatures = sessionSignatures(planViews.map(({ view }) => ({ label: view.label, sql: view.sql })));
+    }
+    const base = signatures.get(label) ?? "";
+    return readsConceptMap(sql) && translationIdentity !== null ? `${base}\u0000concept-map:${translationIdentity}` : base;
+  };
   const sessionTables: SessionTableViewReport[] = [];
+  /**
+   * Refuse a view whose join multiplied it past the plan's bound (QA-06-003).
+   *
+   * A non-unique `joins[].view` key makes every row of the view match several target rows — correct
+   * relational semantics — and composing a few such views used to end in the engine's
+   * `OutOfMemoryException: Failed to allocate block`, which names no node, no join and no cause, after
+   * a minute of work. `CREATE VIEW` is lazy, so nothing bounds the product until something reads it;
+   * the planner therefore hands each JOIN-BEARING view a BOUNDED row count (it stops at the bound, so
+   * the check is cheap) and the bound itself, and the run stops here instead — with the view, its join
+   * targets, the rows it saw and the cap all named.
+   */
+  const assertRowBound = async (view: PlannedViewJson): Promise<void> => {
+    const limit = maxViewRows;
+    const targets = view.join_targets ?? [];
+    if (limit === null || targets.length === 0 || !view.row_count_sql) return;
+    const result = await engine.query(view.row_count_sql);
+    const seen = Number((result.rows[0] as Record<string, unknown> | undefined)?.["rows"] ?? 0);
+    if (seen <= limit) return;
+    throw new Error(
+      `"${view.label}" produced more than ${limit.toLocaleString()} rows (the check stops counting at ` +
+        `${(limit + 1).toLocaleString()}) after joining ${targets.map((target) => `"${target}"`).join(", ")}: ` +
+        `a join whose ON key is not unique multiplies every row of the view by the number of rows its ` +
+        `target holds for that key, and composing a few such views exhausts the engine instead of ` +
+        `answering. Make the join key unique, or raise the planner's max_view_rows if the multiplication ` +
+        `is what the view is for.`,
+    );
+  };
   for (const [position, { view, blockKey }] of planViews.entries()) {
     const createSql = view.create_sql;
     // A session-stable dependency is HELD as a table once (the app decides from its session key and
     // the signature) and read as a table by every later run — the expensive work of a deduplicated
     // concept map or a source View over the loaded data happens once per session, not once per query.
     const hold = input.session_tables;
-    const signature = signatures.get(view.label) ?? "";
-    if (hold && hold.reusable({ label: view.label, sql: view.sql, signature })) {
+    const readsMap = readsConceptMap(view.sql);
+    // A view over the concept map is only holdable when this run knows WHICH map it read: holding it
+    // under an identity we cannot name is exactly the stale-table answer QA-05B-002 measured.
+    const vouched = !readsMap || translationIdentity !== null;
+    if (hold && !vouched) {
+      envelope.diagnostics.push({
+        code: "compose_session_table_unkeyed",
+        severity: "warning",
+        message: `"${view.label}" reads ${CONCEPT_MAP_TABLE}, and this workspace declares no concept map for it, so it is rebuilt on every run instead of being held as a session table.`,
+      });
+    }
+    const reusable =
+      hold !== undefined && vouched && hold.reusable({ label: view.label, sql: view.sql, signature: signatureFor(view.label, view.sql) });
+    if (hold && reusable) {
+      const signature = signatureFor(view.label, view.sql);
       try {
         const held = await hold.hold({ label: view.label, sql: view.sql, signature });
         const columns = await engine.probeColumns(view.columns_sql);
@@ -669,6 +801,7 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     }
     try {
       await engine.exec(createSql);
+      await assertRowBound(view);
       const columns = await engine.probeColumns(view.columns_sql);
       cache.engineSet(view.label, { blockKey, compositionId: composition_id, dropSql: view.drop_sql, createSql });
       create.created.push({ label: view.label, columns });

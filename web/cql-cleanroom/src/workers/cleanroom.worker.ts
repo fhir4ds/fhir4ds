@@ -29,8 +29,12 @@ import type {
 import { readMeasureReportsRequest, type ComposeConceptsInput, type MeasureReportsRequest } from "../lib/protocol";
 import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
 import { md5Text } from "../../../shared/compose/md5";
+import { cappedStatement } from "../../../shared/compose/rowCap";
 import {
   CONCEPT_MAP_TABLE,
+  ConceptTranslationError,
+  conceptTranslationInputProblem,
+  conceptTranslationMemoKey,
   conceptTranslationStatements,
   resolveConceptTranslations,
   type ComposeConceptSource,
@@ -783,7 +787,7 @@ const composeEngine: ComposeEngine = {
     // example's concept-map node (3.3 million rows) is larger than V8 can hold — the worker failed with
     // "Invalid string length" before the app could cap anything. ONE row past the cap is fetched so the
     // app can still tell "exactly the cap" from "more than the cap" and say which it is.
-    const capped = `SELECT * FROM (\n${sql.trim().replace(/;\s*$/, "")}\n) AS _compose_capped LIMIT ${NODE_ROW_CAP + 1}`;
+    const capped = cappedStatement(sql, NODE_ROW_CAP + 1);
     const result = (await runSqlOnDuckDBRaw(capped)) as {
       schema: { fields: Array<{ name: string }> };
       toArray: () => Promise<Array<Record<string, unknown>>>;
@@ -905,6 +909,11 @@ async function countHeldTable(label: string): Promise<number> {
  *
  * A failure to translate is a THROW — the run stops naming the node and the operation. A partial map is
  * never written: every statement (drop, create, inserts) runs only after the whole code set resolved.
+ *
+ * Every return carries `identity` (this resolution's memo key) EVEN when it resolved nothing: a held
+ * session table that reads `concept_map_translations` folds it into its reuse signature, because the
+ * table is re-materialised mid-session and is not a plan label — without the identity a dependent table
+ * kept answering with the previous map's concept ids (QA-05B-002).
  */
 async function ensureConceptTranslations(input: {
   source: ComposeConceptSource;
@@ -912,17 +921,17 @@ async function ensureConceptTranslations(input: {
   datasetKey: string;
   session: string | null;
   progress?: (progress: { done: number; total: number }) => void;
-}): Promise<{ report?: ConceptTranslationReport } | undefined> {
-  const key = md5Text(
-    `${input.session ?? ""}|${input.datasetKey}|${input.source.endpoint}|${input.source.release}|` +
-      input.codes.map((code) => `${code.system}|${code.code}`).join("\n"),
-  );
-  if (conceptTranslations?.key === key) return undefined;
+}): Promise<{ report?: ConceptTranslationReport; identity: string } | undefined> {
+  // The memo short-circuits before the Cache API, so it carries everything the cache key carries
+  // (map, target system, release, dataset, code set) plus this session — a re-pointed `source` is a
+  // different answer (REV-W-001).
+  const key = md5Text(conceptTranslationMemoKey(input.source, input.datasetKey, input.codes, input.session));
+  if (conceptTranslations?.key === key) return { identity: key };
   if (conceptTranslationsInflight?.key === key) {
     await conceptTranslationsInflight.promise;
-    return undefined;
+    return { identity: key };
   }
-  const promise = (async (): Promise<{ report?: ConceptTranslationReport }> => {
+  const promise = (async (): Promise<{ report?: ConceptTranslationReport; identity: string }> => {
     await initDuckDB();
     const resolved = await resolveConceptTranslations(input.source, input.codes, input.datasetKey, {
       onProgress: (done, total) => input.progress?.({ done, total }),
@@ -933,7 +942,7 @@ async function ensureConceptTranslations(input: {
       await runSqlOnDuckDBRaw(statement);
     }
     conceptTranslations = { key, report: resolved.report };
-    return { report: resolved.report };
+    return { report: resolved.report, identity: key };
   })();
   conceptTranslationsInflight = { key, promise };
   try {
@@ -1066,14 +1075,19 @@ async function composeAndRun(
     // did it already), and a failure stops the run naming the node and the operation.
     translations: doc.source
       ? {
-          ensure: () =>
-            ensureConceptTranslations({
+          ensure: () => {
+            // A run with no concept input cannot materialise the map: refuse it (naming the missing input)
+            // instead of building an empty table and answering 0 rows (REV-W-006).
+            const problem = conceptTranslationInputProblem(doc.source, concepts);
+            if (problem) throw new ConceptTranslationError(doc.source!.concept_map, problem);
+            return ensureConceptTranslations({
               source: doc.source!,
-              codes: concepts?.codes ?? [],
-              datasetKey: concepts?.dataset_key ?? "",
+              codes: concepts!.codes,
+              datasetKey: concepts!.dataset_key,
               session: remoteSession,
               progress: (p) => reportProgress?.(`Translating concepts · ${p.done} of ${p.total}`),
-            }),
+            });
+          },
         }
       : undefined,
     // The session-stable dependencies (a source View over the loaded data, the deduplicated concept map)

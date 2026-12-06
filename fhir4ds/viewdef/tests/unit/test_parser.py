@@ -2940,3 +2940,37 @@ class TestDeepNestingRecursionSafety:
     def test_moderate_nesting_still_parses(self):
         vd = parse_view_definition(self._deep_view(50))
         assert vd.resource == "Patient"
+
+
+class TestValidateAcceptsEveryParserInput:
+    """`validate_view_definition` takes what `parse_view_definition` takes (QA-10-005).
+
+    The two are siblings — a consumer parses a document and then validates it —
+    so passing the parser's own accepted input (a dict, or the JSON string) to
+    the validator used to leak `AttributeError: 'dict' object has no attribute
+    'resourceType'`, which is neither a warning (its documented behaviour) nor
+    a typed `SQLOnFHIRError`.
+    """
+
+    VD = {
+        "resource": "Patient",
+        "url": "http://example.org/ViewDefinition/Patient|extra",
+        "select": [{"column": [{"path": "id", "name": "id"}]}],
+    }
+
+    @pytest.mark.parametrize("shape", ["dict", "json"])
+    def test_a_dict_and_a_json_string_validate_like_the_parsed_object(self, shape):
+        payload = self.VD if shape == "dict" else json.dumps(self.VD)
+        parsed = parse_view_definition(payload)
+        assert validate_view_definition(payload) == validate_view_definition(parsed)
+
+    @pytest.mark.parametrize("shape", ["dict", "json"])
+    def test_an_unparseable_document_raises_the_parser_error(self, shape):
+        broken = {"resource": "Patient", "select": []}  # select minItems 1
+        payload = broken if shape == "dict" else json.dumps(broken)
+        with pytest.raises(ParseError):
+            validate_view_definition(payload)
+
+    def test_a_valid_document_yields_no_warnings(self):
+        vd = {"resource": "Patient", "select": [{"column": [{"path": "id", "name": "id"}]}]}
+        assert validate_view_definition(vd) == []

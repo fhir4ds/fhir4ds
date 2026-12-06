@@ -44,7 +44,8 @@
  * `migrateComposeDocument`.
  */
 
-import { conceptSourceProblem, readsConceptMap, type ComposeConceptSource } from "./conceptMap";
+import { CONCEPT_MAP_TABLE, conceptSourceProblem, readsConceptMap, type ComposeConceptSource } from "./conceptMap";
+import { SQL_NAME, sqlNameKey } from "./sqlName";
 
 /**
  * Which resources a node reads. An app with ONE staged table (the viewing
@@ -145,8 +146,12 @@ export const RESOURCE_PREFIX = {
   library: "https://example.org/SQL/",
 } as const;
 
-/** The spec's sql-name (SOF-SQ-01): the rule the composer enforces at the label input. */
-export const SQL_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+/**
+ * The spec's sql-name (SOF-SQ-01) and the key an identifier folds to once the
+ * engine resolves it — one rule, defined in `sqlName.ts`, re-exported here
+ * because this module is the composer's public surface for it.
+ */
+export { SQL_NAME, sqlNameKey } from "./sqlName";
 
 export function isQueryNode(node: ComposeNode): node is ComposeQueryNode {
   return node.kind === "query";
@@ -202,6 +207,9 @@ function nodeAt(index: number, node: ComposeNode): string {
  * `dependsOn` is left to the Python planner's typed answer (INV-1).
  */
 export function validateComposeDocument(doc: ComposeDocument): string | null {
+  // Labels are keyed by `sqlNameKey`: the engine folds identifiers, so `Pats`
+  // and `pats` are ONE table and two editors would write the same one
+  // (QA-09-001).
   const owner = new Map<string, number>();
   const canonicalOwner = new Map<string, number>();
   for (const [i, node] of doc.nodes.entries()) {
@@ -212,11 +220,14 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
     if (typeof node.resource !== "string" || node.resource.trim() === "") {
       return `${at}.resource must be a non-empty canonical URL identifying the node.`;
     }
-    const twin = owner.get(node.label);
+    const twin = owner.get(sqlNameKey(node.label));
     if (twin !== undefined) {
-      return `${nodeAt(twin, doc.nodes[twin])} and ${at} share the label "${node.label}"; each View and Query needs its own (a label is a table name, and two editors would write one table).`;
+      const declared = doc.nodes[twin].label;
+      return declared === node.label
+        ? `${nodeAt(twin, doc.nodes[twin])} and ${at} share the label "${node.label}"; each View and Query needs its own (a label is a table name, and two editors would write one table).`
+        : `${nodeAt(twin, doc.nodes[twin])} ("${declared}") and ${at} ("${node.label}") differ only in case; a label is a table name and SQL resolves identifiers case-insensitively, so both would write the same table.`;
     }
-    owner.set(node.label, i);
+    owner.set(sqlNameKey(node.label), i);
     // The canonical is the identity for everything downstream: the Library's
     // depends-on names it and the dependency map is keyed by, so two nodes
     // under one canonical would keep only the last one's definition.
@@ -242,6 +253,20 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
   if (doc.source !== undefined) {
     const problem = conceptSourceDocProblem(doc.source, doc);
     if (problem) return problem;
+    return null;
+  }
+  // The MIRROR of REV-W-006 (v0.0.28 QA-13-004): a Query whose SQL reads the derived table needs the
+  // declaration that says WHERE its rows come from. Without `source` the table is never materialised
+  // (StepInput.translations is wired only when the document declares one), so the run died on DuckDB's
+  // own "Table with name concept_map_translations does not exist" instead of naming the missing
+  // declaration — the same 0-rows-from-a-missing-input class the other direction refuses.
+  for (const [i, node] of doc.nodes.entries()) {
+    if (node.kind !== "query" || typeof node.sql !== "string" || !readsConceptMap(node.sql)) continue;
+    return (
+      `${nodeAt(i, node)} reads ${CONCEPT_MAP_TABLE}, but this workspace declares no \`source\` for the ` +
+      `concept map, so the table is never materialised. Declare the terminology server, the map and its ` +
+      `target system: the map is translated for the loaded data before any SQL reads it.`
+    );
   }
   return null;
 }
@@ -256,9 +281,12 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
 export function composeRenameProblem(doc: ComposeDocument, index: number, label: unknown): string | null {
   const own = composeLabelProblem(label);
   if (own) return own;
-  return doc.nodes.some((other, j) => j !== index && other.label === label)
+  const key = sqlNameKey(String(label));
+  const twin = doc.nodes.find((other, j) => j !== index && sqlNameKey(other.label) === key);
+  if (!twin) return null;
+  return twin.label === label
     ? `Another View or Query is already called "${String(label)}" — each needs its own label (a label is a table name).`
-    : null;
+    : `Another View or Query is called "${twin.label}", which differs only in case — a label is a table name and SQL resolves identifiers case-insensitively, so both would write the same table.`;
 }
 
 /**
@@ -274,7 +302,9 @@ export function renameComposeNode(doc: ComposeDocument, node: ComposeNode, label
   node.label = label;
   node.resource = resourceForLabel(node, label);
   for (const other of doc.nodes) {
-    if (other !== node && isQueryNode(other)) other.dependsOn = other.dependsOn.map((l) => (l === before ? label : l));
+    if (other !== node && isQueryNode(other)) {
+      other.dependsOn = other.dependsOn.map((l) => (sqlNameKey(l) === sqlNameKey(before) ? label : l));
+    }
   }
 }
 
@@ -286,7 +316,10 @@ export function renameComposeNode(doc: ComposeDocument, node: ComposeNode, label
 export function composeRemoveProblem(doc: ComposeDocument, index: number): string | null {
   const node = doc.nodes[index];
   if (!node) return `nodes[${index}] does not exist`;
-  const dependents = doc.nodes.filter((other): other is ComposeQueryNode => isQueryNode(other) && other.dependsOn.includes(node.label));
+  const dependents = doc.nodes.filter(
+    (other): other is ComposeQueryNode =>
+      isQueryNode(other) && other.dependsOn.some((l) => sqlNameKey(l) === sqlNameKey(node.label)),
+  );
   if (dependents.length === 0) return null;
   const names = dependents.map((d) => `Query "${d.label}"`).join(", ");
   const verb = dependents.length === 1 ? "depends on" : "depend on";
@@ -313,7 +346,8 @@ export function composeName(doc: { name: string }): string {
 
 /** `label`, or `label_2`, `label_3`… when `taken` already holds it — a sql-name by construction. */
 function uniqueLabel(label: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(label)) return label;
+  const takenKeys = new Set([...taken].map(sqlNameKey));
+  if (!takenKeys.has(sqlNameKey(label))) return label;
   for (let n = 2; ; n += 1) {
     const candidate = `${label}_${n}`;
     if (!taken.has(candidate)) return candidate;

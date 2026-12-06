@@ -146,7 +146,7 @@ export function useBootProgress(skip = false): BootState {
           phase: "ready",
           wheelVersion: msg.wheelVersion,
           bootMs: msg.bootMs,
-          compose: msg.capabilities?.compose ?? { ok: false, reason: "the boot response carried no compose capability" },
+          compose: msg.capabilities?.compose ?? { ok: false, reason: "This page is running an older build of the app: reload to load the current one and the Views and Queries will appear." },
         });
       } else {
         setState({ phase: "error", error: msg.error ?? "unknown boot failure" });

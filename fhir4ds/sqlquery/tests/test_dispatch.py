@@ -152,7 +152,7 @@ class TestRunSqlRouting:
         # The composition map keys tables by their manifest stem (plus a
         # reserved __join_targets__ entry); the view name comes from the
         # ViewDefinition's `name`.
-        assert created["names"] == 'test_schema."names"'
+        assert created["names"] == '"test_schema"."names"'
         assert con.execute(
             'SELECT patient_id FROM test_schema."names"').fetchall() == [("p1",)]
 
@@ -169,7 +169,9 @@ class TestRunSqlRouting:
             run_sql(con, tmp_path / "lib.sql")
 
     def test_bad_type_rejected(self, con):
-        with pytest.raises(TypeError):
+        # SQLDispatchError (a SQLError) — the documented class for "the artifact
+        # is not routable"; a bare TypeError was the one shape outside it.
+        with pytest.raises(SQLDispatchError, match="must be a SQLQuery"):
             run_sql(con, 42)
 
 
@@ -249,3 +251,35 @@ class TestLintSqlBody:
     def test_empty_and_non_string_inputs(self):
         assert lint_sql_body("") == []
         assert lint_sql_body("   ") == []
+
+
+class TestRunSqlErrorTaxonomyIsDocumentedTruth:
+    """`run_sql`'s Raises section says exactly what each route raises (QA-10-003).
+
+    It promised ``SQLError`` subclasses for anything the implementation raised;
+    the ViewDefinition route raises ``viewdef.ParseError`` (a
+    ``SQLOnFHIRError``/``ValueError``), so a caller writing ``except SQLError``
+    did not catch a refused ViewDefinition. The documentation now states the
+    per-route family and this test pins the two facts it rests on.
+    """
+
+    def test_a_refused_view_definition_is_a_sqlonfhir_error_valueerror_not_sqlerror(self, duckdb_con):
+        from ...viewdef.errors import SQLOnFHIRError
+
+        with pytest.raises(SQLOnFHIRError) as excinfo:
+            run_sql(duckdb_con, {"resource": "Patient", "select": []})
+
+        assert isinstance(excinfo.value, ValueError)
+        assert not isinstance(excinfo.value, SQLError)
+        # The typed class survives the seam, which is why it is not wrapped.
+        assert type(excinfo.value).__name__ == "ParseError"
+
+    def test_an_unroutable_shape_is_a_dispatch_error_on_both_bases(self, duckdb_con):
+        from ...viewdef.errors import SQLOnFHIRError
+
+        with pytest.raises(SQLDispatchError) as excinfo:
+            run_sql(duckdb_con, 42)
+
+        assert isinstance(excinfo.value, SQLError)
+        assert isinstance(excinfo.value, SQLOnFHIRError)
+        assert isinstance(excinfo.value, ValueError)

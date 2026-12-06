@@ -31,6 +31,22 @@ export interface PlannedViewJson {
   create_sql: string;
   drop_sql: string;
   columns_sql: string;
+  /**
+   * The view's rank in the DOCUMENT's creation order (QA-06-004). `views` are answered in
+   * declaration (`relatedArtifact`) order — that is the order a per-block cache and
+   * `plan_sqlquery_parts` speak — while a `CREATE OR REPLACE VIEW` binds its body immediately, so a view
+   * that joins a later-declared sibling can only be created after it. The rank is the order to APPLY in;
+   * a plan whose declaration order already works ranks 0..n-1 in place.
+   */
+  create_order?: number;
+  /** The `joins[].view` references this view declares: what a join can multiply its rows by. */
+  join_targets?: string[];
+  /**
+   * A BOUNDED row count for a join-bearing view (QA-06-003): its rows up to the plan's
+   * `max_view_rows + 1`, so an over-cap view is named here instead of surfacing as the engine's
+   * `Failed to allocate block` when something finally reads it. Absent/null for a view without `joins`.
+   */
+  row_count_sql?: string | null;
 }
 
 export interface LintItem {

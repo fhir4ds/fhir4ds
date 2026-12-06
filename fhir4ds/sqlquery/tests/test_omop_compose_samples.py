@@ -222,18 +222,109 @@ def test_the_composition_answers_the_pinned_rows_and_populates_concept_ids(slug:
         f"{slug}: {len(rows)} rows / {len(columns)} columns | translated {report['translated']} of "
         f"{report['codes']} codes ({report['unmapped']} unmapped)"
     )
-    # A concept-id column is not all zeros when the data's codes were translated: at least one row carries a
-    # real OMOP concept id, and the sampled columns the owner asked about are among them.
-    for index in concept_columns:
-        values = {row[index] for row in rows}
-        if columns[index] in ("condition_status_concept_id", "visit_type_concept_id", "drug_type_concept_id"):
-            continue  # type/status columns come from the View's own constants or are not mapped at all
-        if report["translated"] == 0:
-            continue
-        print(f"  {columns[index]}: {sorted(values)[:4]}")
+    _assert_concept_ids_populated(slug, columns, rows, report, document)
     # The map node itself answers the data's codes plus the anchors, and nothing is duplicated per code.
     map_rows = con.execute(f'SELECT source_system, concept_code, count(*) FROM "{SERVER_TABLE}" GROUP BY 1, 2 HAVING count(*) > 1').fetchall()
     assert map_rows == [], f"the map answers twice for {map_rows}"
+
+
+# The concept column each sample exists to populate: the patient's gender, the visit's class, the drug.
+# Keeping the list explicit is what makes the name's promise ("populates concept ids") assertable.
+PRIMARY_CONCEPT_COLUMN = {
+    "omop-person-sqlquery": "gender_concept_id",
+    "omop-encounters": "visit_concept_id",
+    "omop-drug-exposure-sqlquery": "drug_concept_id",
+}
+# Constants the map Query hardcodes (gender, encounter class, condition category). A value from this set
+# proves the anchors ran, NOT that the server's translations reached the answer.
+_ANCHOR_ROW = re.compile(r"\(\s*'[^']*'\s*,\s*'[^']*'\s*,\s*'[^']*'\s*,\s*'(\d+)'\s*\)")
+# Type/status columns come from the View's own constants; they are checked for presence, not for a
+# translation (they are never asked of the server). Never widen this carve-out without the same evidence.
+CONSTANT_CONCEPT_COLUMNS = ("condition_status_concept_id", "visit_type_concept_id", "drug_type_concept_id")
+
+
+def _concept_id(value: Any) -> int:
+    """A concept id as an int; NULL/'' read as 0 (unmapped), never raising."""
+    if value is None or value == "":
+        return 0
+    return int(value)
+
+
+def _anchor_concept_ids(document: Dict[str, Any]) -> set[int]:
+    """The concept ids the map Query hardcodes, read from its own SQL (one source of truth)."""
+    node = next(n for n in document["nodes"] if n["label"] == SERVER_TABLE)
+    return {int(m.group(1)) for m in _ANCHOR_ROW.finditer(node["sql"])}
+
+
+def _assert_concept_ids_populated(
+    slug: str, columns: List[str], rows: List[tuple], report: Dict[str, Any], document: Dict[str, Any]
+) -> None:
+    """The name's promise: no concept id is 0 by accident.
+
+    Two facts, both about the JOIN to ``concept_map_translations`` being live:
+    (i) the sample's primary concept column carries real ids on every run
+    (the anchors alone suffice, so this is independent of the server), and
+    (ii) when the server translated something, at least one primary value is
+    NOT an anchor - i.e. a server row reached the answer instead of the anchors
+    papering over a dropped join.
+    """
+    primary = PRIMARY_CONCEPT_COLUMN[slug]
+    assert primary in columns, f"{slug}: {primary} is gone from {columns}"
+    index = columns.index(primary)
+    values = {_concept_id(row[index]) for row in rows}
+    assert values - {0}, f"{slug}: {primary} is 0 on every row (the concept-map join is not live): {sorted(values)}"
+
+    anchors = _anchor_concept_ids(document)
+    assert anchors, f"{slug}: the map Query carries no anchors; the anchor check would be vacuous"
+    if report["translated"] > 0:
+        translated = values - {0} - anchors
+        assert translated, (
+            f"{slug}: the server translated {report['translated']} of {report['codes']} codes but no "
+            f"{primary} carries a translated id - every non-zero value is an anchor {sorted(anchors)} "
+            f"(values: {sorted(values)})"
+        )
+
+    for column in CONSTANT_CONCEPT_COLUMNS:
+        if column not in columns:
+            continue
+        constant = {_concept_id(row[columns.index(column)]) for row in rows}
+        assert constant - {0}, f"{slug}: {column} is 0 on every row; its View constant is missing"
+
+
+def test_the_concept_id_check_fires_on_the_failures_it_exists_for():
+    """The guard above is only worth the failure it catches (REV-P-001).
+
+    Before the fix the concept-id loop only PRINTED its values, so this module
+    passed with every concept id at 0 - a dropped ``concept_map_translations``
+    join or a translation that inserted the "0" sentinel was invisible. These
+    two mutations ARE that defect, and ``_assert_concept_ids_populated`` must
+    reject both.
+    """
+    slug = "omop-drug-exposure-sqlquery"
+    document = json.loads((SAMPLES / slug / "compose.json").read_text(encoding="utf-8"))
+    columns = ["drug_concept_id", "drug_type_concept_id"]
+    anchors = _anchor_concept_ids(document)
+    assert 8507 in anchors and 8532 in anchors, anchors  # gender anchors are read from the map's SQL
+
+    # (a) every id 0 (the join/translation collapsed).
+    zeros = [(0, 38000177), (0, 38000177)]
+    with pytest.raises(AssertionError, match="is 0 on every row"):
+        _assert_concept_ids_populated(slug, columns, zeros, {"translated": 0, "codes": 52}, document)
+
+    # (b) the anchors answer but the server's rows never arrive.
+    only_anchors = [(8507, 38000177), (8532, 38000177)]
+    with pytest.raises(AssertionError, match="carries a translated id"):
+        _assert_concept_ids_populated(slug, columns, only_anchors, {"translated": 50, "codes": 52}, document)
+
+    # The same rows are accepted once a translated id is present...
+    _assert_concept_ids_populated(slug, columns, [(724906, 38000177), (0, 38000177)], {"translated": 50, "codes": 52}, document)
+    # ...and all-anchor rows are legitimate when the server translated nothing (the person/visit samples).
+    _assert_concept_ids_populated(slug, columns, only_anchors, {"translated": 0, "codes": 52}, document)
+
+    # (c) a type/status constant that vanished is caught too, not waved through by the carve-out.
+    with pytest.raises(AssertionError, match="drug_type_concept_id is 0 on every row"):
+        _assert_concept_ids_populated(slug, columns, [(724906, 0)], {"translated": 50, "codes": 52}, document)
+
 
 
 def _concept_id_disagreements(*_: object) -> List[tuple]:

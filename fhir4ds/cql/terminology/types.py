@@ -37,6 +37,51 @@ class CodeRef:
     display: Optional[str] = None
 
 
+#: The match-grade vocabulary medterm4ds EMITS into search results and into the
+#: ``match-grade`` sub-extension of an auto-coded Coding. Authoritative order is
+#: medterm4ds's ``services/extraction.py::_GRADE_ORDER`` — ``certain`` and
+#: ``exact`` are equally strong (rank 0), then ``probable``, ``possible``,
+#: ``broader``. Consumers filtering results by grade should use
+#: :data:`MATCH_GRADE_RANK` (or :data:`MATCH_GRADE_ALIASES`) rather than a
+#: hard-coded name list, so no emitted grade is silently dropped.
+MATCH_GRADES: tuple[str, ...] = ("certain", "exact", "probable", "possible", "broader")
+
+#: Rank of every EMITTED grade (lower = stronger, per medterm4ds).
+MATCH_GRADE_RANK: dict[str, int] = {
+    "certain": 0,
+    "exact": 0,
+    "probable": 1,
+    "possible": 2,
+    "broader": 3,
+}
+
+#: Legacy grade spellings accepted on READ (pre-medterm4ds-0.0.9 cache rows and
+#: older fhir4ds adapters) mapped to the emitted grade they rank as. No in-tree
+#: producer emits these; ``ambiguous`` is additionally the unranked sentinel
+#: below.
+MATCH_GRADE_ALIASES: dict[str, str] = {
+    "ambiguous": "possible",
+    "no-match": "broader",
+}
+
+#: Grade reported when an endpoint supplies none — "unranked", deliberately not
+#: one of :data:`MATCH_GRADES` (it is also the legacy alias of ``possible``).
+UNRANKED_MATCH_GRADE = "ambiguous"
+
+
+def match_grade_rank(grade: str | None, default: int = 3) -> int:
+    """Rank a match grade for threshold filtering (lower = stronger).
+
+    Accepts every emitted grade plus the legacy aliases. An unknown or missing
+    grade ranks as ``default`` (the weakest grade) — callers filtering on a
+    threshold keep the value rather than discarding an unrecognised bucket.
+    """
+    if not grade:
+        return default
+    canonical = MATCH_GRADE_ALIASES.get(grade, grade)
+    return MATCH_GRADE_RANK.get(canonical, default)
+
+
 @dataclass(frozen=True)
 class SearchResult(CodeRef):
     """A ranked terminology-discovery result.
@@ -49,8 +94,16 @@ class SearchResult(CodeRef):
     Attributes:
         score: Relevance score from the underlying ranking engine.
             Higher is more relevant.
-        match_grade: Coarse-grained match bucket. One of ``"certain"``,
-            ``"probable"``, ``"ambiguous"``, or ``"no-match"``.
+        match_grade: Coarse-grained match bucket, one of
+            :data:`MATCH_GRADES` — ``"certain"``, ``"exact"``, ``"probable"``,
+            ``"possible"`` or ``"broader"`` (medterm4ds's own grade
+            vocabulary, ranked by :data:`MATCH_GRADE_RANK`). A grade is
+            whatever the endpoint reported; when an endpoint reports none,
+            adapters fall back to :data:`UNRANKED_MATCH_GRADE`
+            (``"ambiguous"``), which is NOT an emitted grade. Consumers that
+            filter on a grade should compare through
+            :func:`match_grade_rank` / :data:`MATCH_GRADE_ALIASES` so the two
+            legacy spellings keep working.
         search_mode: Ranking strategy used. One of ``"lexical"``,
             ``"hybrid"``, or ``"semantic"``.
         index_version: Optional version tag of the underlying terminology
@@ -58,7 +111,7 @@ class SearchResult(CodeRef):
     """
 
     score: float = 0.0
-    match_grade: str = "ambiguous"
+    match_grade: str = UNRANKED_MATCH_GRADE
     search_mode: str = "hybrid"
     index_version: Optional[str] = None
 

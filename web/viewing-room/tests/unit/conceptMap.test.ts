@@ -6,6 +6,9 @@
  * cheaply: the collection rule, the batching, the cache key (and what invalidates it), and the failure
  * paths. The transport is injected, so nothing here needs a network.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   ATHENA_CONCEPT_MAP,
@@ -18,6 +21,8 @@ import {
   collectConceptCodes,
   conceptCodeSetHash,
   conceptTranslationCacheKey,
+  conceptTranslationInputProblem,
+  conceptTranslationMemoKey,
   conceptTranslationStatements,
   datasetIdentityOf,
   readsConceptMap,
@@ -30,6 +35,9 @@ import {
   type ComposeConceptSource,
   type ConceptCode,
 } from "../../../shared/compose/conceptMap";
+
+const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const read = (rel: string) => readFileSync(rel, "utf8");
 
 const SOURCE: ComposeConceptSource = {
   endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
@@ -50,9 +58,16 @@ function translateAnswer(codes: readonly ConceptCode[], mapped: Record<string, s
     entry: codes.map((code) => {
       const concept = mapped[code.code];
       if (concept === undefined) {
+        // The pinned server's ordinary "no correspondence" answer (measured 2026-12-06): 200 + `result: false`.
         return {
-          response: { status: "400", outcome: { issue: [{ diagnostics: `no correspondence for ${code.code}` }] } },
-          resource: { resourceType: "OperationOutcome", issue: [] },
+          response: { status: "200" },
+          resource: {
+            resourceType: "Parameters",
+            parameter: [
+              { name: "result", valueBoolean: false },
+              { name: "message", valueString: "0 matches found" },
+            ],
+          },
         };
       }
       return {
@@ -306,5 +321,600 @@ describe("the statements and the node", () => {
     expect(readsConceptMap(`SELECT * FROM "concept_map_translations"`)).toBe(true);
     // A node that reads the MAP node is not a reader of the table itself (it depends on that node).
     expect(readsConceptMap(`SELECT * FROM "athena_concept_map"`)).toBe(false);
+  });
+});
+
+/**
+ * REV-W-001: the in-session memo decides "already materialised" BEFORE the Cache API is consulted, so it
+ * must carry everything the cache key carries. Re-pointing a workspace's `source` mid-session (another
+ * concept map or another target vocabulary) used to keep the old map's concept ids for the rest of the
+ * session - stale rows, no request, no notice.
+ */
+describe("the in-session memo key", () => {
+  const CODES: ConceptCode[] = [
+    { system: "http://snomed.info/sct", code: "170935008" },
+    { system: "http://loinc.org", code: "8480-6" },
+  ];
+
+  it("changes when the concept MAP or the TARGET SYSTEM changes, which the old key ignored", () => {
+    const base = conceptTranslationMemoKey(SOURCE, "dataset-1", CODES);
+    expect(conceptTranslationMemoKey({ ...SOURCE, concept_map: "https://example.org/ConceptMap/other" }, "dataset-1", CODES)).not.toBe(base);
+    expect(conceptTranslationMemoKey({ ...SOURCE, target_system: "http://example.org/other-vocab" }, "dataset-1", CODES)).not.toBe(base);
+  });
+
+  it("changes with the endpoint, the release, the dataset identity and the code set", () => {
+    const base = conceptTranslationMemoKey(SOURCE, "dataset-1", CODES);
+    expect(conceptTranslationMemoKey({ ...SOURCE, endpoint: "https://other.example.org" }, "dataset-1", CODES)).not.toBe(base);
+    expect(conceptTranslationMemoKey({ ...SOURCE, release: "2027.01.01" }, "dataset-1", CODES)).not.toBe(base);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-2", CODES)).not.toBe(base);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", [...CODES, { system: "http://loinc.org", code: "8867-4" }])).not.toBe(base);
+    // …and is stable for the same answer, in either code order (the hash sorts inside).
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", [...CODES].reverse())).toBe(base);
+  });
+
+  it("carries the remote session where the app has one, and not otherwise", () => {
+    const base = conceptTranslationMemoKey(SOURCE, "dataset-1", CODES);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", CODES, null)).toBe(base);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", CODES, "session-a")).not.toBe(base);
+    expect(conceptTranslationMemoKey(SOURCE, "dataset-1", CODES, "session-b")).not.toBe(conceptTranslationMemoKey(SOURCE, "dataset-1", CODES, "session-a"));
+  });
+
+  it("is what both workers key the memo on (no worker builds its own)", () => {
+    const viewingRoom = read(path.join(APP, "..", "viewing-room", "src", "workers", "viewing-room.worker.ts"));
+    const cleanroom = read(path.join(APP, "..", "cql-cleanroom", "src", "workers", "cleanroom.worker.ts"));
+    expect(viewingRoom).toContain("conceptTranslationMemoKey(");
+    expect(cleanroom).toContain("conceptTranslationMemoKey(");
+    // The old keys: endpoint|release|dataset|<codes> / a hand-built md5 of the same.
+    expect(viewingRoom).not.toContain("${source.endpoint}|${source.release}");
+    expect(cleanroom).not.toMatch(/\$\{input\.datasetKey\}\|\$\{input\.source\.endpoint\}/);
+  });
+});
+
+/**
+ * REV-W-006: a run that declares `source` but carries no concept input built an EMPTY
+ * `concept_map_translations` and reported "Translated 0 of 0 codes" - a 0-row answer from a missing input.
+ * An EMPTY code set stays legal (the FHIR-vocabulary anchors still populate the table).
+ */
+describe("a run with no concept input refuses instead of materialising an empty map", () => {
+  it("names the map and the target system when the input is missing", () => {
+    const problem = conceptTranslationInputProblem(SOURCE, null);
+    expect(problem).not.toBeNull();
+    expect(problem).toContain(ATHENA_CONCEPT_MAP);
+    expect(problem).toContain(ATHENA_TARGET_SYSTEM);
+    expect(problem).toContain(CONCEPT_MAP_TABLE);
+    expect(conceptTranslationInputProblem(SOURCE, undefined)).toBe(problem);
+  });
+
+  it("allows an empty code set (a real answer, the anchors still populate the table)", () => {
+    expect(conceptTranslationInputProblem(SOURCE, { codes: [] })).toBeNull();
+    expect(conceptTranslationInputProblem(SOURCE, { codes: [{ system: "http://loinc.org", code: "8480-6" }] })).toBeNull();
+  });
+
+  it("says nothing about a document that declares no map", () => {
+    expect(conceptTranslationInputProblem(null, null)).toBeNull();
+  });
+
+  it("is what the Cleanroom's worker calls before it resolves anything", () => {
+    const cleanroom = read(path.join(APP, "..", "cql-cleanroom", "src", "workers", "cleanroom.worker.ts"));
+    expect(cleanroom).toContain("conceptTranslationInputProblem(doc.source, concepts)");
+    expect(cleanroom).toMatch(/if \(problem\) throw new ConceptTranslationError/);
+  });
+});
+
+/**
+ * R4 4.10.15.1: `result` "can only be true if at least one returned match has an equivalence which is
+ * not unmatched or disjoint", and "implementers have to check the match.equivalence for each match". A
+ * match marked `unmatched`/`disjoint` is a NOTE that a mapping is excluded — never a concept id
+ * (v0.0.28 QA-13-001). The pinned demo server expresses "no correspondence" two other ways (a 400 per
+ * entry, and 200 with no match), which is why the defect shipped unnoticed.
+ */
+describe("a match the map marks unmatched or disjoint is concept id 0, and is counted", () => {
+  /** One batch answer built from a per-code Parameters resource (as the server sends it). */
+  function answerWith(codes: readonly ConceptCode[], parameters: (code: ConceptCode) => unknown[]) {
+    return {
+      resourceType: "Bundle",
+      type: "batch-response",
+      entry: codes.map((code) => ({
+        response: { status: "200" },
+        resource: { resourceType: "Parameters", parameter: parameters(code) },
+      })),
+    };
+  }
+
+  function fetchAnswering(body: unknown) {
+    const impl = (async () =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/fhir+json" } })) as unknown as typeof fetch;
+    return impl;
+  }
+
+  it("answers 0 for an unmatched/disjoint match, and reports it as unmapped", async () => {
+    const codes: ConceptCode[] = [
+      { system: "http://snomed.info/sct", code: "unmatched" },
+      { system: "http://snomed.info/sct", code: "disjoint" },
+    ];
+    const body = answerWith(codes, (code) => [
+      { name: "result", valueBoolean: code.code !== "unmatched" },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: code.code },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "777777" } },
+        ],
+      },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations.map((t) => t.conceptId)).toEqual([NO_MATCHING_CONCEPT, NO_MATCHING_CONCEPT]);
+    expect(resolved.report).toMatchObject({ codes: 2, translated: 0, unmatched: 2 });
+  });
+
+  it("lets the real match win when an unmatched match comes FIRST (no first-match-wins)", async () => {
+    const codes: ConceptCode[] = [{ system: "http://snomed.info/sct", code: "170935008" }];
+    const body = answerWith(codes, () => [
+      { name: "result", valueBoolean: true },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: "unmatched" },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "111111" } },
+        ],
+      },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: "equivalent" },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "222222" } },
+        ],
+      },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations[0].conceptId).toBe("222222");
+    expect(resolved.report).toMatchObject({ translated: 1, unmatched: 0 });
+  });
+
+  it("treats result:false as no correspondence even when a match rides along", async () => {
+    const codes: ConceptCode[] = [{ system: "http://snomed.info/sct", code: "c" }];
+    const body = answerWith(codes, () => [
+      { name: "result", valueBoolean: false },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: "equivalent" },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "333333" } },
+        ],
+      },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations[0].conceptId).toBe(NO_MATCHING_CONCEPT);
+  });
+
+  it("keeps every genuine equivalence a mapping (the deny-list is unmatched/disjoint only)", async () => {
+    // An allow-list would drop these: R4 defines all of them as mappings that QUALIFY a match.
+    const equivalences = ["equivalent", "equal", "wider", "narrower", "subsumes", "subsumed-by", "relatedto", "specializes", "inexact"];
+    const codes: ConceptCode[] = equivalences.map((e) => ({ system: "http://snomed.info/sct", code: e }));
+    const body = answerWith(codes, (code) => [
+      { name: "result", valueBoolean: true },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: code.code },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "7" } },
+        ],
+      },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations.map((t) => t.conceptId)).toEqual(equivalences.map(() => "7"));
+    expect(resolved.report).toMatchObject({ translated: equivalences.length, unmatched: 0 });
+  });
+
+  it("still maps a match that carries no equivalence part at all", async () => {
+    // `match.equivalence` is 1..1 in R4, but a server that omits it has still returned a concept; the
+    // operation's own deny-list is what decides, so an absent code is not a refusal to map.
+    const codes: ConceptCode[] = [{ system: "http://snomed.info/sct", code: "c" }];
+    const body = answerWith(codes, () => [
+      { name: "result", valueBoolean: true },
+      { name: "match", part: [{ name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "4062333" } }] },
+    ]);
+    const resolved = await resolveConceptTranslations(SOURCE, codes, "dataset", {
+      fetchImpl: fetchAnswering(body),
+      caches: null,
+    });
+    expect(resolved.translations[0].conceptId).toBe("4062333");
+  });
+});
+
+/**
+ * The request's own parameters: R4 spells the target system `targetsystem`, and the map's version (when
+ * the declaration names one) rides the wire as `conceptMapVersion` (v0.0.28 QA-13-002 / QA-13-003).
+ */
+describe("what the batch tells the server", () => {
+  function recordingFetch() {
+    const calls: Array<{ entry: Array<{ resource: { parameter: Array<{ name: string; valueCode?: string; valueUri?: string; valueString?: string }> } }> }> = [];
+    const impl = (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as (typeof calls)[number];
+      calls.push(body);
+      const entry = (body.entry ?? []).map(() => ({
+        response: { status: "200" },
+        resource: {
+          resourceType: "Parameters",
+          parameter: [
+            { name: "result", valueBoolean: true },
+            { name: "match", part: [{ name: "equivalence", valueCode: "equivalent" }, { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: "4062333" } }] },
+          ],
+        },
+      }));
+      return new Response(JSON.stringify({ resourceType: "Bundle", type: "batch-response", entry }), {
+        status: 200,
+        headers: { "content-type": "application/fhir+json" },
+      });
+    }) as unknown as typeof fetch;
+    return { impl, calls };
+  }
+
+  const CODES: ConceptCode[] = [{ system: "http://snomed.info/sct", code: "170935008" }];
+
+  it("names the target system `targetsystem`, the operation's own spelling", async () => {
+    const { impl, calls } = recordingFetch();
+    await resolveConceptTranslations(SOURCE, CODES, "dataset", { fetchImpl: impl, caches: null });
+    const names = calls[0].entry[0].resource.parameter.map((p) => p.name);
+    expect(names).toContain("targetsystem");
+    expect(names).not.toContain("targetSystem");
+    expect(calls[0].entry[0].resource.parameter.find((p) => p.name === "targetsystem")?.valueUri).toBe(ATHENA_TARGET_SYSTEM);
+  });
+
+  it("sends the map's version when the declaration names one, and nothing when it does not", async () => {
+    const plain = recordingFetch();
+    await resolveConceptTranslations(SOURCE, CODES, "dataset", { fetchImpl: plain.impl, caches: null });
+    expect(plain.calls[0].entry[0].resource.parameter.map((p) => p.name)).not.toContain("conceptMapVersion");
+
+    const versioned = recordingFetch();
+    await resolveConceptTranslations({ ...SOURCE, concept_map_version: "2026.11.16.1" }, CODES, "dataset", {
+      fetchImpl: versioned.impl,
+      caches: null,
+    });
+    const parameter = versioned.calls[0].entry[0].resource.parameter.find((p) => p.name === "conceptMapVersion");
+    expect(parameter?.valueString).toBe("2026.11.16.1");
+  });
+
+  it("fails loudly when a version-pinned request is refused for EVERY entry", async () => {
+    // What a server that cannot translate a versioned map does (measured on the terminology demo server
+    // 2026-12-06: `conceptMapVersion` answers 400 per entry). Read as "nothing mapped", the whole
+    // dataset would become concept id 0 with a count that looks like a bad map.
+    const impl = (async () =>
+      new Response(
+        JSON.stringify({
+          resourceType: "Bundle",
+          type: "batch-response",
+          entry: CODES.map(() => ({
+            response: {
+              status: "400",
+              outcome: { issue: [{ diagnostics: "conceptMapVersion is not supported: the implicit ConceptMap is unversioned." }] },
+            },
+            resource: { resourceType: "OperationOutcome", issue: [] },
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/fhir+json" } },
+      )) as unknown as typeof fetch;
+    await expect(
+      resolveConceptTranslations({ ...SOURCE, concept_map_version: "2026.11.16.1" }, CODES, "dataset", {
+        fetchImpl: impl,
+        caches: null,
+      }),
+    ).rejects.toThrow(/refused every entry.*concept map version "2026\.11\.16\.1"/);
+  });
+
+  it("still reads a refused entry as concept id 0 when NO version was pinned", async () => {
+    // The pinned server's OTHER shape for "no correspondence" (measured 2026-12-06): a per-entry 400 whose
+    // OperationOutcome is labelled `processing`, for a source SYSTEM no vocabulary covers (e.g.
+    // administrative-gender). A 400 it means as "your request is wrong" is labelled `invalid` and fails
+    // the run — see the QA-17-001 block.
+    const impl = (async () =>
+      new Response(
+        JSON.stringify({
+          resourceType: "Bundle",
+          type: "batch-response",
+          entry: CODES.map(() => ({
+            response: {
+              status: "400",
+              outcome: {
+                resourceType: "OperationOutcome",
+                issue: [
+                  {
+                    severity: "error",
+                    code: "processing",
+                    diagnostics: "Source system 'http://hl7.org/fhir/administrative-gender' has no Athena vocabulary correspondence.",
+                  },
+                ],
+              },
+            },
+            resource: { resourceType: "OperationOutcome", issue: [] },
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/fhir+json" } },
+      )) as unknown as typeof fetch;
+    const resolved = await resolveConceptTranslations(SOURCE, CODES, "dataset", { fetchImpl: impl, caches: null });
+    expect(resolved.translations[0].conceptId).toBe(NO_MATCHING_CONCEPT);
+    expect(resolved.report).toMatchObject({ translated: 0, unmatched: 1 });
+  });
+
+  it("carries the version in the cache key, so two versions of one map never share an answer", () => {
+    const codes: ConceptCode[] = [{ system: "s", code: "1" }];
+    const plain = conceptTranslationCacheKey(SOURCE, "dataset", conceptCodeSetHash(codes));
+    const versioned = conceptTranslationCacheKey({ ...SOURCE, concept_map_version: "v1" }, "dataset", conceptCodeSetHash(codes));
+    expect(versioned).not.toBe(plain);
+    expect(versioned).toContain("mapversion=v1");
+    // An unversioned declaration's entry keeps the key it already wrote.
+    expect(plain).not.toContain("mapversion");
+  });
+});
+
+/**
+ * v0.0.28 QA-17-001: a per-entry FAILURE is not an answer.
+ *
+ * The pinned server expresses "no correspondence" three ways — `200` + `result: false`, a match marked
+ * `unmatched`/`disjoint`, and a per-entry `400` whose OperationOutcome is labelled `processing` (a source
+ * SYSTEM no vocabulary covers; measured 2026-12-06). Everything else a per-entry answer can be — a 5xx, a
+ * 429, a refusal about the REQUEST (`400` + `invalid`), an unlabelled refusal, an entry missing from the
+ * answer, a `2xx` that states nothing — says NOTHING about the code. Read as "no correspondence" it became
+ * concept id 0 AND was CACHED, so one transient response persisted as an all-zero map on every reload with
+ * zero requests.
+ */
+describe("a failed answer is never 'no correspondence' (v0.0.28 QA-17-001)", () => {
+  const CODES: ConceptCode[] = [
+    { system: "http://loinc.org", code: "8480-6" },
+    { system: "http://hl7.org/fhir/administrative-gender", code: "female" },
+  ];
+
+  /** A batch-response double: `build` answers the codes of the REQUEST, in the request's own order. */
+  function batchAnswering(build: (code: ConceptCode, index: number) => unknown) {
+    const impl = (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        entry?: Array<{ resource: { parameter: Array<{ name: string; valueUri?: string; valueCode?: string }> } }>;
+      };
+      const asked = (body.entry ?? []).map((entry) => ({
+        system: entry.resource.parameter.find((p) => p.name === "system")?.valueUri ?? "",
+        code: entry.resource.parameter.find((p) => p.name === "code")?.valueCode ?? "",
+      }));
+      return new Response(
+        JSON.stringify({ resourceType: "Bundle", type: "batch-response", entry: asked.map((code, index) => build(code, index)) }),
+        { status: 200, headers: { "content-type": "application/fhir+json" } },
+      );
+    }) as unknown as typeof fetch;
+    return impl;
+  }
+
+  /** A `Parameters` answer for one entry (`200`), carrying exactly these parameters. */
+  function parametersEntry(parameters: unknown[]) {
+    return { response: { status: "200" }, resource: { resourceType: "Parameters", parameter: parameters } };
+  }
+
+  /** A mapped answer for `code`, attributed to this map by no `source` part at all. */
+  function mapped(code: string) {
+    return parametersEntry([
+      { name: "result", valueBoolean: true },
+      {
+        name: "match",
+        part: [
+          { name: "equivalence", valueCode: "equivalent" },
+          { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code } },
+        ],
+      },
+    ]);
+  }
+
+  /** An entry the server failed, with the OperationOutcome it sends (a severity/code/diagnostics issue). */
+  function refused(status: string, issue?: { code: string; diagnostics: string }) {
+    return {
+      response: { status, ...(issue === undefined ? {} : { outcome: { resourceType: "OperationOutcome", issue: [issue] } }) },
+      resource: { resourceType: "OperationOutcome", issue: issue === undefined ? [] : [issue] },
+    };
+  }
+
+  /** The typed failure a resolution raised, or null when it answered. */
+  async function failureOf(
+    fetchImpl: typeof fetch,
+    options: { source?: ComposeConceptSource; codes?: readonly ConceptCode[]; caches?: CacheStorageLike | null } = {},
+  ): Promise<ConceptTranslationError | null> {
+    try {
+      await resolveConceptTranslations(options.source ?? SOURCE, options.codes ?? CODES, "dataset", {
+        fetchImpl,
+        caches: options.caches ?? null,
+      });
+    } catch (err) {
+      return err as ConceptTranslationError;
+    }
+    return null;
+  }
+
+  it("a 5xx for every entry fails the run, naming the endpoint, the operation, the status and the server's detail", async () => {
+    const error = await failureOf(
+      batchAnswering(() => refused("503", { code: "transient", diagnostics: "upstream unavailable" })),
+    );
+    expect(error).toBeInstanceOf(ConceptTranslationError);
+    expect(error!.status).toBe(503);
+    expect(error!.endpoint).toBe(SOURCE.endpoint);
+    expect(error!.message).toContain("ConceptMap/$translate");
+    expect(error!.message).toContain(SOURCE.endpoint);
+    expect(error!.message).toContain("503");
+    expect(error!.message).toContain("upstream unavailable");
+    expect(error!.message).toContain("2 of 2 codes");
+  });
+
+  it("one failed entry among real answers fails the run instead of becoming 0 for that code", async () => {
+    const error = await failureOf(
+      batchAnswering((code) =>
+        code.code === "8480-6" ? mapped("3004249") : refused("500", { code: "exception", diagnostics: "boom" }),
+      ),
+    );
+    expect(error!.status).toBe(500);
+    expect(error!.message).toContain("1 of 2 codes");
+    expect(error!.message).toContain("http://hl7.org/fhir/administrative-gender female");
+    expect(error!.message).toContain("boom");
+  });
+
+  it("a 429 is a failure too: a throttled batch says nothing about the codes", async () => {
+    const error = await failureOf(
+      batchAnswering(() => refused("429", { code: "throttled", diagnostics: "slow down" })),
+    );
+    expect(error!.status).toBe(429);
+    expect(error!.message).toContain("slow down");
+  });
+
+  it("a 4xx that refuses the REQUEST is loud, not 'no correspondence'", async () => {
+    const error = await failureOf(
+      batchAnswering(() =>
+        refused("400", {
+          code: "invalid",
+          diagnostics:
+            "conceptMapVersion is not supported: the implicit ConceptMap 'urn:medterm4ds:crosswalk' is unversioned.",
+        }),
+      ),
+    );
+    expect(error!.status).toBe(400);
+    expect(error!.message).toContain("invalid");
+    expect(error!.message).toContain("conceptMapVersion is not supported");
+  });
+
+  it("an unlabelled refusal is a failure, not an answer", async () => {
+    const error = await failureOf(batchAnswering(() => refused("400")));
+    expect(error!.status).toBe(400);
+    expect(error!.message).toContain("400");
+  });
+
+  it("reads the server's OWN no-correspondence refusal (400 + issue.code processing) as concept id 0", async () => {
+    const resolved = await resolveConceptTranslations(SOURCE, CODES, "dataset", {
+      fetchImpl: batchAnswering((code) =>
+        code.code === "8480-6"
+          ? mapped("3004249")
+          : refused("400", {
+              code: "processing",
+              diagnostics:
+                "Source system 'http://hl7.org/fhir/administrative-gender' has no Athena vocabulary correspondence.",
+            }),
+      ),
+      caches: null,
+    });
+    expect(resolved.translations.map((t) => t.conceptId)).toEqual(["3004249", NO_MATCHING_CONCEPT]);
+    expect(resolved.report).toMatchObject({ codes: 2, translated: 1, unmatched: 1 });
+  });
+
+  it("a 2xx that states nothing (no result, no match) is a failure", async () => {
+    const error = await failureOf(batchAnswering(() => parametersEntry([])));
+    expect(error!.status).toBe(200);
+    expect(error!.message).toContain("neither a result nor a match");
+  });
+
+  it("an entry with no response part at all is a failure", async () => {
+    const error = await failureOf(
+      batchAnswering(() => ({ resource: { resourceType: "Parameters", parameter: [{ name: "result", valueBoolean: true }] } })),
+    );
+    expect(error).toBeInstanceOf(ConceptTranslationError);
+    expect(error!.status).toBeNull();
+    expect(error!.message).toContain("no per-entry status");
+  });
+
+  it("caches NOTHING after a failure, so the next load asks the server again", async () => {
+    const { storage, store } = fakeCaches();
+    const error = await failureOf(
+      batchAnswering(() => refused("503", { code: "transient", diagnostics: "upstream unavailable" })),
+      { caches: storage },
+    );
+    expect(error).toBeInstanceOf(ConceptTranslationError);
+    // The defect: the all-zero map was written here and served on every later load with zero requests.
+    expect(store.size).toBe(0);
+
+    const retry = fakeFetch({ "8480-6": "3004249" });
+    const resolved = await resolveConceptTranslations(SOURCE, CODES, "dataset", { fetchImpl: retry.impl, caches: storage });
+    expect(retry.calls).toHaveLength(1);
+    expect(resolved.report).toMatchObject({ requests: 1, cached: false });
+    expect(resolved.translations[0].conceptId).toBe("3004249");
+  });
+});
+
+/**
+ * v0.0.28 QA-17-002: R4 defines `match.source` as "the canonical reference to the concept map from which
+ * this mapping comes from" (0..1). A match the server attributes to ANOTHER map is not this map's concept
+ * id. The field is not required, so an absent source is never a mismatch — and the pinned server puts the
+ * match's SOURCE CODING under the same part name as a `valueCoding` (measured 2026-12-06), which names the
+ * code that was asked about and cannot contradict a map.
+ */
+describe("a match attributed to another concept map is skipped (v0.0.28 QA-17-002)", () => {
+  const CODES: ConceptCode[] = [{ system: "http://snomed.info/sct", code: "170935008" }];
+
+  /** One `$translate` answer for the one code, carrying these `match` groups. */
+  function answerWithMatches(matches: unknown[][]) {
+    const impl = (async () =>
+      new Response(
+        JSON.stringify({
+          resourceType: "Bundle",
+          type: "batch-response",
+          entry: CODES.map(() => ({
+            response: { status: "200" },
+            resource: {
+              resourceType: "Parameters",
+              parameter: [{ name: "result", valueBoolean: true }, ...matches.map((part) => ({ name: "match", part }))],
+            },
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/fhir+json" } },
+      )) as unknown as typeof fetch;
+    return impl;
+  }
+
+  function matchParts(concept: string, source?: Record<string, unknown>) {
+    return [
+      { name: "equivalence", valueCode: "equivalent" },
+      { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: concept } },
+      ...(source === undefined ? [] : [{ name: "source", ...source }]),
+    ];
+  }
+
+  async function resolveOne(matches: unknown[][]) {
+    return resolveConceptTranslations(SOURCE, CODES, "dataset", { fetchImpl: answerWithMatches(matches), caches: null });
+  }
+
+  it("skips a match whose source is a DIFFERENT concept map", async () => {
+    const resolved = await resolveOne([matchParts("3004249", { valueUri: "urn:some:other:conceptmap" })]);
+    expect(resolved.translations[0].conceptId).toBe(NO_MATCHING_CONCEPT);
+    expect(resolved.report).toMatchObject({ translated: 0, unmatched: 1 });
+  });
+
+  it("accepts a match whose source IS this map, with or without a version suffix", async () => {
+    for (const source of [ATHENA_CONCEPT_MAP, `${ATHENA_CONCEPT_MAP}|2026.11.16.1`, `${ATHENA_CONCEPT_MAP}/`]) {
+      const resolved = await resolveOne([matchParts("3004249", { valueUri: source })]);
+      expect(resolved.translations[0].conceptId).toBe("3004249");
+    }
+  });
+
+  it("accepts a match that carries no source at all (the field is 0..1)", async () => {
+    const resolved = await resolveOne([matchParts("3004249")]);
+    expect(resolved.translations[0].conceptId).toBe("3004249");
+  });
+
+  it("accepts the pinned server's source CODING, which names the code asked about, not a map", async () => {
+    // Measured 2026-12-06: {name:"source", valueCoding:{system:"http://loinc.org", code:"8480-6"}}.
+    const resolved = await resolveOne([
+      matchParts("3004249", { valueCoding: { system: "http://loinc.org", code: "8480-6" } }),
+    ]);
+    expect(resolved.translations[0].conceptId).toBe("3004249");
+  });
+
+  it("lets a later match of THIS map win over a foreign one", async () => {
+    const resolved = await resolveOne([
+      matchParts("111111", { valueUri: "urn:some:other:conceptmap" }),
+      matchParts("222222", { valueUri: ATHENA_CONCEPT_MAP }),
+    ]);
+    expect(resolved.translations[0].conceptId).toBe("222222");
   });
 });

@@ -31,6 +31,7 @@ from .errors import (
     SQLQueryValidationError,
     SQLQueryCycleError,
     SQLQueryMaterializationError,
+    SQLQueryRowLimitError,
     SQLQueryTypeError,
     UnsupportedDialectError,
 )
@@ -102,6 +103,7 @@ __all__ = [
     "SQLQueryValidationError",
     "SQLQueryCycleError",
     "SQLQueryMaterializationError",
+    "SQLQueryRowLimitError",
     "SQLQueryTypeError",
     "UnsupportedDialectError",
 ]

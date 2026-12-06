@@ -70,6 +70,14 @@ export interface ComposePaneProps {
   editorState?: (state: ComposeEditorState) => void;
   /** Change it to remount the pane's editing state (drafts, open views, split) — a newly LOADED composition is a new pane. */
   resetKey?: string;
+  /**
+   * The identity of the loaded document, forwarded to the editor: a new value drops every per-node
+   * draft. `resetKey` remounts the pane, which clears them too — but an app that re-loads the SAME
+   * sample keeps its slug, so the identity has to carry the load as well (REV-W-002).
+   *
+   * REQUIRED (ARCH-031): it is a cache key, so its absence must not be expressible.
+   */
+  documentId: string;
 }
 
 export interface ComposePaneHandle extends ComposeEditorHandle {}
@@ -79,7 +87,7 @@ const INITIAL_CODE_PCT = 38;
 const FALLBACK_LIMITS = { min: 15, max: 85 };
 
 export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(function ComposePane(
-  { text, onChange, activeLabel, onActiveLabelChange, onTargetChange, run, outputTab, onOutputTabChange, unavailable, vdResource, tabs, nodeBarExtra, editorState, resetKey, showOutput = true },
+  { text, onChange, activeLabel, onActiveLabelChange, onTargetChange, run, outputTab, onOutputTabChange, unavailable, vdResource, tabs, nodeBarExtra, editorState, resetKey, documentId, showOutput = true },
   ref: Ref<ComposePaneHandle>,
 ) {
   const editor = useRef<ComposeEditorHandle | null>(null);
@@ -178,6 +186,7 @@ export const ComposePane = forwardRef<ComposePaneHandle, ComposePaneProps>(funct
         tabs={tabs}
         nodeBarExtra={nodeBarExtra}
         editorState={editorState}
+        documentId={documentId}
       />
       {!showOutput ? null : (
       <>

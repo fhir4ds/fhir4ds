@@ -9,6 +9,7 @@ the structural invariants, and returns a typed dataclass.
 from __future__ import annotations
 
 import base64
+import copy
 import json
 from typing import Any, Dict, Optional, Union
 
@@ -26,7 +27,9 @@ from .types import (
     SQLView,
     matches_profile_canonical,
 )
+from .sqltext import has_sql_statement
 from .validator import validate_sql_library
+from ..viewdef.metadata import PUBLICATION_STATUS_CODES, is_known_fhir_type
 
 
 # Top-level Library keys emitted by ``to_dict`` from dataclass fields.
@@ -37,6 +40,26 @@ _MODELED_LIBRARY_KEYS = frozenset({
     "resourceType", "id", "meta", "url", "version", "name", "title",
     "status", "type", "content", "relatedArtifact", "parameter",
 })
+
+# The `sql-text` extension's URL ends in a path segment naming it. The IG
+# defines it as ``Id: sql-text`` (``…/StructureDefinition/sql-text``), and the
+# official example Libraries declare the same; the parser used to match only
+# ``…/sqlText``, so the SPEC spelling was never read and
+# ``SQLContent.sql_text`` stayed None for every conformant Library (v0.0.28
+# QA-11-001). A URI's host/scheme are case-insensitive and the engine's other
+# extension matching folds too, so the segment is compared folded.
+SQL_TEXT_EXTENSION_SEGMENTS = frozenset({"sql-text", "sqltext"})
+
+
+def _is_sql_text_extension(extension: object) -> bool:
+    """True for a ``content.extension`` entry that carries the plain-text SQL."""
+    if not isinstance(extension, dict):
+        return False
+    url = extension.get("url")
+    if not isinstance(url, str) or not url:
+        return False
+    segment = url.rstrip("/").rsplit("/", 1)[-1]
+    return segment.lower() in SQL_TEXT_EXTENSION_SEGMENTS
 
 
 def _extract_profile_urls(data: Dict[str, Any]) -> list[str]:
@@ -142,13 +165,23 @@ def _parse_content(entries: Any) -> list[SQLContent]:
             raise SQLQueryParseError(
                 f"content[{i}].data is not valid base64-encoded UTF-8: {exc}"
             ) from exc
+        if not has_sql_statement(decoded):
+            # DuckDB accepts a body with no statement and answers None, so a
+            # comment-only body used to plan clean (lint=[]) and then die in
+            # the runner on AttributeError (v0.0.28 QA-09-004). A Library's
+            # content is SQL to execute; refusing it here makes the plan and
+            # the composer's diagnostics say so.
+            raise SQLQueryParseError(
+                f"content[{i}].data holds no SQL statement: the decoded body "
+                f"is empty, comments only, or statement separators only"
+            )
         sql_text: Optional[str] = None
         for ext in entry.get("extension") or []:
-            if isinstance(ext, dict) and ext.get("url", "").endswith("sqlText"):
+            if _is_sql_text_extension(ext):
                 sql_text = ext.get("valueString")
                 break
         extras = {
-            k: v for k, v in entry.items()
+            k: copy.deepcopy(v) for k, v in entry.items()
             if k not in ("contentType", "data")
         }
         parsed.append(SQLContent(
@@ -185,7 +218,7 @@ def _parse_related_artifact(entries: Any) -> list[SQLRelatedArtifact]:
         parsed.append(SQLRelatedArtifact(
             label=label, resource=resource,
             extra_fields={
-                k: v for k, v in entry.items()
+                k: copy.deepcopy(v) for k, v in entry.items()
                 if k not in ("type", "label", "resource")
             },
         ))
@@ -207,16 +240,27 @@ def _parse_parameter(entries: Any) -> list[SQLParameter]:
         ptype = entry.get("type")
         if not isinstance(ptype, str) or not ptype:
             raise SQLQueryParseError(f"parameter[{i}].type must be a FHIR type string")
-        # Library.parameter.type is bound (required) to the FHIR all-types
-        # value set; the FHIR-type registry is the data-driven authority.
+        # Library.parameter.type is required-bound to the FHIRTypes value set
+        # ("a FHIR type, including resources and data types"), so the PARSER
+        # accepts every type the R4 model knows — Quantity, Coding, Reference,
+        # Patient, ... included (v0.0.28 QA-11-002). Whether the RUNTIME can
+        # bind that type is a separate question, answered at bind time by
+        # ``fhir_type_to_duckdb`` (a typed refusal naming the type), never here:
+        # a conformant shared Library must be parseable even when this engine
+        # cannot execute it.
         from ..viewdef.types import fhir_type_to_duckdb
 
+        bindable = True
         try:
             fhir_type_to_duckdb(ptype)
-        except ValueError as exc:
+        except ValueError:
+            bindable = False
+        if not bindable and not is_known_fhir_type(ptype):
             raise SQLQueryParseError(
-                f"parameter[{i}].type must be a FHIR primitive type: {exc}"
-            ) from exc
+                f"parameter[{i}].type must be a FHIR type of this engine's model "
+                f"(FHIRTypes: resources and data types): {ptype!r} is neither a "
+                f"bindable primitive nor a known FHIR type"
+            )
         use = entry.get("use")
         if use is None:
             raise SQLQueryParseError(
@@ -229,7 +273,7 @@ def _parse_parameter(entries: Any) -> list[SQLParameter]:
         parsed.append(SQLParameter(
             name=name, type=ptype, use=use,
             extra_fields={
-                k: v for k, v in entry.items()
+                k: copy.deepcopy(v) for k, v in entry.items()
                 if k not in ("name", "type", "use")
             },
         ))
@@ -245,8 +289,44 @@ def _collect_extra_fields(data: Dict[str, Any]) -> Dict[str, Any]:
     are excluded.
     """
     return {
-        k: v for k, v in data.items() if k not in _MODELED_LIBRARY_KEYS
+        k: copy.deepcopy(v) for k, v in data.items() if k not in _MODELED_LIBRARY_KEYS
     }
+
+
+def _require_json_object(data: Any, *, source: str) -> None:
+    """Refuse a well-formed JSON text that is not an object.
+
+    ``parse_library`` documents ``Raises: SQLQueryParseError`` for every
+    documented input, and ``str`` is one of them: a caller passing ``'[]'`` (a
+    JSON array) got a bare ``AttributeError: 'list' object has no attribute
+    'get'`` from the ``resourceType`` read below — outside ``SQLError`` and
+    naming neither the function nor the expected shape (v0.0.28 QA-12-001).
+    The sibling ``viewdef.parse_view_definition`` already answers
+    ``ParseError: ViewDefinition must be a JSON object`` for these inputs; the
+    two now agree (AGENTS.md 0.0.7 Domain 8 made the same requirement of
+    ``FHIRDataLoader``).
+    """
+    if isinstance(data, dict):
+        return
+    raise SQLQueryParseError(
+        f"Library must be a JSON object; {source} decoded to JSON "
+        f"{_json_shape_name(data)}"
+    )
+
+
+def _json_shape_name(value: Any) -> str:
+    """A reader-facing name for a decoded JSON value's shape."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    return type(value).__name__
 
 
 def parse_library(input_: Union[Dict[str, Any], str]) -> Union[SQLQuery, SQLView]:
@@ -273,6 +353,7 @@ def parse_library(input_: Union[Dict[str, Any], str]) -> Union[SQLQuery, SQLView
             data = json.loads(input_)
         except json.JSONDecodeError as exc:
             raise SQLQueryParseError(f"Library JSON is not valid: {exc}") from exc
+        _require_json_object(data, source="the input text")
     elif isinstance(input_, dict):
         data = input_
     else:
@@ -293,25 +374,56 @@ def parse_library(input_: Union[Dict[str, Any], str]) -> Union[SQLQuery, SQLView
     )
     _require_type_coding(data, expected_type_code)
 
-    # Library.status is 1..1 on the base Library resource.
+    # Library.status is 1..1 on the base Library resource AND required-bound to
+    # the PublicationStatus value set (draft | active | retired | unknown).
+    # Only cardinality was enforced, so `status: "bogus-status"` parsed and
+    # executed, and `to_dict()` re-emitted it: a parse -> serialize round trip
+    # could produce a resource FHIR rejects (v0.0.28 QA-11-005).
     status = data.get("status")
     if not isinstance(status, str) or not status:
         raise SQLQueryParseError(
             "Library.status is required (cardinality 1..1 on the base "
             "Library resource) and must be a non-empty string"
         )
+    if status not in PUBLICATION_STATUS_CODES:
+        raise SQLQueryParseError(
+            f"Library.status must be one of the PublicationStatus codes "
+            f"(required binding) {sorted(PUBLICATION_STATUS_CODES)}; got {status!r}"
+        )
+
+    # Library.url is 0..1 `uri`: a JSON string with no whitespace anywhere. An
+    # absent url is legal; a number, a blank string, or text with spaces is not
+    # a uri at all, and `to_dict()` used to round-trip those verbatim
+    # (v0.0.28 QA-12-004).
+    url = data.get("url")
+    if url is not None:
+        if not isinstance(url, str):
+            raise SQLQueryParseError(
+                f"Library.url must be a URI string (got {_json_shape_name(url)})"
+            )
+        if any(ch.isspace() for ch in url):
+            raise SQLQueryParseError(
+                f"Library.url must be a URI: no whitespace is allowed (got {url!r})"
+            )
+        if url == "":
+            raise SQLQueryParseError("Library.url must be a non-empty URI string when present")
 
     content = _parse_content(data.get("content"))
     related_artifact = _parse_related_artifact(data.get("relatedArtifact"))
     extensions = _collect_extra_fields(data)
+    # The parsed Library owns its nested values: storing the caller's objects by
+    # reference meant a mutation after a successful parse (or a second parse of
+    # the same dict) changed the parsed Library, and `to_dict()` handed the same
+    # objects back so writing into the result wrote into the caller's input
+    # (v0.0.28 QA-12-003).
     raw_meta = data.get("meta")
-    meta = raw_meta if isinstance(raw_meta, dict) else {}
+    meta = copy.deepcopy(raw_meta) if isinstance(raw_meta, dict) else {}
     raw_type = data.get("type")
-    type_concept = raw_type if isinstance(raw_type, dict) else None
+    type_concept = copy.deepcopy(raw_type) if isinstance(raw_type, dict) else None
 
     common_kwargs = dict(
         id=data.get("id"),
-        url=data.get("url"),
+        url=url,
         name=data.get("name"),
         version=data.get("version"),
         title=data.get("title"),

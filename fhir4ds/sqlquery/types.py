@@ -93,15 +93,17 @@ class SQLContent:
         data: The base64-decoded SQL body. The parser decodes the raw
             base64 ``content.data`` into a ``str``; downstream code never
             sees encoded bytes.
-        sql_text: Optional ``content.extension[sqlText]`` plain-text
-            rendering for readability. Not used by the runner.
+        sql_text: Optional ``content.extension[sql-text]`` plain-text
+            rendering for readability (the spec extension URL ends
+            ``StructureDefinition/sql-text``; the legacy camelCase
+            spelling is accepted too). Not used by the runner.
     """
 
     content_type: str
     data: str
     sql_text: Optional[str] = None
     # Verbatim preservation of the remaining Attachment keys (e.g.
-    # ``extension`` incl. sqlText, ``language``, ``url``, ``title``) for
+    # ``extension`` incl. sql-text, ``language``, ``url``, ``title``) for
     # roundtrip fidelity.
     extra_fields: Dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 

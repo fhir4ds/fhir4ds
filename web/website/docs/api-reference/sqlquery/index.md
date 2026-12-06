@@ -55,8 +55,11 @@ SQLQuery nor the SQLView canonical profile is rejected with a typed
 `parse_sqlquery(input_) -> SQLQuery`
 
 Strict parse against the SQLQuery profile — validates the canonical,
-required fields (`status`, `type`, content dialect), and parameter
-declarations (primitive FHIR types only).
+required fields (`status` against the PublicationStatus value set,
+`type`, content dialect), and parameter declarations (`parameter.type`
+is any **FHIR type** per the FHIRTypes binding across resources and data
+types; a type this runtime cannot bind is refused at bind time with a
+`SQLQueryTypeError` naming it).
 
 ### `parse_sqlview`
 `parse_sqlview(input_) -> SQLView`
@@ -100,11 +103,21 @@ the same query is idempotent.
   Apply `ddl` on another engine (DuckDB-WASM in a browser, for example),
   then run `sql` there. Raises the same typed errors as `execute`.
 
-Labels must be unique within one Library: a repeated `relatedArtifact`
+Labels must be unique across the WHOLE plan: a repeated `relatedArtifact`
 `label` is rejected with `SQLQueryValidationError` naming the label and
-both indexes. Each label is the table name the SQL references, so two
-entries sharing one would silently replace each other's view. Uniqueness
-is per Library; a nested SQLView may reuse an outer label.
+both indexes, and so is a label two different Libraries in one dependency
+graph claim for different resources (the error names both Libraries, both
+canonicals and the remedy). Each label is the table name the SQL references,
+so two entries sharing one would silently replace each other's view. A
+nested SQLView may reuse an outer label only when it names the SAME
+canonical — the two entries then describe one view, and materialising it
+twice is idempotent.
+
+The comparison is case-insensitive, the way SQL resolves an identifier:
+`Pats` and `pats` are one table, so they may not both be used. Parameter
+names follow the same rule (they are named-parameter tokens, and the engine
+folds those too), and a declared parameter the SQL body never names is
+rejected rather than bound and then refused by the engine.
 
 ---
 

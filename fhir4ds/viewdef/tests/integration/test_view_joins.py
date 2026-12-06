@@ -200,6 +200,211 @@ def parse_and_gen_twice():
     return SQLGenerator(source_table="resources").generate(vd)
 
 
+class TestViewJoinTypedOn:
+    """A ``Join.view`` ON over a TYPED view column (v0.0.28 QA-01-001).
+
+    A target ViewDefinition materialises ``column.type``, so its columns are
+    real SQL types (INTEGER, DATE, ...), not the VARCHAR text a FHIRPath
+    projection produces. The ``NULLIF(<col>, '')`` empty-collection idiom is a
+    FHIRPath-text rule and must not be applied to the typed side: doing so asks
+    DuckDB to cast the ``''`` literal to the column type and every such join
+    failed at bind time with ``Could not convert string '' to INT32``.
+    """
+
+    @pytest.fixture()
+    def typed_conn(self):
+        con = fhir4ds.create_connection()
+        con.execute("CREATE OR REPLACE TABLE resources (resource JSON)")
+        con.execute(
+            "INSERT INTO resources VALUES (?), (?), (?)",
+            [
+                json.dumps({"resourceType": "Patient", "id": "1",
+                            "birthDate": "1990-01-01"}),
+                json.dumps({"resourceType": "Patient", "id": "2",
+                            "birthDate": "1980-05-05"}),
+                # id 3 has no key in the target view: LEFT JOIN keeps it NULL
+                json.dumps({"resourceType": "Patient", "id": "3",
+                            "birthDate": "2001-12-31"}),
+            ],
+        )
+        con.execute("CREATE SCHEMA IF NOT EXISTS omop")
+        con.execute(
+            "CREATE OR REPLACE VIEW omop.target_typed AS "
+            "SELECT TRY_CAST(json_extract_string(resource, '$.id') AS INTEGER) AS pid, "
+            "TRY_CAST(json_extract_string(resource, '$.birthDate') AS DATE) AS bdate, "
+            "json_extract_string(resource, '$.id') AS label "
+            "FROM resources WHERE json_extract_string(resource, '$.id') <> '3'"
+        )
+        return con
+
+    @staticmethod
+    def _sql(key_path: str, key_column: str, collection: bool = False) -> str:
+        column = {"name": "twin", "path": f"tgt.{key_column}"}
+        if collection:
+            column["collection"] = True
+        return SQLGenerator(source_table="resources").generate(parse_view_definition({
+            "resource": "Patient",
+            "select": [{"column": [{"name": "pid", "path": "id"}, column]}],
+            "joins": [{
+                "name": "tgt", "view": "target_typed", "type": "left",
+                "on": [{"path": key_path}, {"path": f"tgt.{key_column}"}],
+            }],
+        }))
+
+    def test_join_on_integer_key_column(self, typed_conn):
+        # Pre-fix: ConversionException "Could not convert string '' to INT32"
+        rows = sorted(typed_conn.execute(self._sql("id", "pid")).fetchall())
+        assert rows == [("1", 1), ("2", 2), ("3", None)]
+
+    def test_join_on_date_key_column(self, typed_conn):
+        # Pre-fix: "invalid date field format: \"\"" from the same idiom
+        rows = sorted(
+            (r[0], r[1].isoformat() if r[1] else None)
+            for r in typed_conn.execute(self._sql("birthDate", "bdate")).fetchall()
+        )
+        assert rows == [("1", "1990-01-01"), ("2", "1980-05-05"), ("3", None)]
+
+    def test_empty_string_null_idiom_kept_for_text_side_only(self):
+        sql = self._sql("id", "label")
+        assert "NULLIF(fhirpath_text(t.resource, 'id'), '')" in sql
+        assert "NULLIF(\"tgt\"" not in sql
+
+    def test_a_key_that_cannot_be_cast_is_a_non_match_not_an_abort(self, typed_conn):
+        # ARCH-028: the typed side stays bare so DuckDB can coerce, which means
+        # a base key that cannot take the column's type raised
+        # ConversionException and killed the whole query. A NULL join key
+        # matches no row, so TRY() turns it into a non-match. `id` here is the
+        # routing key against an INTEGER view column, and 'x1' is not numeric.
+        typed_conn.execute(
+            "INSERT INTO resources VALUES (?)",
+            [json.dumps({"resourceType": "Patient", "id": "x1"})],
+        )
+        sql = self._sql("id", "pid")
+        assert "TRY(" in sql
+        rows = sorted(typed_conn.execute(sql).fetchall(), key=lambda r: r[0])
+        # Pre-fix this raised: Could not convert string 'x1' to INT32.
+        assert rows == [("1", 1), ("2", 2), ("3", None), ("x1", None)]
+
+
+class TestViewJoinColumnContract:
+    """The OUTER column declaration still owns the output schema (QA-01-004).
+
+    A ``<join alias>.<column>`` path is a plain SQL column reference, so the
+    projection used to emit it verbatim: ``collection: true`` produced a
+    SCALAR (declared schema said array) and a declared ``type`` was a silent
+    ``TRY_CAST`` (a mistyped target value became NULL with no error).
+    """
+
+    @pytest.fixture()
+    def joinable(self):
+        con = fhir4ds.create_connection()
+        con.execute("CREATE OR REPLACE TABLE resources (resource JSON)")
+        con.execute("INSERT INTO resources VALUES (?), (?), (?)", [
+            json.dumps({"resourceType": "Patient", "id": "1"}),
+            json.dumps({"resourceType": "Patient", "id": "2"}),
+            json.dumps({"resourceType": "Patient", "id": "3"}),
+        ])
+        con.execute("CREATE SCHEMA IF NOT EXISTS omop")
+        con.execute(
+            "CREATE OR REPLACE VIEW omop.join_target AS SELECT * FROM (VALUES "
+            "('1', 'one', 1), ('2', 'two', 2)) AS v(pid_key, pid_text, pid_int)"
+        )
+        con.execute(
+            "CREATE OR REPLACE VIEW omop.join_mistyped AS SELECT * FROM (VALUES "
+            "('1', 'oops')) AS v(pid_key, pid_int)"
+        )
+        return con
+
+    @staticmethod
+    def _sql(key_column: str, target_view: str, **column_kwargs) -> str:
+        column = {"name": "v", "path": f"tgt.{key_column}", **column_kwargs}
+        return SQLGenerator(source_table="resources").generate(parse_view_definition({
+            "resource": "Patient",
+            "select": [{"column": [{"name": "pid", "path": "id"}, column]}],
+            "joins": [{
+                "name": "tgt", "view": target_view, "type": "left",
+                "on": [{"path": "id"}, {"path": "tgt.pid_key"}],
+            }],
+        }))
+
+    def test_collection_true_emits_a_list(self, joinable):
+        # Pre-fix: VARCHAR scalar ('one', 'two'), not a list
+        sql = self._sql("pid_text", "join_target", collection=True)
+        assert joinable.execute(sql).description[1][1] == "VARCHAR[]"
+        rows = sorted(joinable.execute(sql).fetchall())
+        assert rows == [("1", ["one"]), ("2", ["two"]), ("3", [])]
+
+    def test_collection_true_typed_elements(self, joinable):
+        sql = self._sql("pid_int", "join_target", collection=True, type="integer")
+        assert joinable.execute(sql).description[1][1] == "INTEGER[]"
+        rows = sorted(joinable.execute(sql).fetchall())
+        assert rows == [("1", [1]), ("2", [2]), ("3", [])]
+
+    def test_declared_type_is_enforced_not_silently_nulled(self, joinable):
+        # Pre-fix: TRY_CAST('oops' AS INTEGER) -> NULL with no error
+        sql = self._sql("pid_int", "join_mistyped", type="integer")
+        with pytest.raises(Exception, match="violates collection=false / declared type integer"):
+            joinable.execute(sql).fetchall()
+
+    def test_collection_declared_type_is_enforced_like_the_scalar_branch(self, joinable):
+        # ARCH-029: the two cardinalities answered 'a value that cannot carry
+        # the declared type' differently — the scalar branch raised, the
+        # collection branch let TRY_CAST turn the element into NULL.
+        sql = self._sql("pid_int", "join_mistyped", collection=True, type="integer")
+        with pytest.raises(Exception, match="violates collection=true / declared type integer"):
+            joinable.execute(sql).fetchall()
+
+
+class TestViewJoinQuotedSchema:
+    """A quoting-needing ``view_schema`` must be QUOTED, not rejected (QA-01-003).
+
+    The runner materialises views into any schema name (``"OMOP Schema"`` is
+    pinned by ``viewdef/tests/runner/test_runner.py::
+    test_run_composition_quoting_needing_schema``), so the generator must be
+    able to REFERENCE that schema. A join table reference is a physical
+    identifier to quote, not a ``sql-name`` to validate; pre-fix every
+    ``Join.view`` under such a schema raised ``ValidationError: Invalid SQL
+    identifier: 'OMOP Schema'``.
+    """
+
+    VD = {
+        "resource": "Patient",
+        "select": [{"column": [
+            {"name": "pid", "path": "id"},
+            {"name": "cm_id", "path": "tgt.concept_id"},
+        ]}],
+        "joins": [{
+            "name": "tgt", "view": "target_view", "type": "left",
+            "on": [{"path": "gender"}, {"path": "tgt.concept_code"}],
+        }],
+    }
+
+    @pytest.mark.parametrize("schema", ["OMOP Schema", "OmopMixed", "select"])
+    def test_quoting_needing_schema_generates_and_executes(self, schema):
+        import fhir4ds as _fhir4ds
+        from fhir4ds.viewdef.utils import quote_sql_identifier
+
+        con = _fhir4ds.create_connection()
+        con.execute("CREATE OR REPLACE TABLE resources (resource JSON)")
+        con.execute("INSERT INTO resources VALUES (?), (?)", [
+            json.dumps({"resourceType": "Patient", "id": "p1", "gender": "male"}),
+            json.dumps({"resourceType": "Patient", "id": "p2", "gender": "other"}),
+        ])
+        quoted_schema = quote_sql_identifier(schema)
+        con.execute(f"CREATE SCHEMA IF NOT EXISTS {quoted_schema}")
+        con.execute(
+            f"CREATE OR REPLACE VIEW {quoted_schema}.\"target_view\" AS "
+            "SELECT * FROM (VALUES ('male', '8507'), ('female', '8532')) "
+            "AS v(concept_code, concept_id)"
+        )
+
+        gen = SQLGenerator(source_table="resources")
+        gen.view_schema = schema
+        sql = gen.generate(parse_view_definition(self.VD))
+        assert f"LEFT JOIN {quoted_schema}.\"target_view\"" in sql
+        rows = sorted(con.execute(sql).fetchall())
+        assert rows == [("p1", "8507"), ("p2", None)]
+
 class TestViewJoinReviewHardening:
     """Release v0.0.19 code-review hardening: identifier validation on
     view-column references (columns + ON sides) and typed rejection of

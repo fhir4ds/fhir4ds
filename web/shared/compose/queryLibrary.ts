@@ -23,7 +23,7 @@
  * real Python parser accepts what `queryLibraryJson` writes.
  */
 
-import { SQL_NAME, SQLQUERY_PROFILE, composeName, composeQueryLibrary, renameComposeNode, sqlNameFrom, type ComposeDocument, type ComposeQueryNode } from "./composeDocument";
+import { SQL_NAME, SQLQUERY_PROFILE, composeName, composeQueryLibrary, renameComposeNode, sqlNameFrom, sqlNameKey, type ComposeDocument, type ComposeQueryNode } from "./composeDocument";
 
 /** The JSON text a Query's JSON tab shows: its `sql-query` entry Library, pretty-printed. */
 export function queryLibraryJson(node: ComposeQueryNode, doc: ComposeDocument): string {
@@ -114,13 +114,19 @@ export function decodeQueryLibrary(library: unknown, doc: ComposeDocument, self:
     if (artifact.type !== "depends-on") return { ok: false, problem: `${at}.type must be "depends-on" (got ${JSON.stringify(artifact.type ?? null)}).` };
     const label = artifact.label;
     if (typeof label !== "string" || !SQL_NAME.test(label)) return { ok: false, problem: `${at}.label must be a table name (a label starts with a letter and continues with letters, digits or underscores).` };
-    if (label === self) return { ok: false, problem: `${at}: "${label}" is this Query itself — a Query cannot depend on itself.` };
-    const target = doc.nodes.find((n) => n.label === label);
+    if (self !== null && sqlNameKey(label) === sqlNameKey(self)) {
+      return { ok: false, problem: `${at}: "${label}" is this Query itself — a Query cannot depend on itself.` };
+    }
+    // Labels resolve through the engine's fold, so a depends-on entry spelled
+    // in another case still names the same table (QA-09-001).
+    const target = doc.nodes.find((n) => sqlNameKey(n.label) === sqlNameKey(label));
     if (!target) return { ok: false, problem: `${at}: no View or Query here is called "${label}" — a depends-on entry names an existing View or Query by its table name.` };
     if (artifact.resource !== undefined && artifact.resource !== target.resource) {
       return { ok: false, problem: `${at}: "${label}" is ${JSON.stringify(target.resource)}, not ${JSON.stringify(artifact.resource)} — the entry must name the View or Query's own canonical, or leave resource out.` };
     }
-    if (dependsOn.includes(label)) return { ok: false, problem: `${at}: "${label}" is listed twice.` };
+    if (dependsOn.some((d) => sqlNameKey(d) === sqlNameKey(label))) {
+      return { ok: false, problem: `${at}: "${label}" is listed twice.` };
+    }
     dependsOn.push(label);
   }
 
@@ -133,7 +139,7 @@ export function decodeQueryLibrary(library: unknown, doc: ComposeDocument, self:
     if (name !== written) {
       // An EDIT cannot take another node's label (two editors would write one table); a NEW node
       // (`self === null`) gets the next free spelling from `queryNodeFromLibrary`.
-      if (self !== null && doc.nodes.some((n) => n.label === name)) {
+      if (self !== null && doc.nodes.some((n) => sqlNameKey(n.label) === sqlNameKey(name))) {
         return { ok: false, problem: `Another View or Query is already called "${name}" — each needs its own label (a label is a table name).` };
       }
       label = name;
