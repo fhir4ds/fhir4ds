@@ -38,4 +38,31 @@ describe("@fhir4ds/compose-ui wiring", () => {
     expect(Object.keys(pkg.peerDependencies ?? {}).sort()).toEqual(["@monaco-editor/react", "monaco-editor", "react", "react-dom"]);
     expect(pkg.dependencies).toBeUndefined();
   });
+
+  /**
+   * REV-W-002: the pane's per-node drafts are keyed by the NODE and emptied by the document identity,
+   * so a load cannot inherit the previous document's pending draft (the "loaded sample ran the previous
+   * sample's tab" class).
+   */
+  it("the shared editor keys its drafts by node identity and resets them on a new document", () => {
+    const editor = read(path.join("..", "compose-ui", "src", "ComposeEditor.tsx"));
+    expect(editor).toContain("reconcileNodeEditorDrafts");
+    expect(editor).toContain("nodeEditorKeys(nodes)");
+    // No per-node map may go back to an index-keyed record.
+    expect(editor).not.toMatch(/useState<Record<number,/);
+  });
+
+  it("this app gives the pane a document identity that changes on EVERY load", () => {
+    const app = read("src/App.tsx");
+    // The slug alone cannot: re-loading the same sample keeps it. The load sequence carries the load.
+    expect(app).toMatch(/const \[loadSeq, setLoadSeq\] = useState\(0\)/);
+    expect(app).toMatch(/setLoadSeq\(\(n\) => n \+ 1\)/);
+    expect(app).toMatch(/documentId=\{`\$\{sample\?\.slug \?\? "adhoc"\}#\$\{loadSeq\}`\}/);
+  });
+
+  it("the pane forwards the identity to the editor it mounts", () => {
+    const pane = read(path.join("..", "compose-ui", "src", "ComposePane.tsx"));
+    expect(pane).toMatch(/documentId\?: string;/);
+    expect(pane).toMatch(/documentId=\{documentId\}/);
+  });
 });

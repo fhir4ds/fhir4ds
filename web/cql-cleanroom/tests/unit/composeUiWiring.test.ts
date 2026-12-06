@@ -38,4 +38,38 @@ describe("@fhir4ds/compose-ui wiring", () => {
     expect(Object.keys(pkg.peerDependencies ?? {}).sort()).toEqual(["@monaco-editor/react", "monaco-editor", "react", "react-dom"]);
     expect(pkg.dependencies).toBeUndefined();
   });
+
+  /**
+   * REV-W-002: the pane's per-node drafts are keyed by the NODE and emptied by the document identity,
+   * so a load cannot inherit the previous document's pending draft (the "loaded sample ran the previous
+   * sample's tab" class).
+   */
+  it("the shared editor keys its drafts by node identity and resets them on a new document", () => {
+    const editor = read(path.join("..", "compose-ui", "src", "ComposeEditor.tsx"));
+    expect(editor).toContain("reconcileNodeEditorDrafts");
+    expect(editor).toContain("nodeEditorKeys(nodes)");
+    // No per-node map may go back to an index-keyed record.
+    expect(editor).not.toMatch(/useState<Record<number,/);
+  });
+
+  it("this app's canvas identity changes when the canvas is REPLACED, not on every edit", () => {
+    const app = read("src/App.tsx");
+    // The canvas entry id is the constant vd_canvas for every workspace: keying the pane on it made a
+    // load a non-event, so the load counter is what moves the pane's identity.
+    expect(app).toMatch(/const \[canvasLoadId, setCanvasLoadId\] = useState\(0\)/);
+    expect(app).toMatch(/const replaceViewDefs = useCallback/);
+    expect(app).toMatch(/setCanvasLoadId\(\(n\) => n \+ 1\)/);
+    expect(app).toMatch(/composeLoadId=\{canvasLoadId\}/);
+    // Every wholesale replacement goes through the helper (an edit uses withCanvas, never this).
+    expect(app).not.toMatch(/setViewDefs\(\[\s*\{\s*\.\.\.canvasNow/);
+    expect(app).toContain("replaceViewDefs(ws.viewDefs)");
+    expect(app).toContain("replaceViewDefs(state.viewDefs ?? [])");
+  });
+
+  it("the host and the pane carry that identity to the shared editor", () => {
+    const hosts = read(path.join("src", "components", "tabs", "hosts.tsx"));
+    expect(hosts).toMatch(/documentId=\{`\$\{storedView\.id\}#\$\{p\.composeLoadId \?\? 0\}`\}/);
+    const pane = read(path.join("src", "components", "ComposerPane.tsx"));
+    expect(pane).toMatch(/documentId=\{documentIdentity \?\? entry\.id\}/);
+  });
 });

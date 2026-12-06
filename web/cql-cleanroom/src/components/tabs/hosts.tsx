@@ -75,6 +75,8 @@ export interface TabHostProps {
   recalcMs?: number;
   /* The workspace's canvas, when this is its tab. */
   storedView?: WorkspaceViewDefEntry | null;
+  /* How many documents this workspace has loaded: the composer pane's document identity (REV-W-002). */
+  composeLoadId?: number;
   /* Persist an edited SQLQuery composition back into its entry. */
   onSqlQueryChange?: (doc: ComposeDocument) => void;
   /* R24: the composition's active node changed from inside the pane (a pasted Library renamed it). */
@@ -148,6 +150,7 @@ export function TabHost(p: TabHostProps) {
       return (
         <ComposerPane
           entry={storedView}
+          documentId={`${storedView.id}#${p.composeLoadId ?? 0}`}
           measureReports={p.measureReports}
           dataset={p.dataset ?? null}
           reportsPending={p.reportsPending}
