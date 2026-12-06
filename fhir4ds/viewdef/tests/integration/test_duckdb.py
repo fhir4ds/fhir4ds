@@ -750,7 +750,11 @@ class TestSimplePatientView:
             native_rows = _execute_shared_view(native, typed_complex, [observation])
             fallback_rows = _execute_shared_view(fallback, typed_complex, [observation])
             assert native_rows == fallback_rows
-            assert native_rows[0][0].startswith("[{")
+            # A non-collection complex column carries the SINGLE value
+            # (SQL-on-FHIR "the returned data type must be a single value"),
+            # not a one-element serialized collection (QA-02-002).
+            assert native_rows[0][0].startswith('{"')
+            assert json.loads(native_rows[0][0])["coding"][0]["code"] == "1234-5"
 
             with pytest.raises(Exception, match="non-primitive outputs require column.type"):
                 _execute_shared_view(native, missing_complex_type, [observation])
@@ -3119,3 +3123,58 @@ class TestInteger64ColumnTypeDom5Skeptic:
         finally:
             native.close()
             fallback.close()
+
+
+class TestNonCollectionComplexColumnSpecQa02002:
+    """A non-collection complex column must carry ONE value (v0.0.28 QA-02-002).
+
+    ``fhirpath_json`` serializes its result as a JSON collection, and the column
+    projection emitted it verbatim, so ``column {name: n, path: name,
+    type: HumanName}`` returned the JSON ARRAY ``[{"family":"A"}]`` although
+    SQL-on-FHIR says "If the collection is not set to true, the returned data
+    type must be a single value" (Process Columns: "Else if val has a single
+    element e: e"; the reference implementation assigns the element itself).
+    A consumer therefore had to read ``$[0].family`` where the model says
+    ``$.family``.
+    """
+
+    VIEW = {
+        "resource": "Patient",
+        "select": [{"column": [{"path": "name", "name": "n", "type": "HumanName"}]}],
+    }
+
+    def test_single_value_is_the_object_not_a_one_element_list(self, connection):
+        rows = _execute_shared_view(
+            connection, self.VIEW, [{"resourceType": "Patient", "id": "p1",
+                                     "name": [{"family": "A"}]}])
+        assert len(rows) == 1
+        assert not rows[0][0].startswith("[")
+        assert json.loads(rows[0][0]) == {"family": "A"}
+
+    def test_collection_true_still_returns_a_list(self, connection):
+        rows = _execute_shared_view(
+            connection,
+            {"resource": "Patient", "select": [{"column": [{
+                "path": "name", "name": "n", "type": "HumanName",
+                "collection": True}]}]},
+            [{"resourceType": "Patient", "id": "p1", "name": [{"family": "A"}]}],
+        )
+        assert [json.loads(v) for v in rows[0][0]] == [{"family": "A"}]
+
+    def test_multi_value_still_raises(self, connection):
+        with pytest.raises(Exception, match="ViewDefinition column 'n'"):
+            _execute_shared_view(
+                connection, self.VIEW,
+                [{"resourceType": "Patient", "id": "p1",
+                  "name": [{"family": "A"}, {"family": "B"}]}])
+
+    def test_this_focus_variant_matches(self, connection):
+        rows = _execute_shared_view(
+            connection,
+            {"resource": "Patient", "select": [{
+                "forEach": "name",
+                "column": [{"path": "$this", "name": "n", "type": "HumanName"}],
+            }]},
+            [{"resourceType": "Patient", "id": "p1", "name": [{"family": "A"}]}],
+        )
+        assert json.loads(rows[0][0]) == {"family": "A"}

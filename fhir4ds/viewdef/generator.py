@@ -949,6 +949,21 @@ class SQLGenerator:
         expr = self._fhirpath_expression_sql(resolved)
         return f"{self.table_alias}.resource", expr
 
+    @staticmethod
+    def _single_json_value(udf_call: str) -> str:
+        """Unwrap the ONE value of a non-collection ``fhirpath_json`` projection.
+
+        ``fhirpath_json`` serializes its result as a JSON array. A column with
+        ``collection`` false carries exactly one value (SQL-on-FHIR: "If the
+        collection is not set to true, the returned data type must be a single
+        value"; Process Columns: "Else if val has a single element e: e"), so
+        the array level must be removed - otherwise the column ships one extra
+        level of nesting and a consumer reads ``$[0].family`` where the model
+        says ``$.family``. The reference implementation (FHIR/sql-on-fhir.js
+        ``column()``) assigns the element itself.
+        """
+        return f"CAST(json_extract(CAST({udf_call} AS JSON), '$[0]') AS VARCHAR)"
+
     def _generate_view_column_expr(self, column: Column, column_sql: str) -> str:
         """Project one ``<join alias>.<column>`` value from a view-target join.
 
@@ -1252,7 +1267,16 @@ class SQLGenerator:
             sql_cast = self._get_sql_cast(column.type)
             if sql_cast:
                 expr = f"TRY_CAST({udf_call} AS {sql_cast})"
-            elif udf_func in {"fhirpath_text", "fhirpath_json"}:
+            elif udf_func == "fhirpath_json":
+                # Non-collection JSON projection: the single element, not the
+                # serialized collection (same rule as the path branch); the
+                # focus itself is the fallback for an empty result and is
+                # already a single JSON value.
+                expr = (
+                    f"COALESCE({self._single_json_value(udf_call)}, "
+                    f"CAST({eval_resource_var} AS VARCHAR))"
+                )
+            elif udf_func == "fhirpath_text":
                 expr = (
                     f"COALESCE({udf_call}, "
                     f"CAST({eval_resource_var} AS VARCHAR))"
@@ -1305,6 +1329,8 @@ class SQLGenerator:
             # spec tests: name.given.join(...) over a resource with no `name`
             # must produce NULL).
             expr = f"NULLIF({udf_call}, '')"
+        elif udf_func == "fhirpath_json":
+            expr = self._single_json_value(udf_call)
         guard = self._runtime_guard_condition(
             eval_resource_var,
             resolved_path,
