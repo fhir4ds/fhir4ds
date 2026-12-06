@@ -42,8 +42,10 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+from .errors import ParseError
 from .parser import parse_view_definition
 from .generator import SQLGenerator
+from .types import ViewDefinition
 from .utils import quote_sql_identifier as _q
 
 _HASH_MASK = "9223372036854775807"
@@ -55,9 +57,55 @@ def _qualified(schema: str, name: str) -> str:
     return f"{_q(schema)}.{_q(name)}"
 
 
+def _read_text_file(path: Path, *, what: str) -> str:
+    """Read a file's text, naming it in a typed ``ParseError`` when it cannot be read."""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ParseError(f"{what} {str(path)!r} could not be read: {exc}") from exc
+
+
+def _read_json_file(path: Path, *, what: str) -> object:
+    """Read a JSON file, naming it in a typed ``ParseError`` when it cannot be.
+
+    The composition/manifest route resolves each stem to ``<stem>.json`` (and
+    each SQLQuery stem to ``sqlqueries/<stem>.json``). Before this helper a
+    missing or unparseable file leaked ``FileNotFoundError`` /
+    ``json.JSONDecodeError`` out of ``run_sql`` — outside the error family its
+    docstring promises, and inconsistent with the sibling faults on the same
+    route (a stem that is not a ViewDefinition was already a typed
+    ``ParseError``) (v0.0.28 QA-12-002).
+    """
+    text = _read_text_file(path, what=what)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ParseError(f"{what} {str(path)!r} is not valid JSON: {exc}") from exc
+
+
+def _load_view_definition_file(vd_path: Path) -> ViewDefinition:
+    """Parse one ViewDefinition file, with the file named in every refusal.
+
+    The TEXT goes to the parser (not a decoded value), so every fault — a JSON
+    syntax error, a document that is not a JSON object, a ViewDefinition
+    constraint — is the parser's own typed ``ParseError``, re-raised with the
+    file it came from (v0.0.28 QA-12-002).
+    """
+    path = Path(vd_path)
+    text = _read_text_file(path, what="ViewDefinition file")
+    try:
+        return parse_view_definition(text)
+    except ParseError as exc:
+        raise ParseError(f"ViewDefinition file {str(path)!r}: {exc}") from exc
+
+
 def _library_sql(path: Path) -> str:
     """Decode a SQLQuery Library resource's ``application/sql`` content."""
-    library = json.loads(path.read_text())
+    library = _read_json_file(path, what="SQLQuery Library file")
+    if not isinstance(library, dict):
+        raise ParseError(
+            f"SQLQuery Library file {str(path)!r} must hold a JSON object (a Library resource)"
+        )
     for content in library.get("content", []):
         if str(content.get("contentType", "")).startswith("application/sql"):
             return base64.b64decode(content["data"]).decode("utf-8")
@@ -109,7 +157,11 @@ def _order_sql_queries(entries: Dict[str, str], sql_dir: Path, schema: str,
 
 def load_manifest(manifest_path: Path) -> dict:
     """Load and structurally validate a composition manifest."""
-    manifest = json.loads(Path(manifest_path).read_text())
+    manifest = _read_json_file(Path(manifest_path), what="composition manifest")
+    if not isinstance(manifest, dict):
+        raise ParseError(
+            f"composition manifest {str(manifest_path)!r} must hold a JSON object"
+        )
     for key in ("views",):
         if key not in manifest:
             raise ValueError(f"Manifest missing required key '{key}'")
@@ -126,7 +178,7 @@ def generate_view_sql(vd_path: Path, source_table: str, view_schema: str = "omop
     ``view_schema`` aligns the generator's Join.view table resolution with
     the runner's materialization schema.
     """
-    vd = parse_view_definition(json.loads(Path(vd_path).read_text()))
+    vd = _load_view_definition_file(Path(vd_path))
     gen = SQLGenerator(source_table=source_table)
     gen.view_schema = view_schema
     return gen.generate(vd)
@@ -231,7 +283,7 @@ def infer_view_dependencies(vd_dir: Path, stems: List[str]) -> Dict[str, List[st
     """
     deps: Dict[str, List[str]] = {}
     for stem in stems:
-        vd = parse_view_definition(json.loads((vd_dir / f"{stem}.json").read_text()))
+        vd = _load_view_definition_file(vd_dir / f"{stem}.json")
         targets = [j.view for j in vd.joins if j.view]
         if targets:
             deps[stem] = targets
@@ -251,7 +303,7 @@ def resolve_materialization_order(
     """
     vd_names: Dict[str, str] = {}
     for stem in stems:
-        vd = parse_view_definition(json.loads((vd_dir / f"{stem}.json").read_text()))
+        vd = _load_view_definition_file(vd_dir / f"{stem}.json")
         # VD name is 0..1 per the published StructureDefinition: a nameless
         # VD identifies by its stem (it cannot be a join.target by name);
         # duplicate DECLARED names are an ambiguous join resolution.
