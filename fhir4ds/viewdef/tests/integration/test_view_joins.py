@@ -200,6 +200,76 @@ def parse_and_gen_twice():
     return SQLGenerator(source_table="resources").generate(vd)
 
 
+class TestViewJoinTypedOn:
+    """A ``Join.view`` ON over a TYPED view column (v0.0.28 QA-01-001).
+
+    A target ViewDefinition materialises ``column.type``, so its columns are
+    real SQL types (INTEGER, DATE, ...), not the VARCHAR text a FHIRPath
+    projection produces. The ``NULLIF(<col>, '')`` empty-collection idiom is a
+    FHIRPath-text rule and must not be applied to the typed side: doing so asks
+    DuckDB to cast the ``''`` literal to the column type and every such join
+    failed at bind time with ``Could not convert string '' to INT32``.
+    """
+
+    @pytest.fixture()
+    def typed_conn(self):
+        con = fhir4ds.create_connection()
+        con.execute("CREATE OR REPLACE TABLE resources (resource JSON)")
+        con.execute(
+            "INSERT INTO resources VALUES (?), (?), (?)",
+            [
+                json.dumps({"resourceType": "Patient", "id": "1",
+                            "birthDate": "1990-01-01"}),
+                json.dumps({"resourceType": "Patient", "id": "2",
+                            "birthDate": "1980-05-05"}),
+                # id 3 has no key in the target view: LEFT JOIN keeps it NULL
+                json.dumps({"resourceType": "Patient", "id": "3",
+                            "birthDate": "2001-12-31"}),
+            ],
+        )
+        con.execute("CREATE SCHEMA IF NOT EXISTS omop")
+        con.execute(
+            "CREATE OR REPLACE VIEW omop.target_typed AS "
+            "SELECT TRY_CAST(json_extract_string(resource, '$.id') AS INTEGER) AS pid, "
+            "TRY_CAST(json_extract_string(resource, '$.birthDate') AS DATE) AS bdate, "
+            "json_extract_string(resource, '$.id') AS label "
+            "FROM resources WHERE json_extract_string(resource, '$.id') <> '3'"
+        )
+        return con
+
+    @staticmethod
+    def _sql(key_path: str, key_column: str, collection: bool = False) -> str:
+        column = {"name": "twin", "path": f"tgt.{key_column}"}
+        if collection:
+            column["collection"] = True
+        return SQLGenerator(source_table="resources").generate(parse_view_definition({
+            "resource": "Patient",
+            "select": [{"column": [{"name": "pid", "path": "id"}, column]}],
+            "joins": [{
+                "name": "tgt", "view": "target_typed", "type": "left",
+                "on": [{"path": key_path}, {"path": f"tgt.{key_column}"}],
+            }],
+        }))
+
+    def test_join_on_integer_key_column(self, typed_conn):
+        # Pre-fix: ConversionException "Could not convert string '' to INT32"
+        rows = sorted(typed_conn.execute(self._sql("id", "pid")).fetchall())
+        assert rows == [("1", 1), ("2", 2), ("3", None)]
+
+    def test_join_on_date_key_column(self, typed_conn):
+        # Pre-fix: "invalid date field format: \"\"" from the same idiom
+        rows = sorted(
+            (r[0], r[1].isoformat() if r[1] else None)
+            for r in typed_conn.execute(self._sql("birthDate", "bdate")).fetchall()
+        )
+        assert rows == [("1", "1990-01-01"), ("2", "1980-05-05"), ("3", None)]
+
+    def test_empty_string_null_idiom_kept_for_text_side_only(self):
+        sql = self._sql("id", "label")
+        assert "NULLIF(fhirpath_text(t.resource, 'id'), '')" in sql
+        assert "NULLIF(\"tgt\"" not in sql
+
+
 class TestViewJoinReviewHardening:
     """Release v0.0.19 code-review hardening: identifier validation on
     view-column references (columns + ON sides) and typed rejection of

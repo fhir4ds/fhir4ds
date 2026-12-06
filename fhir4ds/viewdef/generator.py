@@ -872,8 +872,22 @@ class SQLGenerator:
 
             def side_expr(ref: str, expr) -> str:
                 # View-target side: expr is None and ref IS the column ref.
+                #
+                # The `NULLIF(<text>, '')` idiom exists because `fhirpath_text`
+                # returns '' for an empty FHIRPath collection, which must
+                # surface as NULL (SQL-on-FHIR empty-collection semantics). It
+                # is a FHIRPath-TEXT rule only. A joined view column is an
+                # already-typed SQL column (a target ViewDefinition materialises
+                # `column.type`): applying the idiom to it forces DuckDB to cast
+                # the '' literal to that column's type, so every join on a
+                # non-VARCHAR key failed at bind time ("Could not convert string
+                # '' to INT32") even when the keys matched. Emitting the typed
+                # side bare lets DuckDB pick the common type for the comparison
+                # (VARCHAR base projection vs INTEGER/DATE/... column), which is
+                # the same coercion the generator already relies on for typed
+                # columns.
                 if expr is None:
-                    return f"NULLIF({ref}, '')"
+                    return ref
                 return f"NULLIF(fhirpath_text({ref}, {expr}), '')"
 
             conditions.append(
