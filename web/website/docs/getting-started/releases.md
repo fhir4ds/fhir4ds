@@ -114,9 +114,12 @@ recorded), **known issues**, and **upgrade** notes.
   opening a table — or loading the example again — downloads nothing. The concept
   map is the **terminology demo server's** — the same pinned release the Viewing
   Room's OMOP samples read — and it is copied into the browser's engine **once per
-  session**: every later run reads that copy instead of the 27 MB file, the SQL
-  tab names the table it read, and a line under *How this ran* says so ("Loaded
-  remote source omop_conceptmap (…, 27.0 MB) — reused for this session"). This
+  session, when the workspace opens**: the copy is made while the example loads,
+  with the download's own progress line and then a line naming the file, its
+  release, its size, where the bytes came from and what the load cost
+  ("precomputed once in 1.8 s"), so the first table you open is not the one
+  paying for it. Every later run reads that copy instead of the 27 MB file, and
+  the SQL tab names the table it read. This
   example needs that server to be reachable: when it is not, `omop_conceptmap`
   fails and the notice names that Query and the file's URL, and no table quietly
   answers with a partial map. Neither the data nor the map is ever shipped in the
@@ -177,7 +180,15 @@ recorded), **known issues**, and **upgrade** notes.
   the table and the run's status line under it — **SQL** shows the SQL that
   produced those rows (the CQL translation, or a View or Query run's generated
   statements) **and**, under it, *How this ran*: the three steps, exactly as
-  the Viewing Room shows them in the same place. **CQL** and **AST** are
+  the Viewing Room shows them in the same place. The SQL tab carries no header
+  of its own: the run it belongs to is the line in the results footer (for a
+  CQL evaluation, that line starts with the library the SQL came from), and the
+  statement is shown in the same viewer as the Viewing Room's SQL tab — same
+  frame, padding, monospace face and scrolling. What it shows is the statement
+  that **ran**: a declared remote file is read through a table, so the SQL names
+  that table, and the statement as authored (`read_parquet('…')`) is one click
+  away on an *Executed | Authored* toggle that appears only when the two differ.
+  **CQL** and **AST** are
   unchanged. Every View now has this one editor and this one output: there is
   no separate editor and results area per View any more. A load settles on one
   result: while a View or Query is queued or running — including while it waits
