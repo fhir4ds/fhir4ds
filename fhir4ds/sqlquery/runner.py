@@ -415,7 +415,7 @@ class SQLQueryRunner:
         # while the document is refused: `plan_sqlquery` refuses the same
         # document with zero side effects, and the two entry points have to
         # agree (v0.0.28 QA-07-004).
-        views = iter(self._iter_views(
+        views = tuple(self._iter_views(
             library.related_artifact, set(), owner=library.url
         ))
         for view in views:
