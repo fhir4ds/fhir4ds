@@ -690,7 +690,28 @@ class FunctionsMixin:
                 if isinstance(returned, Identifier) and returned.name in alias_types:
                     return alias_types.get(returned.name)
                 returned_type = _element_type(returned)
-                return {returned_type} if returned_type else None
+                if returned_type:
+                    return {returned_type}
+
+                # WP-50 (FHIR4-131 residual): the return expression is a NAVIGATION the
+                # local `_element_type` cannot read (`O.valueQuantity.value`). The sibling
+                # DEFINE of this query IS typed, by the library's own inference, which walks
+                # the FHIR schema — so ask that. Deliberately narrow on both axes:
+                #   * only a navigation `Property` return: an arithmetic return
+                #     (`days between ... + 1`, CMS128 CumulativeMedicationDuration) keeps
+                #     the None the CQL-20 guard gives it on purpose;
+                #   * only a NUMERIC element type, the one route this feeds (the numeric
+                #     aggregate lowering); a wider answer re-routes lowering far from the
+                #     edit (CMS128 47/47 -> 46/47, CQL-20 HISTORIAN).
+                from ...parser.ast_nodes import Property as _NavProperty
+                from ..type_map import infer_cql_type_compat
+
+                if not isinstance(returned, _NavProperty):
+                    return None
+                inferred = _from_cql_type(infer_cql_type_compat(self.context, node))
+                if inferred and inferred <= {"Integer", "Long", "Decimal"}:
+                    return inferred
+                return None
 
             if len(source_expr_types) == 1:
                 return source_expr_types[0]

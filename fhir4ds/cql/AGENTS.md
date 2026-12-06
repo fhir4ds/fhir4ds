@@ -8820,6 +8820,20 @@ one-element list (CQL 1.5.3 Appendix B, Union). The FHIR4-89 pin that a single-v
 spellings agree per patient, value and SQL type, at every operand position
 (`test_wp49_single_valued_navigation.py`, three patients). Evidence: 121-measure digest 0 changed
 (population columns), DQM 47/47 + 74/74.
+
+**Aggregates over an INLINE query argument (WP-50, formerly FHIR4-131, 2026-12-05).**
+`Min(([Observation] O return O.valueQuantity.value))` stayed lexicographic on text after FHIR4-126
+fixed the define spelling: `_static_list_element_types` answered None for a Query whose return
+expression is a navigation. Its Query branch now asks the library's own inference
+(`type_map.infer_cql_type_compat`, the authority that types the define spelling) — DELIBERATELY
+NARROW ON BOTH AXES: (a) only a navigation `Property` return; an arithmetic return
+(`days between ... + 1`, CMS128 CumulativeMedicationDuration) keeps the None the CQL-20 guard
+gives it; (b) only a numeric element type (Integer/Long/Decimal), the one route this feeds.
+MEASURED: taking any numeric answer moved CMS128 and CMS136 to wrong answers (us-core 72/74,
+Numerator 1/2 and Denominator 2) — the documented CMS128 regression, now reproduced with the exact
+shape. With both axes: 121-measure SQL digest 0 changed, us-core answer digests (normalised) 0
+changed, DQM 47/47 + 74/74. Referee: `test_wp50_inline_query_aggregate.py` (inline and define
+spellings agree for Min/Max/Sum/Avg on both engines, two patients).
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |

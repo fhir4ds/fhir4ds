@@ -324,19 +324,12 @@ define "T": {aggregate}("S")
             translator.translate_library(library)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "FHIR4-126 residual: the element type of an INLINE query argument is not inferred, so "
-        "`Min(([Observation] O return O.valueQuantity.value))` reaches the dispatcher with an "
-        "unknown element type and keeps the lexicographic `list_min` on text. Fixing it means "
-        "inferring a query's return-expression type, which is the `_static_list_element_types` "
-        "widening that regressed CMS128 (see the CQL-20 HISTORIAN note) — a separate card, not "
-        "this one. A sibling DEFINE of the same query IS typed and IS fixed (VMin above)."
-    ),
-)
-def test_an_inline_query_argument_is_not_yet_typed() -> None:
-    """The same numbers reached through an inline query argument still order as text."""
+def test_an_inline_query_argument_is_typed_like_its_define() -> None:
+    """WP-50 (FHIR4-131): the inline query argument takes the numeric path, like `Min("V")`.
+
+    It used to be a strict xfail: the element type of an inline query argument was not
+    inferred, so this kept the lexicographic `list_min` on text.
+    """
     library_cql = """library Inline version '1.0'
 using FHIR version '4.0.1'
 context Patient
