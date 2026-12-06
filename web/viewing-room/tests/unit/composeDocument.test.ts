@@ -20,6 +20,7 @@ import {
   composeNodeDependencies,
   composeNodeLibrary,
   composeQueryLibrary,
+  composeRenameProblem,
   composeReachable,
   CONCEPT_MAP_SOURCE_EXTENSION,
   composeLabelProblem,
@@ -300,6 +301,27 @@ describe("validateComposeDocument — shape only, every problem names its node",
   it("refuses a duplicate label, naming both nodes", () => {
     const d = doc({ nodes: [doc().nodes[0], query({ label: "patients", resource: "https://example.org/SQLQuery/patients" })] });
     expect(validateComposeDocument(d)).toBe('the 1st View or Query ("patients") and the 2nd View or Query ("patients") share the label "patients"; each View and Query needs its own (a label is a table name, and two editors would write one table).');
+  });
+
+  it("refuses two labels that differ only in case (QA-09-001)", () => {
+    // SQL resolves identifiers case-insensitively, so `Pats` and `pats` are ONE
+    // table: the document used to pass with both spellings and the engine
+    // answered one from the other (a 2-row `Pats` view and a 0-row `pats`).
+    const d = doc({ nodes: [doc().nodes[0], query({ label: "Patients", resource: "https://example.org/SQLQuery/patients-case" })] });
+    const problem = validateComposeDocument(d);
+    expect(problem).toContain("only in case");
+    expect(problem).toContain('"patients"');
+    expect(problem).toContain('"Patients"');
+    expect(problem).toContain("case-insensitively");
+  });
+
+  it("refuses a rename to a label that differs only in case", () => {
+    const d = doc({ nodes: [doc().nodes[0], query({ label: "others", resource: "https://example.org/SQLQuery/others" })] });
+    expect(composeRenameProblem(d, 1, "PATIENTS")).toContain("only in case");
+    expect(composeRenameProblem(d, 1, "patients")).toBeTruthy();
+    expect(composeRenameProblem(d, 1, "unrelated")).toBeNull();
+    // Renaming the OTHER node is allowed: only a twin blocks it.
+    expect(composeRenameProblem(d, 0, "PATIENTS")).toBeNull();
   });
 
   it("refuses two nodes under one canonical, naming both", () => {

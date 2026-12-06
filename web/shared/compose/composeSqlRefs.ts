@@ -15,10 +15,12 @@
  * signature folds in one more dependency than the SQL truly has. Under-detection is the defect.
  */
 
+import { sqlNameKey } from "./sqlName";
+
 /** Strip nothing, but walk the SQL once so literals/comments cannot look like identifiers. */
 export function sqlReferencedLabels(sql: string, candidates: ReadonlyArray<string>): string[] {
   const wanted = new Map<string, string>();
-  for (const label of candidates) wanted.set(label.toLowerCase(), label);
+  for (const label of candidates) wanted.set(sqlNameKey(label), label);
   const found = new Set<string>();
   let i = 0;
   const n = sql.length;
@@ -45,7 +47,7 @@ export function sqlReferencedLabels(sql: string, candidates: ReadonlyArray<strin
       }
       // A quoted identifier IS a reference; a string literal is not.
       if (quote === '"') {
-        const hit = wanted.get(text.toLowerCase());
+        const hit = wanted.get(sqlNameKey(text));
         if (hit !== undefined) found.add(hit);
       }
       continue;
@@ -63,7 +65,7 @@ export function sqlReferencedLabels(sql: string, candidates: ReadonlyArray<strin
     if (identifierStart.test(c)) {
       let j = i + 1;
       while (j < n && identifierPart.test(sql.charAt(j))) j += 1;
-      const hit = wanted.get(sql.slice(i, j).toLowerCase());
+      const hit = wanted.get(sqlNameKey(sql.slice(i, j)));
       if (hit !== undefined) found.add(hit);
       i = j;
       continue;
