@@ -29,6 +29,7 @@ import type {
 import { readMeasureReportsRequest, type ComposeConceptsInput, type MeasureReportsRequest } from "../lib/protocol";
 import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
 import { md5Text } from "../../../shared/compose/md5";
+import { cappedStatement } from "../../../shared/compose/rowCap";
 import {
   CONCEPT_MAP_TABLE,
   ConceptTranslationError,
@@ -786,7 +787,7 @@ const composeEngine: ComposeEngine = {
     // example's concept-map node (3.3 million rows) is larger than V8 can hold — the worker failed with
     // "Invalid string length" before the app could cap anything. ONE row past the cap is fetched so the
     // app can still tell "exactly the cap" from "more than the cap" and say which it is.
-    const capped = `SELECT * FROM (\n${sql.trim().replace(/;\s*$/, "")}\n) AS _compose_capped LIMIT ${NODE_ROW_CAP + 1}`;
+    const capped = cappedStatement(sql, NODE_ROW_CAP + 1);
     const result = (await runSqlOnDuckDBRaw(capped)) as {
       schema: { fields: Array<{ name: string }> };
       toArray: () => Promise<Array<Record<string, unknown>>>;
@@ -917,7 +918,7 @@ async function ensureConceptTranslations(input: {
   progress?: (progress: { done: number; total: number }) => void;
 }): Promise<{ report?: ConceptTranslationReport } | undefined> {
   // The memo short-circuits before the Cache API, so it carries everything the cache key carries
-  // (map, target system, release, dataset, code set) plus this session - a re-pointed `source` is a
+  // (map, target system, release, dataset, code set) plus this session — a re-pointed `source` is a
   // different answer (REV-W-001).
   const key = md5Text(conceptTranslationMemoKey(input.source, input.datasetKey, input.codes, input.session));
   if (conceptTranslations?.key === key) return undefined;
