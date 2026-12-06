@@ -135,4 +135,7 @@ def test_a_part_plan_of_views_alone_still_accepts_a_statement_less_body():
         content=[SQLContent(content_type="application/sql", data="-- nothing")],
         related_artifact=[],
     )
-    assert plan_sqlquery_parts(direct, {}, parts=[]) == {"views": []}
+    assert plan_sqlquery_parts(direct, {}, parts=[]) == {
+        "views": [],
+        "max_view_rows": 100_000,
+    }

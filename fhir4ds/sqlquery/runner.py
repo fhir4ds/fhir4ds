@@ -29,11 +29,12 @@ import datetime
 import math
 import re
 from decimal import Decimal
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     Iterator,
     List,
@@ -47,6 +48,7 @@ from typing import (
 from .errors import (
     SQLQueryCycleError,
     SQLQueryMaterializationError,
+    SQLQueryRowLimitError,
     SQLQueryTypeError,
     SQLQueryValidationError,
 )
@@ -62,6 +64,29 @@ from ..viewdef.utils import fold_sql_identifier, quote_identifier
 DependencyResolver = Callable[[str], Union[Dict[str, Any], ViewDefinition, SQLQuery, SQLView]]
 
 
+#: How many rows a JOIN-BEARING view may produce before the runner refuses it.
+#:
+#: A ``joins[].view`` whose ON key is not unique multiplies every row of the
+#: consuming view, and nothing downstream bounds the product: composing a few
+#: such views exhausted the engine with ``duckdb.OutOfMemoryException: Failed to
+#: allocate block`` — an error that named no node — while the apps' 5,000-row
+#: cap only ever bounds the FINAL select (the product is built before it).
+#:
+#: The bound is 20x the apps' 5,000-row result cap and well above any shipped
+#: composition, and it applies only to a view that DECLARES joins, because that
+#: is the only way a view multiplies its own base relation — a View over
+#: 200,000 resources (no joins) is untouched, as the same scale pass measured it
+#: GOOD. It is a refusal at the bound, not a silent truncation, and it is
+#: configurable: ``max_view_rows=None`` disables it and any other value raises
+#: or lowers it.
+#:
+#: Why not higher: the reported document — 500 patients whose View joins a
+#: 250-rows-per-key lookup, so 125,000 rows per View — is refused at this bound
+#: before a composition of three of them can exhaust the engine. A bound above
+#: it would only fire once the product was already catastrophic.
+DEFAULT_MAX_VIEW_ROWS = 100_000
+
+
 @dataclass(frozen=True)
 class PlannedView:
     """One ``relatedArtifact`` rendered as a view, not yet created.
@@ -72,11 +97,26 @@ class PlannedView:
     :meth:`SQLQueryRunner.execute` runs, so another engine can run the same
     one; :attr:`drop_sql` retires the label; :attr:`columns_sql` reads the
     view's columns back from the engine (and so doubles as its presence probe).
+
+    ``join_targets`` are the ``joins[].view`` references the dependency's
+    ViewDefinition declares. They are the one thing that makes a view carry
+    more rows than its base relation, so they drive both the creation ORDER
+    (a target is materialised before the view that joins it) and the row bound
+    (:meth:`row_count_sql`), and they are what a refusal names.
+
+    ``create_order`` is the view's position in the document's CREATION order,
+    which is not the ``views`` tuple's order: ``views`` stays in declaration
+    order (``relatedArtifact`` pick order, what ``plan_sqlquery_parts``
+    answers in request order) while ``create_order`` is the rank an adapter
+    applies the statements in. Views of one top-level entry share its rank, so
+    a stable sort keeps a block contiguous and its dependencies first.
     """
 
     label: str
     resource: str
     sql: str
+    join_targets: Tuple[str, ...] = ()
+    create_order: int = 0
 
     @property
     def create_sql(self) -> str:
@@ -89,6 +129,84 @@ class PlannedView:
     @property
     def columns_sql(self) -> str:
         return f"SELECT * FROM {_quoted_label(self.label)} LIMIT 0"
+
+    def row_count_sql(self, limit: int) -> str:
+        """A BOUNDED row count: how many rows this view has, up to ``limit + 1``.
+
+        The probe stops at the bound, so the answer is cheap even for a view
+        that would produce tens of millions of rows: counting them in full is
+        the explosion the bound exists to prevent. This is a property of the
+        view, not of a plan, so an adapter that replays ``create_sql`` on its
+        own engine (a browser worker) can enforce the same bound with the same
+        statement.
+        """
+        return (
+            f"SELECT count(*) AS rows FROM (SELECT 1 AS _one FROM "
+            f"{_quoted_label(self.label)} LIMIT {limit + 1}) AS _bounded"
+        )
+
+
+def _declared_join_targets(resolved: Any) -> Tuple[str, ...]:
+    """The ``joins[].view`` references a resolved dependency declares.
+
+    Only a ViewDefinition carries ``joins`` (it is the fhir4ds extension); a
+    Library dependency's body is raw SQL, whose references are the author's
+    affair and are NOT scanned here — a lexical scan would invent edges out of
+    a column name that happens to match a label, and an edge is something this
+    module reorders a plan by.
+
+    Names are kept as authored (deduplicated, in declaration order) because a
+    refusal has to name what the author wrote.
+    """
+    names: List[str] = []
+    if isinstance(resolved, ViewDefinition):
+        names = [join.view for join in resolved.joins if join.view]
+    elif isinstance(resolved, dict):
+        joins = resolved.get("joins")
+        if isinstance(joins, list):
+            for join in joins:
+                if isinstance(join, dict):
+                    view = join.get("view")
+                    if isinstance(view, str) and view:
+                        names.append(view)
+    return tuple(dict.fromkeys(names))
+
+
+def _creation_order(
+    labels: Sequence[str], required: Mapping[str, FrozenSet[str]]
+) -> List[str]:
+    """``labels`` in CREATION order: a join target before the view joining it.
+
+    ``required`` maps a label to the labels its statements read. The order is
+    a STABLE topological sort — entries no edge constrains keep declaration
+    order, so a document that needs no reordering is not reordered — and it is
+    computed once per level, which is exactly the guarantee the runner needs:
+    ``CREATE OR REPLACE VIEW`` binds its body immediately, so a view that
+    joins a sibling cannot be created before it, whatever order the author
+    picked its dependencies in.
+
+    A cycle (two views joining each other, directly or through a chain) has no
+    order that materialises it at all; the remaining entries keep declaration
+    order so the answer stays deterministic and the CREATE reports the missing
+    relation by name, rather than this helper guessing.
+    """
+    pending = {
+        label: {target for target in required.get(label, frozenset()) if target != label}
+        for label in labels
+    }
+    order: List[str] = []
+    done: set = set()
+    remaining = list(labels)
+    while remaining:
+        ready = [label for label in remaining if pending[label] <= done]
+        if not ready:
+            order.extend(remaining)
+            break
+        for label in ready:
+            order.append(label)
+            done.add(label)
+        remaining = [label for label in remaining if label not in done]
+    return order
 
 
 @dataclass(frozen=True)
@@ -104,8 +222,16 @@ class SQLQueryPlan:
 
     @property
     def ddl(self) -> List[str]:
-        """The ``CREATE OR REPLACE VIEW`` statements, in dependency order."""
-        return [view.create_sql for view in self.views]
+        """The ``CREATE OR REPLACE VIEW`` statements, in CREATION order.
+
+        A ``CREATE OR REPLACE VIEW`` binds its body immediately, so a view that
+        joins a sibling cannot be created before it, whatever order the author
+        picked its dependencies in. The statements are therefore ordered by
+        :attr:`PlannedView.create_order` (a joins target before its consumer),
+        which is a stable sort of :attr:`views`: a document whose declaration
+        order already works is not reordered, and a block's own order is kept.
+        """
+        return [view.create_sql for view in sorted(self.views, key=lambda v: v.create_order)]
 
     @property
     def sql(self) -> str:
@@ -168,7 +294,9 @@ def _resolved_view_definition_name(resolved: Any) -> Optional[str]:
     return None
 
 
-def _planned_view_json(view: PlannedView, **extra: Any) -> Dict[str, Any]:
+def _planned_view_json(
+    view: PlannedView, *, row_limit: Optional[int] = None, **extra: Any
+) -> Dict[str, Any]:
     """One planned view as the JSON an adapter (a browser worker) replays it with."""
     result: Dict[str, Any] = {
         "label": view.label,
@@ -177,6 +305,17 @@ def _planned_view_json(view: PlannedView, **extra: Any) -> Dict[str, Any]:
         "create_sql": view.create_sql,
         "drop_sql": view.drop_sql,
         "columns_sql": view.columns_sql,
+        "create_order": view.create_order,
+        "join_targets": list(view.join_targets),
+        # Only a view that DECLARES joins can multiply its own rows, so only it
+        # carries the bound's probe: an adapter that replays `create_sql` on
+        # another engine can refuse the runaway product with the same statement
+        # and the same bound the runner applies (QA-06-003).
+        "row_count_sql": (
+            view.row_count_sql(row_limit)
+            if view.join_targets and row_limit is not None
+            else None
+        ),
     }
     result.update(extra)
     return result
@@ -241,6 +380,47 @@ def _register_view_name(
     tables[name_key] = relation
 
 
+def _level_creation_order(
+    labels: Sequence[str],
+    targets: Mapping[str, Tuple[str, ...]],
+    tables: Mapping[str, str],
+) -> List[str]:
+    """One level's labels in CREATION order, resolving each declared join target.
+
+    A ``joins[].view`` names either the target ViewDefinition's ``name`` or the
+    label the plan materialised it as, and ``tables`` is the map that resolves
+    both spellings for THIS level (labels seeded, names registered as entries
+    resolve). A target that is not in the map names no relation this plan
+    creates — the generator fell back to its ``<view_schema>.<name>``
+    convention for it — so it is not an edge.
+    """
+    relation_labels = {_quoted_label(label): label for label in labels}
+    required: Dict[str, FrozenSet[str]] = {}
+    for label in labels:
+        relations = set()
+        for target in targets.get(label, ()):
+            relation = tables.get(fold_sql_identifier(target))
+            if relation is not None and relation in relation_labels:
+                relations.add(relation_labels[relation])
+        required[label] = frozenset(relations)
+    return _creation_order(labels, required)
+
+
+def _drain(generator: "Iterator[Any]") -> Tuple[List[Any], Any]:
+    """Consume a ``yield from``-style generator: its items, and its return value.
+
+    :meth:`SQLQueryRunner._resolve_view_sql` yields a nested level's views and
+    RETURNS the dependency's own SQL body, so buffering an entry's block means
+    driving the generator rather than iterating it.
+    """
+    items: List[Any] = []
+    try:
+        while True:
+            items.append(next(generator))
+    except StopIteration as stop:
+        return items, stop.value
+
+
 def _lint_json(sql: str) -> List[Dict[str, Any]]:
     from .lint import lint_sql_body
 
@@ -283,6 +463,7 @@ def plan_sqlquery(
     dependencies: Mapping[str, Any],
     *,
     source_table: Union[str, Callable[[str], str]] = "resources",
+    max_view_rows: Optional[int] = DEFAULT_MAX_VIEW_ROWS,
 ) -> Dict[str, Any]:
     """Plan a SQLQuery against a fixed set of dependencies and return JSON data.
 
@@ -291,13 +472,23 @@ def plan_sqlquery(
     resolver is a plain lookup in ``dependencies`` keyed by the
     ``relatedArtifact.resource`` canonical, and no connection is needed.
 
-    Returns ``{"ddl": [...], "sql": "...", "lint": [...], "views": [...]}``
-    where ``lint`` is :func:`lint_sql_body` applied to the SQL body (advisory,
-    never raises) and each entry of ``views`` is
-    ``{label, resource, sql, create_sql, drop_sql, columns_sql}`` — the
-    structured form of ``ddl`` that lets an adapter attribute a failure and
-    retire a view without parsing SQL. Parameterised queries are rejected:
-    binding parameters needs a connection.
+    Returns ``{"ddl": [...], "sql": "...", "lint": [...], "max_view_rows": N,
+    "views": [...]}`` where ``lint`` is :func:`lint_sql_body` applied to the
+    SQL body (advisory, never raises) and each entry of ``views`` is
+    ``{label, resource, sql, create_sql, drop_sql, columns_sql, create_order,
+    join_targets, row_count_sql}`` — the structured form of ``ddl`` that lets
+    an adapter attribute a failure and retire a view without parsing SQL.
+    Parameterised queries are rejected: binding parameters needs a connection.
+
+    ``ddl`` is in CREATION order (a ``joins[].view`` target before the view
+    joining it), which is what :attr:`SQLQueryPlan.ddl` promises; ``views``
+    stays in declaration order, which is what a per-block cache and
+    :func:`plan_sqlquery_parts` answer in, and ``create_order`` is the rank an
+    adapter applies by when it holds the views rather than the ``ddl``.
+
+    ``max_view_rows`` is the bound :attr:`PlannedView.row_count_sql` uses, so
+    an adapter that replays the plan on another engine enforces the same one
+    (see :class:`SQLQueryRowLimitError`); ``None`` disables the bound.
 
     Raises:
         SQLQueryMaterializationError: when a relatedArtifact cannot be
@@ -308,14 +499,24 @@ def plan_sqlquery(
         UnsupportedDialectError: when no supported DuckDB content type is
             present.
     """
-    plan = SQLQueryRunner(None, _dependency_resolver(dependencies), source_table=source_table).plan(library)
+    runner = SQLQueryRunner(
+        None,
+        _dependency_resolver(dependencies),
+        source_table=source_table,
+        max_view_rows=max_view_rows,
+    )
+    plan = runner.plan(library)
     if getattr(plan.library, "parameter", None):
         raise SQLQueryMaterializationError(_NO_PARAMETERS_MESSAGE)
     return {
         "ddl": plan.ddl,
         "sql": plan.sql,
         "lint": _lint_json(plan.sql),
-        "views": [_planned_view_json(view) for view in plan.views],
+        "max_view_rows": runner.max_view_rows,
+        "views": [
+            _planned_view_json(view, row_limit=runner.max_view_rows)
+            for view in plan.views
+        ],
     }
 
 
@@ -325,6 +526,7 @@ def plan_sqlquery_parts(
     *,
     parts: Sequence[Union[int, str]],
     source_table: Union[str, Callable[[str], str]] = "resources",
+    max_view_rows: Optional[int] = DEFAULT_MAX_VIEW_ROWS,
 ) -> Dict[str, Any]:
     """Plan PART of a SQLQuery: some top-level ``relatedArtifact`` entries
     and/or its query body, with the same errors as :func:`plan_sqlquery`.
@@ -348,10 +550,18 @@ def plan_sqlquery_parts(
     differs from the full plan and cannot be applied (QA-10-001). Learning the
     names costs one resolver call per entry and no SQL generation.
 
-    Returns ``{"views": [...], "sql"?, "lint"?}``: one entry per planned view
-    in request order, each ``{root_index, label, resource, sql, create_sql,
-    drop_sql, columns_sql}`` (``root_index`` is the top-level index it came
-    from); ``sql`` and ``lint`` are present iff ``"query"`` was requested.
+    Returns ``{"views": [...], "sql"?, "lint"?, "max_view_rows"}``: one entry
+    per planned view in request order, each ``{root_index, label, resource,
+    sql, create_sql, drop_sql, columns_sql, create_order, join_targets,
+    row_count_sql}`` (``root_index`` is the top-level index it came from);
+    ``sql`` and ``lint`` are present iff ``"query"`` was requested.
+
+    ``create_order`` is the DOCUMENT's creation rank for the view's top-level
+    entry, not its position in the request: a caller that caches blocks one at
+    a time must be able to apply them in the order the document requires,
+    which for a document that joins a later-declared View is not declaration
+    order (QA-06-004). The ranks agree with :func:`plan_sqlquery`'s for the
+    same document, so a cached block and a whole plan never disagree.
 
     Never returns a partial result: the first failing part raises the same
     typed error the full call raises, and nothing from the call is usable.
@@ -386,7 +596,12 @@ def plan_sqlquery_parts(
             )
         indexes.append(part)
 
-    runner = SQLQueryRunner(None, _dependency_resolver(dependencies), source_table=source_table)
+    runner = SQLQueryRunner(
+        None,
+        _dependency_resolver(dependencies),
+        source_table=source_table,
+        max_view_rows=max_view_rows,
+    )
     # Parts are planned independently but they land in the caller's ONE flat
     # namespace, so the label bookkeeping is shared: a view-target join may
     # reference a label another requested part declares, and a label claimed by
@@ -396,7 +611,9 @@ def plan_sqlquery_parts(
     # The relation map a part is generated against is the DOCUMENT's, taken at
     # that entry's position in the full plan — never the requested labels alone
     # (QA-10-001). Query-only calls plan no entry, so they do not walk them.
-    plan_tables = runner._plan_wide_tables(entries) if indexes else []
+    plan_tables, create_ranks = (
+        runner._plan_wide_tables(entries) if indexes else ([], {})
+    )
     views: List[Dict[str, Any]] = []
     for index in indexes:
         for view in runner._iter_views(
@@ -405,7 +622,14 @@ def plan_sqlquery_parts(
             label_resources=label_resources,
             owner=parsed.url,
         ):
-            views.append(_planned_view_json(view, root_index=index))
+            # The rank is the DOCUMENT's (see create_order above): a part plan
+            # answers in request order, so the block's place in the apply order
+            # has to travel with it.
+            views.append(_planned_view_json(
+                replace(view, create_order=create_ranks.get(index, 0)),
+                row_limit=runner.max_view_rows,
+                root_index=index,
+            ))
 
     # Same order as plan_sqlquery: dependencies first, then the parameter
     # rule, then content selection — so every combination of faults reports
@@ -413,7 +637,7 @@ def plan_sqlquery_parts(
     if getattr(parsed, "parameter", None):
         raise SQLQueryMaterializationError(_NO_PARAMETERS_MESSAGE)
 
-    result: Dict[str, Any] = {"views": views}
+    result: Dict[str, Any] = {"views": views, "max_view_rows": runner.max_view_rows}
     if requested_query:
         sql = _require_statement(parsed)
         result["sql"] = sql
@@ -473,6 +697,7 @@ class SQLQueryRunner:
         resolver: DependencyResolver,
         *,
         source_table: Union[str, Callable[[str], str]] = "resources",
+        max_view_rows: Optional[int] = DEFAULT_MAX_VIEW_ROWS,
     ) -> None:
         """Initialize the runner.
 
@@ -494,10 +719,32 @@ class SQLQueryRunner:
                 the dependency's ``relatedArtifact.resource`` canonical and
                 returning its table — for callers whose views read different
                 tables (raw resources in one, derived reports in another).
+            max_view_rows: How many rows a JOIN-BEARING view may produce
+                before :meth:`execute` refuses it (see
+                :data:`DEFAULT_MAX_VIEW_ROWS` and
+                :class:`SQLQueryRowLimitError`). ``None`` disables the bound;
+                a legitimate large join can raise it.
         """
         self._con = connection
         self._resolver = resolver
         self._source_table = source_table
+        if max_view_rows is not None:
+            if isinstance(max_view_rows, bool) or not isinstance(max_view_rows, int):
+                raise SQLQueryValidationError(
+                    f"max_view_rows must be a positive integer or None; got "
+                    f"{max_view_rows!r}"
+                )
+            if max_view_rows < 1:
+                raise SQLQueryValidationError(
+                    f"max_view_rows must be a positive integer or None; got "
+                    f"{max_view_rows!r}"
+                )
+        self._max_view_rows = max_view_rows
+
+    @property
+    def max_view_rows(self) -> Optional[int]:
+        """The row bound a join-bearing view is held to (``None``: unbounded)."""
+        return self._max_view_rows
 
     def execute(
         self,
@@ -518,6 +765,10 @@ class SQLQueryRunner:
         Raises:
             SQLQueryMaterializationError: when a relatedArtifact cannot
                 be resolved.
+            SQLQueryRowLimitError: when a view that declares ``joins``
+                produces more rows than ``max_view_rows`` — a join key that is
+                not unique multiplies rows without bound, and the bound is
+                where that is named instead of surfacing as an engine OOM.
             SQLQueryCycleError: when dependency resolution detects a
                 cycle.
             SQLQueryTypeError: when a parameter value cannot be coerced
@@ -543,11 +794,16 @@ class SQLQueryRunner:
         views = tuple(self._iter_views(
             library.related_artifact, set(), owner=library.url
         ))
-        for view in views:
+        # Apply the statements in CREATION order, not in `views` order: a view
+        # that joins a sibling cannot be created before it exists, and the
+        # document's declaration order says nothing about that (QA-06-004). The
+        # sort is stable, so an entry's block keeps its own order.
+        for view in sorted(views, key=lambda planned: planned.create_order):
             try:
                 self._con.execute(view.create_sql)
             except Exception as exc:
                 raise SQLQueryMaterializationError.for_view(view.label, view.resource, exc) from exc
+            self._check_view_rows(view)
 
         # Select best-supported content. A body with no statement (`"   "`,
         # `"-- note"`, `";"`, `"/* c */"`) is not executable: DuckDB accepts it
@@ -587,6 +843,46 @@ class SQLQueryRunner:
                 f"({sql_body!r})"
             )
         return list(result.fetchall())
+
+    def _check_view_rows(self, view: PlannedView) -> None:
+        """Refuse a join-bearing view that grew past ``max_view_rows``.
+
+        A ``joins[].view`` whose ON key is not unique multiplies every row of
+        this view by the number of target rows sharing that key — correct
+        relational semantics, and a composition that joins a few such views
+        ends in ``duckdb.OutOfMemoryException``, an error that names no node
+        and suggests no cause. The product is what overflows, and it overflows
+        INSIDE a view, so this is the last point at which the multiplication is
+        attributable: the view's own row count, against a documented bound,
+        with the join targets named.
+
+        The count is BOUNDED (``row_count_sql`` stops at the bound), so the
+        check costs at most the bound's rows even when the view would produce
+        tens of millions. A view that declares no ``joins`` is never checked:
+        it cannot multiply its own base relation, and bounding it would refuse
+        the legitimate large Views the parser exists to serve.
+        """
+        limit = self._max_view_rows
+        if limit is None or not view.join_targets:
+            return
+        rows = self._con.execute(view.row_count_sql(limit)).fetchone()[0]
+        if rows <= limit:
+            return
+        targets = ", ".join(repr(target) for target in view.join_targets)
+        raise SQLQueryRowLimitError(
+            f"Failed to materialize relatedArtifact.label={view.label!r} "
+            f"resource={view.resource!r}: the view produced more than "
+            f"{limit:,} rows (the check stops counting at {limit + 1:,}) after "
+            f"joining joins[].view {targets}. A join whose ON key is not unique "
+            "multiplies every row of the view by the number of rows the target "
+            "holds for that key, and composing a few such views exhausts the "
+            "engine instead of answering — nothing else bounds an intermediate "
+            "relation, because a result cap applies only to the final select. "
+            "Make the join key unique (join on an id, or group the target down "
+            "to one row per key first); if the multiplication IS what the view "
+            "is for, raise or disable the bound: SQLQueryRunner(..., "
+            f"max_view_rows=N) or max_view_rows=None (now {limit:,})."
+        )
 
     @staticmethod
     def _parameter_names(sql_body: str) -> set:
@@ -778,8 +1074,8 @@ class SQLQueryRunner:
 
     def _plan_wide_tables(
         self, related_artifacts: Sequence[Any]
-    ) -> List[Dict[str, str]]:
-        """The relation map the FULL plan holds when it generates each entry.
+    ) -> Tuple[List[Dict[str, str]], Dict[int, int]]:
+        """The relation map the FULL plan holds per entry, and the creation ranks.
 
         One map per top-level index, in declaration order: every entry's LABEL
         (the plan creates all of them as relations in one flat namespace, and
@@ -794,6 +1090,13 @@ class SQLQueryRunner:
         (QA-10-001). It resolves each entry (one resolver call, no SQL
         generation) so the answer is the document's, not the request's.
 
+        The second half is the entry's rank in the document's CREATION order,
+        computed from the same ``joins[].view`` edges :meth:`_iter_views` uses
+        (QA-06-004). A part plan answers in request order, so a per-block cache
+        needs that rank to apply the blocks in an order ``CREATE VIEW`` can
+        bind; the two computations have to agree, and
+        ``test_parts_plan_in_the_document_creation_order`` is the referee.
+
         Boundary: names and labels registered by a NESTED level (a dependency
         that is itself a SQLView, contributing its own children) are not
         pre-learned here — reproducing those would mean walking the whole graph
@@ -806,6 +1109,7 @@ class SQLQueryRunner:
             for entry in related_artifacts
         }
         snapshots: List[Dict[str, str]] = []
+        targets: Dict[str, Tuple[str, ...]] = {}
         for entry in related_artifacts:
             resolved = _resolved_dependency(self._resolver, entry.label, entry.resource)
             name = _resolved_view_definition_name(resolved)
@@ -814,7 +1118,16 @@ class SQLQueryRunner:
                     tables, name, _quoted_label(entry.label), entry.label
                 )
             snapshots.append(dict(tables))
-        return snapshots
+            targets[entry.label] = _declared_join_targets(resolved)
+        labels = [entry.label for entry in related_artifacts]
+        positions: Dict[str, List[int]] = {}
+        for position, label in enumerate(labels):
+            positions.setdefault(label, []).append(position)
+        ranks: Dict[int, int] = {}
+        for rank, label in enumerate(_level_creation_order(labels, targets, tables)):
+            for position in positions[label]:
+                ranks.setdefault(position, rank)
+        return snapshots, ranks
 
     def _iter_views(
         self,
@@ -865,6 +1178,11 @@ class SQLQueryRunner:
         )
         for ra in related_artifacts:
             level_tables[fold_sql_identifier(ra.label)] = _quoted_label(ra.label)
+        # Pass 1: declaration order. Checks, resolution and generation happen
+        # exactly as they always did — the relation map is taught each name as
+        # its entry resolves, so an entry's SQL is generated against the same
+        # map it always was — and each entry's block is buffered.
+        prepared: List[Tuple[str, Tuple[str, ...], List[PlannedView], PlannedView]] = []
         for ra in related_artifacts:
             label = ra.label
             resource = ra.resource
@@ -890,10 +1208,8 @@ class SQLQueryRunner:
                 )
             seen[key] = (resource, owner, label)
             resolved = _resolved_dependency(self._resolver, label, resource)
-            # Teach the map the name the generator will ASK for. Registered as
-            # each dependency resolves, which matches the documented order
-            # constraint: `CREATE OR REPLACE VIEW` binds its body immediately,
-            # so a join target must be declared before its consumer anyway.
+            # Teach the map the name the generator will ASK for, as this
+            # dependency resolves (ARCH-027).
             relation = _quoted_label(label)
             resolved_name = _resolved_view_definition_name(resolved)
             if resolved_name is not None:
@@ -906,11 +1222,11 @@ class SQLQueryRunner:
             # materialization errors already carry their own context — both
             # re-raise untouched.
             try:
-                sql = yield from self._resolve_view_sql(
+                nested, sql = _drain(self._resolve_view_sql(
                     resolved, resource, in_progress | {resource},
                     view_tables=level_tables,
                     label_resources=seen,
-                )
+                ))
             except (
                 SQLQueryCycleError,
                 SQLQueryMaterializationError,
@@ -919,7 +1235,41 @@ class SQLQueryRunner:
                 raise
             except Exception as exc:
                 raise SQLQueryMaterializationError.for_view(label, resource, exc) from exc
-            yield PlannedView(label=label, resource=resource, sql=sql)
+            targets = _declared_join_targets(resolved)
+            prepared.append((
+                label,
+                targets,
+                nested,
+                PlannedView(label=label, resource=resource, sql=sql, join_targets=targets),
+            ))
+        # Pass 2: rank the blocks by CREATION order (QA-06-004). `CREATE OR
+        # REPLACE VIEW` binds its body immediately, so a view that joins a
+        # sibling cannot be created before it exists — and the order the author
+        # picked dependencies in says nothing about that. The rank is a stable
+        # topological sort over the `joins[].view` edges: a target before its
+        # consumer, unrelated entries untouched, an unbreakable ring left in
+        # declaration order (nothing can materialise it, and the CREATE names
+        # the relation it could not find).
+        #
+        # The EMISSION order stays declaration order, so `views` remains the
+        # document's order — that is the fact `plan_sqlquery_parts` answers in
+        # request order and the browser's per-block cache is keyed on. What
+        # carries the creation order is `create_order`: `execute` applies the
+        # statements in that rank's order, `SQLQueryPlan.ddl` is emitted in it,
+        # and an adapter holding the views sorts by it.
+        order = _level_creation_order(
+            [label for label, _, _, _ in prepared],
+            {label: targets for label, targets, _, _ in prepared},
+            level_tables,
+        )
+        rank_of: Dict[str, int] = {}
+        for rank, label in enumerate(order):
+            rank_of.setdefault(label, rank)
+        for label, _, nested, view in prepared:
+            rank = rank_of[label]
+            for child in nested:
+                yield replace(child, create_order=rank)
+            yield replace(view, create_order=rank)
 
     def _resolve_view_sql(
         self,

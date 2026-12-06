@@ -327,15 +327,15 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
   The map accumulates per level (this level's labels + ancestors), so a
   ViewDefinition can only reference labels declared at its own or an ancestor
   level — a label declared deeper is not visible.
-  ORDERING: `CREATE OR REPLACE VIEW` binds its body immediately, so a
-  dependency that joins a sibling label must be DECLARED AFTER that sibling in
-  `relatedArtifact` (the same constraint the manifest composition path has).
-  A join whose target precedes it in declaration order fails loud
-  (`Catalog Error: Table with name <label> does not exist`). The plan order is
-  therefore DECLARATION (pick) order and NOT dependency order — do not document
-  or rely on topological order; the browser's session-table signature folds to a
-  fixpoint precisely because a dependency may be planned after its reader
-  (QA-05B-001).
+  ORDERING (superseded 2026-12-06 by QA-06-004, see "Creation order" below):
+  `CREATE OR REPLACE VIEW` binds its body immediately, so a dependency that
+  joins a sibling label must be CREATED after that sibling — but it no longer
+  has to be DECLARED after it. The plan carries the creation order
+  (`create_order`, `SQLQueryPlan.ddl`) and both `execute` and an adapter apply
+  that. `views` remains DECLARATION (pick) order: the plan is NOT topological
+  and nothing may rely on it being so — the browser's session-table signature
+  folds to a fixpoint precisely because a dependency may be planned after its
+  reader (QA-05B-001).
 - A label that cannot name a relation (a directly-constructed Library bypasses
   the parser's `sql-name` rule) is `SQLQueryValidationError` through
   `_quoted_label`, not a bare `ValueError` from the identifier helper
@@ -377,3 +377,101 @@ Findings QA-07-001/002/004, QA-08-001/002, QA-09-001/002/003/004 and ARCH-027/
   spellings are accepted, keys fold, a join ON comparison is `TRY(...)` so an
   uncastable key is a non-match rather than an aborted query (ARCH-028), and a
   declared `column.type` is enforced on the collection branch too (ARCH-029).
+
+## Creation order — a join target is created before its consumer (v0.0.28 QA-06-004)
+
+`CREATE OR REPLACE VIEW` binds its body immediately, so a document that
+declares a View BEFORE the View it joins could not be materialised at all —
+`CatalogException: Table with name lk0 does not exist` — while the same two
+Libraries picked in the other order ran. `relatedArtifact` is the order the
+author PICKED dependencies (`composeDocument.ts` builds it from `dependsOn`),
+so the pick order decided whether a document was usable. That was the defect,
+not the constraint.
+
+The dependence a join expresses is a fact about the document, so the plan now
+computes it:
+
+* `_declared_join_targets(resolved)` reads the `joins[].view` names a
+  ViewDefinition declares. Only structured joins count: a Library dependency's
+  body is raw SQL, and scanning it for candidate labels would invent edges out
+  of a column name that happens to match one.
+* `_level_creation_order(labels, targets, tables)` resolves each target
+  through the same relation map the generator used (both spellings, folded) and
+  returns a STABLE topological sort: a target before its consumer, entries no
+  edge constrains untouched. A RING (two views joining each other) has no order
+  that materialises it, so the remainder keeps declaration order and the CREATE
+  reports the relation it could not find — never a guess, never a hang.
+* The rank travels as `PlannedView.create_order` (and `create_order` in the
+  plan JSON). `execute` applies statements in rank order, `SQLQueryPlan.ddl` is
+  emitted in it, and `_plan_wide_tables` computes the SAME ranks for
+  `plan_sqlquery_parts` — a per-block cache answers in request order and still
+  applies target-first. Views of one top-level entry share its rank, so a
+  stable sort keeps a block contiguous and its dependencies first.
+* `views` does NOT move: it stays in declaration order, which is the fact
+  `plan_sqlquery_parts` answers in request order and the one the browser's cache
+  is keyed on. `parts=[0..n-1]` concatenated still EQUALS
+  `plan_sqlquery(...)["views"]` (pinned). Nothing reorders `relatedArtifact`.
+
+`web/shared/compose/composeSteps.ts` applies the same rank
+(`inCreationOrder`) before its create loop, so the browser and the desktop
+runner agree. Pinned by
+`fhir4ds/sqlquery/tests/test_creation_order_and_row_bound.py` (both declaration
+orders answer identical rows through `ddl` replay and `execute`; a ring fails
+loud) and `web/viewing-room/tests/unit/composeCreationOrder.test.ts`.
+
+## A join product is bounded and named, never an OOM (v0.0.28 QA-06-003)
+
+A `joins[].view` whose ON key is not unique multiplies every row of the consuming
+view by the number of target rows sharing that key. That is correct relational
+semantics, so the plan does not forbid it — but nothing bounded it: one view of
+125,000 rows joined to a second gave 31.25M rows, a third exhausted memory, and
+the failure was `duckdb.OutOfMemoryException: Failed to allocate block` after
+63 s, naming no node, no join and no cause. The apps' 5,000-row cap bounds only
+the FINAL select; the product is built before it.
+
+`DEFAULT_MAX_VIEW_ROWS` (100,000 — 20x the apps' 5,000-row result cap, and below the
+125,000-row View the finding measured; configurable: `SQLQueryRunner(
+max_view_rows=…)`, `plan_sqlquery(…)`, `None` disables) is the bound. After
+creating a view that DECLARES joins, `execute` runs
+`PlannedView.row_count_sql(limit)` — a count that STOPS at `limit + 1`, so the
+check costs at most the bound's rows even when the view would produce tens of
+millions — and raises `SQLQueryRowLimitError` (a `SQLQueryMaterializationError`,
+so existing handlers still catch it) naming the view, its join targets, the rows
+observed and the cap, with the cause in a user's words and what to change.
+
+Why a bound so far above a normal composition yet below that View: a View over
+200,000 RESOURCES (no joins) is untouched — bounding it would refuse the case the
+same scale pass measured as GOOD (35 MB, 11 ms) — while 125,000 rows out of a
+500-patient join is multiplication nobody asked for. A view that declares NO
+joins is never counted at all. The app applies the same bound at CREATE
+from the plan's `row_count_sql` / `max_view_rows` (`composeSteps.ts`
+`assertRowBound`).
+
+BOUNDARY (carded): the bound is per VIEW. A composition that joins several views
+that are each under it, and explodes only in the Query body's own join, is not
+caught by this — that product is the engine's and the author's raw SQL. The
+detector for it is a join-key uniqueness check at plan time (count rows vs
+distinct keys on the target), which needs its own cost decision.
+
+## Known scaling note — plan cost above ~320 nodes (QA-06-001/002, CARDED)
+
+Measured 2026-12-06 (Domain 7 scale pass), not fixed here because the shipped
+documents are 20–30 nodes and the fix touches the planner's hot loop:
+
+* full plan: 77 ms at 200 views (385 µs/view) → 304 ms at 640 → **1,528 ms at
+  2,000** (764 µs/view, per-view cost DOUBLES). Cause: `viewdef/generator.py:133
+  _fold_view_tables` folds the whole plan-wide relation map once per
+  `SQLGenerator`, and a fresh generator is built per view, so it is
+  `N × fold(2N entries)` (16 % of the plan at 200, 57 % at 2,000).
+* one-node edit (`parts=[i]`): 0.6 ms at 60 → 11.4 at 640 → **121.5 ms at
+  2,000**, because `_plan_wide_tables` snapshots the whole map once per entry
+  (2 → 55 µs/entry).
+* `sessionSignatures` (browser, chain document): 31 ms at 200 → 885 ms at 640,
+  ~cubic, because a signature embeds its inherited signatures' SQL text.
+
+Proposed fix (unchanged in shape): fold the map ONCE per plan and hand the
+generator a pre-folded map; hand each part a read-only view of ONE map instead
+of a per-entry copy; and either fold the signature graph topologically (with the
+current bounded fixpoint as the cycle fallback) or hash each level instead of
+embedding its text. SQL bytes and memory are already linear (927 B/view,
+1.0/2.5/7.6 MB), so this is CPU only.

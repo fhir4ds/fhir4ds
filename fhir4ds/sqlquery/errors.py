@@ -58,5 +58,22 @@ class SQLQueryMaterializationError(SQLError):
         return error
 
 
+class SQLQueryRowLimitError(SQLQueryMaterializationError):
+    """A materialised view produced more rows than the runner will carry.
+
+    A ``joins[].view`` whose ON key is not unique multiplies every row of the
+    consuming view by the number of target rows sharing that key, and nothing
+    downstream bounds the product: a Query body joining a few such views runs
+    the engine out of memory (`duckdb.OutOfMemoryException: Failed to allocate
+    block`, naming no node) long before the result cap applies to it. The
+    runner therefore bounds the rows a JOIN-BEARING view may produce
+    (``SQLQueryRunner(max_view_rows=...)``) and refuses at the bound, naming the
+    view, its join target, the rows it observed and the cap.
+
+    It is a :class:`SQLQueryMaterializationError` so a caller that already
+    catches the CREATE family keeps catching it.
+    """
+
+
 class SQLQueryTypeError(SQLError):
     """Raised when a parameter value cannot be coerced to its declared FHIR type."""

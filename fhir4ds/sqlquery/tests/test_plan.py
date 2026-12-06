@@ -245,7 +245,7 @@ class TestPlanSqlqueryJson:
     def test_returns_json_data_with_ddl_sql_and_lint(self):
         result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS)
 
-        assert set(result) == {"ddl", "sql", "lint", "views"}
+        assert set(result) == {"ddl", "sql", "lint", "views", "max_view_rows"}
         assert len(result["ddl"]) == 2
         assert result["sql"].startswith("SELECT p.pid, o.loinc")
         assert result["lint"] == []
@@ -283,8 +283,14 @@ class TestPlanSqlqueryJson:
 
         ``create_sql`` is what the Create step applies, ``drop_sql`` retires
         the label, and ``columns_sql`` reads the view's columns back from the
-        engine (which doubles as the presence probe). ``ddl`` stays the
-        ``create_sql`` list, unchanged.
+        engine (which doubles as the presence probe). ``create_order`` is the
+        view's rank in the document's CREATION order (a ``joins[].view`` target
+        before its consumer, QA-06-004); a document whose declaration order
+        already works ranks 0..n-1 in place, which is why ``ddl`` is still the
+        ``create_sql`` list here. ``join_targets``/``row_count_sql`` carry the
+        row multiplication a join can cause: an adapter on another engine can
+        refuse a runaway product with the same statement and bound the runner
+        applies (QA-06-003).
         """
         result = plan_sqlquery(_TWO_VIEW_QUERY, _DEPS)
 
@@ -294,10 +300,16 @@ class TestPlanSqlqueryJson:
             "https://example.org/vd/patient",
             "https://example.org/vd/observation",
         ]
+        assert [view["create_order"] for view in result["views"]] == [0, 1]
         for view in result["views"]:
             assert set(view) == {
                 "label", "resource", "sql", "create_sql", "drop_sql", "columns_sql",
+                "create_order", "join_targets", "row_count_sql",
             }
+            # Neither ViewDefinition declares `joins`, so neither can multiply
+            # its own rows and neither carries the bound's probe.
+            assert view["join_targets"] == []
+            assert view["row_count_sql"] is None
             assert view["create_sql"] == f'CREATE OR REPLACE VIEW "{view["label"]}" AS {view["sql"]}'
             assert view["drop_sql"] == f'DROP VIEW IF EXISTS "{view["label"]}"'
             assert view["columns_sql"] == f'SELECT * FROM "{view["label"]}" LIMIT 0'
@@ -619,6 +631,9 @@ class TestPlanSqlqueryParts:
             "views": [],
             "sql": "SELECT p.pid, o.loinc FROM pt p JOIN obs o ON o.obs_pid = 'Patient/' || p.pid",
             "lint": [],
+            # What a view that declares `joins` is held to; a query-only call
+            # plans no view, so nothing can be over it (QA-06-003).
+            "max_view_rows": 100_000,
         }
 
     def test_parts_accept_a_parsed_library_and_a_callable_source_table(self):
