@@ -54,7 +54,7 @@ from .types import SQLQuery, SQLParameter, SQLView, _SQLLibraryBase
 from .validator import select_best_content
 from .sqltext import has_sql_statement
 from ..viewdef.types import ViewDefinition, fhir_type_to_duckdb
-from ..viewdef.utils import quote_identifier
+from ..viewdef.utils import fold_sql_identifier, quote_identifier
 
 
 # Type alias for the caller-supplied canonical → Library resolver.
@@ -267,7 +267,7 @@ def plan_sqlquery_parts(
     # reference a label another requested part declares, and a label claimed by
     # two different resources is the same plan-level collision the full plan
     # refuses (QA-03-001).
-    label_resources: Dict[str, Tuple[str, Optional[str]]] = {}
+    label_resources: Dict[str, Tuple[str, Optional[str], str]] = {}
     shared_tables: Dict[str, str] = {
         entries[index].label: quote_identifier(entries[index].label)
         for index in indexes
@@ -656,7 +656,7 @@ class SQLQueryRunner:
         in_progress: set,
         *,
         view_tables: Optional[Mapping[str, str]] = None,
-        label_resources: Optional[Dict[str, Tuple[str, Optional[str]]]] = None,
+        label_resources: Optional[Dict[str, Tuple[str, Optional[str], str]]] = None,
         owner: Optional[str] = None,
     ) -> "Iterator[PlannedView]":
         # Every label becomes a relation in ONE flat engine namespace
@@ -672,7 +672,13 @@ class SQLQueryRunner:
         # each legally claim table "V" and the later CREATE OR REPLACE would
         # silently REBIND the earlier view (wrong rows, no error). Refuse the
         # plan instead - the labels are the user's to disambiguate.
-        seen: Dict[str, Tuple[str, Optional[str]]] = (
+        #
+        # The key is the FOLDED label: the engine resolves identifiers
+        # case-insensitively, so "Pats" and "pats" are one relation and two
+        # libraries claiming the two spellings silently collide too
+        # (v0.0.28 QA-09-001). The stored value keeps the declared spelling so
+        # the refusal can name both.
+        seen: Dict[str, Tuple[str, Optional[str], str]] = (
             label_resources if label_resources is not None else {}
         )
         for ra in related_artifacts:
@@ -680,6 +686,7 @@ class SQLQueryRunner:
         for ra in related_artifacts:
             label = ra.label
             resource = ra.resource
+            key = fold_sql_identifier(label)
             # Cycle first: a ring is the root error, and its labels point back
             # into the ring (so they would also look like a collision).
             if resource in in_progress:
@@ -687,17 +694,19 @@ class SQLQueryRunner:
                     f"Cycle detected in relatedArtifact resolution: "
                     f"label {label!r} -> {resource!r} (already being resolved)"
                 )
-            previous = seen.get(label)
+            previous = seen.get(key)
             if previous is not None and previous[0] != resource:
                 raise SQLQueryValidationError(
                     f"relatedArtifact.label {label!r} denotes two different "
                     f"resources in one plan: {previous[0]!r} (declared by "
-                    f"{_library_name(previous[1])}) and {resource!r} (declared by "
-                    f"{_library_name(owner)}). Labels become relations in one flat "
-                    "namespace, so the plan would silently read whichever view was "
-                    "created last; give one of them a different label."
+                    f"{_library_name(previous[1])} as {previous[2]!r}) and "
+                    f"{resource!r} (declared by {_library_name(owner)}). Labels "
+                    "become relations in one flat namespace where SQL identifiers "
+                    "are folded case-insensitively, so the plan would silently "
+                    "read whichever view was created last; give one of them a "
+                    "different label."
                 )
-            seen[label] = (resource, owner)
+            seen[key] = (resource, owner, label)
             try:
                 resolved = self._resolver(resource)
             except Exception as exc:

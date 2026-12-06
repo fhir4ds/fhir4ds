@@ -11,6 +11,7 @@ import re
 from typing import Iterable
 
 from .errors import SQLQueryValidationError, UnsupportedDialectError
+from ..viewdef.utils import fold_sql_identifier
 from .types import (
     SQLQUERY_LIBRARY_TYPE_CODE,
     SQLQUERY_PROFILE_CANONICALS,
@@ -83,15 +84,29 @@ def validate_sql_library(library: _SQLLibraryBase, *, strict: bool = True) -> li
 
     # Each label is the table name the SQL references, so two entries with one
     # label would silently replace each other's view (the last CREATE wins).
-    # Uniqueness is per Library; a nested SQLView is its own Library.
+    # Uniqueness is per Library; a nested SQLView is its own Library. The
+    # comparison is CASE-INSENSITIVE because the engine folds identifiers:
+    # labels 'Pats' and 'pats' are one relation, so accepting both left one of
+    # them answering the other's rows (v0.0.28 QA-09-001).
     seen: dict[str, int] = {}
     for i, ra in enumerate(library.related_artifact):
-        first = seen.setdefault(ra.label, i)
+        first = seen.setdefault(fold_sql_identifier(ra.label), i)
         if first != i:
+            previous = library.related_artifact[first].label
+            if previous == ra.label:
+                detail = (
+                    f"label {ra.label!r} appears at relatedArtifact[{first}] "
+                    f"and relatedArtifact[{i}]"
+                )
+            else:
+                detail = (
+                    f"labels {previous!r} (relatedArtifact[{first}]) and "
+                    f"{ra.label!r} (relatedArtifact[{i}]) differ only in case"
+                )
             violations.append(
-                f"relatedArtifact labels must be unique within a Library: "
-                f"label {ra.label!r} appears at relatedArtifact[{first}] "
-                f"and relatedArtifact[{i}]"
+                "relatedArtifact labels must be unique within a Library "
+                "(a label is a table name, and SQL identifiers are folded "
+                f"case-insensitively): {detail}"
             )
 
     # parameter forbidden on SQLView
@@ -115,7 +130,7 @@ def validate_sql_library(library: _SQLLibraryBase, *, strict: bool = True) -> li
                     f"^[A-Za-z][A-Za-z0-9_]*$ (it is bound as a DuckDB named "
                     f"parameter token)"
                 )
-            folded = param.name.lower()
+            folded = fold_sql_identifier(param.name)
             first = declared_names.setdefault(folded, i)
             if first != i:
                 previous_name = library.parameter[first].name
