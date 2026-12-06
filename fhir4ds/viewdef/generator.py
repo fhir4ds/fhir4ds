@@ -949,6 +949,52 @@ class SQLGenerator:
         expr = self._fhirpath_expression_sql(resolved)
         return f"{self.table_alias}.resource", expr
 
+    def _generate_view_column_expr(self, column: Column, column_sql: str) -> str:
+        """Project one ``<join alias>.<column>`` value from a view-target join.
+
+        The joined ViewDefinition has already applied its own column
+        declarations, so this side is a plain SQL column reference and no
+        FHIRPath compilation applies. The OUTER declaration still owns THIS
+        view's output schema, so ``collection`` and ``type`` are honoured
+        exactly as they are on a normal FHIRPath path:
+
+        * ``collection=true`` materialises a LIST. Emitting the bare column made
+          the declared schema (array) disagree with the materialised one
+          (scalar), so a downstream consumer read one value where the model says
+          list. An absent value (unmatched outer join) is ``[]`` - the same
+          empty-collection shape the FHIRPath collection path produces.
+        * a declared ``type`` is enforced instead of silently ``TRY_CAST``ing a
+          mistyped target value to NULL: the generator's typed-column contract
+          is a runtime ``error()`` guard, so a value that cannot carry the
+          declared type raises instead of quietly disappearing.
+        """
+        quoted_name = _quote_column_identifier(column.name)
+
+        if column.collection:
+            # Same element typing the FHIRPath collection path uses: declared
+            # numeric/boolean types cast their elements, everything else keeps
+            # the text transport `fhirpath()` also returns.
+            element_cast = self._get_collection_element_cast(column.type) or "VARCHAR"
+            array_type = f"{element_cast}[]"
+            expr = (
+                f"CASE WHEN {column_sql} IS NULL THEN CAST([] AS {array_type})\n"
+                f"         ELSE CAST(list_value(TRY_CAST({column_sql} AS {element_cast})) "
+                f"AS {array_type}) END"
+            )
+            return f"{expr} as {quoted_name}"
+
+        sql_cast = self._get_sql_cast(column.type)
+        if sql_cast is None:
+            return f"{column_sql} as {quoted_name}"
+
+        cast_expr = f"TRY_CAST({column_sql} AS {sql_cast})"
+        message = self._runtime_error_message(column)
+        expr = (
+            f"CASE WHEN {column_sql} IS NOT NULL AND {cast_expr} IS NULL\n"
+            f"         THEN error('{message}') ELSE {cast_expr} END"
+        )
+        return f"{expr} as {quoted_name}"
+
     def _get_view_join_table_ref(self, view_name: str) -> str:
         """Return the FROM-side table reference for a view-target join.
 
@@ -1168,13 +1214,7 @@ class SQLGenerator:
         # FHIRPath evaluation to the joined table's resource column.
         resolved_path, resource_var = self._route_join_path(resolved_path, resource_var)
         if isinstance(resolved_path, _ViewColumnRef):
-            # View-target join column reference (rev 2): emit verbatim.
-            quoted_name = _quote_column_identifier(column.name)
-            expr = resolved_path.sql
-            sql_cast = self._get_sql_cast(column.type)
-            if sql_cast:
-                expr = f"TRY_CAST({expr} AS {sql_cast})"
-            return f"{expr} as {quoted_name}"
+            return self._generate_view_column_expr(column, resolved_path.sql)
 
         # %rowIndex: 0-based row counter within the enclosing forEach context
         if resolved_path == "%rowIndex":
