@@ -300,6 +300,24 @@ class TestV2BundleSuffixStaging:
             expected[(2, 0)] = "fhirpath.duckdb201_extension"
         assert _bundled_extension_filename() == expected.get(key)
 
+    @pytest.mark.skipif(_major_minor() != (2, 0), reason="DuckDB 2.x made x / 0 and x % 0 raise")
+    def test_cql_register_restores_cql_division_by_zero_semantics(self):
+        """``fhir4ds.cql.duckdb.register`` is a documented registration path (the parity
+        harness builds its desktop surface with it). DuckDB 2.x raises on division by zero;
+        CQL defines ``x / 0`` and ``x mod 0`` as null (official fixture Modulo0By0), and
+        ``fhir4ds.register`` restores that. This path used to skip the setting, so
+        ``0 mod 0`` raised a InvalidInputException on every DuckDB 2.x connection registered
+        through it."""
+        from fhir4ds.cql.duckdb import register
+
+        con = duckdb.connect(config={"allow_unsigned_extensions": True})
+        register(con)
+        assert con.execute("select current_setting('error_on_division_by_zero')").fetchone()[0] is False
+        assert con.execute("select 0 % 0").fetchone()[0] is None
+        # ...and it rejects the `->` lambda, which every browser connection re-enables
+        # (web/*/src/lib/duckdb-wasm.ts). Desktop and browser must accept the same SQL.
+        assert con.execute("select list_filter([1, 2, 3], x -> x > 1)").fetchone()[0] == [2, 3]
+
     @pytest.mark.skipif(_major_minor() != (2, 0), reason="native LOAD only on the 2.0 leg")
     def test_register_loads_native_engine_on_2_0(self):
         from fhir4ds.fhirpath.duckdb import register_fhirpath
