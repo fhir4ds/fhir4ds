@@ -20,7 +20,11 @@ SQL type — at every operand position, per patient, on both engines, with patie
 values differ by choice arm (Boolean true, Boolean false, DateTime, absent).
 
 The SECOND half of the card — a chain whose root is not a FHIR type name
-(`First([Patient]).name.family`) — is still open and is a strict xfail here.
+(`First([Patient]).name.family`) — is typed as ONE element of the retrieve it selects from, so
+it is the same element as `Patient.name.family` (`List<String>`).
+
+One defect found while measuring it is NOT this card and is a strict xfail here so it is seen:
+a list selector around a stored-list define reference builds a nested list.
 """
 
 from __future__ import annotations
@@ -184,25 +188,50 @@ def test_a_choice_typed_define_is_not_filed_as_a_resource():
     assert meta.value_column == "value"
 
 
+def test_a_navigation_off_a_single_element_root_is_typed_as_its_sibling():
+    """The second half: `First([Patient]).name.family` is ONE Patient's family names, so it
+    is the same element as `Patient.name.family` (`List<String>`), not an untyped list."""
+    from fhir4ds.cql.parser import parse_cql
+    from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
+    translator = CQLToSQLTranslator()
+    translator.translate_library(parse_cql(
+        _HEADER
+        + 'define "Fam": First([Patient]).name.family\n'
+        + 'define "Giv": First([Patient]).name.given\n'
+        + 'define "Idx": ([Patient])[0].name.family\n'
+        + 'define "Sib": Patient.name.family\n'
+        + 'define "OffList": First({1, 2}).name.family\n'
+    ))
+    meta = translator._context.definition_meta
+    assert meta["Fam"].cql_type == "List<String>"
+    assert meta["Giv"].cql_type == "List<String>"
+    assert meta["Idx"].cql_type == "List<String>"
+    assert meta["Sib"].cql_type == "List<String>"
+    # a root that does not select from a retrieve is still untyped
+    assert meta["OffList"].cql_type == "List<Any>"
+
+
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "WP-24 second half: a chain whose root is not a FHIR type name "
-        "(`First([Patient]).name.family`) — the schema typing answers nothing for the root, "
-        "so there is no cardinality to carry; FHIR4-81 depends on it staying List<Any>."
+        "Not WP-24: a list selector around a stored-list define reference builds a NESTED "
+        "list (First({\"G\"}) is the whole list, exists({\"G\"}) True with no values) "
+        "for every stored-list define, typed or not."
     ),
 )
-def test_a_navigation_off_a_single_element_root_is_a_scalar():
+def test_a_list_selector_around_a_stored_list_define_is_flat():
     with _engine("python") as con:
         cql = _HEADER + (
-            'define "Fam": First([Patient]).name.given\n'
-            'define "Len": Length("Fam")\n'
+            'define "G": Patient.name.given\n'
+            'define "First": First({"G"})\n'
+            'define "Exists": exists({"G"})\n'
         )
         con.execute("DELETE FROM resources")
-        con.execute(
-            "INSERT INTO resources VALUES ('Patient', 'p1', 'p1', "
-            "'{\"resourceType\":\"Patient\",\"id\":\"p1\",\"name\":[{\"given\":[\"Ann\"]}]}')"
-        )
-        _, rows, _ = _run(con, cql, ["Len"])
-    # one patient, one given name: the scalar's length, not a list's
-    assert [int(v) for v in rows["Len"]] == [3]
+        con.execute("INSERT INTO resources VALUES ('Patient', 'p1', 'p1', ?)", [
+            '{"resourceType":"Patient","id":"p1","name":[{"given":["Joel","Jim"]}]}'])
+        con.execute("INSERT INTO resources VALUES ('Patient', 'p2', 'p2', ?)", [
+            '{"resourceType":"Patient","id":"p2"}'])
+        _, rows, _ = _run(con, cql, ["First", "Exists"])
+    assert [str(v) for v in rows["First"]] == ["Joel", "None"]
+    assert [bool(v) for v in rows["Exists"]] == [True, False]

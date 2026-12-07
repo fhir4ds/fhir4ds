@@ -8834,9 +8834,26 @@ list; `Choice<...>` is excluded from the "not a primitive => holds a resource" f
 define IS the navigation at `is` / `as` and the other operand positions — without it `"D" as Boolean`
 was FOLDED to a literal NULL at translation (static mismatch Choice vs Boolean) and `"D" is Boolean`
 tested `typeof(VARCHAR) = 'BOOLEAN'`. Referee: `test_wp24_choice_navigation_define.py` (13 positions,
-define == inline by value and SQL type, four patients, both engines). STILL OPEN (second half): a
-chain whose root is not a FHIR type name (`First([Patient]).name.family`) — the typing answers nothing
-for the root, and the FHIR4-81 escape hatch is pinned to depend on it staying `List<Any>`.
+define == inline by value and SQL type, four patients, both engines).
+SECOND HALF (2026-12-06): the same chain is now `List<String>` — `argument_types.
+_single_element_retrieve_type` types a root that selects ONE element of a retrieve
+(`First([Patient])`, `Last`, the indexer, `singleton from`, `.first()`) as that resource type, and
+`_navigation_type` collects the parts itself when the root is not a name. It is the same element
+as `Patient.name.family` (family is 0..1 under the repeated name). MEASURED BEFORE AND AFTER:
+this changes NO consumer — the define already answered like its typed sibling at 23 operand
+positions; it is a consistency change, and it supersedes the FHIR4-89 / FHIR4-100 pins that kept
+it `List<Any>` (the FHIR4-81 escape hatch they cited was removed by FHIR4-101). Still untyped,
+by design: a choice with complex arms (`Patient.extension.value`) and a root that does not select
+from a retrieve.
+NOT THIS CARD, found while measuring (two separate defects): (1) SILENT — a list selector
+around a stored-list define reference builds a NESTED list for every stored-list define, typed
+or not: `First({"G"})` is the whole list, `exists({"G"})` True for a patient with no values,
+`Count({"W"})` 1 for `W = {'a','b'}`; `{"G", 'zz'}` binder-fails (the inline spelling is
+right). (2) LOUD — a list selector over a navigation off `First([<retrieve>])` inside `=` /
+`~` / `intersect` with a list literal fails to translate: "Unresolved retrieve placeholder:
+Patient". Also noted, unresolved: `Tuple { v: <inline navigation>}` keeps only the first value
+inline but the whole list through a define (whether a tuple element may be multi-valued is
+unsettled).
 Evidence: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
 
 **Aggregates over an INLINE query argument (WP-50, formerly FHIR4-131, 2026-12-05).**
