@@ -37,7 +37,7 @@ ARG DUCKDB_VERSION=2.0.0
 # the server so a client needs no Hugging Face token. That fix lives on
 # `fix/serve-bulk-publish-ndjson`; installing it from the commit keeps the feed
 # usable today. Revert to "fhir4ds-v2[serve,hf]==0.0.29" when that release lands.
-ARG FHIR4DS_REF=1c2352417f8
+ARG FHIR4DS_REF=c46afa46660
 RUN python -m pip install --no-cache-dir \
         "fhir4ds-v2[serve,hf] @ git+https://github.com/fhir4ds/fhir4ds@${FHIR4DS_REF}" \
         "duckdb==${DUCKDB_VERSION}"
