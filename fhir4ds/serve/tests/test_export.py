@@ -150,6 +150,9 @@ def test_post_kickoff_reads_parameters_from_the_parameters_body(client):
     assert response.status_code == 202, response.text
     body = poll(client, response.headers["content-location"]).json()
     assert [entry["type"] for entry in body["output"]] == ["Observation"]
+    # export.html, `request`: "In the case of a POST request, this URL will not
+    # include the request parameters."
+    assert body["request"] == "http://testserver/$export"
 
 
 def test_repeated_type_parameters_are_one_comma_delimited_list(client):
