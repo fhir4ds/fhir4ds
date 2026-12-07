@@ -561,7 +561,9 @@ def test_bulk_publish_manifest_lists_the_published_part(client, publish_dir):
     entry = manifest["output"][0]
     assert entry["type"] == "resources"
     url = entry["url"]
-    assert url.startswith("http://testserver/$bulk-publish-output/resources/")
+    assert url.startswith("http://testserver/$bulk-publish-output/")
+    # Opaque: the URL names neither the storage layout nor the parquet format.
+    assert url.endswith(".ndjson") and "parquet" not in url
     # The advertised URL is directly fetchable and yields the resource back.
     path = url.split("testserver", 1)[1]
     response = client.get(path)

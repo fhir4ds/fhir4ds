@@ -640,10 +640,10 @@ def bulk_publish_manifest(request: Request) -> Response:
 
 
 @router.get(
-    f"{bulk_publish.OUTPUT_ROUTE_PREFIX}/{{part_path:path}}",
+    f"{bulk_publish.OUTPUT_ROUTE_PREFIX}/{{token}}.ndjson",
     summary="Stream one published part as NDJSON",
 )
-def bulk_publish_output(part_path: str, request: Request) -> Response:
+def bulk_publish_output(token: str, request: Request) -> Response:
     """Stream a published parquet part as NDJSON, one resource per line.
 
     Public like ``$bulk-publish`` itself: a Bulk Data client fetches the URLs
@@ -657,6 +657,7 @@ def bulk_publish_output(part_path: str, request: Request) -> Response:
     flusher = context.flusher
     if flusher is None:
         raise unprocessable("This server has no publish store configured")
+    part_path = bulk_publish.part_path_from_token(token)
     part = bulk_publish.resolve_part(flusher.snapshot_root, part_path)
     # Both checks run before the response starts, so a bad part is a status
     # code rather than a truncated body.

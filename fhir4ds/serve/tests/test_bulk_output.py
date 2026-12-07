@@ -87,8 +87,13 @@ def part_rows(part: pathlib.Path) -> list[dict]:
     return [json.loads(row[0]) for row in rows]
 
 
+def part_url(relative_path: str) -> str:
+    """The route's URL for a path: an opaque token, never the storage layout."""
+    return f"{PREFIX}/{bulk_publish.output_token(relative_path)}.ndjson"
+
+
 def fetch_part(client, publish_dir: pathlib.Path, part: pathlib.Path):
-    return client.get(f"{PREFIX}/{relative(part, publish_dir)}")
+    return client.get(part_url(relative(part, publish_dir)))
 
 
 # ---------------------------------------------------------------------------
@@ -126,8 +131,9 @@ def test_live_manifest_advertises_the_ndjson_route(tmp_path):
     assert manifest["output"] == [
         {
             "type": "resources",
-            "url": "https://api.example.org/$bulk-publish-output/"
-            "resources/dt=2026-01-01/part-00000007.parquet",
+            "url": bulk_publish.output_url(
+                "https://api.example.org", "resources/dt=2026-01-01/part-00000007.parquet"
+            ),
         }
     ]
     # The rest of the Bulk Data shape is untouched by the variant.
@@ -146,7 +152,7 @@ def test_live_manifest_route_advertises_what_it_serves(client, publish_dir):
 
     part = published_part(publish_dir)
     assert [entry["url"] for entry in manifest["output"]] == [
-        f"http://testserver{PREFIX}/{relative(part, publish_dir)}"
+        bulk_publish.output_url("http://testserver", relative(part, publish_dir))
     ]
     assert all(entry["type"] == "resources" for entry in manifest["output"])
 
@@ -222,7 +228,7 @@ def test_part_route_needs_no_key(app, publish_dir):
 
     manifest = anonymous.get("/$bulk-publish")
     assert manifest.status_code == 200, manifest.text
-    response = anonymous.get(f"{PREFIX}/{relative(part, publish_dir)}")
+    response = anonymous.get(part_url(relative(part, publish_dir)))
     assert response.status_code == 200, response.text
     assert [json.loads(line)["id"] for line in response.text.splitlines()] == ["p1"]
 
@@ -246,7 +252,7 @@ def test_part_route_inherits_the_cors_configuration(publish_dir, app_connection)
     part = published_part(publish_dir)
 
     response = client.get(
-        f"{PREFIX}/{relative(part, publish_dir)}", headers={"Origin": origin}
+        part_url(relative(part, publish_dir)), headers={"Origin": origin}
     )
     assert response.status_code == 200, response.text
     assert response.headers["access-control-allow-origin"] == origin
@@ -278,7 +284,7 @@ def test_part_route_allows_an_empty_ndjson_body(tmp_path):
         ),
         connection=duckdb.connect(),
     )
-    response = keyed_client(app).get(f"{PREFIX}/{relative(part, root)}")
+    response = keyed_client(app).get(part_url(relative(part, root)))
     assert response.status_code == 200, response.text
     assert response.text == ""
 
@@ -344,12 +350,15 @@ def test_resolve_part_refuses_traversal_and_absolute_paths(tmp_path, requested):
         "/etc/passwd",
         "C:\\windows\\win.ini",
         "resources\\..\\..\\etc\\passwd.parquet",
-        "resources/%00/x.parquet",
     ],
 )
 def test_part_route_refuses_traversal_over_http(client, requested):
-    """End to end: the traversal shape reaches the route and is a typed 400."""
-    response = client.get(f"{PREFIX}/{requested}")
+    """End to end: the traversal shape reaches the route and is a typed 400.
+
+    The URL is an opaque token, so a hostile path can only arrive by decoding
+    one; the resolver must still refuse it.
+    """
+    response = client.get(part_url(requested))
 
     assert response.status_code == 400, response.text
     body = response.json()
@@ -387,7 +396,7 @@ def test_part_route_dot_segments_never_read_a_file(client, publish_dir, tmp_path
 )
 def test_part_route_serves_only_parquet_parts(client, requested):
     """Only ``resources/**/*.parquet`` — the key snapshot is not published."""
-    response = client.get(f"{PREFIX}/{requested}")
+    response = client.get(part_url(requested))
 
     assert response.status_code == 400, response.text
     body = response.json()
@@ -396,7 +405,7 @@ def test_part_route_serves_only_parquet_parts(client, requested):
 
 
 def test_part_route_missing_part_is_a_typed_404(client):
-    response = client.get(f"{PREFIX}/resources/dt=2000-01-01/part-00000099.parquet")
+    response = client.get(part_url("resources/dt=2000-01-01/part-00000099.parquet"))
 
     assert response.status_code == 404, response.text
     body = response.json()
@@ -410,7 +419,7 @@ def test_part_route_reports_a_non_parquet_part_without_a_stack_trace(client, pub
     decoy.parent.mkdir(parents=True, exist_ok=True)
     decoy.write_text("this is not a parquet file\n", encoding="utf-8")
 
-    response = client.get(f"{PREFIX}/{relative(decoy, publish_dir)}")
+    response = client.get(part_url(relative(decoy, publish_dir)))
 
     assert response.status_code == 422, response.text
     body = response.json()
@@ -465,3 +474,33 @@ def test_live_manifest_honours_the_proxy_scheme(client, publish_dir):
     assert manifest["request"]["url"] == (
         "https://fhir4ds-bulk-publish-demo-server.hf.space/$bulk-publish"
     )
+
+
+def test_output_url_is_opaque_and_round_trips():
+    """The URL names neither the storage path nor the parquet extension."""
+    path = "resources/dt=2026-11-02/part-00011623.parquet"
+    url = bulk_publish.output_url("https://host.example", path)
+
+    assert url.startswith("https://host.example/$bulk-publish-output/")
+    assert url.endswith(".ndjson")
+    assert "resources/" not in url and "parquet" not in url
+    token = url.rsplit("/", 1)[-1].removesuffix(".ndjson")
+    assert bulk_publish.part_path_from_token(token) == path
+
+
+def test_part_route_refuses_a_malformed_token(client):
+    response = client.get("/$bulk-publish-output/not*base64.ndjson")
+
+    assert response.status_code == 400, response.text
+    assert response.json()["issue"][0]["code"] == "invalid"
+
+
+def test_dataset_manifest_also_declares_no_access_token(client, publish_dir):
+    """Bulk Data requires the field; neither variant asks for a token."""
+    client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
+    client.post("/admin/flush")
+
+    live = client.get("/$bulk-publish").json()
+    stored = json.loads((publish_dir / bulk_publish.MANIFEST_PATH).read_text())
+    for manifest in (live, stored):
+        assert manifest["requiresAccessToken"] is False

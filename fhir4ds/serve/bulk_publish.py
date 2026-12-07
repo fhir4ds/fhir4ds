@@ -42,13 +42,19 @@ has no representation for a deleted resource — so the NDJSON route skips
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import string
 import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .errors import bad_request, not_found, unprocessable
+
+#: Characters a part token may contain (unpadded base64url).
+_TOKEN_ALPHABET = frozenset(string.ascii_letters + string.digits + "-_")
 
 #: Path of the aggregator manifest inside the dataset.
 MANIFEST_PATH = "$bulk-publish"
@@ -283,9 +289,44 @@ def resolve_url(repository: str | None, relative_path: str, root: Path | None = 
     return (base / relative_path).as_uri()
 
 
+def output_token(relative_path: str) -> str:
+    """Opaque URL token for one part.
+
+    Bulk Data does not constrain the shape of ``output[].url``: the server
+    chooses it and the client just fetches it. Echoing the storage layout
+    (``resources/dt=…/part-…parquet``) into a URL that returns NDJSON both
+    advertises an internal path and names the wrong format, so the token is an
+    unpadded base64url encoding of that path — stable across flushes, opaque to
+    the client, and never longer than the path it replaces.
+    """
+    raw = relative_path.encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def part_path_from_token(token: str) -> str:
+    """Inverse of :func:`output_token`; a malformed token is a typed 400."""
+    candidate = (token or "").strip()
+    if not candidate or any(ch not in _TOKEN_ALPHABET for ch in candidate):
+        raise bad_request(
+            "A published part token is required: "
+            f"{OUTPUT_ROUTE_PREFIX}/<token>.ndjson",
+            expression=["token"],
+        )
+    padded = candidate + "=" * (-len(candidate) % 4)
+    try:
+        return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+    except (ValueError, UnicodeDecodeError, binascii.Error) as exc:
+        raise bad_request(
+            "A published part token is not decodable", expression=["token"]
+        ) from exc
+
+
 def output_url(base_url: str, relative_path: str) -> str:
-    """Live URL for one part: ``{base_url}/$bulk-publish-output/<path>``."""
-    return f"{base_url.rstrip('/')}{OUTPUT_ROUTE_PREFIX}/{relative_path}"
+    """Live URL for one part: an opaque token naming its NDJSON stream."""
+    return (
+        f"{base_url.rstrip('/')}{OUTPUT_ROUTE_PREFIX}/"
+        f"{output_token(relative_path)}.ndjson"
+    )
 
 
 def build_manifest(
@@ -315,6 +356,8 @@ def build_manifest(
     return {
         "transactionTime": transaction_time or utc_timestamp(),
         "request": {"method": "GET", "url": request_url},
+        # Bulk Data requires this field; both variants are served without a key.
+        "requiresAccessToken": False,
         "output": [
             {"type": PART_OUTPUT_TYPE, "url": url_for(path)} for path in paths
         ],
@@ -388,6 +431,8 @@ __all__ = [
     "dataset_files",
     "definition_files",
     "iter_part_ndjson",
+    "output_token",
+    "part_path_from_token",
     "output_url",
     "plan_part_path",
     "probe_part",
