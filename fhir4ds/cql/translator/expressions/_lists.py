@@ -332,8 +332,38 @@ class ListsMixin:
             if _multi_row is not None:
                 elements.append(_multi_row)
                 continue
-            elements.append(self.translate(source or element, boolean_context=False))
+            element_ast = source or element
+            element_sql = None
+            if isinstance(element_ast, Property) and self._navigation_is_multi_valued(
+                element_ast
+            ):
+                # WP-54: a list selector does not flatten. A multi-valued navigation
+                # element (`{Patient.name.given}`) is ONE element that is a list, exactly
+                # as a reference to a stored-list define is. Translated for a scalar it
+                # is the first value only, so `First({Patient.name.given})` answered the
+                # first name, `Last` the same, and `exists` False for a patient with no
+                # names. Promoted to the list it is (CQL-18), the selector nests — the
+                # official fixture `Flatten({{1,2}, {3,4}})` only makes sense if it does.
+                # A single-valued navigation stays a scalar element.
+                element_sql = _promote_fhirpath_text_list(
+                    self.translate(element_ast, usage=ExprUsage.LIST)
+                )
+            if element_sql is None:
+                element_sql = self.translate(element_ast, boolean_context=False)
+            elements.append(element_sql)
         return SQLArray(elements=elements)
+
+    def _navigation_is_multi_valued(self, navigation: Property) -> bool:
+        """Whether the FHIR schema gives this navigation MORE THAN ONE element.
+
+        Decided by the schema (``argument_type`` is the one typing authority), never by the
+        lowered SQL: a navigation's scalar and list spellings look the same at the SQL level
+        until it is promoted.
+        """
+        from ...translator.argument_types import argument_type
+        from ...translator.overload import ListType
+
+        return isinstance(argument_type(self.context, navigation), ListType)
 
     def _validate_list_selector_common_type(self, lst: ListExpression) -> None:
         """CQL-18 EXPLORER QA-005: list selector elements must share a common

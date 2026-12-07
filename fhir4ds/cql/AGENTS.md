@@ -8863,9 +8863,22 @@ comment says so). DO NOT "fix" it to flatten. The defect is the INLINE spelling
 `{Patient.name.given}`: `First` / `Last` / `[0]` flatten it to the first value, `exists` answers
 False for an empty navigation (spec: True), `Count` answers 0 (spec: 1), and a selector mixing a
 navigation with a literal (`{Patient.name.given, {'zz'}}`) loses the navigation's elements (or
-binder-fails on `{'zz'}`) — while `Length` and `Flatten` already nest correctly. WARNING: the
-CQL-05 QA-102 doctrine above ("nested list literals ... flattening is spec-required") contradicts
-the Flatten fixture; treat it as superseded by this entry.
+binder-fails on `{'zz'}`) — while FIXED (Joel's option A, the spec): `_translate_list_expression` promotes a MULTI-VALUED
+navigation element to the list it is (`_navigation_is_multi_valued` asks `argument_type` — the
+schema, never the lowered SQL); a single-valued navigation element stays a scalar. Measured on the
+inline spelling: `First` / `Last` / `[0]` the list, `exists` True / True, `Count` 1 / 1, agreeing
+with the define spelling at 9 positions on both engines
+(`test_wp54_list_selector_does_not_flatten.py`). BLAST RADIUS, measured: 1 of 121 measures
+changed SQL (us-core NHSNGlycemicControl) and NO answer changed in either suite. That measure's
+`define "SDE ...": (...) return { X.id, X.extension, X.text, X.component, ... }` — the CMS
+supplemental-data pattern, a list selector whose elements are navigations — used to truncate every
+multi-valued element to its FIRST value (`X.extension` -> one extension's text); it now carries
+each element's whole list, nested. That is the spec's answer and information-preserving; the SDE
+columns are not scored. NOT BUGS (ill-typed CQL, loud at bind time): `{Patient.name.given} union
+{'zz'}` (List<List<String>> with List<String>) and `{Patient.name.given, {'zz'}}` (elements of
+different types); a typed translation error up front would be better than a binder error — not
+done. WARNING: the CQL-05 QA-102 doctrine above ("nested list literals ... flattening is
+spec-required") contradicts the Flatten fixture; treat it as superseded by this entry.
 Evidence: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
 
 **Aggregates over an INLINE query argument (WP-50, formerly FHIR4-131, 2026-12-05).**
