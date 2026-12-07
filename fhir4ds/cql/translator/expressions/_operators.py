@@ -7351,6 +7351,9 @@ class OperatorsMixin:
                 continue
             seen.add(id(n))
             node_count += 1
+            if isinstance(n, RetrievePlaceholder):
+                # WP-55: not renderable yet (see _list_operand_is_hoistable).
+                return operand
             if isinstance(n, SQLFunctionCall) and n.name in (
                 '"Distinct"', "list_concat", "jsonConcat",
             ):
@@ -7512,6 +7515,14 @@ class OperatorsMixin:
         }
         for node in nodes:
             if isinstance(node, SQLRaw):
+                return False
+            if isinstance(node, RetrievePlaceholder):
+                # WP-55: a retrieve is still a placeholder at this point; it resolves to a
+                # CTE only in the later placeholder pass. Registering the value CTE needs
+                # the operand's SQL text (its reuse key), and a placeholder cannot be
+                # rendered — `First({{ First([Patient]).name.family }}) = 'Montavon'` died
+                # with "Unresolved retrieve placeholder". Left in place, the operand
+                # resolves with everything else.
                 return False
             if isinstance(node, SQLQualifiedIdentifier):
                 if node.parts[0].lower() not in bound and node.parts[0].lower() != "_pt":

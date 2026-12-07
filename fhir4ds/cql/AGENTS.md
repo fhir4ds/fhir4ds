@@ -8879,6 +8879,22 @@ columns are not scored. NOT BUGS (ill-typed CQL, loud at bind time): `{Patient.n
 different types); a typed translation error up front would be better than a binder error — not
 done. WARNING: the CQL-05 QA-102 doctrine above ("nested list literals ... flattening is
 spec-required") contradicts the Flatten fixture; treat it as superseded by this entry.
+
+**The list-operand hoist must not register an operand that still holds a retrieve placeholder
+(WP-55, 2026-12-06).** `First({{ First([Patient]).name.family }}) = 'Montavon'` failed to
+TRANSLATE with `Unresolved retrieve placeholder: Patient`, in both spellings, while every
+ingredient alone was fine. The comparison path offers its operands to the hoist
+(`_hoist_correlated_list_operands`, FHIR4-72; `_hoist_list_union_operand` is the sibling), and
+`_register_value_cte` renders the operand to SQL text as its reuse key. A `RetrievePlaceholder`
+cannot be rendered until the later placeholder pass resolves it, so the key raised. DOCTRINE: a
+lowering-time optimisation may only consume SQL that is renderable at that moment — both hoist
+gates (`_list_operand_is_hoistable`, and the CSE hoist's self-containment walk) now decline an
+operand containing a `RetrievePlaceholder`, which stays inline and resolves with everything else.
+Referee: `test_wp55_selector_over_retrieve_navigation.py` (the card's raw lines translate in both
+spellings; well-typed lines answer alike on both engines). Blast radius measured: 0 of 121
+measures changed SQL (no measure hit the placeholder branch). AFTER WP-54 the card's raw lines are
+ill-typed CQL (a List<List<String>> compared with a String) and fail at bind time — loudly, which
+is correct; a typed TranslationError up front would be better (not done).
 Evidence: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
 
 **Aggregates over an INLINE query argument (WP-50, formerly FHIR4-131, 2026-12-05).**
