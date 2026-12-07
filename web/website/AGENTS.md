@@ -40,6 +40,33 @@ To enable `SharedArrayBuffer` on GitHub Pages (which doesn't support custom head
   - `Cross-Origin-Embedder-Policy: require-corp`
 - **Important**: do not load `coi-serviceworker.js` as a normal script tag. It must be registered with `navigator.serviceWorker.register(...)`. The first document load is not isolated until it is served through the active service worker, so the registration code performs a single reload after activation. Without that reload, examples can render `<fhir4ds-demo>` while DuckDB-WASM fails with `SharedArrayBuffer is unavailable because the page is not cross-origin isolated`.
 
+## Bulk Publish demo ingest (`src/components/BulkPublishDemo/lib/ingest.ts`)
+
+Two rules the demo's ingest depends on, both regression-tested:
+
+- **Classify a fetched body by CONTENT, never by URL.** A publisher's NDJSON can
+  live under a path that contains `$bulk-publish` (ours does:
+  `/$bulk-publish-output/<token>.ndjson`), so a URL sniff mis-parses data as a
+  manifest and the page dies on a JSON parse error while the roster sits at
+  "loading…". A body is a manifest only when it is a JSON object with an
+  `output` array; everything else is NDJSON. Each URL is fetched exactly once —
+  the text used for classification is the text that is ingested.
+- **Insert rows in batches** (`DEFAULT_INSERT_BATCH_SIZE`, 250). DuckDB-WASM
+  binds parameters through a prepared statement (`connection.query` takes SQL
+  only), so one prepared INSERT per batch shape is reused and flushed as the
+  feed streams; one awaited INSERT per resource makes wall time proportional to
+  rows × worker round trip (~0.67 ms/row measured here).
+
+Unit tests for these helpers are DOM-free and run under vitest:
+
+```bash
+cd web/website && npx vitest run        # tests/unit/**/*.test.ts
+```
+
+`tests/bulk-publish-ingest.spec.ts` drives the same behaviour end-to-end with
+Playwright routes (no network), including a data file under a
+`$bulk-publish-output/` path.
+
 ## Testing Website Examples
 
 The examples can appear superficially healthy if a test only checks that the custom element was injected. A valid examples test must also verify cross-origin isolation and DuckDB initialization.

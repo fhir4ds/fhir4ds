@@ -1,6 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { clearStaleDuckDBStorage, createDuckDBConnection } from "../lib/duckdb-wasm";
 import { getAssetBase } from "../lib/asset-base";
+import {
+  createResourceInsertBatcher,
+  ingestBulkPublishUrl,
+  type IngestProgress,
+} from "../lib/ingest";
+
+export type { IngestProgress } from "../lib/ingest";
 
 export interface QueryResult {
   columns: string[];
@@ -9,11 +16,7 @@ export interface QueryResult {
   executionTimeMs: number;
 }
 
-export interface BulkPublishManifest {
-  transactionTime: string;
-  request: string;
-  output: Array<{ type: string; url: string }>;
-}
+export type { BulkPublishManifest } from "../lib/ingest";
 
 export interface IngestResult {
   /** Per-provider, per-resource-type counts (e.g. { allina: { Slot: 6424, ... } }). */
@@ -22,17 +25,6 @@ export interface IngestResult {
   resourceCounts: Record<string, number>;
   totalTimeMs: number;
 }
-
-/**
- * Per-publisher progress events emitted during ingest. The UI uses these to
- * render a "loading Allina… loading Mayo…" stream rather than a single busy
- * spinner for the ~10s the ingest takes.
- */
-export type IngestProgress =
-  | { phase: "start"; publisher: string }
-  | { phase: "resource"; publisher: string; resourceType: string; count: number }
-  | { phase: "publisher_done"; publisher: string }
-  | { phase: "all_done"; totalTimeMs: number };
 
 export function useDuckDB(enabled = true) {
   const [ready, setReady] = useState(false);
@@ -137,33 +129,7 @@ export function useDuckDB(enabled = true) {
     ): Promise<IngestResult> => {
       const conn = connRef.current;
       if (!conn) throw new Error("DuckDB not initialized");
-
-      const start = performance.now();
-      await conn.query(`TRUNCATE resources`);
-      const stmt = await conn.prepare(
-        "INSERT INTO resources (id, resourceType, resource, patient_ref, publisher) VALUES (?, ?, ?, ?, ?)",
-      );
-
-      const providerCounts: Record<string, Record<string, number>> = {};
-      const resourceCounts: Record<string, number> = {};
-
-      await ingestManifestRecursive(
-        manifestUrl,
-        stmt,
-        providerCounts,
-        resourceCounts,
-        onProgress,
-        proxyUrl ?? null,
-      );
-
-      await stmt.close();
-      onProgress?.({ phase: "all_done", totalTimeMs: performance.now() - start });
-
-      return {
-        providerCounts,
-        resourceCounts,
-        totalTimeMs: performance.now() - start,
-      };
+      return runIngest(conn, [manifestUrl], proxyUrl ?? null, onProgress);
     },
     [],
   );
@@ -182,37 +148,7 @@ export function useDuckDB(enabled = true) {
     ): Promise<IngestResult> => {
       const conn = connRef.current;
       if (!conn) throw new Error("DuckDB not initialized");
-
-      const start = performance.now();
-      await conn.query(`TRUNCATE resources`);
-      const stmt = await conn.prepare(
-        "INSERT INTO resources (id, resourceType, resource, patient_ref, publisher) VALUES (?, ?, ?, ?, ?)",
-      );
-
-      const providerCounts: Record<string, Record<string, number>> = {};
-      const resourceCounts: Record<string, number> = {};
-
-      try {
-        for (const url of manifestUrls) {
-          await ingestManifestRecursive(
-            url,
-            stmt,
-            providerCounts,
-            resourceCounts,
-            onProgress,
-            proxyUrl ?? null,
-          );
-        }
-      } finally {
-        await stmt.close();
-      }
-      onProgress?.({ phase: "all_done", totalTimeMs: performance.now() - start });
-
-      return {
-        providerCounts,
-        resourceCounts,
-        totalTimeMs: performance.now() - start,
-      };
+      return runIngest(conn, manifestUrls, proxyUrl ?? null, onProgress);
     },
     [],
   );
@@ -422,85 +358,58 @@ export function useDuckDB(enabled = true) {
   return { ready, error, ingestManifest, ingestManifests, executeQuery, materializeSlotsView, lookupZip, lookupCityState, reverseGeocode };
 }
 
-/** Resolve a possibly-relative URL against the manifest URL (or page origin). */
-function resolveUrl(url: string, baseUrl: string): string {
-  if (/^https?:\/\//.test(url)) return url;
-  // baseUrl must be absolute for new URL(); if it's relative (e.g. "/$bulk-publish"),
-  // fall back to the page origin.
-  const base = /^https?:\/\//.test(baseUrl) ? baseUrl : window.location.origin;
-  return new URL(url, base).href;
-}
-
-/** Best-effort patient_ref extraction matching the FHIR4DS resources schema. */
-function extractPatientRef(resource: any): string | null {
-  const { resourceType, id } = resource;
-  if (resourceType === "Patient") return id ?? null;
-  for (const path of ["subject", "patient", "beneficiary"]) {
-    const refObj = resource[path];
-    if (refObj && typeof refObj === "object") {
-      const reference = refObj.reference;
-      if (typeof reference === "string") {
-        if (reference.startsWith("Patient/")) return reference.slice("Patient/".length);
-        return reference.split("/").pop() ?? null;
-      }
-    }
-  }
-  return null;
-}
-
 /**
- * Derive a publisher identity from a manifest URL.
+ * Ingest one or more Bulk Publish URLs into the shared `resources` table.
  *
- * For our synthetic aggregator: extracts from the path segment
- *   /publishers/allina/$bulk-publish  → "allina"
- *
- * For real-world endpoints (CVS, Epic, etc.) that don't follow this convention:
- * falls back to the hostname
- *   https://www.cvs.com/.../$bulk-publish  → "cvs"
- *
- * Returns null for the top-level aggregator manifest (same-origin relative
- * URL with no /publishers/ segment and no hostname).
+ * Rows are inserted in batches of {@link DEFAULT_INSERT_BATCH_SIZE} through one
+ * prepared INSERT per batch shape, so an n-row feed costs ~n/250 round trips to
+ * the DuckDB worker instead of n.
  */
-function publisherFromUrl(url: string): string | null {
-  // Try the synthetic convention first: /publishers/<id>/
-  const pattern = /\/publishers\/([^/]+)\//;
-  const m = url.match(pattern);
-  if (m) return m[1];
+async function runIngest(
+  conn: any,
+  manifestUrls: string[],
+  proxyUrl: string | null,
+  onProgress?: (p: IngestProgress) => void,
+): Promise<IngestResult> {
+  const start = performance.now();
+  await conn.query(`TRUNCATE resources`);
+  const batcher = createResourceInsertBatcher(conn);
+
+  const providerCounts: Record<string, Record<string, number>> = {};
+  const resourceCounts: Record<string, number> = {};
+  const progress = collectCounts(onProgress, providerCounts, resourceCounts);
+  const fetchText = bulkPublishFetchText(proxyUrl);
 
   try {
-    const u = new URL(url);
-    const hostname = u.hostname.replace(/^www\./, "");
-
-    // S3 bucket URLs: bucket-name.s3.*.amazonaws.com → use bucket name
-    if (hostname.includes(".s3.") || hostname.includes(".s3-")) {
-      const bucket = hostname.split(".")[0];
-      // Clean up: "smart-scheduling-defacto" → "defacto" (last segment)
-      return bucket.split("-").pop() ?? bucket;
+    for (const url of manifestUrls) {
+      await ingestBulkPublishUrl(url, { fetchText, batcher, onProgress: progress });
     }
-
-    // GitHub raw URLs: extract username from path
-    if (hostname === "raw.githubusercontent.com") {
-      const pathParts = u.pathname.split("/").filter(Boolean);
-      if (pathParts.length >= 1) return pathParts[0]; // GitHub username/repo
+  } finally {
+    // Insert whatever the last (partial) batch holds — including when the walk
+    // failed part-way, so rows already fetched behave as they did before the
+    // batcher existed: they stay in the table.
+    try {
+      await batcher.flush();
+    } catch (flushError) {
+      console.warn(
+        `[DuckDB] Could not insert the final batch: ${flushError instanceof Error ? flushError.message : String(flushError)}`,
+      );
     }
-
-    // Simple hostnames: use second-to-last segment ("cvs.com" → "cvs")
-    const parts = hostname.split(".");
-    if (parts.length >= 2) {
-      return parts[parts.length - 2];
-    }
-    return hostname;
-  } catch {
-    return null;
+    await batcher.close();
   }
+
+  console.log(
+    `[DuckDB] Ingest complete: ${batcher.rowCount} rows in ${batcher.statementCount} INSERT statement(s) (${batcher.batchSize} rows/statement)`,
+  );
+  onProgress?.({ phase: "all_done", totalTimeMs: performance.now() - start });
+
+  return {
+    providerCounts,
+    resourceCounts,
+    totalTimeMs: performance.now() - start,
+  };
 }
 
-/**
- * Recursively ingest a Bulk Publish manifest. Aggregator manifests (output
- * entries of type `BulkPublishManifest` or pointing at other $bulk-publish
- * URLs) are recursed into. NDJSON entries are inserted into the shared
- * `resources` table.
- */
 /**
  * Wrap a URL with a CORS proxy prefix when needed.
  * Same-origin URLs (relative paths or matching origin) skip the proxy.
@@ -515,97 +424,43 @@ function proxiedUrl(url: string, proxyUrl: string | null): string {
   return `${base}/${url}`;
 }
 
-async function ingestManifestRecursive(
-  manifestUrl: string,
-  stmt: any,
-  providerCounts: Record<string, Record<string, number>>,
-  resourceCounts: Record<string, number>,
-  onProgress?: (p: IngestProgress) => void,
-  proxyUrl: string | null = null,
-): Promise<void> {
-  const fetchUrl = proxiedUrl(manifestUrl, proxyUrl);
-  const response = await fetch(fetchUrl);
-  if (!response.ok) {
-    throw new Error(`Manifest fetch failed: ${response.status} ${manifestUrl}`);
-  }
-  const manifest: BulkPublishManifest = await response.json();
-  const publisher = publisherFromUrl(manifestUrl);
-
-  if (publisher) {
-    onProgress?.({ phase: "start", publisher });
-  }
-
-  for (const entry of manifest.output) {
-    const url = resolveUrl(entry.url, manifestUrl);
-
-    // An aggregator entry either has type "BulkPublishManifest" or its URL
-    // ends with $bulk-publish. Recurse.
-    const isNestedManifest =
-      entry.type === "BulkPublishManifest" || url.includes("$bulk-publish");
-
-    if (isNestedManifest) {
-      console.log(`[DuckDB] Recursing into manifest: ${url}`);
-      await ingestManifestRecursive(
-        url,
-        stmt,
-        providerCounts,
-        resourceCounts,
-        onProgress,
-        proxyUrl,
-      );
-      continue;
+/**
+ * Fetch a Bulk Publish URL as text (through the CORS proxy when needed).
+ *
+ * Returning text rather than JSON is what lets the ingest classify a body by
+ * content: the manifest walk and the NDJSON reader share one fetch.
+ */
+function bulkPublishFetchText(proxyUrl: string | null) {
+  return async (url: string): Promise<string> => {
+    const response = await fetch(proxiedUrl(url, proxyUrl));
+    if (!response.ok) {
+      const reason = response.statusText ? ` ${response.statusText}` : "";
+      throw new Error(`Bulk Publish fetch failed: ${response.status}${reason} ${url}`);
     }
-
-    if (!publisher) {
-      console.warn(`[DuckDB] Skipping NDJSON entry outside any publisher: ${url}`);
-      continue;
-    }
-
-    const ndjsonFetchUrl = proxiedUrl(url, proxyUrl);
-    const fileResponse = await fetch(ndjsonFetchUrl);
-    if (!fileResponse.ok) {
-      throw new Error(`NDJSON fetch failed: ${fileResponse.status} ${url}`);
-    }
-    const text = await fileResponse.text();
-    const lines = text.split("\n").filter((l) => l.trim().length > 0);
-    let count = 0;
-    for (const line of lines) {
-      let parsed: any;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!parsed || !parsed.resourceType) continue;
-      await stmt.query(
-        parsed.id ?? null,
-        parsed.resourceType,
-        line,
-        extractPatientRef(parsed),
-        publisher,
-      );
-      count++;
-    }
-    if (!providerCounts[publisher]) providerCounts[publisher] = {};
-    providerCounts[publisher][entry.type] =
-      (providerCounts[publisher][entry.type] ?? 0) + count;
-    resourceCounts[entry.type] = (resourceCounts[entry.type] ?? 0) + count;
-    onProgress?.({
-      phase: "resource",
-      publisher,
-      resourceType: entry.type,
-      count,
-    });
-    console.log(
-      `[DuckDB] Ingested ${publisher}/${entry.type}: ${count} rows from ${url}`,
-    );
-  }
-
-  if (publisher) {
-    onProgress?.({ phase: "publisher_done", publisher });
-  }
+    return response.text();
+  };
 }
 
+/**
+ * Fold ingest progress into the per-publisher / per-resource-type count maps
+ * that the UI renders, and pass every event on to the caller's log.
+ */
+function collectCounts(
+  onProgress: ((p: IngestProgress) => void) | undefined,
+  providerCounts: Record<string, Record<string, number>>,
+  resourceCounts: Record<string, number>,
+) {
+  return (progress: IngestProgress): void => {
+    if (progress.phase === "resource") {
+      const perType = providerCounts[progress.publisher] ?? {};
+      perType[progress.resourceType] = (perType[progress.resourceType] ?? 0) + progress.count;
+      providerCounts[progress.publisher] = perType;
+      resourceCounts[progress.resourceType] =
+        (resourceCounts[progress.resourceType] ?? 0) + progress.count;
+    }
+    onProgress?.(progress);
+  };
+}
 /**
  * Load the bundled ZIP-centroid dataset into DuckDB as a `zip_centroids`
  * table. Used as a fallback when a Location resource omits `position`, and
