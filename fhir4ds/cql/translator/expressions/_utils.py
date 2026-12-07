@@ -547,6 +547,37 @@ def alias_is_bound_to_elements(context: Any, name: str) -> bool:
     return not getattr(symbol, "table_alias", None) and not getattr(symbol, "cte_name", None)
 
 
+def _element_iteration_select(node) -> str | None:
+    """The element alias when *node* is the wrap a query's clauses are applied to a LIST through.
+
+    ``SELECT <expr> FROM (SELECT unnest(<list>) AS <alias>) AS _list [WHERE …] [ORDER BY …]`` — built by the
+    list-literal hook and by the where-apply site for a source that is still a bare list VALUE (WP-42). Such a
+    select iterates the ELEMENTS of one list; it is not a patient-keyed row source, so a consumer that partitions
+    by ``patient_id`` or reads a ``resource`` column must take the list back (``_coerce_query_rows_to_list``)
+    instead. Returns None for every other shape.
+    """
+    select = node.query if isinstance(node, SQLSubquery) else node
+    if not isinstance(select, SQLSelect):
+        return None
+    frm = select.from_clause
+    if not isinstance(frm, SQLAlias) or frm.alias != "_list":
+        return None
+    inner = frm.expr
+    if not isinstance(inner, SQLSubquery) or not isinstance(inner.query, SQLSelect):
+        return None
+    columns = inner.query.columns
+    if len(columns) != 1 or not isinstance(columns[0], SQLAlias):
+        return None
+    column = columns[0]
+    if not isinstance(column.expr, SQLFunctionCall) or column.expr.name != "unnest":
+        return None
+    # ONE projected column: the element itself, or the query's `return` expression over it
+    # (`SELECT N + 10 FROM (SELECT unnest(<list>) AS N) AS _list WHERE …`).
+    if len(select.columns) != 1:
+        return None
+    return column.alias
+
+
 def _is_list_returning_sql(node) -> bool:
     """Return True if *node* is an SQL expression that returns a list/array.
 
