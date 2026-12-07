@@ -58,7 +58,10 @@ meta/state.json                                {seq, revision}
 The dataset is **durability only**: it carries no `$bulk-publish` document.
 The feed is served live by the server (see "The `$bulk-publish` feed" below);
 a manifest committed here could not be a working one, because this repository is
-private and the parts are parquet rather than NDJSON.
+private (anonymous `resolve` URLs answer `401`) and the parts are parquet rather
+than NDJSON. The store only adds files, so a dataset first published by an
+older release may still carry a stale `$bulk-publish` from that release; the
+README says so, and nothing deletes it automatically.
 
 Parts are written once, never rewritten. The store abstraction
 (`PublishStore`, `LocalDirStore`, `HfDatasetStore`) lives in `store.py` /
@@ -85,7 +88,8 @@ shared in `TreeStore` so the local and Hub stores cannot drift.
 that guide's manifest — not Bulk Data's `$export` document. Two routes, both
 public (§sched-9) and both independent of `Accept` (§sched-2/§sched-3), both
 with `Cache-Control: max-age=60` (§sched-5; clients poll no more than once a
-minute, §sched-6):
+minute, §sched-6) and `Vary: X-Forwarded-Proto, Host` (RFC 9111 §4.1 — the
+advertised URLs depend on those headers, and the response is cacheable).
 
 | Method | Path | Body |
 | --- | --- | --- |
@@ -95,10 +99,26 @@ minute, §sched-6):
 The type file carries no `$` — only the manifest is an operation-shaped URL. A
 type that is not a plain FHIR resource-type name (`[A-Z][A-Za-z0-9]+`) is a
 typed `400`; a well-formed type the store does not carry is a typed `404`. The
-file is streamed from the store's local snapshot over a DuckDB connection of its
-own (never the server's lock), tombstones are skipped, only the latest version
-of each id is served, and the query is bound with `LIMIT 0` before the body
-starts so an unreadable part is a status code rather than a truncated stream.
+manifest advertises types through that same predicate (a data-supplied name is
+log-and-skipped), so an advertised URL always serves, and the type name is
+percent-encoded into the path. The file is streamed from the store's local
+snapshot over a DuckDB connection of its own (never the server's lock),
+tombstones are skipped, and only the latest version of each id is served.
+
+Before the body starts the route runs one reading scan —
+`count(*) … WHERE resourceType = ?` over the whole `read_parquet(...)` list —
+which opens every part's footer and answers the type's `404` in the same pass.
+That is why an unreadable part is a `422` status rather than a truncated `200`;
+`LIMIT 0` would not do it, because it short-circuits the plan and reads no file.
+The response body of that `422` says only that a published part could not be
+read: the paths and SQL go to the server log, since both routes are public. A
+manifest whose *every* part is unreadable is a `422` too, never a `200` with an
+empty `output` that reads as "nothing published".
+
+The advertised host comes from the request's own `Host` header and the scheme
+from `X-Forwarded-Proto`; `X-Forwarded-Host` is deliberately ignored, because a
+shared cache keys on the URL, not on a forwarded header, and one forged request
+would otherwise poison the cached manifest for the whole `max-age` window.
 
 Writes accept `application/fhir+json` or `application/json`; anything else is
 `415`. Every error is an `OperationOutcome`.
