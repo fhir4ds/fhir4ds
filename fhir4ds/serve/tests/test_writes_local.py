@@ -8,9 +8,6 @@ token and no Hub. The Hub-backed path is exercised separately in
 from __future__ import annotations
 
 import json
-import pathlib
-import urllib.parse
-import urllib.request
 
 import duckdb
 import pytest
@@ -546,6 +543,14 @@ def test_upload_failure_does_not_double_publish(tmp_path):
 
 
 def test_bulk_publish_manifest_lists_the_published_part(client, publish_dir):
+    """The live manifest advertises this server's own NDJSON route.
+
+    It used to advertise ``file://`` (local store) or Hub ``resolve`` URLs; both
+    are unusable as a live feed (the Hub dataset is private, and the parts are
+    parquet), so the live variant now points at ``$bulk-publish-output``. The
+    manifest *file* in the dataset keeps the Hub/file form — see
+    ``test_bulk_output.py`` for that half.
+    """
     client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
     client.post("/admin/flush")
 
@@ -553,12 +558,15 @@ def test_bulk_publish_manifest_lists_the_published_part(client, publish_dir):
 
     assert manifest["request"]["method"] == "GET"
     assert manifest["output"], "a flushed part must be advertised"
-    url = manifest["output"][0]["url"]
-    assert url.startswith("file://")
-    # ``as_uri`` percent-encodes the partition (``dt=...`` -> ``dt%3D...``).
-    path = pathlib.Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path))
-    assert path.exists()
-    assert path.is_relative_to(publish_dir)
+    entry = manifest["output"][0]
+    assert entry["type"] == "resources"
+    url = entry["url"]
+    assert url.startswith("http://testserver/$bulk-publish-output/resources/")
+    # The advertised URL is directly fetchable and yields the resource back.
+    path = url.split("testserver", 1)[1]
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    assert [json.loads(line)["id"] for line in response.text.splitlines()] == ["p1"]
 
     # The manifest is also a file in the dataset, so it works with the server down.
     assert (publish_dir / "$bulk-publish").exists()

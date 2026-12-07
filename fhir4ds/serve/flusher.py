@@ -19,6 +19,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from . import bulk_publish
@@ -220,12 +221,23 @@ class FlushManager:
 
     # -- manifests -------------------------------------------------------
 
+    @property
+    def snapshot_root(self) -> Path:
+        """Local directory holding the published tree (where the parts live)."""
+        return Path(self._store.snapshot())
+
     def manifest(self, base_url: str) -> dict[str, Any]:
-        """Live ``$bulk-publish`` document for the store's current tree."""
+        """Live ``$bulk-publish`` document for the store's current tree.
+
+        The live variant advertises this server's ``$bulk-publish-output``
+        NDJSON route, not the Hub ``resolve`` URLs the dataset manifest keeps —
+        see :mod:`fhir4ds.serve.bulk_publish`.
+        """
         return bulk_publish.build_manifest(
             repository=self._repository,
             root=self._store.snapshot(),
             request_url=f"{base_url}/$bulk-publish",
+            output_base_url=base_url,
         )
 
 

@@ -239,6 +239,15 @@ def test_publish_100_observations_then_reput_one(tmp_path):
 
     live = client.get("/$bulk-publish").json()
     assert live["output"] and all(
-        entry["url"].startswith(f"https://huggingface.co/datasets/{REPO}/resolve/main/")
+        entry["url"].startswith("http://testserver/$bulk-publish-output/resources/")
         for entry in live["output"]
     )
+    # The dataset's own manifest keeps the Hub URLs (it must work with no server).
+    assert all(
+        entry["url"].startswith(f"https://huggingface.co/datasets/{REPO}/resolve/main/")
+        for entry in manifest["output"]
+    )
+    # And the live URLs serve the rows with no token: the whole point.
+    first = client.get(live["output"][0]["url"].split("testserver", 1)[1])
+    assert first.status_code == 200, first.text
+    assert first.headers["content-type"].startswith("application/x-ndjson")

@@ -24,11 +24,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import APIRouter, Body, Request
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 
 from . import bulk_publish, search, versioning
 from .config import context_for
 from .errors import Issue, ServeError, bad_request, not_found, unprocessable, unsupported
+from .formats import CONTENT_TYPES
 from .parameters import decode_json_body
 from .resources import paging_links, search_controls, searchset_bundle
 
@@ -601,7 +602,13 @@ def apply_bundle(request: Request, body: Any | None = Body(default=None)) -> Res
 
 @router.get("/$bulk-publish", summary="Bulk publish manifest")
 def bulk_publish_manifest(request: Request) -> Response:
-    """The manifest the browser demo consumes straight off the Hub."""
+    """The live feed's index: one ``output`` entry per published part.
+
+    Every ``output[].url`` points back at this server's
+    ``$bulk-publish-output`` route, which needs no key and no Hugging Face
+    token. The manifest committed *into* the dataset keeps the Hub URLs
+    instead — it is the copy that has to work with this server down.
+    """
     context = context_for(request)
     flusher = context.flusher
     if flusher is None:
@@ -610,6 +617,34 @@ def bulk_publish_manifest(request: Request) -> Response:
     return Response(
         content=json.dumps(manifest, ensure_ascii=False),
         media_type="application/json",
+    )
+
+
+@router.get(
+    f"{bulk_publish.OUTPUT_ROUTE_PREFIX}/{{part_path:path}}",
+    summary="Stream one published part as NDJSON",
+)
+def bulk_publish_output(part_path: str, request: Request) -> Response:
+    """Stream a published parquet part as NDJSON, one resource per line.
+
+    Public like ``$bulk-publish`` itself: a Bulk Data client fetches the URLs
+    the live manifest advertises with no credentials. Only
+    ``resources/**/*.parquet`` under the publish store's local snapshot is
+    reachable (see :func:`fhir4ds.serve.bulk_publish.resolve_part`); traversal,
+    absolute paths, missing parts and files that are not parquet each answer a
+    typed ``OperationOutcome``.
+    """
+    context = context_for(request)
+    flusher = context.flusher
+    if flusher is None:
+        raise unprocessable("This server has no publish store configured")
+    part = bulk_publish.resolve_part(flusher.snapshot_root, part_path)
+    # Both checks run before the response starts, so a bad part is a status
+    # code rather than a truncated body.
+    bulk_publish.probe_part(part)
+    return StreamingResponse(
+        bulk_publish.iter_part_ndjson(part),
+        media_type=CONTENT_TYPES["ndjson"],
     )
 
 
