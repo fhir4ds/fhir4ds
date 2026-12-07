@@ -599,24 +599,53 @@ def apply_bundle(request: Request, body: Any | None = Body(default=None)) -> Res
     )
 
 
+#: Advertised feed URLs depend on these request headers, and the feed responses
+#: are cacheable (§sched-5), so a shared cache must key on them (RFC 9111 §4.1).
+#: ``Host`` is part of the request URI already; naming it keeps that explicit.
+FEED_VARY = "X-Forwarded-Proto, Host"
+
+#: Header values that may decide the advertised scheme. Anything else (a
+#: protocol-relative URL, ``javascript:``, a comma list) is ignored.
+_TRUSTED_SCHEMES = frozenset({"http", "https"})
+
+#: ``host[:port]`` or ``[v6][:port]``. A resolved host that does not match is
+#: replaced by the ASGI server's own tuple.
+_HOST_PATTERN = re.compile(r"^(?:[A-Za-z0-9.\-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$")
+
+
 def _client_base_url(request: Request) -> str:
     """The base URL a *client* should use, honouring a TLS-terminating proxy.
 
     Behind a proxy the ASGI scope says ``http`` even when the client is on
     ``https``, so a manifest built from ``request.base_url`` advertises URLs the
     proxy then 301s — and at worst a browser on an https page refuses them as
-    mixed content. The proxy's own ``X-Forwarded-*`` headers carry the truth.
-    Only the reply's own URLs are affected, so a spoofed header can change
-    nothing but the manifest the requester already asked for.
+    mixed content. The proxy's own ``X-Forwarded-Proto`` carries the truth, and
+    only that header is honoured.
+
+    The **host** comes from the request's own ``Host`` header (which a proxy
+    preserves and which is part of the cache key), never from
+    ``X-Forwarded-Host``: these responses carry ``Cache-Control: max-age``, so a
+    shared cache would serve one forged request's host to every client for the
+    whole window, pointing SMART clients at an attacker's server for the
+    published resources. ``Vary`` (``FEED_VARY``) declares the dependency.
     """
-
-    def first(name: str) -> str:
-        raw = request.headers.get(name) or ""
-        return raw.split(",")[0].strip()
-
-    scheme = first("x-forwarded-proto") or request.url.scheme
-    host = first("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    scheme = proto if proto in _TRUSTED_SCHEMES else request.url.scheme
+    host = (request.headers.get("host") or "").strip()
+    if not _HOST_PATTERN.fullmatch(host):
+        host = _server_authority(request, scheme)
     return f"{scheme}://{host}".rstrip("/")
+
+
+def _server_authority(request: Request, scheme: str) -> str:
+    """``host[:port]`` from the ASGI scope, for a missing/implausible ``Host``."""
+    server = request.scope.get("server") or ()
+    if len(server) == 2 and server[0]:
+        name, port = server
+        if port is None or int(port) == (443 if scheme == "https" else 80):
+            return str(name)
+        return f"{name}:{port}"
+    return request.url.netloc or "localhost"
 
 
 def _flusher(request: Request):
@@ -646,7 +675,10 @@ def bulk_publish_manifest(request: Request) -> Response:
     return Response(
         content=json.dumps(manifest, ensure_ascii=False),
         media_type="application/json",
-        headers={"Cache-Control": f"max-age={bulk_publish.FEED_MAX_AGE_SECONDS}"},
+        headers={
+            "Cache-Control": f"max-age={bulk_publish.FEED_MAX_AGE_SECONDS}",
+            "Vary": FEED_VARY,
+        },
     )
 
 
@@ -666,11 +698,11 @@ def bulk_publish_type_file(resource_type: str, request: Request) -> Response:
 
     Reads the parts off the publish store's local snapshot through a DuckDB
     connection of its own: streaming never holds the server's connection lock,
-    so a large feed cannot block a request. The query is bound with ``LIMIT 0``
-    before the response starts, so an unreadable part is a status code rather
-    than a truncated body; tombstones are skipped (a SMART client has no
-    representation for a deleted resource) and only the latest version of each
-    id is served.
+    so a large feed cannot block a request. The parts are listed **once** and
+    counted before the response starts, so an unreadable part is a status code
+    rather than a truncated body and an absent type is a ``404`` without a
+    second scan; tombstones are skipped (a SMART client has no representation
+    for a deleted resource) and only the latest version of each id is served.
     """
     if not bulk_publish.RESOURCE_TYPE_PATTERN.fullmatch(resource_type or ""):
         raise bad_request(
@@ -683,10 +715,11 @@ def bulk_publish_type_file(resource_type: str, request: Request) -> Response:
         raise not_found(
             "Nothing has been published yet", expression=["type"]
         )
-    # Bind before the response starts: an unreadable part is a status code, not
-    # a body that stops halfway. Then decide whether the type exists at all.
-    bulk_publish.probe_type_stream(parts, resource_type)
-    if resource_type not in bulk_publish.published_resource_types(flusher.snapshot_root):
+    # One scan answers both questions: is every part readable (a bad part is a
+    # status code, never a body that stops halfway) and does this type exist.
+    # The same list is handed to the stream — no second glob, no TOCTOU window
+    # where a flush could make the two disagree.
+    if bulk_publish.count_published_rows(parts, resource_type) == 0:
         raise not_found(
             f"No published resources of type {resource_type!r}",
             expression=["type"],
@@ -694,7 +727,10 @@ def bulk_publish_type_file(resource_type: str, request: Request) -> Response:
     return StreamingResponse(
         bulk_publish.iter_type_ndjson(parts, resource_type),
         media_type=bulk_publish.NDJSON_MEDIA_TYPE,
-        headers={"Cache-Control": f"max-age={bulk_publish.FEED_MAX_AGE_SECONDS}"},
+        headers={
+            "Cache-Control": f"max-age={bulk_publish.FEED_MAX_AGE_SECONDS}",
+            "Vary": FEED_VARY,
+        },
     )
 
 

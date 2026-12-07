@@ -167,21 +167,75 @@ def test_manifest_body_is_identical_without_accept_and_with_json_sched_2(client)
 
 
 def test_manifest_urls_honour_a_tls_terminating_proxy(client):
-    """A proxy's ``X-Forwarded-*`` decides the URLs, or https pages break."""
+    """A proxy's ``X-Forwarded-Proto`` decides the scheme, or https pages break.
+
+    The HOST is the request's own ``Host`` header, which a proxy preserves, and
+    which is part of the cache key — never a forwarded header a client can forge
+    (REV-65-003).
+    """
     seed(client, slot("s1"))
 
     manifest = client.get(
         "/$bulk-publish",
-        headers={
-            "X-Forwarded-Proto": "https",
-            "X-Forwarded-Host": "api.example.org",
-        },
+        headers={"X-Forwarded-Proto": "https", "Host": "api.example.org"},
     ).json()
 
     assert manifest["request"] == "https://api.example.org/$bulk-publish"
     assert manifest["output"][0]["url"] == (
         "https://api.example.org/bulk-publish/Slot.ndjson"
     )
+
+
+def test_a_forged_forwarded_host_cannot_change_the_advertised_urls(client):
+    """REV-65-003: the manifest is cacheable, so only the cache key may decide URLs.
+
+    A shared cache keys on the request URI (authority included), not on
+    ``X-Forwarded-Host``. Honouring that header would let one forged request
+    poison the manifest for every client for the whole ``max-age`` window, and
+    ``output[].url`` would send SMART clients to an attacker-chosen host.
+    """
+    seed(client, slot("s1"))
+
+    honest = client.get("/$bulk-publish", headers={"X-Forwarded-Proto": "https"}).json()
+    forged = client.get(
+        "/$bulk-publish",
+        headers={
+            "X-Forwarded-Host": "attacker.example",
+            "X-Forwarded-Proto": "https",
+        },
+    ).json()
+
+    assert forged["request"] == "https://testserver/$bulk-publish"
+    assert forged["output"] == [
+        {
+            "type": "Slot",
+            "url": "https://testserver/bulk-publish/Slot.ndjson",
+        }
+    ], "a forged forwarded host never reaches an advertised URL"
+    assert forged["output"] == honest["output"]
+
+
+def test_feed_declares_vary_for_the_forwarded_proto_sched_5(client):
+    """RFC 9111 §4.1: a cacheable response that depends on a header says so."""
+    seed(client, slot("s1"))
+
+    for response in (
+        client.get("/$bulk-publish"),
+        client.get("/bulk-publish/Slot.ndjson"),
+    ):
+        vary = response.headers.get("vary", "")
+        assert "X-Forwarded-Proto" in vary, response.headers
+        assert "Host" in vary, "the authority decides the advertised URLs"
+
+
+def test_an_implausible_host_header_falls_back_to_the_server_address(client):
+    """A ``Host`` that is not ``host[:port]`` never reaches the manifest."""
+    seed(client, slot("s1"))
+
+    manifest = client.get("/$bulk-publish", headers={"Host": "evil.example/x?y"}).json()
+
+    assert manifest["request"] == "http://testserver/$bulk-publish"
+    assert manifest["output"][0]["url"] == "http://testserver/bulk-publish/Slot.ndjson"
 
 
 # ---------------------------------------------------------------------------
@@ -312,27 +366,187 @@ def test_a_type_file_before_any_flush_is_a_404(client):
     assert response.json()["issue"][0]["expression"] == ["type"]
 
 
-def test_an_unreadable_part_is_a_typed_422_not_a_truncated_body(client, publish_dir):
-    """The ``LIMIT 0`` bind runs before the body starts, so a bad part is a status."""
-    seed(client, patient("p1"))
-    part = next((publish_dir / "resources").rglob("part-*.parquet"))
-    part.write_bytes(b"this is not parquet")
+def _parts(publish_dir) -> list:
+    return sorted((publish_dir / "resources").rglob("part-*.parquet"))
+
+
+def _write_part(publish_dir, name: str, rows: list[tuple[str, str]]) -> None:
+    """A part written by something other than the write API (migrated/legacy data)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    folder = publish_dir / "resources" / "dt=2026-12-07"
+    folder.mkdir(parents=True, exist_ok=True)
+    table = pa.table(
+        {
+            "id": [resource_id for _, resource_id in rows],
+            "resourceType": [resource_type for resource_type, _ in rows],
+            "resource": [
+                json.dumps({"resourceType": resource_type, "id": resource_id})
+                for resource_type, resource_id in rows
+            ],
+            "patient_ref": [None for _ in rows],
+            "_seq": list(range(900, 900 + len(rows))),
+            "_deleted": [False for _ in rows],
+            "_ingested_at": ["2026-12-07T00:00:00Z" for _ in rows],
+        }
+    )
+    pq.write_table(table, folder / name)
+
+
+def test_an_unreadable_non_first_part_is_a_typed_422_not_a_truncated_body(
+    client, publish_dir
+):
+    """REV-65-001: the probe must open EVERY part, not just bind the query.
+
+    The damage is in the last of three parts. ``LIMIT 0`` short-circuits the
+    plan and reads no file at all, so this test is the one that can see a probe
+    that only proves the SQL binds; the pre-fix version corrupted the ONLY part
+    and passed either way.
+    """
+    for index in range(3):
+        seed(client, patient(f"p{index}"))
+    parts = _parts(publish_dir)
+    assert len(parts) == 3, parts
+    parts[-1].write_bytes(b"this is not parquet")
 
     response = client.get("/bulk-publish/Patient.ndjson")
 
     assert response.status_code == 422, response.text
     assert response.json()["issue"][0]["expression"] == ["type"]
-    # The manifest survives a damaged part: one unreadable part is not evidence
-    # that the other types are gone (it warns and skips it).
-    assert client.get("/$bulk-publish").status_code == 200
+    # One damaged part is not evidence that the other types are gone: the
+    # manifest still advertises what the readable parts carry.
+    manifest = client.get("/$bulk-publish")
+    assert manifest.status_code == 200, manifest.text
+    assert [entry["type"] for entry in manifest.json()["output"]] == ["Patient"]
 
 
-def test_probe_type_stream_refuses_an_empty_store():
+def test_an_unreadable_part_response_discloses_nothing_about_the_store(
+    client, publish_dir, caplog
+):
+    """REV-65-002: the 422 is public, so the detail goes to the log, not the body."""
+    for index in range(2):
+        seed(client, patient(f"p{index}"))
+    parts = _parts(publish_dir)
+    parts[-1].write_bytes(b"this is not parquet")
+
+    with caplog.at_level("WARNING", logger="fhir4ds.serve.bulk_publish"):
+        response = client.get("/bulk-publish/Patient.ndjson")
+
+    assert response.status_code == 422, response.text
+    diagnostics = response.json()["issue"][0]["diagnostics"]
+    assert str(publish_dir) not in diagnostics, diagnostics
+    assert "part-" not in diagnostics, diagnostics
+    assert "read_parquet" not in diagnostics, diagnostics
+    assert "Invalid Input Error" not in diagnostics, diagnostics
+    assert "could not be read" in diagnostics, diagnostics
+    assert any("part-" in record.getMessage() for record in caplog.records), (
+        "the server-side log still names the failing detail"
+    )
+
+
+def test_a_manifest_whose_every_part_is_unreadable_is_a_typed_422(client, publish_dir):
+    """REV-65-008: all-parts failure is not "nothing was published" (empty output)."""
+    seed(client, patient("p1"))
+    _parts(publish_dir)[0].write_bytes(b"this is not parquet")
+
+    response = client.get("/$bulk-publish")
+
+    assert response.status_code == 422, response.text
+    issue = response.json()["issue"][0]
+    assert issue["code"] == "processing"
+    assert str(publish_dir) not in issue["diagnostics"], issue
+    assert "could not be read" in issue["diagnostics"], issue
+
+
+def test_a_data_supplied_resource_type_is_advertised_only_if_the_route_serves_it(
+    client, publish_dir
+):
+    """REV-65-004: one predicate decides both halves of the feed (§sched-11)."""
+    seed(client, patient("p1"))
+    _write_part(
+        publish_dir,
+        "part-99999999.parquet",
+        [("Patient", "direct"), ("../etc", "x9"), ("lowercase", "x8")],
+    )
+
+    manifest = client.get("/$bulk-publish").json()
+
+    assert [entry["type"] for entry in manifest["output"]] == ["Patient"]
+    for entry in manifest["output"]:
+        assert ".." not in entry["url"] and "lowercase" not in entry["url"], entry
+        # Whatever the manifest advertises, the route serves.
+        assert client.get(f"/bulk-publish/{entry['type']}.ndjson").status_code == 200
+
+
+def test_a_type_request_reads_the_parts_once(client, monkeypatch):
+    """REV-65-005: one glob, one scan — and the list the stream uses is that one."""
+    from fhir4ds.serve import bulk_publish
+
+    seed(client, patient("p1"))
+
+    calls = []
+    original = bulk_publish.part_paths
+
+    def counting_part_paths(root):
+        found = original(root)
+        calls.append(found)
+        return found
+
+    def forbidden(*_args, **_kwargs):  # pragma: no cover - only on regression
+        raise AssertionError("the type route must not run a second parts scan")
+
+    monkeypatch.setattr(bulk_publish, "part_paths", counting_part_paths)
+    monkeypatch.setattr(bulk_publish, "published_resource_types", forbidden)
+
+    assert client.get("/bulk-publish/Patient.ndjson").status_code == 200
+    assert len(calls) == 1, calls
+
+
+def test_count_published_rows_refuses_an_empty_store():
     """The helper guards its own contract, independent of the route's 404."""
     from fhir4ds.serve import bulk_publish
     from fhir4ds.serve.errors import ServeError
 
     with pytest.raises(ServeError) as caught:
-        bulk_publish.probe_type_stream([], "Patient")
+        bulk_publish.count_published_rows([], "Patient")
 
     assert caught.value.status_code == 422
+
+
+def test_a_multi_line_non_json_resource_does_not_truncate_the_stream(
+    client, publish_dir
+):
+    """REV-65-008: a value that cannot be compacted must not end the body early.
+
+    A part written by another tool can hold a multi-line string that is not
+    JSON. ``json.loads`` used to raise inside the streaming response, i.e.
+    after ``200 OK``; the line is now flattened (and logged) so the body always
+    reaches its end.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    seed(client, patient("p1"))
+    folder = publish_dir / "resources" / "dt=2026-12-07"
+    pq.write_table(
+        pa.table(
+            {
+                "id": ["x1"],
+                "resourceType": ["Patient"],
+                "resource": ["line one\nline two (not JSON)"],
+                "patient_ref": [None],
+                "_seq": [99],
+                "_deleted": [False],
+                "_ingested_at": ["2026-12-07T00:00:00Z"],
+            }
+        ),
+        folder / "part-00000099.parquet",
+    )
+
+    response = client.get("/bulk-publish/Patient.ndjson")
+
+    assert response.status_code == 200, response.text
+    lines = [line for line in response.text.splitlines() if line.strip()]
+    assert len(lines) == 2, lines
+    assert "line one line two (not JSON)" in lines, lines

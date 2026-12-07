@@ -26,14 +26,18 @@ Both are public (no write key, no Hub token) and both bodies are independent of
 (§sched-5; clients "SHOULD NOT" poll more than once a minute, §sched-6).
 
 **The dataset carries durability only.** A flush still publishes the parquet
-parts, the README, the served definitions and ``meta/state.json``, but it no
-longer writes a ``$bulk-publish`` document into the dataset. Two reasons: that
-copy could not be a conformant feed (the demo repository is private, so every
+parts, the README, the served definitions and ``meta/state.json``, but it does
+not write a ``$bulk-publish`` document into the dataset. Two reasons: that copy
+could not be a conformant feed (the demo repository is private, so every
 ``resolve`` URL answers ``401`` to a client with no token, and a part is
 parquet, not NDJSON), and a file named ``$bulk-publish`` that is not a manifest
 is worse than no file at all — a client that finds one will try to follow it.
 The parts themselves are the index of what was published, and
 ``meta/state.json`` carries the sequence and revision.
+
+The store is additive (it has no delete primitive), so a dataset first published
+by a release that still wrote the document can keep a stale ``$bulk-publish``
+until it is removed by hand; the README says so rather than claiming otherwise.
 
 Layout written by every flush (append-only for parts, rewritten for README and
 definitions):
@@ -54,6 +58,7 @@ import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .errors import unprocessable
 
@@ -113,6 +118,32 @@ WHERE _rn = 1 AND NOT _del
 ORDER BY _seq
 """
 
+#: Does this type have published rows, and can every part be read?
+#:
+#: ``LIMIT 0`` short-circuits the plan — DuckDB answers without opening a single
+#: file — so it cannot tell readable parts from damaged ones. This aggregate
+#: does: it reads every part's footer *and* the ``resource`` column's validity,
+#: so a truncated, corrupt or schema-mismatched part raises here, before the
+#: response starts. It also answers "is this type published at all", which is the
+#: ``404`` question, so one scan serves both. Measured on 40 000 rows in four
+#: parts: ~4 ms, against ~11 ms for the same count through the stream's window
+#: function and ~31 ms for the full stream (2026-12-07).
+TYPE_COUNT_QUERY = """
+SELECT count(*)
+FROM read_parquet(?)
+WHERE resourceType = ?
+  AND resource IS NOT NULL
+  AND coalesce(_deleted, false) = false
+"""
+
+#: What a client is told when the published parts cannot be read. The detail
+#: (paths, layout, the SQL) is logged, never returned: both feed routes are
+#: public (§sched-9), so the reader is anonymous.
+UNREADABLE_PARTS_DIAGNOSTIC = (
+    "A published part could not be read, so this feed cannot be served; "
+    "the server log holds the detail"
+)
+
 #: Rows fetched per batch while streaming a type file.
 STREAM_BATCH_SIZE = 500
 
@@ -135,6 +166,12 @@ served by the running server (`GET /$bulk-publish`, a SMART Scheduling Links
 manifest whose `output[]` entries name `GET /bulk-publish/<Type>.ndjson`); a
 copy here could not be a working feed, because this repository is private and
 the parts are parquet rather than NDJSON.
+
+A dataset first published before this layout may still carry a `$bulk-publish`
+file (and `publishers/<publisher>/$bulk-publish`) from an older release. The
+publish store only ever adds files, so such a leftover is not deleted
+automatically: ignore or delete it by hand. It is not a manifest and does not
+describe this dataset.
 
 Query the whole dataset without this server:
 
@@ -167,8 +204,14 @@ def part_paths(root: Path | str) -> list[str]:
 
 
 def type_file_path(resource_type: str) -> str:
-    """Path of one type's NDJSON file, relative to the server root."""
-    return f"{FILE_ROUTE_PREFIX}/{resource_type}{FILE_SUFFIX}"
+    """Path of one type's NDJSON file, relative to the server root.
+
+    The type is percent-encoded into the path so a name can never carry a path
+    separator or ``..`` even if something upstream stopped validating it; a
+    valid FHIR type name encodes to itself (``RESOURCE_TYPE_PATTERN`` is
+    ``[A-Z][A-Za-z0-9]+``).
+    """
+    return f"{FILE_ROUTE_PREFIX}/{quote(resource_type, safe='')}{FILE_SUFFIX}"
 
 
 def type_file_url(base_url: str, resource_type: str) -> str:
@@ -188,6 +231,29 @@ def _connect() -> Any:
     return duckdb.connect()
 
 
+def _servable_types(types: Iterable[str]) -> list[str]:
+    """``types`` reduced to what the type-file route will actually serve.
+
+    The route accepts ``RESOURCE_TYPE_PATTERN``; the manifest advertises the
+    same predicate, so one value has one validity rule (§sched-11: an ``output``
+    entry's URL serves that type, so a URL the server answers ``400`` for must
+    never be advertised). A type outside the pattern can only come from a part
+    written by something other than this server's write API (a migrated or
+    legacy dataset), which is a log-and-skip case like a damaged part.
+    """
+    kept = []
+    for name in sorted({str(value) for value in types if value is not None}):
+        if RESOURCE_TYPE_PATTERN.fullmatch(name):
+            kept.append(name)
+        else:
+            logger.warning(
+                "a published part carries resourceType %r, which is not a FHIR "
+                "resource type name; not advertising it",
+                name,
+            )
+    return kept
+
+
 def published_resource_types(root: Path | str) -> list[str]:
     """Sorted resource types the published parts actually carry.
 
@@ -199,7 +265,12 @@ def published_resource_types(root: Path | str) -> list[str]:
     cannot be read is **skipped with a warning** rather than sinking the whole
     feed: the manifest is a best-effort index, and one damaged part is not
     evidence that the other types are gone. Asking for such a part's type
-    directly still fails loudly (``probe_type_stream`` answers a typed 422).
+    directly still fails loudly (:func:`count_published_rows` answers a typed
+    422).
+
+    When **no** part can be read the scan has learned nothing, and answering an
+    empty ``output`` would be a silent "nothing was published" (REV-65-008):
+    that is a typed 422 with the detail in the log, like the per-type route.
     """
     parts = part_paths(root)
     if not parts:
@@ -208,7 +279,7 @@ def published_resource_types(root: Path | str) -> list[str]:
     try:
         try:
             rows = connection.execute(TYPES_QUERY, [parts]).fetchall()
-            return [str(row[0]) for row in rows]
+            return _servable_types(row[0] for row in rows)
         except Exception as exc:  # noqa: BLE001 - one damaged part only
             logger.warning(
                 "resource-type scan over %d published part(s) failed (%s); "
@@ -217,26 +288,34 @@ def published_resource_types(root: Path | str) -> list[str]:
                 exc,
             )
         types: set[str] = set()
+        failures = 0
         for part in parts:
             try:
                 types.update(
                     str(row[0]) for row in connection.execute(TYPES_QUERY, [[part]]).fetchall()
                 )
             except Exception as exc:  # noqa: BLE001 - skip this part, keep the rest
+                failures += 1
                 logger.warning("skipping published part %s: %s", part, exc)
-        return sorted(types)
+        if failures == len(parts):
+            logger.warning(
+                "every published part (%d) failed the resource-type scan; the "
+                "manifest cannot be built",
+                len(parts),
+            )
+            raise unprocessable(UNREADABLE_PARTS_DIAGNOSTIC) from None
+        return _servable_types(types)
     finally:
         connection.close()
 
 
-def probe_type_stream(parts: Iterable[str], resource_type: str) -> None:
-    """Raise a typed error unless ``parts`` can answer this type's stream.
+def count_published_rows(parts: Iterable[str], resource_type: str) -> int:
+    """Published rows of ``resource_type``, after opening every part.
 
-    A stream that fails halfway leaves the client with a truncated body and no
-    error status, so the query is bound with ``LIMIT 0`` *before* the response
-    starts: DuckDB has to read a parquet footer to bind at all, so this is what
-    tells real parts from files that merely end in ``.parquet``, and the bind
-    carries the same type predicate the stream does.
+    Runs before the response starts, so an unreadable part is a status code
+    rather than a truncated body, and returns the count so the caller can answer
+    ``404`` for a type nothing was published under without a second scan (the
+    stream already answers it — one scan per request, REV-65-005).
     """
     paths = list(parts)
     if not paths:
@@ -246,11 +325,17 @@ def probe_type_stream(parts: Iterable[str], resource_type: str) -> None:
         )
     connection = _connect()
     try:
-        connection.execute(f"{STREAM_QUERY} LIMIT 0", [paths, resource_type]).fetchall()
-    except Exception as exc:  # noqa: BLE001 - any bind/scan failure is unservable
-        raise unprocessable(
-            f"Published parts cannot be read as parquet: {exc}", expression=["type"]
-        ) from None
+        row = connection.execute(TYPE_COUNT_QUERY, [paths, resource_type]).fetchone()
+        return int(row[0]) if row else 0
+    except Exception as exc:  # noqa: BLE001 - any scan failure is unservable
+        logger.warning(
+            "published parts cannot be read as parquet (%d part(s), type %s): %s",
+            len(paths),
+            resource_type,
+            exc,
+            exc_info=True,
+        )
+        raise unprocessable(UNREADABLE_PARTS_DIAGNOSTIC, expression=["type"]) from exc
     finally:
         connection.close()
 
@@ -280,14 +365,29 @@ def iter_type_ndjson(
 
 
 def ndjson_line(resource: Any) -> bytes:
-    """One resource as exactly one NDJSON line."""
+    """One resource as exactly one NDJSON line.
+
+    Never raises on its own input: a line that failed here would fail *inside*
+    the streaming response, i.e. after the status line, which is the silent
+    truncation this module exists to prevent (REV-65-008). A multi-line value
+    is compacted when it is JSON; a multi-line value that is **not** JSON (a part
+    written by something else) is flattened to one line and logged, because the
+    alternative is a ``200`` that stops halfway.
+    """
     if isinstance(resource, str):
         text = resource
     else:  # a JSON column, or a part written by someone else
         text = json.dumps(resource, ensure_ascii=False, separators=(",", ":"))
     if "\n" in text or "\r" in text:
         # Pretty-printed JSON: NDJSON needs the object on a single line.
-        text = json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
+        try:
+            text = json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
+        except ValueError:
+            logger.warning(
+                "a published resource value spans several lines and is not JSON; "
+                "flattening it to one NDJSON line"
+            )
+            text = " ".join(text.splitlines())
     return (text.strip() + "\n").encode("utf-8")
 
 
@@ -353,14 +453,15 @@ __all__ = [
     "PARTS_DIRECTORY",
     "README",
     "RESOURCE_TYPE_PATTERN",
+    "UNREADABLE_PARTS_DIAGNOSTIC",
     "build_manifest",
     "collect_parts",
+    "count_published_rows",
     "dataset_files",
     "definition_files",
     "iter_type_ndjson",
     "ndjson_line",
     "part_paths",
-    "probe_type_stream",
     "published_resource_types",
     "type_file_path",
     "type_file_url",
