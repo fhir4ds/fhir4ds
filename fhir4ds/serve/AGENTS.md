@@ -27,7 +27,7 @@ Design doc: `docs/design/serve-layer.md`. Container assets:
 | `store.py` | also holds the phase-3 publish store: `PublishStore` protocol, `TreeStore` (part naming, `meta/state.json`, dirty tracking), `LocalDirStore` |
 | `hf_store.py` | `HfDatasetStore`: `snapshot_download` at boot, one `create_commit` per flush, one retry on a `409` parent conflict |
 | `flusher.py` | `FlushManager`: pending buffer, 30 s / 50-row cadence, forced flush, health counters |
-| `bulk_publish.py` | `$bulk-publish` manifest, dataset README, definition files. Path constants |
+| `bulk_publish.py` | `$bulk-publish` manifest (two variants), dataset README, definition files; and the live NDJSON part feed (`resolve_part`, `probe_part`, `iter_part_ndjson`) |
 | `metadata.py` | `RouteSpec`, `cap_interaction`, `cap_operation`, `build_capability_statement` |
 | `parameters.py` | FHIR `Parameters` body parsing → typed bag; `ParameterSpec` declarations |
 | `execution.py` | Operation pipeline: validate → negotiate format → cap `_limit` → run under lock → serialize |
@@ -140,6 +140,21 @@ Capabilities live in `fhir4ds/operations/capabilities/`
 - **Publish only to `fhir4ds/bulk-publish-demo-data`.** Other `fhir4ds/*` and
   `joelmontavon/*` repositories belong to other teams; data must stay synthetic
   because the repo and its history are public.
+- **The manifest has two variants and they must stay different.** The copy
+  committed into the dataset (`$bulk-publish`, `publishers/<publisher>/$bulk-publish`)
+  carries Hub `resolve` URLs — it is the half that works with the server down.
+  The live `GET /$bulk-publish` carries `{base_url}/$bulk-publish-output/<path>`
+  URLs, which is the only form a token-less Bulk Data client can actually fetch
+  (our demo dataset is private, and parts are parquet). `build_manifest`'s
+  `output_base_url` argument is the switch; do not "unify" the two.
+- **`$bulk-publish-output` serves `resources/**/*.parquet` only, and only from
+  the publish snapshot.** `resolve_part` refuses absolute paths, `..`, Windows
+  separators and NUL bytes with a typed 400 before touching the filesystem, then
+  re-checks containment; anything that is not a `.parquet` part under
+  `resources/` is a 400, a missing part a 404, and a decoy `.parquet` that is not
+  parquet a 422 (`probe_part` binds the schema with `LIMIT 0` before the stream
+  starts). Do not widen this to "any file under the tree": `meta/keys.json` holds
+  the write-key snapshot.
 
 ## Known Fragile Areas
 
@@ -233,6 +248,12 @@ Capabilities live in `fhir4ds/operations/capabilities/`
   over one connection each re-load once (the loader's delete-before-insert makes
   that idempotent). Do not move the cache to module scope: tests and the CLI
   rely on per-app isolation.
+- **The NDJSON part route deliberately runs outside `run_locked`.** It opens its
+  own short-lived in-memory DuckDB connection (`read_parquet` needs no app
+  state), so streaming a part never holds the shared connection lock — a slow
+  client download must not stall every other request. Only the *bind* is
+  pre-checked; a corrupt data page mid-stream truncates the body (HTTP has no
+  way back to a status at that point).
 
 ## NOT A BUG Registry
 
@@ -261,11 +282,17 @@ Capabilities live in `fhir4ds/operations/capabilities/`
 - **The registry is not transactional with execution.** `CREATE OR REPLACE
   VIEW` materialization is idempotent, so re-running an operation is safe; a
   failed run may leave dependency views behind (the runner documents this).
+- **`$bulk-publish` is a per-part feed, not a deduplicated snapshot.** A part is
+  an append-only log slice, so an updated resource can appear in two parts (one
+  entry per version) and a deleted one appears in none (tombstones are skipped).
+  That follows the one-`output`-entry-per-part decision, not a defect.
+- **A tombstone-only part streams an empty body**, not `{}` and not a 404 — the
+  same NDJSON convention the operation formats use for zero rows.
 
 ## Validation
 
 ```bash
-python3 -m pytest fhir4ds/serve/tests -q          # 209 tests, ~35s (1 skipped)
+python3 -m pytest fhir4ds/serve/tests -q          # 333 tests, ~150s (1 skipped)
 python3 -m pytest fhir4ds/cql/tests/unit -q       # the facade's own suite, unchanged
 python3 -m ruff check fhir4ds/serve fhir4ds/operations/capabilities/ fhir4ds/cli/
 python3 fhir4ds/serve/tests/container_smoke.py    # docker build + run + 24 probes

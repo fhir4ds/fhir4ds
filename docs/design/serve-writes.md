@@ -74,7 +74,8 @@ shared in `TreeStore` so the local and Hub stores cannot drift.
 | GET | `/{type}/{id}/_history/{vid}` | vread |
 | POST | `/Bundle` | `transaction`/`batch`, entries in order, one flush |
 | POST | `/admin/flush` | commit now → `{revision, committed, pending, last_error}` |
-| GET | `/$bulk-publish` | the feed manifest |
+| GET | `/$bulk-publish` | the feed manifest (live variant: output URLs point at the route below) |
+| GET | `/$bulk-publish-output/<path>` | one published part as NDJSON, public, no token |
 
 Writes accept `application/fhir+json` or `application/json`; anything else is
 `415`. Every error is an `OperationOutcome`.
@@ -87,7 +88,33 @@ a failing entry rolls everything back, and no publish rows reach the flush loop.
 `batch` behaves the same way (partial batches are defensible in FHIR, but not
 alongside a single flush boundary).
 
+## The NDJSON feed
+
+`GET /$bulk-publish-output/<dataset-relative path>` serves one published part as
+`application/x-ndjson`: one JSON resource per line, `resource` column only, so a
+FHIR Bulk Data client (and the website demo) can read the feed with `curl` and no
+credentials. Details that matter:
+
+* **Only `resources/**/*.parquet` under the publish store's local snapshot.**
+  That is exactly what the manifest advertises; it also keeps `meta/keys.json`
+  (the write-key snapshot) unreachable, which a generic "serve any file under the
+  tree" route would have published.
+* **Refusals are typed `OperationOutcome`s, before any filesystem access**:
+  absolute paths, `..` segments, Windows separators and NUL bytes are a `400`;
+  a well-formed path naming no part is a `404`; a `.parquet` file that is not
+  parquet is a `422` (the schema is bound with `LIMIT 0` before the response
+  starts, so the failure is a status code, not a truncated body).
+* **Streamed, not buffered**: `fetchmany` batches over a short-lived in-memory
+  DuckDB connection, so serving a part never holds the server's connection lock
+  either.
+* **Tombstones are skipped.** A part is an append-only log slice, so it carries
+  every version its flush wrote; `_deleted` rows carry the last body of a deleted
+  resource, which a Bulk Data client has no representation for. A part with no
+  live rows streams an **empty body** (the same NDJSON convention the operation
+  formats use).
+
 ## Search and conditional writes
+
 
 `search.py` is a deliberately small subset, and it is **strict**: `_id`,
 `identifier` (`system|value`, `|value`, `value`), `_count`, `_offset`. Any other
@@ -137,10 +164,16 @@ tick. `GET /health` reports `pending`, `last_commit`, `last_commit_at`,
    `output[].type` is `"resources"` and each `url` is one published parquet
    part. The layout is date-partitioned, so a per-FHIR-type URL would need a
    second duplicated copy of the data; the browser demo parses parts directly.
-4. **Manifest URLs use `resolve/main/...`**, not a commit sha: the manifest is
-   written by the same commit that writes the parts, so a sha-qualified URL
-   would be self-referential. With `LocalDirStore` (no repository) the URLs are
-   `file://` so a local run stays inspectable.
+4. **Two manifest variants, differing on purpose.** The manifest *committed into
+   the dataset* uses `resolve/main/...` URLs (`file://` under `LocalDirStore`):
+   it is written by the same commit that writes the parts, so a sha-qualified URL
+   would be self-referential, and its job is to work with **this server down**.
+   The **live** `GET /$bulk-publish` advertises
+   `{base_url}/$bulk-publish-output/<part path>` instead, because a Hub `resolve`
+   URL requires the dataset to be public (ours is private → every URL is a `401`
+   to a token-less client) and a part is parquet, which a FHIR Bulk Data client
+   cannot read. The live route streams the part from the publish store's local
+   snapshot as NDJSON, one resource per line, with no key and no Hub token.
 5. **`POST` with an existing id is a `400 duplicate`**, not an implicit update:
    silent upsert would hide a client that meant `PUT`.
 6. **No cross-process locking**, by design and stated in the README: one writer,
