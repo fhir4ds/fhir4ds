@@ -87,6 +87,7 @@ from ...translator.expressions._utils import (
     _coerce_query_rows_to_list,
     _coerce_json_list_source,
     _row_element_column,
+    _element_iteration_select,
     _is_list_returning_sql,
     _list_has_order_by,
     _contains_sql_subquery,
@@ -1003,6 +1004,18 @@ class ListsMixin:
                 _fused_projection = self._filtered_navigation_list(expr)
                 if _fused_projection is not None:
                     return _fused_projection
+            if _fused is None and _method_lower in {"first", "last"} and isinstance(expr.source, Query):
+                # WP-44: a QUERY receiver (`(from … N where … return N).first()`) IS the function form
+                # `First(from …)` (CQL 1.5: `X.f()` is `f(X)`). Translated as a LIST the query is a bare
+                # select, and `list_extract(<select>, 1)` made DuckDB read a SCALAR subquery: a binder
+                # error for an Integer result and, for a String result, the VARCHAR overload — the first
+                # CHARACTER of one arbitrary row. One implementation of First/Last over a query.
+                return self.translate(
+                    FunctionRef(
+                        name="First" if _method_lower == "first" else "Last", arguments=[expr.source]
+                    ),
+                    boolean_context=boolean_context,
+                )
             source = _fused if _fused is not None else self.translate(expr.source, usage=source_usage)
         args = [self.translate(arg, boolean_context=False) for arg in expr.arguments]
 
@@ -1788,9 +1801,37 @@ class ListsMixin:
         """
         from ...translator.types import SQLWindowFunction, SQLAlias, SQLSubquery
 
+        # WP-44: `First(from Q sort by …)` arrives as the parser's TRANSPARENT wrapper (FHIR4-115,
+        # `_is_transparent_query_wrapper`): every clause — the `sort` included — is Q's and the wrapper
+        # has none, so the ORDER BY below fell back to the resource id and the sort was dropped
+        # without a word (`First(from [Observation] O sort by O.valueInteger desc …)` answered the
+        # first row by id). The wrapper's value IS Q's value.
+        _wrapped = self._transparent_wrapper_inner_query(query)
+        if isinstance(_wrapped, Query):
+            query = _wrapped
+
         # Translate the source query to get the base SELECT
         # We need to wrap it with ROW_NUMBER window function
         source_sql = self.translate(query, boolean_context=False)
+
+        # WP-42: a query whose source is a list VALUE (a set operation of lists) is iterated by its
+        # where-apply site as `SELECT <alias> FROM (SELECT unnest(<list>) AS <alias>) AS _list WHERE …`
+        # (`_element_iteration_select`). That select is the list again — filtered — not a patient-keyed
+        # row source: take the element from the LIST. The window below partitions by `patient_id` and
+        # orders by a `resource` column, neither of which exists there (`Referenced table "_list" not
+        # found`); before the where-site iterated the source, the `where` was simply lost.
+        if _element_iteration_select(source_sql) is not None:
+            list_expr = _coerce_query_rows_to_list(source_sql)
+            if query.sort and not _list_has_order_by(list_expr):
+                # The CQL sort direction, not the First/Last one (the index below is First/Last).
+                sort_dir = (query.sort.by[0].direction if query.sort.by else None) or "asc"
+                list_expr = SQLFunctionCall(
+                    name="list_sort", args=[list_expr, SQLLiteral(value=sort_dir.lower())]
+                )
+            return SQLFunctionCall(
+                name="list_extract",
+                args=[list_expr, SQLLiteral(value=1 if direction == "ASC" else -1)],
+            )
 
         # Extract computed columns from the translated source.
         # If the inner query has a return clause, these will be the computed

@@ -7333,6 +7333,23 @@ class QueryMixin:
 
         # Apply WHERE clause if present (skip when multi-source already handled it)
         if not _multi_source_done and node.where and not _defer_where_to_list_transform:
+            # WP-42: a source that is still a bare list VALUE here (an inline navigation union,
+            # `Patient.name.given union Patient.name.prefix`) was iterated by no path above, and
+            # the scalar branch below wrapped `CASE WHEN <where> THEN <list> END` with the alias
+            # unbound -- the `where` was lost without a word. CQL 1.5 §Query applies the clauses
+            # to the ELEMENTS: iterate the list now (the wrap `_element_iteration_select`
+            # recognises) and bind the alias to the element column (the FHIR4-96 marker).
+            if alias and isinstance(result, SQLFunctionCall) and _is_list_returning_sql(result):
+                result = SQLSelect(
+                    columns=[SQLIdentifier(name=alias)],
+                    from_clause=SQLAlias(
+                        expr=SQLSubquery(query=SQLSelect(
+                            columns=[SQLAlias(expr=SQLFunctionCall(name="unnest", args=[result]), alias=alias)],
+                        )),
+                        alias="_list",
+                    ),
+                )
+                self.context.add_alias(alias, table_alias=alias, ast_expr=SQLIdentifier(name=alias))
             where_expr = _demote_audit_struct_to_bool(self.translate(node.where, usage=ExprUsage.BOOLEAN))
             if isinstance(result, SQLSelect):
                 # Combine with existing WHERE

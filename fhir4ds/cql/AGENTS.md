@@ -8957,6 +8957,33 @@ zz not found" and reads exactly like a translator defect. FOLLOW-UP (not this ep
 source-kind notion is two predicates asked at seven sites; `_query.py` still classifies
 sources by lowered SQL shape elsewhere (REV-010 family).
 Evidence per step: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
+
+**Three residual query-source shapes the epic's referee did not reach (2026-12-07, salvaged from
+the parallel `wp46-…` branch's referees `test_wp42_set_operation_source_query.py`,
+`test_wp44_first_last_over_a_query.py`, `test_wp46_let_where_over_a_list_source.py`).** That
+branch was an earlier implementation of the same cards; it was NOT merged, its three referee
+files were ported, and 11 of their 56 cases failed on the epic's tree:
+1. **The METHOD form over a query** — `(from … N where … return …).first()` — is the function
+   form (CQL 1.5: `X.f()` IS `f(X)`). Translated as a LIST the query is a bare select, and
+   `list_extract(<select>, 1)` made DuckDB read a SCALAR subquery: a binder error for an Integer
+   result, and for a String the VARCHAR overload — the first CHARACTER of one arbitrary row.
+   The method dispatch now delegates a `Query` receiver to `First`/`Last`: one implementation.
+2. **A `sort by` inside `First(from Q …)`.** The parser hands `from Q` over as a TRANSPARENT
+   wrapper (FHIR4-115, `_is_transparent_query_wrapper`): every clause, the sort included, is
+   `Q`'s and the wrapper's own `sort` is None, so the window path ordered by the resource id and
+   DROPPED the sort without a word (`First(from [Observation] O sort by O.valueInteger desc …)`
+   answered 10 where 30 was right). The First/Last window path reads through the wrapper first.
+3. **An INLINE navigation union as a query source** — `from (Patient.name.given union
+   Patient.name.prefix) N where …`. No source path iterated a source that is still a bare list
+   VALUE at the where site, so the where was lost silently (Count answered the unfiltered
+   count). The where site now iterates such a source itself —
+   `SELECT <alias> FROM (SELECT unnest(<list>) AS <alias>) AS _list WHERE …` — and binds the
+   alias to the element column. First/Last recognise that wrap (`_element_iteration_select`,
+   `_utils.py`) and take the element from the LIST: its window partitions by `patient_id` and
+   reads a `resource` column, neither of which exists there. A stored-list define in the same
+   position (`from "Fam" union …`) already worked and is a control in the referee.
+Referee: the three ported files, 56 cases on both engines, per patient with the patients
+deliberately disjoint (a value p1 never has for p2; a row the `where` filters out for p4).
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |
