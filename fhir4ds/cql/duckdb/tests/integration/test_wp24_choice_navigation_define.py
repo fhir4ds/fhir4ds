@@ -23,8 +23,6 @@ The SECOND half of the card — a chain whose root is not a FHIR type name
 (`First([Patient]).name.family`) — is typed as ONE element of the retrieve it selects from, so
 it is the same element as `Patient.name.family` (`List<String>`).
 
-One defect found while measuring it is NOT this card and is a strict xfail here so it is seen:
-a list selector around a stored-list define reference builds a nested list.
 """
 
 from __future__ import annotations
@@ -210,28 +208,3 @@ def test_a_navigation_off_a_single_element_root_is_typed_as_its_sibling():
     assert meta["Sib"].cql_type == "List<String>"
     # a root that does not select from a retrieve is still untyped
     assert meta["OffList"].cql_type == "List<Any>"
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Not WP-24: a list selector around a stored-list define reference builds a NESTED "
-        "list (First({\"G\"}) is the whole list, exists({\"G\"}) True with no values) "
-        "for every stored-list define, typed or not."
-    ),
-)
-def test_a_list_selector_around_a_stored_list_define_is_flat():
-    with _engine("python") as con:
-        cql = _HEADER + (
-            'define "G": Patient.name.given\n'
-            'define "First": First({"G"})\n'
-            'define "Exists": exists({"G"})\n'
-        )
-        con.execute("DELETE FROM resources")
-        con.execute("INSERT INTO resources VALUES ('Patient', 'p1', 'p1', ?)", [
-            '{"resourceType":"Patient","id":"p1","name":[{"given":["Joel","Jim"]}]}'])
-        con.execute("INSERT INTO resources VALUES ('Patient', 'p2', 'p2', ?)", [
-            '{"resourceType":"Patient","id":"p2"}'])
-        _, rows, _ = _run(con, cql, ["First", "Exists"])
-    assert [str(v) for v in rows["First"]] == ["Joel", "None"]
-    assert [bool(v) for v in rows["Exists"]] == [True, False]

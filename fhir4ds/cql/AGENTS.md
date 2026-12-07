@@ -8845,15 +8845,27 @@ positions; it is a consistency change, and it supersedes the FHIR4-89 / FHIR4-10
 it `List<Any>` (the FHIR4-81 escape hatch they cited was removed by FHIR4-101). Still untyped,
 by design: a choice with complex arms (`Patient.extension.value`) and a root that does not select
 from a retrieve.
-NOT THIS CARD, found while measuring (two separate defects): (1) SILENT — a list selector
-around a stored-list define reference builds a NESTED list for every stored-list define, typed
-or not: `First({"G"})` is the whole list, `exists({"G"})` True for a patient with no values,
-`Count({"W"})` 1 for `W = {'a','b'}`; `{"G", 'zz'}` binder-fails (the inline spelling is
-right). (2) LOUD — a list selector over a navigation off `First([<retrieve>])` inside `=` /
-`~` / `intersect` with a list literal fails to translate: "Unresolved retrieve placeholder:
-Patient". Also noted, unresolved: `Tuple { v: <inline navigation>}` keeps only the first value
-inline but the whole list through a define (whether a tuple element may be multi-valued is
-unsettled).
+NOT THIS CARD, found while measuring (two separate defects, WP-54 and WP-55): (1) the INLINE
+list selector over a multi-valued navigation is lowered inconsistently — see the WP-54 doctrine
+below; (2) a list selector over a navigation off `First([<retrieve>])` inside `=` / `~` / `intersect`
+with a list literal fails to translate: "Unresolved retrieve placeholder: Patient" (WP-55). Also
+noted, unresolved: `Tuple { v: <inline navigation>}` keeps only the first value inline but the
+whole list through a define (whether a tuple element may be multi-valued is unsettled).
+
+**A list selector does NOT flatten (WP-54 doctrine, 2026-12-06).** A list selector is a list of
+its ELEMENTS; an element that is itself a list stays one element. Official fixture
+`Flatten({{1,2}, {3,4}})` = 4 elements only makes sense if the selector nested, and the Developer
+Guide's typing rule ("subsequent elements are required to be of the inferred type of the first
+element") gives `List<List<T>>` for list-valued elements. So `First({"G"})` IS the whole list `G`,
+`exists({"G"})` is TRUE even when `G` is empty (a one-element list holding an empty list), and
+`Count({"G"})` is 1: the DEFINE spelling is SPEC-CORRECT (`_translate_list_expression`'s FHIR4-70
+comment says so). DO NOT "fix" it to flatten. The defect is the INLINE spelling
+`{Patient.name.given}`: `First` / `Last` / `[0]` flatten it to the first value, `exists` answers
+False for an empty navigation (spec: True), `Count` answers 0 (spec: 1), and a selector mixing a
+navigation with a literal (`{Patient.name.given, {'zz'}}`) loses the navigation's elements (or
+binder-fails on `{'zz'}`) — while `Length` and `Flatten` already nest correctly. WARNING: the
+CQL-05 QA-102 doctrine above ("nested list literals ... flattening is spec-required") contradicts
+the Flatten fixture; treat it as superseded by this entry.
 Evidence: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
 
 **Aggregates over an INLINE query argument (WP-50, formerly FHIR4-131, 2026-12-05).**
