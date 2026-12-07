@@ -4114,6 +4114,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # included libraries translate with the same semantics.
         self._context.cql_version = getattr(self, "_cql_version", DEFAULT_CQL_VERSION)
 
+        # FHIR4-116: the data models THIS library declares, by local name (`using X`
+        # declares X; `using a.b.X called Z` declares Z). A model-qualified retrieve
+        # is resolved against its model only, and a model the library does not
+        # declare is a translation error (CQL 1.5.3 Developer's Guide 3.2).
+        self._context.declared_models = frozenset(
+            using.alias or using.model.rsplit(".", 1)[-1] for using in library.using
+        )
+
         # CQL 2.0 model definitions (trial-use, chunk CQL20-E): register
         # `define type` / `define context ... of type ...` /
         # `define implicit|explicit conversion` declarations into the

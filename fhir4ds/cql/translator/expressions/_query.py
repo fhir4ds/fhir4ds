@@ -2472,8 +2472,38 @@ class QueryMixin:
         _model_qualifier = getattr(node, "model", None)
         resolved = None
         if _model_qualifier and _model_qualifier not in ("FHIR", "System"):
+            # FHIR4-116. CQL 1.5.3 (May 2019 STU4) Developer's Guide 3.2 "Multiple Data
+            # Models": "If the class name has a qualifier, then the qualifier specifies the
+            # model to be searched, and only that model is used to attempt a resolution. If
+            # the qualifier specifies the name of a model that cannot be found in the current
+            # library, an error is thrown that the referenced model cannot be found. [...]
+            # If no exact match is found, an error is thrown that the qualified class name
+            # cannot be resolved." The qualifier used to be decoration: a miss here fell
+            # through to the NAMESPACE-BLIND name lookup and then to the bare base type, so
+            # `[BogusModel.Observation]` returned every Observation and
+            # `[USQualityCore.ConditionProblemsHealthConcerns]` filtered on a QI-Core URL.
+            declared = getattr(self.context, "declared_models", None)
+            if declared is not None and _model_qualifier not in declared:
+                raise TranslationError(
+                    f"Data model '{_model_qualifier}' in retrieve "
+                    f"[{_model_qualifier}.{resource_type}] cannot be found: this library "
+                    f"does not declare it. Reference it with a `using` declaration "
+                    f"(declared: {', '.join(sorted(declared)) or 'none'})."
+                )
             resolved = registry.resolve_qualified_profile(_model_qualifier, resource_type)
-        if resolved is None:
+            if resolved is None:
+                # no profiled class of that name in that model: the class is the base
+                # FHIR type (e.g. [USQualityCore.Encounter]), which must itself exist
+                schema = getattr(self.context, "fhir_schema", None)
+                known = set(getattr(schema, "resources", {}) or {}) | _spec_resource_types()
+                if resource_type not in known:
+                    raise TranslationError(
+                        f"Qualified type '{_model_qualifier}.{resource_type}' in retrieve "
+                        f"[{_model_qualifier}.{resource_type}] cannot be resolved: the "
+                        f"'{_model_qualifier}' data model declares no class "
+                        f"'{resource_type}'."
+                    )
+        else:
             resolved = registry.resolve_named_profile(resource_type)
         if resolved is not None:
             resource_type, profile_url = resolved

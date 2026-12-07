@@ -66,6 +66,9 @@ class ProfileRegistry:
     that replace the 4 hardcoded profile dicts.
     """
 
+    # The model namespace of the primary (QI-Core) profile config's entries.
+    _PRIMARY_MODEL_NAMESPACE = "QICore"
+
     # Configurable profile-name prefixes to strip during fallback resolution.
     # Loaded from JSON config key "profile_name_prefixes" (default: QICore patterns).
     _FALLBACK_PREFIXES: tuple = ("QICore-", "QICore")
@@ -80,6 +83,13 @@ class ProfileRegistry:
     ):
         self._generic_profiles = generic_profiles
         self._named_profiles = named_profiles
+        # FHIR4-116: named profiles keyed by (model NAMESPACE, name). The flat
+        # `_named_profiles` map cannot answer a model-qualified retrieve: two models
+        # define profiles of the same name (13 such names between QI-Core and the US
+        # Quality Core models) and the flat map keeps only one of them. Filled by
+        # `from_json`; empty for a registry built directly, in which case the qualified
+        # lookup scans the flat map for entries that carry a namespace.
+        self._model_profiles: Dict[Tuple[str, str], dict] = {}
         self._url_to_type = url_to_type
         self._profiles_requiring_suffix = profiles_requiring_suffix
         self._property_extensions: Dict[str, dict] = property_extensions or {}
@@ -110,6 +120,13 @@ class ProfileRegistry:
             profiles_requiring_suffix=data.get("profiles_requiring_suffix", {}),
             property_extensions=data.get("property_extensions", {}),
         )
+        # FHIR4-116: the primary config IS the QI-Core model's profile file (also when
+        # `from_model_config` loads a versioned qicore-profiles.json, whose entries
+        # carry no `namespace` key), so an entry without one belongs to QICore.
+        for name, info in registry._named_profiles.items():
+            if isinstance(info, dict):
+                namespace = info.get("namespace") or cls._PRIMARY_MODEL_NAMESPACE
+                registry._model_profiles[(namespace, name)] = info
         registry._raw_component_profile_keywords = (
             data.get("component_profile_keywords", {}).get("keywords", [])
         )
@@ -131,6 +148,11 @@ class ProfileRegistry:
             try:
                 with open(uscore_path, encoding="utf-8") as f:
                     extra = json.load(f).get("named_profiles", {})
+                # FHIR4-116: index BEFORE the flat merge below, which keeps only one
+                # entry per NAME; the model index keeps every model's own entry.
+                for name, info in extra.items():
+                    if isinstance(info, dict) and info.get("namespace"):
+                        registry._model_profiles[(info["namespace"], name)] = info
                 merged = dict(extra)
                 # Collision handling: the primary (QI-Core) config stays the
                 # authority, BUT the CMS 2025 US Core suite's test data
@@ -260,15 +282,21 @@ class ProfileRegistry:
         CMS144). Unqualified ``[MedicationRequest]`` keeps base-type
         semantics via resolve_named_profile.
         """
-        for _name, info in self._named_profiles.items():
-            if info.get("namespace") != model_qualifier:
-                continue
+        def _matches(_name: str, info: dict) -> bool:
             candidates = {_name}
             if _name.endswith("Profile"):
                 candidates.add(_name[: -len("Profile")])
             if _name.startswith(model_qualifier):
                 candidates.add(_name[len(model_qualifier):])
-            if local_name in candidates:
+            return local_name in candidates
+
+        # FHIR4-116: the model index first — a qualified name is resolved in its own
+        # namespace, never through the flat name map (see `_model_profiles`).
+        for (_namespace, _name), info in self._model_profiles.items():
+            if _namespace == model_qualifier and _matches(_name, info):
+                return (info["base_type"], info.get("url"))
+        for _name, info in self._named_profiles.items():
+            if info.get("namespace") == model_qualifier and _matches(_name, info):
                 return (info["base_type"], info.get("url"))
         return None
 
