@@ -39,8 +39,7 @@
     "@docusaurus/types": "3.10.0",
     "@playwright/test": "^1.59.1",
     "@types/react": "^19.0.0",
-    "typescript": "~6.0.2",
-    "vitest": "^3.2.7"
+    "typescript": "~6.0.2"
   },
   "browserslist": {
     "production": [
