@@ -27,7 +27,7 @@ Design doc: `docs/design/serve-layer.md`. Container assets:
 | `store.py` | also holds the phase-3 publish store: `PublishStore` protocol, `TreeStore` (part naming, `meta/state.json`, dirty tracking), `LocalDirStore` |
 | `hf_store.py` | `HfDatasetStore`: `snapshot_download` at boot, one `create_commit` per flush, one retry on a `409` parent conflict |
 | `flusher.py` | `FlushManager`: pending buffer, 30 s / 50-row cadence, forced flush, health counters |
-| `bulk_publish.py` | `$bulk-publish` manifest, dataset README, definition files. Path constants |
+| `bulk_publish.py` | `$bulk-publish` feed: the SMART Scheduling Links manifest, the per-type NDJSON stream (its own DuckDB connection), dataset README and definition files. Path constants |
 | `metadata.py` | `RouteSpec`, `cap_interaction`, `cap_operation`, `build_capability_statement` |
 | `parameters.py` | FHIR `Parameters` body parsing → typed bag; `ParameterSpec` declarations |
 | `execution.py` | Operation pipeline: validate → negotiate format → cap `_limit` → run under lock → serialize |
@@ -140,6 +140,19 @@ Capabilities live in `fhir4ds/operations/capabilities/`
 - **Publish only to `fhir4ds/bulk-publish-demo-data`.** Other `fhir4ds/*` and
   `joelmontavon/*` repositories belong to other teams; data must stay synthetic
   because the repo and its history are public.
+- **`$bulk-publish` is SMART Scheduling Links 1.0.0, not Bulk Data `$export`.**
+  The manifest is `{transactionTime, request (URL **string**), output[], error[]}`
+  with one `output` entry **per resource type** naming
+  `/bulk-publish/<Type>.ndjson`; there is no `requiresAccessToken`. Files carry
+  no `$` in the path, are public (§sched-9) and `Accept`-independent
+  (§sched-2/§sched-3), and both routes send `Cache-Control: max-age` (§sched-5).
+  The type file streams the store's local snapshot over its OWN DuckDB
+  connection — never the server lock — with a `LIMIT 0` bind before the body so
+  a bad part is a status code, skipping tombstones and serving only the latest
+  version per id. A non-type name is a 400, an absent type a 404. The dataset
+  carries **no** manifest: it could not be a working feed (private repo, parquet
+  parts), and a document named `$bulk-publish` that is not a manifest misleads
+  clients. Tests name their clause: `tests/test_bulk_publish_files.py`.
 
 ## Known Fragile Areas
 
@@ -265,7 +278,7 @@ Capabilities live in `fhir4ds/operations/capabilities/`
 ## Validation
 
 ```bash
-python3 -m pytest fhir4ds/serve/tests -q          # 209 tests, ~35s (1 skipped)
+python3 -m pytest fhir4ds/serve/tests -q          # 314 tests, ~2.5min (1 skipped)
 python3 -m pytest fhir4ds/cql/tests/unit -q       # the facade's own suite, unchanged
 python3 -m ruff check fhir4ds/serve fhir4ds/operations/capabilities/ fhir4ds/cli/
 python3 fhir4ds/serve/tests/container_smoke.py    # docker build + run + 24 probes

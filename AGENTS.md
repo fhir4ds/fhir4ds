@@ -6079,6 +6079,28 @@ Known fragile areas — all FIXED in iterations 1-2, keep regression-tested:
   survival, 408 watchdog interrupt (0.5s cap, recursive CTE), 503 gate
   saturation, source path traversal rejection, tier matrix + uniform 401.
 
+### `$bulk-publish` is SMART Scheduling Links, not Bulk Data `$export` (2026-12-07)
+
+The `$bulk-publish` convention belongs to **HL7 SMART Scheduling Links 1.0.0**
+(`https://build.fhir.org/ig/HL7/smart-scheduling-links/en/specification.html`).
+Its manifest is `{transactionTime, request (URL **string**), output[], error[]}`
+with one `output` entry **per resource type**, each URL serving only that type
+(§sched-11); there is NO `requiresAccessToken` (that field is Bulk Data's). The
+feed is public (§sched-9), `Accept`-independent (§sched-2 for the manifest,
+§sched-3 for the files) and carries `Cache-Control: max-age` (§sched-5, clients
+poll at most once a minute, §sched-6). Type files live at
+`/bulk-publish/{Type}.ndjson` — no `$`: only the manifest is an operation.
+
+The dataset is durability only: no manifest document is written into it, because
+that copy cannot be a working feed (the demo repo is private → every `resolve`
+URL answers 401, and a part is parquet). The live manifest is derived from the
+parts on every request; the type file streams the store's local snapshot over a
+DuckDB connection of its own (never the server lock) with a `LIMIT 0` bind before
+the body, skipping tombstones and serving the latest version per id. A non-type
+name is a 400, an absent type a 404, an unreadable part a 422. Implementation:
+`fhir4ds/serve/bulk_publish.py` + `routes` in `writes.py`; clause-named tests in
+`fhir4ds/serve/tests/test_bulk_publish_files.py`.
+
 ## Native Extension Build Provenance (V22-QA-009, 2026-11-04)
 
 - **Each ABI variant must build from its matching source state**: 1.5.5
