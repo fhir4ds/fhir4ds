@@ -701,7 +701,7 @@ class CoreMixin:
                 )
             )
             if not has_table:
-                return self.context.patient_alias or "_pt"
+                return self._correlation_patient_alias(include_resource_alias=False)
         return ra or self.context.patient_alias or "_pt"
 
     def _build_promoted_definition_lookup(self, name: str, usage: ExprUsage) -> SQLExpression:
@@ -757,6 +757,39 @@ class CoreMixin:
                 )
             return SQLCast(expression=res, target_type="BOOLEAN")
         return res
+
+    def _alias_binds_an_element(self, name: str) -> bool:
+        from ._utils import alias_is_bound_to_elements
+
+        return alias_is_bound_to_elements(self.context, name)
+
+    def _correlation_patient_alias(self, *, include_resource_alias: bool = True) -> str:
+        """The alias whose ``patient_id`` correlates an inner lookup to the current row.
+
+        Normally the row alias in scope (``context.resource_alias``). An alias bound to
+        each ELEMENT of a list source (``from {1, 2, 3} N where ... exists ([Observation]
+        X where X.valueInteger = 20)``) has no ``patient_id``: the element belongs to the
+        patient through the query, so the correlation goes to the enclosing patient
+        (WP-41 / WP-43).
+        """
+        from ._utils import alias_is_bound_to_elements
+
+        candidates = (self.context.resource_alias, self.context.patient_alias)
+        if not include_resource_alias:
+            # Callers that must not trust a stale resource alias keep their old order.
+            candidates = candidates[1:]
+        for alias in candidates:
+            if not alias:
+                continue
+            binding = self.context.lookup_symbol(alias)
+            row_alias = getattr(binding, "patient_row_alias", None) if binding else None
+            if row_alias:
+                # WP-25: the alias names the ELEMENT of a flattened value projection;
+                # the row — and its patient_id — belongs to the recorded row alias.
+                return row_alias
+            if not alias_is_bound_to_elements(self.context, alias):
+                return alias
+        return "_pt"
 
     def _translate_identifier(self, ident: Identifier, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:
         """Translate a CQL identifier to SQL.
@@ -833,6 +866,13 @@ class CoreMixin:
             if table_alias and usage == ExprUsage.SCALAR:
                 source_ast = getattr(self.context, "_alias_source_asts", {}).get(name)
                 if isinstance(source_ast, ListExpression):
+                    return SQLIdentifier(name=table_alias)
+                # WP-42 / WP-45: an element-list set operation as the source
+                # (`from ({1, 2} union {2, 3}) N`, `from ("A" union "B") N`) binds the
+                # alias to each ELEMENT, exactly as a list literal does.
+                from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+                if _is_element_list_set_op(source_ast, self.context.definition_meta):
                     return SQLIdentifier(name=table_alias)
                 # FHIR4-128: a reference to a list-typed PARAMETER as a query
                 # source binds the alias to each ELEMENT, exactly as a list
@@ -1128,6 +1168,10 @@ class CoreMixin:
                 _row_alias = getattr(_binding, "patient_row_alias", None) if _binding is not None else None
                 if _row_alias:
                     outer_alias = _row_alias
+            if outer_alias and self._alias_binds_an_element(outer_alias):
+                # WP-41: an element alias has no patient; the element belongs to the
+                # patient through the enclosing query.
+                outer_alias = None
             if outer_alias:
                 outer_pid = SQLQualifiedIdentifier(parts=[outer_alias, "patient_id"])
             else:

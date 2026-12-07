@@ -237,7 +237,7 @@ class PropertyMixin:
             and _schema is not None
             and _schema.is_multi_valued_element(_res_type, full_path)
         )
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         if _multi:
             _elem_type = ""
             if _schema is not None:
@@ -817,9 +817,7 @@ class PropertyMixin:
                     if strategy.kind == _RefKind.EXISTS:
                         return self._build_correlated_exists(full_name)
                     _outer_pid_alias = (
-                        self.context.resource_alias
-                        or self.context.patient_alias
-                        or "_pt"
+                        self._correlation_patient_alias()
                     )
                     subquery = SQLSubquery(query=SQLSelect(
                         columns=[SQLQualifiedIdentifier(parts=["sub", strategy.column])],

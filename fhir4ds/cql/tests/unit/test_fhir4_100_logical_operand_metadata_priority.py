@@ -16,7 +16,8 @@ nothing to add. It survives for exactly one class of shape:
   ``Patient.gender``, ``Patient.multipleBirthInteger``, ``Patient.id``) — the
   single-valued navigations FHIR4-89/91 deliberately leave untyped — where the
   schema lookup answers the element type through ``infer_fhir_property_type_str``;
-* untypeable chains (``First([Patient]).name.family``), which derive nothing and
+* chains off a single-element root (``First([Patient]).name.family``), which WP-24
+  (second half) types as ``List<String>``; before that they derived nothing and
   keep ``List<Any>`` (the permissive answer).
 
 Two mechanics are worth recording because they look like dead code otherwise:
@@ -78,7 +79,7 @@ _EXPECTED = {
     "MultiBirth": "Integer",
     # nothing can type these: no schema answer (depth-2 / chain root)
     "PatId": "List<Any>",
-    "Fam": "List<Any>",
+    "Fam": "List<String>",
 }
 
 
@@ -149,9 +150,13 @@ class TestUntypedShapesKeepTheAstFallback:
         )
         assert _static_type(translator, name) == expected
 
-    def test_untypeable_chain_stays_any(self):
+    def test_a_chain_off_a_single_element_root_is_typed(self):
+        """`Fam` is `First([Patient]).name.family`. It used to keep `List<Any>` because the
+        chain root is not a FHIR type name; since WP-24 (second half) the root is typed as
+        ONE element of the retrieve it selects from, so it is `List<String>`, like its
+        sibling `Patient.name.family`."""
         translator = _translate()
-        assert _static_type(translator, "Fam") == "List<Any>"
+        assert _static_type(translator, "Fam") == "List<String>"
 
     def test_a_depth_two_navigation_has_no_schema_answer(self):
         # PatId is `Patient.id`: depth 1, but the schema has no CQL type for `id`

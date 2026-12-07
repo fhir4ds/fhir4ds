@@ -690,7 +690,28 @@ class FunctionsMixin:
                 if isinstance(returned, Identifier) and returned.name in alias_types:
                     return alias_types.get(returned.name)
                 returned_type = _element_type(returned)
-                return {returned_type} if returned_type else None
+                if returned_type:
+                    return {returned_type}
+
+                # WP-50 (FHIR4-131 residual): the return expression is a NAVIGATION the
+                # local `_element_type` cannot read (`O.valueQuantity.value`). The sibling
+                # DEFINE of this query IS typed, by the library's own inference, which walks
+                # the FHIR schema — so ask that. Deliberately narrow on both axes:
+                #   * only a navigation `Property` return: an arithmetic return
+                #     (`days between ... + 1`, CMS128 CumulativeMedicationDuration) keeps
+                #     the None the CQL-20 guard gives it on purpose;
+                #   * only a NUMERIC element type, the one route this feeds (the numeric
+                #     aggregate lowering); a wider answer re-routes lowering far from the
+                #     edit (CMS128 47/47 -> 46/47, CQL-20 HISTORIAN).
+                from ...parser.ast_nodes import Property as _NavProperty
+                from ..type_map import infer_cql_type_compat
+
+                if not isinstance(returned, _NavProperty):
+                    return None
+                inferred = _from_cql_type(infer_cql_type_compat(self.context, node))
+                if inferred and inferred <= {"Integer", "Long", "Decimal"}:
+                    return inferred
+                return None
 
             if len(source_expr_types) == 1:
                 return source_expr_types[0]
@@ -903,7 +924,7 @@ class FunctionsMixin:
                         return True
                 return False
 
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias()
             _src_alias = None
             _fc = inner_query.from_clause
             if isinstance(_fc, SQLAlias):
@@ -936,7 +957,7 @@ class FunctionsMixin:
 
                 _collect_inner_aliases(_fc)
                 if _outer_pid in _internal_aliases:
-                    _outer_pid = self.context.patient_alias or "_pt"
+                    _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
             if _src_alias and _is_cte_backed(_fc):
                 _corr = SQLBinaryOp(
                     operator="=",
@@ -1654,7 +1675,7 @@ class FunctionsMixin:
         the query alias — CMS117's two defines are aggregated that way and are
         therefore deliberately NOT shared.
         """
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         value_col = getattr(meta, "value_column", None) or "value"
         inline = SQLFunctionCall(
             name="COALESCE",
@@ -1936,7 +1957,7 @@ class FunctionsMixin:
         )
 
         # Inject patient correlation.
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         # Scope guard: the correlation target must be a table actually IN the
         # built select's FROM/JOIN chain (or _pt). context.resource_alias can
         # hold the ENCLOSING query's alias-under-definition when this query is
@@ -3555,7 +3576,7 @@ class FunctionsMixin:
                 if agg_func == "COUNT"
                 else SQLFunctionCall(name=agg_func, args=[SQLQualifiedIdentifier(parts=["_agg_src", "resource"])])
             )
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias()
             correlated = SQLSubquery(query=SQLSelect(
                 columns=[agg_col],
                 from_clause=SQLAlias(expr=placeholder, alias="_agg_src"),
@@ -3645,7 +3666,7 @@ class FunctionsMixin:
                     # resource_alias points at the alias being defined —
                     # self-correlation (mirrors the Min/Max-union branch;
                     # review MEDIUM-4).
-                    _outer_pid = self.context.patient_alias or "_pt"
+                    _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
                     correlated = SQLSubquery(query=SQLSelect(
                         columns=[SQLFunctionCall(name="COUNT", args=[SQLIdentifier(name="*")])],
                         from_clause=SQLAlias(expr=union_sql, alias="_agg_src"),
@@ -3727,7 +3748,7 @@ class FunctionsMixin:
                     # "B")) X`) where resource_alias may already point at
                     # the alias being defined — self-correlation. The union
                     # CTEs are patient-keyed (_pt doctrine).
-                    _outer_pid = self.context.patient_alias or "_pt"
+                    _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
                     correlated = SQLSubquery(query=SQLSelect(
                         columns=[
                             SQLAlias(
@@ -4445,7 +4466,7 @@ class FunctionsMixin:
         NULL, matching that contract.
         """
         placeholder = self.translate(retrieve, usage=ExprUsage.LIST)
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         extracted = SQLFunctionCall(
             name="list_extract",
             args=[
@@ -4506,7 +4527,7 @@ class FunctionsMixin:
         cte_name = self._definition_resource_cte_name(name)
         if cte_name is None:
             return None
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         inline = SQLSubquery(query=SQLSelect(
             columns=[SQLFunctionCall(
                 name="list",
@@ -4554,7 +4575,7 @@ class FunctionsMixin:
                     name="list_extract",
                     args=[rows_list, SQLLiteral(value=1 if first else -1)],
                 )
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         extracted = SQLFunctionCall(
             name="list_extract",
             args=[
@@ -5936,9 +5957,7 @@ class FunctionsMixin:
             for (cte_name, _), ref in self.context.query_builder.cte_references.items():
                 if ref.alias == alias_name:
                     outer_pid = (
-                        self.context.resource_alias
-                        or self.context.patient_alias
-                        or "_pt"
+                        self._correlation_patient_alias()
                     )
                     arg = SQLSubquery(query=SQLSelect(
                         columns=[SQLFunctionCall(
@@ -6193,7 +6212,7 @@ class FunctionsMixin:
         # Always correlate on patient_id. During translate_library(),
         # patient_alias is None; fall back to "_pt" which gets fixed up
         # later by replace_qualified_alias in translator.py.
-        outer_alias = self.context.patient_alias or "_pt"
+        outer_alias = self._correlation_patient_alias(include_resource_alias=False)
         if self.context.current_patient_id:
             correlation_where = SQLBinaryOp(
                 operator="=",
@@ -6268,8 +6287,10 @@ class FunctionsMixin:
         """
         from ...translator.placeholder import RetrievePlaceholder
 
-        # Determine the outer alias to correlate against
-        outer_alias = self.context.resource_alias or self.context.patient_alias
+        # Determine the outer alias to correlate against. WP-43: an alias bound to
+        # each ELEMENT of a list source has no patient_id; correlate to the row
+        # alias recorded for it, or to the enclosing patient.
+        outer_alias = self._correlation_patient_alias()
         if not outer_alias and self.context.is_patient_context():
             # translate_library() builds patient-scalar CTE bodies before the
             # surrounding FROM _patients AS _pt wrapper exists.  Use the same
@@ -6496,7 +6517,7 @@ class FunctionsMixin:
         if birth_date is None:
             # Use the current Patient columns folded into _patients.
             self.context._needs_demographics = True
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias()
             if _outer_pid == "_pt":
                 birth_date = SQLQualifiedIdentifier(parts=["_pt", "birth_date"])
             else:
@@ -6615,7 +6636,7 @@ class FunctionsMixin:
             calc_udf_name = calc_udf_map.get(name.lower(), "CalculateAgeInYearsAt")
 
             if birth_date is None:
-                _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+                _outer_pid = self._correlation_patient_alias()
                 if _outer_pid == "_pt":
                     birth_date = SQLQualifiedIdentifier(parts=["_pt", "birth_date"])
                 else:

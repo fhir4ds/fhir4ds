@@ -74,6 +74,7 @@ from ...translator.expressions._utils import (
     _fold_list_start_sql,
     _fold_start_is_typed_list,
     _is_list_returning_sql,
+    is_element_list_set_operation,
 )
 
 # CQL 1.5 Appendix B aggregate functions whose result type IS their argument's
@@ -798,6 +799,12 @@ def _source_contributes_a_list(node: Any, ast_expr: Any, definition_meta: Any) -
     from ...parser.ast_nodes import ListExpression as _ListExpression
 
     if isinstance(ast_expr, _ListExpression):
+        return True
+    # WP-42: an element-list set operation (`{1, 2} union {2, 3}`) contributes elements
+    # exactly as a list literal does.
+    from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+    if _is_element_list_set_op(ast_expr, definition_meta):
         return True
     if isinstance(node, SQLSubquery):
         node = node.query
@@ -3301,6 +3308,16 @@ class QueryMixin:
         op_lower = op.lower()
         if op_lower not in ('intersect', 'union', 'except', '|'):
             return None
+        # WP-45: a set operation over element LISTS (`from ("Givens" union "Families")
+        # N`) is ONE list value, and the query iterates its elements. A row-level set
+        # operation over the defines' CTE rows would make every element a ROW whose
+        # resource column holds the whole stored list — and, without the per-patient
+        # predicate, answer every patient from every patient's list. The source hook
+        # and the alias binding already know this source kind; leave it to them.
+        from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+        if _is_element_list_set_op(src_expr, self.context.definition_meta):
+            return None
 
         def _definition_has_resource_rows(name: str, visited: set[str] | None = None) -> bool:
             """Return whether a definition is resource-row shaped, including forward refs."""
@@ -3728,6 +3745,12 @@ class QueryMixin:
             and _is_iterable_list_source(source_expr)
         )
 
+    def _sort_key_is_element_alias(self, name: str) -> bool:
+        """True when query alias ``name`` is bound to each ELEMENT of its source (WP-47)."""
+        from ._utils import alias_is_bound_to_elements
+
+        return alias_is_bound_to_elements(self.context, name)
+
     def _translate_query_over_list_source(
         self, node, source_expr, alias: str, usage: ExprUsage, source_ast=None,
     ) -> SQLExpression:
@@ -4005,7 +4028,7 @@ class QueryMixin:
         )
 
         # Build patient_id correlation
-        _outer_alias = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_alias = self._correlation_patient_alias()
         _patient_corr = SQLBinaryOp(
             left=SQLQualifiedIdentifier(parts=[_bb_src, "patient_id"]),
             operator="=",
@@ -6525,9 +6548,12 @@ class QueryMixin:
                     # reference the iteration variable.  Only wrap when the
                     # query actually uses the alias in a filter or projection.
                     if (
-                        _is_list_value_source_sql(source_expr)
+                        (
+                            _is_list_value_source_sql(source_expr)
+                            or is_element_list_set_operation(source_expr_node, self.context.definition_meta)
+                        )
                         and alias
-                        and (node.where or node.return_clause)
+                        and (node.where or node.return_clause or node.sort or node.let_clauses)
                     ):
                         _unnest_call = SQLFunctionCall(name="unnest", args=[source_expr])
                         _inner = SQLSelect(columns=[SQLAlias(expr=_unnest_call, alias=alias)])
@@ -6549,7 +6575,7 @@ class QueryMixin:
                         # (iteration 10 QA-017). UNNEST it like the array
                         # source so the alias iterates the elements.
                         _unnest_call = SQLFunctionCall(name="unnest", args=[source_expr])
-                        _outer_pid = self.context.patient_alias or "_pt"
+                        _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
                         _inner = SQLSelect(columns=[
                             SQLAlias(expr=_unnest_call, alias=alias),
                             SQLAlias(
@@ -7894,6 +7920,13 @@ class QueryMixin:
                     self.context.push_scope()
                     try:
                         self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
+                        if getattr(node, "let_clauses", None):
+                            # WP-46: the lets were first translated where the alias was
+                            # still bound to the whole source (`from Patient.name.given N
+                            # let m: N > 'B' where m` filtered the whole navigation). Inside
+                            # this lambda scope the alias IS each element, so a let read by
+                            # the where or the return is translated again, per element.
+                            self._process_let_clauses(node.let_clauses, node=node)
                         _lt_body = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
                         if _defer_where_to_list_transform and node.where:
                             # Per-element WHERE in the same lambda scope as the
@@ -8166,6 +8199,12 @@ class QueryMixin:
                 _scalar_navigation = self._as_scalar_navigation(sort_item.expression)
                 if _scalar_navigation is not None:
                     return self.translate(_scalar_navigation, usage=ExprUsage.SCALAR)
+                # WP-47: the sort key IS the iteration variable of an element source
+                # (`from {1, 2, 3} N sort by N desc`). The element hook's select carries the
+                # element as a bare, unaliased column, so `_col_aliases` cannot see it; the
+                # alias names that column and the key resolves to it.
+                if _sort_ident_name and self._sort_key_is_element_alias(_sort_ident_name):
+                    return SQLIdentifier(name=_sort_ident_name)
                 return None  # simple identifier not in columns or let variables
 
             _order_items = []
@@ -8333,7 +8372,7 @@ class QueryMixin:
             # table", so the shape rules below still apply.
             # The enclosing patient alias is the correlation target of every fold source;
             # the shape branches below keep their own "_pt" spelling.
-            _outer_pid = self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
             _fold_plan = _fold_source_element_sql(
                 source_list,
                 self.context.definition_meta,
@@ -8566,7 +8605,7 @@ class QueryMixin:
                     _ms_plan = _fold_source_element_sql(
                         _ms_from,
                         self.context.definition_meta,
-                        self.context.patient_alias or "_pt",
+                        self._correlation_patient_alias(include_resource_alias=False),
                         where_is_reapplied=node.where is not None,
                     )
                     _rows_table = (
@@ -8791,7 +8830,7 @@ class QueryMixin:
                         # The aggregate body binds the element alias (e.g. "I")
                         # as resource_alias, so correlate to the PATIENT alias,
                         # which is the enclosing "_patients AS _pt" scope.
-                        self.context.patient_alias or "_pt",
+                        self._correlation_patient_alias(include_resource_alias=False),
                     )
                     if _fold_plan is not None:
                         # A definition source contributes the elements its metadata declares

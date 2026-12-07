@@ -457,6 +457,96 @@ def _promote_fhirpath_text_list(node):
     return node
 
 
+_SET_OPERATOR_SPELLINGS = frozenset({"union", "|", "intersect", "except"})
+
+
+def _is_list_valued_operand(operand: Any, definition_meta: Any, _depth: int = 0) -> bool:
+    """True when ``operand`` of a set operation is an element LIST in CQL.
+
+    A list literal, ``null``, a nested element-list set operation, or a reference to a
+    definition that stores a list value and holds no resource (``DefinitionMeta``).
+    """
+    from ...parser.ast_nodes import (
+        BinaryExpression as _BinOp,
+        Identifier as _Identifier,
+        ListExpression as _ListExpr,
+        Literal as _Literal,
+    )
+
+    if isinstance(operand, _ListExpr):
+        return True
+    if isinstance(operand, _Literal) and operand.value is None:
+        return True
+    if isinstance(operand, _BinOp) and _depth < 8:
+        if str(getattr(operand, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
+            return False
+        return all(
+            _is_list_valued_operand(side, definition_meta, _depth + 1)
+            for side in (getattr(operand, "left", None), getattr(operand, "right", None))
+        )
+    if isinstance(operand, _Identifier):
+        meta = (definition_meta or {}).get(operand.name)
+        return bool(
+            meta is not None
+            and getattr(meta, "stores_list_value", False)
+            and not getattr(meta, "has_resource", False)
+        )
+    return False
+
+
+def is_element_list_set_operation(source_ast: Any, definition_meta: Any = None) -> bool:
+    """True when a set operation iterates ELEMENTS because every operand is a list VALUE
+    (``{1, 2} union {2, 3}``, ``"Givens" union "Prefixes"``).
+
+    The one source-kind rule for this shape (WP-42 / WP-45): the query lowering's source hook,
+    the alias resolution and the union lowering all ask this, instead of each recognising a
+    different SQL spelling of the same list. A set operation over RETRIEVES or resource
+    defines is a row-level operation and answers False here. ``definition_meta`` is the
+    translator's ``{name: DefinitionMeta}`` mapping (None when no definition is referenced).
+    """
+    from ...parser.ast_nodes import BinaryExpression as _BinOp
+
+    if not isinstance(source_ast, _BinOp):
+        return False
+    if str(getattr(source_ast, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
+        return False
+    return all(
+        _is_list_valued_operand(side, definition_meta)
+        for side in (getattr(source_ast, "left", None), getattr(source_ast, "right", None))
+    )
+
+
+def alias_is_bound_to_elements(context: Any, name: str) -> bool:
+    """True when query alias ``name`` is bound to each ELEMENT of its source.
+
+    The element-source registrations bind an alias to ONE column: a list LITERAL source
+    (`from {1, 2, 3} N`), an element-list set operation, or the FHIR4-96 element marker
+    (the alias registered as its own SQL identifier). Such an alias has no ``patient_id``
+    and is not a row: a sort key naming it is the element column (WP-47), and patient
+    correlation through it must fall back to the enclosing patient alias (WP-41/WP-43).
+    A rows source (a retrieve, a resource define) answers False.
+    """
+    from ...parser.ast_nodes import ListExpression as _ListExpr
+
+    if not name or not getattr(context, "is_alias", lambda _n: False)(name):
+        return False
+    source_ast = (getattr(context, "_alias_source_asts", None) or {}).get(name)
+    if isinstance(source_ast, _ListExpr) or is_element_list_set_operation(
+        source_ast, getattr(context, "definition_meta", None)
+    ):
+        return True
+    symbol = context.lookup_symbol(name)
+    if symbol is None:
+        return False
+    registered = getattr(symbol, "ast_expr", None)
+    if getattr(registered, "name", None) and not getattr(registered, "parts", None):
+        if registered.name == getattr(symbol, "table_alias", None):
+            return True  # the FHIR4-96 element marker
+    # An alias bound to no table and no CTE is a lambda's element parameter (the
+    # per-element list path, `from Patient.name.given N`), never a row.
+    return not getattr(symbol, "table_alias", None) and not getattr(symbol, "cte_name", None)
+
+
 def _is_list_returning_sql(node) -> bool:
     """Return True if *node* is an SQL expression that returns a list/array.
 

@@ -8770,9 +8770,193 @@ prints the composition under the summary, e.g. `7 failing cell(s): 3 fixture ass
 names: the classes come from the fixture's own declarations. A cell with NO fixture-level
 explanation prints a WARNING and fails
 `test_cql_corpus_gate_integrity::test_the_shipped_corpus_has_no_unexplained_failing_cell`, so a
-regression cannot hide inside the rate. Current 7 = **4 pre-2.0 + 3 static-error**, 0 unexplained;
-the per-cell table is in `official/CQL_TESTS_README.md`. Both groups are owned for 0.0.28:
-**FHIR4-134** (static type check on operator resolution, 2036 → 2039) and **FHIR4-135**
+regression cannot hide inside the rate. Current 4 = **4 pre-2.0**, 0 unexplained; the per-cell
+table is in `official/CQL_TESTS_README.md`. **The 3 static-error cells are FIXED (WP-53, formerly
+FHIR4-134, 2026-12-05; gate 2036 → 2039):** `_validate_equivalence_signature` in
+`expressions/_operators.py` raises a typed `TranslationError` ("Could not resolve call to operator
+… with signature (…)", the reference engine's message) for `~` / `!~` when BOTH operand types are
+statically known and no `T` satisfies `Equivalent<T>(T, T)`: two tuple literals (or define aliases
+of one) with different element sets (CQL 1.5.3 §9.6 "of the same type"), and an AUTHORED untyped
+`null ~ null`. DOCTRINE: the element comparisons the translator synthesises for list/tuple literals
+are not authored calls — `{1, 3, 5, null} !~ {1, 3, 5, null}` takes its type from the enclosing
+literal (official NotEquivalentWithNullIsFalse) and must keep evaluating; they are marked
+`_synthetic_element_comparison`. Unknown / `Any` / dynamic operands are never rejected. `=` / `!=`
+on tuples with differing element sets are deliberately unchanged (no fixture, no corpus evidence).
+Evidence at the fix: 121-measure population-SQL digest base vs fix 0 changed, DQM 47/47 + 74/74.
+Pinned by `fhir4ds/cql/tests/unit/test_wp53_equivalence_static_signature.py`. The remaining group is
+**FHIR4-135**
+
+**Cyclic define references (WP-52, formerly FHIR4-133, 2026-12-05).** CQL 1.5.3 §4 Logical Specification
+(ExpressionDef): "circular expression references are not allowed, but that named expressions can be
+defined in any order, so long as the actual references do not result in a cycle."
+`CQLToSQLTranslator._check_definition_cycles` runs in `translate_library` right after
+`_definition_names` is registered and BEFORE the promotion scans, raising a typed
+`TranslationError` ("Circular definition reference detected: \"A\" → \"B\" → \"A\""). DOCTRINE: guard the
+cycle at the definition graph, not inside the type inferers — with only `type_map` guarded, the
+`Max("B")`/`Max("A")` pair stopped crashing but translated to CTEs that reference themselves and
+DuckDB failed at execution (or did not). An edge is an `Identifier` naming a definition, excluding
+(a) identifiers bound by an enclosing query's aliases (source, let, with/relationship) and (b) a
+Retrieve's terminology operand — `[Condition: "Diabetes"]` names a VALUE SET even when a define is
+also called `Diabetes` (8 `test_sql_structure` tests pin that shape). `type_map.py` is untouched; the
+expression-level `_infer_static_cql_type_for_logical_operand` still self-recurses on a cycle, which is
+now unreachable through `translate_library`. Pinned by `fhir4ds/cql/tests/unit/test_wp52_cyclic_defines.py`.
+Evidence: 121-measure digest 0 changed, DQM 47/47 + 74/74, CQL gate 2039/2043.
+
+**Single-valued navigation defines (WP-49, formerly FHIR4-130, 2026-12-05).** `define "Gen": Patient.gender`
+holds a String in CQL (the path is 0..1 in the FHIR R4 schema). It used to be filed as a stored list
+(`List<Any>`, `stores_list_value`): a plain reference projected `[male]` (`VARCHAR[]`) where the inline
+spelling projects `male`, `"Gen" union "Gen"` nested (`[['male']]`), and a define built on it
+(`if Patient.active then "Gen" else 'none'`) inferred `Any`, which the materialisation reads as a
+RESOURCE (`has_resource` True, value column `resource`). DOCTRINE: a navigation whose argument type is a
+single FHIR PRIMITIVE (lower-case in the schema: `code`, `boolean`, `date`...; CamelCase complex types
+such as `CodeableConcept`, choices and multi-valued paths are unchanged) keeps its scalar extraction — no
+`_promote_fhirpath_text_list`, `stores_list_value` False — and is typed with the element's CQL type
+(`inference.py::_navigation_scalar_cql_type`, consulted in the dynamic-list branch of
+`translate_definition`). It follows a chain of bare identifier aliases (`"B2"` -> `"B"` ->
+`Patient.birthDate`), so `define "R": "Gen"` is the scalar too. And `_is_element_list_union_operand`
+treats a reference to a scalar define as an element-list operand: `union` promotes a scalar to a
+one-element list (CQL 1.5.3 Appendix B, Union). The FHIR4-89 pin that a single-valued path keeps
+`List<Any>` and the WP-23 `if result` SQL exemption are SUPERSEDED. Referee: the define and inline
+spellings agree per patient, value and SQL type, at every operand position
+(`test_wp49_single_valued_navigation.py`, three patients). Evidence: 121-measure digest 0 changed
+(population columns), DQM 47/47 + 74/74.
+
+**A single-valued CHOICE navigation define (WP-24, first half, 2026-12-06).** `define "D": Patient.deceased`
+(0..1, Boolean or DateTime) was filed `List<Any>` / stored list, and every scalar consumer read a
+one-element list — SILENTLY, not a binder error as the card says: `"D" is Boolean` was False for a
+patient with `deceasedBoolean = true`, `exists {"D"}` True with no value, `Count({"D"})` 1 for
+everyone; 11 of 13 operand positions wrong. DOCTRINE: cardinality (list vs scalar) and element type
+are separate questions — the schema knew the path was single-valued all along. Two extensions of
+existing rules: (1) `_navigation_scalar_cql_type` (the WP-49 rule) also answers for a `ChoiceType`
+whose choices are all FHIR primitives -> `Choice<Boolean, DateTime>`, scalar extraction, not a stored
+list; `Choice<...>` is excluded from the "not a primitive => holds a resource" filing. (2)
+`_navigation_holds_one_element` (FHIR4-105) accepts a single-valued choice, so a reference to the
+define IS the navigation at `is` / `as` and the other operand positions — without it `"D" as Boolean`
+was FOLDED to a literal NULL at translation (static mismatch Choice vs Boolean) and `"D" is Boolean`
+tested `typeof(VARCHAR) = 'BOOLEAN'`. Referee: `test_wp24_choice_navigation_define.py` (13 positions,
+define == inline by value and SQL type, four patients, both engines).
+SECOND HALF (2026-12-06): the same chain is now `List<String>` — `argument_types.
+_single_element_retrieve_type` types a root that selects ONE element of a retrieve
+(`First([Patient])`, `Last`, the indexer, `singleton from`, `.first()`) as that resource type, and
+`_navigation_type` collects the parts itself when the root is not a name. It is the same element
+as `Patient.name.family` (family is 0..1 under the repeated name). MEASURED BEFORE AND AFTER:
+this changes NO consumer — the define already answered like its typed sibling at 23 operand
+positions; it is a consistency change, and it supersedes the FHIR4-89 / FHIR4-100 pins that kept
+it `List<Any>` (the FHIR4-81 escape hatch they cited was removed by FHIR4-101). Still untyped,
+by design: a choice with complex arms (`Patient.extension.value`) and a root that does not select
+from a retrieve.
+NOT THIS CARD, found while measuring (two separate defects, WP-54 and WP-55): (1) the INLINE
+list selector over a multi-valued navigation is lowered inconsistently — see the WP-54 doctrine
+below; (2) a list selector over a navigation off `First([<retrieve>])` inside `=` / `~` / `intersect`
+with a list literal fails to translate: "Unresolved retrieve placeholder: Patient" (WP-55). Also
+noted, unresolved: `Tuple { v: <inline navigation>}` keeps only the first value inline but the
+whole list through a define (whether a tuple element may be multi-valued is unsettled).
+
+**A list selector does NOT flatten (WP-54 doctrine, 2026-12-06).** A list selector is a list of
+its ELEMENTS; an element that is itself a list stays one element. Official fixture
+`Flatten({{1,2}, {3,4}})` = 4 elements only makes sense if the selector nested, and the Developer
+Guide's typing rule ("subsequent elements are required to be of the inferred type of the first
+element") gives `List<List<T>>` for list-valued elements. So `First({"G"})` IS the whole list `G`,
+`exists({"G"})` is TRUE even when `G` is empty (a one-element list holding an empty list), and
+`Count({"G"})` is 1: the DEFINE spelling is SPEC-CORRECT (`_translate_list_expression`'s FHIR4-70
+comment says so). DO NOT "fix" it to flatten. The defect is the INLINE spelling
+`{Patient.name.given}`: `First` / `Last` / `[0]` flatten it to the first value, `exists` answers
+False for an empty navigation (spec: True), `Count` answers 0 (spec: 1), and a selector mixing a
+navigation with a literal (`{Patient.name.given, {'zz'}}`) loses the navigation's elements (or
+binder-fails on `{'zz'}`) — while FIXED (Joel's option A, the spec): `_translate_list_expression` promotes a MULTI-VALUED
+navigation element to the list it is (`_navigation_is_multi_valued` asks `argument_type` — the
+schema, never the lowered SQL); a single-valued navigation element stays a scalar. Measured on the
+inline spelling: `First` / `Last` / `[0]` the list, `exists` True / True, `Count` 1 / 1, agreeing
+with the define spelling at 9 positions on both engines
+(`test_wp54_list_selector_does_not_flatten.py`). BLAST RADIUS, measured: 1 of 121 measures
+changed SQL (us-core NHSNGlycemicControl) and NO answer changed in either suite. That measure's
+`define "SDE ...": (...) return { X.id, X.extension, X.text, X.component, ... }` — the CMS
+supplemental-data pattern, a list selector whose elements are navigations — used to truncate every
+multi-valued element to its FIRST value (`X.extension` -> one extension's text); it now carries
+each element's whole list, nested. That is the spec's answer and information-preserving; the SDE
+columns are not scored. NOT BUGS (ill-typed CQL, loud at bind time): `{Patient.name.given} union
+{'zz'}` (List<List<String>> with List<String>) and `{Patient.name.given, {'zz'}}` (elements of
+different types); a typed translation error up front would be better than a binder error — not
+done. WARNING: the CQL-05 QA-102 doctrine above ("nested list literals ... flattening is
+spec-required") contradicts the Flatten fixture; treat it as superseded by this entry.
+
+**The list-operand hoist must not register an operand that still holds a retrieve placeholder
+(WP-55, 2026-12-06).** `First({{ First([Patient]).name.family }}) = 'Montavon'` failed to
+TRANSLATE with `Unresolved retrieve placeholder: Patient`, in both spellings, while every
+ingredient alone was fine. The comparison path offers its operands to the hoist
+(`_hoist_correlated_list_operands`, FHIR4-72; `_hoist_list_union_operand` is the sibling), and
+`_register_value_cte` renders the operand to SQL text as its reuse key. A `RetrievePlaceholder`
+cannot be rendered until the later placeholder pass resolves it, so the key raised. DOCTRINE: a
+lowering-time optimisation may only consume SQL that is renderable at that moment — both hoist
+gates (`_list_operand_is_hoistable`, and the CSE hoist's self-containment walk) now decline an
+operand containing a `RetrievePlaceholder`, which stays inline and resolves with everything else.
+Referee: `test_wp55_selector_over_retrieve_navigation.py` (the card's raw lines translate in both
+spellings; well-typed lines answer alike on both engines). Blast radius measured: 0 of 121
+measures changed SQL (no measure hit the placeholder branch). AFTER WP-54 the card's raw lines are
+ill-typed CQL (a List<List<String>> compared with a String) and fail at bind time — loudly, which
+is correct; a typed TranslationError up front would be better (not done).
+Evidence: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
+
+**Aggregates over an INLINE query argument (WP-50, formerly FHIR4-131, 2026-12-05).**
+`Min(([Observation] O return O.valueQuantity.value))` stayed lexicographic on text after FHIR4-126
+fixed the define spelling: `_static_list_element_types` answered None for a Query whose return
+expression is a navigation. Its Query branch now asks the library's own inference
+(`type_map.infer_cql_type_compat`, the authority that types the define spelling) — DELIBERATELY
+NARROW ON BOTH AXES: (a) only a navigation `Property` return; an arithmetic return
+(`days between ... + 1`, CMS128 CumulativeMedicationDuration) keeps the None the CQL-20 guard
+gives it; (b) only a numeric element type (Integer/Long/Decimal), the one route this feeds.
+MEASURED: taking any numeric answer moved CMS128 and CMS136 to wrong answers (us-core 72/74,
+Numerator 1/2 and Denominator 2) — the documented CMS128 regression, now reproduced with the exact
+shape. With both axes: 121-measure SQL digest 0 changed, us-core answer digests (normalised) 0
+changed, DQM 47/47 + 74/74. Referee: `test_wp50_inline_query_aggregate.py` (inline and define
+spellings agree for Min/Max/Sum/Avg on both engines, two patients).
+
+**A query source is not assumed to be a RETRIEVE (WP-51 epic, formerly FHIR4-132; CLOSED
+2026-12-06).** Seven shapes lost clauses because the query lowering treated every source as
+retrieve-shaped rows. DOCTRINES landed so far:
+retrieve-shaped rows. DOCTRINE:
+  operation iterates ELEMENTS" (union/intersect/except whose every operand is a list value: a
+  literal, null, a nested such operation, or a define that stores a list and holds no resource).
+  Decided on the AUTHORED shape, never on "any list-returning SQL" — a navigation projection is
+  list-returning too and is owned by other lowering paths (widening the source hook to it
+  re-routed CMS108/CMS136). Asked by the query source hook, `_translate_identifier`,
+  `_source_contributes_a_list`, and `_is_list_typed_ast`'s source test (First/Last take the list
+  path, WP-44).
+- `_utils.alias_is_bound_to_elements(context, name)`: an alias bound to each ELEMENT (list literal
+  source, element-list set operation, the FHIR4-96 marker, or a lambda element parameter with no
+  table/CTE) has NO `patient_id`. A sort key naming it is the element column (WP-47), and patient
+  correlation must not go through it.
+- `ExpressionTranslator._correlation_patient_alias()` replaces the ~25 inline
+  `resource_alias or patient_alias or "_pt"` computations: the recorded `patient_row_alias` (WP-25)
+  first, then an alias that is not element-bound, else `_pt` (WP-41/WP-43). The EXISTS-correlation
+  helper `_add_patient_id_correlation_to_exists` uses it too.
+- WP-45: `_try_set_op_source` declines an element-list set operation, so a union of two
+  stored-list defines as a QUERY SOURCE is one list value the query iterates. The row-level
+  handler made every element a ROW holding the patient's whole list, with NO patient predicate:
+  `First(from ("Givens" union "Families") N return N)` answered p1's names for EVERY patient
+  (a silent cross-patient leak) and `Count(...)` counted other patients' lists.
+- WP-45: in `_translate_union_op` an operand that was CONVERTED to a per-patient list value
+  (a `(SELECT sub.value FROM "<define>" AS sub ... LIMIT 1)` lookup) is a list even though
+  `_is_list_returning_sql` cannot see it in a subquery; without that, `Count("Givens" union
+  "Families")` took the jsonConcat fallback and became `COUNT(<correlated subqueries>)`
+  ("column patient_id must appear in the GROUP BY clause").
+- WP-46 case c: in the return clause's list_transform block the LET clauses are translated
+  AGAIN inside the lambda scope, where the alias IS each element. The first translation ran
+  while the alias was still bound to the whole navigation.
+- The same change closes WP-48 (a `let` over a PROPERTY-LIST source bound the whole navigation,
+  `fhirpath_text(<resource>, 'name.given') = 'Jim'`, constant per patient). Pinned, with the record
+  `N.field` controls, by `test_wp48_let_over_property_list_source.py`.
+- A stored-list define unioned / intersected / excepted with a list LITERAL or another such
+  define in VALUE position was already right and is pinned.
+Referee: `fhir4ds/cql/duckdb/tests/integration/test_wp51_query_source_kind.py` (per patient, four
+patients, both engines; 27 cases, no xfail left). Closed: WP-41, WP-42, WP-43, WP-44, WP-45,
+WP-46, WP-47. The WP-23 pin that `aggregate body` raises in both spellings is SUPERSEDED (it
+translates now). PROBE TRAP: in CQL `{"zz"}` is an IDENTIFIER list, not a string list
+(strings are single-quoted) - a probe written with double quotes fails with "Referenced column
+zz not found" and reads exactly like a translator defect. FOLLOW-UP (not this epic): the
+source-kind notion is two predicates asked at seven sites; `_query.py` still classifies
+sources by lowered SQL shape elsewhere (REV-010 family).
+Evidence per step: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |

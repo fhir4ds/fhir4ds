@@ -503,6 +503,12 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             stmt.name for stmt in library.statements if isinstance(stmt, Definition)
         }
 
+        # WP-52: reject a cycle in the definition graph BEFORE anything follows it.
+        # Type inference, the promotion scans and the lowering all walk definition ->
+        # referenced definition; on a cycle the inference exhausts the Python stack
+        # (RecursionError) or the lowering emits a CTE that references itself.
+        self._check_definition_cycles(library)
+
         # Perform global definition promotion scan to identify shared definitions
         self._scan_for_promoted_definitions(library)
 
@@ -2260,9 +2266,21 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 if isinstance(_o, _DefIdentifier3):
                     _om = self._context.definition_meta.get(_o.name)
                     if _om is not None and not getattr(_om, "has_resource", False):
-                        return bool(
+                        if (
                             getattr(_om, "stores_list_value", False)
                             or _om.shape == _ContextRowShape.PATIENT_MULTI_VALUE
+                        ):
+                            return True
+                        # WP-49: a reference to a SCALAR define (a single-valued
+                        # navigation, `define "Gen": Patient.gender`) is promoted to a
+                        # one-element list by `union` (CQL 1.5.3 Appendix B, Union: list
+                        # promotion), so the result is an element list exactly as when the
+                        # navigation is spelled inline.
+                        _ot = str(getattr(_om, "cql_type", "") or "")
+                        return not (
+                            _ot.startswith("List<")
+                            or _ot.startswith("Interval<")
+                            or _ot in ("", "Any")
                         )
                 return False
             _uexpr = definition.expression
@@ -2391,6 +2409,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 cql_type = _single_element_type
                 shape = _ScalarNavRowShape.PATIENT_SCALAR
 
+
             # FHIR4-75: a define whose body is a list cast to a list type —
             # `({} as List<String>)`, `(null as List<String>)` — IS a stored
             # list; the cast only names the element type. The body alone
@@ -2479,13 +2498,29 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     result = _coerce_query_rows_to_list(result)
                 from .expressions._utils import _promote_fhirpath_text_list
                 from ..translator.context import RowShape as _RowShape
-                result = _promote_fhirpath_text_list(result)
-                cql_type = (
-                    f"List<{_navigation_element_type}>"
-                    if _navigation_element_type
-                    else "List<Any>"
+                # WP-49: a SINGLE-VALUED navigation (`Patient.gender`) reaches this
+                # branch too, although it holds a scalar in CQL (the path is 0..1 in the
+                # FHIR schema). It keeps its scalar extraction (no list promotion, not a
+                # stored list) and is typed with the element's CQL type, so it answers
+                # exactly like the inline spelling at every operand position and a define
+                # built on it (`if P.active then "Gen" else 'none'`) is not `Any` — which
+                # the materialisation reads as a RESOURCE type.
+                _scalar_nav_type = (
+                    None
+                    if (_definition_is_query_list or _navigation_element_type)
+                    else self._navigation_scalar_cql_type(definition.expression)
                 )
-                _definition_stores_list_value = True
+                if _scalar_nav_type is not None:
+                    cql_type = _scalar_nav_type
+                    shape = _RowShape.PATIENT_SCALAR
+                else:
+                    result = _promote_fhirpath_text_list(result)
+                    cql_type = (
+                        f"List<{_navigation_element_type}>"
+                        if _navigation_element_type
+                        else "List<Any>"
+                    )
+                    _definition_stores_list_value = True
                 # The CTE stores ONE row per patient whose value column holds
                 # the full element list — the same physical shape as a static
                 # list-literal define. Marking it PATIENT_SCALAR is what makes
@@ -2534,7 +2569,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             })
             value_column = "resource" if has_resource else "value"
             if shape in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN) and cql_type not in _CQL_PRIMITIVE_TYPES:
-                if not cql_type.startswith("List<") and not cql_type.startswith("Interval<"):
+                if not cql_type.startswith(("List<", "Interval<", "Choice<")):
+                    # `Choice<...>` (WP-24) is a scalar whose element type is a choice,
+                    # not a resource.
                     value_column = "resource"
                     has_resource = True
 
@@ -2691,6 +2728,80 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         expr_translator = ExpressionTranslator(context)
         return expr_translator.translate(expr)
+
+    def _check_definition_cycles(self, library) -> None:
+        """Raise ``TranslationError`` when a definition references itself through other
+        definitions, naming the path (``"A" → "B" → "A"``).
+
+        An edge is an ``Identifier`` that names a definition of this library. A query
+        alias shadows a definition of the same name inside its query (``({1}) X return X``
+        refers to the alias), so identifiers bound by an enclosing query are not edges.
+        """
+        from dataclasses import fields, is_dataclass
+        from ..parser.ast_nodes import Identifier, LetClause, Query, QuerySource, Retrieve
+
+        definitions = [stmt for stmt in library.statements if isinstance(stmt, Definition)]
+        by_name = {stmt.name for stmt in definitions}
+
+        def _aliases(query: Query) -> set:
+            sources = query.source if isinstance(query.source, list) else [query.source]
+            names = {src.alias for src in sources if isinstance(src, QuerySource) and src.alias}
+            for let in getattr(query, "let_clauses", None) or []:
+                if isinstance(let, LetClause) and let.alias:
+                    names.add(let.alias)
+            for clause in list(getattr(query, "with_clauses", None) or []) + list(
+                getattr(query, "relationships", None) or []
+            ):
+                if getattr(clause, "alias", None):
+                    names.add(clause.alias)
+            return names
+
+        def _references(node: object, bound: frozenset, out: list) -> None:
+            if isinstance(node, Identifier):
+                if node.name in by_name and node.name not in bound:
+                    out.append(node.name)
+                return
+            if isinstance(node, Query):
+                bound = bound | _aliases(node)
+            if isinstance(node, Retrieve):
+                # `[Condition: "Diabetes"]`: the terminology operand names a value set or
+                # code, never a definition, even when a definition has the same name.
+                return
+            if isinstance(node, (list, tuple)):
+                for item in node:
+                    _references(item, bound, out)
+                return
+            if not is_dataclass(node):
+                return
+            for field in fields(node):
+                _references(getattr(node, field.name), bound, out)
+
+        graph = {}
+        for stmt in definitions:
+            refs = []
+            _references(stmt.expression, frozenset(), refs)
+            graph[stmt.name] = refs
+
+        state = {}  # 1 = on the current path, 2 = done
+        path = []
+
+        def _visit(name: str) -> None:
+            if state.get(name) == 1:
+                cycle = path[path.index(name):] + [name]
+                raise TranslationError(
+                    "Circular definition reference detected: " + " → ".join(f'"{n}"' for n in cycle)
+                )
+            if state.get(name) == 2:
+                return
+            state[name] = 1
+            path.append(name)
+            for ref in graph[name]:
+                _visit(ref)
+            path.pop()
+            state[name] = 2
+
+        for name in graph:
+            _visit(name)
 
     def _scan_for_promoted_definitions(self, library: Library) -> None:
         """
