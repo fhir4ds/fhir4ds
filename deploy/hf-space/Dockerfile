@@ -38,7 +38,7 @@ ARG DUCKDB_VERSION=2.0.0
 # `$bulk-publish` feed. That work lives on `fix/serve-bulk-publish-ndjson`;
 # installing it from the commit keeps the deployment current. Revert to
 # "fhir4ds-v2[serve,hf]==0.0.29" when that release lands.
-ARG FHIR4DS_REF=6a08effb7bd
+ARG FHIR4DS_REF=1eaac4af173
 RUN python -m pip install --no-cache-dir \
         "fhir4ds-v2[serve,hf] @ git+https://github.com/fhir4ds/fhir4ds@${FHIR4DS_REF}" \
         "duckdb==${DUCKDB_VERSION}"
