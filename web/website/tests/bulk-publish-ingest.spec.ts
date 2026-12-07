@@ -190,6 +190,8 @@ test.describe("Bulk Publish ingest", () => {
 
   test("ingests a multi-batch feed completely", async ({ page }) => {
     test.setTimeout(300_000);
+    const logs: string[] = [];
+    page.on("console", (m) => logs.push(m.text()));
     await installRoutes(page, BIG);
     await page.goto("/docs/examples/bulk-publish");
 
@@ -199,6 +201,11 @@ test.describe("Bulk Publish ingest", () => {
       ["Location", 34],
       ["Slot", BIG_ROWS - 34],
     ]);
+    // The batcher reports its shape: 1234 rows at 250/statement is 5 statements
+    // (not 1234), which is the whole point of the change.
+    expect(logs.find((l) => l.includes("[DuckDB] Ingest complete"))).toContain(
+      `${BIG_ROWS} rows in 5 INSERT statement(s)`,
+    );
     // A per-row awaited INSERT would still finish at this size, but slowly.
     // Anything close to per-row round trips shows up as seconds here.
     expect(elapsedMs).toBeLessThan(60_000);
