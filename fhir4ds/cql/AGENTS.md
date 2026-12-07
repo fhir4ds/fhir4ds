@@ -8993,8 +8993,7 @@ deliberately disjoint (a value p1 never has for p2; a row the `where` filters ou
    for the alias, and `N.family` fell to resource navigation (`N.resource`). Recorded now, and
    `_property._elements_are_typed` recognises a source whose elements are JSON values.
 2. `First(from {1, 2, 3} N return Tuple { s: N * -1 } sort by s).s` answered '-1' (right: -3): a
-   `list_sort` fallback re-sorted an already-ordered list by its SERIALIZED text. Removed — the
-   query's ORDER BY is inside the subquery and `list()` keeps it.
+   `list_sort` fallback re-sorted an already-ordered list by its SERIALIZED text.
 3. `First(... return Tuple { v: N, w: N + 1 }).w` answered a one-element LIST: a property on the
    `First` result was lowered as navigation on a FHIR resource. `_property._is_tuple_json_source`
    decides by SQL shape (`json_object` or a subquery over one) and misses
@@ -9031,7 +9030,34 @@ HARNESS LESSON (twice in one card): `Count(from … return X.status)` counts the
 (`'final'` is one value) — count `N.id` for a row count. And a query over an included library's
 define is not reproduced by a minimal helper whose define is a bare retrieve (that define's own
 SQL does not bind): test the shape with the real measure (`cli --measure CMS108 --bind-check`).
-Referee: `fhir4ds/cql/duckdb/tests/integration/test_pr60_review_regressions.py` (20, both engines).
+Referee: `fhir4ds/cql/duckdb/tests/integration/test_pr60_review_regressions.py` (35, both engines).
+
+**A SORTED list source is not read through `list()` (second review of this fix, 2026-12-07).**
+An earlier version of item 2 removed the text re-sort on the claim that `list()` keeps the
+subquery's ORDER BY. THAT IS FALSE IN GENERAL: DuckDB's `list()` aggregate does not keep its
+input's order once the input is large and is aggregated in parallel — measured by the reviewer,
+250k rows on 16 threads: `list_extract(list(k), 1)` over `ORDER BY k desc` -> 4239 (right:
+249999); end to end, 150k elements -> a wrong answer, 200k -> two different answers over six
+runs, correct at <= 100k. So First/Last over a SORTED list-valued query take the row from the
+ordered select itself: keep its `ORDER BY` for First, reverse EVERY key for Last (a direction
+may read `DESC NULLS FIRST`, so test the prefix, not equality), `LIMIT 1`
+(`_lists._translate_first_last_with_window`; `_functions._translate_function_ref` no longer
+short-circuits a sorted list-typed query argument into `LIST_EXTRACT(list(...))`, looking
+through the `from Q sort by …` transparent wrapper). An UNSORTED source still uses the list's
+own (unspecified) order. LESSON: the small sorted tests passed with the `list()` version too,
+by luck of size — pin the SHAPE (`ORDER BY … LIMIT 1`, no `list_extract`) when the behavioural
+failure needs 150k elements to appear.
+A library's OWN fluent `first(n)` / `last(n)` is not the built-in: the method-form redirect to
+`First`/`Last` and the new "takes no arguments" error both step aside when the inliner can
+expand the call (`_library_first` in `_lists.py`). That check MUST be gated on the method NAME:
+a draft raised the error for every method called with arguments that the inliner could not
+expand, and twenty gated measures failed to translate (`'hasprincipaldiagnosisof' takes no
+arguments`) — the referee was green; the full integration and DQM gates caught it.
+STILL BROKEN, pre-existing (WP-59): two
+sibling sites lower First/Last over an already-built list value with `list_sort(<list>, dir)`,
+which sorts the SERIALIZED text (`{9, 10}` sorted ascending -> '10' first) and uses only the
+first sort key's direction; and an indexer over a query receiver inside an inlined library
+function lowers to `list_extract(<a scalar subquery>, …)`, which does not bind.
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |
