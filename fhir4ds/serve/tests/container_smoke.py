@@ -280,50 +280,6 @@ def run_checks(base: str) -> None:
         json.dumps(document)[:160],
     )
 
-    say("== GET /$export (Bulk Data kick-off -> status -> files)")
-    status, headers, body = call(base, "/$export")
-    location = headers.get("content-location", "")
-    check(
-        "kick-off is 202 with a Content-Location",
-        status == 202 and "/$export-status/" in location,
-        f"{status}: {location}",
-    )
-    manifest: dict = {}
-    for _ in range(120):
-        status, _, body = call(base, location.split(base, 1)[-1])
-        if status != 202:
-            break
-        time.sleep(1)
-    if status == 200:
-        manifest = json.loads(body)
-    check(
-        "status completes with a Bulk Data manifest",
-        status == 200
-        and manifest.get("requiresAccessToken") is False
-        and isinstance(manifest.get("output"), list)
-        and manifest.get("error") == [],
-        json.dumps(manifest)[:160],
-    )
-    files = manifest.get("output") or []
-    served = []
-    for entry in files:
-        file_status, file_headers, file_body = call(base, entry["url"].split(base, 1)[-1])
-        lines = [line for line in file_body.splitlines() if line.strip()]
-        served.append(
-            file_status == 200
-            and file_headers.get("content-type", "") == "application/fhir+ndjson"
-            and len(lines) == entry.get("count", len(lines))
-            and all(json.loads(line)["resourceType"] == entry["type"] for line in lines)
-        )
-    check(
-        "one NDJSON file per resource type, no token needed",
-        bool(files) and all(served),
-        f"{len(files)} file(s)",
-    )
-
-    status, _, _ = call(base, "/$bulk-publish")
-    check("the non-spec $bulk-publish route is gone", status == 404, str(status))
-
     say("== source=hf://datasets/fhir4ds/bulk-publish-demo-data")
     status, _, body = call(
         base,

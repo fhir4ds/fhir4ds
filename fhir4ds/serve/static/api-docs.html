@@ -157,22 +157,10 @@ curl -X DELETE -H "X-Write-Key: $WRITE_KEY" "$BASE/Slot/walkin-001"</pre></div>
 <p><code>GET /ViewDefinition</code> and <code>GET /Library</code> list registered definitions; <code>GET /{type}/{id}</code> reads one. Registering or replacing a definition is <code>POST /{type}</code> — admin tier, because definitions drive evaluation. Served definitions are versioned into the dataset on every flush and restored on restart.</p>
 <div class="runner" data-run='{"method":"GET","path":"/ViewDefinition"}'><div class="bar"><span class="req"><span class="method">GET</span>/ViewDefinition</span><button>▶ Run</button></div><div class="out"></div></div>
 
-<h2 id="export">Bulk Data <code>$export</code></h2>
-<p>System-level FHIR Bulk Data export, per the <a href="https://hl7.org/fhir/uv/bulkdata/export.html">Bulk Data Access IG</a>. The kick-off answers <code>202</code> with a <code>Content-Location</code> polling URL and no body — the manifest belongs to the status response:</p>
-<pre>curl -i "$BASE/\$export?_type=Patient"
-# HTTP/1.1 202 Accepted
-# content-location: $BASE/$export-status/&lt;id&gt;
-# x-progress: in progress
-
-curl -s "$BASE/\$export-status/&lt;id&gt;"     # 202 + X-Progress while running
-# 200 + {"transactionTime":...,"request":"...","requiresAccessToken":false,
-#        "output":[{"type":"Patient","url":"$BASE/export/<id>/Patient.ndjson","count":3}],
-#        "error":[]}
-
-curl -s "$BASE/export/&lt;id&gt;/Patient.ndjson"   # 200 application/fhir+ndjson</pre>
-<p>One file per resource type, one resource per line, no <code>$</code> in a path that is not an operation, and no key on the files — the manifest says <code>requiresAccessToken: false</code>, so the URLs are capability URLs that expire (<code>Expires</code>, then <code>404</code>). <code>DELETE</code> the polling URL cancels a job. Supported parameters: <code>_type</code>, <code>_outputFormat</code> (<code>application/fhir+ndjson</code>, <code>application/ndjson</code>, <code>ndjson</code>) and <code>_since</code>; anything else is a <code>400 not-supported</code> rather than a silently unfiltered export.</p>
-<div class="runner" data-run='{"method":"GET","path":"/$export?_type=Patient"}'><div class="bar"><span class="req"><span class="method">GET</span>/$export?_type=Patient</span><button>▶ Run</button></div><div class="out"></div></div>
-<p>Flushes are automatic (interval or row-count); <code>POST /admin/flush</code> (write tier) forces one synchronously. The dataset they write (<code>README.md</code>, parquet parts, <code>meta/state.json</code>) is durability, not an API. Rows keep their <code>_seq</code> across retries and restarts — a version id is never reused.</p>
+<h2 id="bulk">Bulk publish feed</h2>
+<p>Every write is published to an append-only parquet dataset; <code>GET /$bulk-publish</code> serves the Bulk-Data-shaped manifest pointing at the parts. On a public server with a private dataset the part URLs need credentials — the manifest is the map, access is the token.</p>
+<div class="runner" data-run='{"method":"GET","path":"/$bulk-publish"}'><div class="bar"><span class="req"><span class="method">GET</span>/$bulk-publish</span><button>▶ Run</button></div><div class="out"></div></div>
+<p>Flushes are automatic (interval or row-count); <code>POST /admin/flush</code> (write tier) forces one synchronously. Rows keep their <code>_seq</code> across retries and restarts — a version id is never reused.</p>
 
 <h2 id="admin">Admin &amp; key management</h2>
 <p><code>POST /admin/key</code> (admin tier) manages the labeled write-key set at runtime — no restart:</p>

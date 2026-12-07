@@ -48,18 +48,14 @@ reused: a row buffered but never committed leaves a gap (tested).
 
 ```
 README.md
+$bulk-publish                                  aggregator manifest
+publishers/<publisher>/$bulk-publish           per-publisher manifest
 resources/dt=YYYY-MM-DD/part-<seq>.parquet     id, resourceType, resource,
                                                patient_ref, _seq, _deleted,
                                                _ingested_at
 viewdefinitions/*.json   sqlqueries/*.json
 meta/state.json                                {seq, revision}
 ```
-
-There is **no manifest file**. The dataset is durability: parts, the README that
-describes them, and the writer state. The Bulk Data surface is an operation that
-generates files from the live table (see "Bulk Data export" below), so a copy of
-a manifest inside the tree would be a second, diverging answer to the same
-question.
 
 Parts are written once, never rewritten. The store abstraction
 (`PublishStore`, `LocalDirStore`, `HfDatasetStore`) lives in `store.py` /
@@ -78,9 +74,8 @@ shared in `TreeStore` so the local and Hub stores cannot drift.
 | GET | `/{type}/{id}/_history/{vid}` | vread |
 | POST | `/Bundle` | `transaction`/`batch`, entries in order, one flush |
 | POST | `/admin/flush` | commit now → `{revision, committed, pending, last_error}` |
-| GET\|POST | `/$export` | Bulk Data kick-off → `202` + `Content-Location` |
-| GET\|DELETE | `/$export-status/{id}` | `202` + `X-Progress`, then `200` + manifest; `DELETE` cancels |
-| GET | `/export/{id}/{type}.ndjson` | one output file: `application/fhir+ndjson`, one resource per line, no key |
+| GET | `/$bulk-publish` | the feed manifest (live variant: output URLs point at the route below) |
+| GET | `/$bulk-publish-output/<token>` | one resource type of one published part as NDJSON, public, no key |
 
 Writes accept `application/fhir+json` or `application/json`; anything else is
 `415`. Every error is an `OperationOutcome`.
@@ -93,52 +88,31 @@ a failing entry rolls everything back, and no publish rows reach the flush loop.
 `batch` behaves the same way (partial batches are defensible in FHIR, but not
 alongside a single flush boundary).
 
-## Bulk Data export (`$export`)
+## The NDJSON feed
 
-The export is the Bulk Data Access IG (v3.0.0) operation, not a bespoke feed
-(https://hl7.org/fhir/uv/bulkdata/export.html):
+`GET /$bulk-publish-output/<token>` (base64url of `<ResourceType>:<part path>`)
+serves one resource type of one published part as
+`application/x-ndjson`: one JSON resource per line, `resource` column only, so a
+FHIR Bulk Data client (and the website demo) can read the feed with `curl` and no
+credentials. Details that matter:
 
-```
-GET|POST  [$base]/$export                 -> 202 + Content-Location (+ X-Progress)
-GET       [$base]/$export-status/{id}     -> 202 + X-Progress while running
-                                           -> 200 + manifest + Expires when done
-DELETE    [$base]/$export-status/{id}     -> 202, job cancelled; later polls 404
-GET       [$base]/export/{id}/{type}.ndjson
-```
-
-What matters, and why each choice is the spec's:
-
-* **It reads the live `resources` relation, not the published parts.** The IG
-  requires "only the most recent version of any exported resources"; that is
-  exactly the latest-wins view, and it also means a write is exportable before
-  its flush, and the export can never disagree with `GET /{type}/{id}`.
-* **One file per resource type.** export.html, Output File Organization: "each
-  output file SHALL contain resources of only one type" when `organizeOutputBy`
-  is absent. Files are spooled to a private directory by a worker thread, so
-  neither the job nor a download holds the dataset in memory, and the type name —
-  never a path — selects a file.
-* **`requiresAccessToken: false`, and it means something.** This server has no
-  OAuth surface, so the output URLs are capability URLs: an unguessable job id
-  plus `Expires` (`export_ttl_seconds`). The unit test that pins this is an
-  end-to-end fetch by a client that sends no key.
-* **The manifest is the IG's, field for field:** `transactionTime`,
-  `request` (the original kick-off URL), `requiresAccessToken`, `output`
-  (`type`/`url`/optional `count`), `error` (always `[]` today). No manifest is
-  returned by the kick-off; it belongs to the status response.
-* **The paths are not `$`-shaped.** `$export` and `$export-status` are
-  operations; `/export/{id}/{type}.ndjson` is a plain download. The route this
-  replaces — `GET /$bulk-publish` + `GET /$bulk-publish-output/<part>` — put a
-  `$` on a plain GET, was in no IG, and is gone.
-* **Unsupported parameters are refused, not ignored.** `_elements`, `_typeFilter`,
-  `includeAssociatedData`, `organizeOutputBy`, `allowPartialManifests`, `_until`
-  and `patient` answer `400 not-supported` naming the parameter, which is what
-  export.html asks for: an unfiltered export that looks filtered is the worst
-  answer a clinical API can give. Supported: `_type`, `_outputFormat`
-  (`application/fhir+ndjson` and its two abbreviations), `_since`.
-* **`_since` compares `Resource.meta.lastUpdated`.** A resource with no
-  `lastUpdated` (a fixture loaded straight into the table) reads as the epoch and
-  is always included — export.html explicitly allows that ("the server MAY include
-  these resources in a response irrespective of the `_since` value").
+* **Only `resources/**/*.parquet` under the publish store's local snapshot.**
+  That is exactly what the manifest advertises; it also keeps `meta/keys.json`
+  (the write-key snapshot) unreachable, which a generic "serve any file under the
+  tree" route would have published.
+* **Refusals are typed `OperationOutcome`s, before any filesystem access**:
+  absolute paths, `..` segments, Windows separators and NUL bytes are a `400`;
+  a well-formed path naming no part is a `404`; a `.parquet` file that is not
+  parquet is a `422` (the schema is bound with `LIMIT 0` before the response
+  starts, so the failure is a status code, not a truncated body).
+* **Streamed, not buffered**: `fetchmany` batches over a short-lived in-memory
+  DuckDB connection, so serving a part never holds the server's connection lock
+  either.
+* **Tombstones are skipped.** A part is an append-only log slice, so it carries
+  every version its flush wrote; `_deleted` rows carry the last body of a deleted
+  resource, which a Bulk Data client has no representation for. A part with no
+  live rows streams an **empty body** (the same NDJSON convention the operation
+  formats use).
 
 ## Search and conditional writes
 
@@ -187,17 +161,27 @@ tick. `GET /health` reports `pending`, `last_commit`, `last_commit_at`,
    `pending` in `/health`, `committed` from `/admin/flush`.
 2. **Deleted reads are `410 Gone`** (not 404) — the tombstone is evidence the
    resource existed; documented here as the choice the brief left open.
-3. **Bulk Data export replaced the `$bulk-publish` feed.** There is one
-   representation of an export (the IG's) and one way to get it (the operation).
-   The feed answered a different question — "what did the last flush write" —
-   with a Bulk-Data-shaped body, a `$` on a non-operation path, and two URL
-   variants that had to be kept different on purpose. All of it is deleted;
-   `GET /$bulk-publish` is now a 404 like any other operation this server does
-   not implement.
-4. **The manifest lives in the status response, never in the dataset.** It is
-   generated per export from the live table, so it cannot drift from the data.
-   The dataset keeps parts, `README.md`, the served definitions and
-   `meta/state.json` — durability, not an API.
+3. **`$bulk-publish` output entries are one per (resource type, part).**
+   SMART Scheduling Links 1.0.0 owns the `$bulk-publish` convention and requires
+   `output[].type` to be a resource type (`PractitionerRole`, `Location`,
+   `Schedule`, `Slot`) with a URL that serves only that type (§sched-11) — a
+   mixed part labelled `"resources"` is non-conformant. Parts stay
+   date-partitioned (the brief's layout, no second copy of the data) and the
+   listing split is the spec's own allowance: "a server MAY split one type
+   across files". The manifest is `transactionTime`, `request` (a URL string),
+   `output[]`, `error[]` — no `requiresAccessToken`, which is Bulk Data's field.
+   See `serve_bulk_publish_conformance.md` in the private repo for the clause
+   table and the residuals.
+4. **Two manifest variants, differing on purpose.** The manifest *committed into
+   the dataset* uses `resolve/main/...` URLs (`file://` under `LocalDirStore`):
+   it is written by the same commit that writes the parts, so a sha-qualified URL
+   would be self-referential, and its job is to work with **this server down**.
+   The **live** `GET /$bulk-publish` advertises
+   `{base_url}/$bulk-publish-output/<part path>` instead, because a Hub `resolve`
+   URL requires the dataset to be public (ours is private → every URL is a `401`
+   to a token-less client) and a part is parquet, which a FHIR Bulk Data client
+   cannot read. The live route streams the part from the publish store's local
+   snapshot as NDJSON, one resource per line, with no key and no Hub token.
 5. **`POST` with an existing id is a `400 duplicate`**, not an implicit update:
    silent upsert would hide a client that meant `PUT`.
 6. **No cross-process locking**, by design and stated in the README: one writer,
@@ -209,9 +193,14 @@ tick. `GET /health` reports `pending`, `last_commit`, `last_commit_at`,
    result set (this surface speaks fhir+json regardless), and every generic
    client sends it — so it is accepted and ignored
    (`search.NON_FILTER_PARAMETERS`).
-8. **`output[].type` is the FHIR resource type, one entry per type.** The old
-   per-part feed could only say `"resources"` because a date-partitioned part
-   spans types; the export writes per-type files, so the type is the type.
+8. **RESOLVED (supersedes the old "type stays `resources`" decision).** A
+   per-type entry does *not* need a second copy of the data: the entry names
+   `(type, part)` and the route filters that part with `WHERE resourceType = ?`,
+   so the URL is type-scoped while the storage layout is untouched. The
+   alternative — re-partitioning parts by type
+   (`resources/type=<Type>/dt=…/part-<seq>.parquet`) — would depart from the
+   brief's fixed layout and re-publish the dataset, and is not needed for
+   conformance.
 
 ## Review fixes (post-addendum self-review)
 
@@ -242,7 +231,7 @@ seven are fixed, each with a regression test that failed first:
 ## Verification
 
 ```bash
-pytest fhir4ds/serve/tests -q                                  # see fhir4ds/serve/AGENTS.md
+pytest fhir4ds/serve/tests -q                                  # 209 passed, 1 skipped
 FHIR4DS_HF_INTEGRATION=1 HF_TOKEN=... \
   pytest fhir4ds/serve/tests/test_store_hf.py -q               # live publish
 ```

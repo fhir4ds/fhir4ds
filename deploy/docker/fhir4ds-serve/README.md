@@ -9,8 +9,7 @@ One image, two FHIR surfaces on port 7860:
 | CQL conformance facade (`cqframework/cql-tests-runner`) | `/fhir/$cql` |
 | Registries | `/Library`, `/ViewDefinition`, `/metadata`, `/health`, `/docs`, `/openapi.json` |
 | FHIR writes (phase 3) | `POST /{type}`, `PUT /{type}/{id}`, `DELETE /{type}/{id}`, `GET /{type}/{id}`, `_history`, `POST /Bundle` |
-| Publication | `POST /admin/flush` (dataset parts are durability; no manifest file) |
-| Bulk Data export | `GET\|POST /$export`, `GET\|DELETE /$export-status/{id}`, `GET /export/{id}/{type}.ndjson` |
+| Publication | `POST /admin/flush`, `GET /$bulk-publish` |
 
 ## Build
 
@@ -77,10 +76,8 @@ docker run --rm -p 7860:7860 \
 * `--publish-dir` must be a **volume** if you want versions to survive a
   restart: the DuckDB database is in-memory, and `meta/state.json` in that
   directory is what keeps `_seq` monotonic across restarts.
-* With `--publish-backend local` (the default) nothing leaves the machine: the
-  dataset is a directory and only the parts, README and `meta/state.json` are
-  written (there is no manifest file — the Bulk Data manifest is generated per
-  `$export` job).
+* With `--publish-backend local` (the default) nothing leaves the machine; the
+  `$bulk-publish` manifest then carries `file://` URLs.
 
 ## Secrets
 

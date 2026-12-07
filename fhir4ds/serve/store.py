@@ -260,6 +260,8 @@ def split_reference(reference: str) -> tuple[str | None, str | None]:
 # The dataset is an append-only tree:
 #
 #     README.md
+#     $bulk-publish                     aggregator manifest
+#     publishers/<publisher>/$bulk-publish
 #     resources/dt=YYYY-MM-DD/part-<seq>.parquet
 #     viewdefinitions/*.json
 #     sqlqueries/*.json

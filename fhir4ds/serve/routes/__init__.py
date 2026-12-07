@@ -7,21 +7,13 @@ operations appear in the derived CapabilityStatement.
 
 from __future__ import annotations
 
-from . import capability, export, health, library, viewdefinition
+from . import capability, health, library, viewdefinition
 
 ROUTERS = (
     health.router,
     capability.router,
-    export.router,
     library.router,
     viewdefinition.router,
 )
 
-__all__ = [
-    "ROUTERS",
-    "capability",
-    "export",
-    "health",
-    "library",
-    "viewdefinition",
-]
+__all__ = ["ROUTERS", "capability", "health", "library", "viewdefinition"]

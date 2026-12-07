@@ -35,11 +35,7 @@ _ADMIN_PATH_MARKERS = (
 _WRITE_METHODS = ("POST", "PUT", "DELETE")
 
 #: Paths that are writes-in-disguise but POST-only operation routes.
-#: ``$export`` is a read that starts a job; ``$export-status`` is polled with
-#: GET and cancelled with DELETE (both open — the export's files are capability
-#: URLs, so a key on the job would protect nothing the URL does not).
-_OPEN_POST_SUFFIXES = ("/$run", "/$sqlquery-run", "/$export")
-_OPEN_PREFIXES = ("/$export-status",)
+_OPEN_POST_SUFFIXES = ("/$run", "/$sqlquery-run")
 
 
 def _outcome(status: int, code: str, message: str) -> bytes:
@@ -75,9 +71,6 @@ def required_role(method: str, path: str) -> str | None:
 
     if any(marker in path for marker in _ADMIN_PATH_MARKERS) or path == "/$sqlquery-run":
         return ROLE_ADMIN
-
-    if any(path == prefix or path.startswith(prefix + "/") for prefix in _OPEN_PREFIXES):
-        return None
 
     if method in ("GET", "HEAD", "OPTIONS"):
         return None

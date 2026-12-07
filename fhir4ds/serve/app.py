@@ -43,8 +43,7 @@ _DESCRIPTION = (
     "FHIR R4 HTTP surface for the fhir4ds engine. Serves SQL-on-FHIR v2 "
     "`$sqlquery-run` (Analytics Layer) and `$viewdefinition-run` / `$run` "
     "(view evaluation), with the Library and ViewDefinition registries that "
-    "back them, the FHIR Bulk Data `$export` operation, and a versioned FHIR "
-    "write surface."
+    "back them. Read/execute only: no writes beyond the definition registry."
 )
 
 
@@ -100,18 +99,6 @@ def create_app(
     context.store = ResourceStore(connection)
     with context.lock:
         context.store.ensure_schema()
-
-    # FHIR Bulk Data `$export` (routes/export.py). Built for read-only
-    # deployments too: it reads the live `resources` relation, not the publish
-    # store, so an export works with the write surface switched off.
-    from .export import ExportManager
-
-    context.exports = ExportManager(
-        connection,
-        config=settings,
-        lock=context.lock,
-        ttl_seconds=settings.export_ttl_seconds,
-    )
 
     # API-key tiers (see auth.py). Fail-closed: a tier without a key answers
     # 401 for everyone, and the boot log states which tiers are active.
@@ -236,6 +223,9 @@ def _configure_writes(context: ServeContext, settings: ServeConfig) -> Any:
         publish_store,
         interval=settings.flush_interval_seconds,
         batch_size=settings.flush_batch_size,
+        publisher=settings.publisher,
+        repository=settings.publish_repository,
+        request_url="/$bulk-publish",
         definition_provider=lambda: _definitions(context),
         key_provider=(
             context.keys.key_snapshot if context.keys is not None else None
@@ -289,9 +279,6 @@ def _lifespan(context: ServeContext) -> Any:
                         flusher.flush()
                     except Exception:  # noqa: BLE001 - shutdown must not raise
                         logger.exception("final flush failed")
-            if context.exports is not None:
-                # Stops the export workers and deletes their spool files.
-                context.exports.shutdown()
 
     return lifespan
 

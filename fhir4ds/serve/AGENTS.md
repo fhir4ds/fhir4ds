@@ -23,13 +23,11 @@ Design doc: `docs/design/serve-layer.md`. Container assets:
 | `routes/cql.py` | `POST /fhir/$cql` — the facade mount, its raw-body middleware, and its capability declaration |
 | `sources.py` | `source` resolution: configured names, data-root paths (loaded once), dataset URIs (400) |
 | `versioning.py` | **The versioning model, and the only place it lives**: `resources_base` (append-only), the latest-wins `resources` view, `_history`/vread reads, legacy-table migration, patient-ref extraction |
-| `writes.py` | FHIR write surface: `POST /{type}`, `PUT`, `DELETE` tombstone, `GET`, `_history`, vread, `POST /Bundle`, `/admin/flush`; `ResourceWriter` assigns `_seq` and `meta.versionId` |
+| `writes.py` | FHIR write surface: `POST /{type}`, `PUT`, `DELETE` tombstone, `GET`, `_history`, vread, `POST /Bundle`, `/admin/flush`, `/$bulk-publish`; `ResourceWriter` assigns `_seq` and `meta.versionId` |
 | `store.py` | also holds the phase-3 publish store: `PublishStore` protocol, `TreeStore` (part naming, `meta/state.json`, dirty tracking), `LocalDirStore` |
 | `hf_store.py` | `HfDatasetStore`: `snapshot_download` at boot, one `create_commit` per flush, one retry on a `409` parent conflict |
 | `flusher.py` | `FlushManager`: pending buffer, 30 s / 50-row cadence, forced flush, health counters |
-| `export.py` | FHIR Bulk Data `$export`: kick-off parameter validation, the job (spooled one-file-per-type NDJSON), manifest, progress, cancellation, expiry |
-| `routes/export.py` | `GET\|POST /$export`, `GET\|DELETE /$export-status/{id}`, `GET /export/{id}/{type}.ndjson` |
-| `dataset.py` | what the dataset tree holds besides parts: README, served definition files, `utc_timestamp` |
+| `bulk_publish.py` | `$bulk-publish` SMART Scheduling Links manifest (two variants), dataset README, definition files; and the live NDJSON feed (`decode_output_token`, `resolve_part`, `probe_part`, `iter_part_ndjson`) |
 | `metadata.py` | `RouteSpec`, `cap_interaction`, `cap_operation`, `build_capability_statement` |
 | `parameters.py` | FHIR `Parameters` body parsing → typed bag; `ParameterSpec` declarations |
 | `execution.py` | Operation pipeline: validate → negotiate format → cap `_limit` → run under lock → serialize |
@@ -112,10 +110,8 @@ Capabilities live in `fhir4ds/operations/capabilities/`
   only after `COMMIT`, so an aborted bundle publishes nothing.
 - **Generic resource routes are registered last.** FastAPI matches in
   registration order; `/Library/{id}`, `/ViewDefinition/{id}` and the operations
-  must keep winning over `/{type}/{id}`. `POST /Bundle` and `/admin/flush` are
-  registered before `/{type}` for the same reason, and `routes/export.py` is
-  included ahead of the writes router so `$export`/`$export-status` and the
-  `/export/...` files never fall into a generic resource route.
+  must keep winning over `/{type}/{id}`. `POST /Bundle`, `/$bulk-publish` and
+  `/admin/flush` are registered before `/{type}` for the same reason.
 - **Status codes are FHIR's** (`201`/`200`/`204`/`410`/`412`/`415`), not `202`.
   The brief's `202 {accepted, pending}` would contradict its own FHIR surface
   table; buffer state rides `X-Pending-Commits`, `/health` and `/admin/flush`.
@@ -144,20 +140,43 @@ Capabilities live in `fhir4ds/operations/capabilities/`
 - **Publish only to `fhir4ds/bulk-publish-demo-data`.** Other `fhir4ds/*` and
   `joelmontavon/*` repositories belong to other teams; data must stay synthetic
   because the repo and its history are public.
-- **The export is an operation; the dataset is not an API.** Bulk Data is
-  `GET|POST /$export` → `GET|DELETE /$export-status/{id}` → `GET
-  /export/{id}/{type}.ndjson`, straight from the IG
-  (`hl7.org/fhir/uv/bulkdata/export.html`). Nothing else is allowed to serve
-  Bulk-Data-shaped JSON, and no route outside an operation carries a `$` in its
-  path: `GET /$bulk-publish` and `GET /$bulk-publish-output/<path>` were exactly
-  that invention and are deleted (`test_the_non_spec_bulk_publish_routes_are_gone`
-  pins the 404s). Do not reintroduce them "because the website demo reads them".
-- **The export reads the live `resources` relation, never the published parts.**
-  export.html requires "only the most recent version of any exported
-  resources", which is the latest-wins view; it also means an export and
-  `GET /{type}/{id}` cannot disagree, and a write is exportable before its flush.
-  The dataset keeps the parquet parts, the README and `meta/state.json` —
-  durability — and carries **no manifest file**.
+- **The manifest is SMART Scheduling Links 1.0.0, not Bulk Data `$export`.**
+  `$bulk-publish` is the manifest entry point of that spec, so the document is
+  `transactionTime`, `request` (a URL **string**), `output[]`, `error[]`.
+  `requiresAccessToken` is Bulk Data's field and must not come back. One
+  `output` entry per **(resource type, part)**: `type` must be a resource type
+  (`PractitionerRole`/`Location`/`Schedule`/`Slot` …), never the old
+  `"resources"` pseudo-type, and the URL must serve only that type (§sched-11).
+  The spec allows the split — "a server MAY split one type across files".
+  Pinned by `fhir4ds/serve/tests/test_bulk_output.py::test_manifest_output_types_are_resource_types_sched_11`.
+  Clause table: `serve_bulk_publish_conformance.md` (private repo).
+- **The manifest has two variants and they must stay different.** The copy
+  committed into the dataset (`$bulk-publish`, `publishers/<publisher>/$bulk-publish`)
+  carries Hub `resolve` URLs — it is the half that works with the server down
+  (and, because those URLs are parquet, an *index*, not a fetchable feed).
+  The live `GET /$bulk-publish` carries
+  `{base_url}/$bulk-publish-output/<token>` URLs, which is the only form a
+  token-less SMART client can actually fetch (our demo dataset is private, and
+  parts are parquet). `build_manifest`'s `output_base_url` argument is the
+  switch; do not "unify" the two. `dataset_files` needs `pending_types`: the
+  part a flush is about to write is not on disk when the manifest is staged, so
+  its types come from the rows, not from a scan.
+- **`Accept` never changes a bulk body.** §sched-2 (manifest: no `Accept` =
+  `Accept: application/json`) and §sched-3 (files: no `Accept` =
+  `Accept: application/fhir+ndjson`) are pinned by tests; the routes ignore the
+  header deliberately. The manifest carries `Cache-Control: max-age`
+  (`MANIFEST_MAX_AGE_SECONDS`, §sched-5, one minute per §sched-6).
+- **`$bulk-publish-output` serves `resources/**/*.parquet` only, and only from
+  the publish snapshot.** The token is base64url of `<ResourceType>:<part path>`;
+  `decode_output_token` refuses anything whose first half is not a resource name
+  (`_RESOURCE_TYPE_RE`) **before** any filesystem access, then `resolve_part`
+  refuses absolute paths, `..`, Windows separators and NUL bytes with a typed
+  400, and re-checks containment; anything that is not a `.parquet` part under
+  `resources/` is a 400, a missing part a 404, and a decoy `.parquet` that is not
+  parquet a 422 (`probe_part` binds the schema with `LIMIT 0` — including the
+  `resourceType` predicate — before the stream starts). A client therefore
+  chooses *a type of a part*, never a path. Do not widen this to "any file
+  under the tree": `meta/keys.json` holds the write-key snapshot.
 
 ## Known Fragile Areas
 
@@ -251,22 +270,12 @@ Capabilities live in `fhir4ds/operations/capabilities/`
   over one connection each re-load once (the loader's delete-before-insert makes
   that idempotent). Do not move the cache to module scope: tests and the CLI
   rely on per-app isolation.
-- **The export worker reads through its own DuckDB cursor, outside
-  `run_locked`.** `ExportManager._cursor()` takes a second connection to the
-  same database (the lock is held only for creating and closing it), so a long
-  export never blocks a request — and a download never blocks anything, because
-  it streams a finished file from disk. Do not "simplify" this into the shared
-  connection: a multi-minute export would stall every other request.
-- **The kick-off is synchronous up to `thread.start()`.** A job is registered
-  before its worker runs, so the `Content-Location` the kick-off returns always
-  resolves; a status poll that arrives first sees `202` (or `200` for a
-  one-row dataset that finished instantly — the IG allows either).
-- **`X-Progress` text must stay under 100 characters** (export.html calls that
-  out explicitly). `ExportManager.progress` truncates; do not hand it a longer
-  string and assume it is fine.
-- **An expired job is deleted, not marked.** Both the status and the file URLs
-  answer `404` after `export_ttl_seconds`, which is what the IG's "capability
-  URL" wording requires; there is no `410` state to keep consistent.
+- **The NDJSON part route deliberately runs outside `run_locked`.** It opens its
+  own short-lived in-memory DuckDB connection (`read_parquet` needs no app
+  state), so streaming a part never holds the shared connection lock — a slow
+  client download must not stall every other request. Only the *bind* is
+  pre-checked; a corrupt data page mid-stream truncates the body (HTTP has no
+  way back to a status at that point).
 
 ## NOT A BUG Registry
 
@@ -295,34 +304,26 @@ Capabilities live in `fhir4ds/operations/capabilities/`
 - **The registry is not transactional with execution.** `CREATE OR REPLACE
   VIEW` materialization is idempotent, so re-running an operation is safe; a
   failed run may leave dependency views behind (the runner documents this).
-- **The export's `output` array omits a type that has no rows.** export.html
-  only says an `output` array is required and "If no resources are returned from
-  the kick-off request, the server SHOULD return an empty array"; a zero-row file
-  would advertise a download with nothing in it. `output: []` on an empty
-  dataset is the pinned shape.
-- **Tombstones are not exported.** A deleted resource has no representation in
-  Bulk Data output (the `deleted` array is for `_since` + `Bundle(type=
-  transaction)` files, which this server does not produce); the latest-wins view
-  already excludes them.
-- **A raw `+` in `?_outputFormat=application/fhir+ndjson` decodes as a space**
-  (application/x-www-form-urlencoded). `normalize_output_format` reads a space
-  back as `+` — a media type never contains one, and the `curl` spelling in the
-  IG's own examples is the raw form. `%2B` works untouched.
-- **`/$export` POST is open (no write key).** It starts a read-only job: it
-  writes no FHIR resource, and the files it produces are capability URLs, so a
-  key on the kick-off would protect nothing the URL does not already carry.
-- **`DELETE /$export-status/{id}` is open too.** Cancellation is part of the
-  job lifecycle the IG defines at the polling location (the alternative is a
-  client that can start an export but never stop one).
+- **`$bulk-publish` is a per-(type, part) feed, not a deduplicated snapshot.** A
+  part is an append-only log slice, so an updated resource can appear in two
+  parts (one entry per version) and a deleted one appears in none (tombstones
+  are skipped). That follows the one-entry-per-(type, part) decision, not a
+  defect.
+- **A manifest that cannot read one part still answers.** `part_resource_types`
+  skips an unreadable part with a WARNING instead of failing the whole feed:
+  advertising a URL that can only answer 422 helps no client, and the route
+  still refuses that part directly. The dataset-side index has no such problem —
+  it lists the parts by path.
+- **A tombstone-only part streams an empty body**, not `{}` and not a 404 — the
+  same NDJSON convention the operation formats use for zero rows.
 
 ## Validation
 
 ```bash
-python3 -m pytest fhir4ds/serve/tests -q          # 323 tests, ~240s (1 skipped)
-python3 -m pytest fhir4ds/serve/tests/test_export.py -q   # the Bulk Data `$export` contract
+python3 -m pytest fhir4ds/serve/tests -q          # 336 tests, ~200s (1 skipped)
 python3 -m pytest fhir4ds/cql/tests/unit -q       # the facade's own suite, unchanged
 python3 -m ruff check fhir4ds/serve fhir4ds/operations/capabilities/ fhir4ds/cli/
-python3 fhir4ds/serve/tests/container_smoke.py    # docker build + run + 27 probes
+python3 fhir4ds/serve/tests/container_smoke.py    # docker build + run + 24 probes
 FHIR4DS_HF_INTEGRATION=1 HF_TOKEN=... \
   python3 -m pytest fhir4ds/serve/tests/test_store_hf.py -q   # live Hub publish
 ```

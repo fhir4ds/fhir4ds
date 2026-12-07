@@ -105,11 +105,11 @@ def test_commit_without_rows_keeps_the_state(tmp_path):
 
 def test_staged_files_are_tracked_as_dirty(tmp_path):
     store = LocalDirStore(tmp_path)
-    store.stage_file("meta/keys.json", '{"__env__": "hash"}')
+    store.stage_file("$bulk-publish", '{"resourceType": "Parameters"}')
     store.stage_file("README.md", "# dataset")
 
-    assert store.dirty_paths() == {"meta/keys.json", "README.md"}
-    assert (tmp_path / "meta" / "keys.json").read_text() == '{"__env__": "hash"}'
+    assert store.dirty_paths() == {"$bulk-publish", "README.md"}
+    assert (tmp_path / "$bulk-publish").read_text() == '{"resourceType": "Parameters"}'
 
     store.clear_dirty()
     assert store.dirty_paths() == set()
