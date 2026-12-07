@@ -2482,8 +2482,10 @@ class QueryMixin:
             # through to the NAMESPACE-BLIND name lookup and then to the bare base type, so
             # `[BogusModel.Observation]` returned every Observation and
             # `[USQualityCore.ConditionProblemsHealthConcerns]` filtered on a QI-Core URL.
-            declared = getattr(self.context, "declared_models", None)
-            if declared is not None and _model_qualifier not in declared:
+            # The library whose code is being translated (the INCLUDED library
+            # while its body is inlined), never the caller's declarations.
+            declared = self.context.models_in_scope()
+            if _model_qualifier not in declared:
                 raise TranslationError(
                     f"Data model '{_model_qualifier}' in retrieve "
                     f"[{_model_qualifier}.{resource_type}] cannot be found: this library "
@@ -6536,9 +6538,17 @@ class QueryMixin:
                     # Check for MethodInvocation returning a list (e.g.,
                     # Alias.claimDiagnosis()) used as a query source.
                     # These need UNNEST so the outer WHERE applies per-element.
-                    _method_done = self._try_method_invocation_list_source(
-                        source_expr_node, source_alias, node, usage,
-                    )
+                    # FHIR4-116: an expanded function body is translated in ITS
+                    # library's scope, so its model-qualified retrieves are
+                    # checked against that library's `using` declarations.
+                    with self.context.inlined_library(
+                        self._library_of_function(
+                            getattr(source_expr_node, "method", None) or ""
+                        )
+                    ):
+                        _method_done = self._try_method_invocation_list_source(
+                            source_expr_node, source_alias, node, usage,
+                        )
                     if _method_done is not None:
                         return _method_done
 

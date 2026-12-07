@@ -34,6 +34,7 @@ case. The data is built so that each wrong lowering gives a different count:
 from __future__ import annotations
 
 import json
+import pathlib
 from contextlib import contextmanager
 
 import duckdb
@@ -133,6 +134,7 @@ def _counts(con, sql: str) -> list:
         (_HEADER, "[USQualityCore.MedicationRequest]"),
         (_HEADER, "[QICore.Condition]"),
     ],
+    ids=["bogus model", "registry-known, undeclared", "QICore, undeclared"],
 )
 def test_a_model_the_library_does_not_declare_is_an_error(header, retrieve):
     con = duckdb.connect()
@@ -150,6 +152,7 @@ def test_a_model_the_library_does_not_declare_is_an_error(header, retrieve):
         # the FHIR-qualified spelling keeps the existing typed unknown-type error
         ("[FHIR.NoSuchType]", "Unknown FHIR resource type 'NoSuchType'"),
     ],
+    ids=["profiled model, no such class", "FHIR-qualified, no such type"],
 )
 def test_a_class_missing_from_the_declared_model_is_an_error(retrieve, message):
     con = duckdb.connect()
@@ -228,7 +231,7 @@ _BASE_TYPES = [
 
 
 @pytest.mark.parametrize("engine", ["python", "c++"])
-@pytest.mark.parametrize(("retrieve", "expected"), _BASE_TYPES)
+@pytest.mark.parametrize(("retrieve", "expected"), _BASE_TYPES, ids=[c[0] for c in _BASE_TYPES])
 def test_a_base_type_in_the_declared_model_is_the_base_retrieve(engine, retrieve, expected):
     with _engine(engine) as con:
         sql = _sql_text(con, _HEADER_USQC, f"Count({retrieve})")
@@ -236,22 +239,99 @@ def test_a_base_type_in_the_declared_model_is_the_base_retrieve(engine, retrieve
         assert _counts(con, sql) == expected
 
 
-# --- the corpus guard: every model-qualified retrieve in the gated suites keeps resolving ----
+# --- a model-qualified retrieve inside an INCLUDED library's function ------------------------
 
-def _corpus_retrieves():
-    """(model, type) of every Retrieve with a model qualifier in the two gated DQM suites."""
+_HELPER = """library Helper116 version '1.0.0'
+using FHIR version '4.0.1'
+using USQualityCore version '6.0.0'
+include FHIRHelpers version '4.4.000' called FHIRHelpers
+context Patient
+
+define function SimpleObs():
+  [USQualityCore.SimpleObservation] O
+    return O.id
+"""
+
+_PARENT = """library Measure116 version '1.0.0'
+using FHIR version '4.0.1'
+include Helper116 version '1.0.0' called Helper
+context Patient
+
+define "R": Count(Helper.SimpleObs())
+"""
+
+
+def _included_helper_library(tmp_path) -> Any:
+    """A parent that declares only `using FHIR` and calls a helper's function."""
     import pathlib
 
     from fhir4ds.cql.parser import parse_cql
+    from fhir4ds.cql.tests.integration.helpers import make_cql_library_loader
+
+    (tmp_path / "Helper116.cql").write_text(_HELPER)
+    own = make_cql_library_loader(tmp_path)
+    standard = make_cql_library_loader(
+        pathlib.Path(__file__).resolve().parents[3] / "resources" / "cql"
+    )
+    return parse_cql(_PARENT), (
+        lambda alias, *args, **kwargs: own(alias) if alias == "Helper116" else standard(alias)
+    )
+
+
+def test_an_included_function_body_is_checked_against_its_own_librarys_models(tmp_path):
+    """CQL 1.5.3 Developer's Guide 3: "Data model references are not included from referenced
+    libraries" — a reference resolves in the library that WROTE it. The parent declares only
+    `using FHIR`; the helper declares `USQualityCore` and its body uses it. The call is valid
+    and translates.
+
+    Found by the code review of the first version, which checked every retrieve against the
+    INCLUDING library's declarations and rejected this.
+
+    NOT asserted: the answer. For this shape (a query-bodied function from an included
+    library, called inside an aggregate) the lowered SQL is not correlated to the patient —
+    on `dev` too, before this change — so a count here would pin that separate defect."""
+    from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
+    library, loader = _included_helper_library(tmp_path)
+    CQLToSQLTranslator(library_loader=loader).translate_library(library)  # must not raise
+
+
+def test_the_same_retrieve_written_in_the_caller_is_still_an_error(tmp_path):
+    """The control for the test above: the scope follows the CODE, not the call site."""
+    from fhir4ds.cql.parser import parse_cql
+    from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
+    library, _ = _included_helper_library(tmp_path)
+    library = parse_cql(_PARENT.replace('include Helper116 version \'1.0.0\' called Helper\n', "")
+                        .replace("Count(Helper.SimpleObs())", "Count([USQualityCore.SimpleObservation])"))
+    with pytest.raises(TranslationError, match="(?i)model.*cannot be found"):
+        CQLToSQLTranslator(library_loader=lambda *a, **k: None).translate_library(library)
+
+
+#: fixture files the parser rejects today; they are helpers or archived drafts, not measures.
+#: A NEW name here means the parser regressed on a file it used to read: look before adding.
+_UNPARSEABLE_FIXTURES = frozenset({"testE15Passing.cql", "TestContext.cql", "TestContext2.cql"})
+
+
+def _corpus_root() -> pathlib.Path:
+    # tests/data at the REPO root: integration -> duckdb -> cql -> fhir4ds -> <repo> -> tests
+    return pathlib.Path(__file__).resolve().parents[5] / "tests" / "data"
+
+
+def _corpus_retrieves(root: pathlib.Path) -> dict:
+    """{(using-declared models, model, type): sites} for every Retrieve with a model qualifier
+    in the two gated DQM suites, each file judged against ITS OWN `using` declarations."""
+    from fhir4ds.cql.errors import LexerError, ParseError
+    from fhir4ds.cql.parser import parse_cql
     from fhir4ds.cql.parser import ast_nodes as ast
 
-    root = pathlib.Path(__file__).resolve().parents[4] / "tests" / "data"
     found = {}
+    skipped = set()
 
     def walk(node, usings):
         if isinstance(node, ast.Retrieve) and getattr(node, "model", None):
-            found[(tuple(sorted(usings)), node.model, node.type)] = found.get(
-                (tuple(sorted(usings)), node.model, node.type), 0) + 1
+            key = (tuple(sorted(usings)), node.model, node.type)
+            found[key] = found.get(key, 0) + 1
         if isinstance(node, (list, tuple)):
             for child in node:
                 walk(child, usings)
@@ -264,23 +344,36 @@ def _corpus_retrieves():
             continue
         try:
             library = parse_cql(path.read_text(encoding="utf-8", errors="replace"))
-        except Exception:  # a helper file that is not a library on its own
+        except (LexerError, ParseError):
+            skipped.add(path.name)  # recorded, and bounded by the assertion below
             continue
         usings = {(u.alias or u.model.rsplit(".", 1)[-1]) for u in library.using}
         walk(library.statements, usings)
+    assert skipped == _UNPARSEABLE_FIXTURES, f"parser skipped: {sorted(skipped)}"
     return found
 
 
 def test_every_model_qualified_retrieve_in_the_gated_corpus_resolves_under_the_spec_rule():
-    """The fix raises on a model the library does not declare. No gated measure may hit that."""
+    """The fix raises on a model the library does not declare. No gated measure may hit that.
+
+    This guard was VACUOUS in its first version (it scanned a path that did not exist and
+    passed on an empty scan). It now fails when it finds nothing."""
+    from fhir4ds.cql.translator.expressions._query import _spec_resource_types
     from fhir4ds.cql.translator.translator import CQLToSQLTranslator
 
-    from fhir4ds.cql.translator.expressions._query import _spec_resource_types
+    root = _corpus_root()
+    if not root.is_dir():
+        pytest.skip("conformance fixture directories are not checked out")
+    found = _corpus_retrieves(root)
+    assert found, "no model-qualified retrieve found in the gated corpus"
+    assert {model for _, model, _ in found} <= {"FHIR", "System", "USCore", "USQualityCore"}, sorted(
+        {model for _, model, _ in found}
+    )
 
     registry = CQLToSQLTranslator()._context.profile_registry
     base_types = _spec_resource_types()
     problems = []
-    for (usings, model, rtype), sites in sorted(_corpus_retrieves().items()):
+    for (usings, model, rtype), sites in sorted(found.items()):
         if model in ("FHIR", "System"):
             continue
         if model not in usings:

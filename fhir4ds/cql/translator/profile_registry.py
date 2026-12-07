@@ -282,7 +282,7 @@ class ProfileRegistry:
         CMS144). Unqualified ``[MedicationRequest]`` keeps base-type
         semantics via resolve_named_profile.
         """
-        def _matches(_name: str, info: dict) -> bool:
+        def _matches(_name: str) -> bool:
             candidates = {_name}
             if _name.endswith("Profile"):
                 candidates.add(_name[: -len("Profile")])
@@ -293,10 +293,10 @@ class ProfileRegistry:
         # FHIR4-116: the model index first — a qualified name is resolved in its own
         # namespace, never through the flat name map (see `_model_profiles`).
         for (_namespace, _name), info in self._model_profiles.items():
-            if _namespace == model_qualifier and _matches(_name, info):
+            if _namespace == model_qualifier and _matches(_name):
                 return (info["base_type"], info.get("url"))
         for _name, info in self._named_profiles.items():
-            if info.get("namespace") == model_qualifier and _matches(_name, info):
+            if info.get("namespace") == model_qualifier and _matches(_name):
                 return (info["base_type"], info.get("url"))
         return None
 
