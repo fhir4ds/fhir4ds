@@ -600,6 +600,25 @@ def apply_bundle(request: Request, body: Any | None = Body(default=None)) -> Res
     )
 
 
+def _client_base_url(request: Request) -> str:
+    """The base URL a *client* should use, honouring a TLS-terminating proxy.
+
+    Behind a proxy the ASGI scope says ``http`` even though the client is on
+    ``https``, so a manifest built from ``request.base_url`` advertises URLs the
+    proxy then 301s — a browser on an https page refuses them as mixed content.
+    The proxy's own ``X-Forwarded-*`` headers carry the truth. Only the reply's
+    own URLs are affected, so a spoofed header can change nothing but the
+    manifest the requester already asked for.
+    """
+    def first(name: str) -> str:
+        raw = request.headers.get(name) or ""
+        return raw.split(",")[0].strip()
+
+    scheme = first("x-forwarded-proto") or request.url.scheme
+    host = first("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{scheme}://{host}".rstrip("/")
+
+
 @router.get("/$bulk-publish", summary="Bulk publish manifest")
 def bulk_publish_manifest(request: Request) -> Response:
     """The live feed's index: one ``output`` entry per published part.
@@ -613,7 +632,7 @@ def bulk_publish_manifest(request: Request) -> Response:
     flusher = context.flusher
     if flusher is None:
         raise unprocessable("This server has no publish store configured")
-    manifest = flusher.manifest(str(request.base_url).rstrip("/"))
+    manifest = flusher.manifest(_client_base_url(request))
     return Response(
         content=json.dumps(manifest, ensure_ascii=False),
         media_type="application/json",

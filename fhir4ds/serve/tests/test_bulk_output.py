@@ -435,3 +435,33 @@ def test_part_route_absent_without_a_publish_store(app_connection, tmp_path):
         # (not a stack trace), which is how $bulk-publish already behaves.
         assert refused.status_code == 404, refused.text
         assert refused.json()["resourceType"] == "OperationOutcome"
+
+
+def test_live_manifest_honours_the_proxy_scheme(client, publish_dir):
+    """Behind a TLS-terminating proxy the ASGI scheme is http.
+
+    A manifest advertising ``http://`` URLs gets 301'd (and is mixed content on
+    an https page), so the route must build them from the proxy's own headers.
+    """
+    client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
+    client.post("/admin/flush")
+
+    manifest = client.get(
+        "/$bulk-publish",
+        headers={
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "fhir4ds-bulk-publish-demo-server.hf.space",
+        },
+    ).json()
+
+    urls = [entry["url"] for entry in manifest["output"]]
+    assert urls, "the flush must publish at least one part"
+    assert all(
+        url.startswith(
+            "https://fhir4ds-bulk-publish-demo-server.hf.space/$bulk-publish-output/"
+        )
+        for url in urls
+    )
+    assert manifest["request"]["url"] == (
+        "https://fhir4ds-bulk-publish-demo-server.hf.space/$bulk-publish"
+    )
