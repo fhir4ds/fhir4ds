@@ -25,7 +25,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 # curl exists only for HEALTHCHECK: the slim base ships no reliable HTTP client.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl \
+    && apt-get install -y --no-install-recommends curl git \
     && rm -rf /var/lib/apt/lists/*
 
 # duckdb pinned to a single ABI so the bundled C++ extension load is
@@ -33,8 +33,13 @@ RUN apt-get update \
 # the image is python:3.11-slim, so pin 2.0.0 (the .duckdb2_extension bundle ships
 # in the wheel and loads automatically).
 ARG DUCKDB_VERSION=2.0.0
+# TEMPORARY (until 0.0.29 ships on PyPI): $bulk-publish must serve NDJSON from
+# the server so a client needs no Hugging Face token. That fix lives on
+# `fix/serve-bulk-publish-ndjson`; installing it from the commit keeps the feed
+# usable today. Revert to "fhir4ds-v2[serve,hf]==0.0.29" when that release lands.
+ARG FHIR4DS_REF=e652015b2e7e3b7b923ef6dc0e21604aa7c85c71
 RUN python -m pip install --no-cache-dir \
-        "fhir4ds-v2[serve,hf]==0.0.28" \
+        "fhir4ds-v2[serve,hf] @ git+https://github.com/fhir4ds/fhir4ds@${FHIR4DS_REF}" \
         "duckdb==${DUCKDB_VERSION}"
 # Hugging Face runs the container as UID 1000; create it before any COPY so
 # the application files are owned by the runtime user.
