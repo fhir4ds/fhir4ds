@@ -150,7 +150,6 @@ def test_a_single_valued_navigation_define_is_typed_by_its_element(path, cql_typ
     "path",
     [
         "maritalStatus",  # single-valued but a complex type: no established spelling
-        "deceased",  # choice
         "contact",  # backbone, unresolvable by argument typing here
         "name",  # multi-valued
         "name.given",  # multi-valued
@@ -168,6 +167,16 @@ def test_everything_else_keeps_its_filing(path):
         assert d.cql_type == "List<HumanName>"
     else:
         assert d.cql_type == "List<Any>"
+
+
+def test_a_single_valued_choice_is_a_scalar_choice():
+    """WP-24 first half supersedes this file's original `deceased` control: a single-valued
+    CHOICE is the scalar it holds, typed as the choice (see
+    ``test_wp24_choice_navigation_define.py``)."""
+    meta = _metadata(CQLToSQLTranslator(), "deceased", "false")
+    assert meta["D"].cql_type == "Choice<Boolean, DateTime>"
+    assert meta["D"].stores_list_value is False
+    assert meta["D"].has_resource is False
 
 
 def test_a_missing_element_is_null_for_both_spellings():

@@ -3333,11 +3333,16 @@ class OperatorsMixin:
         return str(getattr(cql_type, "name", None) or cql_type)
 
     def _navigation_holds_one_element(self, body: Property) -> bool:
-        """Whether the FHIR schema gives this navigation at most ONE element (``Patient.gender``)."""
-        from ...translator.argument_types import argument_type
-        from ...translator.overload import NamedType
+        """Whether the FHIR schema gives this navigation at most ONE element (``Patient.gender``).
 
-        return isinstance(argument_type(self.context, body), NamedType)
+        A single-valued CHOICE (``Patient.deceased``: Boolean or DateTime) is one value too
+        (WP-24): a reference to a define of it is the navigation it names, so ``"D" is
+        Boolean`` and ``"D" as Boolean`` lower exactly as the inline spelling does.
+        """
+        from ...translator.argument_types import argument_type
+        from ...translator.overload import ChoiceType, NamedType
+
+        return isinstance(argument_type(self.context, body), (NamedType, ChoiceType))
 
     def _as_scalar_navigation(self, node: Any) -> Any:
         """A define reference whose navigation holds at most ONE element, as that navigation.

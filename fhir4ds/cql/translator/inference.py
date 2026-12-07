@@ -1510,17 +1510,34 @@ class InferenceMixin:
         if not isinstance(ast_node, _NavProperty):
             return None
         from .argument_types import argument_type
-        from .overload import NamedType
+        from .overload import ChoiceType, NamedType
+
+        def _primitive(name: str) -> str | None:
+            # FHIR primitives are lower-case (`code`, `boolean`, `date`); complex types are
+            # CamelCase (`CodeableConcept`). Only a primitive has a plain CQL scalar spelling.
+            if not name or not name[0].islower() or "/" in name:
+                return None
+            return FHIR_TYPE_TO_CQL_TYPE.get(name)
 
         cql_type = argument_type(self._context, ast_node)
+        if isinstance(cql_type, ChoiceType):
+            # WP-24 (first half): a CHOICE element is still ONE value when the path is
+            # single-valued (`Patient.deceased` is 0..1). Its element type is the choice
+            # itself; filed `List<Any>` every scalar consumer read a one-element list and
+            # answered silently wrong (`"D" is Boolean` was False for a patient whose
+            # deceasedBoolean is true).
+            choices = []
+            for choice in cql_type.choices:
+                if not isinstance(choice, NamedType) or choice.namespace != "FHIR":
+                    return None
+                rendered = _primitive(choice.name or "")
+                if rendered is None:
+                    return None
+                choices.append(rendered)
+            return f"Choice<{', '.join(choices)}>" if choices else None
         if not isinstance(cql_type, NamedType) or cql_type.namespace != "FHIR":
             return None
-        name = cql_type.name or ""
-        # FHIR primitives are lower-case (`code`, `boolean`, `date`); complex types are
-        # CamelCase (`CodeableConcept`). Only a primitive has a plain CQL scalar spelling.
-        if not name or not name[0].islower() or "/" in name:
-            return None
-        return FHIR_TYPE_TO_CQL_TYPE.get(name)
+        return _primitive(cql_type.name or "")
 
     def _single_element_cql_type(self, ast_node: Any) -> Optional[str]:
         """CQL type of an expression that selects ONE element (FHIR4-91), or ``None``.

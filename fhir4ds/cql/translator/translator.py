@@ -2569,7 +2569,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             })
             value_column = "resource" if has_resource else "value"
             if shape in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN) and cql_type not in _CQL_PRIMITIVE_TYPES:
-                if not cql_type.startswith("List<") and not cql_type.startswith("Interval<"):
+                if not cql_type.startswith(("List<", "Interval<", "Choice<")):
+                    # `Choice<...>` (WP-24) is a scalar whose element type is a choice,
+                    # not a resource.
                     value_column = "resource"
                     has_resource = True
 

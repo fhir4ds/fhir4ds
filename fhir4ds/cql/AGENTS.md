@@ -8821,6 +8821,24 @@ spellings agree per patient, value and SQL type, at every operand position
 (`test_wp49_single_valued_navigation.py`, three patients). Evidence: 121-measure digest 0 changed
 (population columns), DQM 47/47 + 74/74.
 
+**A single-valued CHOICE navigation define (WP-24, first half, 2026-12-06).** `define "D": Patient.deceased`
+(0..1, Boolean or DateTime) was filed `List<Any>` / stored list, and every scalar consumer read a
+one-element list — SILENTLY, not a binder error as the card says: `"D" is Boolean` was False for a
+patient with `deceasedBoolean = true`, `exists {"D"}` True with no value, `Count({"D"})` 1 for
+everyone; 11 of 13 operand positions wrong. DOCTRINE: cardinality (list vs scalar) and element type
+are separate questions — the schema knew the path was single-valued all along. Two extensions of
+existing rules: (1) `_navigation_scalar_cql_type` (the WP-49 rule) also answers for a `ChoiceType`
+whose choices are all FHIR primitives -> `Choice<Boolean, DateTime>`, scalar extraction, not a stored
+list; `Choice<...>` is excluded from the "not a primitive => holds a resource" filing. (2)
+`_navigation_holds_one_element` (FHIR4-105) accepts a single-valued choice, so a reference to the
+define IS the navigation at `is` / `as` and the other operand positions — without it `"D" as Boolean`
+was FOLDED to a literal NULL at translation (static mismatch Choice vs Boolean) and `"D" is Boolean`
+tested `typeof(VARCHAR) = 'BOOLEAN'`. Referee: `test_wp24_choice_navigation_define.py` (13 positions,
+define == inline by value and SQL type, four patients, both engines). STILL OPEN (second half): a
+chain whose root is not a FHIR type name (`First([Patient]).name.family`) — the typing answers nothing
+for the root, and the FHIR4-81 escape hatch is pinned to depend on it staying `List<Any>`.
+Evidence: 121-measure digest 0 changed, DQM 47/47 + 74/74, answer digests unchanged.
+
 **Aggregates over an INLINE query argument (WP-50, formerly FHIR4-131, 2026-12-05).**
 `Min(([Observation] O return O.valueQuantity.value))` stayed lexicographic on text after FHIR4-126
 fixed the define spelling: `_static_list_element_types` answered None for a Query whose return
