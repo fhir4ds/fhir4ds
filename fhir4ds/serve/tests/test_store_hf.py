@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import types
 import urllib.request
 import uuid
@@ -169,7 +170,6 @@ def test_publish_100_observations_then_reput_one(tmp_path):
             publish_dir=str(tmp_path / "cache"),
             publish_backend="hf",
             publish_repository=REPO,
-            publisher="fhir4ds-serve",
             flush_autostart=False,
         )
     )
@@ -230,24 +230,28 @@ def test_publish_100_observations_then_reput_one(tmp_path):
     finally:
         con.close()
 
-    # The manifest is public: no auth, plain fetch.
-    manifest_url = f"https://huggingface.co/datasets/{REPO}/resolve/main/$bulk-publish"
-    with urllib.request.urlopen(manifest_url, timeout=60) as response:
-        manifest = json.loads(response.read().decode("utf-8"))
-    assert manifest["request"]["method"] == "GET"
-    assert any("resources/" in entry["url"] for entry in manifest["output"])
+    # The dataset is durability, not an API: the parts and the README are
+    # published, and no manifest file is written into the tree.
+    for relative in ("README.md", "meta/state.json"):
+        url = f"https://huggingface.co/datasets/{REPO}/resolve/main/{relative}"
+        with urllib.request.urlopen(url, timeout=60) as response:
+            assert response.status == 200
 
-    live = client.get("/$bulk-publish").json()
-    assert live["output"] and all(
-        entry["url"].startswith("http://testserver/$bulk-publish-output/resources/")
-        for entry in live["output"]
-    )
-    # The dataset's own manifest keeps the Hub URLs (it must work with no server).
-    assert all(
-        entry["url"].startswith(f"https://huggingface.co/datasets/{REPO}/resolve/main/")
-        for entry in manifest["output"]
-    )
-    # And the live URLs serve the rows with no token: the whole point.
-    first = client.get(live["output"][0]["url"].split("testserver", 1)[1])
+    # The export is generated on demand from the live table, and its files are
+    # capability URLs that need no token.
+    kickoff = client.get("/$export?_type=Observation")
+    assert kickoff.status_code == 202, kickoff.text
+    status_url = kickoff.headers["content-location"].split("testserver", 1)[1]
+    for _ in range(600):
+        status = client.get(status_url)
+        if status.status_code != 202:
+            break
+        time.sleep(0.05)
+    body = status.json()
+    assert status.status_code == 200, status.text
+    assert body["requiresAccessToken"] is False
+    assert [entry["type"] for entry in body["output"]] == ["Observation"]
+    assert body["output"][0]["count"] >= 100
+    first = client.get(body["output"][0]["url"].split("testserver", 1)[1])
     assert first.status_code == 200, first.text
-    assert first.headers["content-type"].startswith("application/x-ndjson")
+    assert first.headers["content-type"] == "application/fhir+ndjson"

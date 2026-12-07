@@ -65,9 +65,9 @@ class ServeConfig:
         publish_backend: ``"local"`` (a directory, no token) or ``"hf"`` (the
             ``[hf]`` extra publishing to ``publish_repository``).
         publish_repository: ``owner/name`` of the dataset repository for the
-            ``hf`` backend; also the repository the ``$bulk-publish`` manifest
-            points its URLs at.
-        publisher: Publisher identity written to ``publishers/<name>/``.
+            ``hf`` backend.
+        export_ttl_seconds: How long a finished Bulk Data export stays
+            downloadable (the ``Expires`` header and the 404 afterwards).
         flush_interval_seconds: Background flush cadence.
         flush_batch_size: Rows per background flush (``/admin/flush`` takes all).
         flush_autostart: Start the background flush thread (tests turn it off).
@@ -88,7 +88,7 @@ class ServeConfig:
     publish_dir: str | None = None
     publish_backend: str = "local"
     publish_repository: str | None = None
-    publisher: str = "fhir4ds-serve"
+    export_ttl_seconds: float = 3600.0
     flush_interval_seconds: float = 30.0
     flush_batch_size: int = 50
     flush_autostart: bool = True
@@ -140,8 +140,12 @@ class ServeConfig:
             not isinstance(self.publish_dir, str) or not self.publish_dir
         ):
             raise ValueError("publish_dir must be a non-empty string or None")
-        if not isinstance(self.publisher, str) or not self.publisher.strip():
-            raise ValueError("publisher must be a non-empty string")
+        if (
+            not isinstance(self.export_ttl_seconds, (int, float))
+            or isinstance(self.export_ttl_seconds, bool)
+            or self.export_ttl_seconds <= 0
+        ):
+            raise ValueError("export_ttl_seconds must be a positive number")
         if self.flush_interval_seconds < 0:
             raise ValueError("flush_interval_seconds must be >= 0")
         if self.flush_batch_size < 1:
@@ -225,6 +229,8 @@ class ServeContext:
     #: Phase-3 write surface (None when writes are disabled).
     writer: Any = None
     flusher: Any = None
+    #: FHIR Bulk Data export jobs (always present; see export.py).
+    exports: Any = None
 
     #: API-key registry (set by create_app; None until then).
     keys: Any = None

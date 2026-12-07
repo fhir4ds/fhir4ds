@@ -542,38 +542,22 @@ def test_upload_failure_does_not_double_publish(tmp_path):
     assert manager.last_error is None
 
 
-def test_bulk_publish_manifest_lists_the_published_part(client, publish_dir):
-    """The live manifest advertises this server's own NDJSON route.
+def test_a_flush_publishes_parts_and_readme_but_no_manifest(client, publish_dir):
+    """The dataset is durability, not an API.
 
-    It used to advertise ``file://`` (local store) or Hub ``resolve`` URLs; both
-    are unusable as a live feed (the Hub dataset is private, and the parts are
-    parquet), so the live variant now points at ``$bulk-publish-output``. The
-    manifest *file* in the dataset keeps the Hub/file form — see
-    ``test_bulk_output.py`` for that half.
+    Every flush appends a part, rewrites the README that describes it and the
+    writer state. There is no manifest file: the Bulk Data manifest belongs to
+    an export job (``GET /$export`` -> status), not to the tree.
     """
     client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
     client.post("/admin/flush")
 
-    manifest = client.get("/$bulk-publish").json()
-
-    assert manifest["request"]["method"] == "GET"
-    assert manifest["output"], "a flushed part must be advertised"
-    entry = manifest["output"][0]
-    assert entry["type"] == "resources"
-    url = entry["url"]
-    assert url.startswith("http://testserver/$bulk-publish-output/")
-    # Opaque: the URL names neither the storage layout nor the parquet format.
-    assert url.endswith(".ndjson") and "parquet" not in url
-    # The advertised URL is directly fetchable and yields the resource back.
-    path = url.split("testserver", 1)[1]
-    response = client.get(path)
-    assert response.status_code == 200, response.text
-    assert [json.loads(line)["id"] for line in response.text.splitlines()] == ["p1"]
-
-    # The manifest is also a file in the dataset, so it works with the server down.
-    assert (publish_dir / "$bulk-publish").exists()
-    assert (publish_dir / "publishers" / "fhir4ds-serve" / "$bulk-publish").exists()
-    assert (publish_dir / "README.md").exists()
+    parts = sorted((publish_dir / "resources").rglob("part-*.parquet"))
+    assert parts, "a flush publishes one part"
+    assert (publish_dir / "README.md").is_file()
+    assert (publish_dir / "meta" / "state.json").is_file()
+    assert not (publish_dir / "$bulk-publish").exists()
+    assert not (publish_dir / "publishers").exists()
 
 
 def test_dataset_carries_served_definitions(client, publish_dir, connection, store):

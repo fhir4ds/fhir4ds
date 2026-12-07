@@ -20,11 +20,12 @@ publishing every write to the private dataset
 | SQL-on-FHIR `$sqlquery-run` | `/Library/{id}/$sqlquery-run`, `/Library/$sqlquery-run` |
 | ViewDefinition `$run` | `/ViewDefinition/{id}/$run` |
 | FHIR writes | `POST /{type}`, `PUT`, `DELETE`, `GET`, `_history`, `POST /Bundle` |
-| Publish | flush every 30 s / 50 rows; `POST /admin/flush`; `GET /$bulk-publish` |
+| Publish | flush every 30 s / 50 rows; `POST /admin/flush` |
+| Bulk Data export | `GET\|POST /$export` → `/$export-status/{id}` → `/export/{id}/{type}.ndjson` |
 
 ## What is seeded
 
-* **Resources** — the SMART Scheduling Links `$bulk-publish` example set
+* **Resources** — the SMART Scheduling Links example set
   (`data/smart/`): Location, Device, Schedule, PractitionerRole and ~11.5k Slot
   resources, loaded at boot via `--resources` (skip-if-present).
 * **Definitions** — the IG example Libraries and their ViewDefinitions

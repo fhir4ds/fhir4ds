@@ -33,10 +33,11 @@ RUN apt-get update \
 # the image is python:3.11-slim, so pin 2.0.0 (the .duckdb2_extension bundle ships
 # in the wheel and loads automatically).
 ARG DUCKDB_VERSION=2.0.0
-# TEMPORARY (until 0.0.29 ships on PyPI): $bulk-publish must serve NDJSON from
-# the server so a client needs no Hugging Face token. That fix lives on
-# `fix/serve-bulk-publish-ndjson`; installing it from the commit keeps the feed
-# usable today. Revert to "fhir4ds-v2[serve,hf]==0.0.29" when that release lands.
+# TEMPORARY (until 0.0.29 ships on PyPI): the server must serve FHIR Bulk Data
+# `$export` NDJSON (capability URLs, no token) instead of the removed
+# `$bulk-publish` feed. That work lives on `fix/serve-bulk-publish-ndjson`;
+# installing it from the commit keeps the deployment current. Revert to
+# "fhir4ds-v2[serve,hf]==0.0.29" when that release lands.
 ARG FHIR4DS_REF=c46afa46660
 RUN python -m pip install --no-cache-dir \
         "fhir4ds-v2[serve,hf] @ git+https://github.com/fhir4ds/fhir4ds@${FHIR4DS_REF}" \

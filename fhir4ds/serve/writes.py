@@ -24,12 +24,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import APIRouter, Body, Request
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import Response
 
-from . import bulk_publish, search, versioning
+from . import dataset, search, versioning
 from .config import context_for
 from .errors import Issue, ServeError, bad_request, not_found, unprocessable, unsupported
-from .formats import CONTENT_TYPES
 from .parameters import decode_json_body
 from .resources import paging_links, search_controls, searchset_bundle
 
@@ -222,7 +221,7 @@ class ResourceWriter:
                 "patient_ref": versioning.extract_patient_ref(stored),
                 "_seq": seq,
                 "_deleted": deleted,
-                "_ingested_at": bulk_publish.utc_timestamp(),
+                "_ingested_at": dataset.utc_timestamp(),
             },
         )
 
@@ -457,7 +456,7 @@ def _with_meta(resource: dict, seq: int) -> dict:
     stored = dict(resource)
     meta = dict(stored.get("meta") or {})
     meta["versionId"] = str(seq)
-    meta["lastUpdated"] = bulk_publish.utc_timestamp()
+    meta["lastUpdated"] = dataset.utc_timestamp()
     stored["meta"] = meta
     return stored
 
@@ -600,74 +599,6 @@ def apply_bundle(request: Request, body: Any | None = Body(default=None)) -> Res
     )
 
 
-def _client_base_url(request: Request) -> str:
-    """The base URL a *client* should use, honouring a TLS-terminating proxy.
-
-    Behind a proxy the ASGI scope says ``http`` even though the client is on
-    ``https``, so a manifest built from ``request.base_url`` advertises URLs the
-    proxy then 301s — a browser on an https page refuses them as mixed content.
-    The proxy's own ``X-Forwarded-*`` headers carry the truth. Only the reply's
-    own URLs are affected, so a spoofed header can change nothing but the
-    manifest the requester already asked for.
-    """
-    def first(name: str) -> str:
-        raw = request.headers.get(name) or ""
-        return raw.split(",")[0].strip()
-
-    scheme = first("x-forwarded-proto") or request.url.scheme
-    host = first("x-forwarded-host") or request.headers.get("host") or request.url.netloc
-    return f"{scheme}://{host}".rstrip("/")
-
-
-@router.get("/$bulk-publish", summary="Bulk publish manifest")
-def bulk_publish_manifest(request: Request) -> Response:
-    """The live feed's index: one ``output`` entry per published part.
-
-    Every ``output[].url`` points back at this server's
-    ``$bulk-publish-output`` route, which needs no key and no Hugging Face
-    token. The manifest committed *into* the dataset keeps the Hub URLs
-    instead — it is the copy that has to work with this server down.
-    """
-    context = context_for(request)
-    flusher = context.flusher
-    if flusher is None:
-        raise unprocessable("This server has no publish store configured")
-    manifest = flusher.manifest(_client_base_url(request))
-    return Response(
-        content=json.dumps(manifest, ensure_ascii=False),
-        media_type="application/json",
-    )
-
-
-@router.get(
-    f"{bulk_publish.OUTPUT_ROUTE_PREFIX}/{{token}}.ndjson",
-    summary="Stream one published part as NDJSON",
-)
-def bulk_publish_output(token: str, request: Request) -> Response:
-    """Stream a published parquet part as NDJSON, one resource per line.
-
-    Public like ``$bulk-publish`` itself: a Bulk Data client fetches the URLs
-    the live manifest advertises with no credentials. Only
-    ``resources/**/*.parquet`` under the publish store's local snapshot is
-    reachable (see :func:`fhir4ds.serve.bulk_publish.resolve_part`); traversal,
-    absolute paths, missing parts and files that are not parquet each answer a
-    typed ``OperationOutcome``.
-    """
-    context = context_for(request)
-    flusher = context.flusher
-    if flusher is None:
-        raise unprocessable("This server has no publish store configured")
-    part_path = bulk_publish.part_path_from_token(token)
-    part = bulk_publish.resolve_part(flusher.snapshot_root, part_path)
-    # Both checks run before the response starts, so a bad part is a status
-    # code rather than a truncated body.
-    bulk_publish.probe_part(part)
-    return StreamingResponse(
-        bulk_publish.iter_part_ndjson(part),
-        media_type=CONTENT_TYPES["ndjson"],
-    )
-
-
 @router.post("/admin/key", summary="Manage write keys (admin tier)")
 def manage_keys(request: Request, body: Any | None = Body(default=None)) -> Response:
     """Add or revoke a labeled write key. Admin key required (guard-enforced).
@@ -740,11 +671,30 @@ def force_flush(request: Request) -> Response:
     return Response(content=json.dumps(payload), media_type="application/json")
 
 
+#: An operation name: `$`-prefixed by FHIR grammar. No resource type starts
+#: with `$`, so a generic route that sees one was asked for an operation this
+#: server does not implement.
+def _reject_operation_path(resource_type: str) -> None:
+    """404 an operation-shaped segment on a generic resource route.
+
+    Without this a removed or misspelled operation falls into the generic
+    routes and answers "unknown resource type" (400) or, worse, looks like a
+    search. A client branching on status expects 404 for an operation this
+    server does not have.
+    """
+    if resource_type.startswith("$"):
+        raise not_found(
+            f"Operation {resource_type!r} is not implemented by this server",
+            expression=["operation"],
+        )
+
+
 @router.post("/{resource_type}", status_code=201, summary="Create a resource")
 def create_resource(
     resource_type: str, request: Request, body: Any | None = Body(default=None)
 ) -> Response:
     """Create a resource; the server assigns an id when the body omits one."""
+    _reject_operation_path(resource_type)
     require_json_content_type(request)
     reject_registry_owned(resource_type)
     resource = _decode(request, body)
@@ -806,6 +756,7 @@ def create_resource(
 
 @router.get("/{resource_type}", summary="Search resources by type")
 def search_resources(resource_type: str, request: Request) -> Response:
+    _reject_operation_path(resource_type)
     """Search the latest-wins view. Unsupported parameters are a 400."""
     context = context_for(request)
     query = search.parse_search(resource_type, request.query_params)
@@ -844,6 +795,7 @@ def conditional_update(
     resource_type: str, request: Request, body: Any | None = Body(default=None)
 ) -> Response:
     """``PUT /{type}?<filter>``: zero matches create, one updates, many are 412."""
+    _reject_operation_path(resource_type)
     require_json_content_type(request)
     reject_registry_owned(resource_type)
     query = _conditional_query(request, resource_type, None)
@@ -887,6 +839,7 @@ def conditional_update(
 
 @router.get("/{resource_type}/{resource_id}", summary="Read a resource version")
 def read_resource(resource_type: str, resource_id: str, request: Request) -> Response:
+    _reject_operation_path(resource_type)
     context = context_for(request)
     resource = context.run_locked(context.writer.read, resource_type, resource_id)
     seq = int(resource.get("meta", {}).get("versionId", 0))
@@ -905,6 +858,7 @@ def update_resource(
     body: Any | None = Body(default=None),
 ) -> Response:
     """Create-or-update, honouring ``If-Match`` (a mismatch is 412)."""
+    _reject_operation_path(resource_type)
     require_json_content_type(request)
     reject_registry_owned(resource_type)
     resource = _decode(request, body)
@@ -924,6 +878,7 @@ def update_resource(
 
 @router.delete("/{resource_type}/{resource_id}", status_code=204, summary="Delete a resource")
 def delete_resource(resource_type: str, resource_id: str, request: Request) -> Response:
+    _reject_operation_path(resource_type)
     """Tombstone: gone from reads, still visible in ``_history``.
 
     No Content-Type is required: DELETE carries no body, so a plain
@@ -941,6 +896,7 @@ def delete_resource(resource_type: str, resource_id: str, request: Request) -> R
 
 @router.get("/{resource_type}/{resource_id}/_history", summary="Resource version history")
 def resource_history(resource_type: str, resource_id: str, request: Request) -> Response:
+    _reject_operation_path(resource_type)
     """A ``history`` Bundle over every version, newest first."""
     context = context_for(request)
     rows = context.run_locked(context.writer.history, resource_type, resource_id)
@@ -972,6 +928,7 @@ def read_version(
     resource_type: str, resource_id: str, version_id: str, request: Request
 ) -> Response:
     """vread: one specific version of a resource."""
+    _reject_operation_path(resource_type)
     if not version_id.isdigit():
         raise bad_request(
             f"Version id {version_id!r} must be an integer", expression=["version_id"]

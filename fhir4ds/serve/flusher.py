@@ -19,10 +19,9 @@ import logging
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-from . import bulk_publish
+from . import dataset
 from .store import PublishStore
 
 logger = logging.getLogger(__name__)
@@ -48,9 +47,6 @@ class FlushManager:
         *,
         interval: float = 30.0,
         batch_size: int = 50,
-        publisher: str = bulk_publish.DEFAULT_PUBLISHER,
-        repository: str | None = None,
-        request_url: str = "/$bulk-publish",
         definition_provider: Callable[[], Iterable[dict]] | None = None,
         key_provider: Callable[[], dict[str, str]] | None = None,
         autostart: bool = True,
@@ -58,9 +54,6 @@ class FlushManager:
         self._store = store
         self._interval = max(0.0, float(interval))
         self._batch_size = max(1, int(batch_size))
-        self._publisher = publisher
-        self._repository = repository
-        self._request_url = request_url
         self._definition_provider = definition_provider
         self._key_provider = key_provider
 
@@ -143,7 +136,7 @@ class FlushManager:
             return FlushResult(self._store.revision(), 0)
 
         self.last_commit = revision
-        self.last_commit_at = bulk_publish.utc_timestamp()
+        self.last_commit_at = dataset.utc_timestamp()
         self.last_error = None
         return FlushResult(revision, len(rows))
 
@@ -158,7 +151,7 @@ class FlushManager:
             logger.warning("publish retry failed: %s", exc)
             return FlushResult(self._store.revision(), 0)
         self.last_commit = revision
-        self.last_commit_at = bulk_publish.utc_timestamp()
+        self.last_commit_at = dataset.utc_timestamp()
         self.last_error = None
         return FlushResult(revision, 0)
 
@@ -185,9 +178,9 @@ class FlushManager:
         logger.warning("flush failed, %d row(s) kept: %s", len(rows), exc)
 
     def _generated_files(self) -> dict[str, str]:
-        """Non-row files of the next commit: manifests, definitions, keys."""
+        """Non-row files of the next commit: served definitions, writer state."""
         definitions = (
-            bulk_publish.definition_files(self._definition_provider())
+            dataset.definition_files(self._definition_provider())
             if self._definition_provider is not None
             else {}
         )
@@ -206,39 +199,9 @@ class FlushManager:
 
     def _publish(self, rows: list[dict[str, Any]]) -> str:
         self._store.append(rows)
-        highest = max(int(row["_seq"]) for row in rows)
-        files = bulk_publish.dataset_files(
-            repository=self._repository,
-            root=self._store.snapshot(),
-            publisher=self._publisher,
-            request_url=self._request_url,
-            pending_part=bulk_publish.plan_part_path(highest),
-            definitions=self._generated_files(),
-        )
+        files = dataset.dataset_files(definitions=self._generated_files())
         for relative_path, text in files.items():
             self._store.stage_file(relative_path, text)
         return self._store.commit()
-
-    # -- manifests -------------------------------------------------------
-
-    @property
-    def snapshot_root(self) -> Path:
-        """Local directory holding the published tree (where the parts live)."""
-        return Path(self._store.snapshot())
-
-    def manifest(self, base_url: str) -> dict[str, Any]:
-        """Live ``$bulk-publish`` document for the store's current tree.
-
-        The live variant advertises this server's ``$bulk-publish-output``
-        NDJSON route, not the Hub ``resolve`` URLs the dataset manifest keeps —
-        see :mod:`fhir4ds.serve.bulk_publish`.
-        """
-        return bulk_publish.build_manifest(
-            repository=self._repository,
-            root=self._store.snapshot(),
-            request_url=f"{base_url}/$bulk-publish",
-            output_base_url=base_url,
-        )
-
 
 __all__ = ["FlushManager", "FlushResult"]

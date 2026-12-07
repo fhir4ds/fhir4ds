@@ -83,11 +83,6 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         help="owner/name of the dataset repository for --publish-backend hf",
     )
     parser.add_argument(
-        "--publisher",
-        default="fhir4ds-serve",
-        help="Publisher identity written under publishers/<name>/ (default: fhir4ds-serve)",
-    )
-    parser.add_argument(
         "--resources",
         metavar="PATH",
         help="FHIR data to load before serving: a Bundle/NDJSON file or a "
@@ -154,7 +149,6 @@ def build_config(args: argparse.Namespace) -> ServeConfig:
         publish_dir=args.publish_dir,
         publish_backend=args.publish_backend,
         publish_repository=args.publish_repository,
-        publisher=args.publisher,
         admin_key=args.admin_key,
         write_key=args.write_key,
         key_store=args.key_store,
