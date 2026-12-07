@@ -8984,6 +8984,54 @@ files were ported, and 11 of their 56 cases failed on the epic's tree:
    position (`from "Fam" union …`) already worked and is a control in the referee.
 Referee: the three ported files, 56 cases on both engines, per patient with the patients
 deliberately disjoint (a value p1 never has for p2; a row the `where` filters out for p4).
+
+**The PR #60 follow-up broke four shapes; all four were decided by LOWERED SQL SHAPE (code review
+2026-12-07, fixed on `dev`).** Three went from a correct answer or a loud error to a wrong answer:
+1. a set-operation source of OBJECT elements with a `where` on a property
+   (`from (Patient.name union Patient.name) N where N.family = 'Doe'`) went from correct to
+   `Binder Error: Referenced table "N" not found`: the where-site wrap did not record the source
+   for the alias, and `N.family` fell to resource navigation (`N.resource`). Recorded now, and
+   `_property._elements_are_typed` recognises a source whose elements are JSON values.
+2. `First(from {1, 2, 3} N return Tuple { s: N * -1 } sort by s).s` answered '-1' (right: -3): a
+   `list_sort` fallback re-sorted an already-ordered list by its SERIALIZED text. Removed — the
+   query's ORDER BY is inside the subquery and `list()` keeps it.
+3. `First(... return Tuple { v: N, w: N + 1 }).w` answered a one-element LIST: a property on the
+   `First` result was lowered as navigation on a FHIR resource. `_property._is_tuple_json_source`
+   decides by SQL shape (`json_object` or a subquery over one) and misses
+   `list_extract(<such a subquery>, 1)`; `_source_is_tuple_typed` asks the TYPING layer
+   (`TupleType`) instead, for a property on a function result only.
+4. `(...).first(1)` was accepted: the method-form redirect to `First` dropped the arguments. It is
+   a typed TranslationError now.
+DOCTRINE — two facts are needed and neither alone is enough. To the typing layer a RETRIEVE is
+also "a list of typed elements" while its alias is a table ROW; and the element TYPE cannot
+decide it either, because `define "A": distinct [Observation]` is a list of the same resource
+type stored as JSON VALUES. So `_property._iterates_resource_rows` decides by AUTHORED shape
+first — a retrieve, a define reference that holds resources, an INCLUDED library's define
+reference, or any set operation with such an operand is rows; a list literal, a navigation, a
+define that stores a list value, or a set operation of those is JSON elements; anything else
+counts as rows — and only then is the element type checked. THREE traps met on the way, each
+caught by a gate: (1) an earlier draft skipped the row test and would have rewritten every
+`alias.field` over a retrieve (the WP-42 control "a row-level union of two retrieves" failed);
+(2) `context._alias_source_asts` is NOT cleared when a name is rebound — a library that binds
+`X` to a list literal in one define and to a retrieve in a later one keeps the literal's entry
+(8 failures in `test_wp30_combine_query_source_correlation`, us-core CMS108 a binder error), so
+the typed-element branch is consulted only for an alias whose symbol has no `cte_name` (what an
+element wrap binds; a retrieve alias carries its resource CTE); (3) `Library."Define"` and
+`Patient.name` are BOTH a Property with an Identifier source: the first is a define reference
+(rows when it holds resources), the second is a navigation — only an INCLUDED LIBRARY's alias
+(`context.includes`) makes it the first; deciding by type alone re-broke CMS108, deciding
+"any Property with an Identifier source is a define" re-broke the navigation union.
+STILL BROKEN (carded, WP-59): a MIXED union of a stored resource list and a row retrieve
+(`"A" union [Observation]`), and a query over an included library's define that stores a
+navigation list (`from Helper."Names" N where N.family = ...`) — both binder errors on `dev`
+too. SIDE EFFECT, pinned: a union of two resource-valued stored-list defines
+(`define "A": distinct [Observation]`, PR #58 review HIGH) now binds and answers per patient;
+it was a Binder error on every earlier tree.
+HARNESS LESSON (twice in one card): `Count(from … return X.status)` counts the returned VALUES
+(`'final'` is one value) — count `N.id` for a row count. And a query over an included library's
+define is not reproduced by a minimal helper whose define is a bare retrieve (that define's own
+SQL does not bind): test the shape with the real measure (`cli --measure CMS108 --bind-check`).
+Referee: `fhir4ds/cql/duckdb/tests/integration/test_pr60_review_regressions.py` (20, both engines).
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |

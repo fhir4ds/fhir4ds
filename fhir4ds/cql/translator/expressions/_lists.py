@@ -1004,6 +1004,20 @@ class ListsMixin:
                 _fused_projection = self._filtered_navigation_list(expr)
                 if _fused_projection is not None:
                     return _fused_projection
+            if (
+                _fused is None
+                and _method_lower in {"first", "last"}
+                and isinstance(expr.source, Query)
+                and expr.arguments
+            ):
+                # Appendix B declares `First(source List<T>)` and `Last(source List<T>)` with
+                # ONE operand. Dropping the arguments here (as the redirect below used to) turned
+                # the invalid `(...).first(1)` into `First(...)`.
+                raise TranslationError(
+                    f"'{_method_lower}' takes no arguments besides the collection it is called "
+                    f"on (got {len(expr.arguments)}): {_method_lower}({', '.join('@this' for _ in expr.arguments)}). "
+                    "First and Last are declared with a single List<T> operand."
+                )
             if _fused is None and _method_lower in {"first", "last"} and isinstance(expr.source, Query):
                 # WP-44: a QUERY receiver (`(from … N where … return N).first()`) IS the function form
                 # `First(from …)` (CQL 1.5: `X.f()` is `f(X)`). Translated as a LIST the query is a bare
@@ -1821,13 +1835,12 @@ class ListsMixin:
         # orders by a `resource` column, neither of which exists there (`Referenced table "_list" not
         # found`); before the where-site iterated the source, the `where` was simply lost.
         if _element_iteration_select(source_sql) is not None:
+            # The query's own `sort by` is the subquery's ORDER BY, and `list()` keeps
+            # that order, so the element at index 1 (or -1) is the first (or last) by the
+            # CQL sort. Do NOT re-sort here: a `list_sort` fallback that used to sit at
+            # this spot sorted the SERIALIZED element text and answered '-1' where -3 was
+            # right for `First(from {1, 2, 3} N return Tuple { s: N * -1 } sort by s).s`.
             list_expr = _coerce_query_rows_to_list(source_sql)
-            if query.sort and not _list_has_order_by(list_expr):
-                # The CQL sort direction, not the First/Last one (the index below is First/Last).
-                sort_dir = (query.sort.by[0].direction if query.sort.by else None) or "asc"
-                list_expr = SQLFunctionCall(
-                    name="list_sort", args=[list_expr, SQLLiteral(value=sort_dir.lower())]
-                )
             return SQLFunctionCall(
                 name="list_extract",
                 args=[list_expr, SQLLiteral(value=1 if direction == "ASC" else -1)],
