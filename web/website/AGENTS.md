@@ -42,30 +42,50 @@ To enable `SharedArrayBuffer` on GitHub Pages (which doesn't support custom head
 
 ## Bulk Publish demo ingest (`src/components/BulkPublishDemo/lib/ingest.ts`)
 
-Two rules the demo's ingest depends on, both regression-tested:
+Three rules the demo's ingest depends on, all regression-tested:
 
 - **Classify a fetched body by CONTENT, never by URL.** A publisher's NDJSON can
   live under a path that contains `$bulk-publish` (ours does:
   `/$bulk-publish-output/<token>.ndjson`), so a URL sniff mis-parses data as a
   manifest and the page dies on a JSON parse error while the roster sits at
-  "loading…". A body is a manifest only when it is a JSON object with an
-  `output` array; everything else is NDJSON. Each URL is fetched exactly once —
-  the text used for classification is the text that is ingested.
+  "loading…". A body is a manifest only when it carries an `output` array whose
+  entries each have a `url`, with the manifest's `transactionTime` / `request`
+  as supporting evidence — `output: []` alone is not enough, because FHIR `Task`
+  also has an `output` element and it is data. A manifest whose entries are all
+  unusable is an error, not a zero-row success.
+- **One run is a bounded walk.** A URL already fetched in the run is not fetched
+  again (and not re-ingested), and the run has a budget of URLs, manifest
+  entries and characters (`MAX_TOTAL_FETCHES`, `MAX_TOTAL_ENTRIES`,
+  `MAX_TOTAL_BYTES`); exceeding it raises `IngestBudgetError`. A manifest entry
+  whose URL cannot be resolved, or is not `http(s)`, is skipped with a warning
+  rather than aborting the feed.
 - **Insert rows in batches** (`DEFAULT_INSERT_BATCH_SIZE`, 250). DuckDB-WASM
   binds parameters through a prepared statement (`connection.query` takes SQL
   only), so one prepared INSERT per batch shape is reused and flushed as the
   feed streams; one awaited INSERT per resource makes wall time proportional to
-  rows × worker round trip (~0.67 ms/row measured here).
+  rows × worker round trip (~0.67 ms/row measured here). A batch is
+  all-or-nothing, so a failed batch is retried row by row: a resource DuckDB
+  rejects costs its own row and is counted as skipped. Anything that stops the
+  insert throws (`IngestIncompleteError`, which names how many rows landed) —
+  the page must never log "Ingest complete" over a partial table.
 
-Unit tests for these helpers are DOM-free and run under vitest:
+`tests/bulk-publish-ingest.spec.ts` drives this behaviour end-to-end with
+Playwright routes (no network), including a data file under a
+`$bulk-publish-output/` path, a `Task` body, duplicate entries, the entry
+budget, a row DuckDB rejects, and a failed final batch. Run it against a build:
 
 ```bash
-cd web/website && npx vitest run        # tests/unit/**/*.test.ts
+cd web/website
+npm run build
+npx playwright test tests/bulk-publish-ingest.spec.ts   # serves via webServer
 ```
 
-`tests/bulk-publish-ingest.spec.ts` drives the same behaviour end-to-end with
-Playwright routes (no network), including a data file under a
-`$bulk-publish-output/` path.
+There is **no unit-test runner in this app**: `ingest.ts` is covered only by that
+Playwright spec, and `npx tsc` (or `npm run typecheck`) is the compile-time
+check. Do not reintroduce vitest or a `tests/unit/` tree unless the change that
+needs it also adds the dependency to `package.json` in the same commit — the
+reverted attempt on `fix/demo-bulk-publish-ingest` left an instruction behind
+that no longer ran.
 
 ## Testing Website Examples
 
