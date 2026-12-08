@@ -26,16 +26,18 @@ recorded), **known issues**, and **upgrade** notes.
 - **The concept map is translated for the data you load.** Instead of shipping
   or downloading a vocabulary snapshot, the app asks the terminology server
   which OMOP concept each `(system, code)` in the loaded records maps to
-  (`ConceptMap/$translate`, batched) and holds the answer as
-  `concept_map_translations` for that dataset. Nothing large is in the app or
-  the repository, a changed dataset resolves its own codes, and a failed answer
-  fails the run rather than filling in zeros. The OMOP and Analytics-on-FHIR
-  examples read it through `athena_concept_map`.
+  (`ConceptMap/$translate`, batched) and inserts the answer as a FHIR
+  **`ConceptMap` resource** (`athena-crosswalk`) beside the loaded data — one
+  `group` per source system, `element` per code — so it is data a View can
+  select, not a hidden table. Nothing large is in the app or the repository, a
+  changed dataset resolves its own codes, and a failed answer fails the run
+  rather than filling in zeros. The OMOP and Analytics-on-FHIR examples read it
+  through `athena_concept_map`.
 - **One SQL statement per View or Query, and it is the SQL that ran.** The
   executed/authored toggle is gone, and so is the line above the results that
   described where data came from. An exported Query keeps its table names and
   carries a `source` declaration naming the endpoint, the operation, the map
-  and the table, so it can be reproduced.
+  and its target system, so the map can be derived again.
 - **Three examples that show the whole thing.** A CMS125 measure workspace, an
   OMOP workspace (13 Views and 10 Queries over a 25-patient cohort, opening on
   `drug_exposure`), and the Analytics-on-FHIR demo that runs a measure and its

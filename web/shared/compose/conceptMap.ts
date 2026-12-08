@@ -4,8 +4,8 @@
  * The 3.3-million-row Athena concept map used to be a Parquet file the browser downloaded, pinned by
  * release + md5 + byte length, and every OMOP Query joined it. The owner replaced that design: the map
  * is the terminology server's answer for the codes THIS dataset actually contains, collected at load,
- * translated in batches of 500 (`ConceptMap/$translate`), and materialised as one small table —
- * `concept_map_translations (source_system, source_code, concept_id)`.
+ * translated in batches of 500 (`ConceptMap/$translate`), and inserted as ONE FHIR `ConceptMap` resource
+ * (`athena-crosswalk`) into the same `resources` table every other resource lives in.
  *
  * Why this is better than the file, in the owner's terms: no 27 MB transfer, no 3.3 M-row scan, no
  * "release" to re-pin, and a code the data has never had before is handled on the load that introduces
@@ -25,8 +25,14 @@
  *   3. CACHE — a verified result keyed by `(endpoint, map, the map's version when declared, release,
  *      dataset identity, code-set hash)`, so a reload of an unchanged dataset issues ZERO requests and a
  *      changed dataset issues its own.
- *   4. MATERIALISE — `conceptTranslationStatements`: drop + create + insert, the table the
- *      `athena_concept_map` Query reads.
+ *   4. RESOURCE — `conceptMapResource`: ONE FHIR `ConceptMap` (id `athena-crosswalk`) holding one `group`
+ *      per source system, which the app inserts into the `resources` table like any other resource. The
+ *      concept map is therefore DATA: a View can select it, and there is no session table, no magic table
+ *      name and no second copy anywhere (owner, 2026-12-07 — it replaces the session table this module
+ *      used to materialise, which is deleted rather than disabled).
+ *
+ * The resource carries only codes the server MAPPED: an unmapped code is counted (`report.unmapped`) and
+ * is absent from the map, so a join over the map never finds a fabricated concept id `0` row.
  *
  * NOTHING here invents a mapping: a code the server ANSWERED "no correspondence" for keeps concept id 0,
  * which is OMOP's own "No matching concept". Every other way a batch can come back short THROWS a typed
@@ -40,8 +46,13 @@
 
 import { md5Text } from "./md5";
 
-/** The name the owner chose for the derived table. Every OMOP Query reads it. */
-export const CONCEPT_MAP_TABLE = "concept_map_translations";
+/**
+ * The id of the ONE `ConceptMap` resource the translation is inserted into `resources` as.
+ *
+ * The map is data now (owner, 2026-12-07): a resource row a View can select, not a session table. The id
+ * is part of the published contract (the Views and Queries over the map name it), so it is a constant.
+ */
+export const CONCEPT_MAP_RESOURCE_ID = "athena-crosswalk";
 
 /** The operation this module performs, named in every failure and in the example's declaration. */
 export const CONCEPT_TRANSLATE_OPERATION = "ConceptMap/$translate";
@@ -56,8 +67,11 @@ export const TERMINOLOGY_DEMO_ENDPOINT = "https://fhir4ds-terminology-demo-serve
 /** 500 codes per request: the batch size that keeps the body well under the server's 10 MB cap. */
 export const TRANSLATION_BATCH_SIZE = 500;
 
-/** The Cache API the resolved slices live in. A version bump abandons every entry. */
-export const CONCEPT_TRANSLATIONS_CACHE = "fhir4ds-concept-translations-v1";
+/**
+ * The Cache API the resolved slices live in. A version bump abandons every entry — v2 stores each mapping's
+ * equivalence beside its concept id, so a v1 entry (which has none) cannot be read as one.
+ */
+export const CONCEPT_TRANSLATIONS_CACHE = "fhir4ds-concept-translations-v2";
 
 /** OMOP's "No matching concept": what an unmapped code answers, and what is COUNTED as unmapped. */
 export const NO_MATCHING_CONCEPT = "0";
@@ -116,13 +130,11 @@ export interface ComposeConceptSource {
   concept_map: string;
   /** The target system a match's code is read from. */
   target_system: string;
-  /** The derived table the translations land in. */
-  table: string;
   /** Vocabulary id -> the source system URI it names (the descriptor's own map, as `vocabulary_id`). */
   vocabularies: Record<string, string>;
   /** The system-less code fields to collect (see `ConceptCodePath`). */
   code_paths?: ConceptCodePath[];
-  /** Labels of the nodes whose SQL reads the table. */
+  /** Labels of the nodes whose SQL reads the map (provenance for an export; nothing is gated on it). */
   used_by: string[];
 }
 
@@ -132,9 +144,17 @@ export interface ConceptCode {
   code: string;
 }
 
-/** One resolved code: what the table stores (`concept_id` is `"0"` when the server has no correspondence). */
+/** One resolved code: what the map records (`conceptId` is `"0"` when the server has no correspondence). */
 export interface ConceptTranslation extends ConceptCode {
   conceptId: string;
+  /**
+   * The equivalence the server ANSWERED the mapping with (`equivalent`, `wider`, `narrower`, `relatedto`,
+   * …), carried VERBATIM into the resource's `group.element.target.equivalence` — never normalized.
+   *
+   * A match that states no equivalence is still a mapping (an absent code is not a refusal to map), and
+   * R4 makes `target.equivalence` 1..1, so that corner carries the operation's default `equivalent`.
+   */
+  equivalence: string;
 }
 
 /** What one resolution did, for the line a person reads. */
@@ -143,14 +163,12 @@ export interface ConceptTranslationReport {
   codes: number;
   /** Codes the server answered with a concept id. */
   translated: number;
-  /** Codes the server ANSWERED "no correspondence" for — stored as concept id 0. */
+  /** Codes the server ANSWERED "no correspondence" for — counted, and ABSENT from the map. */
   unmatched: number;
   /** Batch requests this resolution issued (0 on a cache hit). */
   requests: number;
   /** True when the whole result came from the browser cache (no request at all). */
   cached: boolean;
-  /** The table the rows landed in. */
-  table: string;
 }
 
 /** A translation failure, typed: the operation, the endpoint, and what went wrong. */
@@ -225,11 +243,11 @@ export function collectConceptCodes(
 /**
  * The loaded resources WITHOUT their ConceptMap resources.
  *
- * The concept map is the terminology server's translation of the codes the data carries (owner,
- * 2026-12-05): a `ConceptMap` in the data is neither the map the OMOP tables join nor a source of clinical
- * codes, so it is dropped when the dataset is staged — its `element.code`/`target.code` pairs would
- * otherwise be translated as if they were patient findings, and a View over ConceptMap would read as
- * though the concept ids depended on it.
+ * A `ConceptMap` in the loaded data is neither the map this app derives nor a source of clinical codes, so
+ * it is dropped when the dataset is staged: its `element.code`/`target.code` pairs would otherwise be
+ * collected as if they were patient findings (the map would then translate its own output). The map the
+ * app DOES stage is the one resource it built itself (`conceptMapResource` → `conceptMapRow`), inserted
+ * beside these — so `resources` holds exactly one ConceptMap, and it is the resolved map.
  */
 export function withoutConceptMapResources<T>(resources: readonly T[]): T[] {
   return resources.filter((resource) => {
@@ -291,31 +309,7 @@ export function conceptTranslationCacheKey(
 }
 
 /**
- * Why a run that declares `source` cannot materialise the map, or null when it can (REV-W-006).
- *
- * `translations` is wired whenever the document declares `source`, and the workers then materialised
- * `concept_map_translations` from `concepts?.codes ?? []`. A run that carried NO concept input therefore
- * built an empty table and answered 0 rows for the map node while reporting "Translated 0 of 0 codes" —
- * a 0-row answer from a missing INPUT, presented as data, which is the class this project calls a defect.
- *
- * An EMPTY code set is a real answer (the dataset carries no codable codes, and the FHIR-vocabulary
- * anchors still populate the table), so only `concepts` being ABSENT refuses.
- */
-export function conceptTranslationInputProblem(
-  source: Pick<ComposeConceptSource, "concept_map" | "target_system"> | null | undefined,
-  concepts: { codes: readonly ConceptCode[] } | null | undefined,
-): string | null {
-  if (!source) return null;
-  if (concepts) return null;
-  return (
-    `this run declares the concept map "${source.concept_map}" (target system ${source.target_system}) ` +
-    `but carries no concept input for the dataset, so ${CONCEPT_MAP_TABLE} cannot be materialised. ` +
-    `The run stops rather than answering 0 rows from a missing input.`
-  );
-}
-
-/**
- * The IN-SESSION memo key: "this session already materialised this answer" (REV-W-001).
+ * The IN-SESSION memo key: "this session already resolved this answer" (REV-W-001).
  *
  * It carries everything `conceptTranslationCacheKey` carries — endpoint, concept map, target system,
  * release, dataset identity, code-set hash — because the memo SHORT-CIRCUITS before the cache is ever
@@ -338,11 +332,6 @@ export function conceptTranslationMemoKey(
 ): string {
   const cacheKey = conceptTranslationCacheKey(source, datasetIdentity, conceptCodeSetHash(codes));
   return session === undefined || session === null || session === "" ? cacheKey : `${session}\u0000${cacheKey}`;
-}
-
-/** Does `sql` read the derived table? Then its rows depend on the resolved translations. */
-export function readsConceptMap(sql: string): boolean {
-  return new RegExp(`\\b${CONCEPT_MAP_TABLE}\\b`).test(sql);
 }
 
 /** The batches one code set is translated in (500 per request). */
@@ -407,7 +396,7 @@ interface BatchResponseEntry {
  * say anything about the code, and only those may become a table row or a cached entry.
  */
 type EntryReading =
-  | { kind: "mapped"; conceptId: string }
+  | { kind: "mapped"; conceptId: string; equivalence: string }
   | { kind: "unmapped" }
   | { kind: "failed"; status: number | null; detail: string };
 
@@ -431,6 +420,16 @@ function answerResult(entry: BatchResponseEntry): boolean | null {
  * (they qualify one, and the reference OMOP map answers `equivalent`).
  */
 const NON_MAPPING_EQUIVALENCE = new Set(["unmatched", "disjoint"]);
+
+/**
+ * The equivalence a mapping carries when the server answered none — the operation's own default.
+ *
+ * `match.equivalence` is 0..1 in the `$translate` answer, and an absent code is still a mapping (pinned
+ * by this module's tests). A `ConceptMap.group.element.target.equivalence` is 1..1 in R4, so the answer
+ * written to the resource names the mapping's default rather than inventing a stronger relation.
+ */
+const DEFAULT_EQUIVALENCE = "equivalent";
+
 
 /** One `match` group's equivalence code (`match.equivalence`, 0..1 in R4), or null when absent. */
 function matchEquivalence(parts: MatchPart[] | undefined): string | null {
@@ -467,7 +466,7 @@ function sameConceptMap(candidate: string, declared: string): boolean {
 }
 
 /**
- * The concept id a `Parameters` answer carries, or null when it reports no mapping.
+ * The mapping a `Parameters` answer carries, or null when it reports no mapping.
  *
  * Four rules, all from R4 4.10.15.1:
  *  - `result: false` means "no correspondence" for the whole answer, whatever else it carries;
@@ -477,8 +476,11 @@ function sameConceptMap(candidate: string, declared: string): boolean {
  *  - a match the server attributes to ANOTHER concept map is skipped too, when it says so at all
  *    (`match.source`, 0..1 — an absent source is not a mismatch; v0.0.28 QA-17-002);
  *  - only a coding in the declared target system is that code's concept id.
+ *
+ * The mapping's own `equivalence` rides along, because the resource's `target.equivalence` reports what
+ * the server SAID rather than what this module assumed.
  */
-function conceptIdOf(entry: BatchResponseEntry, target: TranslationTarget): string | null {
+function mappingOf(entry: BatchResponseEntry, target: TranslationTarget): { conceptId: string; equivalence: string } | null {
   if (answerResult(entry) === false) return null;
   for (const parameter of entry.resource?.parameter ?? []) {
     if (parameter.name !== "match") continue;
@@ -490,7 +492,9 @@ function conceptIdOf(entry: BatchResponseEntry, target: TranslationTarget): stri
       if (part.name !== "concept") continue;
       const coding = part.valueCoding ?? {};
       if (coding.system !== target.target_system) continue;
-      if (typeof coding.code === "string" && coding.code !== "") return coding.code;
+      if (typeof coding.code === "string" && coding.code !== "") {
+        return { conceptId: coding.code, equivalence: equivalence ?? DEFAULT_EQUIVALENCE };
+      }
     }
   }
   return null;
@@ -566,8 +570,8 @@ function readEntry(entry: BatchResponseEntry, target: TranslationTarget): EntryR
     };
   }
   if (status >= 200 && status < 300) {
-    const conceptId = conceptIdOf(entry, target);
-    if (conceptId !== null) return { kind: "mapped", conceptId };
+    const mapping = mappingOf(entry, target);
+    if (mapping !== null) return { kind: "mapped", ...mapping };
     if (statesAnAnswer(entry)) return { kind: "unmapped" };
     // R4 makes `result` 1..1: an answer that carries neither `result` nor `match` states nothing, so it is
     // not "this code is not in the map".
@@ -585,7 +589,7 @@ function readEntry(entry: BatchResponseEntry, target: TranslationTarget): EntryR
 }
 
 /**
- * POST one batch and return one concept id per code (index-aligned; `null` = no correspondence).
+ * POST one batch and return one MAPPING per code (index-aligned; `null` = no correspondence).
  *
  * A response that is not OK is a THROW: the whole batch failed, so nothing about those codes is known and
  * a 0-fill would be a lie. A per-ENTRY answer is read by `readEntry`: a stated "no correspondence" (a
@@ -603,7 +607,7 @@ async function translateBatch(
   batch: readonly ConceptCode[],
   target: TranslationTarget,
   fetchImpl: typeof fetch,
-): Promise<Array<string | null>> {
+): Promise<Array<{ conceptId: string; equivalence: string } | null>> {
   const url = `${target.endpoint.replace(/\/+$/, "")}/fhir`;
   const entries = batch.map((code, index) => ({
     fullUrl: `urn:uuid:concept-${index}`,
@@ -710,7 +714,9 @@ async function translateBatch(
       first.reading.status,
     );
   }
-  return readings.map((reading) => (reading.kind === "mapped" ? reading.conceptId : null));
+  return readings.map((reading) =>
+    reading.kind === "mapped" ? { conceptId: reading.conceptId, equivalence: reading.equivalence } : null,
+  );
 }
 
 /** The Cache API surface this module uses — injected so the tests need no browser. */
@@ -732,21 +738,27 @@ export interface ResolveTranslationsOptions {
   onProgress?: (done: number, total: number) => void;
 }
 
-/** The rows of a stored resolution: `[system, code, conceptId]` triples, exactly what the table holds. */
-type StoredResolution = Array<[string, string, string]>;
+/**
+ * The rows of a stored resolution: `[system, code, conceptId, equivalence]`, exactly what the map holds.
+ *
+ * The equivalence is part of the stored answer because the resource REPORTS it: a cached resolution that
+ * dropped it would rebuild a map claiming `equivalent` for a mapping the server answered `wider`.
+ */
+type StoredResolution = Array<[string, string, string, string]>;
 
 function rowsOf(translations: readonly ConceptTranslation[]): StoredResolution {
-  return translations.map((t) => [t.system, t.code, t.conceptId]);
+  return translations.map((t) => [t.system, t.code, t.conceptId, t.equivalence]);
 }
 
 function translationsOf(rows: unknown): ConceptTranslation[] | null {
   if (!Array.isArray(rows)) return null;
   const out: ConceptTranslation[] = [];
   for (const row of rows) {
-    if (!Array.isArray(row) || row.length !== 3) return null;
-    const [system, code, conceptId] = row as unknown[];
+    if (!Array.isArray(row) || row.length !== 4) return null;
+    const [system, code, conceptId, equivalence] = row as unknown[];
     if (typeof system !== "string" || typeof code !== "string" || typeof conceptId !== "string") return null;
-    out.push({ system, code, conceptId });
+    if (typeof equivalence !== "string" || equivalence === "") return null;
+    out.push({ system, code, conceptId, equivalence });
   }
   return out;
 }
@@ -841,7 +853,7 @@ export async function resolveConceptTranslations(
   }
 
   const batches = translationBatches(codes, options.batchSize);
-  const collected: Array<string | null> = [];
+  const collected: Array<{ conceptId: string; equivalence: string } | null> = [];
   const fetchImpl = options.fetchImpl ?? fetch;
   for (const [index, batch] of batches.entries()) {
     const answers = await translateBatch(batch, target, fetchImpl);
@@ -851,11 +863,16 @@ export async function resolveConceptTranslations(
       codes.length,
     );
   }
-  const translations: ConceptTranslation[] = codes.map((code, index) => ({
-    system: code.system,
-    code: code.code,
-    conceptId: collected[index] ?? NO_MATCHING_CONCEPT,
-  }));
+  const translations: ConceptTranslation[] = codes.map((code, index) => {
+    const answer = collected[index];
+    return {
+      system: code.system,
+      code: code.code,
+      conceptId: answer?.conceptId ?? NO_MATCHING_CONCEPT,
+      // An unmapped code never reaches the map, so its equivalence is the operation's "no correspondence".
+      equivalence: answer?.equivalence ?? "unmatched",
+    };
+  });
   if (cache) {
     try {
       await cache.put(
@@ -891,7 +908,6 @@ function reportOf(
     unmatched,
     requests,
     cached,
-    table: CONCEPT_MAP_TABLE,
   };
 }
 
@@ -902,42 +918,76 @@ export function translationLine(report: ConceptTranslationReport): string {
   return `Translated ${codes}; ${misses}`;
 }
 
-function sqlLiteral(text: string): string {
-  return `'${text.replace(/'/g, "''")}'`;
+/**
+ * The ConceptMap resource this dataset's translations are: ONE resource, one `group` per SOURCE SYSTEM,
+ * one `element` per mapped code, each carrying its target concept id and the equivalence the server
+ * answered. `id` is `athena-crosswalk`, `version` is the server release in use and `meta.source` names the
+ * endpoint that answered — the map says where it came from, like any other data.
+ *
+ * DETERMINISTIC by construction: systems are sorted and every group's elements are sorted by code, so the
+ * same data yields the same bytes however the code set was walked (the browser stages it on every load, and
+ * a byte-unstable resource would make every load look like a change).
+ *
+ * An UNMAPPED code (concept id `0`, OMOP's "No matching concept") is ABSENT: the map holds mappings, and a
+ * fabricated `0` target would put a concept id in the resource that the server never gave. A system whose
+ * every code was unmapped therefore contributes no group at all. No `meta.profile` is invented: this is a
+ * plain ConceptMap.
+ */
+export function conceptMapResource(
+  source: Pick<ComposeConceptSource, "release" | "endpoint" | "target_system">,
+  translations: readonly ConceptTranslation[],
+): Record<string, unknown> {
+  const bySystem = new Map<string, Array<{ code: string; target: Array<{ code: string; equivalence: string }> }>>();
+  for (const translation of translations) {
+    if (translation.conceptId === NO_MATCHING_CONCEPT) continue;
+    const elements = bySystem.get(translation.system) ?? [];
+    elements.push({ code: translation.code, target: [{ code: translation.conceptId, equivalence: translation.equivalence }] });
+    bySystem.set(translation.system, elements);
+  }
+  const group = [...bySystem.keys()].sort().map((system) => ({
+    source: system,
+    target: source.target_system,
+    element: bySystem
+      .get(system)!
+      .slice()
+      .sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0)),
+  }));
+  return {
+    resourceType: "ConceptMap",
+    id: CONCEPT_MAP_RESOURCE_ID,
+    status: "active",
+    version: source.release,
+    meta: { source: source.endpoint },
+    group,
+  };
 }
 
 /**
- * The statements that materialise `concept_map_translations`: drop, create, then one INSERT per
- * `batch` rows (a single giant VALUES list spikes DuckDB-WASM's parse memory).
+ * The row the app's `resources` staging writes for the map: the SAME shape a loaded resource takes, with no
+ * patient.
  *
- * The shape is fixed by the owner: `(source_system VARCHAR, source_code VARCHAR, concept_id VARCHAR)`.
- * `concept_id` is text on purpose — OMOP concept ids are identifiers, and an unmapped code's 0 must be
- * distinguishable from "no row" at the join site.
+ * The map is VOCABULARY, not clinical data: it belongs to the workspace, not to a subject, so `patient_ref`
+ * is null — exactly what the staging writes for a resource with no Patient-typed reference. Nothing invents
+ * a subject to satisfy a column.
  */
-export function conceptTranslationStatements(
-  report: { table: string },
-  translations: readonly ConceptTranslation[],
-  batch = 500,
-): string[] {
-  const table = `"${report.table.replace(/"/g, '""')}"`;
-  const statements = [
-    `DROP TABLE IF EXISTS ${table}`,
-    `CREATE TABLE ${table} (source_system VARCHAR, source_code VARCHAR, concept_id VARCHAR)`,
-  ];
-  for (let at = 0; at < translations.length; at += batch) {
-    const values = translations
-      .slice(at, at + batch)
-      .map((t) => `(${sqlLiteral(t.system)}, ${sqlLiteral(t.code)}, ${sqlLiteral(t.conceptId)})`)
-      .join(", ");
-    statements.push(`INSERT INTO ${table} VALUES ${values}`);
-  }
-  return statements;
+export function conceptMapRow(resource: Record<string, unknown>): {
+  patient_ref: null;
+  resourceType: string;
+  id: string;
+  resource: string;
+} {
+  return {
+    patient_ref: null,
+    resourceType: "ConceptMap",
+    id: CONCEPT_MAP_RESOURCE_ID,
+    resource: JSON.stringify(resource),
+  };
 }
 
 /** The declaration's problem, or null when it is well-shaped. */
 export function conceptSourceProblem(source: unknown, at = "source"): string | null {
   if (!isRecord(source)) return `${at} must be an object describing the terminology server.`;
-  for (const key of ["endpoint", "release", "operation", "concept_map", "target_system", "table"] as const) {
+  for (const key of ["endpoint", "release", "operation", "concept_map", "target_system"] as const) {
     if (typeof source[key] !== "string" || String(source[key]).trim() === "") {
       return `${at}.${key} must be a non-empty string.`;
     }
@@ -946,7 +996,6 @@ export function conceptSourceProblem(source: unknown, at = "source"): string | n
   if (source.operation !== CONCEPT_TRANSLATE_OPERATION) {
     return `${at}.operation must be ${CONCEPT_TRANSLATE_OPERATION}.`;
   }
-  if (source.table !== CONCEPT_MAP_TABLE) return `${at}.table must be ${CONCEPT_MAP_TABLE}.`;
   if (source.concept_map_version !== undefined) {
     if (typeof source.concept_map_version !== "string" || source.concept_map_version.trim() === "") {
       return `${at}.concept_map_version must be a non-empty string when present (it is sent as conceptMapVersion).`;

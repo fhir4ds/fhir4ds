@@ -46,6 +46,10 @@ const OMOP_VIEWS = [
   "measurement_source",
   "observation_source",
   "death_source",
+  // The two Views this example family writes itself: a drug source may point at a Medication, and the map
+  // is a ConceptMap RESOURCE read through a View.
+  "medication",
+  "concept_map",
 ];
 const OMOP_QUERIES = [
   "person",
@@ -64,7 +68,7 @@ const pkg = importMadiePackage(new Uint8Array(readFileSync(EXAMPLE)));
 const document = (pkg.extras.compose?.document ?? {}) as {
   compose: number;
   nodes: Array<{ kind: string; label: string; source?: string; dependsOn?: string[] }>;
-  source: { endpoint: string; operation: string; table: string; used_by: string[] };
+  source: { endpoint: string; operation: string; used_by: string[] };
 };
 
 describe("the committed Analytics on FHIR Demo", () => {
@@ -75,17 +79,18 @@ describe("the committed Analytics on FHIR Demo", () => {
     expect(pkg.warnings).toEqual([]);
   });
 
-  it("carries ONE canvas: the measure's View, 13 OMOP Views and 10 OMOP Queries", () => {
+  it("carries ONE canvas: the measure's View, 15 OMOP Views and 10 OMOP Queries", () => {
     expect(pkg.extras.compose).not.toBeNull();
     expect(document.compose).toBe(3);
     const views = document.nodes.filter((n) => n.kind === "view").map((n) => n.label);
     const queries = document.nodes.filter((n) => n.kind === "query").map((n) => n.label);
-    expect(views).toHaveLength(14);
+    expect(views).toHaveLength(16);
     expect(queries).toHaveLength(10);
     expect(views).toContain(DEFAULT_NODE);
     for (const label of OMOP_VIEWS) expect(views).toContain(label);
     for (const label of OMOP_QUERIES) expect(queries).toContain(label);
-    // The dataset's own ConceptMap is NOT a node: CMS125 has none (the map is the Query).
+    // No dataset ConceptMap node: the map is the resolved `athena-crosswalk` resource, read through the
+    // `concept_map` View, and CMS125 carries no ConceptMap of its own.
     expect(views).not.toContain("dataset_conceptmap");
     const labels = [...views, ...queries];
     expect(new Set(labels).size).toBe(labels.length);

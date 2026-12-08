@@ -2,7 +2,7 @@
 
 The owner (release 0.0.28, 2026-12-04): "New workspace 'Analytics on FHIR Demo': a bundled example
 that contains the CMS125 workspace (its libraries, measure, value sets, tests …) PLUS all the OMOP
-Views and Queries from the OMOP example (its 13 Views and 10 Queries here, including ``athena_concept_map``
+Views and Queries from the OMOP example (its 15 Views and 10 Queries here, including ``athena_concept_map``
 reading the pinned terminology-server map), using the CMS125 test data as its dataset (no HF
 download)."
 
@@ -17,7 +17,8 @@ What this module pins, none of which a browser screenshot shows:
 
 1. **The CMS125 half is untouched** — every library, the Measure, the value sets, the 66 test cases and
    their expected MeasureReports ride along byte-for-byte, so the workspace IS the CMS125 workspace;
-2. **The OMOP half is the mapping's own** — 13 Views and 10 Queries of the wheel source, labelled
+2. **The OMOP half is the OMOP example's own** — 15 Views and 10 Queries (the wheel's 13 rewritten, plus
+   ``medication`` and ``concept_map``), labelled
    with their table names, with the same SQL as the OMOP example's nodes (the two examples cannot
    disagree), and no ``omop.<name>`` left anywhere;
 3. **The data is the CMS125 test data** — the package declares no ``remoteData``, and its resource
@@ -53,7 +54,10 @@ COMPOSE = "resources/extras/compose.json"
 CMS125_VIEW = "resources/extras/view-MeasureReportPopulations.json"
 DEFAULT_NODE = "MeasureReportPopulations"
 CONCEPTMAP_QUERY = "athena_concept_map"
-TRANSLATIONS_TABLE = "concept_map_translations"
+# The View the map's Query reads: the resolved ConceptMap resource, flattened (the map is DATA now).
+CONCEPT_MAP_VIEW = "concept_map"
+# The wheel's own ConceptMap View, used to re-derive the anchors from the supplement resource.
+WHEEL_CONCEPTMAP_VIEW = "conceptmap-view"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SUPPLEMENT = FIXTURES / "omop-supplements-conceptmap.json"
 OMOP_VIEWS = OMOP / "conceptmap-view.json"
@@ -161,20 +165,20 @@ def test_every_omop_view_and_query_is_a_node_of_the_same_canvas():
     assert labels[0] == DEFAULT_NODE, (
         "the measure's View is the first node, so the canvas opens on it"
     )
-    assert len(nodes) == 24, len(nodes)  # 1 measure View + 13 OMOP Views + 10 OMOP Queries
+    assert len(nodes) == 26, len(nodes)  # 1 measure View + 15 OMOP Views + 10 OMOP Queries
 
     manifest = _manifest()
     seen_views = {node["label"] for node in nodes if node["kind"] == "view"}
     seen_queries = {node["label"] for node in nodes if node["kind"] == "query"}
-    assert len(seen_views) == 14 and len(seen_queries) == 10, (len(seen_views), len(seen_queries))
+    assert len(seen_views) == 16 and len(seen_queries) == 10, (len(seen_views), len(seen_queries))
     assert set(manifest["sql_queries"]) | {CONCEPTMAP_QUERY} == seen_queries
     # No dataset ConceptMap node exists — for ANY example (owner, 2026-12-05): the map is the terminology
     # server's translation of this data's codes, materialised as `concept_map_translations`, which the map
     # Query reads by name. Nothing depends on a ConceptMap resource.
     assert "dataset_conceptmap" not in seen_views
     map_node = next(node for node in nodes if node["label"] == CONCEPTMAP_QUERY)
-    assert map_node["dependsOn"] == [], "the map is a Query over the resolved table: no dependencies"
-    assert f'FROM "{TRANSLATIONS_TABLE}"' in map_node["sql"]
+    assert map_node["dependsOn"] == [CONCEPT_MAP_VIEW], "the map is a Query over the concept_map View"
+    assert f'FROM "{CONCEPT_MAP_VIEW}"' in map_node["sql"]
     assert "read_parquet" not in json.dumps(nodes)
 
     # Every dependency names a node of THIS document, and every canonical is unique.
@@ -209,7 +213,7 @@ def test_the_omop_nodes_are_the_omop_examples_own():
 def test_the_demo_s_concept_map_is_the_resolved_table_plus_the_fhir_anchors():
     """What the demo's map node IS: the resolved translations, one anchor arm, and no file."""
     our_map = next(node for node in _nodes() if node["label"] == CONCEPTMAP_QUERY)
-    assert f'FROM "{TRANSLATIONS_TABLE}"' in our_map["sql"]
+    assert f'FROM "{CONCEPT_MAP_VIEW}"' in our_map["sql"]
     assert "read_parquet" not in our_map["sql"] and ".parquet" not in our_map["sql"]
     # …the anchors as a CTE, ANTI-joined against the translated rows (the anchors win for their codes).
     assert "anchors AS (" in our_map["sql"]
@@ -218,9 +222,9 @@ def test_the_demo_s_concept_map_is_the_resolved_table_plus_the_fhir_anchors():
     # The vocabulary names come from the View's rule plus the server's own vocabulary map.
     assert "THEN 'SNOMED'" in our_map["sql"]
     assert "THEN 'RxNorm'" in our_map["sql"]
-    # The header says what it is and where the rows come from.
-    assert "translated by the" in our_map["sql"]
-    assert "concept_map_translations" in our_map["sql"]
+    # The header says what it is and where the rows come from: the View over the resolved resource.
+    assert "read from the" in our_map["sql"]
+    assert "athena-crosswalk" in our_map["sql"]
 
 
 def test_the_measure_view_is_cms125s_own_viewdefinition():
@@ -255,7 +259,7 @@ def test_the_concept_map_query_declares_the_server_release_it_was_generated_agai
     assert source["release"] == pin["release"]
     assert source["endpoint"] == "https://fhir4ds-terminology-demo-server.hf.space"
     assert source["operation"] == "ConceptMap/$translate"
-    assert source["table"] == TRANSLATIONS_TABLE
+    assert "table" not in source, "the map is a resource the app inserts, not a table"
     assert source["used_by"] == [CONCEPTMAP_QUERY]
     assert "sources" not in document
     node = next(n for n in _nodes() if n["label"] == CONCEPTMAP_QUERY)
@@ -409,9 +413,9 @@ def _cms125_like_resources() -> list[dict[str, Any]]:
     ]
 
 
-def test_the_concept_ids_populate_from_the_translated_table():
+def test_the_concept_ids_populate_from_the_resolved_map():
     """The owner's item 1: the ids come from the RESOLVED map, and nothing needs a dataset ConceptMap."""
-    from fhir4ds.sqlquery.tests.omop_translate import prepare
+    from fhir4ds.sqlquery.tests.omop_translate import resolve_map
     from fhir4ds.viewdef import SQLGenerator
     from fhir4ds.viewdef.parser import parse_view_definition
 
@@ -427,9 +431,14 @@ def test_the_concept_ids_populate_from_the_translated_table():
             "INSERT INTO resources VALUES (NULL, ?, ?, ?)",
             [resource["resourceType"], resource["id"], json.dumps(resource)],
         )
-    # Resolve the concept map for THIS data (a real $translate run; SKIPS if the server is unreachable).
-    report = prepare(con, resource_list, document)
+    # Resolve the concept map for THIS data (a real $translate run; SKIPS if the server is unreachable) and
+    # insert it as the `athena-crosswalk` resource the `concept_map` View reads — what the app does.
+    map_resource, report = resolve_map(resource_list, document)
     print(f"translated {report['translated']} of {report['codes']} codes ({report['unmapped']} unmapped)")
+    con.execute(
+        "INSERT INTO resources VALUES (NULL, ?, ?, ?)",
+        [map_resource["resourceType"], map_resource["id"], json.dumps(map_resource)],
+    )
     # Every dataset View of the demo's canvas…
     generator = SQLGenerator(source_table="resources")
     for node in _nodes():
@@ -444,11 +453,11 @@ def test_the_concept_ids_populate_from_the_translated_table():
         f'CREATE OR REPLACE VIEW "{CONCEPTMAP_QUERY}" AS '
         + next(node for node in _nodes() if node["label"] == CONCEPTMAP_QUERY)["sql"]
     )
-    # No ConceptMap resource anywhere: the CMS125 package has none, and none is needed.
-    assert (
-        con.execute("SELECT count(*) FROM resources WHERE resourceType = 'ConceptMap'").fetchone()[0]
-        == 0
-    )
+    # Exactly ONE ConceptMap resource: the map the resolution built, and no dataset supplement.
+    kinds = con.execute(
+        "SELECT id FROM resources WHERE resourceType = 'ConceptMap'"
+    ).fetchall()
+    assert kinds == [("athena-crosswalk",)], kinds
 
     def values(label: str, column: str) -> list[Any]:
         sql = next(node for node in _nodes() if node["label"] == label)["sql"]

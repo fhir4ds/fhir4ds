@@ -17,13 +17,18 @@ projection or a join, this script RAISES naming it — the sample would then
 need Query nodes the plan has not designed, and silently dropping them would
 be a wrong sample, not a smaller one.
 
-The concept map (owner, 2026-12-05): the former ``omop_conceptmap`` View node is
-one QUERY node named ``athena_concept_map``, whose SQL reads
-``concept_map_translations`` — the table the app materialises by translating the
-codes THIS data carries against the terminology server (``ConceptMap/$translate``).
-There is no Parquet file, no ``read_parquet``, no URL and no dataset ConceptMap
-supplement: the map is derived from the loaded resources, so a sample needs no
-ConceptMap of its own.
+The concept map (owner, 2026-12-07): the former ``omop_conceptmap`` View node is TWO nodes now — the
+``concept_map`` VIEW, over the ``athena-crosswalk`` ConceptMap resource the app inserts, and the
+``athena_concept_map`` QUERY that names its rows and adds the FHIR-vocabulary anchors. The resource is the
+terminology server's answer for the codes THIS data carries (``ConceptMap/$translate``); the app inserts it
+into the same ``resources`` table every other resource lives in. There is no Parquet file, no
+``read_parquet``, no URL, no session table and no dataset ConceptMap supplement: the map is derived from
+the loaded resources, so a sample needs no ConceptMap of its own.
+
+The Views carry no vocabulary (owner, 2026-12-07): they are the Cleanroom generator's own
+(``omop.demo_view``) — ``source_code``/``source_system`` are each resource's FIRST coding — and the Query
+bodies are its own too (``omop.demo_query_sql``), so a ``*_type_concept_id`` is the Query's constant and
+the drug side reads a referenced ``Medication`` through the ``medication`` View.
 
 The concept-map Query BODY is not written here: it is
 ``web/cql-cleanroom/scripts/build_omop_example.py``'s ``conceptmap_query_sql``,
@@ -85,6 +90,8 @@ import build_omop_example as omop  # noqa: E402
 
 DESCRIPTOR_URL = omop.DESCRIPTOR_URL
 CONCEPTMAP_TABLE = omop.CONCEPTMAP_TABLE
+# The View over the resolved ConceptMap resource; the map's Query reads it, so a sample carries both.
+CONCEPT_MAP_VIEW = omop.CONCEPT_MAP_VIEW
 # The manifest's own name for the map table (what its SQL reads); every sample rewrites it to the node.
 MFST_CONCEPTMAP_TABLE = omop.MANIFEST_CONCEPTMAP_TABLE
 SQL_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -123,7 +130,7 @@ def _refuse_what_has_no_node(manifest: dict) -> None:
             f"({', '.join(sorted(projections))}); a projection has no composition node yet (plan §6.10 f). "
             "Extend this generator before regenerating the samples."
         )
-    joins = sorted(stem for stem in manifest["views"] if _view_json(stem).get("joins"))
+    joins = sorted(stem for stem in manifest["views"] if omop._view_json(stem).get("joins"))
     if joins:
         raise SystemExit(
             "build_omop_compose_samples: these OMOP views declare a join "
@@ -150,17 +157,21 @@ def _library_sql(name: str) -> tuple[str, str, str]:
 
 
 def _tables() -> dict[str, str]:
-    """Every table today's plan produces: table name -> the view stem it comes from."""
+    """Every table the DEMO produces (the Cleanroom generator's own answer — one implementation).
+
+    That includes the two Views this example family writes itself: ``medication`` (a drug source may point
+    at a Medication instead of carrying its code) and ``concept_map`` (the resolved Athena crosswalk as a
+    ConceptMap resource), neither of which the wheel's manifest names.
+    """
     manifest = json.loads((OMOP / "manifest.json").read_text(encoding="utf-8"))
     _refuse_what_has_no_node(manifest)
-    tables: dict[str, str] = {}
-    for stem in manifest["views"]:
-        tables[_stem_table_name(stem)] = stem
-    for table, stem in manifest.get("materialize", {}).items():
-        if stem not in manifest["views"]:
-            raise SystemExit(f"build_omop_compose_samples: materialize names an unknown view stem {stem!r}")
-        tables[table] = stem
-    return tables
+    return omop._tables(manifest)
+
+
+def _view_json(stem: str) -> dict:
+    """The DEMO's ViewDefinition for a stem: the wheel's shape minus every vocabulary fact (see the
+    Cleanroom generator's docstring — the two apps ship the same Views or they ship different answers)."""
+    return omop.demo_view(stem)
 
 
 def _read_tables(sql: str, tables: dict[str, str], sample: str) -> list[str]:
@@ -268,50 +279,65 @@ def vocabulary_expression(view: dict[str, Any], descriptor_vocabularies: dict[st
 
 
 def conceptmap_nodes(pin: dict[str, Any]) -> list[dict]:
-    """The ONE node that replaces the former ``omop_conceptmap`` View: a Query over the resolved table.
+    """The map is a VIEW over the resolved ConceptMap resource plus the QUERY that names its rows.
 
-    The SQL is the Cleanroom example's own (``omop.conceptmap_query_sql``) — same columns, same order,
-    same anchors — so the two apps cannot show different concept ids for the same code.
+    Two nodes, because the map is read THROUGH a View now (owner, 2026-12-07): `concept_map` flattens the
+    ConceptMap resource the app inserts (id `athena-crosswalk`), and `athena_concept_map` adds the
+    vocabulary names and the FHIR-vocabulary anchors. The View is the Cleanroom generator's own JSON and the
+    Query's SQL is its own body (``omop.conceptmap_query_sql``) — same columns, same order, same anchors — so
+    the two apps cannot show different concept ids for the same code.
     """
     return [
+        {
+            "kind": "view",
+            "label": CONCEPT_MAP_VIEW,
+            "resource": f"https://example.org/ViewDefinition/{CONCEPT_MAP_VIEW}",
+            "viewDefinition": omop.demo_view(CONCEPT_MAP_VIEW),
+        },
         {
             "kind": "query",
             "label": CONCEPTMAP_TABLE,
             "resource": f"https://example.org/SQLQuery/{CONCEPTMAP_TABLE}",
             "sql": omop.conceptmap_query_sql(pin),
-            "dependsOn": [],
-        }
+            "dependsOn": [CONCEPT_MAP_VIEW],
+        },
     ]
 
 
-def build_sample(slug: str, library_file: str, pin: dict[str, Any]) -> tuple[dict, bytes]:
+def build_sample(slug: str, table: str, library_file: str, pin: dict[str, Any]) -> tuple[dict, bytes]:
     """The composition document for one sample: its View nodes, then its Query node (v3, ``compose: 3``)."""
     tables = _tables()
     pin = load_pin()
     library_id, title, sql = _library_sql(library_file)
+    # The demo's own adjustments (a type concept the Views no longer carry, and the drug side's
+    # `medication` lookup) — the Cleanroom generator's ONE implementation, applied in the manifest's spelling
+    # so `_read_tables` below sees every table the shipped SQL reads.
+    sql = omop.demo_query_sql(table, sql)
     read = _read_tables(sql, tables, slug)
     nodes: list[dict] = []
-    for table in read:
-        if not SQL_NAME.match(table):
+    for read_table in read:
+        if not SQL_NAME.match(read_table):
             raise SystemExit(
-                f"build_omop_compose_samples: the table name {table!r} is not a sql-name; the generator never rewrites it "
+                f"build_omop_compose_samples: the table name {read_table!r} is not a sql-name; the generator never rewrites it "
                 "(the SQL rewrite must match the label exactly)."
             )
-        if table == MFST_CONCEPTMAP_TABLE:
-            # The concept map is a Query over the resolved translations, under the label every dependent
+        if read_table == MFST_CONCEPTMAP_TABLE:
+            # The map is the `concept_map` View plus the Query over it, under the label every dependent
             # Query names (`athena_concept_map` is what the rewrite below produces).
             nodes.extend(conceptmap_nodes(pin))
             continue
         nodes.append(
             {
                 "kind": "view",
-                "label": table,
-                "resource": f"https://example.org/ViewDefinition/{table}",
-                "viewDefinition": _view_json(tables[table]),
+                "label": read_table,
+                "resource": f"https://example.org/ViewDefinition/{read_table}",
+                "viewDefinition": _view_json(tables[read_table]),
             }
         )
     label = library_id.replace("-", "_")
-    if not SQL_NAME.match(label) or label in read:
+    if not SQL_NAME.match(label) or any(
+        SQL_NAME.match(read_table) and read_table == label for read_table in read
+    ):
         raise SystemExit(f"build_omop_compose_samples: the Query label {label!r} is not a sql-name, or collides with a view")
     rewritten = QUALIFIED.sub(
         lambda m: f'"{CONCEPTMAP_TABLE if m.group(1) == MFST_CONCEPTMAP_TABLE else m.group(1)}"', sql
@@ -331,15 +357,19 @@ def build_sample(slug: str, library_file: str, pin: dict[str, Any]) -> tuple[dic
         "name": title,
         "description": library.get("description") or title,
         "nodes": nodes,
-        # The concept map's provenance: where the translations come from, never fetched by a node. The
-        # app resolves the loaded data's codes against it and materialises `concept_map_translations`.
+        # The concept map's provenance: where the translations come from, never fetched by a node. The app
+        # translates the loaded data's codes against it and inserts them as the `athena-crosswalk` ConceptMap
+        # resource the `concept_map` View reads.
         "source": omop.concept_source_declaration(pin),
     }
     return document, (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
 def build_all(pin: dict[str, Any]) -> dict[Path, bytes]:
-    return {SAMPLES / slug / "compose.json": build_sample(slug, library_file, pin)[1] for slug, _table, library_file in TARGETS}
+    return {
+        SAMPLES / slug / "compose.json": build_sample(slug, table, library_file, pin)[1]
+        for slug, table, library_file in TARGETS
+    }
 
 
 def main(argv: list[str]) -> int:

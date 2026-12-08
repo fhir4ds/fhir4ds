@@ -2,9 +2,9 @@
  * Resolving a workspace's concept map when it OPENS (owner, 2026-12-05).
  *
  * The map is no longer a file the browser downloads and every OMOP Query joins: it is the terminology
- * server's translation of the codes THIS dataset carries, materialised as
- * `concept_map_translations` (web/shared/compose/conceptMap.ts). Resolving it at open keeps the first node
- * that reads it off the network — it then finds the table and reports nothing, and the count
+ * server's translation of the codes THIS dataset carries, staged as ONE `ConceptMap` resource
+ * (`athena-crosswalk`) in the loaded data (web/shared/compose/conceptMap.ts). Resolving it at open keeps the
+ * first node that reads it off the network — it then finds the resource and reports nothing, and the count
  * (`Translated N of M codes; K could not be mapped`) is stated ONCE, by the resolution that did the work.
  *
  * This module is the transport only: it hands the worker the declaration, the loaded dataset's codes and

@@ -51,16 +51,18 @@ describe("the committed OMOP example", () => {
     expect(pkg.extras.compose).not.toBeNull();
     const document = pkg.extras.compose?.document as { compose: number; nodes: Array<{ kind: string; label: string; source?: string }> };
     expect(document.compose).toBe(3);
-    // 13 Views: the ConceptMap View is gone — the map is the resolved table, not a flattening of the
-    // dataset's ConceptMaps. 10 Queries: the 9 manifest tables plus `athena_concept_map`.
+    // 15 Views: the mapping's 13 (with no vocabulary in them) plus `medication` and `concept_map` — the map
+    // is the resolved ConceptMap RESOURCE, read through a View. 10 Queries: the 9 manifest tables plus
+    // `athena_concept_map`.
     const views = document.nodes.filter((n) => n.kind === "view");
     const queries = document.nodes.filter((n) => n.kind === "query");
-    expect(views).toHaveLength(13);
+    expect(views).toHaveLength(15);
     expect(queries).toHaveLength(10);
     const labels = document.nodes.map((n) => n.label);
     expect(new Set(labels).size).toBe(labels.length);
     for (const label of labels) expect(label).toMatch(/^[A-Za-z][A-Za-z0-9_]*$/);
     expect(queries.map((n) => n.label)).toContain("athena_concept_map");
+    expect(views.map((n) => n.label)).toEqual(expect.arrayContaining(["medication", "concept_map"]));
     expect(views.map((n) => n.label)).not.toContain("dataset_conceptmap");
     expect(queries.map((n) => n.label)).not.toContain("omop_conceptmap");
     // This example has no CQL library, so every View reads the loaded DATASET — never a reports table.
@@ -94,7 +96,7 @@ describe("the committed OMOP example", () => {
     expect(pkg.measure).toBeNull();
   });
 
-  it("declares WHERE the concept map comes from, and its node reads the resolved TABLE", () => {
+  it("declares WHERE the concept map comes from, and its node reads the resolved VIEW", () => {
     const pin = JSON.parse(readFileSync(PIN, "utf8")) as { release: string; vocabularies: Record<string, string> };
     const document = pkg.extras.compose?.document as {
       source: {
@@ -103,19 +105,19 @@ describe("the committed OMOP example", () => {
         operation: string;
         concept_map: string;
         target_system: string;
-        table: string;
         vocabularies: Record<string, string>;
         code_paths: Array<{ resource: string; field: string; system: string }>;
         used_by: string[];
       };
-      nodes: Array<{ label: string; sql?: string }>;
+      nodes: Array<{ kind: string; label: string; sql?: string }>;
     };
     // Machine provenance, not a file: the server, its release, the operation and the vocabulary map.
     expect(document.source.endpoint).toBe("https://fhir4ds-terminology-demo-server.hf.space");
     expect(document.source.operation).toBe("ConceptMap/$translate");
     expect(document.source.concept_map).toBe("urn:medterm4ds:athena-conceptmap");
     expect(document.source.target_system).toBe("urn:athena:concept-id");
-    expect(document.source.table).toBe("concept_map_translations");
+    // No `table`: the answer is a ConceptMap RESOURCE the app inserts, and a View reads it.
+    expect(document.source).not.toHaveProperty("table");
     expect(document.source.release).toBe(pin.release);
     expect(document.source.vocabularies.SNOMED).toBe("http://snomed.info/sct");
     // The declaration's map is the View's own rule PLUS the server's: a superset of the descriptor's.
@@ -128,9 +130,18 @@ describe("the committed OMOP example", () => {
     ]);
     expect(document.source.used_by).toEqual(["athena_concept_map"]);
 
-    // The node reads the table and NOTHING else: no file, no URL, no read_parquet, no dataset supplement.
+    // The node reads the concept_map VIEW and NOTHING else: no file, no URL, no read_parquet, no supplement.
     const node = document.nodes.find((n) => n.label === "athena_concept_map")!;
-    expect(node.sql).toContain('FROM "concept_map_translations"');
+    expect(node.sql).toContain('FROM "concept_map"');
+    // …and that View is the flattening of the ONE resource the app inserts, and only that one.
+    const view = document.nodes.find((n) => n.label === "concept_map")!;
+    expect(JSON.stringify(view)).toContain("athena-crosswalk");
+    // The Views carry no vocabulary: no constant anywhere, and the type concepts are the Queries'.
+    for (const v of document.nodes.filter((n) => n.kind === "view")) {
+      const definition = JSON.stringify(v);
+      expect(definition).not.toContain('"constant"');
+      expect(definition).not.toContain("http://www.nlm.nih.gov/research/umls/rxnorm");
+    }
     expect(node.sql).not.toContain("read_parquet");
     expect(node.sql).not.toContain("https://");
     expect(node.sql).not.toContain("dataset_conceptmap");

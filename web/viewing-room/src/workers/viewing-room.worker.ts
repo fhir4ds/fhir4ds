@@ -25,8 +25,8 @@ import {
 import { engineGeneration, queryTable, RESULT_ROW_CAP, runRaw, srcStagingStatements } from "../lib/executor";
 import {
   collectConceptCodes,
+  conceptMapResource,
   conceptTranslationMemoKey,
-  conceptTranslationStatements,
   datasetIdentityOf,
   resolveConceptTranslations,
   withoutConceptMapResources,
@@ -172,20 +172,22 @@ function wheelTag(): string {
  * never cached).
  */
 /**
- * The concept map, resolved for THIS data (owner, 2026-12-05).
+ * The concept map, resolved for THIS data (owner, 2026-12-05 / 2026-12-07).
  *
- * The OMOP samples' `athena_concept_map` node reads `concept_map_translations`, which is the terminology
- * server's translation of the codes the loaded resources carry — not a downloaded Parquet map. Resolving
- * it here means the run can never reach its SQL before the table exists; an unchanged code set is served
- * from the browser cache with no request at all, and a changed one asks for its own codes.
+ * The OMOP samples' `athena_concept_map` node reads the `ConceptMap` resource in the loaded data — the
+ * terminology server's translation of the codes the resources carry, not a downloaded Parquet map. Resolving
+ * it before the first stage means the run can never reach its SQL before the resource is staged; an
+ * unchanged code set is served from the browser cache with no request at all, and a changed one asks for its
+ * own codes.
  */
-let resolvedConcepts: { key: string; report: ConceptTranslationReport } | null = null;
-let resolvingConcepts: { key: string; promise: Promise<{ report?: ConceptTranslationReport }> } | null = null;
+let resolvedConcepts: { key: string; resource: Record<string, unknown> } | null = null;
+let resolvingConcepts: { key: string; promise: Promise<{ resource: Record<string, unknown> }> } | null = null;
 
-async function ensureConceptTranslations(
+/** The map this run resolved (its resource) and the report, when THIS call did the work. */
+async function ensureConceptMap(
   doc: ComposeDocument,
   resources: readonly Record<string, unknown>[],
-): Promise<{ report?: ConceptTranslationReport; identity: string } | undefined> {
+): Promise<{ resource: Record<string, unknown>; report?: ConceptTranslationReport } | undefined> {
   const source = doc.source;
   if (!source) return undefined;
   const codes: ConceptCode[] = collectConceptCodes(resources, source.code_paths);
@@ -194,19 +196,17 @@ async function ensureConceptTranslations(
   // (map, target system, release, dataset, code set) - a re-pointed `source` is a different answer
   // (REV-W-001).
   const key = conceptTranslationMemoKey(source, datasetKey, codes);
-  if (resolvedConcepts?.key === key) return { identity: key };
+  if (resolvedConcepts?.key === key) return { resource: resolvedConcepts.resource };
   if (resolvingConcepts?.key === key) {
-    await resolvingConcepts.promise;
-    return { identity: key };
+    const joined = await resolvingConcepts.promise;
+    return { resource: joined.resource };
   }
-  const promise = (async (): Promise<{ report?: ConceptTranslationReport; identity: string }> => {
+  const promise = (async (): Promise<{ resource: Record<string, unknown>; report?: ConceptTranslationReport }> => {
     const resolved = await resolveConceptTranslations(source, codes, datasetKey);
     for (const note of resolved.notes) console.warn(`[concept map] ${note}`);
-    for (const statement of conceptTranslationStatements(resolved.report, resolved.translations)) {
-      await runRaw(statement);
-    }
-    resolvedConcepts = { key, report: resolved.report };
-    return { report: resolved.report, identity: key };
+    const resource = conceptMapResource(source, resolved.translations);
+    resolvedConcepts = { key, resource };
+    return { resource, report: resolved.report };
   })();
   resolvingConcepts = { key, promise };
   try {
@@ -224,8 +224,8 @@ async function composeAndRun(
   target: NodeTarget,
 ): Promise<ComposeStepsEnvelope> {
   await waitForBoot();
-  // A ConceptMap in the data is neither the map the OMOP tables join nor a source of clinical codes: the
-  // engine never sees one (owner, 2026-12-05).
+  // A ConceptMap in the data is neither the map this app derives nor a source of clinical codes: the staged
+  // set is the loaded resources without one, PLUS the map this run resolved (owner, 2026-12-07).
   resources = withoutConceptMapResources(resources);
   const node = doc.nodes[target.index];
   const problem = validateComposeDocument(doc);
@@ -236,10 +236,17 @@ async function composeAndRun(
   for (const [canonical, dependency] of Object.entries(deps)) {
     if (isViewDefinitionResource(dependency)) tables[canonical] = VIEWING_ROOM_SOURCE_TABLE;
   }
+  // Resolved by the hook below, staged by `stage()`: one map resource for this dataset, in the same table
+  // every other resource is staged into.
+  let conceptMap: Record<string, unknown> | null = null;
   return runComposeSteps({
     stop_after: stopAfter,
     composition_id: compositionId,
     target: composeTargetOfNode(node),
+    // What a failure names (owner vocabulary ruling: "SQLQuery"/"SQLView" are file/identifier words, never
+    // what a person reads). Without this a refused run said `"SQLQuery" cannot run`, and the shared step
+    // runner's fallback is exactly that kind word — the Cleanroom has always passed it.
+    target_name: node.label,
     document_labels: doc.nodes.map((n) => n.label),
     library,
     deps,
@@ -250,10 +257,19 @@ async function composeAndRun(
     planner: createPlanner(runPython),
     engine: composeEngine,
     stage: async () => {
-      for (const stmt of srcStagingStatements(resources)) await runRaw(stmt);
+      const staged = conceptMap ? [...resources, conceptMap] : resources;
+      for (const stmt of srcStagingStatements(staged)) await runRaw(stmt);
     },
-    // The derived concept-map table is guaranteed before any node's SQL reads it (once per code set).
-    translations: doc.source ? { ensure: () => ensureConceptTranslations(doc, resources) } : undefined,
+    // The dataset's ConceptMap resource is guaranteed before any node's SQL reads it (once per code set).
+    translations: doc.source
+      ? {
+          ensure: async () => {
+            const resolved = await ensureConceptMap(doc, resources);
+            if (resolved) conceptMap = resolved.resource;
+            return resolved ? { report: resolved.report } : undefined;
+          },
+        }
+      : undefined,
     lintToDiagnostic: (w): StepDiagnostic => ({
       code: "unsupported_feature",
       severity: "warning",

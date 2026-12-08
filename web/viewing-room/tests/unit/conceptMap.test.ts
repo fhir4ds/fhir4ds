@@ -6,26 +6,25 @@
  * cheaply: the collection rule, the batching, the cache key (and what invalidates it), and the failure
  * paths. The transport is injected, so nothing here needs a network.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   ATHENA_CONCEPT_MAP,
   ATHENA_TARGET_SYSTEM,
-  CONCEPT_MAP_TABLE,
+  CONCEPT_MAP_RESOURCE_ID,
   ConceptTranslationError,
   NO_MATCHING_CONCEPT,
   OMOP_CODE_PATHS,
   TRANSLATION_BATCH_SIZE,
   collectConceptCodes,
   conceptCodeSetHash,
+  conceptMapResource,
+  conceptMapRow,
   conceptTranslationCacheKey,
-  conceptTranslationInputProblem,
   conceptTranslationMemoKey,
-  conceptTranslationStatements,
   datasetIdentityOf,
-  readsConceptMap,
   resolveConceptTranslations,
   translationBatches,
   translationLine,
@@ -37,6 +36,7 @@ import {
 } from "../../../shared/compose/conceptMap";
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const REPO = path.resolve(APP, "..", "..");
 const read = (rel: string) => readFileSync(rel, "utf8");
 
 const SOURCE: ComposeConceptSource = {
@@ -45,7 +45,6 @@ const SOURCE: ComposeConceptSource = {
   operation: "ConceptMap/$translate",
   concept_map: ATHENA_CONCEPT_MAP,
   target_system: ATHENA_TARGET_SYSTEM,
-  table: CONCEPT_MAP_TABLE,
   vocabularies: { SNOMED: "http://snomed.info/sct" },
   used_by: ["athena_concept_map"],
 };
@@ -76,7 +75,13 @@ function translateAnswer(codes: readonly ConceptCode[], mapped: Record<string, s
           resourceType: "Parameters",
           parameter: [
             { name: "result", valueBoolean: true },
-            { name: "match", part: [{ name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: concept } }] },
+            {
+              name: "match",
+              part: [
+                { name: "equivalence", valueCode: "equivalent" },
+                { name: "concept", valueCoding: { system: ATHENA_TARGET_SYSTEM, code: concept } },
+              ],
+            },
           ],
         },
       };
@@ -197,10 +202,10 @@ describe("batching and translating", () => {
     const resolved = await resolveConceptTranslations(SOURCE, many.slice(0, 500), "dataset", { fetchImpl: impl, caches: null });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`${SOURCE.endpoint}/fhir`);
-    expect(resolved.report).toEqual({ codes: 500, translated: 1, unmatched: 499, requests: 1, cached: false, table: CONCEPT_MAP_TABLE });
+    expect(resolved.report).toEqual({ codes: 500, translated: 1, unmatched: 499, requests: 1, cached: false });
   });
 
-  it("counts an unmapped code as concept id 0 (once, in the report) and keeps it in the table", async () => {
+  it("counts an unmapped code as concept id 0 (once, in the report) and keeps it OUT of the map", async () => {
     const codes: ConceptCode[] = [
       { system: "http://snomed.info/sct", code: "mapped" },
       { system: "http://terminology.hl7.org/CodeSystem/v3-ActCode", code: "AMB" },
@@ -210,14 +215,14 @@ describe("batching and translating", () => {
     // The answer keeps the INPUT's order (the app's input is `collectConceptCodes`, which sorts), so a
     // translation can be paired with the code it came from.
     expect(resolved.translations).toEqual([
-      { system: "http://snomed.info/sct", code: "mapped", conceptId: "4216316" },
-      { system: "http://terminology.hl7.org/CodeSystem/v3-ActCode", code: "AMB", conceptId: NO_MATCHING_CONCEPT },
+      { system: "http://snomed.info/sct", code: "mapped", conceptId: "4216316", equivalence: "equivalent" },
+      { system: "http://terminology.hl7.org/CodeSystem/v3-ActCode", code: "AMB", conceptId: NO_MATCHING_CONCEPT, equivalence: "unmatched" },
     ]);
     // The line the app shows: the translated count, the total, and how many could not be mapped.
     expect(translationLine({ ...resolved.report, codes: 79, translated: 71, unmatched: 8 })).toBe(
       "Translated 71 of 79 codes; 8 could not be mapped",
     );
-    expect(translationLine({ codes: 1, translated: 1, unmatched: 0, requests: 1, cached: false, table: CONCEPT_MAP_TABLE })).toBe(
+    expect(translationLine({ codes: 1, translated: 1, unmatched: 0, requests: 1, cached: false })).toBe(
       "Translated 1 of 1 code; 0 could not be mapped",
     );
   });
@@ -270,7 +275,9 @@ describe("the cache: one resolution per dataset, and nothing stale", () => {
     expect(second.calls).toHaveLength(0);
     expect(reused.report.cached).toBe(true);
     expect(reused.report.requests).toBe(0);
-    expect(reused.translations).toEqual([{ system: "http://snomed.info/sct", code: "170935008", conceptId: "4062333" }]);
+    expect(reused.translations).toEqual([
+      { system: "http://snomed.info/sct", code: "170935008", conceptId: "4062333", equivalence: "equivalent" },
+    ]);
 
     // A code the data has never had is resolved on THAT load: its own code set, its own key.
     const grown = [...codes, { system: "http://loinc.org", code: "8480-6" }];
@@ -304,23 +311,116 @@ describe("the cache: one resolution per dataset, and nothing stale", () => {
   });
 });
 
-describe("the statements and the node", () => {
-  it("materialises the owner's shape: source_system, source_code, concept_id", () => {
-    const statements = conceptTranslationStatements({ table: CONCEPT_MAP_TABLE }, [
-      { system: "http://snomed.info/sct", code: "170935008", conceptId: "4062333" },
-      { system: "http://terminology.hl7.org/CodeSystem/v3-ActCode", code: "O'Brien", conceptId: "0" },
-    ]);
-    expect(statements[0]).toBe(`DROP TABLE IF EXISTS "${CONCEPT_MAP_TABLE}"`);
-    expect(statements[1]).toBe(`CREATE TABLE "${CONCEPT_MAP_TABLE}" (source_system VARCHAR, source_code VARCHAR, concept_id VARCHAR)`);
-    expect(statements[2]).toContain("('http://snomed.info/sct', '170935008', '4062333')");
-    // A quote in a code is escaped, never a broken statement.
-    expect(statements[2]).toContain("('http://terminology.hl7.org/CodeSystem/v3-ActCode', 'O''Brien', '0')");
+/**
+ * The map is DATA now (owner, 2026-12-07): ONE FHIR `ConceptMap` (`athena-crosswalk`) built from the resolved
+ * translations, inserted into `resources` beside the loaded resources — no session table, no second copy.
+ */
+describe("the ConceptMap resource the translations become", () => {
+  const translations = [
+    { system: "http://snomed.info/sct", code: "44054006", conceptId: "201826", equivalence: "equivalent" },
+    { system: "http://snomed.info/sct", code: "170935008", conceptId: "4062333", equivalence: "wider" },
+    { system: "http://loinc.org", code: "8480-6", conceptId: "3004249", equivalence: "equivalent" },
+    // The server ANSWERED "no correspondence": counted, and never a target in the map.
+    { system: "http://hl7.org/fhir/administrative-gender", code: "female", conceptId: NO_MATCHING_CONCEPT, equivalence: "unmatched" },
+  ];
+
+  it("is one plain ConceptMap resource: the contract's id, status, the server release and the endpoint", () => {
+    const resource = conceptMapResource(SOURCE, translations);
+    expect(resource).toMatchObject({
+      resourceType: "ConceptMap",
+      id: "athena-crosswalk",
+      status: "active",
+      version: "2026.11.16.1",
+      meta: { source: "https://fhir4ds-terminology-demo-server.hf.space" },
+    });
+    // No invented profile: this is a plain resource, not a claim about a structure it cannot check.
+    expect((resource.meta as Record<string, unknown>).profile).toBeUndefined();
+    expect(CONCEPT_MAP_RESOURCE_ID).toBe("athena-crosswalk");
   });
 
-  it("recognises a statement that reads the resolved table, and only that table", () => {
-    expect(readsConceptMap(`SELECT * FROM "concept_map_translations"`)).toBe(true);
-    // A node that reads the MAP node is not a reader of the table itself (it depends on that node).
-    expect(readsConceptMap(`SELECT * FROM "athena_concept_map"`)).toBe(false);
+  it("groups per source system and carries the answered equivalence, with unmapped codes ABSENT", () => {
+    const groups = conceptMapResource(SOURCE, translations).group as Array<Record<string, unknown>>;
+    // One group per system, sorted; the gender system mapped nothing, so it contributes no group at all.
+    expect(groups.map((g) => g.source)).toEqual(["http://loinc.org", "http://snomed.info/sct"]);
+    for (const group of groups) expect(group.target).toBe(ATHENA_TARGET_SYSTEM);
+    const snomed = groups.find((g) => g.source === "http://snomed.info/sct")!;
+    // Elements are sorted by code, and the concept id and equivalence are the server's own answer.
+    expect(snomed.element).toEqual([
+      { code: "170935008", target: [{ code: "4062333", equivalence: "wider" }] },
+      { code: "44054006", target: [{ code: "201826", equivalence: "equivalent" }] },
+    ]);
+    const loinc = groups.find((g) => g.source === "http://loinc.org")!;
+    expect(loinc.element).toEqual([{ code: "8480-6", target: [{ code: "3004249", equivalence: "equivalent" }] }]);
+    expect(JSON.stringify(groups)).not.toContain('"0"');
+  });
+
+  it("is byte-stable: the same codes in any order build the same resource", () => {
+    const forward = JSON.stringify(conceptMapResource(SOURCE, translations));
+    const reversed = JSON.stringify(conceptMapResource(SOURCE, [...translations].reverse()));
+    expect(reversed).toBe(forward);
+    // …and a system whose every code was unmapped contributes nothing rather than an empty group.
+    const empty = conceptMapResource(SOURCE, [translations[3]]);
+    expect(empty.group).toEqual([]);
+  });
+
+  it("stages as the row `resources` holds, with NO patient (vocabulary, not clinical data)", () => {
+    const row = conceptMapRow(conceptMapResource(SOURCE, translations));
+    expect(row.patient_ref).toBeNull();
+    expect(row.resourceType).toBe("ConceptMap");
+    expect(row.id).toBe("athena-crosswalk");
+    expect(JSON.parse(row.resource)).toMatchObject({ resourceType: "ConceptMap", id: "athena-crosswalk" });
+  });
+
+  it("is inserted by both workers through the same staging the loaded data uses", () => {
+    const viewingRoom = read(path.join(APP, "..", "viewing-room", "src", "workers", "viewing-room.worker.ts"));
+    const cleanroom = read(path.join(APP, "..", "cql-cleanroom", "src", "workers", "cleanroom.worker.ts"));
+    // The viewing room stages the map as one more resource of `__vd_src`…
+    expect(viewingRoom).toContain("conceptMapResource(");
+    expect(viewingRoom).toContain("srcStagingStatements(staged)");
+    // …and the Cleanroom writes the same row into `resources`, with a NULL patient.
+    expect(cleanroom).toContain("conceptMapRow(");
+    expect(cleanroom).toContain("INSERT INTO resources (patient_ref, resourceType, id, resource) VALUES (NULL,");
+  });
+});
+
+/**
+ * The deletion: the session table this module used to materialise is GONE — no CREATE, no rows, no reuse
+ * bookkeeping, no status copy naming it. A grep is the honest assertion for that (a unit test can only see
+ * what it imports, and the point is that nothing anywhere names it).
+ */
+describe("the session table is deleted, not disabled", () => {
+  /** Every source file of the shared compose modules and the two apps (no build output, no samples: the
+   *  shipped example documents are another workstream's regenerated data). */
+  function appSources(): string[] {
+    const roots = [
+      path.join(REPO, "web", "shared", "compose"),
+      path.join(REPO, "web", "viewing-room", "src"),
+      path.join(REPO, "web", "cql-cleanroom", "src"),
+      path.join(REPO, "web", "compose-ui", "src"),
+    ];
+    const out: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const at = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(at);
+        else if (/\.(ts|tsx)$/.test(entry.name)) out.push(at);
+      }
+    };
+    for (const root of roots) walk(root);
+    return out;
+  }
+
+  it("no application source names concept_map_translations", () => {
+    const named = appSources().filter((file) => read(file).includes("concept_map_translations"));
+    expect(named).toEqual([]);
+  });
+
+  it("nothing creates, drops or inserts into a session table for the map", () => {
+    const offenders = appSources().filter((file) => {
+      const text = read(file);
+      return /CREATE TABLE\s+"?concept_map/.test(text) || /DROP TABLE IF EXISTS\s+"?concept_map/.test(text);
+    });
+    expect(offenders).toEqual([]);
   });
 });
 
@@ -367,37 +467,6 @@ describe("the in-session memo key", () => {
     // The old keys: endpoint|release|dataset|<codes> / a hand-built md5 of the same.
     expect(viewingRoom).not.toContain("${source.endpoint}|${source.release}");
     expect(cleanroom).not.toMatch(/\$\{input\.datasetKey\}\|\$\{input\.source\.endpoint\}/);
-  });
-});
-
-/**
- * REV-W-006: a run that declares `source` but carries no concept input built an EMPTY
- * `concept_map_translations` and reported "Translated 0 of 0 codes" - a 0-row answer from a missing input.
- * An EMPTY code set stays legal (the FHIR-vocabulary anchors still populate the table).
- */
-describe("a run with no concept input refuses instead of materialising an empty map", () => {
-  it("names the map and the target system when the input is missing", () => {
-    const problem = conceptTranslationInputProblem(SOURCE, null);
-    expect(problem).not.toBeNull();
-    expect(problem).toContain(ATHENA_CONCEPT_MAP);
-    expect(problem).toContain(ATHENA_TARGET_SYSTEM);
-    expect(problem).toContain(CONCEPT_MAP_TABLE);
-    expect(conceptTranslationInputProblem(SOURCE, undefined)).toBe(problem);
-  });
-
-  it("allows an empty code set (a real answer, the anchors still populate the table)", () => {
-    expect(conceptTranslationInputProblem(SOURCE, { codes: [] })).toBeNull();
-    expect(conceptTranslationInputProblem(SOURCE, { codes: [{ system: "http://loinc.org", code: "8480-6" }] })).toBeNull();
-  });
-
-  it("says nothing about a document that declares no map", () => {
-    expect(conceptTranslationInputProblem(null, null)).toBeNull();
-  });
-
-  it("is what the Cleanroom's worker calls before it resolves anything", () => {
-    const cleanroom = read(path.join(APP, "..", "cql-cleanroom", "src", "workers", "cleanroom.worker.ts"));
-    expect(cleanroom).toContain("conceptTranslationInputProblem(doc.source, concepts)");
-    expect(cleanroom).toMatch(/if \(problem\) throw new ConceptTranslationError/);
   });
 });
 

@@ -180,21 +180,33 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   is missing (the 0.0.27 class). After any rebuild run
   `python3 web/website/scripts/check_snapshot_wheels.py` and boot the COMMITTED snapshot with
   `/tmp`-style probes — never a `dist/` build.
-- **The OMOP Query samples' concept map is TRANSLATED for the sample's own data** (owner, 2026-12-05).
-  The 27 MB Athena Parquet file, its pin, its relay and the `dataset_conceptmap` View are gone:
-  `scripts/build_omop_compose_samples.py` writes ONE Query, `athena_concept_map`, whose SQL is
+- **The OMOP Query samples' concept map is TRANSLATED for the sample's own data** (owner, 2026-12-05;
+  the map is a RESOURCE since 2026-12-07). The 27 MB Athena Parquet file, its pin, its relay and the
+  `dataset_conceptmap` View are gone: `scripts/build_omop_compose_samples.py` writes ONE Query,
+  `athena_concept_map`, whose SQL is
   `web/cql-cleanroom/scripts/build_omop_example.py::conceptmap_query_sql` (imported by path, not copied —
-  `fhir4ds/sqlquery/tests/test_omop_cleanroom_example.py` pins the two bodies equal). It reads
-  `concept_map_translations`, the table THIS worker materialises from the sample's own codes: the
-  `compose_sqlquery` run collects them (`conceptMap.ts::collectConceptCodes`), posts one
-  `ConceptMap/$translate` batch per 500, and creates the table before any SQL reads it
-  (`ensureConceptTranslations`, wired through `StepInput.translations`). The sample carries the server's
+  `fhir4ds/sqlquery/tests/test_omop_cleanroom_example.py` pins the two bodies equal). It reads the
+  **`ConceptMap` resource** the worker stages beside the data — `ConceptMap/athena-crosswalk`, one `group`
+  per source system, `element[].target[].code` the concept id — through a `concept_map` View over
+  `__vd_src`. The `compose_sqlquery` run collects the sample's codes
+  (`conceptMap.ts::collectConceptCodes`), posts one `ConceptMap/$translate` batch per 500, and appends the
+  resource to the staged rows before any SQL reads it (`ensureConceptMap`, wired through
+  `StepInput.translations`; `stage()` stages `[...resources, map]`). The sample carries the server's
   release, operation and vocabulary map as a top-level `source` declaration
   (`validateComposeDocument` checks it; the browser never calls the descriptor), and the map data is never
   committed, shipped or put under `public/`. `--check` (exit 1 on drift OR a new server release;
   `--offline` compares with the pin alone; exit 3 when the server cannot be reached).
+  - **The map is DATA**: one row of `resources` (Cleanroom) / one staged resource (`__vd_src`, here) with a
+    NULL patient, so a View selects it like any other resource. There is no session table for it, no second
+    copy, and no reuse bookkeeping to fold into a held table's signature — the resolved resource travels
+    with the staged data, so a held table over the dataset is invalidated by the session epoch like any
+    other dataset change.
   - A resolution that fails fails the RUN, named: `compose_concept_translation_failed` names the node and
-    the table, and there is NO fallback to a table of zeros.
+    the operation, and there is NO fallback to an empty map. The node's name is the RUN's own label, which
+    the worker must pass as `target_name` (the Cleanroom always has); the shared step runner's fallback is
+    `composeTargetLabel`, i.e. the kind word — a refused run then said `"SQLQuery" cannot run`, which the
+    owner's vocabulary ruling forbids on screen. Journey 66 pins `"person_omop" cannot run` and asserts the
+    word `SQLQuery` is absent.
   - The count is reported once per resolution, in *How this ran* (`compose-concept-translations`), and only
     on the run that resolved it.
   - The demo server's allow-list covers `localhost:3000` and the dev ports 5177/5190/5191 only (its
@@ -205,11 +217,12 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
     seven FHIR-vocabulary anchors covering gender, encounter class and condition category.
   - **What `$translate` answers mean (v0.0.28 QA-13-001).** A `match` the map marks `unmatched` or
     `disjoint` is NOT a concept id: R4 says `result` "can only be true if at least one returned match has
-    an equivalence which is not unmatched or disjoint". `conceptIdOf` skips those matches (so a real
+    an equivalence which is not unmatched or disjoint". `mappingOf` skips those matches (so a real
     match later in the same answer still wins) and honours a present `result: false`. The deny-list is
     deliberate — an allow-list would drop `specializes`/`inexact`/`relatedto`, which ARE mappings. The
     pinned server expresses "no correspondence" as `result: false` + no match, or as a 400 per entry;
-    `fhir4ds/sqlquery/tests/omop_translate.py` mirrors the same reading for the desktop gate.
+    `fhir4ds/sqlquery/tests/omop_translate.py` mirrors the same reading for the desktop gate. An unmapped
+    code is COUNTED and ABSENT from the resource (never a fabricated target of `0`).
   - **A FAILED per-entry answer is a failure, never "no correspondence" (v0.0.28 QA-17-001).** Only an
     ANSWER becomes a row: a 2xx that states something (`result`, a `match`), or a 4xx the server labels
     `processing` (measured 2026-12-06: the pinned server's shape for a source SYSTEM no vocabulary covers,

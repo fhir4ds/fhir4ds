@@ -24,14 +24,35 @@ dataset (``OMOP_DATA_BASE`` below, checked against that app's
 and the app fetches them at load time (``lib/remoteDataset.ts``). ~10 MB of FHIR
 resources would otherwise ride in the app bundle that fhir4ds.com serves.
 
-The concept map is the terminology demo server's (owner, 2026-12-05): the app translates THIS dataset's
-codes against it (`ConceptMap/$translate`) and materialises them as `concept_map_translations`, which the
-`athena_concept_map` Query reads. No Parquet file, no URL in any SQL, no dataset ConceptMap.
+The concept map is the terminology demo server's, and it is DATA now (owner, 2026-12-07): the app
+translates THIS dataset's codes against it (`ConceptMap/$translate`) and inserts them into the SAME
+`resources` table every other resource lives in, as ONE `ConceptMap` with id `athena-crosswalk`. The
+`concept_map` VIEW flattens that resource (`group` → `element` → `target[].code`) and the
+`athena_concept_map` Query reads the View. No Parquet file, no URL in any SQL, no session table, and no
+`concept_map_translations` table anywhere.
+
+**The demo is a DELIBERATELY DIVERGENT COPY of the wheel's OMOP mapping** (owner, 2026-12-07). The
+shipped ``fhir4ds/viewdef/resources/omop`` mapping is untouched and stays the package's; this generator
+rewrites it for the browser demo so that:
+
+* a **View carries no vocabulary knowledge** — every ``%*_uri`` constant and every OMOP
+  type-concept constant is gone from the 13 source Views. ``source_code``/``source_system`` are the
+  resource's **first coding** (no ``system = …`` matching), and a drug source View additionally exposes
+  ``medication_reference``, the referenced Medication's id (empty when the resource carries an inline
+  CodeableConcept);
+* the **vocabularies live in the Query** — the ``athena_concept_map`` Query owns the
+  system → ``vocabulary_id`` CASE, and each OMOP Query names its own ``*_type_concept_id``
+  (``32810``, the EHR record family; the drug types stay per source, as a CASE over ``src``);
+* the **map is read through a View** — ``concept_map`` over the ``athena-crosswalk`` ConceptMap.
+
+Deliberate divergence is stated here rather than achieved by editing the wheel source: one is the
+package's mapping, the other is this example's.
 
 Labels are TABLE NAMES, because a label is the table name a Query reads:
 ``person_source``, ``visit_occurrence_source``, …, the manifest's ``sql_queries``
-keys (``person``, ``drug_exposure``, …) for the Queries, and ``athena_concept_map``
-for the Query that projects the resolved translations (the owner's name for it).
+keys (``person``, ``drug_exposure``, …) for the Queries, ``medication`` and ``concept_map``
+for the two Views this generator writes, and ``athena_concept_map``
+for the Query that projects the map (the owner's name for it).
 ``omop.<name>`` in a Library's SQL is rewritten to ``"<name>"`` — including
 ``omop.omop_conceptmap`` → ``"athena_concept_map"`` — and a reference to a table
 this generator produces no node for is a REFUSAL, never a smaller example.
@@ -79,7 +100,7 @@ import urllib.request
 import zipfile
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 HERE = Path(__file__).resolve().parent
 # <repo>/web/cql-cleanroom/scripts -> <repo>
@@ -105,10 +126,19 @@ TERMINOLOGY_ENDPOINT = "https://fhir4ds-terminology-demo-server.hf.space"
 CONCEPT_TRANSLATE_OPERATION = "ConceptMap/$translate"
 ATHENA_CONCEPT_MAP = "urn:medterm4ds:athena-conceptmap"
 ATHENA_TARGET_SYSTEM = "urn:athena:concept-id"
-# The resolved translations table the app materialises (owner's name) and the node that projects it.
-CONCEPT_MAP_TABLE = "concept_map_translations"
+# The View over the resolved ConceptMap resource (the map is DATA now, owner 2026-12-07) and the Query
+# that projects it into the shape the OMOP Queries join.
+CONCEPT_MAP_VIEW = "concept_map"
+# The id of the ONE ConceptMap resource the app inserts into `resources` (the published contract:
+# `web/shared/compose/conceptMap.ts::CONCEPT_MAP_RESOURCE_ID`). The View filters on it, so a ConceptMap a
+# dataset happens to carry can never leak into the map.
+CROSSWALK_RESOURCE_ID = "athena-crosswalk"
+# The View over `Medication` resources: a drug source may reference one instead of naming its code inline.
+MEDICATION_VIEW = "medication"
+# The two Views this generator writes itself: the wheel's mapping has no counterpart for either.
+SYNTHETIC_VIEWS: tuple[str, ...] = (MEDICATION_VIEW, CONCEPT_MAP_VIEW)
 CONCEPTMAP_TABLE = "athena_concept_map"
-# The column the translations table holds a code's system in.
+# The column the flattened map holds a code's system in.
 SERVER_SYSTEM = "source_system"
 # The manifest's own name for the concept-map table; every dependent SQL still reads it.
 MANIFEST_CONCEPTMAP_TABLE = "omop_conceptmap"
@@ -169,14 +199,30 @@ def _library(name: str) -> tuple[str, str]:
 
 
 def _tables(manifest: dict) -> dict[str, str]:
-    """Every table the mapping produces: table name -> the view stem it comes from."""
+    """Every table the DEMO produces: table name -> the view stem it comes from.
+
+    The wheel's ``conceptmap-view`` is NOT one of them. It flattened whatever ConceptMaps a dataset
+    carried (a View that could only ever answer rows about a snapshot this example does not ship); the
+    map is now the one resolved resource, read through ``concept_map``. ``medication`` and
+    ``concept_map`` are the two Views this generator writes itself — the wheel's mapping has no
+    counterpart for either, because the wheel's mapping may not see a medication by reference or a map
+    as data.
+    """
     tables: dict[str, str] = {}
     for stem in manifest["views"]:
-        tables[_stem_table_name(stem)] = stem
-    for table, stem in manifest.get("materialize", {}).items():
+        if stem != CONCEPTMAP_STEM:
+            tables[_stem_table_name(stem)] = stem
+    for table, stem in (manifest.get("materialize") or {}).items():
         if stem not in manifest["views"]:
             raise SystemExit(f"build_omop_example: materialize names an unknown view stem {stem!r}")
-        tables[table] = stem
+        if stem != CONCEPTMAP_STEM:
+            tables[table] = stem
+    for stem in SYNTHETIC_VIEWS:
+        tables[stem] = stem
+    # The manifest's own name for the map table: its SQL reads `omop.omop_conceptmap`, and that resolves to
+    # the `concept_map` VIEW — then `node_labels` renames the label to the QUERY that projects it, which is
+    # what a dependent Query joins (vocabulary_id and all).
+    tables[MANIFEST_CONCEPTMAP_TABLE] = CONCEPT_MAP_VIEW
     return tables
 
 
@@ -184,13 +230,18 @@ def _labels(manifest: dict, tables: dict[str, str]) -> tuple[dict[str, str], dic
     """The label of every table, and of every view stem.
 
     A label is the TABLE NAME a Query reads: the MATERIALIZE name where the manifest overrides one
-    (``drug_exposure__medication_request``, not ``drug_exposure_medication_request_source``), the stem's own
-    table name otherwise. So the ConceptMap stem's label is ``omop_conceptmap`` — that is the table the
-    dependent SQL reads, and R23 keeps it as a QUERY (the server map plus the dataset supplement).
+    (``drug_exposure__medication_request``, not ``drug_exposure_medication_request_source``), the stems
+    own table name otherwise. The map's Query is ``athena_concept_map`` and reads the ``concept_map``
+    View, so that View keeps its own name and no table is renamed — one name, everywhere.
     """
-    label_by_stem: dict[str, str] = {stem: _stem_table_name(stem) for stem in manifest["views"]}
+    label_by_stem: dict[str, str] = {
+        stem: _stem_table_name(stem) for stem in manifest["views"] if stem != CONCEPTMAP_STEM
+    }
     for table, stem in (manifest.get("materialize") or {}).items():
-        label_by_stem[stem] = table
+        if stem != CONCEPTMAP_STEM:
+            label_by_stem[stem] = table
+    for stem in SYNTHETIC_VIEWS:
+        label_by_stem[stem] = stem
     label_by_table = {table: label_by_stem[stem] for table, stem in tables.items()}
     return label_by_table, label_by_stem
 
@@ -203,52 +254,47 @@ def _labels(manifest: dict, tables: dict[str, str]) -> tuple[dict[str, str], dic
 # own source column can hold, so each join gets a SYSTEM filter — never a code filter: any code within
 # those systems still resolves dynamically, from the map.
 #
-# The set is DERIVED, not written down per table:
-#   1. the literal the join itself names (`person` joins on `cm.source_system = '<uri>'`), else
-#   2. the systems the source View's own expression for that column names — its `%<name>_uri`
-#      constants, which are the codings it prefers, plus
-#   3. the systems its FALLBACK can emit (`code.coding.system.first()`, which is any system in the
-#      data) — enumerated from the data the example ships, below.
-#
-# WHERE (3) COMES FROM (measured 2026-12-04 on the three declared NDJSON files, 2823 resources):
+# WHERE THE SETS COME FROM. They used to be DERIVED: the literal the join names, plus the systems the
+# source View's own `%<name>_uri` constants preferred, plus the systems its fallback could emit. The
+# Views carry no vocabulary knowledge any more (owner, 2026-12-07 — `source_system` is the resource's
+# FIRST coding), so no View names a system and a derivation has nothing left to read. The sets are
+# therefore written down per table, per join (in join order), and they are the MEASURED value of that
+# derivation on the dataset the example declares — kept verbatim so the shipped SQL and its numbers do
+# not move (measured 2026-12-04 on the three declared NDJSON files, 2823 resources):
 #   Encounter.class.system             -> http://terminology.hl7.org/CodeSystem/v3-ActCode (1284/1284)
 #   MedicationRequest.medication       -> http://www.nlm.nih.gov/research/umls/rxnorm    (1143/1143)
 #   Immunization.vaccineCode.system    -> http://hl7.org/fhir/sid/cvx                     (318/318)
 #   the dataset's ConceptMaps source   -> administrative-gender, v3-ActCode, condition-category,
-#                                         rxnorm, cvx  (the supplement answers these; the server map
-#                                         holds none of the first three, so the join needs them)
+#                                         rxnorm, cvx
 #   Condition / Procedure / Observation / DeviceUsage: no resource of that type is in the data, so their
-#   sets are the View's own named systems only.
+#   sets are the code systems the wheel's Views named for those columns.
 #
-# The filter is a SUPERSET of what the mapping can resolve today, and it is exact for the shipped data:
-# a code in a system that is NOT listed is not searched (its concept id falls back to 0) while the ROW
-# COUNT never changes — the joins are LEFT JOINs. Re-measure (3) when the dataset changes.
-OBSERVED_SYSTEMS: dict[tuple[str, str], list[str]] = {
-    ("visit-occurrence-source-view", "source_system"): [
-        "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+# A join that names its system as a literal (`person`: gender is a primitive, so the join names
+# administrative-gender itself) needs no entry here and gets no filter — writing the same condition
+# twice would be noise.
+#
+# The filter is a SUPERSET of what the mapping resolved, and it is exact for the shipped data: a code in
+# a system that is NOT listed is not searched (its concept id falls back to 0) while the ROW COUNT never
+# changes — every join is a LEFT JOIN. First-coding does not change that trade-off; it only means the
+# measured sets, not the Views, are the authority. Re-measure when the dataset changes.
+TABLE_CODE_SYSTEMS: dict[str, list[list[str]]] = {
+    "visit_occurrence": [["http://terminology.hl7.org/CodeSystem/v3-ActCode"]],
+    "condition_occurrence": [
+        [
+            "http://snomed.info/sct",
+            "http://hl7.org/fhir/sid/icd-10-cm",
+            "http://hl7.org/fhir/sid/icd-10",
+        ],
+        ["http://terminology.hl7.org/CodeSystem/condition-category"],
     ],
-    ("condition-occurrence-source-view", "category_source_system"): [
-        "http://terminology.hl7.org/CodeSystem/condition-category",
-    ],
-    ("drug-exposure-medication-request-source-view", "source_system"): [
-        "http://www.nlm.nih.gov/research/umls/rxnorm",
-    ],
-    ("drug-exposure-medication-statement-source-view", "source_system"): [
-        "http://www.nlm.nih.gov/research/umls/rxnorm",
-    ],
-    ("drug-exposure-medication-administration-source-view", "source_system"): [
-        "http://www.nlm.nih.gov/research/umls/rxnorm",
-    ],
-    ("drug-exposure-medication-dispense-source-view", "source_system"): [
-        "http://www.nlm.nih.gov/research/umls/rxnorm",
-    ],
-    ("drug-exposure-immunization-source-view", "source_system"): [
-        "http://hl7.org/fhir/sid/cvx",
-    ],
+    "procedure_occurrence": [["http://snomed.info/sct", "http://www.ama-assn.org/go/cpt"]],
+    "drug_exposure": [["http://www.nlm.nih.gov/research/umls/rxnorm", "http://hl7.org/fhir/sid/cvx"]],
+    "measurement": [["http://loinc.org", "http://snomed.info/sct"]],
+    "observation": [["http://loinc.org", "http://snomed.info/sct"]],
 }
-# The map join, in BOTH spellings: the manifest's own `LEFT JOIN omop.omop_conceptmap AS cm` (what the
-# systems are derived from) and the labelled `LEFT JOIN "athena_concept_map" AS cm` the example ships (what
-# the filter is written into). One join, before and after the label rewrite.
+# The map join, in BOTH spellings: the manifest's own `LEFT JOIN omop.omop_conceptmap AS cm` and the
+# labelled `LEFT JOIN "athena_concept_map" AS cm` the example ships. One join, before and after the
+# label rewrite.
 MAP_JOIN = re.compile(
     r"^\s*LEFT\s+JOIN\s+(?:omop\.(?P<manifest>"
     + MANIFEST_CONCEPTMAP_TABLE
@@ -260,130 +306,67 @@ MAP_JOIN = re.compile(
 ON_LINE = re.compile(r"^\s*(ON|AND)\s", re.IGNORECASE)
 # `<alias>.source_system = '<uri>'` — the join names the system itself.
 MAP_SYSTEM_LITERAL = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\.source_system\s*=\s*'([^']+)'")
-# `<x>.source_system = <alias>.source_system` — the join compares the source column with the map's.
-SOURCE_SYSTEM_COLUMN = re.compile(
-    r"\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\.source_system"
-)
 
 
-def _cte_body(sql: str, name: str) -> str | None:
-    """The body of `WITH <name> AS ( ... )` — up to the line that closes it (the queries are written that way)."""
-    start = re.search(r"\b" + re.escape(name) + r"\s+AS\s*\(", sql)
-    if not start:
-        return None
-    end = sql.find("\n)", start.end())
-    return sql[start.end() : end if end >= 0 else len(sql)]
+class MapJoin(NamedTuple):
+    """One concept-map join of a Query: the line it starts on and the ON clause under it."""
+
+    line: int
+    alias: str
+    on_lines: list[int]
+    on_sql: str
+    literal: str | None
 
 
-def _source_stems(sql: str, local_alias: str, tables: dict[str, str]) -> list[str]:
-    """The View stems behind one local alias: `FROM <source> AS <alias>`, where `<source>` is either a
-    table of the mapping (`omop.<name>`) or one of the query's own WITH clauses (`drug_exposure` unions
-    its five Views through one)."""
-    source = re.search(
-        r"\bFROM\s+\"?([A-Za-z_][A-Za-z0-9_.]*)\"?\s+AS\s+" + re.escape(local_alias) + r"\b",
-        sql,
-        re.IGNORECASE,
-    )
-    if source is None:
-        raise SystemExit(
-            f"build_omop_example: the concept-map join reads {local_alias!r}, which this query never declares "
-            "(no `FROM … AS " + local_alias + "`); this generator cannot derive its code systems"
-        )
-    name = source.group(1).split(".")[-1]
-    if name in tables:
-        return [tables[name]]
-    body = _cte_body(sql, name)
-    if body is None:
-        raise SystemExit(
-            f"build_omop_example: the concept-map join reads {local_alias!r} from {name!r}, which is neither a table "
-            "of the mapping nor one of the query's own WITH clauses; this generator cannot derive its code systems"
-        )
-    stems = [m.group(1) for m in QUALIFIED.finditer(body)]
-    unknown = [called for called in stems if called not in tables]
-    if unknown or not stems:
-        raise SystemExit(
-            f"build_omop_example: the WITH clause {name!r} reads {unknown or 'nothing'}, which the mapping does not "
-            "produce; this generator cannot derive its code systems"
-        )
-    return [tables[called] for called in dict.fromkeys(stems)]
-
-
-def _named_systems(stem: str, column: str) -> list[str]:
-    """The `%<name>` code systems the View's own expression for `column` names, in its order."""
-    view = _view_json(stem)
-    constants = {
-        str(c["name"]): str(c.get("valueString") or "") for c in view.get("constant") or []
-    }
-    paths: list[str] = []
-
-    def walk(select: list[dict]) -> None:
-        for item in select:
-            for col in item.get("column") or []:
-                if col.get("name") == column:
-                    paths.append(str(col.get("path") or ""))
-            walk(item.get("select") or [])
-
-    walk(view["select"])
-    systems: list[str] = []
-    for path in paths:
-        for name in re.findall(r"%([A-Za-z][A-Za-z0-9_]*)", path):
-            if name in constants and constants[name].startswith(("http://", "https://", "urn:")):
-                if constants[name] not in systems:
-                    systems.append(constants[name])
-    return systems
-
-
-def concept_map_system_sets(sql: str, tables: dict[str, str], what: str) -> dict[str, list[str]]:
-    """For each concept-map join in `sql`, the code systems that join can match — `{alias: [system, …]}`.
-
-    Empty (no map join) for a table that reads no concept. A join whose systems cannot be derived is a
-    REFUSAL: a silent whole-map read is exactly what this replaced.
-    """
+def _map_joins(sql: str) -> list[MapJoin]:
+    """Every concept-map join of `sql`, in order, with its ON clause and the system literal it names."""
     lines = sql.splitlines()
-    sets: dict[str, list[str]] = {}
+    joins: list[MapJoin] = []
     for index, line in enumerate(lines):
         head = MAP_JOIN.match(line)
         if not head:
             continue
         alias = head.group(3)
-        block: list[str] = []
-        for later in lines[index + 1 :]:
-            if not ON_LINE.match(later):
+        on_lines: list[int] = []
+        for later in range(index + 1, len(lines)):
+            if not ON_LINE.match(lines[later]):
                 break
-            block.append(later)
-        joined = "\n".join(block)
+            on_lines.append(later)
+        joined = "\n".join(lines[at] for at in on_lines)
         literal = next(
             (m.group(2) for m in MAP_SYSTEM_LITERAL.finditer(joined) if m.group(1) == alias), None
         )
-        if literal is not None:
-            sets[alias] = [literal]
+        joins.append(MapJoin(index, alias, on_lines, joined, literal))
+    return joins
+
+
+def concept_map_system_sets(sql: str, what: str) -> dict[str, list[str]]:
+    """For each concept-map join in `sql`, the code systems that join can match — `{alias: [system, …]}`.
+
+    Empty (no map join) for a table that reads no concept. A join that names its own system literal keeps
+    that one, and consumes no entry of `TABLE_CODE_SYSTEMS` — its filter is already in the SQL. A table
+    whose joins do not match its entry is a REFUSAL: a silent whole-map read (or a filter nobody wrote) is
+    exactly what the table replaced.
+    """
+    joins = _map_joins(sql)
+    needed = list(TABLE_CODE_SYSTEMS.get(what, []))
+    sets: dict[str, list[str]] = {}
+    for join in joins:
+        if join.literal is not None:
+            sets[join.alias] = [join.literal]
             continue
-        column = next(
-            (
-                (m.group(1), m.group(2))
-                for m in SOURCE_SYSTEM_COLUMN.finditer(joined)
-                if m.group(3) == alias
-            ),
-            None,
+        if not needed:
+            raise SystemExit(
+                f"build_omop_example: {what} joins {CONCEPTMAP_TABLE} as {join.alias!r}, but TABLE_CODE_SYSTEMS "
+                f"names no systems left for it: {join.on_sql.strip()!r}. Measure the column and add its code "
+                "systems there — never fall back to the whole map silently."
+            )
+        sets[join.alias] = needed.pop(0)
+    if needed:
+        raise SystemExit(
+            f"build_omop_example: TABLE_CODE_SYSTEMS names {len(needed)} concept-map join(s) of {what} that its SQL "
+            f"does not have (joins: {[join.alias for join in joins]}); the table and the query disagree"
         )
-        if column is None:
-            raise SystemExit(
-                f"build_omop_example: {what} joins {CONCEPTMAP_TABLE} as {alias!r} on something that is neither a "
-                f"system literal nor a source_system column: {joined.strip()!r}"
-            )
-        local_alias, field = column
-        systems: list[str] = []
-        for stem in _source_stems(sql, local_alias, tables):
-            for system in [*_named_systems(stem, field), *OBSERVED_SYSTEMS.get((stem, field), [])]:
-                if system not in systems:
-                    systems.append(system)
-        if not systems:
-            raise SystemExit(
-                f"build_omop_example: {what} joins {CONCEPTMAP_TABLE} as {alias!r} on {local_alias}.{field}, and no "
-                "code system could be derived for it (the View names none and the data observation is empty). "
-                "Measure the field and add it to OBSERVED_SYSTEMS — never fall back to the whole map silently."
-            )
-        sets[alias] = systems
     return sets
 
 
@@ -398,26 +381,15 @@ def apply_concept_map_system_filters(sql: str, sets: dict[str, list[str]]) -> st
         return sql
     lines = sql.splitlines()
     inserts: dict[int, list[str]] = {}
-    for index, line in enumerate(lines):
-        head = MAP_JOIN.match(line)
-        if not head:
+    for join in _map_joins(sql):
+        systems = sets.get(join.alias)
+        if not systems or join.literal is not None:
             continue
-        alias = head.group(3)
-        systems = sets.get(alias)
-        if not systems:
-            continue
-        block = [j for j in range(index + 1, len(lines)) if ON_LINE.match(lines[j])]
-        block = block[
-            : next((n for n in range(len(block)) if block[n] != index + 1 + n), len(block))
-        ]
-        if not block:
+        if not join.on_lines:
             raise SystemExit(
-                f"build_omop_example: the concept-map join as {alias!r} has no ON clause this generator can read"
+                f"build_omop_example: the concept-map join as {join.alias!r} has no ON clause this generator can read"
             )
-        joined = "\n".join(lines[j] for j in block)
-        if any(m.group(1) == alias for m in MAP_SYSTEM_LITERAL.finditer(joined)):
-            continue
-        inserts[max(block)] = _system_filter_lines(systems, alias)
+        inserts[max(join.on_lines)] = _system_filter_lines(systems, join.alias)
     out: list[str] = []
     for index, line in enumerate(lines):
         out.append(line)
@@ -444,6 +416,162 @@ def _read_tables(sql: str, tables: dict[str, str], what: str) -> list[str]:
         if name not in read:
             read.append(name)
     return read
+
+
+# --------------------------------------------------------------------------------------------------
+# The demo's Views: the wheel's 13, rewritten, plus the two this example writes itself
+# --------------------------------------------------------------------------------------------------
+#
+# The divergence doctrine is the module docstring's: the wheel's mapping stays the package's mapping, and
+# every View this example ships carries NO vocabulary fact — no `%*_uri`, no `%rx_*`/`%ehr_type_concept`.
+#
+# The resource element a source View takes its code from: `source_code`/`source_system` are that element's
+# FIRST coding (owner, 2026-12-07), so nothing matches on a system any more. `visit_occurrence` is absent
+# because `Encounter.class` IS a Coding — its View already reads it first and only; `Person.gender` is
+# absent because it is a primitive with no coding object at all (the `person` Query names that system).
+FIRST_CODING_ELEMENT: dict[str, str] = {
+    "condition-occurrence-source-view": "code",
+    "measurement-source-view": "code",
+    "observation-source-view": "code",
+    "procedure-occurrence-source-view": "code",
+    "drug-exposure-medication-request-source-view": "medication.ofType(CodeableConcept)",
+    "drug-exposure-medication-statement-source-view": "medication.ofType(CodeableConcept)",
+    "drug-exposure-medication-administration-source-view": "medication.ofType(CodeableConcept)",
+    "drug-exposure-medication-dispense-source-view": "medication.ofType(CodeableConcept)",
+    "drug-exposure-immunization-source-view": "vaccineCode",
+}
+# The Views whose resource may carry its drug by REFERENCE instead of inline: they expose the reference, so
+# the `drug_exposure` Query can read the code off the `medication` View (empty for an inline
+# CodeableConcept, which is why the Query COALESCEs). ALL FIVE drug Views carry the column, because
+# `drug_exposure` unions them with `SELECT *` — a positional UNION ALL needs one column list. An
+# `Immunization` has no medication reference at all, so its column is an honest NULL (the same typed-null
+# idiom the wheel's own Views use for a column OMOP requires and FHIR does not carry).
+MEDICATION_REFERENCE: dict[str, str] = {
+    "drug-exposure-medication-request-source-view": "medication.ofType(Reference).reference",
+    "drug-exposure-medication-statement-source-view": "medication.ofType(Reference).reference",
+    "drug-exposure-medication-administration-source-view": "medication.ofType(Reference).reference",
+    "drug-exposure-medication-dispense-source-view": "medication.ofType(Reference).reference",
+    "drug-exposure-immunization-source-view": "iif(0 = 1, '', null)",
+}
+
+
+def _refuse_a_constant_reference(view: dict[str, Any], what: str) -> None:
+    """A View of this demo must name no `%constant`: every vocabulary fact moved to the Query."""
+    def walk(select: list[dict]) -> None:
+        for item in select:
+            for column in item.get("column") or []:
+                named = re.findall(r"%([A-Za-z][A-Za-z0-9_]*)", str(column["path"]))
+                if named:
+                    raise SystemExit(
+                        f"build_omop_example: {what} still names the constant(s) {named} in column "
+                        f"{column['name']!r}; this example's Views carry no constant (see the module docstring)"
+                    )
+            walk(item.get("select") or [])
+
+    walk(view["select"])
+
+
+def _medication_view() -> dict[str, Any]:
+    """`Medication` -> (id, its first coding): the code a drug source may point AT instead of carrying."""
+    return {
+        "name": MEDICATION_VIEW,
+        "status": "draft",
+        "resource": "Medication",
+        "select": [
+            {
+                "column": [
+                    {"name": "id", "path": "id", "type": "id"},
+                    {"name": "source_code", "path": "code.coding.code.first()", "type": "string"},
+                    {"name": "source_system", "path": "code.coding.system.first()", "type": "string"},
+                ]
+            }
+        ],
+    }
+
+
+def _concept_map_view() -> dict[str, Any]:
+    """The resolved Athena crosswalk, flattened: one row per (system, code, target concept id).
+
+    `group` -> `element` -> `target[].code`, filtered to the ONE resource the app inserts (id
+    `athena-crosswalk`), so a ConceptMap a dataset happens to carry cannot leak into the map. The filter has
+    to sit on a select of its own: a `where` beside a `forEach` is evaluated against the ITERATED object.
+    """
+    return {
+        "name": CONCEPT_MAP_VIEW,
+        "status": "draft",
+        "resource": "ConceptMap",
+        "select": [
+            {
+                "where": [{"path": f"id = '{CROSSWALK_RESOURCE_ID}'"}],
+                "select": [
+                    {
+                        "forEach": "group",
+                        "column": [{"name": "source_system", "path": "source", "type": "string"}],
+                        "select": [
+                            {
+                                "forEach": "element",
+                                "column": [{"name": "source_code", "path": "code", "type": "string"}],
+                                "select": [
+                                    {
+                                        "forEach": "target",
+                                        "column": [
+                                            {
+                                                "name": "target_concept_id",
+                                                "path": "code",
+                                                "type": "string",
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def demo_view(stem: str) -> dict[str, Any]:
+    """The DEMO's ViewDefinition for a stem: the wheel's shape, with no vocabulary fact left in it."""
+    if stem == MEDICATION_VIEW:
+        return _medication_view()
+    if stem == CONCEPT_MAP_VIEW:
+        return _concept_map_view()
+    view = _view_json(stem)
+    view.pop("constant", None)
+    element = FIRST_CODING_ELEMENT.get(stem)
+
+    def rewrite(select: list[dict]) -> None:
+        for item in select:
+            columns = list(item.get("column") or [])
+            item["column"] = []
+            for column in columns:
+                name = str(column["name"])
+                if name.endswith("_type_concept_id"):
+                    # The QUERY names a type concept now (32810, or the drug CASE over `src`): an OMOP
+                    # constant in a View is exactly what this example removed.
+                    continue
+                if element and name in ("source_code", "source_system"):
+                    leaf = "code" if name == "source_code" else "system"
+                    column["path"] = f"{element}.coding.{leaf}.first()"
+                elif element and name.endswith("_source_value") and "%" in str(column["path"]):
+                    # ..._source_value carried the same iif chain; it is the same first coding.
+                    column["path"] = f"{element}.coding.code.first()"
+                item["column"].append(column)
+                if name == "source_system" and stem in MEDICATION_REFERENCE:
+                    item["column"].append(
+                        {
+                            "name": "medication_reference",
+                            "path": MEDICATION_REFERENCE[stem],
+                            "type": "string",
+                        }
+                    )
+            rewrite(item.get("select") or [])
+
+    rewrite(view["select"])
+    _refuse_a_constant_reference(view, stem)
+    return view
 
 
 # --------------------------------------------------------------------------------------------------
@@ -572,59 +700,35 @@ def _view_columns(select: list[dict], out: list[str]) -> list[str]:
     """A ViewDefinition's column names in RESULT order (its own columns first, then its nested selects)."""
     for item in select:
         if not isinstance(item, dict):
-            raise SystemExit(
-                "build_omop_example: conceptmap-view.json has a non-object select item"
-            )
+            raise SystemExit("build_omop_example: a View of this example has a non-object select item")
         for column in item.get("column") or []:
             out.append(str(column["name"]))
         _view_columns(item.get("select") or [], out)
     return out
 
 
-def _view_vocabulary_rule(view: dict[str, Any], column_name: str) -> list[tuple[str, str]]:
-    """The View's own vocabulary rule, as (system uri, vocabulary id) pairs in its order.
-
-    ``conceptmap-view.json`` names a system's vocabulary with a nested ``iif(source = '<uri>', '<id>', …)`` chain
-    over its ``*_uri`` constants and falls back to the system itself. The generator re-reads that chain (never a
-    copy of it), so a change to the View's rule lands here on the next regeneration.
-    """
-    constants = {str(c["name"]): str(c["valueString"]) for c in view.get("constant") or []}
-    paths: list[str] = []
-
-    def walk(select: list[dict]) -> None:
-        for item in select:
-            for column in item.get("column") or []:
-                if column.get("name") == column_name:
-                    paths.append(str(column["path"]))
-            walk(item.get("select") or [])
-
-    walk(view["select"])
-    if len(paths) != 1:
-        raise SystemExit(
-            f"build_omop_example: conceptmap-view.json must define {column_name!r} exactly once (found {len(paths)})"
-        )
-    rule: list[tuple[str, str]] = []
-    for constant, label in re.findall(
-        r"iif\(source\s*=\s*%([A-Za-z][A-Za-z0-9_]*)\s*,\s*'([^']*)'", paths[0]
-    ):
-        if constant not in constants:
-            raise SystemExit(
-                f"build_omop_example: {column_name} uses %{constant}, which the View does not declare"
-            )
-        rule.append((constants[constant], label))
-    if not rule:
-        raise SystemExit(
-            f"build_omop_example: {column_name} is not the expected iif(source = %<uri>, '<id>', …) chain: {paths[0]}"
-        )
-    return rule
+# The vocabulary knowledge of this example — HERE, in the map's Query, and nowhere in a View (owner,
+# 2026-12-07). These are exactly the pairs the wheel's ``conceptmap-view.json`` named in its
+# ``iif(source = %<uri>, '<id>', …)`` chain, in its order, so the CASE this generator writes is the CASE
+# it has always written; the difference is that it now lives in the Query instead of in a View's constants.
+# The systems the DESCRIPTOR names and this rule does not (ATC, CVX, ICD10PCS, the ICD-9 pair) are added on
+# top of it by ``vocabulary_expression``, ordered by vocabulary id, exactly as before.
+VOCABULARY_RULE: tuple[tuple[str, str], ...] = (
+    ("http://loinc.org", "LOINC"),
+    ("http://snomed.info/sct", "SNOMED"),
+    ("http://www.nlm.nih.gov/research/umls/rxnorm", "RxNorm"),
+    ("http://hl7.org/fhir/sid/icd-10-cm", "ICD10CM"),
+    ("http://hl7.org/fhir/sid/icd-10", "ICD10"),
+    ("http://www.ama-assn.org/go/cpt", "CPT4"),
+    ("urn:oid:2.16.840.1.113883.6.14", "HCPCS"),
+    ("http://hl7.org/fhir/sid/ndc", "NDC"),
+)
 
 
-def vocabulary_expression(
-    view: dict[str, Any], descriptor_vocabularies: dict[str, str], server_system: str
-) -> str:
-    """``vocabulary_id`` over the server file: the View's own rule first, then the vocabularies the descriptor
-    names for systems the View's rule does not know, else the system (the View's fallback)."""
-    rule = _view_vocabulary_rule(view, "vocabulary_id")
+def vocabulary_expression(descriptor_vocabularies: dict[str, str], server_system: str) -> str:
+    """``vocabulary_id``: this example's own rule first, then the vocabularies the descriptor names for
+    systems the rule does not know, else the system itself (the rule's fallback)."""
+    rule = list(VOCABULARY_RULE)
     rule.extend(
         (uri, label)
         for label, uri in sorted(descriptor_vocabularies.items())
@@ -706,30 +810,32 @@ def conceptmap_query_sql(
     pin: dict[str, Any],
     anchors: tuple[tuple[str, str, str], ...] = FHIR_VOCABULARY_ANCHORS,
 ) -> str:
-    """The ``athena_concept_map`` Query body: the dataset's resolved translations, plus the anchors.
+    """The ``athena_concept_map`` Query body: the ``concept_map`` View, named, plus the anchors.
 
-    ``concept_map_translations`` is the app's table: one row per ``(source_system, source_code)`` the
-    LOADED data carries, with the concept id the terminology server answered (``'0'`` when it has no
-    correspondence). This node only projects it into the shape the OMOP Queries join — vocabulary name,
-    system, code, concept id — and adds the FHIR-vocabulary anchors, which WIN over the table's zeros
-    via the anti-join (a server release that ever maps one of those codes still … does not, and the
-    anchor is the vocabulary fact either way).
+    ``concept_map`` is the View over the ConceptMap RESOURCE (id ``athena-crosswalk``) the app inserts into
+    ``resources``: one row per ``(source_system, source_code, target concept id)`` the terminology server
+    answered for THIS dataset. This node gives those rows the vocabulary the OMOP Queries read —
+    ``vocabulary_id`` from this example's own rule — and adds the FHIR-vocabulary anchors, which WIN over
+    the map's rows for those codes via the anti-join (an anchored code is a vocabulary fact the server
+    refuses, and the anchor is the answer either way).
 
-    The anchors are anti-joined AGAINST the table, so one code never answers twice: the dependent
-    Queries are LEFT JOINs, and a duplicate map row would fan every one of them out (measured once at 25
-    patients → 50).
+    The anchors are anti-joined against the map, so one code never answers twice: the dependent Queries are
+    LEFT JOINs, and a duplicate map row would fan every one of them out (measured once at 25 patients → 50).
+
+    What this Query exposes is a CONTRACT the other Queries join on — ``source_system``, ``concept_code``,
+    ``concept_id``, ``vocabulary_id`` — so the columns are checked here rather than discovered in a broken
+    run.
     """
-    view = _view_json(CONCEPTMAP_STEM)
-    columns = _view_columns(view["select"], [])
-    projection = ["vocabulary_id", "source_system", "concept_code", "concept_id", "concept_name", "equivalence"]
-    if sorted(columns) != sorted(projection):
+    columns = _view_columns(_concept_map_view()["select"], [])
+    expected = ["source_system", "source_code", "target_concept_id"]
+    if sorted(columns) != sorted(expected):
         raise SystemExit(
-            f"build_omop_example: conceptmap-view.json now has the columns {columns}; the OMOP Queries expect "
-            f"{projection} and this generator produces exactly those"
+            f"build_omop_example: the concept_map View has the columns {columns}; this Query reads "
+            f"{expected} and the two are written together — fix whichever moved"
         )
-    vocabulary = vocabulary_expression(view, pin["vocabularies"], SERVER_SYSTEM)
-    # The map's shape: what the resolved table gives, plus the two columns nobody supplies (an AthenA
-    # translation carries no display name, and every row it answers is an equivalence).
+    vocabulary = vocabulary_expression(pin["vocabularies"], SERVER_SYSTEM)
+    # The map's shape: what the View gives, plus the two columns nobody supplies (an Athena translation
+    # carries no display name, and every row it answers is an equivalence).
     tail = (
         "        CAST(NULL AS VARCHAR) AS concept_name,\n"
         f"        {_sql_literal(ANCHOR_EQUIVALENCE)} AS equivalence\n"
@@ -763,11 +869,12 @@ def conceptmap_query_sql(
         )
         anchor_note = (
             f"-- plus {len(anchors)} FHIR-vocabulary anchors (gender, encounter class, condition category),\n"
-            "-- which no Athena source-code map can express; they win over the table's rows for those codes.\n"
+            "-- which no Athena source-code map can express; they win over the map's rows for those codes.\n"
         )
     return (
-        "-- athena_concept_map: the OMOP concept ids for the codes in THIS dataset, translated by the\n"
-        f"-- terminology server ({CONCEPT_TRANSLATE_OPERATION}) and materialised as {CONCEPT_MAP_TABLE}.\n"
+        "-- athena_concept_map: the OMOP concept ids for the codes in THIS dataset, read from the\n"
+        f"-- {CONCEPT_MAP_VIEW} View (the resolved ConceptMap resource `{CROSSWALK_RESOURCE_ID}` the app\n"
+        f"-- inserts; the terminology server, {CONCEPT_TRANSLATE_OPERATION}, answered it for this data).\n"
         f"-- Generated by web/cql-cleanroom/scripts/build_omop_example.py (server release {pin['release']}).\n"
         + anchor_note
         + "WITH translated AS (\n"
@@ -775,8 +882,8 @@ def conceptmap_query_sql(
         f"    {vocabulary} AS vocabulary_id,\n"
         "    source_system,\n"
         "    source_code,\n"
-        "    concept_id\n"
-        f'FROM "{CONCEPT_MAP_TABLE}"\n'
+        "    target_concept_id AS concept_id\n"
+        f'FROM "{CONCEPT_MAP_VIEW}"\n'
         ")"
         + (",\n" + _anchors_cte(anchors) if anchors else "")
         + "\n"
@@ -802,7 +909,7 @@ def conceptmap_query_sql(
 
 
 def _view_node(label: str, view: dict[str, Any]) -> dict[str, Any]:
-    """A View node: the ViewDefinition from the wheel source, labelled with its TABLE name.
+    """A View node: a ViewDefinition of this example, labelled with its TABLE name.
 
     ``source: "dataset"`` is the Cleanroom's own statement (R31): a View says which table it reads, and this
     example reads the loaded FHIR resources — never the CQL's MeasureReports.
@@ -830,12 +937,14 @@ def concept_source_declaration(pin: dict[str, Any]) -> dict[str, Any]:
     """The document's ``source``: machine provenance for the terminology server, never fetched by a node.
 
     Endpoint, server release, operation and the SERVER's vocabulary map are what a reader — or a script —
-    needs to see WHERE a concept id came from. Plus the table the app materialises and the one code field
-    the mapping reads without a system.
+    needs to see WHERE a concept id came from. Plus the one code field the mapping reads without a system.
+
+    There is no ``table`` key: the app inserts the answer as a ConceptMap RESOURCE (id
+    ``athena-crosswalk``), which the ``concept_map`` View reads. A table name here would name nothing.
 
     ``vocabularies`` is the descriptor's own map (``vocabulary id -> system uri``) verbatim: it is the
-    server's provenance, and the map Query's own CASE adds the View's rule for the systems the descriptor
-    does not name (``CPT4``, and the HCPCS OID) on top of it.
+    server's provenance, and the map Query's own CASE adds this example's rule for the systems the
+    descriptor does not name (``CPT4``, and the HCPCS OID) on top of it.
     """
     return {
         "endpoint": TERMINOLOGY_ENDPOINT,
@@ -843,7 +952,6 @@ def concept_source_declaration(pin: dict[str, Any]) -> dict[str, Any]:
         "operation": CONCEPT_TRANSLATE_OPERATION,
         "concept_map": ATHENA_CONCEPT_MAP,
         "target_system": ATHENA_TARGET_SYSTEM,
-        "table": CONCEPT_MAP_TABLE,
         "vocabularies": {str(k): str(v) for k, v in sorted(pin["vocabularies"].items())},
         "code_paths": [dict(path) for path in SYSTEMLESS_CODE_PATHS],
         "used_by": [CONCEPTMAP_TABLE],
@@ -851,60 +959,145 @@ def concept_source_declaration(pin: dict[str, Any]) -> dict[str, Any]:
 
 
 def node_labels(manifest: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
-    """The label of every table and of every manifest stem, with the concept map's rename applied.
+    """The label of every table and of every view stem, with the map's Query rename applied.
 
-    The manifest's map table is a NODE named ``athena_concept_map`` (owner, 2026-12-05): every dependent
-    Query's SQL names it, so the rewrite and this test must both come from HERE.
+    The manifest's ``omop_conceptmap`` is a NODE named ``athena_concept_map`` (owner, 2026-12-05): every
+    dependent Query's SQL names it, so the rewrite and the tests must both come from HERE. That node is the
+    QUERY over the ``concept_map`` VIEW, so the View keeps its own name and the Query is the map.
     """
     tables = _tables(manifest)
     label_by_table, label_by_stem = _labels(manifest, tables)
-    label_by_stem[CONCEPTMAP_STEM] = CONCEPTMAP_TABLE
     label_by_table[MANIFEST_CONCEPTMAP_TABLE] = CONCEPTMAP_TABLE
     return label_by_table, label_by_stem
 
 
-def build_document(pin: dict[str, Any]) -> dict[str, Any]:
-    """The one composition: every View of the mapping, then every Query over them, then the concept map.
+# --------------------------------------------------------------------------------------------------
+# The demo's Queries: the manifest's SQL, adjusted for the Views above
+# --------------------------------------------------------------------------------------------------
+#
+# The type concepts are the QUERY's now (the Views carry no OMOP constant). `32810` is the EHR-record
+# family the wheel's `%ehr_type_concept` carried, and each drug source keeps the value its own
+# `%rx_prescription_written`/`%rx_dispensed`/`%rx_administered` had — as a CASE over the union's `src`,
+# because the five drug Views are one table. `condition_occurrence` keeps its map-derived type concept
+# untouched: its category join owns it, and that join is vocabulary, not a constant.
+EHR_TYPE_CONCEPT = "32810"
+# `COALESCE(TRY_CAST(x."<x>_type_concept_id" AS BIGINT), 0) AS "<x>_type_concept_id"` — the wheel's shape.
+TYPE_CONCEPT_EXPRESSION = re.compile(
+    r'COALESCE\(TRY_CAST\(x\."(?P<column>[a-z_]+_type_concept_id)" AS BIGINT\), 0\) AS "(?P=column)"'
+)
+DRUG_TYPE_CONCEPT_EXPRESSION = re.compile(
+    r'COALESCE\(TRY_CAST\(u\."drug_type_concept_id" AS BIGINT\), 0\) AS "drug_type_concept_id"'
+)
+# Each drug source's type concept, exactly the value its View's constant carried.
+DRUG_TYPE_CONCEPTS: tuple[tuple[str, str], ...] = (
+    ("MedicationRequest", "38000177"),  # prescription written
+    ("MedicationStatement", "38000175"),  # dispensed
+    ("MedicationAdministration", "38000180"),  # administered
+    ("MedicationDispense", "38000175"),  # dispensed
+    ("Immunization", "38000180"),  # administered
+)
+# The drug Views' map join, in the manifest's spelling, replaced by one that also reads `medication`: a
+# source may POINT AT a Medication instead of carrying its code, so the code is COALESCEd with the View's.
+DRUG_MAP_JOIN = (
+    "LEFT JOIN omop.omop_conceptmap AS cm\n"
+    "       ON u.source_code = cm.concept_code\n"
+    "      AND u.source_system = cm.source_system"
+)
+DRUG_MAP_JOIN_WITH_MEDICATION = (
+    "LEFT JOIN omop.medication AS m\n"
+    "       ON m.id = list_last(string_split(u.medication_reference, '/'))\n"
+    + DRUG_MAP_JOIN.replace(
+        "u.source_code = cm.concept_code",
+        "COALESCE(u.source_code, m.source_code) = cm.concept_code",
+    ).replace(
+        "u.source_system = cm.source_system",
+        "COALESCE(u.source_system, m.source_system) = cm.source_system",
+    )
+)
 
-    The concept map is ``athena_concept_map`` — a Query over the ``concept_map_translations`` table the app
-    resolves for this dataset (owner, 2026-12-05). It has NO dependency: the table is not a node, it is the
-    result of translating the data's own codes. There is no dataset ConceptMap View (the ConceptMap arm
-    went with the Parquet file) and every dependent Query still names the map table.
+
+def _drug_type_concept_case() -> str:
+    arms = "\n".join(f"        WHEN {_sql_literal(source)} THEN {concept}" for source, concept in DRUG_TYPE_CONCEPTS)
+    return f'CASE u."src"\n{arms}\n        ELSE 0\n    END AS "drug_type_concept_id"'
+
+
+def demo_query_sql(table: str, sql: str) -> str:
+    """The DEMO's body for `table`: the manifest Library's SQL, adjusted for the divergent Views.
+
+    Only what the Views gave up is adjusted — a type-concept expression the View no longer carries, and the
+    drug side's `medication` lookup. Everything else is the wheel's SQL verbatim; a substitution that does
+    not land is a REFUSAL, because a Query naming a column no View produces is a Binder error in the browser.
+    """
+    if table == "drug_exposure":
+        if DRUG_MAP_JOIN not in sql:
+            raise SystemExit(
+                "build_omop_example: drug_exposure's concept-map join is not the shape this generator "
+                f"rewrites for the medication lookup:\n{DRUG_MAP_JOIN}"
+            )
+        sql = sql.replace(DRUG_MAP_JOIN, DRUG_MAP_JOIN_WITH_MEDICATION)
+        rewritten, count = DRUG_TYPE_CONCEPT_EXPRESSION.subn(_drug_type_concept_case(), sql)
+        if count != 1:
+            raise SystemExit(
+                f"build_omop_example: drug_exposure's drug_type_concept_id expression matched {count} times "
+                "(expected once); the wheel's SQL moved and this generator must move with it"
+            )
+        return rewritten
+    rewritten, count = TYPE_CONCEPT_EXPRESSION.subn(
+        lambda m: f'{EHR_TYPE_CONCEPT} AS "{m.group("column")}"', sql
+    )
+    if count == 0:
+        # condition_occurrence is the one table whose type concept is the map's, not a constant. The check
+        # stays: a source view no longer carries a `*_type_concept_id`, so a dangling `x."…_type_concept_id"`
+        # read would be a Binder error in the browser, not a smaller example.
+        dangling = re.findall(r'[A-Za-z_]\w*\."[a-z_]+_type_concept_id"', sql)
+        if dangling:
+            raise SystemExit(
+                f"build_omop_example: {table} reads a column its Views do not carry ({dangling}); this "
+                "generator must rewrite that expression"
+            )
+        return sql
+    if count != 1:
+        raise SystemExit(
+            f"build_omop_example: {table} has {count} type-concept expressions (expected one)"
+        )
+    return rewritten
+
+
+def build_document(pin: dict[str, Any]) -> dict[str, Any]:
+    """The one composition: every View (the wheel's, rewritten, plus this example's two), then every Query.
+
+    The concept map is ``athena_concept_map`` — a Query over the ``concept_map`` VIEW, which flattens the
+    ConceptMap resource the app inserts (owner, 2026-12-07). Its only dependency is that View, and every
+    dependent Query still names the map table.
     """
     manifest = _manifest()
     _refuse_what_has_no_node(manifest)
     tables = _tables(manifest)
     label_by_table, label_by_stem = node_labels(manifest)
     nodes: list[dict[str, Any]] = []
-    # 1. The Views, in manifest order, each labelled with the TABLE the SQL reads. The ConceptMap View is
-    #    NOT one of them: its rows are the resolved translations now, not a flattening of ConceptMap
-    #    resources, so a View over the dataset could only ever answer 0 rows.
-    for stem in manifest["views"]:
-        if stem == CONCEPTMAP_STEM:
-            continue
-        label = label_by_stem[stem]
+    # 1. The Views, in manifest order — the wheel's 13 (rewritten to carry no vocabulary) and then this
+    #    example's own two. The wheel's ConceptMap View is NOT one of them: the map is a resource now.
+    for stem, label in label_by_stem.items():
         if not SQL_NAME.match(label):
             raise SystemExit(f"build_omop_example: the table name {label!r} is not a sql-name")
-        nodes.append(_view_node(label, _view_json(stem)))
+        nodes.append(_view_node(label, demo_view(stem)))
     # 2. Every SQLQuery the manifest names, labelled with its table name, reading its Views by label.
     for table, library_file in manifest["sql_queries"].items():
         if not SQL_NAME.match(table):
             raise SystemExit(f"build_omop_example: the table name {table!r} is not a sql-name")
         _title, sql = _library(library_file)
+        # The demo's own adjustments, in the MANIFEST's spelling (they name `omop.<table>` and the wheel's
+        # columns), so `_read_tables` sees every table the shipped SQL will read.
+        sql = demo_query_sql(table, sql)
         read = _read_tables(sql, tables, table)
         # Owner, 2026-12-04: a table reads only the code systems IT can use — a SYSTEM filter on each
-        # concept-map join, derived from the join and the source View's own expression (never a guess and
-        # never a code filter: any code within those systems still resolves dynamically).
+        # concept-map join (never a code filter: any code within those systems still resolves dynamically).
         labelled = QUALIFIED.sub(lambda m: f'"{label_by_table[m.group(1)]}"', sql)
-        # The systems are derived from the MANIFEST's own spelling (`FROM omop.<table> AS x`), then the
-        # filter is applied to the labelled SQL the example ships — one join either way.
-        filtered = apply_concept_map_system_filters(
-            labelled, concept_map_system_sets(sql, tables, table)
-        )
+        filtered = apply_concept_map_system_filters(labelled, concept_map_system_sets(sql, table))
         dependency_labels = [label_by_table[name] for name in read]
         nodes.append(_query_node(table, filtered, dependency_labels))
     # 3. The concept map itself, under the label every dependent Query names.
-    nodes.append(_query_node(CONCEPTMAP_TABLE, conceptmap_query_sql(pin), []))
+    nodes.append(_query_node(CONCEPTMAP_TABLE, conceptmap_query_sql(pin), [CONCEPT_MAP_VIEW]))
 
     labels = [node["label"] for node in nodes]
     duplicates = sorted({label for label in labels if labels.count(label) > 1})
@@ -933,7 +1126,8 @@ def build_document(pin: dict[str, Any]) -> dict[str, Any]:
         "description": (
             "Every OMOP CDM table the fhir4ds mapping produces, over the FHIR resources in this workspace. "
             "The concept map is the terminology server's translation of the codes this data carries, "
-            "resolved when the workspace loads, so this example needs that server to be reachable."
+            "inserted when the workspace loads as one ConceptMap resource (id athena-crosswalk) that the "
+            "concept_map View reads, so this example needs that server to be reachable."
         ),
         "nodes": nodes,
         "source": concept_source_declaration(pin),
@@ -975,14 +1169,17 @@ def _note(document: dict[str, Any], remote: list[str]) -> str:
         "time from the public Hugging Face dataset — the same one the Viewing Room's OMOP samples read.\n\n"
         + "".join(f"- {url}\n" for url in remote)
         + "\n## It needs the terminology demo server\n\n"
-        "`athena_concept_map` reads `concept_map_translations`, which the app builds when this workspace\n"
-        "loads: the codes in the data are translated by the terminology server\n"
+        "`athena_concept_map` reads the `concept_map` View, over the one ConceptMap resource the app inserts\n"
+        "when this workspace loads (id `athena-crosswalk`): the codes in the data are translated by the\n"
+        "terminology server\n"
         f"({source['endpoint']}, {source['operation']}, map {source['concept_map']},\n"
         f"release {source['release']}).\n"
         "No concept map is in this package and none is downloaded: if the server cannot be reached — or the\n"
         "browser's origin is not one the server allows — the translation fails and says so, naming the operation\n"
         "and the endpoint. Nothing falls back to a partial map, so a table that joins the concept map answers\n"
         "nothing rather than answering wrongly.\n\n"
+        "The Views carry no vocabulary: `source_code`/`source_system` are each resource's FIRST coding, and\n"
+        "every `vocabulary_id` and every `*_type_concept_id` is the Query's own.\n\n"
         "## Views\n\n"
         + "".join(f"- `{label}`\n" for label in views)
         + "\n## Queries\n\n"

@@ -1,10 +1,11 @@
 """Staging + concept-map translation for the OMOP test modules (ONE implementation).
 
 The apps collect the codes their data carries, translate them against the terminology server
-(``ConceptMap/$translate``, 500 per request) and materialise ``concept_map_translations``; every OMOP Query
-then joins that small table. These helpers do exactly that on desktop DuckDB, so the row tests exercise the
-same table the browser builds — and a test that could not translate SKIPS, saying why, instead of asserting
-concept ids that were never resolved.
+(``ConceptMap/$translate``, 500 per request) and insert the answers as ONE FHIR ``ConceptMap`` resource
+(id ``athena-crosswalk``) into the same ``resources`` table every other resource lives in; the ``concept_map``
+View flattens it and every OMOP Query joins that. These helpers do exactly that on desktop DuckDB, so the
+row tests exercise the same resource the browser stages — and a test that could not translate SKIPS, saying
+why, instead of asserting concept ids that were never resolved.
 """
 
 from __future__ import annotations
@@ -13,14 +14,15 @@ import json
 import re
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
 from ...viewdef.utils import quote_sql_identifier
 
-TRANSLATIONS_TABLE = "concept_map_translations"
 BATCH = 500
+# The id of the ONE ConceptMap resource the app inserts (the Views filter on it).
+CONCEPT_MAP_RESOURCE_ID = "athena-crosswalk"
 
 
 def stage(con, resources: List[Dict[str, Any]], table: str = "__vd_src") -> None:
@@ -185,18 +187,20 @@ def _concept_id_of(
     return None
 
 
-def translate_into(con, resources: List[Dict[str, Any]], source: Dict[str, Any]) -> Dict[str, int]:
-    """Materialise ``concept_map_translations`` from a REAL ``$translate`` run over these resources.
+def translate_answers(
+    resources: List[Dict[str, Any]], source: Dict[str, Any]
+) -> Tuple[Dict[tuple, str], Dict[str, int]]:
+    """The server's answer for these resources' codes: ``{(system, code): concept id}`` and a report.
 
     The reading rules are the app's (``web/shared/compose/conceptMap.ts``), because this helper stands in
-    for it. A stated "no correspondence" is concept id ``0``: a ``result: false`` answer, a ``match`` whose
-    ``equivalence`` is ``unmatched``/``disjoint`` (R4 4.10.15.1 says ``result`` "can only be true if at
-    least one returned match has an equivalence which is not unmatched or disjoint", so such a match is a
-    note that a mapping is excluded, never a concept id — v0.0.28 QA-13-001), and a per-entry 4xx the server
-    labels ``processing`` (a source system no vocabulary covers, measured 2026-12-06). A FAILED answer is
-    not one of those and RAISES (v0.0.28 QA-17-001): a 5xx, a 429, a 4xx that refuses the request, an entry
-    that reports nothing at all, and a response whose entries cannot be paired with the batch. One
-    transient response must never become a table of zeros.
+    for it. A stated "no correspondence" (a ``result: false`` answer, a ``match`` whose equivalence is
+    ``unmatched``/``disjoint`` — R4 4.10.15.1 says ``result`` "can only be true if at least one returned
+    match has an equivalence which is not unmatched or disjoint" — and a per-entry 4xx the server labels
+    ``processing``) is NOT in the answer: the map holds mappings, and a fabricated concept id ``0`` would put
+    a target in the resource the server never gave (measured 2026-12-06 for a source system no vocabulary
+    covers). A FAILED answer is not one of those and RAISES (v0.0.28 QA-17-001): a 5xx, a 429, a 4xx that
+    refuses the request, an entry that reports nothing at all, and a response whose entries cannot be paired
+    with the batch. One transient response must never become an all-zero map.
     """
     codes = collect_codes(resources, source["code_paths"])
     resolved: Dict[tuple, str] = {}
@@ -245,21 +249,70 @@ def translate_into(con, resources: List[Dict[str, Any]], source: Dict[str, Any])
                 "the batch's answers cannot be paired with its questions, so this data's map is unknown"
             )
         for (system, code), entry in zip(batch, answers):
-            resolved[(system, code)] = _concept_id_of(entry, source["target_system"], source["concept_map"]) or "0"
+            concept = _concept_id_of(entry, source["target_system"], source["concept_map"])
+            if concept:
+                resolved[(system, code)] = concept
 
-    con.execute(
-        f"CREATE OR REPLACE TABLE {quote_sql_identifier(TRANSLATIONS_TABLE)} "
-        "(source_system VARCHAR, source_code VARCHAR, concept_id VARCHAR)"
-    )
-    con.executemany(
-        f"INSERT INTO {quote_sql_identifier(TRANSLATIONS_TABLE)} VALUES (?, ?, ?)",
-        [(system, code, concept) for (system, code), concept in sorted(resolved.items())],
-    )
-    translated = sum(1 for concept in resolved.values() if concept != "0")
-    return {"codes": len(resolved), "translated": translated, "unmapped": len(resolved) - translated}
+    translated = len(resolved)
+    return resolved, {"codes": len(codes), "translated": translated, "unmapped": len(codes) - translated}
+
+
+def crosswalk_resource(source: Dict[str, Any], resolved: Dict[tuple, str]) -> Dict[str, Any]:
+    """The ``athena-crosswalk`` ConceptMap: one ``group`` per source system, sorted and deterministic.
+
+    The shape ``web/shared/compose/conceptMap.ts::conceptMapResource`` writes: ``group.source`` is the source
+    system, ``group.target`` the target system, one ``element`` per mapped code with its target code and the
+    equivalence the server answered (``equivalent`` — the operation's own default when a match states none).
+    DETERMINISTIC by construction, because the browser stages it on every load and a byte-unstable resource
+    would make every load look like a change. An UNMAPPED code is absent, so its system may contribute no
+    group at all.
+    """
+    by_system: Dict[str, List[Dict[str, Any]]] = {}
+    for (system, code), concept in sorted(resolved.items()):
+        by_system.setdefault(system, []).append(
+            {"code": code, "target": [{"code": concept, "equivalence": "equivalent"}]}
+        )
+    return {
+        "resourceType": "ConceptMap",
+        "id": CONCEPT_MAP_RESOURCE_ID,
+        "status": "active",
+        "version": source["release"],
+        "meta": {"source": source["endpoint"]},
+        "group": [
+            {"source": system, "target": source["target_system"], "element": by_system[system]}
+            for system in sorted(by_system)
+        ],
+    }
+
+
+def without_concept_maps(resources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The resources minus any ConceptMap — what the app stages (`withoutConceptMapResources`).
+
+    A ConceptMap in the data is neither the map (that one is built) nor clinical evidence, and its
+    ``element``/``target`` pairs would otherwise be collected as codes to translate.
+    """
+    return [resource for resource in resources if resource.get("resourceType") != "ConceptMap"]
+
+
+def resolve_map(
+    resources: List[Dict[str, Any]], document: Dict[str, Any]
+) -> Tuple[Dict[str, Any], Dict[str, int]]:
+    """The ``athena-crosswalk`` ConceptMap for these resources, and what the resolution did.
+
+    Separated from :func:`prepare` because a caller whose source table is already staged (a ViewDefinition
+    over ``resources``) needs the RESOURCE, not a second copy of the data.
+    """
+    data = without_concept_maps(resources)
+    resolved, report = translate_answers(data, document["source"])
+    return crosswalk_resource(document["source"], resolved), report
 
 
 def prepare(con, resources: List[Dict[str, Any]], document: Dict[str, Any]) -> Dict[str, int]:
-    """Stage the resources and resolve this data's concept map — the two things the app does first."""
-    stage(con, resources)
-    return translate_into(con, resources, document["source"])
+    """Stage the resources and the resolved map — the two things the app does before a Query runs.
+
+    The map is a RESOURCE (owner, 2026-12-07), so this stages ``athena-crosswalk`` beside the data instead
+    of materialising a table: ``resources`` then holds exactly one ConceptMap, and it is the resolved map.
+    """
+    resource, report = resolve_map(resources, document)
+    stage(con, [*without_concept_maps(resources), resource])
+    return report
