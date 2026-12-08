@@ -567,7 +567,9 @@ export async function ingestBulkPublishUrl(
   inheritedPublisher: string | null = null,
 ): Promise<UrlIngestStats> {
   const limits = { ...DEFAULT_INGEST_LIMITS, ...ctx.limits };
-  const run = ctx.run ?? createIngestRunState();
+  // One budget state per run: created on the first call and shared by every
+  // recursion, so a URL listed twice is fetched once even across endpoints.
+  const run = (ctx.run ??= createIngestRunState());
 
   if (depth > limits.maxManifestDepth) {
     throw new Error(
