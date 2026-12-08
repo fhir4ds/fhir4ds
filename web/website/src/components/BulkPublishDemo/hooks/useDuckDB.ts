@@ -2,9 +2,14 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { clearStaleDuckDBStorage, createDuckDBConnection } from "../lib/duckdb-wasm";
 import { getAssetBase } from "../lib/asset-base";
 import {
+  createIngestRunState,
   createResourceInsertBatcher,
   ingestBulkPublishUrl,
+  IngestIncompleteError,
+  type IngestConnection,
   type IngestProgress,
+  type ResourceInsertBatcher,
+  type ResourceRow,
 } from "../lib/ingest";
 
 export type { IngestProgress } from "../lib/ingest";
@@ -24,6 +29,10 @@ export interface IngestResult {
   /** Totals across all providers, by resource type. */
   resourceCounts: Record<string, number>;
   totalTimeMs: number;
+  /** Rows actually in `resources` after this ingest. */
+  insertedRows: number;
+  /** Rows DuckDB rejected (each retried on its own) and skipped. */
+  skippedRows: number;
 }
 
 export function useDuckDB(enabled = true) {
@@ -364,9 +373,14 @@ export function useDuckDB(enabled = true) {
  * Rows are inserted in batches of {@link DEFAULT_INSERT_BATCH_SIZE} through one
  * prepared INSERT per batch shape, so an n-row feed costs ~n/250 round trips to
  * the DuckDB worker instead of n.
+ *
+ * A run either completes and says so, or throws: rows DuckDB rejected are
+ * counted and skipped, and anything that stops the insert is surfaced as an
+ * error naming how many rows landed — the page must never print "complete"
+ * over a partial table.
  */
 async function runIngest(
-  conn: any,
+  conn: IngestConnection,
   manifestUrls: string[],
   proxyUrl: string | null,
   onProgress?: (p: IngestProgress) => void,
@@ -374,32 +388,73 @@ async function runIngest(
   const start = performance.now();
   await conn.query(`TRUNCATE resources`);
   const batcher = createResourceInsertBatcher(conn);
+  const run = createIngestRunState();
 
   const providerCounts: Record<string, Record<string, number>> = {};
   const resourceCounts: Record<string, number> = {};
   const progress = collectCounts(onProgress, providerCounts, resourceCounts);
   const fetchText = bulkPublishFetchText(proxyUrl);
 
+  let walkError: unknown = null;
   try {
     for (const url of manifestUrls) {
-      await ingestBulkPublishUrl(url, { fetchText, batcher, onProgress: progress });
+      await ingestBulkPublishUrl(url, {
+        fetchText,
+        batcher,
+        onProgress: progress,
+        run,
+      });
     }
-  } finally {
-    // Insert whatever the last (partial) batch holds — including when the walk
-    // failed part-way, so rows already fetched behave as they did before the
-    // batcher existed: they stay in the table.
-    try {
-      await batcher.flush();
-    } catch (flushError) {
-      console.warn(
-        `[DuckDB] Could not insert the final batch: ${flushError instanceof Error ? flushError.message : String(flushError)}`,
-      );
-    }
-    await batcher.close();
+  } catch (error) {
+    walkError = error;
   }
 
+  // Insert whatever the last (partial) batch holds — including when the walk
+  // failed part-way, so rows already fetched behave as they did before the
+  // batcher existed: they stay in the table.
+  let flushError: unknown = null;
+  try {
+    await batcher.flush();
+  } catch (error) {
+    flushError = error;
+  }
+
+  // Closing a prepared statement must never replace the error that stopped the
+  // ingest, so this is guarded and only ever warns.
+  try {
+    await batcher.close();
+  } catch (error) {
+    console.warn(
+      `[DuckDB] Could not close the ingest statements: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  // A skipped row is not in the table, so it must not stay in the counts the
+  // roster renders either.
+  const skippedRows: readonly ResourceRow[] = batcher.skippedRows;
+  for (const row of skippedRows) {
+    const perType = providerCounts[row.publisher];
+    if (perType && perType[row.resourceType] > 0) perType[row.resourceType] -= 1;
+    if (resourceCounts[row.resourceType] > 0) resourceCounts[row.resourceType] -= 1;
+  }
+
+  if (walkError) {
+    if (flushError) {
+      console.warn(
+        `[DuckDB] The final batch also failed: ${errorMessage(flushError)}`,
+      );
+    }
+    throw walkError;
+  }
+  if (flushError) {
+    throw ingestIncompleteError(flushError, batcher);
+  }
+
+  const insertedRows = batcher.insertedRowCount;
+  const skipped = skippedRows.length;
   console.log(
-    `[DuckDB] Ingest complete: ${batcher.rowCount} rows in ${batcher.statementCount} INSERT statement(s) (${batcher.batchSize} rows/statement)`,
+    `[DuckDB] Ingest complete: ${insertedRows} rows in ${batcher.statementCount} INSERT statement(s) (${batcher.batchSize} rows/statement)` +
+      (skipped > 0 ? `, ${skipped} row(s) skipped` : ""),
   );
   onProgress?.({ phase: "all_done", totalTimeMs: performance.now() - start });
 
@@ -407,7 +462,33 @@ async function runIngest(
     providerCounts,
     resourceCounts,
     totalTimeMs: performance.now() - start,
+    insertedRows,
+    skippedRows: skipped,
   };
+}
+
+/** Errors from any code path, without assuming `instanceof Error`. */
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Turn a failed final flush into the error the page shows: named, and carrying
+ * the number of rows that did land.
+ */
+function ingestIncompleteError(
+  error: unknown,
+  batcher: ResourceInsertBatcher,
+): IngestIncompleteError {
+  if (error instanceof IngestIncompleteError) return error;
+  return new IngestIncompleteError(
+    `Ingest incomplete: the final batch could not be inserted — ${batcher.insertedRowCount} row(s) landed, ${batcher.skippedRows.length} skipped: ${errorMessage(error)}`,
+    {
+      rowsInserted: batcher.insertedRowCount,
+      rowsSkipped: batcher.skippedRows.length,
+      originalError: error,
+    },
+  );
 }
 
 /**
@@ -424,15 +505,21 @@ function proxiedUrl(url: string, proxyUrl: string | null): string {
   return `${base}/${url}`;
 }
 
+/** A single Bulk Publish request may not hang the walk for longer than this. */
+const BULK_PUBLISH_FETCH_TIMEOUT_MS = 60_000;
+
 /**
  * Fetch a Bulk Publish URL as text (through the CORS proxy when needed).
  *
  * Returning text rather than JSON is what lets the ingest classify a body by
- * content: the manifest walk and the NDJSON reader share one fetch.
+ * content: the manifest walk and the NDJSON reader share one fetch. A request
+ * that never answers is abandoned rather than hanging the walk.
  */
 function bulkPublishFetchText(proxyUrl: string | null) {
   return async (url: string): Promise<string> => {
-    const response = await fetch(proxiedUrl(url, proxyUrl));
+    const response = await fetch(proxiedUrl(url, proxyUrl), {
+      signal: AbortSignal.timeout(BULK_PUBLISH_FETCH_TIMEOUT_MS),
+    });
     if (!response.ok) {
       const reason = response.statusText ? ` ${response.statusText}` : "";
       throw new Error(`Bulk Publish fetch failed: ${response.status}${reason} ${url}`);

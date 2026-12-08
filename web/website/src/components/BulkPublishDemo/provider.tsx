@@ -135,6 +135,8 @@ export function BulkPublishDemoProvider({
         providerCounts: {},
         resourceCounts: {},
         totalTimeMs: 0,
+        insertedRows: 0,
+        skippedRows: 0,
       };
       const start = performance.now();
       await ingestManifests(
@@ -144,6 +146,8 @@ export function BulkPublishDemoProvider({
       ).then((r) => {
         Object.assign(combined.providerCounts, r.providerCounts);
         Object.assign(combined.resourceCounts, r.resourceCounts);
+        combined.insertedRows = r.insertedRows;
+        combined.skippedRows = r.skippedRows;
       });
       combined.totalTimeMs = performance.now() - start;
       setIngest(combined);
@@ -387,6 +391,8 @@ export function BulkPublishDemoProvider({
           providerCounts,
           resourceCounts,
           totalTimeMs: dataset.generateTimeMs,
+          insertedRows: dataset.resources.length,
+          skippedRows: 0,
         });
         setIngestLog([]);
         setMaterialized(true);

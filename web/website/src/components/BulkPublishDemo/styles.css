@@ -566,6 +566,13 @@
   margin-top: 0.15rem;
 }
 
+.roster__skipped {
+  margin-top: 0.5rem;
+  font-size: 0.72rem;
+  font-family: var(--mono);
+  color: var(--warn);
+}
+
 /* ─── §2 Raw data browser ──────────────────────────────────────────── */
 
 .raw-controls {
