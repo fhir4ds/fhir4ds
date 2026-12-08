@@ -47,6 +47,17 @@ const TRANSLATE_URL = "**/fhir";
 
 const row = (page: Page, kind: "view" | "query", label: string) => page.getByTestId(`sqlquery-tab-${kind}-${label}`);
 
+/**
+ * The terminology demo server answers only the origins on its allow-list, so a run off those ports needs the
+ * relay — for EVERY test, not only the ones that boot through `?example=` (the File ▸ Recent Workspaces
+ * picker loads the same workspace and would otherwise run with the server's 403). `CONCEPT_MAP_RELAY` unset
+ * installs nothing: on an allow-listed port (3000 / 5177 / 5190 / 5191) these journeys exercise the server's
+ * real origin policy.
+ */
+test.beforeEach(async ({ page }) => {
+  await relayTranslations(page);
+});
+
 const status = (page: Page) => page.getByTestId("compose-status");
 const line = (page: Page) => page.getByTestId("compose-status-line");
 const tableRows = (page: Page) => page.getByTestId("output-table").locator("tbody tr");
@@ -82,8 +93,7 @@ async function hfReachable(page: Page): Promise<boolean> {
 /** Load the example and wait for the canvas to open on its default node. */
 async function openExample(page: Page, url = `/?example=${EXAMPLE}`): Promise<void> {
   test.setTimeout(900_000);
-  // Nothing is installed on an allow-listed port (3000); on another port set CONCEPT_MAP_RELAY=1.
-  await relayTranslations(page);
+  // The translation relay is installed for every test in this file (`test.beforeEach` above).
   await page.goto(url);
   await page.waitForSelector(".version-badge", { timeout: 240_000 });
   await expect(page.getByTestId("status-note")).toContainText(`loaded example ${EXAMPLE}`, { timeout: 300_000 });
