@@ -438,12 +438,11 @@ test("a table this dataset has no resources for says WHICH resource is missing",
 
   expect(await runNode(page, "query", "condition_occurrence")).toBe("ok");
   await expect(line(page)).toHaveText(/^Query condition_occurrence · 0 rows · ran/, { timeout: STEP_TIMEOUT });
-  // OPEN (loader branch, 2026-12-07): this used to be "No Condition records in this dataset." and it should
-  // be — the sentence now also names `ConceptMap`, because `emptyResult` counts the LOADED resources and the
-  // resolved `athena-crosswalk` map is inserted into the engine table, not into the dataset. The map node
-  // answers (so the map IS present); tighten this back once the inserted map is counted with the dataset.
-  await expect(page.getByTestId("empty-result-reason")).toContainText("No Condition");
-  await expect(page.getByTestId("empty-result-reason")).toContainText("records in this dataset.");
+  // The sentence names the ONE type this node reads that the dataset has none of. It used to add
+  // `ConceptMap`, because the map is staged BESIDE the loaded dataset; a workspace that declares a
+  // concept-map `source` derives that resource, so a node that joins the map reads data that IS there
+  // (`lib/emptyResult.ts` `derived`).
+  await expect(page.getByTestId("empty-result-reason")).toHaveText("No Condition records in this dataset.");
   // It is an ANSWER, not a complaint: no diagnostics block, no error.
   await expect(page.getByTestId("compose-notice")).toHaveCount(0);
 

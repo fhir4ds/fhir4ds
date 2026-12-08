@@ -179,3 +179,81 @@ describe("the concept map is a resource, so it is walked like one", () => {
     expect(nodeResourceTypes(doc, "person").sort()).toEqual(["ConceptMap", "Patient"]);
   });
 });
+
+/**
+ * The map is staged BESIDE the dataset, so the dataset's own counts hold no `ConceptMap` — and the sentence
+ * used to blame the map the node had just read ("No Condition or ConceptMap records", and for `measurement`
+ * "No ConceptMap records" while the map node answered). `derived` is that one fact: the workspace staged the
+ * `ConceptMap` resource the run built, so the type the node reads is present.
+ */
+const cms125WithoutMap = cms125.filter((c) => c.type !== "ConceptMap");
+
+describe("a type the workspace DERIVES is present even though the dataset holds none of it", () => {
+  it("does not name the ConceptMap a map-joined node just read", () => {
+    expect(
+      emptyResultReason({
+        doc: serverDoc,
+        counts: cms125WithoutMap,
+        datasetLoaded: true,
+        failed: false,
+        derived: ["ConceptMap"],
+        node: { kind: "query", label: "measurement" },
+        rowCount: 0,
+      }),
+    ).toBe("No matching rows.");
+  });
+
+  it("still names the OTHER type the node requires and the dataset lacks", () => {
+    expect(
+      emptyResultReason({
+        doc: serverDoc,
+        counts: [{ type: "Observation", count: 15 }],
+        datasetLoaded: true,
+        failed: false,
+        derived: ["ConceptMap"],
+        node: { kind: "query", label: "condition_occurrence" },
+        rowCount: 0,
+      }),
+    ).toBe("No Condition records in this dataset.");
+  });
+
+  it("names the ConceptMap when the workspace derives no map (no source, no codes, or a failed resolution)", () => {
+    expect(
+      emptyResultReason({
+        doc: serverDoc,
+        counts: cms125WithoutMap,
+        datasetLoaded: true,
+        failed: false,
+        derived: [],
+        node: { kind: "query", label: "measurement" },
+        rowCount: 0,
+      }),
+    ).toBe("No ConceptMap records in this dataset.");
+    // ...and an OMITTED `derived` is the same thing, never a silent exemption.
+    expect(
+      emptyResultReason({
+        doc: serverDoc,
+        counts: cms125WithoutMap,
+        datasetLoaded: true,
+        failed: false,
+        node: { kind: "query", label: "measurement" },
+        rowCount: 0,
+      }),
+    ).toBe("No ConceptMap records in this dataset.");
+  });
+
+  it("does not claim a derived type in a workspace with no data loaded at all", () => {
+    // The map is derived FROM the dataset: with no dataset there is no map to have staged.
+    expect(
+      emptyResultReason({
+        doc: serverDoc,
+        counts: [],
+        datasetLoaded: false,
+        failed: false,
+        derived: ["ConceptMap"],
+        node: { kind: "query", label: "athena_concept_map" },
+        rowCount: 0,
+      }),
+    ).toBe("No ConceptMap records in this dataset.");
+  });
+});

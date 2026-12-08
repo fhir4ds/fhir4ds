@@ -285,21 +285,14 @@ test("the concept ids populate from the one concept map — person, encounter cl
     expect(["38000245", "43542353"]).toContain(value.trim());
   }
 
-  // A map-joined table that answers 0 rows never blames the ConceptMap it does not need (owner batch 5,
-  // 2026-12-05): the concept map is the resolved TABLE, so `measurement` reports what it READ, not a
-  // missing resource a dataset supplement would have provided.
+  // A map-joined table that answers 0 rows never blames the ConceptMap it does not need: the map is the
+  // `ConceptMap` resource the app stages beside the data, so `measurement` reports what it READ — Observation
+  // (loaded) and the map (derived) are both present, and the answer is "No matching rows."
   expect(await runNode("measurement")).toBe("ok");
   await expect(line(page)).toContainText("Query measurement · 0 rows · ran", { timeout: STEP_TIMEOUT });
   // A zero-row answer still says WHY, and it never blames a node that answered (owner batch 5).
-  // OPEN (loader branch, 2026-12-07): this sentence used to be "No matching rows.", and it should be —
-  // `measurement` reads Observation (15 loaded) and the concept map, and the map's `athena-crosswalk`
-  // ConceptMap IS present (the map node answers). It now reads "No ConceptMap records in this dataset."
-  // because `emptyResult`'s dataset counts come from the LOADED resources, and the resolution inserts the
-  // map into the engine table only. Tighten this back to "No matching rows." when the inserted map is
-  // counted with the dataset.
   const measurementReason = page.getByTestId("empty-result-reason");
-  await expect(measurementReason).toBeVisible({ timeout: STEP_TIMEOUT });
-  await expect(measurementReason).not.toHaveText("", { timeout: STEP_TIMEOUT });
+  await expect(measurementReason).toHaveText("No matching rows.", { timeout: STEP_TIMEOUT });
 
   // And the map itself is the only concept-map node: the QUERY over the concept_map View.
   await expect(row(page, "view", "dataset_conceptmap")).toHaveCount(0);

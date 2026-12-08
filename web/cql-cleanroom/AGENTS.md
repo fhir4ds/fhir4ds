@@ -377,11 +377,16 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
 - **A zero-row answer says WHY** (`lib/emptyResult.ts`, owner: "im getting 0 rows from any of the omop
   views/queries" — and nothing on screen said why). The sentence is derived from the loaded dataset's
   resource-type counts (the ones the Reads control shows) and the resource types the node reads (a View's
-  own `resource`; a Query's, through its dependencies): "This dataset has no Condition resource (0 loaded),
-  so Query condition_occurrence answers no rows."; when every type it reads IS loaded it says what it read
-  and that nothing matched; nothing is shown for a row-bearing or a FAILED run (a failure has its notice).
+  own `resource`; a Query's, through its dependencies): `No Procedure records in this dataset.` when the
+  dataset holds none of the type, `No matching rows.` when every type it reads is there and nothing matched;
+  nothing is shown for a row-bearing or a FAILED run (a failure has its notice).
   It renders in the shared `ResultsTable`'s `empty-hint` (`empty-result-reason`), and the generic hedge is
-  what the viewing room still shows.
+  what the viewing room still shows. **A type the workspace DERIVES counts as present**
+  (`EmptyResultInput.derived`): the concept map is one `ConceptMap` resource the app stages BESIDE the data,
+  so a node that reads it is not blaming data it just read — `measurement` says `No matching rows.`, and
+  `condition_occurrence` says `No Condition records…` without also naming `ConceptMap`. The App derives it
+  exactly as the run's `ensure()` decides to stage the map (a `source` is declared, the dataset carries a
+  codable field, and no resolution failed); with no map derived the sentence names the `ConceptMap` honestly.
 - **The concept map is a RESOURCE, not a file and not a table**. `athena_concept_map` reads the `concept_map`
   View over `ConceptMap/athena-crosswalk` (the resource the app stages): `SELECT DISTINCT` over its
   `group`/`element`/`target` rows (a lookup must not answer twice for one code) plus the anchors, with
@@ -518,7 +523,7 @@ data — the zeros are answers, and each says why in the results area:
 | `drug_exposure` | **8** | — |
 | `observation` | **15** | — |
 | `device_exposure` | **0** | this dataset has no `DeviceUsage` resource (it has `DeviceRequest`) |
-| `measurement` | **0** | no `ConceptMap` resource → the View's dependency chain is empty (and no Quantity-valued Observation matches) |
+| `measurement` | **0** | reads `Observation` (15 loaded) and the map (derived), so the answer is `No matching rows.` — no Quantity-valued Observation matches |
 | `death` | **0** | reads `Patient` (66) and no row matched |
 | `athena_concept_map` | **61** | 59 codes this data carries + 7 anchors − 5 anchored duplicates |
 

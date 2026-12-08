@@ -5,9 +5,9 @@
  * Device, Measurement or Observation resources — so those Views and Queries answer 0 rows, correctly, and
  * said NOTHING about why. A zero-row answer is a real answer; an unexplained one is a bug report.
  *
- * The reason is DERIVED from data the app already has (the loaded dataset's resource-type counts, and the
- * resource types the node reads), never guessed from SQL text, and never shown for a row-bearing or a
- * FAILED run (a failure has its own notice).
+ * The reason is DERIVED from data the app already has (the loaded dataset's resource-type counts, the resource
+ * types the node reads, and the types the workspace DERIVES beside the dataset), never guessed from SQL text,
+ * and never shown for a row-bearing or a FAILED run (a failure has its own notice).
  */
 
 import { isViewNode, type ComposeDocument, type ComposeNode } from "../../../shared/compose/composeDocument";
@@ -61,6 +61,19 @@ export interface EmptyResultInput {
   datasetLoaded: boolean;
   /** `SELECT resourceType, count(*) FROM resources GROUP BY 1`, as the Reads control shows it. */
   counts: readonly TypeCount[];
+  /**
+   * The resource types the WORKSPACE derives beside the loaded data, so they are in the engine's `resources`
+   * table although the dataset's own counts hold none of them. Today that is exactly one type: `ConceptMap`,
+   * because a workspace that declares a concept-map `source` resolves the terminology server's translation of
+   * this dataset's codes and stages it as the ONE `ConceptMap` resource `athena-crosswalk`
+   * (`web/shared/compose/conceptMap.ts` → `conceptMapRow`, written by the run before any SQL reads it).
+   *
+   * A node that reads the map is therefore reading data that IS there, and a zero-row answer must not blame
+   * the map: `measurement` says "No matching rows.", not "No ConceptMap records in this dataset.". Absent or
+   * empty when the workspace derives no map (no `source` declared, this dataset carries no codable field, or
+   * the resolution failed) — then the sentence names the ConceptMap honestly.
+   */
+  derived?: readonly string[];
 }
 
 /** "Condition" / "Condition or Procedure" / "Condition, Procedure or Device" (one line, no parentheses). */
@@ -83,6 +96,10 @@ function listTypes(types: readonly string[]): string {
  * The LOGIC that chooses between them is unchanged (the loaded dataset's per-type counts against the
  * resource types the node reads, derived, never guessed from SQL); only the wording and the styling
  * changed. Null means "say the generic line", which is `No matching rows.` too.
+ *
+ * A type the workspace DERIVES is present even when the dataset's own counts hold none of it (the resolved
+ * concept map is one `ConceptMap` resource staged beside the data), so the sentence never blames data the
+ * node actually read: see `EmptyResultInput.derived`.
  */
 export function emptyResultReason(input: EmptyResultInput): string | null {
   if (input.failed || input.rowCount > 0) return null;
@@ -90,9 +107,12 @@ export function emptyResultReason(input: EmptyResultInput): string | null {
   if (!node) return null;
   const byType = new Map(input.counts.map((c) => [c.type, c.count]));
   const reads = input.doc ? nodeResourceTypes(input.doc, node.label) : [];
+  const derived = new Set(input.derived ?? []);
   // A workspace with no data at all reads as the missing types it needs (`No Patient records in this
   // dataset.`), which is the same fact stated by the dataset that has the type and no matching row.
-  const missing = input.datasetLoaded ? reads.filter((type) => (byType.get(type) ?? 0) === 0) : reads;
+  const missing = input.datasetLoaded
+    ? reads.filter((type) => (byType.get(type) ?? 0) === 0 && !derived.has(type))
+    : reads;
   if (missing.length > 0) return `No ${listTypes(missing)} records in this dataset.`;
   return "No matching rows.";
 }
