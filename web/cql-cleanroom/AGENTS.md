@@ -323,24 +323,32 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
     `journey-omop-example.spec.ts` counts responses with `page.on("response")`: exactly 3 for a cold load,
     still 3 after a node run, still 3 after re-loading the same example (a reload is a new page session and
     re-reads; that is stated, not hidden).
-- **The concept map is TRANSLATED for the loaded data** (owner, 2026-12-05). The 27 MB Athena Parquet
-  file — its download, its md5 pin, its session table and its `read_parquet` are all GONE. At load the app
-  collects every distinct `(system, code)` the dataset carries
+- **The concept map is TRANSLATED for the loaded data** (owner, 2026-12-05; the map is a RESOURCE since
+  2026-12-07). The 27 MB Athena Parquet file — its download, its md5 pin, its session table and its
+  `read_parquet` are all GONE. At load the app collects every distinct `(system, code)` the dataset carries
   (`web/shared/compose/conceptMap.ts::collectConceptCodes`: a walk over each resource's JSON for a string
   `system` + a string `code`, plus the declared `code_paths` — the one field the mapping reads without a
   coding object, `Patient.gender` → `administrative-gender`), posts them to the terminology server in
-  batches of 500 (`ConceptMap/$translate`, one FHIR batch Bundle per batch), and materialises
-  `concept_map_translations (source_system, source_code, concept_id)` — the table the
-  `athena_concept_map` Query reads. `compose_resolve_concepts` does the work (the app sends the codes; the
-  worker translates, caches and creates the table), and `compose_sqlquery` carries the same `concepts`
-  input so a run can never reach the node's SQL before the table exists (`StepInput.translations`).
+  batches of 500 (`ConceptMap/$translate`, one FHIR batch Bundle per batch), and inserts the answer as ONE
+  FHIR **`ConceptMap` resource** — `id: "athena-crosswalk"`, `status: "active"`, `version` = the server
+  release, `meta.source` = the endpoint, one `group` per source system with
+  `element[].target[].code`/`.equivalence` — into the SAME `resources` table every other resource lives in,
+  with NO patient (`conceptMapRow`; it is vocabulary, not clinical data). The `athena_concept_map` Query
+  reads it through the `concept_map` View like any other data. `compose_resolve_concepts` does the work (the
+  app sends the codes; the worker translates, caches and writes the row), and a run whose plan stages the
+  dataset resolves on demand (`StepInput.translations`) so it can never reach its SQL before the resource is
+  staged.
+  - **The map is DATA**: a `resources` row, never a session table. There is no reuse bookkeeping naming it
+    (QA-05B-002's identity fold is deleted with the table) — the resolved resource travels with the staged
+    data, and the session epoch that drops held tables also covers a re-resolved map.
   - **The count is reported ONCE**, by the app's status bar (`concept-translation-report`):
     `Translated 71 of 79 codes; 8 could not be mapped`. A note during the load, never a block above a
     node's results. A call that JOINS an in-flight resolution, or finds the dataset already resolved,
     reports nothing — that is what makes it once-per-resolution rather than once-per-node.
   - **The cache key is `(endpoint, concept_map, target_system, server release, dataset identity, code-set
-    hash)`** in the Cache API (`fhir4ds-concept-translations-v1`), so an unchanged dataset reloads with ZERO
-    requests (a reloaded page re-materialises the table from that cache and says the same count) and a
+    hash)`** in the Cache API (`fhir4ds-concept-translations-v2`, keyed to the resource shape: a stored
+    row carries each mapping's `equivalence` beside its concept id), so an unchanged dataset reloads with
+    ZERO requests (a reloaded page re-stages the resource from that cache and says the same count) and a
     changed dataset asks for its own codes — a code the data never had is resolved on the load that
     introduces it.
   - **A failure is loud and typed**: `ConceptTranslationError` names the operation, the endpoint and, when
@@ -353,12 +361,14 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
     ANTI-joins its seven FHIR-vocabulary anchors (`FHIR_VOCABULARY_ANCHORS`) against the translated rows so
     the anchors win and one code never answers twice — a duplicate map row fans out every dependent LEFT
     JOIN.
-  - **ConceptMap resources are dropped from the staged dataset**
-    (`withoutConceptMapResources`, applied in `loadExample` and again at the engine boundary): the map is
-    the server's, so a ConceptMap in the data is neither the map nor a source of clinical codes.
-  - **No `read_parquet`, no URL** in any View, Query or export. An exported Query keeps the table name, and
-    a Library that (transitively) reads it carries the `source` declaration
-    (`concept-map-source` extension) plus one line saying the translations must be resolved first.
+  - **ConceptMap resources in the DATA are dropped from the staged dataset**
+    (`withoutConceptMapResources`, applied in `loadExample`): a ConceptMap the package carries is not the
+    map this app derives, and its `element.code`/`target.code` pairs would be collected as if they were
+    clinical findings. The map the app stages is the ONE resource it built itself, so `resources` holds
+    exactly one ConceptMap — the resolved map.
+  - **No `read_parquet`, no URL** in any View, Query or export. A Library that carries the map's provenance
+    keeps the `source` declaration (`concept-map-source` extension) plus one line saying the map is the
+    `ConceptMap` resource derived for the loaded data.
 - **A node's SQL tab shows EXACTLY ONE statement: what ran** (owner, 2026-12-05). With nothing substituted
   for the engine, `sqlForms.ts`, the `Executed | Authored` toggle and the `① Generated / ③ Executed`
   document are DELETED: `SqlView` takes the statement, and the plan's per-view `CREATE VIEW` statements
@@ -372,11 +382,12 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
   and that nothing matched; nothing is shown for a row-bearing or a FAILED run (a failure has its notice).
   It renders in the shared `ResultsTable`'s `empty-hint` (`empty-result-reason`), and the generic hedge is
   what the viewing room still shows.
-- **The concept map is a resolved TABLE, not a file**. `athena_concept_map` is a Query with NO
-  dependencies: `SELECT DISTINCT` over `concept_map_translations` (a lookup must not answer twice for one
-  code) plus the anchors, with `vocabulary_id` from the map View's own rule plus the server's vocabulary
-  map. Nothing about it is committed, packaged or put under `public/`; the same body is written by the
-  viewing room's generator (imported, not copied), and the pytest asserts the two are equal.
+- **The concept map is a RESOURCE, not a file and not a table**. `athena_concept_map` reads the `concept_map`
+  View over `ConceptMap/athena-crosswalk` (the resource the app stages): `SELECT DISTINCT` over its
+  `group`/`element`/`target` rows (a lookup must not answer twice for one code) plus the anchors, with
+  `vocabulary_id` from the map View's own rule plus the server's vocabulary map. Nothing about it is
+  committed, packaged or put under `public/`; the same body is written by the viewing room's generator
+  (imported, not copied), and the pytest asserts the two are equal.
 - **A canvas-only example is a package with NO library** (`resources/extras/compose.json` =
   `{document, activeNode, remoteData}`; `lib/madiePackage.ts::readExampleComposition`). `loadExample`
   applies it, opens the named node, and — because nothing could ever evaluate — skips the measure, the
@@ -429,12 +440,11 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
     signature and the table stayed `reused` with the old shape's rows, QA-05B-001), so editing a
     ViewDefinition anywhere in the chain rebuilds instead of answering stale rows (a stale hit is a wrong
     answer, never a speed-up);
-  - a view whose SQL reads `concept_map_translations` folds in that table's IDENTITY — the worker's
-    resolution memo key, returned on every `ensure()` call including a memo hit — because the map is a
-    non-plan table that is re-materialised mid-session: without it a dependent table kept answering with
-    the previous map's concept ids (QA-05B-002). No identity (no `source` declared) means the view is not
-    held, and the run says so (`compose_session_table_unkeyed`);
-  - `remote_session` (the dataset epoch) drops every held table — and the resolved concept map — together;
+  - the map is a RESOURCE in the loaded data, not a session table, so there is no map identity to fold in
+    (QA-05B-002's fold is deleted with the table) and no `compose_session_table_unkeyed` warning: a view
+    over the map is held like any view over the dataset;
+  - `remote_session` (the dataset epoch) drops every held table together — and a re-resolved map drops them
+    too, because the resource it writes is data they were built from;
   - the release pass for tables whose label the document dropped runs on a QUERY-target run only: a View
     target plans one block and cannot say which of the composition's other labels are retired, so a
     dropped node's table lingers until the next Query run. Nothing reads it in between (no stale answer),
@@ -491,7 +501,7 @@ asserts the OMOP nodes are identical to `omop-workspace`'s).
 | part | what |
 |---|---|
 | the CQL side | the `cms125-workspace.zip` package **byte for byte**: 10 libraries, the Measure, 32 value sets, 66 test cases + 66 expected MeasureReports, 206 resources |
-| the canvas | `resources/extras/compose.json`: `MeasureReportPopulations` (first, `source: measureReports`) + the 13 OMOP Views + the 10 OMOP Queries = **24 nodes** (no ConceptMap node exists in either example: the map is the resolved table) |
+| the canvas | `resources/extras/compose.json`: `MeasureReportPopulations` (first, `source: measureReports`) + the 13 OMOP Views + the 10 OMOP Queries = **24 nodes** (no bundled ConceptMap node exists in either example: the map is the `ConceptMap` resource the app stages, read through the `concept_map` View) |
 | dropped | `resources/extras/view-MeasureReportPopulations.json` — its View is a node of the canvas now; carrying both makes the app open one and warn about the other |
 | `remoteData` | **none**: the CMS125 test data IS the dataset. Only the concept map reaches the network (one `$translate` batch of this data's codes), as in `omop-workspace` |
 | `activeNode` | `MeasureReportPopulations` — 66 rows from the CQL evaluation, and it needs no terminology server, so the first screen answers |
@@ -525,10 +535,10 @@ byte-identity, the canvas, the measure View == CMS125's own ViewDefinition, the 
 counts, the anchors, and the concept ids resolved by a REAL `$translate` run over the fixtures — the same
 translation helper the OMOP example's tests use, `fhir4ds/sqlquery/tests/omop_translate.py`).
 
-**Neither example has a dataset ConceptMap node, and none needs one (owner, 2026-12-05).** The map is
-the terminology server's translation of the codes the workspace's own data carries, so it is derived, not
-supplemented: `athena_concept_map` reads `concept_map_translations` plus the seven FHIR-vocabulary anchors,
-in both examples, with the same body.
+**Neither example ships a dataset ConceptMap, and none needs one (owner, 2026-12-05 / 2026-12-07).** The map
+is the terminology server's translation of the codes the workspace's own data carries, so it is derived, not
+supplemented: `athena_concept_map` reads the staged `ConceptMap/athena-crosswalk` (through the `concept_map`
+View) plus the seven FHIR-vocabulary anchors, in both examples, with the same body.
 
 **The demo's concept ids POPULATE from the resolved map.** The three joins on FHIR vocabularies —
 person.gender_concept_id (`administrative-gender`), visit_occurrence.visit_concept_id (`v3-ActCode`),
