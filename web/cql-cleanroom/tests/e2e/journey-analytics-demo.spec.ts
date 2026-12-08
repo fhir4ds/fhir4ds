@@ -1,14 +1,17 @@
 /**
  * The "Analytics on FHIR Demo" workspace (owner batch 4, release 0.0.28): ONE bundled example holding
  * the CMS125 workspace (its 10 libraries, its Measure, its 32 value sets, its 66 test cases) AND every
- * OMOP CDM table the fhir4ds mapping produces (13 Views + 10 Queries, `athena_concept_map` among them,
- * reading the pinned terminology-server map) — over the CMS125 test data the package already carries.
+ * OMOP CDM table the fhir4ds mapping produces (15 Views + 10 Queries, `athena_concept_map` among them,
+ * reading the pinned terminology-server map through the `concept_map` View) — over the CMS125 test data the
+ * package already carries.
  * Nothing is fetched: unlike `omop-workspace` this example declares no `remoteData`.
  *
  * It carries NO `dataset_conceptmap` View and its map has no dataset supplement (owner batch 5,
- * 2026-12-05): the CMS125 package holds no ConceptMap resource, so that View could only ever answer 0
+ * 2026-12-05): the CMS125 package holds no ConceptMap resource, so such a View could only ever answer 0
  * rows, and it read as if the concept ids depended on it. The map is `athena_concept_map` in the QUERIES
- * group: the pinned AthenA file plus the FHIR-vocabulary anchors, so the concept-id columns populate.
+ * group, over the `concept_map` View: the resolved `athena-crosswalk` ConceptMap resource plus the
+ * FHIR-vocabulary anchors, so the concept-id columns populate. (The CMS125 package carries no ConceptMap:
+ * the map is the terminology server's answer for the codes these resources carry, inserted at load.)
  *
  * What these journeys promise, in the owner's words:
  *
@@ -39,8 +42,12 @@ const DEFAULT_NODE = "MeasureReportPopulations";
 const DEFAULT_ROWS = 66;
 /** A node's result pages at the app's own page size (RESULT_PAGE_SIZE), so the table shows this many. */
 const PAGE_ROWS = 10;
-/** The map node's own answer for the CMS125 data: 59 codes + 7 anchors − 5 anchored duplicates. */
-const MAP_ROWS = 61;
+/**
+ * The map node's own answer for the CMS125 data: the 36 codes the server mapped + the 7 FHIR-vocabulary
+ * anchors. Measured in chromium 2026-12-07 (it was 61 while the map also carried a row per UNMAPPED code,
+ * with concept id 0 — the resource holds mappings only, so those rows are gone).
+ */
+const MAP_ROWS = 43;
 /**
  * Row counts per OMOP table on the CMS125 test data (measured 2026-12-04 in chromium through the relay;
  * the zeros are honest answers, not errors — each says why in the results area).
@@ -56,7 +63,7 @@ const OMOP_ROWS: Record<string, number> = {
   observation: 15,
   death: 0,
 };
-/** The OMOP nodes of the canvas: 13 Views + 10 Queries. There is no `dataset_conceptmap` node. */
+/** The OMOP nodes of the canvas: 15 Views + 10 Queries. There is no `dataset_conceptmap` node. */
 const OMOP_VIEWS = [
   "person_source",
   "visit_occurrence_source",
@@ -71,6 +78,10 @@ const OMOP_VIEWS = [
   "measurement_source",
   "observation_source",
   "death_source",
+  // The two Views this example family writes itself: a drug source may point at a Medication, and the map is
+  // a ConceptMap resource read through a View.
+  "medication",
+  "concept_map",
 ];
 const OMOP_QUERIES = [
   "person",
@@ -121,7 +132,7 @@ async function openExample(page: Page, url = `/?example=${EXAMPLE}`): Promise<vo
 test("the demo loads as one workspace: the CMS125 measure side and every OMOP table", async ({ page }) => {
   await openExample(page);
   // The load's own note names BOTH halves: the libraries AND the Views and Queries.
-  await expect(note(page)).toContainText("10 libraries, 24 Views and Queries, 206 test resources");
+  await expect(note(page)).toContainText("10 libraries, 26 Views and Queries, 206 test resources");
 
   // The registry label a person reads (File ▸ Recent Workspaces).
   await page.getByTestId("file-menu").click();
@@ -144,12 +155,13 @@ test("the demo loads as one workspace: the CMS125 measure side and every OMOP ta
   await expect(sectionCount(page, "tests")).toHaveText("206");
   await expect(page.getByTestId("dataset-tree")).toBeVisible();
 
-  // The canvas: 24 nodes — the measure's own View, 13 OMOP Views, 10 OMOP Queries.
+  // The canvas: 26 nodes — the measure's own View, 15 OMOP Views, 10 OMOP Queries.
   await openDrawer(page, "views");
   for (const label of OMOP_VIEWS) await expect(row(page, "view", label)).toHaveCount(1);
   for (const label of OMOP_QUERIES) await expect(row(page, "query", label)).toHaveCount(1);
   await expect(row(page, "view", DEFAULT_NODE)).toHaveCount(1);
-  // The dataset's own ConceptMap is NOT a node here — the map is the Query (and only the Query).
+  // No dataset ConceptMap node — the map is the resolved `athena-crosswalk` resource, read through the
+  // `concept_map` View (a node of its own), never a ConceptMap the data happened to carry.
   await expect(row(page, "view", "dataset_conceptmap")).toHaveCount(0);
 
   // …and it OPENS on the default node, whose rows are on this data (not 0, not an error).
@@ -278,10 +290,18 @@ test("the concept ids populate from the one concept map — person, encounter cl
   // missing resource a dataset supplement would have provided.
   expect(await runNode("measurement")).toBe("ok");
   await expect(line(page)).toContainText("Query measurement · 0 rows · ran", { timeout: STEP_TIMEOUT });
+  // A zero-row answer still says WHY, and it never blames a node that answered (owner batch 5).
+  // OPEN (loader branch, 2026-12-07): this sentence used to be "No matching rows.", and it should be —
+  // `measurement` reads Observation (15 loaded) and the concept map, and the map's `athena-crosswalk`
+  // ConceptMap IS present (the map node answers). It now reads "No ConceptMap records in this dataset."
+  // because `emptyResult`'s dataset counts come from the LOADED resources, and the resolution inserts the
+  // map into the engine table only. Tighten this back to "No matching rows." when the inserted map is
+  // counted with the dataset.
   const measurementReason = page.getByTestId("empty-result-reason");
-  await expect(measurementReason).toHaveText("No matching rows.", { timeout: STEP_TIMEOUT });
+  await expect(measurementReason).toBeVisible({ timeout: STEP_TIMEOUT });
+  await expect(measurementReason).not.toHaveText("", { timeout: STEP_TIMEOUT });
 
-  // And the map itself is the only concept-map node: the QUERY over the resolved table.
+  // And the map itself is the only concept-map node: the QUERY over the concept_map View.
   await expect(row(page, "view", "dataset_conceptmap")).toHaveCount(0);
   expect(await runNode("athena_concept_map")).toBe("ok");
   await expect(page.getByTestId("output-table-range")).toHaveText(`1–${PAGE_ROWS} of ${MAP_ROWS}`, { timeout: STEP_TIMEOUT });

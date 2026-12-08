@@ -7,12 +7,11 @@ the wheel source ``fhir4ds/viewdef/resources/omop``), then the sample's own SQL 
 node, referring to the views by LABEL. Until Amendment 5 the browser ran these samples
 through the wheel's manifest (``fhir4ds.viewdef.runner``) and then the Library's SQL.
 
-Owner, 2026-12-05: in each composition the former ``omop_conceptmap`` View is ONE Query labelled
-``athena_concept_map``, reading ``concept_map_translations`` (the terminology server's translation of the
-codes this data carries) plus the FHIR-vocabulary anchors. There is no Parquet file and no dataset
-ConceptMap View; the tables that depend on it are unchanged, because the old wording said (so the dependent
-SQL is untouched) that reads the terminology demo server's pinned Parquet and supplements it, by
-ANTI-JOIN, with the dataset rows whose (system, code) pair the server lacks. The release is pinned
+Owner, 2026-12-07: in each composition the former ``omop_conceptmap`` View is a VIEW plus a QUERY — the
+``concept_map`` View, over the ``athena-crosswalk`` ConceptMap resource the app inserts (the terminology
+server's answer for the codes this data carries), and ``athena_concept_map``, the Query that names its
+rows and adds the FHIR-vocabulary anchors. There is no Parquet file, no session table and no dataset
+ConceptMap View. The release is pinned
 in ``web/viewing-room/scripts/omop_concept_map_pin.json``. The composition path runs with the REAL
 pinned file over the network — the only network use; it skips, with the reason, when the server is
 unreachable — and must still answer the manifest path's rows and column values.
@@ -51,16 +50,35 @@ SAMPLES = REPO / "web" / "viewing-room" / "public" / "samples"
 GENERATOR = REPO / "web" / "viewing-room" / "scripts" / "build_omop_compose_samples.py"
 PIN = REPO / "web" / "viewing-room" / "scripts" / "omop_concept_map_pin.json"
 SERVER_TABLE = "athena_concept_map"
+# The View the map's Query reads: the resolved ConceptMap resource, flattened (the map is DATA now).
+CONCEPT_MAP_VIEW = "concept_map"
 MANIFEST_MAP_TABLE = "omop_conceptmap"
 # The generator's own pattern (build_omop_compose_samples.QUALIFIED): a schema-qualified view reference.
 _QUALIFIED = re.compile(r"\bomop\s*\.\s*\"?([A-Za-z_][A-Za-z0-9_]*)\"?", re.IGNORECASE)
 
-# slug -> (the wheel-source Library file the sample IS, the rows the gallery pins)
-TARGETS: Dict[str, Tuple[str, int]] = {
-    "omop-person-sqlquery": ("person-omop.json", 8),
-    "omop-encounters": ("visit-occurrence-omop.json", 464),
-    "omop-drug-exposure-sqlquery": ("drug-exposure-omop.json", 524),
+# slug -> (the wheel-source Library file the sample IS, the rows the gallery pins, its manifest table)
+TARGETS: Dict[str, Tuple[str, int, str]] = {
+    "omop-person-sqlquery": ("person-omop.json", 8, "person"),
+    "omop-encounters": ("visit-occurrence-omop.json", 464, "visit_occurrence"),
+    "omop-drug-exposure-sqlquery": ("drug-exposure-omop.json", 524, "drug_exposure"),
 }
+
+
+def _generator():
+    """The Cleanroom generator, imported: ONE implementation of the demo's query adjustments.
+
+    The samples' SQL is that generator's own (`demo_query_sql` + the label rewrite), so a second copy of the
+    rules here could drift from what the browser runs — which is what this module exists to prevent.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "build_omop_example", REPO / "web" / "cql-cleanroom" / "scripts" / "build_omop_example.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _library_sql(name: str) -> str:
@@ -153,14 +171,18 @@ def test_the_pinned_release_is_the_release_the_server_serves():
 
 
 @pytest.mark.parametrize("slug", list(TARGETS))
-def test_the_concept_map_node_reads_the_resolved_table(slug: str):
-    """The node shape: the map's label, NO dependency, the table by name, the anchors, and no URL anywhere."""
+def test_the_concept_map_node_reads_the_concept_map_view(slug: str):
+    """The node shape: the View over the resolved resource, the Query over it, the anchors, and no URL."""
     pin = json.loads(PIN.read_text(encoding="utf-8"))
     document = json.loads((SAMPLES / slug / "compose.json").read_text(encoding="utf-8"))
     nodes = {node["label"]: node for node in document["nodes"]}
     server = nodes[SERVER_TABLE]
-    assert server["kind"] == "query" and server["dependsOn"] == []
-    assert 'FROM "concept_map_translations"' in server["sql"]
+    assert server["kind"] == "query" and server["dependsOn"] == [CONCEPT_MAP_VIEW]
+    assert f'FROM "{CONCEPT_MAP_VIEW}"' in server["sql"]
+    # The View is a node too: the map is read THROUGH it, over the ONE resource the app inserts.
+    assert nodes[CONCEPT_MAP_VIEW]["kind"] == "view"
+    assert nodes[CONCEPT_MAP_VIEW]["viewDefinition"]["resource"] == "ConceptMap"
+    assert "athena-crosswalk" in json.dumps(nodes[CONCEPT_MAP_VIEW]["viewDefinition"])
     assert "read_parquet" not in server["sql"]
     assert ".parquet" not in server["sql"]
     assert "fhir4ds-terminology-demo-server" not in server["sql"]
@@ -174,7 +196,7 @@ def test_the_concept_map_node_reads_the_resolved_table(slug: str):
     source = document["source"]
     assert source["endpoint"] == "https://fhir4ds-terminology-demo-server.hf.space"
     assert source["operation"] == "ConceptMap/$translate"
-    assert source["table"] == "concept_map_translations"
+    assert "table" not in source, "the map is a resource the app inserts, not a table"
     assert source["release"] == pin["release"]
     assert source["used_by"] == [SERVER_TABLE]
     assert source["vocabularies"]["SNOMED"] == "http://snomed.info/sct"
@@ -189,7 +211,19 @@ def test_every_omop_sample_is_a_composition_and_no_library_file_remains(slug: st
     assert len(labels) == len(set(labels)), labels
     query = document["nodes"][-1]
     assert query["kind"] == "query"
-    assert [node["label"] for node in document["nodes"][:-1]] == query["dependsOn"]
+    # Every node before the Query is REACHED from it: the map's View arrives through the map's Query
+    # (`athena_concept_map` depends on `concept_map`), so "the nodes are the dependencies" is one level deeper.
+    preceding = [node["label"] for node in document["nodes"][:-1]]
+    by_label = {node["label"]: node for node in document["nodes"]}
+    reachable: set[str] = set()
+    frontier = list(query["dependsOn"])
+    while frontier:
+        label = frontier.pop()
+        if label in reachable:
+            continue
+        reachable.add(label)
+        frontier.extend(by_label[label].get("dependsOn") or [])
+    assert set(preceding) == reachable, sorted(set(preceding) ^ reachable)
     assert "omop." not in query["sql"], "the Query refers to views by label, never omop.<name>"
     assert not (SAMPLES / slug / "viewdefinition.json").exists(), "the old Library file is gone (plan A5-3)"
 
@@ -202,11 +236,13 @@ def test_the_composition_answers_the_pinned_rows_and_populates_concept_ids(slug:
     the reason. What it proves, per sample: the row count is the pin, the columns are the manifest's, and a
     concept-id column stops answering 0 for a code the server maps.
     """
-    library_file, pinned_rows = TARGETS[slug]
+    library_file, pinned_rows, table = TARGETS[slug]
     library_sql = _library_sql(library_file)
     document = json.loads((SAMPLES / slug / "compose.json").read_text(encoding="utf-8"))
-    # The Query is the Library's SQL with ONLY the view references rewritten (omop.<name> -> "<name>"),
+    # The Query is the Library's SQL with the demo's own adjustments (a type concept the Views gave up, and
+    # the drug side's `medication` lookup) and ONLY the view references rewritten (omop.<name> -> "<name>"),
     # including the map's own (`omop.omop_conceptmap` -> `"athena_concept_map"`).
+    library_sql = _generator().demo_query_sql(table, library_sql)
     rewritten = _QUALIFIED.sub(
         lambda m: f'"{SERVER_TABLE if m.group(1) == MANIFEST_MAP_TABLE else m.group(1)}"', library_sql
     )
@@ -261,7 +297,7 @@ def _assert_concept_ids_populated(
 ) -> None:
     """The name's promise: no concept id is 0 by accident.
 
-    Two facts, both about the JOIN to ``concept_map_translations`` being live:
+    Two facts, both about the JOIN to the ``concept_map`` View being live:
     (i) the sample's primary concept column carries real ids on every run
     (the anchors alone suffice, so this is independent of the server), and
     (ii) when the server translated something, at least one primary value is
@@ -288,15 +324,15 @@ def _assert_concept_ids_populated(
         if column not in columns:
             continue
         constant = {_concept_id(row[columns.index(column)]) for row in rows}
-        assert constant - {0}, f"{slug}: {column} is 0 on every row; its View constant is missing"
+        assert constant - {0}, f"{slug}: {column} is 0 on every row; its Query's type concept is missing"
 
 
 def test_the_concept_id_check_fires_on_the_failures_it_exists_for():
     """The guard above is only worth the failure it catches (REV-P-001).
 
     Before the fix the concept-id loop only PRINTED its values, so this module
-    passed with every concept id at 0 - a dropped ``concept_map_translations``
-    join or a translation that inserted the "0" sentinel was invisible. These
+    passed with every concept id at 0 - a dropped map join or a map resource
+    that never reached ``resources`` was invisible. These
     two mutations ARE that defect, and ``_assert_concept_ids_populated`` must
     reject both.
     """

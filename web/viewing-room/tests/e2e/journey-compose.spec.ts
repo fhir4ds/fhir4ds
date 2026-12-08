@@ -1660,7 +1660,7 @@ test.describe("Composition canvas — viewing room", () => {
     await expect(runText(page)).toHaveText(/^Query athena_concept_map · 7 rows · ran [\d.]+ s$/);
   });
 
-  test("65: the OMOP concept map is the terminology server's TRANSLATION of this data — one batch, no file, the table read by name (R23, owner 2026-12-05)", async ({ page }) => {
+  test("65: the OMOP concept map is the terminology server's TRANSLATION of this data — one batch, no file, the ConceptMap resource read through the concept_map View (R23, owner 2026-12-07)", async ({ page }) => {
     const translations: string[] = [];
     const parquet: string[] = [];
     page.on("request", (r) => {
@@ -1676,32 +1676,35 @@ test.describe("Composition canvas — viewing room", () => {
     expect(translations.length, "the run did not translate this data's codes").toBe(1);
     expect(parquet, "something still reads a Parquet map").toEqual([]);
 
-    // "How this ran" records the plan: the map's CREATE VIEW is one collapsed row, and its SQL reads the TABLE.
+    // "How this ran" records the plan: the map's CREATE VIEW is one collapsed row, and its SQL reads the VIEW.
     await reveal(page);
     await page.getByTestId("compose-step-generate").locator("> summary").click();
     await expect(page.getByTestId("compose-create-sql-athena_concept_map").locator("> summary")).toHaveText("CREATE VIEW athena_concept_map");
-    await expect(page.getByTestId("compose-create-sql-athena_concept_map")).toContainText('"concept_map_translations"');
+    await expect(page.getByTestId("compose-create-sql-athena_concept_map")).toContainText('"concept_map"');
     await expect(page.getByTestId("compose-create-sql-athena_concept_map")).not.toContainText("read_parquet");
 
-    // The map node: a Query with NO dependencies, over the resolved table, and it says so once.
+    // The map node: a Query over the concept_map View, which is its ONE dependency.
     await tab(page, "athena_concept_map").click();
     await expect(runLine(page)).toHaveAttribute("data-target", "athena_concept_map", { timeout: ROW_TIMEOUT });
     await expect(runLine(page)).toHaveAttribute("data-status", "ok", { timeout: ROW_TIMEOUT });
     await expect(depends(page)).toHaveText("Depends on ▾");
-    await expect(badgeLabels(page)).toHaveCount(0);
+    await expect(badgeLabels(page)).toHaveText(["concept_map"]);
     const sql = await sqlOf(page, "athena_concept_map");
-    expect(sql).toContain('"concept_map_translations"');
+    expect(sql).toContain('"concept_map"');
     expect(sql).not.toContain("read_parquet");
     expect(sql).not.toContain(".parquet");
-    // This sample's data: 2 gender codes + 5 v3-ActCode codes; the server maps none of them, and the 7
-    // FHIR-vocabulary anchors answer 5 of them (HH and VR stay 0 until a real vocabulary map exists).
-    await expect(runText(page)).toHaveText(/^Query athena_concept_map · 9 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
+    // This sample's data: 2 gender codes + 5 v3-ActCode codes, and the server maps NONE of them — so the
+    // resolved ConceptMap holds no mapping at all and the 7 FHIR-vocabulary anchors are the whole answer.
+    // (It was 9 while the map also carried a row per UNMAPPED code: HH and VR sit at concept id 0 at the
+    // JOIN now, never as rows of the map.)
+    await expect(runText(page)).toHaveText(/^Query athena_concept_map · 7 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
 
-    // The document's provenance: the server, its release, the operation and the table — no file.
+    // The document's provenance: the server, its release, the operation — and no table, because the answer
+    // is a ConceptMap RESOURCE the app inserts (id athena-crosswalk).
     const document = await (await page.request.get("/samples/omop-encounters/compose.json")).json();
     expect(document.source.endpoint).toBe("https://fhir4ds-terminology-demo-server.hf.space");
     expect(document.source.operation).toBe("ConceptMap/$translate");
-    expect(document.source.table).toBe("concept_map_translations");
+    expect(document.source.table).toBeUndefined();
     expect(document.source.release).toMatch(/^\d{4}\.\d{2}\.\d{2}\.\d+$/);
     expect(document.sources).toBeUndefined();
   });
@@ -1724,7 +1727,7 @@ test.describe("Composition canvas — viewing room", () => {
       await expect(runText(page)).toHaveText("Query person_omop could not run");
       const notice = page.getByTestId("compose-notice");
       await expect(notice).toContainText("athena_concept_map");
-      await expect(notice).toContainText("concept_map_translations");
+      await expect(notice).toContainText("ConceptMap");
       // It is a FAILED run, not a table that happens to be empty.
       await expect(page.getByTestId("compose-status-line")).not.toContainText("0 rows · ran");
     });

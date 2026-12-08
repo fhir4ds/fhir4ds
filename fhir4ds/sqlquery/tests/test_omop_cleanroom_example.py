@@ -8,9 +8,10 @@ making one of the omop tables the default?" The example is ONE bundled workspace
 It carries:
 
 * the workspace's ONE canvas (``resources/extras/compose.json``): the 13 ViewDefinitions of the mapping
-  (labelled with the TABLE each Query reads) and the manifest's 9 SQLQueries (labelled with their table
-  names) plus ``athena_concept_map``, a Query over the resolved translations plus the FHIR-vocabulary
-  anchors (owner, 2026-12-05 — there is no Parquet file, no URL and no dataset ConceptMap any more);
+  (labelled with the TABLE each Query reads), this example's own ``medication`` and ``concept_map`` Views,
+  and the manifest's 9 SQLQueries (labelled with their table names) plus ``athena_concept_map``, a Query
+  over the ``concept_map`` View plus the FHIR-vocabulary anchors (owner, 2026-12-07 — the map is a
+  ConceptMap RESOURCE the app inserts, so there is no table to read);
 * a ``source`` declaration: where those translations come from (endpoint, release, operation, vocabulary
   map), machine provenance the browser never fetches;
 * its FHIR resources (``tests/omop/*.json``), ConceptMap resources STRIPPED — the map is the server's
@@ -59,7 +60,8 @@ EXAMPLE = REPO / "web" / "cql-cleanroom" / "public" / "examples" / "omop-workspa
 PIN = REPO / "web" / "viewing-room" / "scripts" / "omop_concept_map_pin.json"
 VIEWING_ROOM_SAMPLES = REPO / "web" / "viewing-room" / "public" / "samples"
 SERVER_TABLE = "athena_concept_map"
-TRANSLATIONS_TABLE = "concept_map_translations"
+# The View the map's Query reads: the resolved ConceptMap resource, flattened (the map is DATA now).
+CONCEPT_MAP_VIEW = "concept_map"
 DEFAULT_NODE = "drug_exposure"
 CONCEPTMAP_VIEW_STEM = "conceptmap-view"
 
@@ -165,9 +167,10 @@ def test_every_view_and_every_query_is_a_node_of_the_one_canvas():
     assert len(labels) == len(set(labels)), f"labels are not unique: {labels}"
 
     manifest = _manifest()
-    # Every view, labelled with the TABLE the SQL reads (materialize overrides win, as in the runner). The
-    # ConceptMap view is NOT one of them: the map is the resolved translations, not a flattening of the
-    # dataset's ConceptMaps, so a View over them could only ever answer 0 rows (owner, 2026-12-05).
+    # Every view, labelled with the TABLE the SQL reads (materialize overrides win, as in the runner), plus
+    # the two Views this example writes itself: `medication` (a drug source may point at a Medication) and
+    # `concept_map` (the map is a ConceptMap RESOURCE now, so a View over it answers rows). The wheel's
+    # ConceptMap View is NOT one of them: it flattened whatever ConceptMaps a dataset carried.
     materialize = manifest.get("materialize") or {}
     expected_views = set()
     for stem in manifest["views"]:
@@ -175,6 +178,7 @@ def test_every_view_and_every_query_is_a_node_of_the_one_canvas():
             continue
         override = [table for table, target in materialize.items() if target == stem]
         expected_views.add(override[0] if override else _stem_table_name(stem))
+    expected_views |= {CONCEPT_MAP_VIEW, "medication"}
     # Every manifest SQLQuery, labelled with its table name, plus the concept-map Query.
     expected_queries = set(manifest["sql_queries"]) | {SERVER_TABLE}
     # The manifest's own name for the map table is REWRITTEN to the node's label, so it holds no node.
@@ -188,7 +192,7 @@ def test_every_view_and_every_query_is_a_node_of_the_one_canvas():
     assert seen_queries == expected_queries, (
         f"queries: missing {sorted(expected_queries - seen_queries)}, extra {sorted(seen_queries - expected_queries)}"
     )
-    assert len(seen_views) == 13 and len(seen_queries) == 10, (len(seen_views), len(seen_queries))
+    assert len(seen_views) == 15 and len(seen_queries) == 10, (len(seen_views), len(seen_queries))
 
     # Every View SAYS which table it reads (the Cleanroom's source rule), and it is the DATASET: this
     # example has no CQL library, so nothing could ever fill the MeasureReports table.
@@ -235,7 +239,9 @@ def test_the_concept_map_is_the_terminology_server_s_translation_never_a_snapsho
     assert source["operation"] == "ConceptMap/$translate"
     assert source["concept_map"] == "urn:medterm4ds:athena-conceptmap"
     assert source["target_system"] == "urn:athena:concept-id"
-    assert source["table"] == TRANSLATIONS_TABLE
+    # No `table`: the answer is a ConceptMap RESOURCE the app inserts, and a View reads it (owner,
+    # 2026-12-07). A table name here would name nothing.
+    assert "table" not in source
     assert source["release"] == pin["release"]
     assert source["used_by"] == [SERVER_TABLE]
     assert source["code_paths"] == [
@@ -250,8 +256,37 @@ def test_the_concept_map_is_the_terminology_server_s_translation_never_a_snapsho
         assert source["vocabularies"][label] == uri, label
 
     server = next(node for node in document["nodes"] if node["label"] == SERVER_TABLE)
-    assert server["kind"] == "query" and server["dependsOn"] == []
-    assert f'FROM "{TRANSLATIONS_TABLE}"' in server["sql"]
+    assert server["kind"] == "query" and server["dependsOn"] == [CONCEPT_MAP_VIEW]
+    # The map is read THROUGH a View: `concept_map` flattens the ONE resource the app inserts, and the
+    # View's filter is what keeps a ConceptMap a dataset happens to carry out of the map.
+    assert f'FROM "{CONCEPT_MAP_VIEW}"' in server["sql"]
+    concept_map = next(node for node in document["nodes"] if node["label"] == CONCEPT_MAP_VIEW)
+    assert concept_map["kind"] == "view" and concept_map["source"] == "dataset"
+    assert concept_map["viewDefinition"]["resource"] == "ConceptMap"
+    assert "athena-crosswalk" in json.dumps(concept_map["viewDefinition"])
+    # …and no View carries a vocabulary fact: no constant, no `%name` reference, no OMOP constant, and none
+    # of the nine vocabulary URIs the wheel's Views named (the list this rewrite deleted).
+    DELETED_SYSTEMS = (
+        "http://www.nlm.nih.gov/research/umls/rxnorm",
+        "http://hl7.org/fhir/sid/ndc",
+        "http://snomed.info/sct",
+        "http://loinc.org",
+        "http://hl7.org/fhir/sid/cvx",
+        "http://hl7.org/fhir/sid/icd-10-cm",
+        "http://hl7.org/fhir/sid/icd-10",
+        "http://www.ihe.net/CodeSystem/procedureCodes",
+        "http://www.ama-assn.org/go/cpt",
+    )
+    for node in document["nodes"]:
+        if node["kind"] != "view":
+            continue
+        blob = json.dumps(node["viewDefinition"])
+        assert "constant" not in node["viewDefinition"], node["label"]
+        assert "%" not in blob, f"{node['label']} still names a constant"
+        for uri in DELETED_SYSTEMS:
+            assert uri not in blob, f"{node['label']} still names {uri}"
+        for concept in ("32810", "38000177", "38000175", "38000180"):
+            assert concept not in blob, f"{node['label']} still carries the type concept {concept}"
     assert "read_parquet" not in server["sql"]
     assert ".parquet" not in server["sql"]
     assert "fhir4ds-terminology-demo-server" not in server["sql"]
@@ -293,11 +328,12 @@ def _generator():
 
 
 def test_the_example_s_sql_is_the_wheel_source_s_own():
-    """Every Query body is the manifest Library's SQL: the label rewrite, and the DERIVED system filter.
+    """Every Query body is the manifest Library's SQL: the demo's two adjustments, the label rewrite, and
+    the DERIVED system filter.
 
-    Nothing hand-written: the concept-map join's system filter is derived from the join and the source
-    View's own expression (owner, 2026-12-04: "read only the code systems that table can use"), by the
-    same functions the generator ships with.
+    Nothing hand-written: a type concept the Views gave up is the Query's constant (or its `src` CASE), and
+    the concept-map join's system filter comes from the generator's measured table — by the same functions
+    the generator ships with, so the test and the shipped SQL cannot drift.
     """
     generator = _generator()
     manifest = _manifest()
@@ -305,26 +341,25 @@ def test_the_example_s_sql_is_the_wheel_source_s_own():
     label_by_table, _ = generator.node_labels(manifest)
     nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
     for table, library_file in manifest["sql_queries"].items():
-        library_sql = _library_sql(library_file)
+        library_sql = generator.demo_query_sql(table, _library_sql(library_file))
         labelled = QUALIFIED.sub(lambda m: f'"{label_by_table[m.group(1)]}"', library_sql)
         expected = generator.apply_concept_map_system_filters(
-            labelled, generator.concept_map_system_sets(library_sql, tables, table)
+            labelled, generator.concept_map_system_sets(library_sql, table)
         )
         assert expected == nodes[table]["sql"], table
 
 
 def test_each_table_reads_only_the_code_systems_it_can_use():
-    """The owner's list, derived (never guessed): a SYSTEM filter on every concept-map join, no code filter.
+    """The owner's list, now written down per table: a SYSTEM filter on every concept-map join, no code filter.
 
-    Derivation, per join: the literal the join names, else the code systems the source View's own
-    expression names, plus the systems its fallback can emit — measured on the dataset the example
-    declares (``OBSERVED_SYSTEMS`` in the generator, with the measurement and its date in the comment).
-    A table that reads no concept (device_exposure, death) has no join at all; the map node itself is the
-    map and is never filtered.
+    It used to be DERIVED from the source View's own `%*_uri` constants. The Views carry no vocabulary now,
+    so the sets are the generator's measured `TABLE_CODE_SYSTEMS` (the value that derivation produced on the
+    shipped dataset, verbatim) — a join that names its system as a literal (`person`) keeps that equality.
+    A table that reads no concept (device_exposure, death) has no join at all; the map node is the map and is
+    never filtered.
     """
     generator = _generator()
     manifest = _manifest()
-    tables = generator._tables(manifest)
     nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
     expected_systems: dict[str, list[str]] = {
         "person": ["http://hl7.org/fhir/administrative-gender"],
@@ -344,7 +379,9 @@ def test_each_table_reads_only_the_code_systems_it_can_use():
         "observation": ["http://loinc.org", "http://snomed.info/sct"],
     }
     for table, library_file in manifest["sql_queries"].items():
-        systems = generator.concept_map_system_sets(_library_sql(library_file), tables, table)
+        systems = generator.concept_map_system_sets(
+            generator.demo_query_sql(table, _library_sql(library_file)), table
+        )
         listed = [system for group in systems.values() for system in group]
         assert sorted(listed) == sorted(expected_systems.get(table, [])), table
         # The shipped SQL carries exactly those systems, as an IN list at each join, and never a code test.

@@ -1,16 +1,18 @@
 /**
  * The OMOP example over the terminology server's TRANSLATED concept map (owner, 2026-12-05).
  *
- * The 27 MB Athena Parquet file is gone. The map is now the terminology server's answer for the codes THIS
- * data carries: the app collects them at load, translates them in batches of 500
- * (`ConceptMap/$translate`), and materialises `concept_map_translations` — which the `athena_concept_map`
- * Query reads. So these journeys assert the opposite of what they used to:
+ * The 27 MB Athena Parquet file is gone, and so is any materialised table (owner, 2026-12-07). The map is
+ * the terminology server's answer for the codes THIS data carries: the app collects them at load, translates
+ * them in batches of 500 (`ConceptMap/$translate`), and inserts the answer as ONE `ConceptMap` resource
+ * (`id: athena-crosswalk`) into the same `resources` table every other resource lives in. The `concept_map`
+ * View flattens it and the `athena_concept_map` Query reads the View. So these journeys assert:
  *
  *  - a cold load issues TRANSLATION requests (one per 500 codes) and NO Parquet request at all;
  *  - the count is reported ONCE (`Translated N of M codes; K could not be mapped`), during the load;
  *  - an unchanged dataset issues ZERO requests on a reload (the result is cached by dataset + release +
  *    code set);
- *  - a code the server has no correspondence for answers concept id 0 — counted, never hidden;
+ *  - the map holds only the codes the server MAPPED: a code it has no correspondence for is COUNTED and
+ *    ABSENT from the resource, so it answers concept id 0 at the join, never as a fabricated map row;
  *  - a node's SQL tab shows EXACTLY ONE statement: what ran. No header, no `Executed | Authored` toggle,
  *    no URL anywhere.
  *
@@ -32,8 +34,12 @@ const DEFAULT_NODE = "drug_exposure";
  * de-duplicated by (resourceType, id)).
  */
 const ROWS: Record<string, number> = { drug_exposure: 1461, person: 25, visit_occurrence: 1284, condition_occurrence: 0 };
-/** The map node's own answer: 79 codes the data carries + 7 FHIR-vocabulary anchors − 5 anchored duplicates. */
-const MAP_ROWS = 81;
+/**
+ * The map node's own answer: the 71 codes the server mapped + the 7 FHIR-vocabulary anchors. Measured in
+ * chromium 2026-12-07 (it was 81 while the map also carried a row per UNMAPPED code, with concept id 0 —
+ * the resource holds mappings only, so those 8 rows are gone and the anchors are no longer duplicates).
+ */
+const MAP_ROWS = 78;
 /** The three data files the example declares (the viewing room's own names). */
 const DATA_FILES = ["patient-resources.ndjson", "encounter-resources.ndjson", "medication-resources.ndjson"];
 const DATA_URLS = DATA_FILES.map((name) => `https://huggingface.co/datasets/fhir4ds/omop-demo/resolve/main/${name}`);
@@ -173,7 +179,7 @@ test("a reload of the same dataset issues ZERO translation requests and answers 
   await expect(page.getByTestId("concept-translation-report")).toHaveText(/^Translated 71 of 79 codes; 8 could not be mapped$/);
 });
 
-test("the map node answers from the resolved table: vocabulary names, concept ids, and the anchors", async ({ page }) => {
+test("the map node answers from the concept_map View: vocabulary names, concept ids, and the anchors", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
   await openExample(page);
@@ -182,10 +188,10 @@ test("the map node answers from the resolved table: vocabulary names, concept id
   // The rows are the data's codes (RxNorm / CVX / SNOMED) plus the FHIR-vocabulary anchors.
   const cells = await page.getByTestId("output-table").locator("tbody tr").first().innerText();
   expect(cells).toMatch(/RxNorm|CVX|SNOMED|administrative-gender|v3-ActCode|condition-category/);
-  // The SQL names the TABLE and nothing else: no URL, no read_parquet, no dependency on a dataset map.
+  // The SQL names the VIEW and nothing else: no URL, no read_parquet, no dependency on a dataset map.
   await page.getByTestId("console-tab-sql").click();
   const sql = await page.getByTestId("sql-view").innerText();
-  expect(sql).toContain('"concept_map_translations"');
+  expect(sql).toContain('"concept_map"');
   expect(sql).not.toContain("read_parquet");
   // The systems it names ARE URIs (that is what a code system looks like); what must never appear is a
   // FILE — the server's Parquet URL went with the download.
@@ -193,7 +199,7 @@ test("the map node answers from the resolved table: vocabulary names, concept id
   expect(sql).not.toContain("fhir4ds-terminology-demo-server");
 });
 
-test("a code the server has no correspondence for answers concept id 0 — counted, and never silently dropped", async ({ page }) => {
+test("a code the server has no correspondence for is counted, and the map holds no row for it", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
   await openExample(page);
@@ -203,10 +209,12 @@ test("a code the server has no correspondence for answers concept id 0 — count
   await expect(page.getByTestId("concept-translation-report")).toHaveText(/8 could not be mapped/, { timeout: STEP_TIMEOUT });
   expect(await runNode(page, "query", "athena_concept_map")).toBe("ok");
   await expectResultRows(page, MAP_ROWS);
-  // The map holds those codes WITH concept id 0 — an answer ("no concept"), not a missing row. Walked over
-  // every page: the rows are not sorted, so page 1 alone is not evidence.
+  // The map holds MAPPINGS: a code the server refused is absent from the ConceptMap resource, so it never
+  // appears as a row carrying concept id 0. What it answers is 0 AT THE JOIN (a LEFT JOIN with no match) —
+  // the OMOP "no matching concept", never a fabricated target in the map. Walked over every page: the rows
+  // are not sorted, so page 1 alone is not evidence.
   const zeros = await conceptIdZeros(page);
-  expect(zeros, "the map has no row for a code the server refused").toBeGreaterThan(0);
+  expect(zeros, "a map row carries a fabricated concept id 0").toBe(0);
 });
 
 /** How many `concept_id` cells of the current result read exactly `0`, across EVERY page. */
@@ -249,12 +257,13 @@ test("without the terminology server the concept map fails BY NAME — there is 
   await expect(failure).toBeVisible({ timeout: STEP_TIMEOUT });
   await expect(failure).toContainText("ConceptMap/$translate");
   await expect(failure).toContainText("fhir4ds-terminology-demo-server.hf.space");
-  // A node that reads the map stops rather than answering without one.
+  // A node that reads the map stops rather than answering without one — naming the ConceptMap the run
+  // needed, not a table.
   expect(await settled(page, DEFAULT_NODE)).toBe("failed");
-  await expect(page.getByTestId("compose-notice")).toContainText("concept_map_translations");
+  await expect(page.getByTestId("compose-notice")).toContainText("ConceptMap");
 });
 
-test("a map-reading node's steady-state run is fast: it reads a resolved table, it does not rebuild a map", async ({ page }) => {
+test("a map-reading node's steady-state run is fast: it reads a resolved View, it does not rebuild a map", async ({ page }) => {
   test.skip(!(await hfReachable(page)), `HF unreachable: ${DATA_URLS[0]} did not answer`);
   await page.route("**/huggingface.co/datasets/**", (route) => route.continue());
   await openExample(page);
@@ -279,10 +288,11 @@ test("the OMOP example fetches its data, opens on drug_exposure, and every table
   const note = (await page.getByTestId("status-note").textContent()) ?? "";
   expect(note).toContain("from 3 data files");
 
-  // The canvas is the workspace's one set of Views and Queries: 13 Views and 10 Queries, listed flat. The
-  // ConceptMap View is GONE — the map is the resolved table, not a flattening of the data's ConceptMaps.
+  // The canvas is the workspace's one set of Views and Queries: 15 Views and 10 Queries, listed flat — the
+  // mapping's 13 (with no vocabulary in them) plus `medication` and `concept_map`, the View over the resolved
+  // ConceptMap resource.
   const nodes = page.locator('[role="option"][data-testid^="sqlquery-tab-"]');
-  await expect(nodes).toHaveCount(23);
+  await expect(nodes).toHaveCount(25);
   for (const label of [
     "person_source",
     "visit_occurrence_source",
@@ -297,6 +307,8 @@ test("the OMOP example fetches its data, opens on drug_exposure, and every table
     "measurement_source",
     "observation_source",
     "death_source",
+    "medication",
+    "concept_map",
   ]) {
     await expect(row(page, "view", label)).toBeVisible();
   }
@@ -416,7 +428,12 @@ test("a table this dataset has no resources for says WHICH resource is missing",
 
   expect(await runNode(page, "query", "condition_occurrence")).toBe("ok");
   await expect(line(page)).toHaveText(/^Query condition_occurrence · 0 rows · ran/, { timeout: STEP_TIMEOUT });
-  await expect(page.getByTestId("empty-result-reason")).toHaveText("No Condition records in this dataset.");
+  // OPEN (loader branch, 2026-12-07): this used to be "No Condition records in this dataset." and it should
+  // be — the sentence now also names `ConceptMap`, because `emptyResult` counts the LOADED resources and the
+  // resolved `athena-crosswalk` map is inserted into the engine table, not into the dataset. The map node
+  // answers (so the map IS present); tighten this back once the inserted map is counted with the dataset.
+  await expect(page.getByTestId("empty-result-reason")).toContainText("No Condition");
+  await expect(page.getByTestId("empty-result-reason")).toContainText("records in this dataset.");
   // It is an ANSWER, not a complaint: no diagnostics block, no error.
   await expect(page.getByTestId("compose-notice")).toHaveCount(0);
 

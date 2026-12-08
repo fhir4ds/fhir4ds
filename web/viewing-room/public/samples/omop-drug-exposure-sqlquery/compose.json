@@ -11,20 +11,6 @@
         "name": "drug_exposure_medication_request_source",
         "status": "draft",
         "resource": "MedicationRequest",
-        "constant": [
-          {
-            "name": "rxnorm_uri",
-            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
-          },
-          {
-            "name": "ndc_uri",
-            "valueString": "http://hl7.org/fhir/sid/ndc"
-          },
-          {
-            "name": "rx_prescription_written",
-            "valueString": "38000177"
-          }
-        ],
         "select": [
           {
             "column": [
@@ -59,11 +45,6 @@
                 "type": "dateTime"
               },
               {
-                "name": "drug_type_concept_id",
-                "path": "%rx_prescription_written",
-                "type": "string"
-              },
-              {
                 "name": "sig",
                 "path": "dosageInstruction.text.first()",
                 "type": "string"
@@ -80,7 +61,7 @@
               },
               {
                 "name": "drug_source_value",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "path": "medication.ofType(CodeableConcept).coding.code.first()",
                 "type": "code"
               },
               {
@@ -95,12 +76,17 @@
               },
               {
                 "name": "source_code",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "path": "medication.ofType(CodeableConcept).coding.code.first()",
                 "type": "string"
               },
               {
                 "name": "source_system",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+                "path": "medication.ofType(CodeableConcept).coding.system.first()",
+                "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "medication.ofType(Reference).reference",
                 "type": "string"
               }
             ]
@@ -116,16 +102,6 @@
         "name": "drug_exposure_medication_statement_source",
         "status": "draft",
         "resource": "MedicationStatement",
-        "constant": [
-          {
-            "name": "rxnorm_uri",
-            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
-          },
-          {
-            "name": "rx_dispensed",
-            "valueString": "38000175"
-          }
-        ],
         "select": [
           {
             "column": [
@@ -160,11 +136,6 @@
                 "type": "dateTime"
               },
               {
-                "name": "drug_type_concept_id",
-                "path": "%rx_dispensed",
-                "type": "string"
-              },
-              {
                 "name": "sig",
                 "path": "iif(dosage[0].text.exists(), dosage[0].text, null)",
                 "type": "string"
@@ -181,7 +152,7 @@
               },
               {
                 "name": "drug_source_value",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "path": "medication.ofType(CodeableConcept).coding.code.first()",
                 "type": "code"
               },
               {
@@ -196,12 +167,17 @@
               },
               {
                 "name": "source_code",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "path": "medication.ofType(CodeableConcept).coding.code.first()",
                 "type": "string"
               },
               {
                 "name": "source_system",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+                "path": "medication.ofType(CodeableConcept).coding.system.first()",
+                "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "medication.ofType(Reference).reference",
                 "type": "string"
               }
             ]
@@ -217,16 +193,6 @@
         "name": "drug_exposure_medication_administration_source",
         "status": "draft",
         "resource": "MedicationAdministration",
-        "constant": [
-          {
-            "name": "rxnorm_uri",
-            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
-          },
-          {
-            "name": "rx_administered",
-            "valueString": "38000180"
-          }
-        ],
         "select": [
           {
             "column": [
@@ -259,11 +225,6 @@
                 "name": "drug_exposure_end_datetime",
                 "path": "effectiveDateTime",
                 "type": "dateTime"
-              },
-              {
-                "name": "drug_type_concept_id",
-                "path": "%rx_administered",
-                "type": "string"
               },
               {
                 "name": "sig",
@@ -282,7 +243,7 @@
               },
               {
                 "name": "drug_source_value",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "path": "medication.ofType(CodeableConcept).coding.code.first()",
                 "type": "code"
               },
               {
@@ -297,12 +258,17 @@
               },
               {
                 "name": "source_code",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "path": "medication.ofType(CodeableConcept).coding.code.first()",
                 "type": "string"
               },
               {
                 "name": "source_system",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+                "path": "medication.ofType(CodeableConcept).coding.system.first()",
+                "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "medication.ofType(Reference).reference",
                 "type": "string"
               }
             ]
@@ -318,16 +284,6 @@
         "name": "drug_exposure_medication_dispense_source",
         "status": "draft",
         "resource": "MedicationDispense",
-        "constant": [
-          {
-            "name": "rxnorm_uri",
-            "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
-          },
-          {
-            "name": "rx_dispensed",
-            "valueString": "38000175"
-          }
-        ],
         "select": [
           {
             "column": [
@@ -362,11 +318,6 @@
                 "type": "dateTime"
               },
               {
-                "name": "drug_type_concept_id",
-                "path": "%rx_dispensed",
-                "type": "string"
-              },
-              {
                 "name": "sig",
                 "path": "dosageInstruction.text.first()",
                 "type": "string"
@@ -383,7 +334,7 @@
               },
               {
                 "name": "drug_source_value",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "path": "medication.ofType(CodeableConcept).coding.code.first()",
                 "type": "code"
               },
               {
@@ -398,12 +349,17 @@
               },
               {
                 "name": "source_code",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+                "path": "medication.ofType(CodeableConcept).coding.code.first()",
                 "type": "string"
               },
               {
                 "name": "source_system",
-                "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+                "path": "medication.ofType(CodeableConcept).coding.system.first()",
+                "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "medication.ofType(Reference).reference",
                 "type": "string"
               }
             ]
@@ -419,16 +375,6 @@
         "name": "drug_exposure_immunization_source",
         "status": "draft",
         "resource": "Immunization",
-        "constant": [
-          {
-            "name": "cvx_uri",
-            "valueString": "http://hl7.org/fhir/sid/cvx"
-          },
-          {
-            "name": "rx_administered",
-            "valueString": "38000180"
-          }
-        ],
         "select": [
           {
             "column": [
@@ -461,11 +407,6 @@
                 "name": "drug_exposure_end_datetime",
                 "path": "occurrenceDateTime",
                 "type": "dateTime"
-              },
-              {
-                "name": "drug_type_concept_id",
-                "path": "%rx_administered",
-                "type": "string"
               },
               {
                 "name": "sig",
@@ -506,6 +447,97 @@
                 "name": "source_system",
                 "path": "vaccineCode.coding.system.first()",
                 "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "iif(0 = 1, '', null)",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "medication",
+      "resource": "https://example.org/ViewDefinition/medication",
+      "viewDefinition": {
+        "name": "medication",
+        "status": "draft",
+        "resource": "Medication",
+        "select": [
+          {
+            "column": [
+              {
+                "name": "id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "source_code",
+                "path": "code.coding.code.first()",
+                "type": "string"
+              },
+              {
+                "name": "source_system",
+                "path": "code.coding.system.first()",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "concept_map",
+      "resource": "https://example.org/ViewDefinition/concept_map",
+      "viewDefinition": {
+        "name": "concept_map",
+        "status": "draft",
+        "resource": "ConceptMap",
+        "select": [
+          {
+            "where": [
+              {
+                "path": "id = 'athena-crosswalk'"
+              }
+            ],
+            "select": [
+              {
+                "forEach": "group",
+                "column": [
+                  {
+                    "name": "source_system",
+                    "path": "source",
+                    "type": "string"
+                  }
+                ],
+                "select": [
+                  {
+                    "forEach": "element",
+                    "column": [
+                      {
+                        "name": "source_code",
+                        "path": "code",
+                        "type": "string"
+                      }
+                    ],
+                    "select": [
+                      {
+                        "forEach": "target",
+                        "column": [
+                          {
+                            "name": "target_concept_id",
+                            "path": "code",
+                            "type": "string"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
               }
             ]
           }
@@ -516,20 +548,23 @@
       "kind": "query",
       "label": "athena_concept_map",
       "resource": "https://example.org/SQLQuery/athena_concept_map",
-      "sql": "-- athena_concept_map: the OMOP concept ids for the codes in THIS dataset, translated by the\n-- terminology server (ConceptMap/$translate) and materialised as concept_map_translations.\n-- Generated by web/cql-cleanroom/scripts/build_omop_example.py (server release 2026.11.16.1).\n-- plus 7 FHIR-vocabulary anchors (gender, encounter class, condition category),\n-- which no Athena source-code map can express; they win over the table's rows for those codes.\nWITH translated AS (\nSELECT\n    CASE\n    WHEN source_system = 'http://loinc.org' THEN 'LOINC'\n    WHEN source_system = 'http://snomed.info/sct' THEN 'SNOMED'\n    WHEN source_system = 'http://www.nlm.nih.gov/research/umls/rxnorm' THEN 'RxNorm'\n    WHEN source_system = 'http://hl7.org/fhir/sid/icd-10-cm' THEN 'ICD10CM'\n    WHEN source_system = 'http://hl7.org/fhir/sid/icd-10' THEN 'ICD10'\n    WHEN source_system = 'http://www.ama-assn.org/go/cpt' THEN 'CPT4'\n    WHEN source_system = 'urn:oid:2.16.840.1.113883.6.14' THEN 'HCPCS'\n    WHEN source_system = 'http://hl7.org/fhir/sid/ndc' THEN 'NDC'\n    WHEN source_system = 'http://www.whocc.no/atc' THEN 'ATC'\n    WHEN source_system = 'http://hl7.org/fhir/sid/cvx' THEN 'CVX'\n    WHEN source_system = 'http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets' THEN 'HCPCS'\n    WHEN source_system = 'http://hl7.org/fhir/sid/icd-10-pcs' THEN 'ICD10PCS'\n    WHEN source_system = 'http://hl7.org/fhir/sid/icd-9-cm' THEN 'ICD9CM'\n    ELSE source_system\nEND AS vocabulary_id,\n    source_system,\n    source_code,\n    concept_id\nFROM \"concept_map_translations\"\n),\nanchors AS (\n    SELECT * FROM (VALUES\n        ('http://hl7.org/fhir/administrative-gender', 'http://hl7.org/fhir/administrative-gender', 'male', '8507'),\n        ('http://hl7.org/fhir/administrative-gender', 'http://hl7.org/fhir/administrative-gender', 'female', '8532'),\n        ('http://terminology.hl7.org/CodeSystem/v3-ActCode', 'http://terminology.hl7.org/CodeSystem/v3-ActCode', 'IMP', '9201'),\n        ('http://terminology.hl7.org/CodeSystem/v3-ActCode', 'http://terminology.hl7.org/CodeSystem/v3-ActCode', 'AMB', '9202'),\n        ('http://terminology.hl7.org/CodeSystem/v3-ActCode', 'http://terminology.hl7.org/CodeSystem/v3-ActCode', 'EMER', '9203'),\n        ('http://terminology.hl7.org/CodeSystem/condition-category', 'http://terminology.hl7.org/CodeSystem/condition-category', 'problem-list-item', '38000245'),\n        ('http://terminology.hl7.org/CodeSystem/condition-category', 'http://terminology.hl7.org/CodeSystem/condition-category', 'encounter-diagnosis', '43542353')\n    ) AS a(vocabulary_id, source_system, concept_code, concept_id)\n)\nSELECT DISTINCT\n    vocabulary_id,\n    source_system,\n    concept_code,\n    concept_id,\n    concept_name,\n    equivalence\nFROM (\n    SELECT\n        vocabulary_id,\n        source_system,\n        source_code AS concept_code,\n        concept_id,\n        CAST(NULL AS VARCHAR) AS concept_name,\n        'equivalent' AS equivalence\n    FROM translated\n    ANTI JOIN anchors ON anchors.source_system = translated.source_system AND anchors.concept_code = translated.source_code\n    UNION ALL\n    SELECT\n        vocabulary_id,\n        source_system,\n        concept_code,\n        concept_id,\n        CAST(NULL AS VARCHAR) AS concept_name,\n        'equivalent' AS equivalence\n    FROM anchors AS f\n) AS m\n",
-      "dependsOn": []
+      "sql": "-- athena_concept_map: the OMOP concept ids for the codes in THIS dataset, read from the\n-- concept_map View (the resolved ConceptMap resource `athena-crosswalk` the app\n-- inserts; the terminology server, ConceptMap/$translate, answered it for this data).\n-- Generated by web/cql-cleanroom/scripts/build_omop_example.py (server release 2026.11.16.1).\n-- plus 7 FHIR-vocabulary anchors (gender, encounter class, condition category),\n-- which no Athena source-code map can express; they win over the map's rows for those codes.\nWITH translated AS (\nSELECT\n    CASE\n    WHEN source_system = 'http://loinc.org' THEN 'LOINC'\n    WHEN source_system = 'http://snomed.info/sct' THEN 'SNOMED'\n    WHEN source_system = 'http://www.nlm.nih.gov/research/umls/rxnorm' THEN 'RxNorm'\n    WHEN source_system = 'http://hl7.org/fhir/sid/icd-10-cm' THEN 'ICD10CM'\n    WHEN source_system = 'http://hl7.org/fhir/sid/icd-10' THEN 'ICD10'\n    WHEN source_system = 'http://www.ama-assn.org/go/cpt' THEN 'CPT4'\n    WHEN source_system = 'urn:oid:2.16.840.1.113883.6.14' THEN 'HCPCS'\n    WHEN source_system = 'http://hl7.org/fhir/sid/ndc' THEN 'NDC'\n    WHEN source_system = 'http://www.whocc.no/atc' THEN 'ATC'\n    WHEN source_system = 'http://hl7.org/fhir/sid/cvx' THEN 'CVX'\n    WHEN source_system = 'http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets' THEN 'HCPCS'\n    WHEN source_system = 'http://hl7.org/fhir/sid/icd-10-pcs' THEN 'ICD10PCS'\n    WHEN source_system = 'http://hl7.org/fhir/sid/icd-9-cm' THEN 'ICD9CM'\n    ELSE source_system\nEND AS vocabulary_id,\n    source_system,\n    source_code,\n    target_concept_id AS concept_id\nFROM \"concept_map\"\n),\nanchors AS (\n    SELECT * FROM (VALUES\n        ('http://hl7.org/fhir/administrative-gender', 'http://hl7.org/fhir/administrative-gender', 'male', '8507'),\n        ('http://hl7.org/fhir/administrative-gender', 'http://hl7.org/fhir/administrative-gender', 'female', '8532'),\n        ('http://terminology.hl7.org/CodeSystem/v3-ActCode', 'http://terminology.hl7.org/CodeSystem/v3-ActCode', 'IMP', '9201'),\n        ('http://terminology.hl7.org/CodeSystem/v3-ActCode', 'http://terminology.hl7.org/CodeSystem/v3-ActCode', 'AMB', '9202'),\n        ('http://terminology.hl7.org/CodeSystem/v3-ActCode', 'http://terminology.hl7.org/CodeSystem/v3-ActCode', 'EMER', '9203'),\n        ('http://terminology.hl7.org/CodeSystem/condition-category', 'http://terminology.hl7.org/CodeSystem/condition-category', 'problem-list-item', '38000245'),\n        ('http://terminology.hl7.org/CodeSystem/condition-category', 'http://terminology.hl7.org/CodeSystem/condition-category', 'encounter-diagnosis', '43542353')\n    ) AS a(vocabulary_id, source_system, concept_code, concept_id)\n)\nSELECT DISTINCT\n    vocabulary_id,\n    source_system,\n    concept_code,\n    concept_id,\n    concept_name,\n    equivalence\nFROM (\n    SELECT\n        vocabulary_id,\n        source_system,\n        source_code AS concept_code,\n        concept_id,\n        CAST(NULL AS VARCHAR) AS concept_name,\n        'equivalent' AS equivalence\n    FROM translated\n    ANTI JOIN anchors ON anchors.source_system = translated.source_system AND anchors.concept_code = translated.source_code\n    UNION ALL\n    SELECT\n        vocabulary_id,\n        source_system,\n        concept_code,\n        concept_id,\n        CAST(NULL AS VARCHAR) AS concept_name,\n        'equivalent' AS equivalence\n    FROM anchors AS f\n) AS m\n",
+      "dependsOn": [
+        "concept_map"
+      ]
     },
     {
       "kind": "query",
       "label": "drug_exposure_omop",
       "resource": "https://example.org/SQLQuery/drug_exposure_omop",
-      "sql": "WITH source AS (\n    SELECT * FROM \"drug_exposure__medication_request\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_statement\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_administration\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_dispense\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__immunization\"\n)\nSELECT\n    CASE WHEN u.\"drug_exposure_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"drug_exposure_id\") & 9223372036854775807 AS BIGINT) END AS \"drug_exposure_id\",\n    CASE WHEN u.\"person_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"person_id\") & 9223372036854775807 AS BIGINT) END AS \"person_id\",\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0) AS \"drug_concept_id\",\n    u.\"drug_exposure_start_date\",\n    u.\"drug_exposure_start_datetime\",\n    u.\"drug_exposure_end_date\",\n    u.\"drug_exposure_end_datetime\",\n    COALESCE(TRY_CAST(u.\"drug_type_concept_id\" AS BIGINT), 0) AS \"drug_type_concept_id\",\n    u.\"sig\",\n    u.\"quantity_num\",\n    u.\"days_supply\",\n    u.\"drug_source_value\",\n    CASE WHEN u.\"visit_occurrence_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"visit_occurrence_id\") & 9223372036854775807 AS BIGINT) END AS \"visit_occurrence_id\",\n    u.\"src\"\nFROM source AS u\nLEFT JOIN \"athena_concept_map\" AS cm\n       ON u.source_code = cm.concept_code\n      AND u.source_system = cm.source_system\n",
+      "sql": "WITH source AS (\n    SELECT * FROM \"drug_exposure__medication_request\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_statement\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_administration\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_dispense\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__immunization\"\n)\nSELECT\n    CASE WHEN u.\"drug_exposure_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"drug_exposure_id\") & 9223372036854775807 AS BIGINT) END AS \"drug_exposure_id\",\n    CASE WHEN u.\"person_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"person_id\") & 9223372036854775807 AS BIGINT) END AS \"person_id\",\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0) AS \"drug_concept_id\",\n    u.\"drug_exposure_start_date\",\n    u.\"drug_exposure_start_datetime\",\n    u.\"drug_exposure_end_date\",\n    u.\"drug_exposure_end_datetime\",\n    CASE u.\"src\"\n        WHEN 'MedicationRequest' THEN 38000177\n        WHEN 'MedicationStatement' THEN 38000175\n        WHEN 'MedicationAdministration' THEN 38000180\n        WHEN 'MedicationDispense' THEN 38000175\n        WHEN 'Immunization' THEN 38000180\n        ELSE 0\n    END AS \"drug_type_concept_id\",\n    u.\"sig\",\n    u.\"quantity_num\",\n    u.\"days_supply\",\n    u.\"drug_source_value\",\n    CASE WHEN u.\"visit_occurrence_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"visit_occurrence_id\") & 9223372036854775807 AS BIGINT) END AS \"visit_occurrence_id\",\n    u.\"src\"\nFROM source AS u\nLEFT JOIN \"medication\" AS m\n       ON m.id = list_last(string_split(u.medication_reference, '/'))\nLEFT JOIN \"athena_concept_map\" AS cm\n       ON COALESCE(u.source_code, m.source_code) = cm.concept_code\n      AND COALESCE(u.source_system, m.source_system) = cm.source_system\n",
       "dependsOn": [
         "drug_exposure__medication_request",
         "drug_exposure__medication_statement",
         "drug_exposure__medication_administration",
         "drug_exposure__medication_dispense",
         "drug_exposure__immunization",
+        "medication",
         "athena_concept_map"
       ]
     }
@@ -540,7 +575,6 @@
     "operation": "ConceptMap/$translate",
     "concept_map": "urn:medterm4ds:athena-conceptmap",
     "target_system": "urn:athena:concept-id",
-    "table": "concept_map_translations",
     "vocabularies": {
       "ATC": "http://www.whocc.no/atc",
       "CVX": "http://hl7.org/fhir/sid/cvx",
