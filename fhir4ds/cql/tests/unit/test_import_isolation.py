@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import types
 
 import pytest
 
@@ -77,11 +78,45 @@ def _restore_sys_modules():
     hermetic.
     """
     saved = dict(sys.modules)
+    # Names imported for the first time inside the test, resolved BEFORE the
+    # restore so the modules they point at can be cleaned up afterwards.
+    imported_here = [name for name in sys.modules if name not in saved]
     try:
         yield
     finally:
         sys.modules.clear()
         sys.modules.update(saved)
+        # Restoring ``sys.modules`` does not restore the *package attributes*
+        # that point at submodules. A test that deletes ``fhir4ds.cql`` and
+        # re-imports it leaves the parent holding a FRESH module object under
+        # the same name, while ``sys.modules`` gets the original back. A later
+        # ``mock.patch("a.b.c.Thing")`` walks attributes and patches the
+        # orphan, while ``from a.b.c import Thing`` resolves ``sys.modules``
+        # and gets the real class — which is how
+        # ``fhir4ds/realism/tests/test_piqi_autocoding_single_pass.py`` failed
+        # in a full-suite run but passed on its own. Rebind by identity.
+        for name, module in saved.items():
+            parent_name, _, child = name.rpartition(".")
+            if not child:
+                continue
+            parent = saved.get(parent_name)
+            if parent is None:
+                continue
+            current = getattr(parent, child, None)
+            if isinstance(current, types.ModuleType) and current is not module:
+                setattr(parent, child, module)
+        # Modules this test created have no snapshot entry to rebind to; drop
+        # the dangling attribute so the next import rebuilds it.
+        for name in imported_here:
+            parent_name, _, child = name.rpartition(".")
+            parent = sys.modules.get(parent_name)
+            if parent is None:
+                continue
+            if isinstance(getattr(parent, child, None), types.ModuleType):
+                try:
+                    delattr(parent, child)
+                except AttributeError:  # pragma: no cover - racy by definition
+                    pass
 
 
 def test_no_optional_dep_imported_at_module_load():
