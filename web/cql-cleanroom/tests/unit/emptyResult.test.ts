@@ -97,11 +97,10 @@ describe("emptyResultReason", () => {
 });
 
 /**
- * The "Analytics on FHIR Demo" shape. Its concept map is `athena_concept_map`, a Query over the RESOLVED
- * `concept_map_translations` table (owner, 2026-12-05), and the CMS125 package carries no ConceptMap at
- * all. The map is derived from the data's own codes, so walking through it must not name a resource type
- * the node never reads — before the map became a table (owner batch 5) it made every map-joined node with
- * 0 rows claim "no ConceptMap resource (0 loaded)", blaming a supplement for an answer the SERVER gives.
+ * The "Analytics on FHIR Demo" shape. Its concept map is the `ConceptMap` RESOURCE the app stages beside the
+ * data (id `athena-crosswalk`, owner 2026-12-07), read through the `concept_map` View; the CMS125 package
+ * carries no ConceptMap of its own. The map is derived from the data's own codes, so the walk names the
+ * `ConceptMap` type the node READS — which the dataset now has — instead of a supplement it never needed.
  */
 const serverDoc: ComposeDocument = {
   compose: 3,
@@ -109,7 +108,8 @@ const serverDoc: ComposeDocument = {
   nodes: [
     { kind: "view", label: "measurement_source", resource: "https://example.org/ViewDefinition/m", viewDefinition: { name: "m", resource: "Observation", select: [] } },
     { kind: "view", label: "condition_occurrence_source", resource: "https://example.org/ViewDefinition/c", viewDefinition: { name: "c", resource: "Condition", select: [] } },
-    { kind: "query", label: "athena_concept_map", resource: "https://example.org/SQLQuery/am", sql: 'SELECT 1 FROM "concept_map_translations"', dependsOn: [] },
+    { kind: "view", label: "concept_map", resource: "https://example.org/ViewDefinition/cm", viewDefinition: { name: "cm", resource: "ConceptMap", select: [] } },
+    { kind: "query", label: "athena_concept_map", resource: "https://example.org/SQLQuery/am", sql: 'SELECT 1 FROM "concept_map"', dependsOn: ["concept_map"] },
     { kind: "query", label: "condition_occurrence", resource: "https://example.org/SQLQuery/co", sql: "SELECT 1", dependsOn: ["condition_occurrence_source", "athena_concept_map"] },
     { kind: "query", label: "measurement", resource: "https://example.org/SQLQuery/me", sql: "SELECT 1", dependsOn: ["measurement_source", "athena_concept_map"] },
   ],
@@ -119,25 +119,25 @@ const serverDoc: ComposeDocument = {
     operation: "ConceptMap/$translate",
     concept_map: "urn:medterm4ds:athena-conceptmap",
     target_system: "urn:athena:concept-id",
-    table: "concept_map_translations",
     vocabularies: { SNOMED: "http://snomed.info/sct" },
     used_by: ["athena_concept_map"],
   },
 };
-/** CMS125: no ConceptMap at all, 15 Observations, 24 Conditions. */
+/** CMS125 plus the ONE ConceptMap resource the app stages. */
 const cms125 = [
   { type: "Patient", count: 66 },
   { type: "Condition", count: 24 },
   { type: "Observation", count: 15 },
+  { type: "ConceptMap", count: 1 },
 ];
 
-describe("a remote-backed concept map is not a dataset requirement", () => {
-  it("does not report the ConceptMap a server-backed map reads", () => {
-    expect(nodeResourceTypes(serverDoc, "condition_occurrence")).toEqual(["Condition"]);
-    expect(nodeResourceTypes(serverDoc, "omop_conceptmap")).toEqual([]);
+describe("the concept map is a resource, so it is walked like one", () => {
+  it("names the ConceptMap a map-joined node reads (and nothing else)", () => {
+    expect(nodeResourceTypes(serverDoc, "condition_occurrence").sort()).toEqual(["ConceptMap", "Condition"]);
+    expect(nodeResourceTypes(serverDoc, "athena_concept_map")).toEqual(["ConceptMap"]);
   });
 
-  it("explains a 0-row map-joined Query by what it read, never by the absent ConceptMap", () => {
+  it("a map-joined Query that matched nothing says so, and does not blame a type it has", () => {
     const reason = emptyResultReason({
       doc: serverDoc,
       counts: cms125,
@@ -147,14 +147,26 @@ describe("a remote-backed concept map is not a dataset requirement", () => {
       rowCount: 0,
     });
     expect(reason).toBe("No matching rows.");
-    expect(reason).not.toContain("ConceptMap");
+  });
+
+  it("names the ConceptMap when the data really has none (no map was derived)", () => {
+    expect(
+      emptyResultReason({
+        doc: serverDoc,
+        counts: cms125.filter((c) => c.type !== "ConceptMap"),
+        datasetLoaded: true,
+        failed: false,
+        node: { kind: "query", label: "condition_occurrence" },
+        rowCount: 0,
+      }),
+    ).toBe("No ConceptMap records in this dataset.");
   });
 
   it("still names a type the node really requires and the dataset lacks", () => {
     expect(
       emptyResultReason({
         doc: serverDoc,
-        counts: [{ type: "Observation", count: 15 }, { type: "ConceptMap", count: 0 }],
+        counts: [{ type: "Observation", count: 15 }, { type: "ConceptMap", count: 1 }],
         datasetLoaded: true,
         failed: false,
         node: { kind: "query", label: "condition_occurrence" },

@@ -1,7 +1,6 @@
 import type { EditorTab } from "../../lib/editorTabs";
 import { MeasurePane } from "../MeasurePane";
 import { ComposerPane } from "../ComposerPane";
-import type { ComposeConceptsInput } from "../../lib/protocol";
 import type { DatasetSpec, ReportsProvenance } from "../../lib/protocol";
 import type { WorkspaceViewDefEntry } from "../../state/workspace";
 import type { ComposeDocument } from "../../../../shared/compose/composeDocument";
@@ -65,12 +64,6 @@ export interface TabHostProps {
    * resolved concept map — when it changes, so one workspace's data never answers another's question.
    */
   remoteSession?: string;
-  /**
-   * The dataset's concept-map input (owner, 2026-12-05): the codes its resources carry, and the identity the
-   * resolution is cached under. A run whose document declares a `source` carries it, so the derived
-   * `concept_map_translations` table is guaranteed to exist before the node's SQL reads it.
-   */
-  concepts?: ComposeConceptsInput | null;
   /* REORG 6e: settings recalc delay passed through to the view. */
   recalcMs?: number;
   /* The workspace's canvas, when this is its tab. */
@@ -159,7 +152,6 @@ export function TabHost(p: TabHostProps) {
           reportsPending={p.reportsPending}
           resourceTypeCounts={p.resourceTypeCounts ?? []}
           remoteSession={p.remoteSession}
-          concepts={p.concepts ?? null}
           reportsProvenance={p.reportsProvenance ?? null}
           composeUnavailable={p.composeUnavailable ?? null}
           onChange={(doc) => p.onSqlQueryChange?.(doc)}

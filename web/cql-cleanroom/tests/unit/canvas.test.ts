@@ -230,7 +230,6 @@ describe("RV-R31-02: what the fold cannot keep is kept aside, verbatim", () => {
       operation: "ConceptMap/$translate",
       concept_map: "urn:medterm4ds:athena-conceptmap",
       target_system: "urn:athena:concept-id",
-      table: "concept_map_translations",
       vocabularies: { SNOMED: "http://snomed.info/sct" },
       used_by: ["a"],
     });

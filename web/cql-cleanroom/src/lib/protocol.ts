@@ -452,22 +452,14 @@ export type WorkerRequest =
        * so one workspace's data never answers another's question (owner, 2026-12-04 / 2026-12-05).
        */
       remote_session?: string | null;
-      /**
-       * The dataset's concept-map input, sent only when the document declares a `source`: the codes its
-       * resources carry and the identity the resolution is cached under. A node that reads
-       * `concept_map_translations` cannot answer before this is resolved, so it travels with the run — and
-       * the load-time `compose_resolve_concepts` has usually resolved it already (the run then reports
-       * nothing, because the count is reported once).
-       */
-      concepts?: ComposeConceptsInput | null;
     }
   | {
       /**
        * Resolve this workspace's OMOP concept map NOW, when it opens (owner, 2026-12-05): translate the
-       * loaded dataset's codes against the terminology server and materialise
-       * `concept_map_translations`, so the first node that reads it finds the table. The codes come from
-       * the app (it holds the loaded resources); the resolution is cached per dataset, so a reload issues
-       * no requests at all.
+       * loaded dataset's codes against the terminology server and stage ONE `ConceptMap` resource
+       * (`athena-crosswalk`) into `resources`, so the first node that reads it finds it as data. The codes
+       * come from the app (it holds the loaded resources); the resolution is cached per dataset, so a
+       * reload issues no requests at all.
        */
       id: number;
       type: "compose_resolve_concepts";
@@ -477,12 +469,6 @@ export type WorkerRequest =
       dataset_key: string;
       remote_session?: string | null;
     };
-
-/** The dataset's concept-map input: the codes to translate and the identity they are cached under. */
-export interface ComposeConceptsInput {
-  codes: ConceptCode[];
-  dataset_key: string;
-}
 
 /** What a compose request says about the session's MeasureReports (what the pane sends). */
 export interface MeasureReportsRequest {

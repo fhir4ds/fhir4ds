@@ -44,7 +44,7 @@
  * `migrateComposeDocument`.
  */
 
-import { CONCEPT_MAP_TABLE, conceptSourceProblem, readsConceptMap, type ComposeConceptSource } from "./conceptMap";
+import { CONCEPT_MAP_RESOURCE_ID, conceptSourceProblem, type ComposeConceptSource } from "./conceptMap";
 import { SQL_NAME, sqlNameKey } from "./sqlName";
 
 /**
@@ -94,9 +94,9 @@ export interface ComposeDocument {
    * node): the terminology server, its release, the operation, and the vocabulary names the map's
    * systems are reported under. Absent when the workspace reads no concept map.
    *
-   * `used_by` names the node(s) whose SQL reads the derived table (`concept_map_translations`); the app
-   * collects the loaded dataset's codes for them, translates them, and materialises the table. The SQL
-   * itself only ever names the TABLE — there is no URL and no `read_parquet` anywhere.
+   * `used_by` names the node(s) whose SQL reads the map the app derives; the app collects the loaded
+   * dataset's codes for them, translates them, and stages ONE `ConceptMap` resource beside the data. The SQL
+   * itself never names a file — there is no URL and no `read_parquet` anywhere.
    */
   source?: ComposeConceptSource;
 }
@@ -255,19 +255,6 @@ export function validateComposeDocument(doc: ComposeDocument): string | null {
     if (problem) return problem;
     return null;
   }
-  // The MIRROR of REV-W-006 (v0.0.28 QA-13-004): a Query whose SQL reads the derived table needs the
-  // declaration that says WHERE its rows come from. Without `source` the table is never materialised
-  // (StepInput.translations is wired only when the document declares one), so the run died on DuckDB's
-  // own "Table with name concept_map_translations does not exist" instead of naming the missing
-  // declaration — the same 0-rows-from-a-missing-input class the other direction refuses.
-  for (const [i, node] of doc.nodes.entries()) {
-    if (node.kind !== "query" || typeof node.sql !== "string" || !readsConceptMap(node.sql)) continue;
-    return (
-      `${nodeAt(i, node)} reads ${CONCEPT_MAP_TABLE}, but this workspace declares no \`source\` for the ` +
-      `concept map, so the table is never materialised. Declare the terminology server, the map and its ` +
-      `target system: the map is translated for the loaded data before any SQL reads it.`
-    );
-  }
   return null;
 }
 
@@ -425,25 +412,27 @@ export function composeQueryLibrary(node: ComposeQueryNode, doc: ComposeDocument
 export const CONCEPT_MAP_SOURCE_EXTENSION = "https://fhir4ds.com/fhir/StructureDefinition/concept-map-source";
 
 /**
- * The machine-readable declaration on an exported Library: WHERE the concept ids came from — the
- * endpoint, the server release, the operation, the map and its target system, the table, and the
- * vocabulary names. One `valueString` holding the declaration's own JSON, so a reader (or a script)
- * gets the whole thing and no invented profile asserts a structure it cannot check.
+ * The machine-readable declaration on an exported Library: WHERE the concept ids came from — the endpoint,
+ * the server release, the operation, the map and its target system, and the vocabulary names. One
+ * `valueString` holding the declaration's own JSON, so a reader (or a script) gets the whole thing and no
+ * invented profile asserts a structure it cannot check. `used_by` (labels of the workspace's own nodes) and
+ * a legacy `table` key are the workspace's own bookkeeping and are left out.
  */
 export function conceptMapSourceExtension(source: ComposeConceptSource): Record<string, unknown> {
-  const { used_by: _usedBy, ...declaration } = source;
+  const { used_by: _usedBy, ...declaration } = source as ComposeConceptSource & { table?: unknown };
+  delete (declaration as { table?: unknown }).table;
   return { url: CONCEPT_MAP_SOURCE_EXTENSION, valueString: JSON.stringify(declaration) };
 }
 
 /**
- * The Library's description on an export that reads the concept map: the document's own description,
- * then the ONE line saying the translations must be resolved first (and how).
+ * The Library's description on an export that carries the concept map's provenance: the document's own
+ * description, then the ONE line saying the map is a resource that has to be derived for the loaded data.
  */
 export function conceptMapExportDescription(description: string | undefined, source: ComposeConceptSource): string {
   const line =
-    `This SQL reads \`${source.table}\`, which must be resolved FIRST: ` +
-    `${source.operation} against ${source.endpoint} (map ${source.concept_map}, target ${source.target_system}, ` +
-    `server release ${source.release}) for the codes the loaded data carries. ` +
+    `The concept map this workspace joins is the \`ConceptMap\` resource \`${CONCEPT_MAP_RESOURCE_ID}\` (target system ` +
+    `${source.target_system}) in the loaded data, derived for the codes that data carries: ${source.operation} against ` +
+    `${source.endpoint} (map ${source.concept_map}, server release ${source.release}). ` +
     `The workspace's \`source\` declaration is on this Library's \`${CONCEPT_MAP_SOURCE_EXTENSION}\` extension.`;
   return description ? `${description}\n\n${line}` : line;
 }
@@ -563,10 +552,11 @@ export function composeNodeBundle(entry: ComposeNode, doc: ComposeDocument): Rec
   }
   const reachable = composeReachable(entry, doc);
   const entryLibrary = composeQueryLibrary(entry, doc, "entry");
-  // The export as a WHOLE needs the concept map when any Library it carries reads the derived table (the
-  // entry itself, or a dependency such as the `athena_concept_map` node). That is what the declaration and
-  // the one "resolve it first" line are attached to — the entry Library, which is the file a person opens.
-  const usesMap = doc.source !== undefined && [entry, ...reachable.queries].some((q) => isQueryNode(q) && readsConceptMap(q.sql));
+  // The export as a WHOLE carries the concept map's provenance when the workspace declares one: the
+  // `source` declaration says where the ConceptMap resource in the loaded data came from, and a desktop
+  // reader cannot re-derive it from the SQL (the map is data now, not a table the statement names). It is
+  // attached to the entry Library — the file a person opens.
+  const usesMap = doc.source !== undefined;
   return {
     resourceType: "Bundle",
     type: "collection",
@@ -579,9 +569,10 @@ export function composeNodeBundle(entry: ComposeNode, doc: ComposeDocument): Rec
 }
 
 /**
- * An exported Library that (transitively) reads `concept_map_translations` carries WHERE those rows came
- * from and the one instruction a desktop reader needs: resolve the translations first. The SQL itself keeps
- * the TABLE name — no URL, no file — so the exported query is the same statement the browser ran.
+ * An exported Library carries WHERE the concept ids in the loaded data came from, so a desktop reader can
+ * derive the same `ConceptMap` resource: the endpoint, the operation, the map, the target system and the
+ * server release. The SQL itself is unchanged — no URL, no file — so the exported query is the statement the
+ * browser ran.
  */
 function withConceptMapDeclaration(library: Record<string, unknown>, doc: ComposeDocument): Record<string, unknown> {
   const source = doc.source!;

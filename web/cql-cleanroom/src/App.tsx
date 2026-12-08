@@ -3519,10 +3519,11 @@ export default function App() {
     setDatasetSessionEpoch((n) => n + 1);
   }, [dataset]);
   /**
-   * The workspace's concept map, resolved when it OPENS (owner, 2026-12-05). The codes the LOADED dataset
-   * carries are translated against the terminology server and materialised as
-   * `concept_map_translations`; every OMOP Query then joins a small table instead of the 27 MB Parquet the
-   * browser used to download, and a code this data has never had is resolved on the load that introduces it.
+   * The workspace's concept map, resolved when it OPENS (owner, 2026-12-05 / 2026-12-07). The codes the
+   * LOADED dataset carries are translated against the terminology server and staged as ONE `ConceptMap`
+   * resource (`athena-crosswalk`) beside the data; every OMOP Query then reads a resource like any other
+   * instead of the 27 MB Parquet the browser used to download, and a code this data has never had is
+   * resolved on the load that introduces it.
    *
    * It waits until the open's own CQL work has settled (`evaluating`/`reportsPending`/`exampleLoading` all
    * clear): the worker is one thread and a measure evaluation comes first. The line is the report's own —
@@ -3561,11 +3562,6 @@ export default function App() {
     // `conceptCodes`/`conceptDatasetKey` change identity with the dataset; the key above is what decides.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conceptSource, conceptCodes, conceptDatasetKey, datasetSessionEpoch, evaluating, reportsPending, exampleLoading]);
-  /** The dataset's concept-map input, as a run carries it (null when the workspace declares no map). */
-  const conceptInput = useMemo(
-    () => (conceptSource ? { codes: conceptCodes, dataset_key: conceptDatasetKey } : null),
-    [conceptSource, conceptCodes, conceptDatasetKey],
-  );
   /**
    * Why the open node's table is empty (owner, 2026-12-04: "im getting 0 rows from any of the omop
    * views/queries" — and the app said nothing). Derived from the loaded dataset's resource-type counts and
@@ -5542,7 +5538,6 @@ export default function App() {
               reportsPending={reportsPending || exampleLoading}
               dataset={dataset}
               remoteSession={String(datasetSessionEpoch)}
-              concepts={conceptInput}
               resourceTypeCounts={datasetTypeRows}
               reportsProvenance={reportsProvenanceForCompose}
               composeUnavailable={composeUnavailable}

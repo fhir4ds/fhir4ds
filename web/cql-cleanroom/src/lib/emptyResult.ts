@@ -12,7 +12,6 @@
 
 import { isViewNode, type ComposeDocument, type ComposeNode } from "../../../shared/compose/composeDocument";
 import { NODE_KIND_LABEL, type NodeRef } from "../../../shared/compose/composeStatus";
-import { readsConceptMap } from "../../../shared/compose/conceptMap";
 
 /** A resource type and how many resources of it the loaded dataset holds. */
 export interface TypeCount {
@@ -24,11 +23,11 @@ export interface TypeCount {
  * The resource types a node NEEDS to answer: a View's own `resource`, and for a Query the types of every
  * View it reaches through its dependencies (a Query reads no resource type of its own).
  *
- * A Query that reads the RESOLVED concept map (`concept_map_translations`) is answered BY the terminology
- * server, so the walk stops there: the table is derived from the loaded data itself, and walking through
- * it only ever added types the node does not read. Before the map became a resolved table (owner batch 5,
- * 2026-12-05) the same walk blamed a `dataset_conceptmap` View for answers the server map gave; the
- * concept-map node no longer has any Views behind it at all.
+ * A Query that reads the RESOLVED concept map (the `ConceptMap` resource this app stages beside the loaded
+ * data) is answered BY the data itself, so the walk continues into whatever it depends on: the map is a
+ * resource like any other, and its presence or absence is exactly what an empty answer should name. Before
+ * the map became a resource (owner, 2026-12-07) it was a session table the terminology server answered for,
+ * so the walk stopped at it; there is nothing left to stop at.
  */
 export function nodeResourceTypes(doc: ComposeDocument, label: string): string[] {
   const out = new Set<string>();
@@ -43,7 +42,6 @@ export function nodeResourceTypes(doc: ComposeDocument, label: string): string[]
       if (resource) out.add(resource);
       return;
     }
-    if (doc.source !== undefined && readsConceptMap(node.sql)) return;
     for (const dep of node.dependsOn ?? []) walk(dep);
   };
   walk(label);
