@@ -202,7 +202,11 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
     with the staged data, so a held table over the dataset is invalidated by the session epoch like any
     other dataset change.
   - A resolution that fails fails the RUN, named: `compose_concept_translation_failed` names the node and
-    the operation, and there is NO fallback to an empty map.
+    the operation, and there is NO fallback to an empty map. The node's name is the RUN's own label, which
+    the worker must pass as `target_name` (the Cleanroom always has); the shared step runner's fallback is
+    `composeTargetLabel`, i.e. the kind word — a refused run then said `"SQLQuery" cannot run`, which the
+    owner's vocabulary ruling forbids on screen. Journey 66 pins `"person_omop" cannot run` and asserts the
+    word `SQLQuery` is absent.
   - The count is reported once per resolution, in *How this ran* (`compose-concept-translations`), and only
     on the run that resolved it.
   - The demo server's allow-list covers `localhost:3000` and the dev ports 5177/5190/5191 only (its

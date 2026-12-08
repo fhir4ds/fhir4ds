@@ -243,6 +243,10 @@ async function composeAndRun(
     stop_after: stopAfter,
     composition_id: compositionId,
     target: composeTargetOfNode(node),
+    // What a failure names (owner vocabulary ruling: "SQLQuery"/"SQLView" are file/identifier words, never
+    // what a person reads). Without this a refused run said `"SQLQuery" cannot run`, and the shared step
+    // runner's fallback is exactly that kind word — the Cleanroom has always passed it.
+    target_name: node.label,
     document_labels: doc.nodes.map((n) => n.label),
     library,
     deps,
