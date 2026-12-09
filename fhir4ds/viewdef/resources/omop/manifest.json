@@ -3,38 +3,59 @@
   "omop_version": "5.5",
   "fhir4ds_min_version": "0.0.17",
   "view_schema": "omop",
-  "description": "FHIR R4 -> OMOP CDM v5.5 tables as a ViewDefinition library. Rev-2 architecture: the STANDARD MONOLITHIC ConceptMap resource ships as the converter contract; the S1 conceptmap VD flattens it (materialized as the omop.omop_conceptmap join target); event VDs join the VIEW via Join.view (spec composition semantics). Unions + projections compose through the generic fhir4ds.viewdef.runner. Materialization order is INFERRED from Join.view references (zero-config); 'materialize' remains an optional override.",
+  "description": "FHIR R4 -> OMOP CDM v5.5 tables as a ViewDefinition library plus one SQLQuery per table. THE VIEWS EXTRACT AND THE QUERIES MAP: a View reshapes a FHIR resource and nothing else — it names no vocabulary, carries no OMOP constant, and classifies no row. Everything that is a fact about the MAPPING lives in sqlqueries/: the concept-map joins, the integer keys, the type concepts, the vocabulary priority, and the reduction that turns exploded codings back into one row per event. There is no Join.view anywhere in this library: the joining happens in the Queries' SQL.",
+  "table_shape": "Every OMOP table is a *-source-view.json reshape (no join, no constant) plus a <table>-omop SQLQuery that owns the map join, the keys, the concept defaults and the reduction. drug_exposure is five such reshapes (one per FHIR medication resource) unioned positionally by its Query; medication-view.json is the target a drug's medicationReference resolves through.",
   "views": {
-    "conceptmap-view": "ConceptMap resources -> flat mapping rows (THE join target; materialized as omop.omop_conceptmap)",
+    "conceptmap-view": "ConceptMap resources -> flat mapping rows (source_system, concept_code, concept_id, concept_name, equivalence); the table every Query reduces against, materialized as omop.omop_conceptmap",
+    "medication-view": "Medication -> medication (id + its exploded codings; the target of a drug's medicationReference)",
     "person-source-view": "Patient -> person_source (reshape only; joined and keyed by the person SQLQuery)",
     "visit-occurrence-source-view": "Encounter -> visit_occurrence_source (reshape only)",
-    "condition-occurrence-source-view": "Condition -> condition_occurrence_source (reshape only)",
-    "procedure-occurrence-source-view": "Procedure -> procedure_occurrence_source (reshape only)",
-    "drug-exposure-medication-request-source-view": "MedicationRequest -> drug_exposure__medication_request (reshape only)",
-    "drug-exposure-medication-statement-source-view": "MedicationStatement -> drug_exposure__medication_statement (reshape only)",
-    "drug-exposure-medication-administration-source-view": "MedicationAdministration -> drug_exposure__medication_administration (reshape only)",
-    "drug-exposure-medication-dispense-source-view": "MedicationDispense -> drug_exposure__medication_dispense (reshape only)",
-    "drug-exposure-immunization-source-view": "Immunization -> drug_exposure__immunization (reshape only)",
+    "condition-occurrence-source-view": "Condition -> condition_occurrence_source (reshape only; one row per coding)",
+    "procedure-occurrence-source-view": "Procedure -> procedure_occurrence_source (reshape only; one row per coding)",
+    "drug-exposure-medication-request-source-view": "MedicationRequest -> drug_exposure__medication_request (reshape only; one row per coding)",
+    "drug-exposure-medication-statement-source-view": "MedicationStatement -> drug_exposure__medication_statement (reshape only; one row per coding)",
+    "drug-exposure-medication-administration-source-view": "MedicationAdministration -> drug_exposure__medication_administration (reshape only; one row per coding)",
+    "drug-exposure-medication-dispense-source-view": "MedicationDispense -> drug_exposure__medication_dispense (reshape only; one row per coding)",
+    "drug-exposure-immunization-source-view": "Immunization -> drug_exposure__immunization (reshape only; one row per coding)",
     "device-exposure-source-view": "DeviceUsage -> device_exposure_source (reshape only)",
-    "measurement-source-view": "Observation (Quantity-valued) -> measurement_source (reshape only)",
-    "observation-source-view": "Observation (non-Quantity) -> observation_source (reshape only)",
-    "death-source-view": "Patient.deceased -> death_source (reshape only)",
-    "medication-view": "Medication -> medication (id + its exploded codings; the target of a drug's medicationReference)"
+    "measurement-source-view": "Observation (Quantity-valued) -> measurement_source (reshape only; one row per coding)",
+    "observation-source-view": "Observation (non-Quantity) -> observation_source (reshape only; one row per coding)",
+    "death-source-view": "Patient.deceased -> death_source (reshape only)"
+  },
+  "coding_explosion": {
+    "rule": "A View emits ONE ROW PER CODING of the resource element it reads (code.coding, medication.ofType(CodeableConcept).coding, vaccineCode.coding) through a nested forEachOrNull, so a resource with N codings yields N candidate rows. Each row carries a visible discriminator: coding_index (%rowIndex), alongside source_code and source_system.",
+    "why_forEachOrNull": "A resource with no coding must still produce its event row (with no concept) rather than disappear: forEach would drop it.",
+    "staging_columns": [
+      "source_code",
+      "source_system",
+      "coding_index"
+    ]
+  },
+  "coding_reduction": {
+    "rule": "Every omop table Query reduces its candidates back to ONE ROW PER EVENT with ROW_NUMBER() OVER (PARTITION BY the event key), ordered by: (1) the coding RESOLVES in the concept map — a present concept id beats a higher-priority vocabulary that is absent; (2) the vocabulary priority from vocabulary.json; (3) a stable tie-break, the source system's name and then the coding's own index. The answer therefore never depends on row order.",
+    "map_read": "The Queries read ONE shared `map` CTE (omop.omop_conceptmap grouped by source_system + concept_code, MIN(concept_id)) so a concept map with two rows for one code can neither fan an event out nor make the answer order-dependent.",
+    "counts": "Counts, aggregates and de-duplication see EVENTS, not codings: the candidate multiplication is undone before anything is counted."
+  },
+  "vocabulary": {
+    "file": "vocabulary.json",
+    "role": "LIBRARY DATA, not runtime configuration: the system -> vocabulary_id -> priority table. A SQLQuery body is static text, so its rendered form is the `vocabulary` CTE every reducing Query carries (VALUES (vocabulary_id, source_system, priority)). tests/omop/test_manifest_contract.py parses those CTEs back out and fails if they and this file disagree, so the priority order has ONE answer.",
+    "unknown_systems": "A system this file does not name (a CVX vaccine code, the FHIR administrative-gender and condition-category vocabularies) has no priority: it sorts after every known vocabulary, and rule (1) of the reduction still lets it win when it is the only coding that resolves."
   },
   "conceptmap_source": {
-    "canonical_form": "STANDARD MONOLITHIC ConceptMap (all groups in one resource) — the converter contract",
-    "supplements": "conceptmap-supplements.json (monolithic)",
-    "athena_converter": "medterm4ds side emits the same monolithic form; flattening happens query-side via the conceptmap VD (rev 2)"
+    "canonical_form": "One STANDARD MONOLITHIC ConceptMap resource: all groups in one resource, group.source naming the code system. That is the converter contract; this library ships no map of its own and downloads none.",
+    "supplements": "conceptmap-supplements.json",
+    "supplements_role": "A ConceptMap resource to load INTO THE CORPUS (it is data, like any other resource): the seven FHIR-vocabulary anchors — administrative-gender, v3-ActCode encounter class, condition-category — that no source-code crosswalk can express. conceptmap-view flattens it exactly like the converter map, so person.gender_concept_id, visit_occurrence.visit_concept_id and condition_occurrence.condition_type_concept_id populate without a constant anywhere.",
+    "athena_converter": "An Athena-side converter emits the same monolithic form; nothing in this library flattens it ahead of time."
   },
   "v54_variant": {
     "status": "designed, not shipped",
     "delta": "v5.5 adds only optional fields (observation.value_as_date, unit_source_concept_id, value_as_source_concept_id; measurement.value_as_source_concept_id; specimen visit FKs) and vocabulary metadata tables — none in this spine scope. A v5.4 manifest flags the observation/measurement views to drop those columns."
   },
   "etl_assumptions": [
-    "type_concept_id defaults: 32810 (EHR record) family per event table; per-branch drug types 38000177/38000175/38000180; condition category -> 38000245/43542353",
+    "type_concept_id: the QUERIES own it. 32810 (EHR record) for visit_occurrence, procedure_occurrence, device_exposure, measurement, observation and death; a CASE over the union's src for drug_exposure (MedicationRequest 38000177, MedicationStatement/MedicationDispense 38000175, MedicationAdministration/Immunization 38000180); condition_occurrence keeps its map-derived category concept (38000245 / 43542353 through the supplements), because that one is vocabulary rather than a constant",
     "provider/care_site integer FKs left 0 (FHIR carries references, not stable integers) — documented policy",
-    "person/visit/PK ids: xxhash-style positive 63-bit hash of the FHIR id string (runner projections)",
-    "observation_period is ETL-defined per THEMIS (aggregate derivation, not a row mapping) — not in the VD library v1"
+    "person/visit/PK ids: xxhash-style positive 63-bit hash of the FHIR id string (the Queries' projections)",
+    "observation_period is ETL-defined per THEMIS (aggregate derivation, not a row mapping) — not in this library"
   ],
   "sql_queries": {
     "person": "person-omop",
@@ -54,5 +75,8 @@
     "drug_exposure__medication_administration": "drug-exposure-medication-administration-source-view",
     "drug_exposure__medication_dispense": "drug-exposure-medication-dispense-source-view",
     "drug_exposure__immunization": "drug-exposure-immunization-source-view"
+  },
+  "analytics_queries": {
+    "condition-analysis": "condition_occurrence joined to person demographics — an example analytical Query over the composed tables; not a CDM table"
   }
 }
