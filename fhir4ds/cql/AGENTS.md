@@ -10397,3 +10397,29 @@ assertion that `web/website/docs/user-guide/terminology/autocoding.md` lists
 every emitted grade and never presents an alias as emitted). When the emitted
 vocabulary changes upstream, update `MATCH_GRADE_RANK` and the doc together;
 the test fails otherwise.
+
+## Ingestion parity — one reference grammar, one patient (v0.0.29 D6)
+
+`_extract_patient_ref` and `FileSystemSource._raw_fhir_patient_ref_sql` implement the same
+doctrine by two mechanisms, so they drift unless a test holds them together. `QA-D06-001`
+(v0.0.29) found they had: the loader split the reference on `/` and DROPPED empty segments, so
+`Patient/p1/`, `/Patient/p1`, `Patient//p1` and `urn:uuid:` all attributed a patient while the
+adapter's anchored regexes answered NULL — and a list-form `patient: [Patient/p2/, Patient/p3]`
+picked p2 through the loader and p3 through the adapter. FHIR R4 `references.html` §2.3.0.2
+publishes the grammar (one type segment, one id, optional `/_history/{vid}`; NO empty segment,
+NO trailing slash), so the LOADER was wrong and was tightened, never the adapter.
+`_patient_id_from_reference` now matches exactly
+`^Patient/([^/]+)(/_history/[^/]+)?$`, `^https?://.*/Patient/([^/]+)(/_history/[^/]+)?$` and
+`^urn:uuid:(.+)$`, and the candidate loop CONTINUES past a reference that names nobody (which
+is what makes the list form pick the same entry as the adapter). Pinned by
+`tests/unit/test_qa_v0029_d06_ingestion_parity.py`, which asserts ONE expected answer per
+reference form through BOTH modes. Keep mongo/hapi in the same table when touching them (they
+are stricter — typed relative/absolute only).
+
+Two more loader boundaries from the same sweep: `load_ndjson` now wraps a decode failure as
+`Invalid FHIR JSON in <path>: the file is not valid UTF-8 (...)` (`_decoded_lines`), because a
+raw `UnicodeDecodeError` named no file, and a decode failure cannot be skipped line-by-line —
+the reader is dead, so it raises in strict and non-strict mode alike; and `load_bundle`
+validates `Bundle.entry`'s SHAPE before the falsy collapse, so `entry: {}` / `""` / `0` /
+`false` is a `TypeError` like its truthy twin instead of a silent 0-row load (`entry: null`
+and an absent `entry` remain legal empty bundles, 0..*).
