@@ -41,23 +41,8 @@
           "type": "code"
         },
         {
-          "name": "condition_source_value",
-          "path": "code.coding.code.first()",
-          "type": "code"
-        },
-        {
           "name": "visit_occurrence_id",
           "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
-          "type": "string"
-        },
-        {
-          "name": "source_code",
-          "path": "code.coding.code.first()",
-          "type": "string"
-        },
-        {
-          "name": "source_system",
-          "path": "code.coding.system.first()",
           "type": "string"
         },
         {
@@ -69,6 +54,33 @@
           "name": "category_source_system",
           "path": "category.coding.system.first()",
           "type": "string"
+        }
+      ],
+      "select": [
+        {
+          "forEachOrNull": "code.coding",
+          "column": [
+            {
+              "name": "source_code",
+              "path": "code",
+              "type": "string"
+            },
+            {
+              "name": "source_system",
+              "path": "system",
+              "type": "string"
+            },
+            {
+              "name": "condition_source_value",
+              "path": "code",
+              "type": "code"
+            },
+            {
+              "name": "coding_index",
+              "path": "%rowIndex",
+              "type": "integer"
+            }
+          ]
         }
       ]
     }

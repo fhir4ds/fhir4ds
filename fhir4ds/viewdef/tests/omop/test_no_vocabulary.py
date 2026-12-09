@@ -53,6 +53,8 @@ EHR_TYPED_TABLES = (
     "death",
 )
 ASYNC_REFERENCE = re.compile(r"%([A-Za-z][A-Za-z0-9_]*)")
+# The built-in FHIRPath environment variables are runtime values, not ViewDefinition constants.
+BUILTIN = {"context", "resource", "rootResource", "rowIndex", "ucum"}
 
 
 def view_files() -> list[Path]:
@@ -97,7 +99,14 @@ class TestNoConstantSurvives:
         referenced: dict[str, list[str]] = {}
         for path in view_files():
             view = json.loads(path.read_text())
-            named = sorted({m.group(1) for expr in _paths(view.get("select") or []) for m in ASYNC_REFERENCE.finditer(expr)})
+            named = sorted(
+                {
+                    m.group(1)
+                    for expr in _paths(view.get("select") or [])
+                    for m in ASYNC_REFERENCE.finditer(expr)
+                    if m.group(1) not in BUILTIN
+                }
+            )
             if named:
                 referenced[path.name] = named
         assert referenced == {}
@@ -150,8 +159,10 @@ class TestTypeConceptsMovedToTheQueries:
 
     def test_condition_keeps_its_map_derived_type_concept(self):
         sql = _library_sql("condition_occurrence")
-        # Vocabulary, not a constant: the category's concept id, from the map join.
-        assert re.search(r'COALESCE\(TRY_CAST\(cmtype\.concept_id AS BIGINT\), 0\)\s+AS\s+"condition_type_concept_id"', sql)
+        # Vocabulary, not a constant: the condition's CATEGORY concept id, from the map join.
+        assert "LEFT JOIN map AS t" in sql
+        assert "t.concept_code = c.category_source_code" in sql
+        assert re.search(r'COALESCE\(w\.type_concept_id, 0\) AS "condition_type_concept_id"', sql)
 
 
 class TestViewsStillReshape:
@@ -173,10 +184,12 @@ class TestViewsStillReshape:
     def test_each_staging_view_still_emits_code_and_system(self):
         for stem, (_element, columns) in self.SOURCE_COLUMNS.items():
             view = json.loads((OMOP_DIR / f"{stem}.json").read_text())
-            names = {
-                column["name"]
-                for item in view["select"]
-                for column in item.get("column") or []
-            }
+            names = set()
+            for item in view["select"]:
+                for column in item.get("column") or []:
+                    names.add(column["name"])
+                for nested in item.get("select") or []:
+                    for column in nested.get("column") or []:
+                        names.add(column["name"])
             missing = [name for name in columns if name not in names]
             assert missing == [], f"{stem} lost {missing}"

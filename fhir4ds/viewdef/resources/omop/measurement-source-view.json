@@ -46,11 +46,6 @@
           "type": "decimal"
         },
         {
-          "name": "measurement_source_value",
-          "path": "code.coding.code.first()",
-          "type": "code"
-        },
-        {
           "name": "value_source_value",
           "path": "value.ofType(Quantity).value",
           "type": "decimal"
@@ -59,21 +54,38 @@
           "name": "visit_occurrence_id",
           "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
           "type": "string"
-        },
-        {
-          "name": "source_code",
-          "path": "code.coding.code.first()",
-          "type": "string"
-        },
-        {
-          "name": "source_system",
-          "path": "code.coding.system.first()",
-          "type": "string"
         }
       ],
       "where": [
         {
           "path": "value.ofType(Quantity).exists()"
+        }
+      ],
+      "select": [
+        {
+          "forEachOrNull": "code.coding",
+          "column": [
+            {
+              "name": "source_code",
+              "path": "code",
+              "type": "string"
+            },
+            {
+              "name": "source_system",
+              "path": "system",
+              "type": "string"
+            },
+            {
+              "name": "measurement_source_value",
+              "path": "code",
+              "type": "code"
+            },
+            {
+              "name": "coding_index",
+              "path": "%rowIndex",
+              "type": "integer"
+            }
+          ]
         }
       ]
     }

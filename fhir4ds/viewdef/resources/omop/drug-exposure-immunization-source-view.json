@@ -51,11 +51,6 @@
           "type": "integer"
         },
         {
-          "name": "drug_source_value",
-          "path": "vaccineCode.coding.code.first()",
-          "type": "code"
-        },
-        {
           "name": "visit_occurrence_id",
           "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
           "type": "string"
@@ -64,16 +59,33 @@
           "name": "src",
           "path": "'Immunization'",
           "type": "string"
-        },
+        }
+      ],
+      "select": [
         {
-          "name": "source_code",
-          "path": "vaccineCode.coding.code.first()",
-          "type": "string"
-        },
-        {
-          "name": "source_system",
-          "path": "vaccineCode.coding.system.first()",
-          "type": "string"
+          "forEachOrNull": "vaccineCode.coding",
+          "column": [
+            {
+              "name": "source_code",
+              "path": "code",
+              "type": "string"
+            },
+            {
+              "name": "source_system",
+              "path": "system",
+              "type": "string"
+            },
+            {
+              "name": "drug_source_value",
+              "path": "code",
+              "type": "code"
+            },
+            {
+              "name": "coding_index",
+              "path": "%rowIndex",
+              "type": "integer"
+            }
+          ]
         }
       ]
     }
