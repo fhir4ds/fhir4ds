@@ -32,9 +32,15 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `npm run serve -- --host ${serverHost} --port ${serverPort}`,
+    // The DEV server, not `docusaurus serve`: the specs that embed DuckDB demos
+    // need cross-origin isolation, and only `docusaurus start` sends COOP/COEP
+    // (`coi-dev-headers-plugin.js`); in production the coi-serviceworker does.
+    // `docusaurus serve` sends none, so this suite only ever passed by reusing
+    // somebody's running dev server on port 3000 (WP-60). The first page load
+    // compiles on demand, hence the timeout.
+    command: `npm run start -- --host ${serverHost} --port ${serverPort} --no-open`,
     url: baseURL,
     reuseExistingServer: !process.env.CI,
-    timeout: 60_000,
+    timeout: 300_000,
   },
 });
