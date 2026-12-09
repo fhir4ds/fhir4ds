@@ -202,10 +202,10 @@ def _tables(manifest: dict) -> dict[str, str]:
 
     The wheel's ``conceptmap-view`` is NOT one of them. It flattened whatever ConceptMaps a dataset
     carried (a View that could only ever answer rows about a snapshot this example does not ship); the
-    map is now the one resolved resource, read through ``concept_map``. ``medication`` and
-    ``concept_map`` are the two Views this generator writes itself — the wheel's mapping has no
-    counterpart for either, because the wheel's mapping may not see a medication by reference or a map
-    as data.
+    map is now the one resolved resource, read through ``concept_map``. So ``concept_map`` is the ONE
+    View this generator still writes itself (``SYNTHETIC_VIEWS``): the wheel's mapping cannot see a map
+    as data. ``medication`` used to be written here too — the wheel ships it now (BUGFIX-003, its
+    ``medication-view.json``), so the demo reads the package's own.
     """
     tables: dict[str, str] = {}
     for stem in manifest["views"]:

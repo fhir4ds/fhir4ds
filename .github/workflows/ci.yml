@@ -71,6 +71,11 @@ jobs:
       # job noticed). These are the dependency tripwires: they cross-check the cards that
       # build on each other (66/68 -> 65/67/70/72), and a regression shows up in seconds.
       # The whole tree is too slow for PR CI; this explicit set is the cheap floor.
+      #
+      # 0.0.29 added the ten query-source / list-selector referees (WP-24/48/49/50/51/54/55,
+      # PR #60 and FHIR4-116). They are the designated gates for that family and none of them
+      # was covered before: the unit half (test_wp52/test_wp53) runs in the `fhir4ds/cql/tests`
+      # job, the integration half ran nowhere.
       - name: Translator dependency tripwires (fhir4ds/cql/duckdb/tests)
         env:
           FHIR4DS_REQUIRE_WASM_PARITY: "1"
@@ -85,6 +90,17 @@ jobs:
           fhir4ds/cql/duckdb/tests/integration/test_fhir4_69_aggregate_over_scalar.py
           fhir4ds/cql/duckdb/tests/integration/test_fhir4_70_list_consumer_scalarization.py
           fhir4ds/cql/duckdb/tests/integration/test_fhir4_72_list_operand_determinism.py
+          fhir4ds/cql/duckdb/tests/integration/test_fhir4_116_model_qualified_retrieve.py
+          fhir4ds/cql/duckdb/tests/integration/test_pr60_review_regressions.py
+          fhir4ds/cql/duckdb/tests/integration/test_wp42_set_operation_source_query.py
+          fhir4ds/cql/duckdb/tests/integration/test_wp44_first_last_over_a_query.py
+          fhir4ds/cql/duckdb/tests/integration/test_wp46_let_where_over_a_list_source.py
+          fhir4ds/cql/duckdb/tests/integration/test_wp48_let_over_property_list_source.py
+          fhir4ds/cql/duckdb/tests/integration/test_wp49_single_valued_navigation.py
+          fhir4ds/cql/duckdb/tests/integration/test_wp50_inline_query_aggregate.py
+          fhir4ds/cql/duckdb/tests/integration/test_wp51_query_source_kind.py
+          fhir4ds/cql/duckdb/tests/integration/test_wp54_list_selector_does_not_flatten.py
+          fhir4ds/cql/duckdb/tests/integration/test_wp55_selector_over_retrieve_navigation.py
           fhir4ds/dqm/tests/integration/test_strict_scalar_subqueries_fhir4_48.py
 
       # The WASM parity gates live in fhir4ds/operations/tests (Step 0 + Tier A here; Tier B

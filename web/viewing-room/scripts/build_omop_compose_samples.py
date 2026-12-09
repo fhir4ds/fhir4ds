@@ -160,9 +160,10 @@ def _library_sql(name: str) -> tuple[str, str, str]:
 def _tables() -> dict[str, str]:
     """Every table the DEMO produces (the Cleanroom generator's own answer — one implementation).
 
-    That includes the two Views this example family writes itself: ``medication`` (a drug source may point
-    at a Medication instead of carrying its code) and ``concept_map`` (the resolved Athena crosswalk as a
-    ConceptMap resource), neither of which the wheel's manifest names.
+    That includes the ONE View this example family still writes itself: ``concept_map`` (the resolved
+    Athena crosswalk as a ConceptMap resource), which the wheel's manifest does not name. ``medication``
+    used to be here too; the wheel ships `medication-view.json` now (BUGFIX-003), so the demo reads the
+    package's own — ``SYNTHETIC_VIEWS`` in the Cleanroom generator is ``(CONCEPT_MAP_VIEW,)``.
     """
     manifest = json.loads((OMOP / "manifest.json").read_text(encoding="utf-8"))
     _refuse_what_has_no_node(manifest)
@@ -271,10 +272,18 @@ def conceptmap_nodes(pin: dict[str, Any]) -> list[dict]:
     ]
 
 
-def build_sample(slug: str, table: str, library_file: str, pin: dict[str, Any]) -> tuple[dict, bytes]:
-    """The composition document for one sample: its View nodes, then its Query node (v3, ``compose: 3``)."""
+def build_sample(
+    slug: str, table: str, library_file: str, pin: dict[str, Any] | None = None
+) -> tuple[dict, bytes]:
+    """The composition document for one sample: its View nodes, then its Query node (v3, ``compose: 3``).
+
+    ``pin`` is the ConceptMap pin the Query's SQL is built from; ``None`` means "use the committed
+    pin". It USED to be overwritten unconditionally with ``load_pin()``, so the ``pin`` that
+    ``build_all`` threads in (and that ``--update-pin`` just wrote) was silently ignored.
+    """
     tables = _tables()
-    pin = load_pin()
+    if pin is None:
+        pin = load_pin()
     library_id, title, sql = _library_sql(library_file)
     read = _read_tables(sql, tables, slug)
     nodes: list[dict] = []

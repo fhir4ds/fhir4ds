@@ -163,6 +163,35 @@ def test_the_generator_would_write_exactly_the_committed_samples():
     assert result.returncode == 0, f"--check --offline reported a drift:\n{result.stdout}{result.stderr}"
 
 
+def test_a_supplied_pin_is_the_pin_a_sample_is_built_from():
+    """REV-008: ``build_sample(pin=...)`` OVERWROTE its argument with ``load_pin()``.
+
+    So the pin ``build_all`` threads through the three samples — and the one
+    ``--update-pin`` has just written — was silently ignored, and every sample was
+    built from whatever was on disk. ``None`` still means "the committed pin", and
+    that default must reproduce the committed sample byte for byte.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_omop_compose_samples", GENERATOR)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    committed = json.loads(PIN.read_text(encoding="utf-8"))
+    moved = {**committed, "release": "9.9.9"}
+
+    document, _ = module.build_sample("omop-person-sqlquery", "person", "person-omop.json", moved)
+    sql = next(
+        node["sql"] for node in document["nodes"] if node.get("kind") == "query" and node["label"] == SERVER_TABLE
+    )
+    assert "9.9.9" in sql, "the supplied pin's release must reach the sample's SQL"
+    assert committed["release"] not in sql
+
+    # No argument: the committed pin, and exactly the committed bytes.
+    _, default_bytes = module.build_sample("omop-person-sqlquery", "person", "person-omop.json")
+    assert default_bytes == (SAMPLES / "omop-person-sqlquery" / "compose.json").read_bytes()
+
+
 def test_the_pinned_release_is_the_release_the_server_serves():
     """Online: ``--check`` asks the descriptor; a new release is exit 1, an unreachable server exit 3 (skipped, named)."""
     result = subprocess.run([sys.executable, str(GENERATOR), "--check"], capture_output=True, text=True, check=False)
