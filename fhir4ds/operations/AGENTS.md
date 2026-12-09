@@ -162,6 +162,42 @@ Code: `fhir4ds/operations/tests/wasm_parity/`. Plan:
   this machine another checkout often holds `web/cql-cleanroom`'s 5176, and a run from a
   worktree then tests THAT build while reporting this tree's spec names. Check
   `ss -ltnp | grep 5176` and the server's cwd before trusting a cleanroom e2e result.
+  `web/cql-clinic` (5177) and `web/viewing-room` (5177 too) have the same trap. Run a suite
+  on a free port through a temporary config that overrides only `baseURL` and `webServer`.
+- **The website suite needs a DEV server** (2026-12-09). Its config starts `docusaurus serve`,
+  which sends no COOP/COEP headers, so outside CI every test that needs cross-origin isolation
+  can only pass by reusing a `docusaurus start` on port 3000 (that is where the headers come
+  from, `docusaurus.config.ts`). On a port of your own, start `docusaurus start --port <p>` and
+  pass `PLAYWRIGHT_BASE_URL=http://127.0.0.1:<p>/`. Against `docusaurus serve` 12 tests fail
+  before reaching anything; against a dev server 30 pass and the 4 that fail are dev-server
+  artifacts (the webpack overlay iframe intercepts clicks, the SMART callback origin lacks the
+  headers, auto-coding hits 30 s in dev mode).
+- **`LOAD` of a side module does not work under Node** (duckdb-wasm's Node worker): a 10 s
+  timeout on the 1.5.5 core, "could not be fetched" on 2.0.1. Pre-existing, not an upgrade
+  regression. `web/wasm-demo/test-extension-load.mjs` now exits 1 when that happens (it used to
+  print "failed" and exit 0); the browser (Tier B) is the referee for LOAD.
+- **T9 / T10: every deployed snapshot is ONE DuckDB release** (2026-12-09, PR #57 review).
+  Rebuilding the side modules had overwritten the copies inside four COMMITTED snapshots whose
+  engine and JavaScript were still 1.5.5, and the Bulk Publish demo asked for engine files that
+  were never shipped; T7 stayed green because each side module matched its SOURCE copy.
+  `wasm_parity/snapshots.py` reads a release from a binary as the highest KNOWN
+  `vX.Y.Z` it contains (the bundle-slot ABIs plus the wasm manifest's `duckdb_abi`; the cores
+  embed third-party versions and a table of older storage versions, so no other reading is
+  sound) and fails on a stale engine, a side module newer than its snapshot's engine, old
+  JavaScript beside a 2.x engine, a 2.x app without the session settings, or a hand-deployed
+  `workers/` directory missing the engine files the source names. None of it is registrable.
+  T10 fails on a second copy of the session statement, on twins that disagree, or on a
+  connection file that does not call `applyCqlSessionSettings` after `connect()`. The engine
+  file names and the statement live in `web/shared/duckdbSession.ts`, with a plain-JS twin
+  `duckdbSessionPlain.mjs` for the Node scripts (a DIFFERENT basename on purpose: with the same
+  one, tsc resolved the `.ts` and Vite bundled the `.mjs`).
+  `contract.evaluate_files` now RAISES on a kind it has not been told about; it used to drop
+  them, and T9's first run was green with 19 findings on the floor.
+- **Rebuild the snapshot whenever an app's source changes**: the clinic and the viewing room
+  have no deploy script (mirror the app's `dist/` to `web/website/static/<app>`), the cleanroom
+  has `scripts/deploy_cleanroom_app.sh`. A rebuilt `dist/` is byte-identical to the deployed
+  one, so `diff -rq` is the check. `web/viewing-room` fetches `assets/monaco.css`, which its
+  build does not emit (pre-existing; the fetch is caught).
 - **The reference bundle is generated**: `web/cql-cleanroom/src/lib/cql-macros.ts` (149
   statements: 148 emitted from the desktop catalog + `Coalesce` from the hand-written
   overlay `cql-macros.overlay.ts`). The source of truth is the desktop catalog text after
@@ -297,7 +333,8 @@ missing" skips into failures (CI). A lane worktree has no `node_modules`: point
   in one job survives into the next: `RealWasmEngine.use_reference()` re-registers the
   reference macros in every boot. Statements that must share state (CREATE, INSERT, SELECT) go
   in ONE `run([...])` call.
-- **Wasm side modules resolve relative to the main `duckdb-eh.wasm` directory**, not the
+- **Wasm side modules resolve relative to the main `duckdb-base.wasm` directory** (it was
+  `duckdb-eh.wasm` before the 2.0.1 build), not the
   registered URL: the bundles must be staged beside it (`real_engine._stage`).
 - **Move values as VARCHAR + `typeof()`.** Under the apps' `castBigIntToDouble` flag the Arrow
   path rounds BIGINT/UBIGINT silently beyond 2^53 and delivers HUGEINT/DECIMAL as the UNSCALED

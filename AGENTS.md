@@ -7279,7 +7279,9 @@ bypasses the tripwire to pin the pre-fix false-clean shape as a regression.
 
 ## WASM parity gates — the browser surface is gated like the desktop (2026-11-24, AMUX-175)
 
-The web apps do not run desktop DuckDB: translated SQL runs on duckdb-wasm (core `v1.5.5`)
+The web apps do not run desktop DuckDB: translated SQL runs on duckdb-wasm (core `v2.0.1` since 2026-12-05; every app applies the
+2.x session settings from `web/shared/duckdbSession.ts` right after `connect()`, because
+DuckDB 2.0 rejects the `->` lambda and raises on division by zero)
 with C++ **wasm** extension bundles plus `web/*/src/lib/cql-macros.ts`. Earlier parity work
 lived in `fhir4ds/operations/tests`, which no CI job ran, and it checked names, not behaviour.
 The gates below are now the contract; details, commands and the fragile areas are in

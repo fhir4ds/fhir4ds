@@ -184,6 +184,29 @@ FILE_LEVEL_KINDS = ("STALE_WASM_BUNDLE", "WASM_COPY_DRIFT", "PROVENANCE_UNKNOWN"
 # registration can ever cover it.
 NON_REGISTRABLE_FILE_KINDS = {"STALE_WASM_SOURCE": "python scripts/build_wasm_extensions.py --build --extension <name>"}
 
+# T9 (``snapshots.observe_snapshots``): a deployed snapshot that is not ONE DuckDB
+# release is a page that is broken as committed. A ledger entry cannot repair a
+# file, so these are violations as observed and cannot be registered.
+SNAPSHOT_KINDS = (
+    "SNAPSHOT_RELEASE_UNKNOWN",
+    "SNAPSHOT_STALE_ENGINE",
+    "SNAPSHOT_ENGINE_DRIFT",
+    "SNAPSHOT_MIXED_RELEASE",
+    "SNAPSHOT_STALE_JAVASCRIPT",
+    "SNAPSHOT_WITHOUT_SESSION_SETTINGS",
+    "SNAPSHOT_ENGINE_FILES_MISSING",
+)
+# T11 (``snapshots.observe_pins``): a lockfile or the browser catalog on another core than
+# the manifest means the apps install, or the reference was captured on, an untested engine.
+PIN_KINDS = ("DUCKDB_WASM_PIN_DRIFT",)
+# T10 (``snapshots.observe_session_settings``): the session settings are a few
+# lines in one module; a fork or a missing call is a mistake, not a known gap.
+SESSION_SETTING_KINDS = (
+    "SESSION_SETTINGS_TWINS_DISAGREE",
+    "SESSION_SETTINGS_FORKED",
+    "SESSION_SETTINGS_MISSING",
+)
+
 
 def evaluate_files(entries: list[Entry], observed: dict[str, list[str]], *, today: date) -> list[Violation]:
     """T7: file-level gap kinds (shipped bundles) against the ledger.
@@ -193,6 +216,15 @@ def evaluate_files(entries: list[Entry], observed: dict[str, list[str]], *, toda
     Kinds in ``NON_REGISTRABLE_FILE_KINDS`` are violations as observed.
     """
     violations: list[Violation] = []
+    # A kind this function has never been told about would be DROPPED below, and the
+    # gate would pass with its findings on the floor. It happened once: T9's kinds were
+    # observed, reported zero violations, and the stale snapshots were green.
+    unknown = sorted(set(observed) - set(FILE_LEVEL_KINDS) - set(NON_REGISTRABLE_FILE_KINDS) - set(SNAPSHOT_KINDS) - set(SESSION_SETTING_KINDS) - set(PIN_KINDS))
+    if unknown:
+        raise ValueError(
+            f"file-level gap kinds unknown to the contract (add them to contract.py or stop "
+            f"observing them): {unknown}"
+        )
     for kind, remedy in NON_REGISTRABLE_FILE_KINDS.items():
         for target in observed.get(kind, []):
             violations.append(
@@ -202,6 +234,38 @@ def evaluate_files(entries: list[Entry], observed: dict[str, list[str]], *, toda
                     f"{kind}: {target}: C++ sources changed after this WASM bundle was built, so browsers "
                     f"run an older engine than desktop. Rebuild ({remedy}) and commit the bundles and "
                     "fhir4ds/wasm_extension_bundles.json; this gap cannot be registered",
+                )
+            )
+    for kind in SNAPSHOT_KINDS:
+        for target in observed.get(kind, []):
+            violations.append(
+                Violation(
+                    "T9",
+                    kind,
+                    f"{kind}: {target}: this deployed snapshot is not one DuckDB release, so the page is "
+                    "broken as committed. Rebuild the app and redeploy its snapshot "
+                    "(scripts/deploy_cleanroom_app.sh, or mirror the app's dist/); this gap cannot be registered",
+                )
+            )
+    for kind in PIN_KINDS:
+        for target in observed.get(kind, []):
+            violations.append(
+                Violation(
+                    "T11",
+                    kind,
+                    f"{kind}: {target}: move every pin together (the five package.json, their "
+                    "lockfiles, the browser catalog) and record it in "
+                    "fhir4ds/wasm_extension_bundles.json; this gap cannot be registered",
+                )
+            )
+    for kind in SESSION_SETTING_KINDS:
+        for target in observed.get(kind, []):
+            violations.append(
+                Violation(
+                    "T10",
+                    kind,
+                    f"{kind}: {target}: the 2.x session settings must come from web/shared/duckdbSession "
+                    "and be applied right after every connect(); this gap cannot be registered",
                 )
             )
     for kind in FILE_LEVEL_KINDS:

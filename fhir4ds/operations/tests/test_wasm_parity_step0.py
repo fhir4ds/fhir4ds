@@ -9,6 +9,9 @@ T6  every app's ``cql-macros.ts`` is byte-identical to the reference
 T7  the shipped wasm bundles are one known set
 T8  the reference file is exactly the generator's output, and every desktop macro the
     generator cannot emit is hand-written in the overlay or registered as missing
+T9  every deployed snapshot is ONE DuckDB release: engine, side modules and JavaScript
+T10 the 2.x session settings have one source, and every connection applies them
+T11 every lockfile installs the core the manifest names; the browser catalog was captured on it
 
 Plan: FEATURE_WASM_PARITY_TEST_INFRA.md section 4.3. A gap may be accepted only
 by a ledger entry with a reason, an owner and an expiry (section 4.5). The
@@ -17,6 +20,7 @@ report is written to ``tests/output/wasm-parity/step0.{json,md}``.
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 
@@ -26,6 +30,7 @@ from fhir4ds.operations.tests.wasm_parity import (
     macro_bundle,
     report,
     shipped_bundles,
+    snapshots,
     surfaces,
 )
 
@@ -116,3 +121,127 @@ def test_t8_reference_bundle_is_generated(wasm_ledger):
     assert not found, report.failure_text(
         GATE, [ledger.Violation(GATE, "GENERATED_BUNDLE", text) for text in found]
     )
+
+
+def test_t9_every_snapshot_is_one_duckdb_release(wasm_ledger):
+    """T9: no committed snapshot mixes a new engine or new side modules with old files.
+
+    PR #57 rebuilt the side modules into snapshots whose engine and JavaScript were
+    still 1.5.5, and T7 stayed green because each side module matched its SOURCE copy.
+    """
+    observed = snapshots.observe_snapshots()
+    violations = contract.evaluate_files(wasm_ledger, observed, today=date.today())
+    report.write_files(observed, violations, wasm_ledger, today=date.today())
+    assert not violations, report.failure_text("Step 0, T9 (one DuckDB release per snapshot)", violations)
+
+
+def test_t9_reads_a_release_the_way_duckdb_writes_it(tmp_path: Path) -> None:
+    """The release is the highest KNOWN one in a NUL-delimited string, never just any version.
+
+    A core embeds third-party versions (a library's ``v1.4.0``) and a table of OLDER
+    storage versions; a file naming none of the repo's releases is unknown, not a pass.
+    """
+    known = frozenset({"v1.5.5", "v2.0.0", "v2.0.1"})
+    core = tmp_path / "core.wasm"
+    core.write_bytes(b"libv3.9.9\x00v0.3.2\x00" + b"\x00v2.0.0\x00" * 10 + b"\x00v2.0.1\x00tail")
+    side = tmp_path / "cql.duckdb_extension.wasm"
+    side.write_bytes(b"\x00v2.0.1\x00")
+    other = tmp_path / "other.wasm"
+    other.write_bytes(b"v3.9.9")
+    assert snapshots.release_of(core, known) == "v2.0.1"
+    assert snapshots.release_of(side, known) == "v2.0.1"
+    assert snapshots.release_of(other, known) is None
+
+
+def test_t9_a_snapshot_with_a_newer_side_module_than_its_engine_is_a_violation(tmp_path: Path) -> None:
+    """The exact shape PR #57 committed: 2.0.1 side modules beside a 1.5.5 engine and old JavaScript."""
+    from fhir4ds.operations.tests.wasm_parity import snapshots as mod
+
+    repo = tmp_path
+    manifest = {"duckdb_abi": "2.0.1", "bundles": [{"extension": "cql", "install": ["web/site/static/app/assets"]}]}
+    (repo / "web/site/static/app/assets").mkdir(parents=True)
+    (repo / "web/site/static/app/assets/duckdb-eh-old.wasm").write_bytes(b"\x00v1.5.5\x00")
+    (repo / "web/site/static/app/assets/cql.duckdb_extension.wasm").write_bytes(b"\x00v2.0.1\x00")
+    (repo / "web/site/static/app/assets/main.js").write_text("new Worker('duckdb-browser-eh.worker.js')")
+    (repo / "web/site/static/app/index.html").write_text("<html></html>")
+    (repo / "web/shared").mkdir()
+    (repo / "fhir4ds").mkdir()
+    (repo / "fhir4ds/extension_bundles.json").write_text(
+        '{"slots": [{"suffix": ".duckdb_extension", "abi": "1.5.5"}]}'
+    )
+    (repo / "web/shared/duckdbSession.ts").write_text(
+        'export const DUCKDB_WASM_CORE_FILENAME = "duckdb-base.wasm";\n'
+        'export const DUCKDB_WASM_WORKER_FILENAME = "duckdb-browser-base.worker.js";\n'
+    )
+    original_root = mod.REPO_ROOT
+    original_manifest = mod.shipped_bundles.load_manifest
+    try:
+        mod.REPO_ROOT = repo
+        mod.shipped_bundles.load_manifest = lambda path=None: manifest
+        observed = mod.observe_snapshots(manifest, repo)
+    finally:
+        mod.REPO_ROOT = original_root
+        mod.shipped_bundles.load_manifest = original_manifest
+
+    assert [t.split(" is ")[1][:6] for t in observed["SNAPSHOT_STALE_ENGINE"]] == ["v1.5.5"]
+    assert "cql.duckdb_extension.wasm is built for v2.0.1; the engine in web/site/static/app is v1.5.5" in str(
+        observed["SNAPSHOT_MIXED_RELEASE"]
+    )
+
+    # Old JavaScript beside an OLD engine is consistent, so it is not reported as stale.
+    assert "SNAPSHOT_STALE_JAVASCRIPT" not in observed
+
+    # The other half of what PR #57 committed: a NEW engine, old JavaScript, and no
+    # session settings in the bundle.
+    (repo / "web/site/static/app/assets/duckdb-eh-old.wasm").write_bytes(b"\x00v2.0.1\x00")
+    (repo / "web/site/static/app/assets/cql.duckdb_extension.wasm").write_bytes(b"\x00v2.0.1\x00")
+    try:
+        mod.REPO_ROOT = repo
+        mod.shipped_bundles.load_manifest = lambda path=None: manifest
+        observed = mod.observe_snapshots(manifest, repo)
+    finally:
+        mod.REPO_ROOT = original_root
+        mod.shipped_bundles.load_manifest = original_manifest
+    assert observed["SNAPSHOT_STALE_JAVASCRIPT"] == ["web/site/static/app/assets/main.js"]
+    assert observed["SNAPSHOT_WITHOUT_SESSION_SETTINGS"] == ["web/site/static/app"]
+    assert "SNAPSHOT_MIXED_RELEASE" not in observed
+
+
+def test_t10_session_settings_have_one_source(wasm_ledger):
+    """T10: one shared module; no app carries its own copy; every connection applies it."""
+    observed = snapshots.observe_session_settings()
+    violations = contract.evaluate_files(wasm_ledger, observed, today=date.today())
+    report.write_files(observed, violations, wasm_ledger, today=date.today())
+    assert not violations, report.failure_text("Step 0, T10 (one source for the session settings)", violations)
+
+
+def test_t11_every_pin_is_the_manifest_core(wasm_ledger):
+    """T11: the five package.json (T7), their lockfiles and the browser catalog name one core."""
+    observed = snapshots.observe_pins()
+    violations = contract.evaluate_files(wasm_ledger, observed, today=date.today())
+    report.write_files(observed, violations, wasm_ledger, today=date.today())
+    assert not violations, report.failure_text("Step 0, T11 (one duckdb-wasm pin)", violations)
+
+
+def test_t11_a_lockfile_on_another_core_is_a_violation(tmp_path: Path) -> None:
+    manifest = {"duckdb_wasm_version": "1.33.1-dev128.0", "bundles": []}
+    (tmp_path / "web/site").mkdir(parents=True)
+    (tmp_path / "fhir4ds/operations/tests/wasm_parity").mkdir(parents=True)
+    lock = {"packages": {"": {"dependencies": {"@duckdb/duckdb-wasm": "1.33.1-dev128.0"}},
+                         "node_modules/@duckdb/duckdb-wasm": {"version": "1.33.1-dev128.0"}}}
+    (tmp_path / "web/site/package-lock.json").write_text(json.dumps(lock))
+    (tmp_path / "fhir4ds/operations/tests/wasm_parity/browser_catalog.json").write_text(
+        json.dumps({"duckdb_wasm_version": "1.33.1-dev128.0"})
+    )
+    (tmp_path / "web/site/package.json").write_text(json.dumps({"dependencies": {"@duckdb/duckdb-wasm": "1.33.1-dev128.0"}}))
+    assert snapshots.observe_pins(manifest, tmp_path) == {"DUCKDB_WASM_PIN_DRIFT": []}
+    # An app that does not use duckdb-wasm is not judged.
+    (tmp_path / "web/other").mkdir()
+    (tmp_path / "web/other/package.json").write_text(json.dumps({"dependencies": {}}))
+    (tmp_path / "web/other/package-lock.json").write_text(json.dumps({"packages": {}}))
+    assert snapshots.observe_pins(manifest, tmp_path) == {"DUCKDB_WASM_PIN_DRIFT": []}
+    lock["packages"]["node_modules/@duckdb/duckdb-wasm"]["version"] = "1.33.1-dev57.0"
+    (tmp_path / "web/site/package-lock.json").write_text(json.dumps(lock))
+    observed = snapshots.observe_pins(manifest, tmp_path)
+    assert len(observed["DUCKDB_WASM_PIN_DRIFT"]) == 1
+    assert "installs 1.33.1-dev57.0" in observed["DUCKDB_WASM_PIN_DRIFT"][0]
