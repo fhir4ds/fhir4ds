@@ -1,7 +1,7 @@
 /**
  * Node.js WASM API integration tests for CMS165 and CMS122.
  *
- * Uses @duckdb/duckdb-wasm blocking API (DuckDB v1.5.1) to verify that the
+ * Uses @duckdb/duckdb-wasm blocking API (DuckDB 2.0.1) to verify that the
  * pre-translated CMS SQL files produce results that match expected.json at
  * ≥99 % accuracy — the same bar used by the Python benchmark runner.
  *
@@ -50,7 +50,7 @@ const FHIRPATH_MACROS = [
 
 // ─── HELPERS ─────────────────────────────────────────────────────────────────
 
-function initDB() {
+function initDB(sessionSettingsSql) {
   const dk = require(path.join(WASM_DEMO, "node_modules/@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs"));
   const logger = new dk.VoidLogger();
   const bundles = {
@@ -61,6 +61,12 @@ function initDB() {
     return db.instantiate().then(() => {
       db.open({ path: ":memory:", query: { castBigIntToDouble: true } });
       const conn = db.connect();
+      // DuckDB 2.0 rejects the `->` lambda and raises on division by zero; the
+      // pre-translated CMS SQL uses both behaviours the 1.5.x core had. BEFORE
+      // the macros: a macro body is parsed when it is created.
+      conn.query(sessionSettingsSql);
+      const coreVersion = conn.query("SELECT version() as v").toArray()[0].v;
+      assert(String(coreVersion).startsWith("v2.0.1"), `Expected the DuckDB 2.0.1 core, got ${coreVersion}`);
 
       // Register fhirpath SQL macros (not needed by pre-baked CMS SQL but
       // available so any incidental fhirpath_* call succeeds).
@@ -169,7 +175,12 @@ async function main() {
   console.log("\n=== DuckDB-WASM CMS Measure Tests (Node.js blocking API) ===");
   console.log(`DuckDB version: loading...`);
 
-  const { db, conn } = await initDB();
+  // The session settings live in the shared plain-JS module (this script is
+  // CommonJS, so it loads the ESM file dynamically).
+  const { CQL_SESSION_SETTINGS_SQL } = await import(
+    require("node:url").pathToFileURL(path.join(WASM_DEMO, "..", "shared", "duckdbSessionPlain.mjs")).href
+  );
+  const { db, conn } = await initDB(CQL_SESSION_SETTINGS_SQL);
 
   // Print the DuckDB version so we know what we're testing against
   const versionResult = conn.query("SELECT version() as v");

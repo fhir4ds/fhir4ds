@@ -10,6 +10,7 @@ declare const __FHIR4DS_CQL_EXT_HASH__: string;
 import duckdbWorkerUrl from "@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url";
 import duckdbWasmUrl from "@duckdb/duckdb-wasm/dist/duckdb-base.wasm?url";
 import { registerCQLMacros } from "./cql-macros";
+import { applyCqlSessionSettings } from "../../../shared/duckdbSession";
 
 export interface DuckDBConnectionBundle {
   db: any;
@@ -55,12 +56,10 @@ export async function createDuckDBConnection(
     });
 
     const conn = await db.connect();
-    // DuckDB 2.0 changed two defaults that translated CQL depends on: the `->` lambda
-    // syntax is rejected (list operators still lower with `->` lambdas until the
-    // translator emits `lambda x:` only), and division by zero raises instead of
-    // returning NULL (CQL defines x / 0 and x mod 0 as null). Restore the 1.5.x
-    // behaviour the translator's SQL was written against.
-    await conn.query("SET lambda_syntax='ENABLE_SINGLE_ARROW'; SET error_on_division_by_zero=false;");
+    // DuckDB 2.0 rejects the `->` lambda and raises on division by zero; CQL
+    // defines x / 0 and x mod 0 as null. One shared module sets both (it also
+    // documents that the setting is connection-wide, i.e. applies to user SQL).
+    await applyCqlSessionSettings(conn);
     await loadFHIR4DSExtensions(db, conn, wasmAppUrl);
     return { db, conn };
   } catch (err) {

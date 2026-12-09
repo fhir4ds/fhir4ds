@@ -1,4 +1,9 @@
 import { getAssetBase } from "./asset-base";
+import {
+  applyCqlSessionSettings,
+  DUCKDB_WASM_CORE_FILENAME,
+  DUCKDB_WASM_WORKER_FILENAME,
+} from "../../../../../shared/duckdbSession";
 
 /**
  * DuckDB-WASM connection helper.
@@ -40,11 +45,14 @@ export async function createDuckDBConnection(): Promise<DuckDBConnectionBundle> 
   try {
     const duckdb = await import("@duckdb/duckdb-wasm");
     const workerBase = `${getAssetBase()}/workers`;
-    const worker = new Worker(`${workerBase}/duckdb-browser-base.worker.js`, {
+    // The file names are the shared constants: the hand-deployed directory
+    // `static/bulk-publisher-app/workers/` must hold exactly these two files
+    // (a test reads the same constants), so they are not spelled again here.
+    const worker = new Worker(`${workerBase}/${DUCKDB_WASM_WORKER_FILENAME}`, {
       type: "classic",
     });
     const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
-    await db.instantiate(`${workerBase}/duckdb-base.wasm`, null);
+    await db.instantiate(`${workerBase}/${DUCKDB_WASM_CORE_FILENAME}`, null);
     await (db.open as any)({
       path: ":memory:",
       query: { castBigIntToDouble: true },
@@ -54,12 +62,10 @@ export async function createDuckDBConnection(): Promise<DuckDBConnectionBundle> 
     });
 
     const conn = await db.connect();
-    // DuckDB 2.0 changed two defaults that translated CQL depends on: the `->` lambda
-    // syntax is rejected (list operators still lower with `->` lambdas until the
-    // translator emits `lambda x:` only), and division by zero raises instead of
-    // returning NULL (CQL defines x / 0 and x mod 0 as null). Restore the 1.5.x
-    // behaviour the translator's SQL was written against.
-    await conn.query("SET lambda_syntax='ENABLE_SINGLE_ARROW'; SET error_on_division_by_zero=false;");
+    // DuckDB 2.0 rejects the `->` lambda and raises on division by zero; CQL
+    // defines x / 0 and x mod 0 as null. One shared module sets both (it also
+    // documents that the setting is connection-wide, i.e. applies to user SQL).
+    await applyCqlSessionSettings(conn);
     await loadFHIR4DSExtensions(db, conn);
     return { db, conn };
   } catch (err) {
