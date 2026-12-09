@@ -698,11 +698,12 @@ def bulk_publish_type_file(resource_type: str, request: Request) -> Response:
 
     Reads the parts off the publish store's local snapshot through a DuckDB
     connection of its own: streaming never holds the server's connection lock,
-    so a large feed cannot block a request. The parts are listed **once** and
-    counted before the response starts, so an unreadable part is a status code
-    rather than a truncated body and an absent type is a ``404`` without a
-    second scan; tombstones are skipped (a SMART client has no representation
-    for a deleted resource) and only the latest version of each id is served.
+    so a large feed cannot block a request. The parts are listed **once**, then
+    COUNTED and the feed is OPENED (first batch fetched) before the response
+    starts, so an unreadable or vanished part is a status code rather than a
+    truncated body and an absent type is a ``404`` without a second scan;
+    tombstones are skipped (a SMART client has no representation for a deleted
+    resource) and only the latest version of each id is served.
     """
     if not bulk_publish.RESOURCE_TYPE_PATTERN.fullmatch(resource_type or ""):
         raise bad_request(

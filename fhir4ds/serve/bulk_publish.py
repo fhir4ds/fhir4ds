@@ -346,20 +346,46 @@ def iter_type_ndjson(
     *,
     batch_size: int = STREAM_BATCH_SIZE,
 ) -> Iterator[bytes]:
-    """Yield one NDJSON line per published resource of ``resource_type``.
+    """One NDJSON line per published resource of ``resource_type``.
 
-    Batched (``fetchmany``), so a large part never materialises in memory, and
-    the connection is closed when the stream ends or the client goes away.
+    OPENED here, not on first iteration: the connection is created and the FIRST
+    batch fetched before this returns, so a part that vanished between the row
+    count and the first ``fetchmany`` is a typed 422 from the route instead of a
+    ``200`` whose body turns out empty (REV-005). Only one batch is held; the
+    rest is still pulled lazily, so a large part never materialises in memory.
+    The connection is closed when the stream ends or the client goes away.
     """
+    paths = list(parts)
     connection = _connect()
     try:
-        reader = connection.execute(STREAM_QUERY, [list(parts), resource_type])
-        while True:
-            rows = reader.fetchmany(batch_size)
-            if not rows:
-                return
+        reader = connection.execute(STREAM_QUERY, [paths, resource_type])
+        # The scan RUNS here — read_parquet opens every part's footer at
+        # execution — so an unreadable part raises out of the ROUTE, before any
+        # byte of the body exists.
+        first_batch = reader.fetchmany(batch_size)
+    except Exception as exc:  # noqa: BLE001 - any scan failure is unservable
+        connection.close()
+        logger.warning(
+            "published parts cannot be streamed (%d part(s), type %s): %s",
+            len(paths),
+            resource_type,
+            exc,
+            exc_info=True,
+        )
+        raise unprocessable(UNREADABLE_PARTS_DIAGNOSTIC, expression=["type"]) from exc
+    return _iter_fetched(connection, reader, first_batch, batch_size)
+
+
+def _iter_fetched(
+    connection: Any, reader: Any, first_batch: list, batch_size: int
+) -> Iterator[bytes]:
+    """The rest of the feed: the batch already fetched, then ``fetchmany``."""
+    try:
+        rows = first_batch
+        while rows:
             for (resource,) in rows:
                 yield ndjson_line(resource)
+            rows = reader.fetchmany(batch_size)
     finally:
         connection.close()
 

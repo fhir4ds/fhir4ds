@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import duckdb
 import pytest
@@ -34,6 +35,20 @@ FHIR_JSON = {"Content-Type": "application/fhir+json"}
 
 #: FHIR ``instant``, which §sched-1 pins for ``transactionTime``.
 INSTANT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+
+
+def _part_folder(publish_dir):
+    """The partition folder the STORE writes into, created.
+
+    ``LocalDirStore._write_part`` partitions by the CURRENT UTC date, so a part
+    written by a test has to land in today's folder — a hardcoded date makes the
+    test fail on every other day (and one did: ``dt=2026-12-07`` was red as soon
+    as the clock rolled over). ``mkdir`` is required as well: a part written by
+    another tool is not preceded by a store flush.
+    """
+    folder = publish_dir / "resources" / f"dt={time.strftime('%Y-%m-%d', time.gmtime())}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 @pytest.fixture()
@@ -375,8 +390,7 @@ def _write_part(publish_dir, name: str, rows: list[tuple[str, str]]) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    folder = publish_dir / "resources" / "dt=2026-12-07"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = _part_folder(publish_dir)
     table = pa.table(
         {
             "id": [resource_id for _, resource_id in rows],
@@ -419,6 +433,37 @@ def test_an_unreadable_non_first_part_is_a_typed_422_not_a_truncated_body(
     manifest = client.get("/$bulk-publish")
     assert manifest.status_code == 200, manifest.text
     assert [entry["type"] for entry in manifest.json()["output"]] == ["Patient"]
+
+
+def test_a_part_that_vanishes_after_the_probe_is_a_status_code_not_an_empty_body(
+    client, publish_dir, monkeypatch
+):
+    """REV-005: the window between the probe and the first byte of the body.
+
+    ``count_published_rows`` proves the parts readable BEFORE the response
+    starts. The stream then opened its OWN connection inside the generator, i.e.
+    after the status line, so a part that disappeared in between shipped
+    ``200 OK`` with an EMPTY body — the exact failure ("an unreadable part is a
+    status code, never a truncated body") the docstrings claim to prevent. The
+    feed is now opened, and its first batch fetched, before the response is
+    built, so a part that is gone by then is still a status code.
+    """
+    from fhir4ds.serve import bulk_publish
+
+    seed(client, patient("p1"))
+    vanished = _part_folder(publish_dir) / "part-00000777.parquet"
+    assert not vanished.exists()
+
+    # The probe answered (a row was counted) and THEN the part went away.
+    real_part_paths = bulk_publish.part_paths
+    monkeypatch.setattr(
+        bulk_publish, "part_paths", lambda root: [*real_part_paths(root), str(vanished)]
+    )
+    monkeypatch.setattr(bulk_publish, "count_published_rows", lambda parts, _type: 1)
+
+    response = client.get("/bulk-publish/Patient.ndjson")
+
+    assert response.status_code == 422, (response.status_code, response.text)
 
 
 def test_an_unreadable_part_response_discloses_nothing_about_the_store(
@@ -528,7 +573,7 @@ def test_a_multi_line_non_json_resource_does_not_truncate_the_stream(
     import pyarrow.parquet as pq
 
     seed(client, patient("p1"))
-    folder = publish_dir / "resources" / "dt=2026-12-07"
+    folder = _part_folder(publish_dir)
     pq.write_table(
         pa.table(
             {

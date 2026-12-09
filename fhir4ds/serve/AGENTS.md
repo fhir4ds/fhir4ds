@@ -159,7 +159,13 @@ Capabilities live in `fhir4ds/operations/capabilities/`
   footer and the payload column's validity, so an unreadable part is a status
   code instead of a truncated `200`, and its count answers the type's `404` in
   the same pass. `LIMIT 0` does **not** work here — it short-circuits the plan
-  and reads no file at all (REV-65-001). Parts are listed once and that list
+  and reads no file at all (REV-65-001). The stream is then OPENED before the
+  response too (`iter_type_ndjson` fetches its first batch eagerly), which
+  closes the window between the count and the first `fetchmany`; a part that
+  disappears *during* the body is still a truncated `200`, and that is
+  unavoidable while streaming (no in-repo path deletes a part: the store is
+  append-only and the snapshot root is stable, so it needs an external actor;
+  REV-005). Parts are listed once and that list
   feeds the stream. Advertised types go through the same
   `RESOURCE_TYPE_PATTERN` the route enforces (log-and-skip the rest), so the
   manifest never names a URL the route answers `400` for; a type name is
