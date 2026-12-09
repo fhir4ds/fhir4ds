@@ -1,4 +1,8 @@
+<<<<<<<< HEAD:web/website/static/viewing-room-app/assets/jsonMode-CzLtMzA5.js
 import{m as Et}from"./App-TRXNK8Vx.js";/*!-----------------------------------------------------------------------------
+========
+import{m as Et}from"./App-U9c6qm-n.js";/*!-----------------------------------------------------------------------------
+>>>>>>>> c45778ec358 (build(web): rebuild the four stale snapshots on the 2.0.1 core; drop the orphan static-wasm):web/website/static/viewing-room-app/assets/jsonMode-fMysMvSA.js
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Version: 0.52.2(404545bded1df6ffa41ea0af4e8ddb219018c6c1)
  * Released under the MIT license

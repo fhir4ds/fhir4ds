@@ -182,15 +182,14 @@ fhir4ds-mcp = "fhir4ds.mcp.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["fhir4ds"]
-# The dev server's built SPA + bundled DuckDB-WASM (static-cleanroom/,
-# static-wasm/) are LOCAL build artifacts served from a source checkout —
-# they are not package data (0.0.17 shipped none of them). Excluding them
-# keeps the wheel at the established surface (extensions + Python only);
-# without this the wheel grew ~54 MB with a duplicate 36 MB duckdb wasm.
+# The dev server's built SPA + bundled DuckDB-WASM (static-cleanroom/) is a
+# LOCAL build artifact served from a source checkout — it is not package data
+# (0.0.17 shipped none of it). Excluding it keeps the wheel at the established
+# surface (extensions + Python only); without this the wheel grew ~54 MB with a
+# duplicate 36 MB duckdb wasm.
 exclude = [
   "fhir4ds/devserver/static",
   "fhir4ds/devserver/static-cleanroom",
-  "fhir4ds/devserver/static-wasm",
 ]
 
 [tool.hatch.build.targets.sdist]
@@ -205,7 +204,6 @@ include = [
 exclude = [
     "fhir4ds/devserver/static",
     "fhir4ds/devserver/static-cleanroom",
-    "fhir4ds/devserver/static-wasm",
 ]
 
 [tool.hatch.build.hooks.custom]
