@@ -7390,6 +7390,13 @@ class QueryMixin:
                     ),
                 )
                 self.context.add_alias(alias, table_alias=alias, ast_expr=SQLIdentifier(name=alias))
+                # Record the source for the alias, as the sibling hooks do: a navigation on
+                # the element (`N.family` over a list of HumanName) is typed from it. Without
+                # this the where-site wrap bound the alias as a bare table alias and
+                # `N.family` emitted `fhirpath_text(N.resource, …)`, a column that does not
+                # exist (Binder Error: Referenced table "N" not found) where the same line
+                # answered correctly before.
+                self.context._alias_source_asts[alias] = source_expr_node
             where_expr = _demote_audit_struct_to_bool(self.translate(node.where, usage=ExprUsage.BOOLEAN))
             if isinstance(result, SQLSelect):
                 # Combine with existing WHERE
