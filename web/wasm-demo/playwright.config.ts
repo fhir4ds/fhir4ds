@@ -2,6 +2,10 @@ import { defineConfig, devices } from "@playwright/test";
 import path from "path";
 import dotenv from "dotenv";
 
+// Another checkout often holds the default port on a developer machine, and
+// Playwright would then reuse THAT build. `PLAYWRIGHT_PORT=<free port>` moves the run.
+const PORT = process.env.PLAYWRIGHT_PORT ?? "5173";
+
 // Load .env from project root
 dotenv.config({ path: path.resolve(import.meta.dirname, "../../.env") });
 
@@ -17,7 +21,7 @@ export default defineConfig({
     timeout: 30_000,
   },
   use: {
-    baseURL: "http://localhost:5173",
+    baseURL: "http://localhost:" + PORT,
     trace: "on-first-retry",
     screenshot: "only-on-failure",
     launchOptions: {
@@ -31,9 +35,11 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npx vite preview --port 5173",
-    url: "http://localhost:5173",
+    // Build first: `vite preview` only serves an existing dist/, so without this
+    // the suite depended on a dist left over from an earlier build.
+    command: "npm run build && npx vite preview --port " + PORT,
+    url: "http://localhost:" + PORT,
     reuseExistingServer: !process.env.CI,
-    timeout: 60_000,
+    timeout: 300_000,
   },
 });
