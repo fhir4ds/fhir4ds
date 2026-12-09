@@ -1,0 +1,38 @@
+{
+  "name": "medication",
+  "status": "draft",
+  "resource": "Medication",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "id",
+          "type": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEachOrNull": "code.coding",
+          "column": [
+            {
+              "name": "source_code",
+              "path": "code",
+              "type": "string"
+            },
+            {
+              "name": "source_system",
+              "path": "system",
+              "type": "string"
+            },
+            {
+              "name": "coding_index",
+              "path": "%rowIndex",
+              "type": "integer"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

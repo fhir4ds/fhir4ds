@@ -2,20 +2,6 @@
   "name": "drug_exposure_medication_request_source",
   "status": "draft",
   "resource": "MedicationRequest",
-  "constant": [
-    {
-      "name": "rxnorm_uri",
-      "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
-    },
-    {
-      "name": "ndc_uri",
-      "valueString": "http://hl7.org/fhir/sid/ndc"
-    },
-    {
-      "name": "rx_prescription_written",
-      "valueString": "38000177"
-    }
-  ],
   "select": [
     {
       "column": [
@@ -50,11 +36,6 @@
           "type": "dateTime"
         },
         {
-          "name": "drug_type_concept_id",
-          "path": "%rx_prescription_written",
-          "type": "string"
-        },
-        {
           "name": "sig",
           "path": "dosageInstruction.text.first()",
           "type": "string"
@@ -70,11 +51,6 @@
           "type": "integer"
         },
         {
-          "name": "drug_source_value",
-          "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
-          "type": "code"
-        },
-        {
           "name": "visit_occurrence_id",
           "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
           "type": "string"
@@ -85,14 +61,36 @@
           "type": "string"
         },
         {
-          "name": "source_code",
-          "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+          "name": "medication_reference",
+          "path": "medication.ofType(Reference).reference",
           "type": "string"
-        },
+        }
+      ],
+      "select": [
         {
-          "name": "source_system",
-          "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
-          "type": "string"
+          "forEachOrNull": "medication.ofType(CodeableConcept).coding",
+          "column": [
+            {
+              "name": "source_code",
+              "path": "code",
+              "type": "string"
+            },
+            {
+              "name": "source_system",
+              "path": "system",
+              "type": "string"
+            },
+            {
+              "name": "drug_source_value",
+              "path": "code",
+              "type": "code"
+            },
+            {
+              "name": "coding_index",
+              "path": "%rowIndex",
+              "type": "integer"
+            }
+          ]
         }
       ]
     }

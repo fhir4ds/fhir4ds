@@ -78,6 +78,46 @@ Behaviour note: the old projection hashed columns unconditionally, so a
 NULL `visit_occurrence_id` became `hash(NULL) & mask` — a fabricated key.
 The SQLQuery hashes with a NULL guard, so optional foreign keys stay NULL.
 
+- THE VIEWS EXTRACT AND THE QUERIES MAP (2026-12-08): a View reshapes a FHIR
+  resource and nothing else — no `%*_uri` vocabulary constant and no OMOP
+  type concept anywhere in the library. Type concepts live in the Queries
+  (a CASE over the union's `src`, or the literal `32810`); vocabulary is the
+  `vocabulary` CTE every reducing Query carries, and it is the priority
+  REDUCTION's second key, not a per-table `source_system IN (...)` filter —
+  crosswalk membership decides first, so a coding the map resolves wins
+  whatever its system. Codings EXPLODE to one row per code, then reduce to
+  one row per event (`ROW_NUMBER() OVER (PARTITION BY the event key)`), and
+  `medication` resolves a `medication[x]` reference to the code it carries.
+  The `vocabulary` CTE is RENDERED FROM `vocabulary.json` — there is no
+  generator, so the five copies are hand-written and the drift gate is
+  `tests/omop/test_manifest_contract.py::TestVocabularyJsonIsThePriorityTheQueriesUse`,
+  which parses the CTEs back out of the SQL and compares them with the file
+  in order. Change a priority on either side without the other and that test
+  is the one that fails; the reducing set it gates is DERIVED from
+  `manifest.sql_queries` ∩ "the SQL has `QUALIFY ROW_NUMBER`" (`reducing_queries()`),
+  so a new reducing table is gated without editing a list.
+- THE EVENT KEY EXCLUDES THE CODING COLUMNS (2026-12-09): a reducing Query
+  partitions by the resource's own `id`, and an id-less row by the non-coding
+  columns it projects (`COALESCE(id, 'no-id:' || ...)`). The exclusion is not
+  an oversight — one event's own codings ARE what has to group together, and
+  they differ in exactly those columns. The boundary that follows is
+  DOCUMENTED AND ACCEPTED rather than hidden: two resources without an `id`
+  that differ ONLY in their codings are indistinguishable to the key, so they
+  reduce to ONE row carrying the priority winner's concept id and the other
+  coding's concept is lost (multiplicity included). FHIR requires `id`
+  (1..1), so valid FHIR cannot reach it; it is reachable only through a
+  non-strict load into the resources table. Do not "fix" it by inventing an
+  event ordinal: a `rowid` or `row_number()` over a source is not stable
+  across the ViewDefinition/Query boundary (the Views have already exploded
+  the codings and dropped the source row), so it would fabricate an identity
+  rather than recover one. Pinned by
+  `tests/omop/test_reduction_invariants.py::TestIdlessEventsAreNotCollapsed::test_two_idless_events_differing_only_in_their_codings_reduce_to_one_row`.
+  Both web apps build their OMOP samples from THIS shipped library
+  (`web/cql-cleanroom/scripts/build_omop_example.py`,
+  `web/viewing-room/scripts/build_omop_compose_samples.py`), never from a
+  divergent copy: a divergence layer in those generators means the browser
+  runs a mapping the wheel does not ship. Do not reintroduce one.
+
 ## Known Fragile Areas
 
 - ROOT-JOIN RIGHT/FULL OVER A SHARED SOURCE TABLE (2026-11-12, v0.0.23 D5

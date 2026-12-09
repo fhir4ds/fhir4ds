@@ -1622,14 +1622,15 @@ test.describe("Composition canvas — viewing room", () => {
     await page.goto("/?data=local&sample=omop-person-sqlquery");
     await expect(page.getByTestId("version-badge")).toBeVisible({ timeout: 180_000 });
     await expect(page.getByTestId("compose-editor")).toBeVisible({ timeout: 30_000 });
-    // Tabs: the View that reshapes the sample, the shared `concept_map` View (the ConceptMap resource the app
-    // stages, read through a View), and the two Queries — in the document's own order. There is no dataset
-    // ConceptMap View any more: the map is the terminology server's translation of this data.
+    // Tabs in the document's own order, which is the SQL's own read order: the Query's `map` CTE reads
+    // `omop.omop_conceptmap` FIRST (the deduplicated lookup, review REV-002), so the map's two nodes come
+    // before the View that reshapes the sample. There is no dataset ConceptMap View any more: the map is
+    // the terminology server's translation of this data.
     const tabs = page.getByTestId("compose-tabs").locator('[role="tab"]');
     await expect(tabs).toHaveText([
-      "View person_source",
       "View concept_map",
       "Query athena_concept_map",
+      "View person_source",
       "Query person_omop",
     ]);
     await expect(page.getByTestId("vd-editor")).toHaveCount(0);
@@ -1640,8 +1641,8 @@ test.describe("Composition canvas — viewing room", () => {
     expect(sql).toContain('"athena_concept_map"');
     expect(sql).not.toMatch(/omop\s*\./);
     // The concept map is a QUERY, and the dependencies show as badges.
-    await expect(badgeLabels(page)).toHaveText(["person_source", "athena_concept_map"]);
-    await expect(page.getByTestId("compose-dep-badge").nth(1)).toHaveAttribute("aria-label", "Query athena_concept_map");
+    await expect(badgeLabels(page)).toHaveText(["athena_concept_map", "person_source"]);
+    await expect(page.getByTestId("compose-dep-badge").nth(0)).toHaveAttribute("aria-label", "Query athena_concept_map");
     // Same rows as before (the gallery's pin): 8, with the integer person_id — and the gender concept ids
     // come from the resolved map (male 8507 / female 8532), which is what the anchors are for.
     await expect(runText(page)).toHaveText(/^Query person_omop · 8 rows · ran [\d.]+ s$/, { timeout: ROW_TIMEOUT });
@@ -1853,9 +1854,16 @@ const DRUG_VIEWS = [
 ];
 /** The entry Query's dependencies, in the bar's order (its six Views and the concept-map Query). */
 const DRUG_DEPENDENCIES = [...DRUG_VIEWS.filter((l) => l !== "concept_map"), "athena_concept_map"];
+/**
+ * The strip's order is the SAMPLE's order, and the sample is generated from the shipped library: the pair
+ * that builds the map comes first (`concept_map` flattens the crosswalk, `athena_concept_map` reads it),
+ * then the five drug Views, then the shared `medication` View the UNION resolves medication references
+ * through, then the entry Query. Nine tabs either way.
+ */
 const DRUG_TABS = [
-  ...DRUG_VIEWS.map((v) => `View ${v}`),
+  "View concept_map",
   "Query athena_concept_map",
+  ...DRUG_VIEWS.filter((l) => l !== "concept_map").map((v) => `View ${v}`),
 ];
 
 async function openDrugs(page: Page): Promise<void> {

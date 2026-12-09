@@ -145,10 +145,12 @@ describe("the committed OMOP example", () => {
     expect(node.sql).not.toContain("read_parquet");
     expect(node.sql).not.toContain("https://");
     expect(node.sql).not.toContain("dataset_conceptmap");
-    // The vocabulary names come from the View's own rule plus the server's vocabulary map, as they always did.
-    expect(node.sql).toContain("THEN 'SNOMED'");
-    expect(node.sql).toContain("THEN 'RxNorm'");
-    // …and the FHIR-vocabulary anchors ride it, because no Athena source-code map can express them.
+    // The map names NO vocabulary: the priority lives in the library's `vocabulary.json` and the
+    // shipped Query's `vocabulary` CTE, not in anything this app builds at runtime.
+    expect(node.sql).not.toContain("THEN 'SNOMED'");
+    expect(node.sql).not.toContain("THEN 'RxNorm'");
+    expect(node.sql).not.toContain("vocabulary_id");
+    // …and the FHIR-vocabulary anchors still ride it, because no Athena source-code map can express them.
     for (const code of ["8507", "8532", "9202", "38000245", "43542353"]) expect(node.sql).toContain(code);
   });
 

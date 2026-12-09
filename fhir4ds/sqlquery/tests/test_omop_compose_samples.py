@@ -65,10 +65,11 @@ TARGETS: Dict[str, Tuple[str, int, str]] = {
 
 
 def _generator():
-    """The Cleanroom generator, imported: ONE implementation of the demo's query adjustments.
+    """The Cleanroom generator, imported: ONE implementation of the demo's composition.
 
-    The samples' SQL is that generator's own (`demo_query_sql` + the label rewrite), so a second copy of the
-    rules here could drift from what the browser runs — which is what this module exists to prevent.
+    The samples' SQL is the wheel's Library SQL with that generator's label rewrite — the generator no
+    longer adjusts the mapping, so a second copy of the rules here would have nothing to drift from, and
+    the artifact comparison below is what keeps the two apps identical.
     """
     import importlib.util
 
@@ -242,7 +243,7 @@ def test_the_composition_answers_the_pinned_rows_and_populates_concept_ids(slug:
     # The Query is the Library's SQL with the demo's own adjustments (a type concept the Views gave up, and
     # the drug side's `medication` lookup) and ONLY the view references rewritten (omop.<name> -> "<name>"),
     # including the map's own (`omop.omop_conceptmap` -> `"athena_concept_map"`).
-    library_sql = _generator().demo_query_sql(table, library_sql)
+    library_sql = library_sql  # the wheel's own SQL: the mapping is not adjusted any more
     rewritten = _QUALIFIED.sub(
         lambda m: f'"{SERVER_TABLE if m.group(1) == MANIFEST_MAP_TABLE else m.group(1)}"', library_sql
     )
@@ -273,7 +274,8 @@ PRIMARY_CONCEPT_COLUMN = {
 }
 # Constants the map Query hardcodes (gender, encounter class, condition category). A value from this set
 # proves the anchors ran, NOT that the server's translations reached the answer.
-_ANCHOR_ROW = re.compile(r"\(\s*'[^']*'\s*,\s*'[^']*'\s*,\s*'[^']*'\s*,\s*'(\d+)'\s*\)")
+# The anchors CTE is `(source_system, concept_code, concept_id)` — no vocabulary column (review REV-006).
+_ANCHOR_ROW = re.compile(r"\(\s*'[^']*'\s*,\s*'[^']*'\s*,\s*'(\d+)'\s*\)")
 # Type/status columns come from the View's own constants; they are checked for presence, not for a
 # translation (they are never asked of the server). Never widen this carve-out without the same evidence.
 CONSTANT_CONCEPT_COLUMNS = ("condition_status_concept_id", "visit_type_concept_id", "drug_type_concept_id")
