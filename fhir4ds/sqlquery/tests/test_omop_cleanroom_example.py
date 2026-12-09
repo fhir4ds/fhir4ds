@@ -345,7 +345,7 @@ def test_the_example_s_sql_is_the_wheel_source_s_own():
     label_by_table, _ = generator.node_labels(manifest)
     nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
     for table, library_file in manifest["sql_queries"].items():
-        library_sql = generator.demo_query_sql(table, _library_sql(library_file))
+        library_sql = _library_sql(library_file)
         labelled = QUALIFIED.sub(lambda m: f'"{label_by_table[m.group(1)]}"', library_sql)
         assert labelled == nodes[table]["sql"], table
 

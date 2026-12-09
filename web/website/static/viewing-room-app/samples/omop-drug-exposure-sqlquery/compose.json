@@ -5,492 +5,6 @@
   "nodes": [
     {
       "kind": "view",
-      "label": "drug_exposure__medication_request",
-      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_request",
-      "viewDefinition": {
-        "name": "drug_exposure_medication_request_source",
-        "status": "draft",
-        "resource": "MedicationRequest",
-        "select": [
-          {
-            "column": [
-              {
-                "name": "drug_exposure_id",
-                "path": "id",
-                "type": "id"
-              },
-              {
-                "name": "person_id",
-                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "drug_exposure_start_date",
-                "path": "authoredOn.substring(0, 10)",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_start_datetime",
-                "path": "authoredOn",
-                "type": "dateTime"
-              },
-              {
-                "name": "drug_exposure_end_date",
-                "path": "iif(dosageInstruction.timing.boundsPeriod.end.exists(), dosageInstruction.timing.boundsPeriod.end.substring(0, 10), iif(dosageInstruction[0].asNeededBoolean.exists(), authoredOn.substring(0, 10), authoredOn.substring(0, 10)))",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_end_datetime",
-                "path": "authoredOn",
-                "type": "dateTime"
-              },
-              {
-                "name": "sig",
-                "path": "dosageInstruction.text.first()",
-                "type": "string"
-              },
-              {
-                "name": "quantity_num",
-                "path": "dispenseRequest.quantity.value",
-                "type": "decimal"
-              },
-              {
-                "name": "days_supply",
-                "path": "dispenseRequest.expectedSupplyDays",
-                "type": "integer"
-              },
-              {
-                "name": "drug_source_value",
-                "path": "medication.ofType(CodeableConcept).coding.code.first()",
-                "type": "code"
-              },
-              {
-                "name": "visit_occurrence_id",
-                "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "src",
-                "path": "'MedicationRequest'",
-                "type": "string"
-              },
-              {
-                "name": "source_code",
-                "path": "medication.ofType(CodeableConcept).coding.code.first()",
-                "type": "string"
-              },
-              {
-                "name": "source_system",
-                "path": "medication.ofType(CodeableConcept).coding.system.first()",
-                "type": "string"
-              },
-              {
-                "name": "medication_reference",
-                "path": "medication.ofType(Reference).reference",
-                "type": "string"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "kind": "view",
-      "label": "drug_exposure__medication_statement",
-      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_statement",
-      "viewDefinition": {
-        "name": "drug_exposure_medication_statement_source",
-        "status": "draft",
-        "resource": "MedicationStatement",
-        "select": [
-          {
-            "column": [
-              {
-                "name": "drug_exposure_id",
-                "path": "id",
-                "type": "id"
-              },
-              {
-                "name": "person_id",
-                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "drug_exposure_start_date",
-                "path": "iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime).substring(0, 10), effective.ofType(Period).start.substring(0, 10))",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_start_datetime",
-                "path": "iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime), effective.ofType(Period).start)",
-                "type": "dateTime"
-              },
-              {
-                "name": "drug_exposure_end_date",
-                "path": "iif(effective.ofType(Period).end.exists(), effective.ofType(Period).end.substring(0, 10), iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime).substring(0, 10), null))",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_end_datetime",
-                "path": "iif(effective.ofType(Period).end.exists(), effective.ofType(Period).end, effective.ofType(dateTime))",
-                "type": "dateTime"
-              },
-              {
-                "name": "sig",
-                "path": "iif(dosage[0].text.exists(), dosage[0].text, null)",
-                "type": "string"
-              },
-              {
-                "name": "quantity_num",
-                "path": "dosage[0].doseAndRate[0].doseQuantity.value",
-                "type": "decimal"
-              },
-              {
-                "name": "days_supply",
-                "path": "iif(0 = 1, 0, null)",
-                "type": "integer"
-              },
-              {
-                "name": "drug_source_value",
-                "path": "medication.ofType(CodeableConcept).coding.code.first()",
-                "type": "code"
-              },
-              {
-                "name": "visit_occurrence_id",
-                "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "src",
-                "path": "'MedicationStatement'",
-                "type": "string"
-              },
-              {
-                "name": "source_code",
-                "path": "medication.ofType(CodeableConcept).coding.code.first()",
-                "type": "string"
-              },
-              {
-                "name": "source_system",
-                "path": "medication.ofType(CodeableConcept).coding.system.first()",
-                "type": "string"
-              },
-              {
-                "name": "medication_reference",
-                "path": "medication.ofType(Reference).reference",
-                "type": "string"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "kind": "view",
-      "label": "drug_exposure__medication_administration",
-      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_administration",
-      "viewDefinition": {
-        "name": "drug_exposure_medication_administration_source",
-        "status": "draft",
-        "resource": "MedicationAdministration",
-        "select": [
-          {
-            "column": [
-              {
-                "name": "drug_exposure_id",
-                "path": "id",
-                "type": "id"
-              },
-              {
-                "name": "person_id",
-                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "drug_exposure_start_date",
-                "path": "effectiveDateTime.substring(0, 10)",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_start_datetime",
-                "path": "effectiveDateTime",
-                "type": "dateTime"
-              },
-              {
-                "name": "drug_exposure_end_date",
-                "path": "effectiveDateTime.substring(0, 10)",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_end_datetime",
-                "path": "effectiveDateTime",
-                "type": "dateTime"
-              },
-              {
-                "name": "sig",
-                "path": "iif(dosage[0].text.exists(), dosage[0].text, iif(dosageText.exists(), dosageText, iif(dosageInstruction[0].text.exists(), dosageInstruction[0].text, null)))",
-                "type": "string"
-              },
-              {
-                "name": "quantity_num",
-                "path": "dosage.dose.value",
-                "type": "decimal"
-              },
-              {
-                "name": "days_supply",
-                "path": "iif(0 = 1, 0, null)",
-                "type": "integer"
-              },
-              {
-                "name": "drug_source_value",
-                "path": "medication.ofType(CodeableConcept).coding.code.first()",
-                "type": "code"
-              },
-              {
-                "name": "visit_occurrence_id",
-                "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "src",
-                "path": "'MedicationAdministration'",
-                "type": "string"
-              },
-              {
-                "name": "source_code",
-                "path": "medication.ofType(CodeableConcept).coding.code.first()",
-                "type": "string"
-              },
-              {
-                "name": "source_system",
-                "path": "medication.ofType(CodeableConcept).coding.system.first()",
-                "type": "string"
-              },
-              {
-                "name": "medication_reference",
-                "path": "medication.ofType(Reference).reference",
-                "type": "string"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "kind": "view",
-      "label": "drug_exposure__medication_dispense",
-      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_dispense",
-      "viewDefinition": {
-        "name": "drug_exposure_medication_dispense_source",
-        "status": "draft",
-        "resource": "MedicationDispense",
-        "select": [
-          {
-            "column": [
-              {
-                "name": "drug_exposure_id",
-                "path": "id",
-                "type": "id"
-              },
-              {
-                "name": "person_id",
-                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "drug_exposure_start_date",
-                "path": "iif(whenHandedOver.exists(), whenHandedOver.substring(0, 10), whenPrepared.substring(0, 10))",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_start_datetime",
-                "path": "iif(whenHandedOver.exists(), whenHandedOver, whenPrepared)",
-                "type": "dateTime"
-              },
-              {
-                "name": "drug_exposure_end_date",
-                "path": "iif(whenHandedOver.exists(), whenHandedOver.substring(0, 10), whenPrepared.substring(0, 10))",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_end_datetime",
-                "path": "iif(whenHandedOver.exists(), whenHandedOver, whenPrepared)",
-                "type": "dateTime"
-              },
-              {
-                "name": "sig",
-                "path": "dosageInstruction.text.first()",
-                "type": "string"
-              },
-              {
-                "name": "quantity_num",
-                "path": "quantity.value",
-                "type": "decimal"
-              },
-              {
-                "name": "days_supply",
-                "path": "daysSupply.value",
-                "type": "integer"
-              },
-              {
-                "name": "drug_source_value",
-                "path": "medication.ofType(CodeableConcept).coding.code.first()",
-                "type": "code"
-              },
-              {
-                "name": "visit_occurrence_id",
-                "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "src",
-                "path": "'MedicationDispense'",
-                "type": "string"
-              },
-              {
-                "name": "source_code",
-                "path": "medication.ofType(CodeableConcept).coding.code.first()",
-                "type": "string"
-              },
-              {
-                "name": "source_system",
-                "path": "medication.ofType(CodeableConcept).coding.system.first()",
-                "type": "string"
-              },
-              {
-                "name": "medication_reference",
-                "path": "medication.ofType(Reference).reference",
-                "type": "string"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "kind": "view",
-      "label": "drug_exposure__immunization",
-      "resource": "https://example.org/ViewDefinition/drug_exposure__immunization",
-      "viewDefinition": {
-        "name": "drug_exposure_immunization_source",
-        "status": "draft",
-        "resource": "Immunization",
-        "select": [
-          {
-            "column": [
-              {
-                "name": "drug_exposure_id",
-                "path": "id",
-                "type": "id"
-              },
-              {
-                "name": "person_id",
-                "path": "patient.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "drug_exposure_start_date",
-                "path": "occurrenceDateTime.substring(0, 10)",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_start_datetime",
-                "path": "occurrenceDateTime",
-                "type": "dateTime"
-              },
-              {
-                "name": "drug_exposure_end_date",
-                "path": "occurrenceDateTime.substring(0, 10)",
-                "type": "date"
-              },
-              {
-                "name": "drug_exposure_end_datetime",
-                "path": "occurrenceDateTime",
-                "type": "dateTime"
-              },
-              {
-                "name": "sig",
-                "path": "iif(dosage[0].text.exists(), dosage[0].text, null)",
-                "type": "string"
-              },
-              {
-                "name": "quantity_num",
-                "path": "doseQuantity.value",
-                "type": "decimal"
-              },
-              {
-                "name": "days_supply",
-                "path": "iif(0 = 1, 0, null)",
-                "type": "integer"
-              },
-              {
-                "name": "drug_source_value",
-                "path": "vaccineCode.coding.code.first()",
-                "type": "code"
-              },
-              {
-                "name": "visit_occurrence_id",
-                "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
-                "type": "string"
-              },
-              {
-                "name": "src",
-                "path": "'Immunization'",
-                "type": "string"
-              },
-              {
-                "name": "source_code",
-                "path": "vaccineCode.coding.code.first()",
-                "type": "string"
-              },
-              {
-                "name": "source_system",
-                "path": "vaccineCode.coding.system.first()",
-                "type": "string"
-              },
-              {
-                "name": "medication_reference",
-                "path": "iif(0 = 1, '', null)",
-                "type": "string"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "kind": "view",
-      "label": "medication",
-      "resource": "https://example.org/ViewDefinition/medication",
-      "viewDefinition": {
-        "name": "medication",
-        "status": "draft",
-        "resource": "Medication",
-        "select": [
-          {
-            "column": [
-              {
-                "name": "id",
-                "path": "id",
-                "type": "id"
-              },
-              {
-                "name": "source_code",
-                "path": "code.coding.code.first()",
-                "type": "string"
-              },
-              {
-                "name": "source_system",
-                "path": "code.coding.system.first()",
-                "type": "string"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "kind": "view",
       "label": "concept_map",
       "resource": "https://example.org/ViewDefinition/concept_map",
       "viewDefinition": {
@@ -554,18 +68,576 @@
       ]
     },
     {
+      "kind": "view",
+      "label": "drug_exposure__medication_request",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_request",
+      "viewDefinition": {
+        "name": "drug_exposure_medication_request_source",
+        "status": "draft",
+        "resource": "MedicationRequest",
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "authoredOn.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "authoredOn",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "iif(dosageInstruction.timing.boundsPeriod.end.exists(), dosageInstruction.timing.boundsPeriod.end.substring(0, 10), iif(dosageInstruction[0].asNeededBoolean.exists(), authoredOn.substring(0, 10), authoredOn.substring(0, 10)))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "authoredOn",
+                "type": "dateTime"
+              },
+              {
+                "name": "sig",
+                "path": "dosageInstruction.text.first()",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "dispenseRequest.quantity.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "dispenseRequest.expectedSupplyDays",
+                "type": "integer"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'MedicationRequest'",
+                "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "medication.ofType(Reference).reference",
+                "type": "string"
+              }
+            ],
+            "select": [
+              {
+                "forEachOrNull": "medication.ofType(CodeableConcept).coding",
+                "column": [
+                  {
+                    "name": "source_code",
+                    "path": "code",
+                    "type": "string"
+                  },
+                  {
+                    "name": "source_system",
+                    "path": "system",
+                    "type": "string"
+                  },
+                  {
+                    "name": "drug_source_value",
+                    "path": "code",
+                    "type": "code"
+                  },
+                  {
+                    "name": "coding_index",
+                    "path": "%rowIndex",
+                    "type": "integer"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "drug_exposure__medication_statement",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_statement",
+      "viewDefinition": {
+        "name": "drug_exposure_medication_statement_source",
+        "status": "draft",
+        "resource": "MedicationStatement",
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime).substring(0, 10), effective.ofType(Period).start.substring(0, 10))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime), effective.ofType(Period).start)",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "iif(effective.ofType(Period).end.exists(), effective.ofType(Period).end.substring(0, 10), iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime).substring(0, 10), null))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "iif(effective.ofType(Period).end.exists(), effective.ofType(Period).end, effective.ofType(dateTime))",
+                "type": "dateTime"
+              },
+              {
+                "name": "sig",
+                "path": "iif(dosage[0].text.exists(), dosage[0].text, null)",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "dosage[0].doseAndRate[0].doseQuantity.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "iif(0 = 1, 0, null)",
+                "type": "integer"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'MedicationStatement'",
+                "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "medication.ofType(Reference).reference",
+                "type": "string"
+              }
+            ],
+            "select": [
+              {
+                "forEachOrNull": "medication.ofType(CodeableConcept).coding",
+                "column": [
+                  {
+                    "name": "source_code",
+                    "path": "code",
+                    "type": "string"
+                  },
+                  {
+                    "name": "source_system",
+                    "path": "system",
+                    "type": "string"
+                  },
+                  {
+                    "name": "drug_source_value",
+                    "path": "code",
+                    "type": "code"
+                  },
+                  {
+                    "name": "coding_index",
+                    "path": "%rowIndex",
+                    "type": "integer"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "drug_exposure__medication_administration",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_administration",
+      "viewDefinition": {
+        "name": "drug_exposure_medication_administration_source",
+        "status": "draft",
+        "resource": "MedicationAdministration",
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "effectiveDateTime.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "effectiveDateTime",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "effectiveDateTime.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "effectiveDateTime",
+                "type": "dateTime"
+              },
+              {
+                "name": "sig",
+                "path": "iif(dosage[0].text.exists(), dosage[0].text, iif(dosageText.exists(), dosageText, iif(dosageInstruction[0].text.exists(), dosageInstruction[0].text, null)))",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "dosage.dose.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "iif(0 = 1, 0, null)",
+                "type": "integer"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'MedicationAdministration'",
+                "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "medication.ofType(Reference).reference",
+                "type": "string"
+              }
+            ],
+            "select": [
+              {
+                "forEachOrNull": "medication.ofType(CodeableConcept).coding",
+                "column": [
+                  {
+                    "name": "source_code",
+                    "path": "code",
+                    "type": "string"
+                  },
+                  {
+                    "name": "source_system",
+                    "path": "system",
+                    "type": "string"
+                  },
+                  {
+                    "name": "drug_source_value",
+                    "path": "code",
+                    "type": "code"
+                  },
+                  {
+                    "name": "coding_index",
+                    "path": "%rowIndex",
+                    "type": "integer"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "drug_exposure__medication_dispense",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__medication_dispense",
+      "viewDefinition": {
+        "name": "drug_exposure_medication_dispense_source",
+        "status": "draft",
+        "resource": "MedicationDispense",
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "iif(whenHandedOver.exists(), whenHandedOver.substring(0, 10), whenPrepared.substring(0, 10))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "iif(whenHandedOver.exists(), whenHandedOver, whenPrepared)",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "iif(whenHandedOver.exists(), whenHandedOver.substring(0, 10), whenPrepared.substring(0, 10))",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "iif(whenHandedOver.exists(), whenHandedOver, whenPrepared)",
+                "type": "dateTime"
+              },
+              {
+                "name": "sig",
+                "path": "dosageInstruction.text.first()",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "quantity.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "daysSupply.value",
+                "type": "integer"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'MedicationDispense'",
+                "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "medication.ofType(Reference).reference",
+                "type": "string"
+              }
+            ],
+            "select": [
+              {
+                "forEachOrNull": "medication.ofType(CodeableConcept).coding",
+                "column": [
+                  {
+                    "name": "source_code",
+                    "path": "code",
+                    "type": "string"
+                  },
+                  {
+                    "name": "source_system",
+                    "path": "system",
+                    "type": "string"
+                  },
+                  {
+                    "name": "drug_source_value",
+                    "path": "code",
+                    "type": "code"
+                  },
+                  {
+                    "name": "coding_index",
+                    "path": "%rowIndex",
+                    "type": "integer"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "drug_exposure__immunization",
+      "resource": "https://example.org/ViewDefinition/drug_exposure__immunization",
+      "viewDefinition": {
+        "name": "drug_exposure_immunization_source",
+        "status": "draft",
+        "resource": "Immunization",
+        "select": [
+          {
+            "column": [
+              {
+                "name": "drug_exposure_id",
+                "path": "id",
+                "type": "id"
+              },
+              {
+                "name": "person_id",
+                "path": "patient.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "drug_exposure_start_date",
+                "path": "occurrenceDateTime.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_start_datetime",
+                "path": "occurrenceDateTime",
+                "type": "dateTime"
+              },
+              {
+                "name": "drug_exposure_end_date",
+                "path": "occurrenceDateTime.substring(0, 10)",
+                "type": "date"
+              },
+              {
+                "name": "drug_exposure_end_datetime",
+                "path": "occurrenceDateTime",
+                "type": "dateTime"
+              },
+              {
+                "name": "sig",
+                "path": "iif(dosage[0].text.exists(), dosage[0].text, null)",
+                "type": "string"
+              },
+              {
+                "name": "quantity_num",
+                "path": "doseQuantity.value",
+                "type": "decimal"
+              },
+              {
+                "name": "days_supply",
+                "path": "iif(0 = 1, 0, null)",
+                "type": "integer"
+              },
+              {
+                "name": "visit_occurrence_id",
+                "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
+                "type": "string"
+              },
+              {
+                "name": "src",
+                "path": "'Immunization'",
+                "type": "string"
+              },
+              {
+                "name": "medication_reference",
+                "path": "medication.ofType(Reference).reference",
+                "type": "string"
+              }
+            ],
+            "select": [
+              {
+                "forEachOrNull": "vaccineCode.coding",
+                "column": [
+                  {
+                    "name": "source_code",
+                    "path": "code",
+                    "type": "string"
+                  },
+                  {
+                    "name": "source_system",
+                    "path": "system",
+                    "type": "string"
+                  },
+                  {
+                    "name": "drug_source_value",
+                    "path": "code",
+                    "type": "code"
+                  },
+                  {
+                    "name": "coding_index",
+                    "path": "%rowIndex",
+                    "type": "integer"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "view",
+      "label": "medication",
+      "resource": "https://example.org/ViewDefinition/medication",
+      "viewDefinition": {
+        "name": "medication",
+        "status": "draft",
+        "resource": "Medication",
+        "select": [
+          {
+            "column": [
+              {
+                "name": "id",
+                "path": "id",
+                "type": "id"
+              }
+            ],
+            "select": [
+              {
+                "forEachOrNull": "code.coding",
+                "column": [
+                  {
+                    "name": "source_code",
+                    "path": "code",
+                    "type": "string"
+                  },
+                  {
+                    "name": "source_system",
+                    "path": "system",
+                    "type": "string"
+                  },
+                  {
+                    "name": "coding_index",
+                    "path": "%rowIndex",
+                    "type": "integer"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "kind": "query",
       "label": "drug_exposure_omop",
       "resource": "https://example.org/SQLQuery/drug_exposure_omop",
-      "sql": "WITH source AS (\n    SELECT * FROM \"drug_exposure__medication_request\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_statement\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_administration\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_dispense\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__immunization\"\n)\nSELECT\n    CASE WHEN u.\"drug_exposure_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"drug_exposure_id\") & 9223372036854775807 AS BIGINT) END AS \"drug_exposure_id\",\n    CASE WHEN u.\"person_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"person_id\") & 9223372036854775807 AS BIGINT) END AS \"person_id\",\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0) AS \"drug_concept_id\",\n    u.\"drug_exposure_start_date\",\n    u.\"drug_exposure_start_datetime\",\n    u.\"drug_exposure_end_date\",\n    u.\"drug_exposure_end_datetime\",\n    CASE u.\"src\"\n        WHEN 'MedicationRequest' THEN 38000177\n        WHEN 'MedicationStatement' THEN 38000175\n        WHEN 'MedicationAdministration' THEN 38000180\n        WHEN 'MedicationDispense' THEN 38000175\n        WHEN 'Immunization' THEN 38000180\n        ELSE 0\n    END AS \"drug_type_concept_id\",\n    u.\"sig\",\n    u.\"quantity_num\",\n    u.\"days_supply\",\n    u.\"drug_source_value\",\n    CASE WHEN u.\"visit_occurrence_id\" IS NULL THEN NULL ELSE CAST(hash(u.\"visit_occurrence_id\") & 9223372036854775807 AS BIGINT) END AS \"visit_occurrence_id\",\n    u.\"src\"\nFROM source AS u\nLEFT JOIN \"medication\" AS m\n       ON m.id = list_last(string_split(u.medication_reference, '/'))\nLEFT JOIN \"athena_concept_map\" AS cm\n       ON COALESCE(u.source_code, m.source_code) = cm.concept_code\n      AND COALESCE(u.source_system, m.source_system) = cm.source_system\n",
+      "sql": "-- OMOP drug_exposure: the five medication resources as one table, reduced to one row per event.\n-- one row per event: a coding that RESOLVES wins, then vocabulary priority (card 2.1)\nWITH\nmap AS (\n    -- one row per (system, code): the map is a LOOKUP, and a second row would fan the event out\n    SELECT\n        source_system,\n        concept_code,\n        MIN(TRY_CAST(concept_id AS BIGINT)) AS concept_id\n    FROM \"athena_concept_map\"\n    GROUP BY source_system, concept_code\n),\nvocabulary AS (\n    SELECT * FROM (VALUES\n        ('LOINC', 'http://loinc.org', 1),\n        ('SNOMED', 'http://snomed.info/sct', 1),\n        ('RxNorm', 'http://www.nlm.nih.gov/research/umls/rxnorm', 1),\n        ('ICD10CM', 'http://hl7.org/fhir/sid/icd-10-cm', 2),\n        ('ICD10', 'http://hl7.org/fhir/sid/icd-10', 2),\n        ('CPT4', 'http://www.ama-assn.org/go/cpt', 2),\n        ('HCPCS', 'urn:oid:2.16.840.1.113883.6.14', 2),\n        ('NDC', 'http://hl7.org/fhir/sid/ndc', 3)\n    ) AS v(vocabulary_id, source_system, priority)\n),\nsource AS (\n    SELECT * FROM \"drug_exposure__medication_request\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_statement\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_administration\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__medication_dispense\"\nUNION ALL\n    SELECT * FROM \"drug_exposure__immunization\"\n),\njoined AS (\n    SELECT\n        u.*,\n        m.concept_id AS concept_id,\n        md.source_code AS reference_code,\n        md.source_system AS reference_system,\n        v.priority   AS vocabulary_priority\n    FROM source AS u\n    -- a drug may POINT AT a Medication instead of carrying its code (medication[x] is a choice), so\n    -- the code is COALESCEd with the one the `medication` View resolves the reference to\n    LEFT JOIN \"medication\" AS md\n           ON md.id = list_last(string_split(u.medication_reference, '/'))\n    LEFT JOIN map AS m\n           ON m.concept_code = COALESCE(u.source_code, md.source_code)\n          AND m.source_system = COALESCE(u.source_system, md.source_system)\n    LEFT JOIN vocabulary AS v\n           ON v.source_system = u.source_system\n),\nwinner AS (\n    SELECT * FROM joined\n    QUALIFY ROW_NUMBER() OVER (\n        PARTITION BY src, drug_exposure_id\n        ORDER BY\n            -- 1. a coding the map resolves (a present concept beats a higher priority)\n            CASE WHEN concept_id IS NULL OR concept_id = 0 THEN 1 ELSE 0 END,\n            -- 2. the vocabulary's priority (vocabulary.json)\n            vocabulary_priority NULLS LAST,\n            -- 3. a stable tie-break: the system's name, then the coding's own index\n            source_system NULLS LAST,\n            coding_index NULLS LAST\n    ) = 1\n)\nSELECT\n    CASE WHEN w.\"drug_exposure_id\" IS NULL THEN NULL ELSE CAST(hash(w.\"drug_exposure_id\") & 9223372036854775807 AS BIGINT) END AS \"drug_exposure_id\",\n    CASE WHEN w.\"person_id\" IS NULL THEN NULL ELSE CAST(hash(w.\"person_id\") & 9223372036854775807 AS BIGINT) END AS \"person_id\",\n    COALESCE(w.concept_id, 0) AS \"drug_concept_id\",\n    w.\"drug_exposure_start_date\",\n    w.\"drug_exposure_start_datetime\",\n    w.\"drug_exposure_end_date\",\n    w.\"drug_exposure_end_datetime\",\n    CASE w.\"src\"\n        WHEN 'MedicationRequest' THEN 38000177\n        WHEN 'MedicationStatement' THEN 38000175\n        WHEN 'MedicationAdministration' THEN 38000180\n        WHEN 'MedicationDispense' THEN 38000175\n        WHEN 'Immunization' THEN 38000180\n        ELSE 0\n    END AS \"drug_type_concept_id\",\n    w.\"sig\",\n    w.\"quantity_num\",\n    w.\"days_supply\",\n    -- the winning coding's code: the inline one when the resource carries it, else the one the\n    -- medication reference resolved to (§2.1.5)\n    COALESCE(w.\"drug_source_value\", w.reference_code) AS \"drug_source_value\",\n    CASE WHEN w.\"visit_occurrence_id\" IS NULL THEN NULL ELSE CAST(hash(w.\"visit_occurrence_id\") & 9223372036854775807 AS BIGINT) END AS \"visit_occurrence_id\",\n    w.\"src\"\nFROM winner AS w\n",
       "dependsOn": [
+        "athena_concept_map",
         "drug_exposure__medication_request",
         "drug_exposure__medication_statement",
         "drug_exposure__medication_administration",
         "drug_exposure__medication_dispense",
         "drug_exposure__immunization",
-        "medication",
-        "athena_concept_map"
+        "medication"
       ]
     }
   ],

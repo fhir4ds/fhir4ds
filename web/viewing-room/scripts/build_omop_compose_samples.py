@@ -25,10 +25,11 @@ into the same ``resources`` table every other resource lives in. There is no Par
 ``read_parquet``, no URL, no session table and no dataset ConceptMap supplement: the map is derived from
 the loaded resources, so a sample needs no ConceptMap of its own.
 
-The Views carry no vocabulary (owner, 2026-12-07): they are the Cleanroom generator's own
-(``omop.demo_view``) — ``source_code``/``source_system`` are each resource's FIRST coding — and the Query
-bodies are its own too (``omop.demo_query_sql``), so a ``*_type_concept_id`` is the Query's constant and
-the drug side reads a referenced ``Medication`` through the ``medication`` View.
+The mapping is the WHEEL's, verbatim (owner, 2026-12-09): every View node is
+``fhir4ds/viewdef/resources/omop/<stem>.json`` byte for byte and every Query body is the Library's SQL
+with only the node labels rewritten, so this app cannot demonstrate a mapping the package does not ship.
+The rig that used to rewrite them is gone with the divergence it existed for: the shipped Views carry
+no constant, explode their codings, and name the ``medication`` reference themselves.
 
 The concept-map Query BODY is not written here: it is
 ``web/cql-cleanroom/scripts/build_omop_example.py``'s ``conceptmap_query_sql``,
@@ -169,8 +170,8 @@ def _tables() -> dict[str, str]:
 
 
 def _view_json(stem: str) -> dict:
-    """The DEMO's ViewDefinition for a stem: the wheel's shape minus every vocabulary fact (see the
-    Cleanroom generator's docstring — the two apps ship the same Views or they ship different answers)."""
+    """The ViewDefinition for a stem: the wheel's own, VERBATIM (see the Cleanroom generator's docstring —
+    the two apps ship the same Views or they ship different answers), or the runtime map's."""
     return omop.demo_view(stem)
 
 
@@ -192,7 +193,7 @@ def _read_tables(sql: str, tables: dict[str, str], sample: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------------------------------
-# The concept map: pinned release, declaration and SQL — ALL of it from the Cleanroom's generator
+# The RUNTIME concept map: pinned release, declaration and SQL — all from the Cleanroom's generator
 # --------------------------------------------------------------------------------------------------
 
 
@@ -309,10 +310,6 @@ def build_sample(slug: str, table: str, library_file: str, pin: dict[str, Any]) 
     tables = _tables()
     pin = load_pin()
     library_id, title, sql = _library_sql(library_file)
-    # The demo's own adjustments (a type concept the Views no longer carry, and the drug side's
-    # `medication` lookup) — the Cleanroom generator's ONE implementation, applied in the manifest's spelling
-    # so `_read_tables` below sees every table the shipped SQL reads.
-    sql = omop.demo_query_sql(table, sql)
     read = _read_tables(sql, tables, slug)
     nodes: list[dict] = []
     for read_table in read:
