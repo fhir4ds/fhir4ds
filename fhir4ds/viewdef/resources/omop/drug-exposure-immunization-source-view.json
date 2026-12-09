@@ -2,16 +2,6 @@
   "name": "drug_exposure_immunization_source",
   "status": "draft",
   "resource": "Immunization",
-  "constant": [
-    {
-      "name": "cvx_uri",
-      "valueString": "http://hl7.org/fhir/sid/cvx"
-    },
-    {
-      "name": "rx_administered",
-      "valueString": "38000180"
-    }
-  ],
   "select": [
     {
       "column": [
@@ -44,11 +34,6 @@
           "name": "drug_exposure_end_datetime",
           "path": "occurrenceDateTime",
           "type": "dateTime"
-        },
-        {
-          "name": "drug_type_concept_id",
-          "path": "%rx_administered",
-          "type": "string"
         },
         {
           "name": "sig",

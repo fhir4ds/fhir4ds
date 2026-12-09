@@ -146,7 +146,13 @@ class TestConditionOccurrence:
             "onsetDateTime": "2024-02-10T08:30:00Z",
             "category": [{"coding": [{"system": CONDCAT, "code": "encounter-diagnosis"}]}]}
 
-    def test_coding_precedence_snomed_over_icd10(self, conn):
+    def test_the_view_takes_the_first_coding_and_the_query_selects(self, conn):
+        """The View no longer prefers a vocabulary (card §2.2) — it takes the FIRST coding.
+
+        Which coding WINS is the Query's decision, because it is the only layer that can see the
+        ConceptMap: the reduction lands with the explosion (BUGFIX-002). Until then the first coding
+        is what the map is asked about, so this Condition's local code resolves nothing.
+        """
         conn.execute("INSERT INTO __vd_src VALUES (?)", [json.dumps(self.COND)])
         _stage_maps(conn, [
             (SCT, "38341003", "313217"),
@@ -154,10 +160,13 @@ class TestConditionOccurrence:
             ("http://example.org/other", "38341003", "999"),  # decoy
         ])
         by = dict(zip(self.COLS, _compose(conn, "condition_occurrence")[0]))
-        assert by["condition_concept_id"] == 313217
         assert by["condition_type_concept_id"] == 43542353
-        assert by["condition_source_value"] == "38341003"
         assert by["condition_start_datetime"] == "2024-02-10T08:30:00Z"
+        # The intermediate state: the FIRST coding (`http://example.org/local` L9) is the one asked
+        # about, and it is absent from the map. BUGFIX-002 makes SNOMED win again through the
+        # reduction, which is what `test_coding_precedence_snomed_over_icd10` pins from then on.
+        assert by["condition_concept_id"] == 0
+        assert by["condition_source_value"] == "L9"
 
     def test_icd10_fallback_when_no_snomed(self, conn):
         cond = {**self.COND, "id": "c2",

@@ -2,20 +2,6 @@
   "name": "drug_exposure_medication_request_source",
   "status": "draft",
   "resource": "MedicationRequest",
-  "constant": [
-    {
-      "name": "rxnorm_uri",
-      "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
-    },
-    {
-      "name": "ndc_uri",
-      "valueString": "http://hl7.org/fhir/sid/ndc"
-    },
-    {
-      "name": "rx_prescription_written",
-      "valueString": "38000177"
-    }
-  ],
   "select": [
     {
       "column": [
@@ -50,11 +36,6 @@
           "type": "dateTime"
         },
         {
-          "name": "drug_type_concept_id",
-          "path": "%rx_prescription_written",
-          "type": "string"
-        },
-        {
           "name": "sig",
           "path": "dosageInstruction.text.first()",
           "type": "string"
@@ -71,7 +52,7 @@
         },
         {
           "name": "drug_source_value",
-          "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+          "path": "medication.ofType(CodeableConcept).coding.code.first()",
           "type": "code"
         },
         {
@@ -86,12 +67,12 @@
         },
         {
           "name": "source_code",
-          "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+          "path": "medication.ofType(CodeableConcept).coding.code.first()",
           "type": "string"
         },
         {
           "name": "source_system",
-          "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+          "path": "medication.ofType(CodeableConcept).coding.system.first()",
           "type": "string"
         }
       ]

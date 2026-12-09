@@ -2,12 +2,6 @@
   "name": "device_exposure_source",
   "status": "draft",
   "resource": "DeviceUsage",
-  "constant": [
-    {
-      "name": "ehr_type_concept",
-      "valueString": "32810"
-    }
-  ],
   "select": [
     {
       "column": [
@@ -45,11 +39,6 @@
           "name": "device_exposure_end_datetime",
           "path": "timingTiming.event.last()",
           "type": "dateTime"
-        },
-        {
-          "name": "device_type_concept_id",
-          "path": "%ehr_type_concept",
-          "type": "string"
         },
         {
           "name": "unique_device_id",

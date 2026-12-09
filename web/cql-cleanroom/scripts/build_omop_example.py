@@ -1036,6 +1036,10 @@ def demo_query_sql(table: str, sql: str) -> str:
             )
         sql = sql.replace(DRUG_MAP_JOIN, DRUG_MAP_JOIN_WITH_MEDICATION)
         rewritten, count = DRUG_TYPE_CONCEPT_EXPRESSION.subn(_drug_type_concept_case(), sql)
+        if count == 0:
+            # The wheel's own SQL already names each source's type concept (the Views lost theirs), so
+            # there is nothing left to move: the divergence this generator exists for is shrinking.
+            return sql
         if count != 1:
             raise SystemExit(
                 f"build_omop_example: drug_exposure's drug_type_concept_id expression matched {count} times "

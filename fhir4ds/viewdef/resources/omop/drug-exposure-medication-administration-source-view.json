@@ -2,16 +2,6 @@
   "name": "drug_exposure_medication_administration_source",
   "status": "draft",
   "resource": "MedicationAdministration",
-  "constant": [
-    {
-      "name": "rxnorm_uri",
-      "valueString": "http://www.nlm.nih.gov/research/umls/rxnorm"
-    },
-    {
-      "name": "rx_administered",
-      "valueString": "38000180"
-    }
-  ],
   "select": [
     {
       "column": [
@@ -46,11 +36,6 @@
           "type": "dateTime"
         },
         {
-          "name": "drug_type_concept_id",
-          "path": "%rx_administered",
-          "type": "string"
-        },
-        {
           "name": "sig",
           "path": "iif(dosage[0].text.exists(), dosage[0].text, iif(dosageText.exists(), dosageText, iif(dosageInstruction[0].text.exists(), dosageInstruction[0].text, null)))",
           "type": "string"
@@ -67,7 +52,7 @@
         },
         {
           "name": "drug_source_value",
-          "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+          "path": "medication.ofType(CodeableConcept).coding.code.first()",
           "type": "code"
         },
         {
@@ -82,12 +67,12 @@
         },
         {
           "name": "source_code",
-          "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).code.first(), medication.ofType(CodeableConcept).coding.code.first())",
+          "path": "medication.ofType(CodeableConcept).coding.code.first()",
           "type": "string"
         },
         {
           "name": "source_system",
-          "path": "iif(medication.ofType(CodeableConcept).coding.where(system=%rxnorm_uri).exists(), %rxnorm_uri, medication.ofType(CodeableConcept).coding.system.first())",
+          "path": "medication.ofType(CodeableConcept).coding.system.first()",
           "type": "string"
         }
       ]
