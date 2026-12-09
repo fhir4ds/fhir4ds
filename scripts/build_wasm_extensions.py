@@ -75,12 +75,32 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def emsdk_root() -> Path:
-    """The emscripten SDK: ``$EMSDK``, else the newest ``~/emsdk*``."""
-    candidates = [Path(os.environ["EMSDK"])] if os.environ.get("EMSDK") else []
+def emsdk_root(bundle: dict | None = None) -> Path:
+    """The emscripten SDK to build with.
+
+    Order, and the reason for it (v0.0.29): a NEWER SDK is not automatically a
+    compatible one. ``~/emsdk-6.0.9`` sorts above ``~/emsdk-3.1.71``, so "newest
+    wins" silently built a bundle that duckdb-wasm 1.5.5 could not LOAD — every
+    ``fhirpath_*`` function disappeared in the browser and Tier B reported 1001
+    parity gaps against a wasm that had simply failed to load. The SDK recorded
+    in ``wasm_extension_bundles.json`` is the one the SHIPPED bundle was built
+    with, i.e. the one known to load, so it outranks the ``$HOME`` glob:
+
+    1. ``$EMSDK`` — an explicit choice always wins;
+    2. the ``source.emsdk`` recorded for THIS extension in the manifest;
+    3. the newest ``~/emsdk*`` (only when the bundle has no provenance yet).
+    """
+    candidates: list[Path] = []
+    if os.environ.get("EMSDK"):
+        candidates.append(Path(os.environ["EMSDK"]))
+    recorded = ((bundle or {}).get("source") or {}).get("emsdk")
+    if recorded:
+        candidates.append(Path.home() / recorded)
     candidates += sorted(Path.home().glob("emsdk*"), reverse=True)
     for root in candidates:
         if (root / "upstream" / "emscripten" / "emcmake").exists():
+            if recorded and root.name == recorded and not os.environ.get("EMSDK"):
+                print(f"  emsdk: {root} (recorded for {bundle['extension']} in the manifest)")
             return root
     raise RuntimeError("emscripten SDK not found; set EMSDK (expected ~/emsdk-<version>)")
 
@@ -138,7 +158,7 @@ def build(bundle: dict, manifest: dict, *, dry_run: bool, jobs: int) -> dict:
     initialised = (submodule / "CMakeLists.txt").exists()
     if not initialised and not dry_run:
         raise RuntimeError(f"duckdb submodule not initialised: git submodule update --init extensions/{name}/duckdb")
-    sdk = emsdk_root()
+    sdk = emsdk_root(bundle)
     original = _git(submodule, "rev-parse", "HEAD") if initialised else None
     # The build directory is parked so CMake configures from scratch (the emsdk environment
     # supplies CMake 3.22, which has no `--fresh`, and a stale cache makes configure fail
