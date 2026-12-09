@@ -56,7 +56,12 @@ async function openCells(page: import("@playwright/test").Page) {
   await page.waitForTimeout(15000);
   await page.locator('[data-testid="nav-toggle-libraries"]').click();
   const libPanel = page.locator('[data-testid="nav-panel"], .nav-panel').first();
-  await libPanel.locator(".nav-item", { hasText: "CMS125Demo" }).first().click({ timeout: 15000 });
+  // The example's library is the real eCQM one since 1c2528ea6c0 (2026-10-24), which
+  // archived the demo library these tests used to open (s26d-review-fixback asserts it is gone).
+  await libPanel
+    .locator(".nav-item", { hasText: "CMS125FHIRBreastCancerScreening" })
+    .first()
+    .click({ timeout: 15000 });
   await expect(page.getByRole("tab", { name: /CMS125/i })).toBeVisible({ timeout: 30000 });
   await page.waitForTimeout(4000);
   const toggle = page.locator('[data-testid="cell-view-toggle"]');
