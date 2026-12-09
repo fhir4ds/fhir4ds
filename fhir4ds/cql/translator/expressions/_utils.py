@@ -1340,16 +1340,9 @@ def _coerce_json_list_source(node, element_type=None):
     if not (
         isinstance(node, SQLFunctionCall) and node.name in _JSON_LIST_SOURCE_FUNCS
     ):
-        # Idempotent: a caller downstream must not wrap an already-coerced
-        # source a second time (`from_json(<list>, ...)` does not bind).
-        if (
-            isinstance(node, SQLFunctionCall)
-            and node.name == "from_json"
-            and node.args
-            and isinstance(node.args[0], SQLFunctionCall)
-            and node.args[0].name in _JSON_LIST_SOURCE_FUNCS
-        ):
-            return node
+        # Idempotent by construction: only the UDF names above are wrapped, so
+        # an already-coerced `from_json(<udf>, ...)` source falls through
+        # unchanged (a second wrap would not bind).
         return node
 
     target = element_type or getattr(node, "json_list_element_type", None)
