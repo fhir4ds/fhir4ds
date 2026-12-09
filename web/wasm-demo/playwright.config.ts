@@ -39,7 +39,10 @@ export default defineConfig({
     // the suite depended on a dist left over from an earlier build.
     command: "npm run build && npx vite preview --port " + PORT,
     url: "http://localhost:" + PORT,
-    reuseExistingServer: !process.env.CI,
+    // Reuse an already-running server ONLY when asked (PLAYWRIGHT_REUSE_SERVER=1). It used to
+// be the default outside CI, so a run from a worktree silently tested whatever another
+// checkout had on the port (WP-60).
+    reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === "1",
     timeout: 300_000,
   },
 });

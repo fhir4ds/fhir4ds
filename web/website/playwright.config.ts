@@ -40,7 +40,8 @@ export default defineConfig({
     // compiles on demand, hence the timeout.
     command: `npm run start -- --host ${serverHost} --port ${serverPort} --no-open`,
     url: baseURL,
-    reuseExistingServer: !process.env.CI,
+        // Reuse only when asked (PLAYWRIGHT_REUSE_SERVER=1); see the note in the app configs.
+    reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === "1",
     timeout: 300_000,
   },
 });

@@ -2,7 +2,10 @@ import { defineConfig } from "@playwright/test";
 
 // Another checkout often holds the default port on a developer machine, and
 // Playwright would then reuse THAT build. `PLAYWRIGHT_PORT=<free port>` moves the run.
-const PORT = process.env.PLAYWRIGHT_PORT ?? "5176";
+// 5190 is inside the ranges the terminology demo Space accepts (3000-3009, 5170-5179,
+// 5190-5199, 5290-5299 on localhost and 127.0.0.1), so the OMOP journeys run against the real
+// server with no relay. 5176, the old default, is refused by it.
+const PORT = process.env.PLAYWRIGHT_PORT ?? "5190";
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -28,7 +31,10 @@ export default defineConfig({
     // transforms; preview reads dist at boot. Build before testing.
     command: `npm run build && npm run preview -- --port ${PORT} --strictPort`,
     port: Number(PORT),
-    reuseExistingServer: !process.env.CI,
+    // Reuse an already-running server ONLY when asked (PLAYWRIGHT_REUSE_SERVER=1). It used to
+// be the default outside CI, so a run from a worktree silently tested whatever another
+// checkout had on the port (WP-60).
+    reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === "1",
     timeout: 240_000,
   },
 });
