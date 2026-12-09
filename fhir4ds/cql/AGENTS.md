@@ -9053,6 +9053,32 @@ expand the call (`_library_first` in `_lists.py`). That check MUST be gated on t
 a draft raised the error for every method called with arguments that the inliner could not
 expand, and twenty gated measures failed to translate (`'hasprincipaldiagnosisof' takes no
 arguments`) — the referee was green; the full integration and DQM gates caught it.
+
+**REV-001/REV-002 (v0.0.29 delta review, 2026-12-09): the mirror re-derives the NULL ordering, and
+the built-in dispatch is UNREACHABLE once `_library_first` is set.** Two silent wrong answers in the
+youngest half of the fix above, both invisible to the gates:
+1. The ELEMENT-LIST branch of this family (the sorted-source `ORDER BY … LIMIT 1`) rewrote only the
+   direction WORD when reversing the sort for `Last`, dropping the explicit `NULLS FIRST/LAST` the
+   CQL sort emits. DuckDB's `default_null_order` is `NULLS LAST` for BOTH directions, so `DESC` is
+   not the mirror of `ASC NULLS LAST` and exactly ONE quadrant was wrong: `Last(from {1, null, 3}
+   N sort by N asc)` emitted `ORDER BY N DESC LIMIT 1` and answered 3, where the CQL order
+   `[1, 3, null]` makes the last element the null. `_mirror_sort_direction` (`_lists.py`) now
+   reverses the direction and RE-DERIVES the null ordering from it — the rule the sibling
+   ROW_NUMBER path has always used — and the other three quadrants are pinned as controls. A
+   null-keyed sort is the axis: the null-free sorts this family was built for cannot see the bug.
+2. `_library_first` made the ARITY guard step aside, and then the built-in dispatch below it answered
+   `list_extract(<receiver>, 1)` with the ARGUMENTS DROPPED, so a library's own `first(n)`/`last(n)`
+   (fluent AND non-fluent) was silently replaced by the built-in: `{5, 6, 7}.first(2)` answered 1,
+   the built-in's element, instead of the library's answer. DOCTRINE: **the built-in First/Last
+   dispatch must be UNREACHABLE once `_library_first` is set** — the method form inlines the library
+   body there (`with context.inlined_library(...)`), and the two built-in branches carry
+   `and not _library_first` so a future edit cannot reintroduce the substitution. The referee
+   asserts the library's ANSWER
+   (`test_pr60_review_regressions.py::test_a_librarys_own_first_answers_the_library_function`, both
+   spellings, both operators, both engines); its previous version asserted only that one buggy SQL
+   SUBSTRING was absent, which the buggy SQL also satisfied — a shadowing bug is invisible to a
+   shape assertion on the shadow.
+
 STILL BROKEN, pre-existing (WP-59): two
 sibling sites lower First/Last over an already-built list value with `list_sort(<list>, dir)`,
 which sorts the SERIALIZED text (`{9, 10}` sorted ascending -> '10' first) and uses only the
