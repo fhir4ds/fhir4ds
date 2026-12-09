@@ -1624,6 +1624,9 @@ def _mask_quoted_sql(sql: str) -> str:
     return "".join(out)
 
 
+_SQL_REFERENCE_TOKENS = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|[\w$]+""")
+
+
 @dataclass
 class SQLFragment:
     """
@@ -1634,6 +1637,57 @@ class SQLFragment:
 
     main_query: SQLSelect
     ctes: List[CTEDefinition] = field(default_factory=list)
+
+    def prune_unreferenced_ctes(self) -> None:
+        """Keep the CTEs reachable from the completed query.
+
+        Walk the AST before final rewrites and serialization. Raw fragments can
+        already contain CTE references. Treat any identifier match as a potential
+        dependency, including ambiguous column and alias names.
+        """
+        def identifier_key(name: str) -> str:
+            if name.startswith('"') and name.endswith('"'):
+                name = name[1:-1].replace('""', '"')
+            return name.lower()
+
+        by_name: dict[str, list[CTEDefinition]] = {}
+        for cte in self.ctes:
+            by_name.setdefault(identifier_key(cte.name), []).append(cte)
+
+        reachable: set[int] = set()
+        seen_nodes: set[int] = set()
+        seen_names: set[str] = set()
+        pending: list[Any] = [self.main_query]
+
+        def follow(name: str) -> None:
+            for cte in by_name.get(identifier_key(name), ()):
+                if id(cte) not in reachable:
+                    reachable.add(id(cte))
+                    pending.append(cte.query)
+
+        while pending:
+            node = pending.pop()
+            if isinstance(node, str):
+                if node in seen_names:
+                    continue
+                seen_names.add(node)
+                follow(node)
+                for match in _SQL_REFERENCE_TOKENS.finditer(node):
+                    token = match.group()
+                    if not token.startswith("'"):
+                        follow(token)
+            elif isinstance(node, SQLLiteral):
+                if node.raw_sql is not None:
+                    pending.append(node.raw_sql)
+            elif isinstance(node, (list, tuple)):
+                pending.extend(node)
+            elif isinstance(node, dict):
+                pending.extend(node.values())
+            elif isinstance(node, SQLExpression) and id(node) not in seen_nodes:
+                seen_nodes.add(id(node))
+                pending.extend(vars(node).values())
+
+        self.ctes = [cte for cte in self.ctes if id(cte) in reachable]
 
     def _resolve_materialization(self, rendered: dict[str, str], main_sql: str) -> None:
         """PERF phase2 item 3: resolve AUTO (``materialized is None``) CTEs

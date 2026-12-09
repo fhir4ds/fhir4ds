@@ -10424,3 +10424,10 @@ CTE body. The lateral pass caches candidate identity only during
 collection in one SELECT. Keep scope validation and the SQL equality
 check used by substitution, since nested scopes and shared AST nodes
 can be rewritten between passes.
+
+### CTE reachability for explicit projections
+
+Prune after definition and output validation, before final SQL property and
+lateral passes. Follow transitive SQL references including identifiers carried
+in raw fragments. Audit output and unresolved aggregate-fold markers keep
+the complete CTE list because they can add dependencies during emission.

@@ -1334,6 +1334,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         # Assemble the complete SQL using AST - call to_sql() only here at final assembly
         fragment = SQLFragment(main_query=final_select_ast, ctes=cte_defs)
+        if (
+            output_columns is not None
+            and not self._context.audit_mode
+            and not getattr(self._context, "_fold_marker_placeholders", None)
+        ):
+            # Fold markers name dependencies only after SQL serialization.
+            fragment.prune_unreferenced_ctes()
         # A few high-level constructs synthesize FHIRPath calls after retrieve
         # optimization has resolved placeholders. Run the property-column pass
         # over the final AST as a last chance to reuse precomputed retrieve
