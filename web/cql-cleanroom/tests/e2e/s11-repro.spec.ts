@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // S11: NARROW viewport (Joel's ~900-1100px window) — vertical heights
 // sized to content, and the text<->cells mode switch round-trips.
@@ -31,8 +32,8 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", "19118", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );

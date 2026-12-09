@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
 
 // S18 checkpoint: toolbar grouping, Enter-grow, evidence seams, File-menu
 // MADiE scoping. Runs against the CMS125 example workspace (connected).
@@ -17,12 +18,12 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     [
       "-m", "fhir4ds.cli", "dev",
-      "/mnt/d/fhir4ds/examples/cms125-workspace",
+      `${EXAMPLES_DIR}/cms125-workspace`,
       "--port", "19141", "--no-open",
     ],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );

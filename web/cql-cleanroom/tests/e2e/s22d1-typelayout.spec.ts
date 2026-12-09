@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // S22d-1 (AM5–AM8): the FHIR-type workspace. A LEGACY workspace boots
 // the devserver, auto-migrates one-time to the type layout (originals
@@ -51,8 +52,8 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", "19195", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );

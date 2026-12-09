@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = 19001;
@@ -52,10 +53,10 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", String(PORT), "--no-open"],
 <<<<<<< HEAD
-    { cwd: dir, env: { PYTHONPATH: "/mnt/d/fhir4ds-hotfix-qa002", PATH: process.env.PATH ?? "" }, stdio: "ignore" },
-    { cwd: dir, env: { PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012c", PATH: process.env.PATH ?? "" }, stdio: "ignore" },
+    { cwd: dir, env: { PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" }, stdio: "ignore" },
+    { cwd: dir, env: { PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" }, stdio: "ignore" },
 =======
-    { cwd: dir, env: { PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012", PATH: process.env.PATH ?? "" }, stdio: "ignore" },
+    { cwd: dir, env: { PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" }, stdio: "ignore" },
 >>>>>>> maint/spec-comp-20261012
   );
   for (let i = 0; i < 120; i++) {

@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
 
 // S22b (Q3): population result tables show ALL evaluated patients with
 // boolean columns + a summary line "Evaluated N · <col> T · …" — display
@@ -18,25 +19,25 @@ test.beforeAll(async () => {
   await mkdir(join(dir, "data"), { recursive: true });
   await mkdir(join(dir, "valuesets"), { recursive: true });
   await copyFile(
-    "/mnt/d/fhir4ds/examples/cms125-workspace/cql/CMS125Demo.cql",
+    `${EXAMPLES_DIR}/cms125-workspace/cql/CMS125Demo.cql`,
     join(dir, "cql", "CMS125Demo.cql"),
   );
   for (const vs of ["mammography.json", "preventive-encounter.json"]) {
     await copyFile(
-      `/mnt/d/fhir4ds/examples/cms125-workspace/valuesets/${vs}`,
+      `${EXAMPLES_DIR}/cms125-workspace/valuesets/${vs}`,
       join(dir, "valuesets", vs),
     );
   }
   await copyFile(
-    "/mnt/d/fhir4ds/examples/cms125-workspace/data/patients.ndjson",
+    `${EXAMPLES_DIR}/cms125-workspace/data/patients.ndjson`,
     join(dir, "data", "patients.ndjson"),
   );
   server = spawn(
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", "19185", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );
