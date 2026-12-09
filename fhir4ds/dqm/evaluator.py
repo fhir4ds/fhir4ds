@@ -47,6 +47,13 @@ _POPULATION_SUMMARY_KEYS = (
     "numerator_exclusion",
     "numerator_final",
     "measure_population",
+    # QA-D04-001 (v0.0.29): the continuous-variable populations. The parser accepts them
+    # (MeasurePopulationType), so the summary must publish them — the invariant above is
+    # "computed then lost is impossible", and a declared population with no entry here would
+    # be exactly that.
+    "measure_population_exclusion",
+    "measure_observation",
+    "measure_population_observation",
 )
 
 _CQL_INCLUDE_RE = re.compile(
@@ -607,6 +614,16 @@ class MeasureEvaluator:
             & population_mask("denominator_exception")
         )
 
+        measure_population_mask = ip_mask & population_mask("measure_population")
+        # QA-D04-001 (v0.0.29): the continuous-variable measure population has its own exclusion
+        # and observation populations. The exclusion narrows the population (an excluded member is
+        # not a measure-population member); the observations are what that population is measured
+        # on, so they are counted over the members that remain.
+        measure_population_excl_mask = (
+            measure_population_mask & population_mask("measure_population_exclusion")
+        )
+        measure_population_final_mask = measure_population_mask & ~measure_population_excl_mask
+
         return {
             "initial_population": ip_mask,
             "denominator": denom_mask,
@@ -617,7 +634,15 @@ class MeasureEvaluator:
             "numerator": numer_mask,
             "numerator_exclusion": numer_excl_mask,
             "numerator_final": numer_mask & ~numer_excl_mask,
-            "measure_population": ip_mask & population_mask("measure_population"),
+            "measure_population": measure_population_final_mask,
+            "measure_population_exclusion": measure_population_excl_mask,
+            "measure_observation": (
+                measure_population_final_mask & population_mask("measure_observation")
+            ),
+            "measure_population_observation": (
+                measure_population_final_mask
+                & population_mask("measure_population_observation")
+            ),
         }
 
     def _stratifier_summaries(
@@ -954,6 +979,17 @@ class MeasureEvaluator:
                         }
                 populations.append(population_report)
             group_report: dict[str, Any] = {"population": populations}
+            # QA-D04-002 (v0.0.29): FHIR R4 14.15.3 `MeasureReport.group.measureScore` — "the
+            # measure score for this population group". The report used to publish ONE pooled
+            # rate in a report-level DEQM extension, which is neither group's score on a
+            # multi-group measure. A group's own score is computable from its own attributed
+            # members, so it is published per group. A group with nobody in its (exclusion-
+            # adjusted) denominator publishes NO score: 0.0 would be a fabricated rate for a
+            # group that has no denominator, and its population counts already say so.
+            if group_summary.get("denominator_final", 0) > 0:
+                group_report["measureScore"] = {
+                    "value": group_summary["performance_rate"],
+                }
             if group.source_group_id:
                 group_report["id"] = group.source_group_id
                 group_report["extension"] = [{
@@ -1739,16 +1775,17 @@ class MeasureEvaluator:
     def _filter_to_initial_population(
         self, df: pd.DataFrame, audit_mode: AuditMode,
     ) -> pd.DataFrame:
-        """Filter DataFrame to only rows where Initial Population is truthy."""
+        """Filter DataFrame to only rows that are in the initial population.
+
+        QA-D04-003 (v0.0.29): this used ``astype(bool)`` (PRESENCE) while every count used
+        ``_audit_cell_is_true`` (element truthiness for LIST()-encoded Boolean cells), so a
+        ``['false']`` cell was kept here and excluded from every published count. One predicate
+        for both: the filtered frame can no longer contain a patient outside the population.
+        """
         ip_col = self._col_name("initial-population")
         if ip_col not in df.columns:
             return df
-        if audit_mode != AuditMode.NONE:
-            mask = df[ip_col].apply(
-                lambda x: x.get("result", False) if isinstance(x, dict) else bool(x)
-            )
-        else:
-            mask = df[ip_col].astype(bool)
+        mask = df[ip_col].apply(_audit_cell_is_true)
         return df[mask].reset_index(drop=True)
 
     def _add_narratives(self, df: pd.DataFrame, pop_map: PopulationMap,

@@ -262,3 +262,35 @@ API TRAP: `fhir4ds.dqm.tests.conformance.runner.run_measure()` returns its own
 `MeasureResult` with `.results` (list of per-patient dicts), NOT `.dataframe`
 — that attribute belongs to `fhir4ds.dqm`'s `MeasureResult`. Probes must use
 `.results`.
+
+## MeasureReport completeness — populations, and per-group score (v0.0.29 D4)
+
+Three defects the v0.0.29 QA sweep found, all in the report/monitor surface. The
+pinning tests are `tests/unit/test_qa_v0029_d04_report_surface.py` plus the
+rewritten `test_parser.py::test_unknown_population_code_is_a_typed_error`.
+
+- `MeasureParser.POPULATION_CODES` is now the COMPLETE FHIR R4
+  `MeasurePopulationType` value set (10 spellings: `measure-population`,
+  `measure-population-exclusion`, `measure-observation`, and the
+  `measure-population-observation` spelling the cqfmeasures MeasureReports use).
+  Three real measures declare them (CMS986 in all six groups, CMS1017, CMS871),
+  and a dropped population is a report that misstates its own measure.
+  A code that is NOT in that set is a `MeasureParseError`, never a warning-and-drop
+  (QA-D04-001). The DQM harness's expectation mapper
+  (`conformance/loader.py::_population_code_to_definition`) still maps only the
+  six proportion codes — the CV populations are published, not scored against
+  fixtures, because `count` there is a value, not membership.
+- `_population_masks` publishes `measure_population` with its own EXCLUSION
+  applied (`measure_population_exclusion` narrows the population; the
+  observation populations are counted over the members that remain) and
+  `_POPULATION_SUMMARY_KEYS` carries all three new keys — the "computed then
+  lost is impossible" invariant applies to them too.
+- `to_measure_report()` emits `group.measureScore` (FHIR R4 14.15.3) per group
+  when the group has a member in its exclusion-adjusted denominator, and KEEPS
+  the report-level DEQM `performanceRate` extension. The two are different
+  numbers on a multi-group measure (G1 0.5, G2 0.3333, pooled 0.4286); six of
+  the 47 qi-core-2025 measures are multi-group. A group with no denominator
+  publishes NO score — 0.0 would be a fabricated rate.
+- `_filter_to_initial_population` uses `_audit_cell_is_true` (the ONE predicate
+  the counts use), so a `['false']` LIST()-encoded cell cannot be kept in the
+  filtered frame while being excluded from every count (QA-D04-003).

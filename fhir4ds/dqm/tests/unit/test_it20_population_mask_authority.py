@@ -130,7 +130,14 @@ def test_population_masks_are_the_authority_for_their_own_keys():
     """
     evaluator = MeasureEvaluator(conn=None)
     df = _two_patient_frame()
-    masks = evaluator._population_masks(lambda col: df[col].astype(bool))
+    # The documented `population_mask` contract (see `_population_masks`'s docstring): a column
+    # the frame does not carry is an EMPTY population, not a KeyError — exactly what the real
+    # caller in `summary_report` does. (v0.0.29 QA-D04-001 added the continuous-variable keys,
+    # which this two-patient frame does not carry.)
+    masks = evaluator._population_masks(
+        lambda col: df[col].astype(bool) if col in df.columns
+        else pd.Series(False, index=df.index, dtype=bool)
+    )
 
     assert list(masks["denominator_exception"]) == [True, False], (
         "denominator_exception must exclude patients that met the numerator"
@@ -139,6 +146,12 @@ def test_population_masks_are_the_authority_for_their_own_keys():
         "denominator_final must have the applicable exception removed"
     )
     assert list(masks["measure_population"]) == [True, True]
+    assert list(masks["measure_population_exclusion"]) == [False, False]
+    # the observation populations are evaluated over the members the exclusion left: this frame
+    # carries no observation column, so nothing was observed (an absent column is an EMPTY
+    # population, per the contract above — never a fabricated member).
+    assert list(masks["measure_observation"]) == [False, False]
+
 
 
 def test_summary_report_surfaces_measure_population():

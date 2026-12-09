@@ -21,6 +21,13 @@ _logger = logging.getLogger(__name__)
 class MeasureParser:
     """Parse a FHIR Measure resource into a PopulationMap."""
 
+    #: FHIR R4 ``MeasurePopulationType`` — the COMPLETE value set, not a subset.
+    #: QA-D04-001 (v0.0.29): ``measure-population``, ``measure-population-exclusion``,
+    #: ``measure-observation`` (and the ``measure-population-observation`` spelling the
+    #: cqfmeasures MeasureReports use for the same idea) were missing, so every CMS986 group
+    #: (and CMS1017/CMS871) lost populations at parse: a report cannot carry a population the
+    #: parser dropped. The persona decides how audit evidence is pruned — an exclusion excludes,
+    #: a measure observation is evaluated over the measure population, so it is an inclusion.
     POPULATION_CODES = {
         "initial-population": AuditPersona.INCLUSION,
         "denominator": AuditPersona.INCLUSION,
@@ -29,6 +36,9 @@ class MeasureParser:
         "numerator": AuditPersona.NUMERATOR,
         "numerator-exclusion": AuditPersona.EXCLUSION,
         "measure-population": AuditPersona.INCLUSION,
+        "measure-population-exclusion": AuditPersona.EXCLUSION,
+        "measure-observation": AuditPersona.INCLUSION,
+        "measure-population-observation": AuditPersona.INCLUSION,
     }
 
     SUPPORTING_EVIDENCE_URL = (
@@ -130,16 +140,23 @@ class MeasureParser:
     def _parse_population(
         self, pop: dict, group_id: str
     ) -> PopulationEntry | None:
-        """Parse a single population element."""
-        code = self._extract_population_code(pop)
+        """Parse a single population element.
+
+        Raises:
+            MeasureParseError: when the population's code is missing or is not a FHIR
+                ``MeasurePopulationType`` code. QA-D04-001 (v0.0.29): this used to be a
+                WARNING that dropped the population, so a measure declaring an unsupported
+                code produced a report that silently omitted one of its own populations.
+        """
+        declared = self._population_codes(pop)
+        code = next((item for item in declared if item in self.POPULATION_CODES), None)
         if code is None:
-            return None
-        if code not in self.POPULATION_CODES:
-            _logger.warning(
-                "Skipping unrecognized population code '%s' in group '%s'",
-                code, group_id,
+            raise MeasureParseError(
+                f"Population in group '{group_id}' declares no FHIR MeasurePopulationType "
+                f"code (Measure.group.population.code is 1..1): {declared or pop.get('code')!r} "
+                f"is not one of {sorted(self.POPULATION_CODES)}. Refusing to drop a population "
+                "the measure declares: a report missing it misstates the measure."
             )
-            return None
 
         cql_expr = self._extract_cql_expression(pop)
         if not cql_expr:
@@ -160,16 +177,23 @@ class MeasureParser:
             supporting_evidence=evidence,
         )
 
-    def _extract_population_code(self, pop: dict) -> str | None:
-        """Extract the population code from coding."""
+    def _population_codes(self, pop: dict) -> list[str]:
+        """Every code declared by a population's ``code.coding``, in order."""
         code_obj = pop.get("code", {})
         if not isinstance(code_obj, dict):
-            return None
-        for coding in code_obj.get("coding", []):
-            code = coding.get("code")
-            if code in self.POPULATION_CODES:
-                return code
-        return None
+            return []
+        return [
+            coding["code"]
+            for coding in code_obj.get("coding", [])
+            if isinstance(coding, dict) and isinstance(coding.get("code"), str)
+        ]
+
+    def _extract_population_code(self, pop: dict) -> str | None:
+        """The first declared code that is a FHIR ``MeasurePopulationType`` code."""
+        return next(
+            (code for code in self._population_codes(pop) if code in self.POPULATION_CODES),
+            None,
+        )
 
     def _extract_cql_expression(self, pop: dict) -> str:
         """Extract the CQL expression name from criteria."""
