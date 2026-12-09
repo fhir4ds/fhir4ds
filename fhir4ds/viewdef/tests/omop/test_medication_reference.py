@@ -174,3 +174,76 @@ class TestTheDrugArmsCarryTheReference:
             schemas.append([d[0] for d in con.execute(sql).description])
         assert len({tuple(schema) for schema in schemas}) == 1, schemas
         assert "medication_reference" in schemas[0]
+
+
+class TestTheReferencePathIsTotallyOrdered:
+    """Review REV-001: the reference path must obey the SAME reduction rule as the inline one.
+
+    The `vocabulary` join keyed on `u.source_system` while the map keyed on
+    `COALESCE(u.source_system, md.source_system)`, so on a reference-only drug every candidate had a
+    NULL priority, a NULL system and a NULL index: sort keys 2-4 never fired, `ROW_NUMBER()` picked
+    arbitrarily, and the answer flipped with coding order — NDC beating RxNorm. The shipped rule
+    (`manifest.json` `coding_reduction`: "never depends on row order") is a total order or it is not a
+    rule.
+    """
+
+    NDC = "http://hl7.org/fhir/sid/ndc"
+    MAP = ((RXNORM, "1049697", "1128940"), (NDC, "00093-0058", "19041324"))
+
+    def _con(self, codings: list[dict]):
+        return _views_connection(
+            _request(medicationReference={"reference": "Medication/m1"}),
+            {"resourceType": "Medication", "id": "m1", "code": {"coding": codings}},
+            _concept_map(*self.MAP),
+        )
+
+    def test_the_highest_priority_resolving_coding_wins_through_a_reference(self):
+        con = self._con([_coding(RXNORM, "1049697"), _coding(self.NDC, "00093-0058")])
+        assert con.execute(
+            "SELECT count(*), min(drug_concept_id) FROM omop.drug_exposure"
+        ).fetchone() == (1, 1128940)
+
+    def test_reversing_the_codings_changes_nothing(self):
+        forwards = self._con([_coding(RXNORM, "1049697"), _coding(self.NDC, "00093-0058")]).execute(
+            "SELECT drug_concept_id, drug_source_value FROM omop.drug_exposure"
+        ).fetchone()
+        backwards = self._con([_coding(self.NDC, "00093-0058"), _coding(RXNORM, "1049697")]).execute(
+            "SELECT drug_concept_id, drug_source_value FROM omop.drug_exposure"
+        ).fetchone()
+        assert forwards == backwards == (1128940, "1049697")
+
+    def test_a_single_coding_reference_still_resolves(self):
+        con = self._con([_coding(RXNORM, "1049697")])
+        assert con.execute("SELECT drug_concept_id FROM omop.drug_exposure").fetchone() == (1128940,)
+
+    def test_the_reference_wins_on_resolution_like_the_inline_path(self):
+        """RxNorm (priority 1) is absent from the map, NDC (priority 3) is present: resolution wins."""
+        con = _views_connection(
+            _request(medicationReference={"reference": "Medication/m1"}),
+            {"resourceType": "Medication", "id": "m1", "code": {"coding": [
+                _coding(RXNORM, "999999"), _coding(self.NDC, "00093-0058")]}},
+            _concept_map(*self.MAP),
+        )
+        assert con.execute("SELECT drug_concept_id FROM omop.drug_exposure").fetchone() == (19041324,)
+
+
+class TestABundleLocalReferenceResolves:
+    """Review REV-004: `urn:uuid:` is how a transaction bundle names a Medication.
+
+    The other three reference columns strip the scheme (`replace('urn:uuid:', '')`); the medication
+    join did not, so a bundle-local reference could never resolve and the row silently fell to
+    concept id 0.
+    """
+
+    MAP = ((RXNORM, "1049697", "1128940"),)
+
+    def test_a_urn_uuid_reference_resolves(self):
+        con = _views_connection(
+            _request(medicationReference={"reference": "urn:uuid:med-1"}),
+            {"resourceType": "Medication", "id": "med-1",
+             "code": {"coding": [_coding(RXNORM, "1049697")]}},
+            _concept_map(*self.MAP),
+        )
+        assert con.execute(
+            "SELECT count(*), min(drug_concept_id) FROM omop.drug_exposure"
+        ).fetchone() == (1, 1128940)
