@@ -78,6 +78,22 @@ Behaviour note: the old projection hashed columns unconditionally, so a
 NULL `visit_occurrence_id` became `hash(NULL) & mask` — a fabricated key.
 The SQLQuery hashes with a NULL guard, so optional foreign keys stay NULL.
 
+- THE VIEWS EXTRACT AND THE QUERIES MAP (2026-12-08): a View reshapes a FHIR
+  resource and nothing else — no `%*_uri` vocabulary constant and no OMOP
+  type concept anywhere in the library. Type concepts live in the Queries
+  (a CASE over the union's `src`, or the literal `32810`); vocabulary is the
+  `vocabulary` CTE every reducing Query carries, and it is the priority
+  REDUCTION's second key, not a per-table `source_system IN (...)` filter —
+  crosswalk membership decides first, so a coding the map resolves wins
+  whatever its system. Codings EXPLODE to one row per code, then reduce to
+  one row per event (`ROW_NUMBER() OVER (PARTITION BY the event key)`), and
+  `medication` resolves a `medication[x]` reference to the code it carries.
+  Both web apps build their OMOP samples from THIS shipped library
+  (`web/cql-cleanroom/scripts/build_omop_example.py`,
+  `web/viewing-room/scripts/build_omop_compose_samples.py`), never from a
+  divergent copy: a divergence layer in those generators means the browser
+  runs a mapping the wheel does not ship. Do not reintroduce one.
+
 ## Known Fragile Areas
 
 - ROOT-JOIN RIGHT/FULL OVER A SHARED SOURCE TABLE (2026-11-12, v0.0.23 D5

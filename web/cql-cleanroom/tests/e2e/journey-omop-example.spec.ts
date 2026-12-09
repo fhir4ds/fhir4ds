@@ -379,9 +379,19 @@ test("the SQL tab shows EXACTLY ONE statement — what ran — with no header, n
   expect(sql).not.toContain("-- ③ Executed");
   expect(sql).not.toContain("read_parquet");
   expect(sql).not.toMatch(/https?:\/\/\S+\.parquet/);
-  // The statement is the node's own: it joins the resolved map table by name and filters its systems.
+  // The statement is the node's own: it joins the resolved map table by name, and the map's OWN
+  // (system, code) columns decide membership — there is no per-table `source_system IN (...)` filter.
+  // That filter belonged to the divergence layer the example no longer has: the generator copied the
+  // mapping and appended a hardcoded system list to every concept-map join, so a coding whose system the
+  // list did not name could not resolve. Crosswalk membership decides here instead.
   expect(sql).toContain('"athena_concept_map"');
-  expect(sql).toContain("source_system IN (");
+  expect(sql).not.toContain("source_system IN (");
+  // Membership is the join itself: the event's coding (or the one the `medication` View resolved the
+  // reference to) is looked up in the map on the map's own source_system + concept_code.
+  expect(sql).toContain("m.source_system = COALESCE(u.source_system, md.source_system)");
+  // And vocabulary priority is the REDUCTION — the ORDER BY of the one-row-per-event window — never a
+  // filter on the events: a coding that resolves wins whatever its vocabulary, priority only breaks ties.
+  expect(sql).toMatch(/QUALIFY ROW_NUMBER\(\) OVER \([\s\S]*ORDER BY[\s\S]*vocabulary_priority/);
 
   // No toggle, and no provenance header over the statement.
   await expect(page.getByTestId("sql-view-forms")).toHaveCount(0);

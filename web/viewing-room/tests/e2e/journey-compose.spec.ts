@@ -1853,9 +1853,16 @@ const DRUG_VIEWS = [
 ];
 /** The entry Query's dependencies, in the bar's order (its six Views and the concept-map Query). */
 const DRUG_DEPENDENCIES = [...DRUG_VIEWS.filter((l) => l !== "concept_map"), "athena_concept_map"];
+/**
+ * The strip's order is the SAMPLE's order, and the sample is generated from the shipped library: the pair
+ * that builds the map comes first (`concept_map` flattens the crosswalk, `athena_concept_map` reads it),
+ * then the five drug Views, then the shared `medication` View the UNION resolves medication references
+ * through, then the entry Query. Nine tabs either way.
+ */
 const DRUG_TABS = [
-  ...DRUG_VIEWS.map((v) => `View ${v}`),
+  "View concept_map",
   "Query athena_concept_map",
+  ...DRUG_VIEWS.filter((l) => l !== "concept_map").map((v) => `View ${v}`),
 ];
 
 async function openDrugs(page: Page): Promise<void> {
