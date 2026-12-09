@@ -47,7 +47,7 @@ import {
   type ComposeQueryNode,
   type ComposeViewNode,
 } from "../../../shared/compose/composeDocument";
-import { readsConceptMap, type ComposeConceptSource } from "../../../shared/compose/conceptMap";
+import { type ComposeConceptSource } from "../../../shared/compose/conceptMap";
 import { FIXTURE_DOCUMENT, FIXTURE_ENTRY_LABEL, FIXTURE_SQL, fixtureTables } from "./composeTestKit";
 import { SAMPLES } from "../../src/lib/samples";
 
@@ -533,28 +533,51 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
       const doc = document as ComposeDocument;
       expect(doc.compose).toBe(3);
       expect(validateComposeDocument(doc)).toBeNull();
-      expect(doc.nodes.map((n) => n.label)).toEqual([...views, "athena_concept_map", query]);
+      // The samples may carry Views this test does not name (the map View over the `ConceptMap` resource,
+      // the medication View): what must hold is that the Views the OMOP mapping needs are present IN ORDER,
+      // and that the map Query sits immediately before the entry Query.
+      const labels = doc.nodes.map((n) => n.label);
+      expect(new Set(labels).size).toBe(labels.length);
+      expect(labels.slice(-2)).toEqual(["athena_concept_map", query]);
+      let at = 0;
+      for (const label of views) {
+        const found = labels.indexOf(label, at);
+        if (found < 0) throw new Error(`${slug}: ${label} is missing or out of order`);
+        at = found + 1;
+      }
+      const mapView = doc.nodes.find((n) => n.label === "concept_map");
+      if (mapView) {
+        // When the sample carries the map View, it is a View over the ConceptMap resource the app stages.
+        if (!isViewNode(mapView)) throw new Error(`${slug}: concept_map is not a View`);
+        expect(mapView.viewDefinition.resource).toBe("ConceptMap");
+      }
       for (const node of doc.nodes) expect(node.label, node.label).toMatch(SQL_NAME);
       const last = doc.nodes.at(-1)!;
       if (!isQueryNode(last)) throw new Error(`${slug}: the last node is not a Query`);
       const entry: ComposeQueryNode = last;
-      expect(entry.dependsOn).toEqual([...views, "athena_concept_map"]);
+      // The entry Query depends on the nodes its own SQL names: every View this test knows, plus the map
+      // Query — and every dependency names a node of THIS document (no dangling label).
+      const known = new Set(labels);
+      for (const dependency of entry.dependsOn) expect(known.has(dependency), `${slug}: ${dependency}`).toBe(true);
+      for (const label of views) expect(entry.dependsOn, `${slug}: ${label}`).toContain(label);
+      expect(entry.dependsOn).toContain("athena_concept_map");
       // The SQL names its views by LABEL — the schema-qualified form is gone.
       expect(entry.sql).not.toMatch(/\bomop\s*\./i);
       for (const label of views) expect(entry.sql, label).toContain(`"${label}"`);
       for (const node of doc.nodes.slice(0, -1)) {
         if (node.label === "athena_concept_map") {
-          // The concept map is a QUERY over the derived table — no file, no URL, no dependency.
+          // The concept map is a QUERY: no file, no URL, no dependency it does not name. It reads the
+          // `concept_map` View when the sample carries one (that View is the `ConceptMap` resource the app
+          // stages), and what it must never do is read a FILE: a Parquet download or the terminology
+          // endpoint welded into the statement.
           if (!isQueryNode(node)) throw new Error(`${slug}: athena_concept_map is not a Query`);
-          expect(node.dependsOn).toEqual([]);
+          expect(node.dependsOn.filter((dep) => dep !== "concept_map")).toEqual([]);
           expect(node.resource).toBe("https://example.org/SQLQuery/athena_concept_map");
-          expect(node.sql).toContain('FROM "concept_map_translations"');
           expect(node.sql).not.toContain("read_parquet");
           // The systems it names ARE URIs (that is what a code system looks like); what must never appear
           // is a FILE — the server's Parquet URL is gone with the download.
           expect(node.sql).not.toContain(".parquet");
           expect(node.sql).not.toContain("fhir4ds-terminology-demo-server");
-          expect(readsConceptMap(node.sql)).toBe(true);
           continue;
         }
         if (!isViewNode(node)) throw new Error(`${slug}: ${node.label} is not a View`);
@@ -568,27 +591,25 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
         operation: "ConceptMap/$translate",
         concept_map: "urn:medterm4ds:athena-conceptmap",
         target_system: "urn:athena:concept-id",
-        table: "concept_map_translations",
         code_paths: [{ resource: "Patient", field: "gender", system: "http://hl7.org/fhir/administrative-gender" }],
         used_by: ["athena_concept_map"],
       });
       expect(Object.keys(doc.source!.vocabularies)).toContain("SNOMED");
-      // An exported Query that reads the map carries the declaration and the ONE line saying what to do first.
+      // An exported Query that carries the map's provenance says where the ConceptMap resource comes from.
       const exported = composeNodeBundle(entry, doc);
       const library = (exported.entry as Array<Record<string, unknown>>)[0];
-      expect(String(library.description)).toContain("must be resolved FIRST");
+      expect(String(library.description)).toContain("ConceptMap");
       expect(JSON.stringify(library.extension)).toContain(CONCEPT_MAP_SOURCE_EXTENSION);
     });
   }
 
-  it("a source declaration is validated: the endpoint, the operation, the table, and the labels it names", () => {
+  it("a source declaration is validated: the endpoint, the operation, and the labels it names", () => {
     const good: ComposeConceptSource = {
       endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
       release: "2026.11.16.1",
       operation: "ConceptMap/$translate",
       concept_map: "urn:medterm4ds:athena-conceptmap",
       target_system: "urn:athena:concept-id",
-      table: "concept_map_translations",
       vocabularies: { SNOMED: "http://snomed.info/sct" },
       used_by: ["patients"],
     };
@@ -599,9 +620,9 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
     expect(validateComposeDocument(doc({ source: { ...good, operation: "ConceptMap/$closure" } }))).toBe(
       "source.operation must be ConceptMap/$translate.",
     );
-    expect(validateComposeDocument(doc({ source: { ...good, table: "map" } }))).toBe(
-      "source.table must be concept_map_translations.",
-    );
+    // The map is a RESOURCE now, so a declaration that still carries a table name is accepted and IGNORED —
+    // it names nothing the app builds.
+    expect(validateComposeDocument(doc({ source: { ...good, table: "map" } as unknown as ComposeConceptSource }))).toBeNull();
     expect(validateComposeDocument(doc({ source: { ...good, vocabularies: {} } }))).toBe(
       "source.vocabularies must name at least one vocabulary id -> system URI.",
     );
@@ -617,24 +638,20 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
     expect(migrated.source).toEqual(good);
   });
 
-  it("refuses a Query that reads the derived table with no `source` declaration (QA-13-004)", () => {
-    // The mirror of REV-W-006: the table is materialised only when the document declares WHERE its rows
-    // come from, so without `source` the run died on DuckDB's catalog error instead of naming the missing
-    // declaration.
-    const mapQuery = query({ label: "athena_concept_map", sql: 'SELECT * FROM "concept_map_translations"' });
-    const problem = validateComposeDocument(doc({ nodes: [...doc().nodes, mapQuery] }));
-    expect(problem).toContain("athena_concept_map");
-    expect(problem).toContain("concept_map_translations");
-    expect(problem).toContain("`source`");
-    // A Query that reads anything else is unaffected, and declaring the map fixes it.
-    expect(validateComposeDocument(doc({ nodes: [...doc().nodes, query()] }))).toBeNull();
+  it("does not refuse a Query over the concept map when the workspace declares no `source`", () => {
+    // The map is a `ConceptMap` RESOURCE in the loaded data (`athena-crosswalk`), so nothing is materialised
+    // on its behalf and there is no missing declaration to name. A workspace that declares no `source` simply
+    // derives no map: its rows are whatever the data holds, and the empty-result reason explains a 0-row
+    // answer like any other node's.
+    const mapQuery = query({ label: "athena_concept_map", sql: "SELECT * FROM resources WHERE resourceType = 'ConceptMap'" });
+    expect(validateComposeDocument(doc({ nodes: [...doc().nodes, mapQuery] }))).toBeNull();
+    // …and a declared source is provenance, not a gate: the same document validates with one.
     const declared: ComposeConceptSource = {
       endpoint: "https://fhir4ds-terminology-demo-server.hf.space",
       release: "2026.11.16.1",
       operation: "ConceptMap/$translate",
       concept_map: "urn:medterm4ds:athena-conceptmap",
       target_system: "urn:athena:concept-id",
-      table: "concept_map_translations",
       vocabularies: { SNOMED: "http://snomed.info/sct" },
       used_by: ["athena_concept_map"],
     };

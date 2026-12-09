@@ -981,14 +981,14 @@ describe("a held table whose dependency is planned AFTER it (QA-05B-001)", () =>
 });
 
 /**
- * QA-05B-002 — `concept_map_translations` is NOT a plan label, and the app re-materialises it mid-session
- * when the map's identity changes. Nothing in the fold could see that, so a held table over the map kept
- * answering with the PREVIOUS concept ids. The map's identity is now folded into every signature of a
- * view that reads it.
+ * The concept map is a `ConceptMap` RESOURCE in the loaded data now (id `athena-crosswalk`), not a session
+ * table, so a view over it is held like any other view: nothing to fold in, nothing to vouch for. These pin
+ * what replaced QA-05B-002's identity fold — the run still guarantees the resource is resolved (once, with a
+ * typed failure when the server refuses) and still reports the count on the ONE run that resolved it.
  */
-describe("a held table that reads the resolved concept map (QA-05B-002)", () => {
+describe("the app's concept-map hook (a resolved resource, not a session table)", () => {
   const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
-  const MAP = "https://example.org/sql/athena_concept_map";
+  const MAP = "https://example.org/sql/athena_crosswalk";
   const source = (body: string) => ({
     resourceType: "Library",
     url: "https://example.org/sql/person",
@@ -1001,15 +1001,15 @@ describe("a held table that reads the resolved concept map (QA-05B-002)", () => 
     status: "active",
     type: { coding: [{ code: "sql-query" }] },
     content: [{ contentType: "application/sql", data: b64(query) }],
-    relatedArtifact: [{ type: "depends-on", label: "athena_concept_map", resource: MAP }],
+    relatedArtifact: [{ type: "depends-on", label: "athena_crosswalk", resource: MAP }],
   });
   const deps = {
-    [MAP]: source("SELECT source_code, concept_id FROM concept_map_translations"),
+    [MAP]: source("SELECT code, concept_id FROM athena_crosswalk"),
   };
   const tables = (h: Harness) => {
     const held = new Map<string, { signature: string; rows: number }>();
-    // The map itself is materialised by the app, not by this plan: the engine answers for it.
-    h.engine.materialised.add("concept_map_translations");
+    // The map resource itself is staged by the app beside the data: the engine answers for it.
+    h.engine.materialised.add("athena_crosswalk");
     return {
       held,
       hook: {
@@ -1027,62 +1027,56 @@ describe("a held table that reads the resolved concept map (QA-05B-002)", () => 
     };
   };
 
-  it("re-materialises the dependent table when the map's identity changes and nothing else did", async () => {
+  it("holds a view over the map like any other view (there is no table identity to fold in)", async () => {
     const h = new Harness();
     const { hook, held } = tables(h);
-    let identity = "map:athena/2024";
-    const translations = { ensure: async () => ({ identity }) };
+    const opts = { library: library("SELECT * FROM athena_crosswalk"), deps, sessionTables: hook, translations: { ensure: async () => undefined } };
 
-    await h.run(FIXTURE_DOCUMENT, "execute", {
-      library: library("SELECT * FROM athena_concept_map"),
-      deps,
-      sessionTables: hook,
-      translations,
-    });
-    const before = held.get("athena_concept_map")!.signature;
-
-    // A new release of the map: the table is re-materialised, the plan is untouched.
-    identity = "map:athena/2025";
-    const second = await h.run(FIXTURE_DOCUMENT, "execute", {
-      library: library("SELECT * FROM athena_concept_map"),
-      deps,
-      sessionTables: hook,
-      translations,
-    });
-
-    expect(second.ok).toBe(true);
-    expect(second.steps.generate.views.map((v) => v.create_sql)).toEqual([
-      'CREATE OR REPLACE VIEW "athena_concept_map" AS SELECT source_code, concept_id FROM concept_map_translations',
-    ]);
-    expect(held.get("athena_concept_map")!.signature).not.toBe(before);
-    expect(second.session_tables?.find((t) => t.label === "athena_concept_map")).toMatchObject({ status: "held" });
-  });
-
-  it("still reuses under the same identity", async () => {
-    const h = new Harness();
-    const { hook } = tables(h);
-    const translations = { ensure: async () => ({ identity: "map:athena/2024" }) };
-    const opts = { library: library("SELECT * FROM athena_concept_map"), deps, sessionTables: hook, translations };
-
-    await h.run(FIXTURE_DOCUMENT, "execute", opts);
+    const first = await h.run(FIXTURE_DOCUMENT, "execute", opts);
+    expect(first.ok).toBe(true);
+    expect(held.size).toBe(1);
     const second = await h.run(FIXTURE_DOCUMENT, "execute", opts);
-
     expect(second.session_tables?.map((t) => t.status)).toEqual(["reused"]);
     expect(second.steps.create.create_statements).toBe(0);
+    // No "unkeyed map" warning any more: it named a table that no longer exists.
+    expect(second.diagnostics.map((d) => d.code)).not.toContain("compose_session_table_unkeyed");
   });
 
-  it("does not hold a view over the map when the run cannot name the map it read", async () => {
+  it("reports the resolution ONCE — on the run whose ensure() did the work", async () => {
     const h = new Harness();
-    const { hook, held } = tables(h);
-    const env = await h.run(FIXTURE_DOCUMENT, "execute", {
-      library: library("SELECT * FROM athena_concept_map"),
-      deps,
-      sessionTables: hook,
-    });
+    const report = { codes: 3, translated: 2, unmatched: 1, requests: 1, cached: false };
+    let first = true;
+    const translations = {
+      ensure: async () => {
+        if (!first) return undefined;
+        first = false;
+        return { report };
+      },
+    };
+    const opts = { library: library("SELECT * FROM athena_crosswalk"), deps, translations };
 
-    expect(env.ok).toBe(true);
-    expect(held.size).toBe(0);
-    expect(env.session_tables).toBeUndefined();
-    expect(env.diagnostics.map((d) => d.code)).toContain("compose_session_table_unkeyed");
+    const resolving = await h.run(FIXTURE_DOCUMENT, "execute", opts);
+    expect(resolving.translations).toEqual(report);
+    const later = await h.run(FIXTURE_DOCUMENT, "execute", opts);
+    expect(later.translations).toBeUndefined();
+  });
+
+  it("stops the run with a typed diagnostic when the codes cannot be translated", async () => {
+    const h = new Harness();
+    const env = await h.run(FIXTURE_DOCUMENT, "execute", {
+      library: library("SELECT * FROM athena_crosswalk"),
+      deps,
+      translations: {
+        ensure: async () => {
+          throw new Error("ConceptMap/$translate at https://x.example/fhir answered HTTP 403");
+        },
+      },
+    });
+    expect(env.ok).toBe(false);
+    expect(env.steps.create.status).toBe("failed");
+    expect(env.steps.create.failed?.error_type).toBe("ConceptTranslationFailed");
+    const diagnostic = env.diagnostics.find((d) => d.code === "compose_concept_translation_failed");
+    expect(diagnostic?.message).toContain("ConceptMap/$translate");
+    expect(diagnostic?.message).toContain("403");
   });
 });

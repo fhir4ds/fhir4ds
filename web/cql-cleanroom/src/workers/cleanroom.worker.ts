@@ -26,16 +26,16 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from "../lib/protocol";
-import { readMeasureReportsRequest, type ComposeConceptsInput, type MeasureReportsRequest } from "../lib/protocol";
+import { readMeasureReportsRequest, type MeasureReportsRequest } from "../lib/protocol";
 import { runSqlOnDuckDB, initDuckDB, engineGeneration } from "../lib/executor";
 import { md5Text } from "../../../shared/compose/md5";
 import { cappedStatement } from "../../../shared/compose/rowCap";
 import {
-  CONCEPT_MAP_TABLE,
-  ConceptTranslationError,
-  conceptTranslationInputProblem,
+  collectConceptCodes,
+  conceptMapResource,
+  conceptMapRow,
   conceptTranslationMemoKey,
-  conceptTranslationStatements,
+  datasetIdentityOf,
   resolveConceptTranslations,
   type ComposeConceptSource,
   type ConceptCode,
@@ -62,13 +62,18 @@ let wheelVersion = "";
  */
 const composeCache = new ComposeCache();
 /**
- * The concept-map translation THIS session holds (owner, 2026-12-05). One dataset, one code set, one
- * resolution: the table is materialised once and every later run reads it, and a DIFFERENT dataset (the
- * app's `remote_session`, bumped whenever the workspace or its data changes) resolves its OWN codes —
+ * The concept map THIS session holds (owner, 2026-12-05 / 2026-12-07): one dataset, one code set, one
+ * resolution, staged as ONE `ConceptMap` resource in `resources` like any other data. A DIFFERENT dataset
+ * (the app's `remote_session`, bumped whenever the workspace or its data changes) resolves its OWN codes —
  * including a code this session has never seen.
  */
-let conceptTranslations: { key: string; report: ConceptTranslationReport } | null = null;
-let conceptTranslationsInflight: { key: string; promise: Promise<{ report?: ConceptTranslationReport } | undefined> } | null = null;
+let conceptMaps: {
+  key: string;
+  /** The dataset identity the map was derived from: the staging writes it only for THAT dataset. */
+  datasetKey: string;
+  resource: Record<string, unknown>;
+} | null = null;
+let conceptMapsInflight: { key: string; promise: Promise<{ report?: ConceptTranslationReport } | undefined> } | null = null;
 /**
  * The plan views this session holds as plain TABLES (owner, 2026-12-04: "precompute the remote map
  * ONCE, not per query"). `signature` is what the row depends on — its SQL and its dependencies' SQL —
@@ -269,7 +274,6 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
         target,
         msg.dataset ?? null,
         msg.remote_session ?? null,
-        msg.concepts ?? null,
         // A concept-map resolution INSIDE this run reports its own progress on the request's id — never a
         // second message type the request/response pair would mistake for the answer.
         (text) => self.postMessage({ id: msg.id, type: "compose_progress", text } satisfies ComposeProgressMessage),
@@ -279,8 +283,9 @@ async function route(msg: WorkerRequest): Promise<WorkerResponse> {
     case "compose_resolve_concepts": {
       // The workspace's concept map is resolved when it OPENS, not by the first node that reads it
       // (owner, 2026-12-05). The codes travel with the request (the app already holds the loaded
-      // resources); the worker translates the ones the cache does not hold and materialises the table.
-      // The session decides WHICH dataset's table is held: the app sends the same token a run sends, so a
+      // resources); the worker translates the ones the cache does not hold and stages ONE `ConceptMap`
+      // resource into `resources`, beside the data it was derived from.
+      // The session decides WHICH dataset's map is held: the app sends the same token a run sends, so a
       // resolution made here is the one the first node finds (and a new workspace drops it).
       await adoptSession(msg.remote_session ?? null);
       const resolved = await ensureConceptTranslations({
@@ -624,6 +629,8 @@ json.dumps(_r.to_dict())
  * is the same table, with the same rows (owner's "under 1 second": this was most of what was left).
  */
 let stagedDataset: string | null = null;
+/** The IDENTITY (`datasetIdentityOf`) of the dataset `resources` currently holds, or null when it is empty. */
+let stagedDatasetKey: string | null = null;
 
 async function loadIntoDuckDB(ds: DatasetSpec): Promise<void> {
   const signature = JSON.stringify(ds);
@@ -650,11 +657,17 @@ async function loadIntoDuckDB(ds: DatasetSpec): Promise<void> {
       resource: JSON.stringify(r),
     });
   }
+  const datasetKey = datasetIdentityOf(ds.resources ?? []);
+  // The dataset's concept map is ONE resource of this dataset (owner, 2026-12-07): vocabulary, so it carries
+  // no patient, and it is written only for the dataset it was DERIVED FROM — a map resolved for another
+  // dataset would answer another dataset's codes.
+  if (conceptMaps?.datasetKey === datasetKey) rows.push(conceptMapRow(conceptMaps.resource));
   await initDuckDB();
   // The SAME dataset is already in the table: staging it again would re-write identical rows (and re-seed
   // the same ValueSets). A different dataset — or a page's first load — stages in full.
   if (stagedDataset === signature) return;
   stagedDataset = signature;
+  stagedDatasetKey = datasetKey;
   if (rows.length) {
     // Fresh dataset per load: clear prior rows so runs are deterministic.
     const stmts = [
@@ -812,18 +825,16 @@ function wheelTag(): string {
 /**
  * A semantic ("the workspace or its data changed") session boundary. A new session never reads the
  * previous one's tables: the held plan views go, and so does the resolved concept map — the new dataset's
- * codes are its own, and a code this session has never seen must be resolved on THIS load.
+ * codes are its own, and a code this session has never seen must be resolved on THIS load. The map row
+ * itself leaves with the dataset staging (`DELETE FROM resources` + the new dataset's rows), so forgetting
+ * the memo is all this needs.
  */
 let sessionEpoch: string | null = null;
 
 async function adoptSession(session: string | null): Promise<void> {
   if (session === sessionEpoch) return;
   await dropSessionViewTables();
-  if (conceptTranslations !== null) {
-    conceptTranslations = null;
-    await initDuckDB();
-    await runSqlOnDuckDBRaw(`DROP TABLE IF EXISTS "${CONCEPT_MAP_TABLE}"`);
-  }
+  conceptMaps = null;
   sessionEpoch = session;
 }
 
@@ -894,26 +905,24 @@ async function countHeldTable(label: string): Promise<number> {
 }
 
 /**
- * Materialise this dataset's concept-map translations into `concept_map_translations` (owner, 2026-12-05).
+ * Resolve this dataset's concept map and stage it as ONE `ConceptMap` resource in `resources`
+ * (owner, 2026-12-05 / 2026-12-07).
  *
- * The map used to be a 27 MB Parquet file the browser downloaded and every OMOP Query joined; it is now
- * the terminology server's answer for the codes THIS data carries: collected at load, translated in
- * batches of 500, and stored as `(source_system, source_code, concept_id)`.
+ * The map used to be a 27 MB Parquet file the browser downloaded and every OMOP Query joined; it is now the
+ * terminology server's answer for the codes THIS data carries, collected at load, translated in batches of
+ * 500, and inserted as `ConceptMap/athena-crosswalk` — the same `resources` table, the same row shape and
+ * the same staging as every other resource, with no patient (it is vocabulary, not clinical data). A View
+ * over it therefore selects DATA, and there is no second copy anywhere.
  *
  * One resolution per dataset, structurally:
  *   - a cache hit inside `resolveConceptTranslations` issues ZERO requests (an unchanged dataset costs
  *     nothing on a reload, and a changed one asks for its own code set — the owner's requirement);
  *   - a call that arrives while a resolution is IN FLIGHT joins it and reports nothing;
  *   - a call whose dataset is already resolved answers immediately, so the count is reported ONCE, by
- *     the resolution that did the work, never by the runs that merely read the table afterwards.
+ *     the resolution that did the work, never by the runs that merely read the map afterwards.
  *
- * A failure to translate is a THROW — the run stops naming the node and the operation. A partial map is
- * never written: every statement (drop, create, inserts) runs only after the whole code set resolved.
- *
- * Every return carries `identity` (this resolution's memo key) EVEN when it resolved nothing: a held
- * session table that reads `concept_map_translations` folds it into its reuse signature, because the
- * table is re-materialised mid-session and is not a plan label — without the identity a dependent table
- * kept answering with the previous map's concept ids (QA-05B-002).
+ * A failure to translate is a THROW — the load names the operation and nothing is staged. A partial map is
+ * never written: the row is inserted only after the whole code set resolved.
  */
 async function ensureConceptTranslations(input: {
   source: ComposeConceptSource;
@@ -921,35 +930,63 @@ async function ensureConceptTranslations(input: {
   datasetKey: string;
   session: string | null;
   progress?: (progress: { done: number; total: number }) => void;
-}): Promise<{ report?: ConceptTranslationReport; identity: string } | undefined> {
+}): Promise<{ report?: ConceptTranslationReport } | undefined> {
   // The memo short-circuits before the Cache API, so it carries everything the cache key carries
   // (map, target system, release, dataset, code set) plus this session — a re-pointed `source` is a
   // different answer (REV-W-001).
   const key = md5Text(conceptTranslationMemoKey(input.source, input.datasetKey, input.codes, input.session));
-  if (conceptTranslations?.key === key) return { identity: key };
-  if (conceptTranslationsInflight?.key === key) {
-    await conceptTranslationsInflight.promise;
-    return { identity: key };
+  if (conceptMaps?.key === key) return undefined;
+  if (conceptMapsInflight?.key === key) {
+    await conceptMapsInflight.promise;
+    return undefined;
   }
-  const promise = (async (): Promise<{ report?: ConceptTranslationReport; identity: string }> => {
+  const promise = (async (): Promise<{ report?: ConceptTranslationReport } | undefined> => {
     await initDuckDB();
     const resolved = await resolveConceptTranslations(input.source, input.codes, input.datasetKey, {
       onProgress: (done, total) => input.progress?.({ done, total }),
     });
     // A cache we could not use is visible, never a quiet extra request.
     for (const note of resolved.notes) console.warn(`[concept map] ${note}`);
-    for (const statement of conceptTranslationStatements(resolved.report, resolved.translations)) {
-      await runSqlOnDuckDBRaw(statement);
-    }
-    conceptTranslations = { key, report: resolved.report };
-    return { report: resolved.report, identity: key };
+    conceptMaps = {
+      key,
+      datasetKey: input.datasetKey,
+      resource: conceptMapResource(input.source, resolved.translations),
+    };
+    // The map is DATA the held session tables read: a re-resolved map invalidates them, exactly as a new
+    // dataset does — otherwise a table built over the previous concept ids keeps answering.
+    await dropSessionViewTables();
+    await writeConceptMapRow(conceptMaps, input.datasetKey);
+    return { report: resolved.report };
   })();
-  conceptTranslationsInflight = { key, promise };
+  conceptMapsInflight = { key, promise };
   try {
     return await promise;
   } finally {
-    if (conceptTranslationsInflight?.key === key) conceptTranslationsInflight = null;
+    if (conceptMapsInflight?.key === key) conceptMapsInflight = null;
   }
+}
+
+/**
+ * Put the resolved map in `resources` — the same table, the same columns and the same JSON a loaded resource
+ * takes, and NO patient (`conceptMapRow`).
+ *
+ * Only written for the dataset the table currently holds: a map derived from dataset A must never appear
+ * beside dataset B's resources. When the table holds another dataset (or nothing yet), the staging writes
+ * the row itself once that dataset loads (`loadIntoDuckDB`).
+ */
+async function writeConceptMapRow(
+  map: { resource: Record<string, unknown> },
+  datasetKey: string,
+): Promise<void> {
+  if (stagedDatasetKey !== datasetKey) return;
+  await initDuckDB();
+  const row = conceptMapRow(map.resource);
+  await runSqlOnDuckDBRaw(
+    `DELETE FROM resources WHERE resourceType = ${sqlStr(row.resourceType)} AND id = ${sqlStr(row.id)}`,
+  );
+  await runSqlOnDuckDBRaw(
+    `INSERT INTO resources (patient_ref, resourceType, id, resource) VALUES (NULL, ${sqlStr(row.resourceType)}, ${sqlStr(row.id)}, ${sqlStr(row.resource)})`,
+  );
 }
 
 /**
@@ -976,7 +1013,6 @@ async function composeAndRun(
   target: NodeTarget,
   dataset: DatasetSpec | null = null,
   remoteSession: string | null = null,
-  concepts: ComposeConceptsInput | null = null,
   reportProgress?: ReportProgress,
 ): Promise<ComposeSqlQueryResult> {
   // The failure envelope names the node that could not run, like a successful one does:
@@ -1069,21 +1105,21 @@ async function composeAndRun(
         detail: `lint:${w.code}`,
         location: { start_line: w.line, start_column: 0, end_line: w.line },
       }) as unknown as ComposeSqlQueryResult["diagnostics"][number],
-    // The concept map is the terminology server's translation of THIS dataset's codes, materialised once as
-    // `concept_map_translations` (owner, 2026-12-05). A node whose SQL reads it therefore answers from a
-    // TABLE; the run guarantees it exists and reports the resolution it performed (once — the load usually
-    // did it already), and a failure stops the run naming the node and the operation.
-    translations: doc.source
+    // The concept map is the terminology server's translation of THIS dataset's codes, staged once as ONE
+    // `ConceptMap` resource in `resources` (owner, 2026-12-05 / 2026-12-07). The run therefore guarantees
+    // the resource is there before any SQL reads it and reports the resolution it performed (once — the
+    // load usually did it already); a failure stops the run naming the node and the operation.
+    translations: doc.source && dataset
       ? {
-          ensure: () => {
-            // A run with no concept input cannot materialise the map: refuse it (naming the missing input)
-            // instead of building an empty table and answering 0 rows (REV-W-006).
-            const problem = conceptTranslationInputProblem(doc.source, concepts);
-            if (problem) throw new ConceptTranslationError(doc.source!.concept_map, problem);
+          ensure: async () => {
+            const codes = collectConceptCodes(dataset.resources ?? [], doc.source!.code_paths);
+            // Nothing codable: there is no map to derive, and the results area explains what the node read
+            // (never a "Translated 0 of 0 codes" line from an input that was simply absent).
+            if (codes.length === 0) return undefined;
             return ensureConceptTranslations({
               source: doc.source!,
-              codes: concepts!.codes,
-              datasetKey: concepts!.dataset_key,
+              codes,
+              datasetKey: datasetIdentityOf(dataset.resources ?? []),
               session: remoteSession,
               progress: (p) => reportProgress?.(`Translating concepts · ${p.done} of ${p.total}`),
             });

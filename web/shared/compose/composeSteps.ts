@@ -36,7 +36,7 @@
 
 import { computeKeys, type ComposeCache, type EngineMapRecord, type LintItem, type PlannedViewJson } from "./composeCache";
 import { sessionSignatures } from "./composeSqlRefs";
-import { CONCEPT_MAP_TABLE, readsConceptMap, type ConceptTranslationReport } from "./conceptMap";
+import type { ConceptTranslationReport } from "./conceptMap";
 import type { ComposePlanner, FullPlan, PartsPlan, PlannerFailure } from "./composePython";
 
 export type StopAfter = "generate" | "create" | "execute";
@@ -221,16 +221,16 @@ export interface ComposeStepsEnvelope {
   cache: CacheReport;
   /**
    * The ONE statement this run executed, display only: the node's own SQL. There is no authored/executed
-   * pair any more (owner, 2026-12-05): the concept map is a resolved TABLE, so nothing in the SQL is
-   * rewritten for the engine and the text on screen IS what ran.
+   * pair any more (owner, 2026-12-05): the concept map is a resource in the loaded data, so nothing in the
+   * SQL is rewritten for the engine and the text on screen IS what ran.
    */
   sql?: string;
   columns?: string[];
   rows?: Array<Record<string, unknown>>;
   diagnostics: Diagnostic[];
   /**
-   * The concept-map translation this run triggered, present ONLY on the run that resolved it (the owner
-   * asked for the count once, not per node). A run that reads the same table later says nothing.
+   * The concept-map translation this run resolved, present ONLY on the run that resolved it (the owner
+   * asked for the count once, not per node). A run that finds the map already resolved says nothing.
    */
   translations?: ConceptTranslationReport;
   /**
@@ -287,24 +287,20 @@ export interface SessionTablesInput {
 }
 
 /**
- * What `StepInput.translations` needs of the app: guarantee the derived table, and say what resolving it
- * cost when this call did the work.
+ * What `StepInput.translations` needs of the app: make sure this dataset's concept map is RESOLVED and
+ * staged, and say what resolving it cost when this call did the work.
  */
 export interface ConceptTranslationsInput {
   /**
-   * Ensure `concept_map_translations` holds this dataset's translations. Resolves it when the session has
-   * not, joins an in-flight resolution otherwise, and returns the report ONLY when THIS call resolved it —
-   * the owner asked for the count once, not per node. A THROW is a typed failure of the run.
+   * Ensure the app's `ConceptMap` resource (`athena-crosswalk`) for this dataset is in the loaded data.
+   * Resolves the code set when the session has not, joins an in-flight resolution otherwise, and returns
+   * the report ONLY when THIS call resolved it — the owner asked for the count once, not per node. A THROW
+   * is a typed failure of the run.
    *
-   * `identity` is the content identity of the table the call guarantees: whatever the app's own memo key
-   * is (map endpoint, concept map, target system, release, dataset/code set, session). It must be present
-   * on every return, INCLUDING a memo hit that resolved nothing — a held table that reads the map is only
-   * current for the identity it was built for (QA-05B-002): the map is re-materialised mid-session when a
-   * declaration changes, and without the identity a dependent table kept serving the previous concept ids.
-   * `undefined` (or a missing hook) means the app cannot vouch for the table, and a view that reads it is
-   * not held.
+   * The map is data (a `resources` row), not a table with a session identity: any held session table over
+   * the loaded data is invalidated by the app when its data changes (the Cleanroom's session epoch).
    */
-  ensure: () => Promise<{ report?: ConceptTranslationReport; identity?: string | null } | undefined>;
+  ensure: () => Promise<{ report?: ConceptTranslationReport } | undefined>;
 }
 
 export type { ComposePlanner };
@@ -336,10 +332,10 @@ export interface StepInput {
   /** What the run executes; the SQLQuery when omitted (plan §6.7 a). */
   target?: ComposeTarget;
   /**
-   * The app's concept-map hook (owner, 2026-12-05). Present: before CREATE the app guarantees the derived
-   * `concept_map_translations` table exists for THIS dataset (collecting codes, translating the misses,
-   * materialising it), and the resolution it performs is reported once on this run. Absent: a workspace
-   * that declares no `source` — nothing reads the table and nothing is claimed.
+   * The app's concept-map hook (owner, 2026-12-05). Present: before CREATE the app makes sure the loaded
+   * data carries this dataset's `ConceptMap` resource (collecting codes, translating the misses, staging the
+   * one resource), and the resolution it performs is reported once on this run. Absent: a workspace that
+   * declares no `source` — no map is derived and nothing is claimed.
    */
   translations?: ConceptTranslationsInput;
   /**
@@ -557,33 +553,25 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     return envelope;
   }
 
-  // ---- CONCEPT MAP TRANSLATIONS ------------------------------------------
-  // A node whose SQL reads `concept_map_translations` answers from the terminology server's translations of
-  // the codes THIS dataset carries. The app resolves them once per dataset (a cache hit issues no request)
-  // and materialises the table; this run only has to guarantee the table exists before any SQL reads it, and
-  // to report the resolution ONCE — on the run that performed it (`envelope.translations`), never on the
-  // runs that merely read the table afterwards.
+  // ---- CONCEPT MAP -------------------------------------------------------
+  // The concept map is a `ConceptMap` resource in the loaded data: the app derives it from the codes THIS
+  // dataset carries, once per dataset (a cache hit issues no request), and inserts it beside the loaded
+  // resources. This run only has to make sure that happened before any SQL reads it, and to report the
+  // resolution ONCE — on the run that performed it (`envelope.translations`), never on the runs after it.
   const translate = input.translations;
-  /** The content identity of `concept_map_translations` this run guarantees (QA-05B-002), or null. */
-  let translationIdentity: string | null = null;
   if (translate) {
     try {
       const resolved = await translate.ensure();
       if (resolved?.report) envelope.translations = resolved.report;
-      translationIdentity = resolved?.identity ?? null;
     } catch (err) {
       // Never silent, never a partial map: the run stops, naming the node that needs it and the operation.
       envelope.ok = false;
       create.status = "failed";
       create.failed = { label: input.target_name ?? targetLabel, resource: null, error_type: "ConceptTranslationFailed" };
-      // Name the node whose SQL reads the table when the plan already started (GENERATE ran before this), so a
-      // dependent table's failure points at the concept map rather than at the table the user clicked.
-      const mapper = conceptMapReaders([...planViews.map(({ view }) => ({ label: view.label, sql: view.create_sql })), { label: targetLabel, sql: statement }]);
-      const who = mapper.length > 0 ? mapper.map((label) => `"${label}"`).join(", ") : `"${input.target_name ?? targetLabel}"`;
       envelope.diagnostics.push({
         code: "compose_concept_translation_failed",
         severity: "error",
-        message: `${who} reads ${CONCEPT_MAP_TABLE}, and the codes of this dataset could not be translated (${engineMessage(err)}); the run stops rather than answering without a concept map.`,
+        message: `"${input.target_name ?? targetLabel}" cannot run: the codes of this dataset could not be translated (${engineMessage(err)}), so the ConceptMap the workspace's nodes read is absent; the run stops rather than answering without a concept map.`,
       });
       return envelope;
     }
@@ -676,20 +664,13 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
    *
    * Computed on FIRST USE: only the session-table branch below consumes it, and an app that passes no
    * `session_tables` hook (the viewing room) never pays for the document-wide fold (QA-04-001).
-   *
-   * A view whose SQL reads `concept_map_translations` also folds in the IDENTITY of that table — the key
-   * the app guarantees it under (`ConceptTranslationsInput.ensure`). The table is re-materialised
-   * mid-session when the map's release/code set changes, and it is not a plan label, so nothing else in
-   * the fold could see that: the dependent held table kept answering with the PREVIOUS map's concept ids
-   * (QA-05B-002). No identity means the app cannot vouch for the table, so the view is not held at all.
    */
   let signatures: Map<string, string> | null = null;
-  const signatureFor = (label: string, sql: string): string => {
+  const signatureFor = (label: string): string => {
     if (signatures === null) {
       signatures = sessionSignatures(planViews.map(({ view }) => ({ label: view.label, sql: view.sql })));
     }
-    const base = signatures.get(label) ?? "";
-    return readsConceptMap(sql) && translationIdentity !== null ? `${base}\u0000concept-map:${translationIdentity}` : base;
+    return signatures.get(label) ?? "";
   };
   const sessionTables: SessionTableViewReport[] = [];
   /**
@@ -725,21 +706,10 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
     // the signature) and read as a table by every later run — the expensive work of a deduplicated
     // concept map or a source View over the loaded data happens once per session, not once per query.
     const hold = input.session_tables;
-    const readsMap = readsConceptMap(view.sql);
-    // A view over the concept map is only holdable when this run knows WHICH map it read: holding it
-    // under an identity we cannot name is exactly the stale-table answer QA-05B-002 measured.
-    const vouched = !readsMap || translationIdentity !== null;
-    if (hold && !vouched) {
-      envelope.diagnostics.push({
-        code: "compose_session_table_unkeyed",
-        severity: "warning",
-        message: `"${view.label}" reads ${CONCEPT_MAP_TABLE}, and this workspace declares no concept map for it, so it is rebuilt on every run instead of being held as a session table.`,
-      });
-    }
     const reusable =
-      hold !== undefined && vouched && hold.reusable({ label: view.label, sql: view.sql, signature: signatureFor(view.label, view.sql) });
+      hold !== undefined && hold.reusable({ label: view.label, sql: view.sql, signature: signatureFor(view.label) });
     if (hold && reusable) {
-      const signature = signatureFor(view.label, view.sql);
+      const signature = signatureFor(view.label);
       try {
         const held = await hold.hold({ label: view.label, sql: view.sql, signature });
         const columns = await engine.probeColumns(view.columns_sql);
@@ -876,30 +846,13 @@ export async function runComposeSteps(input: StepInput): Promise<ComposeStepsEnv
   } catch (err) {
     execute.status = "failed";
     envelope.ok = false;
-    // A failure of the resolved concept-map table surfaces HERE, under the node the user ran — not under
-    // the node whose SQL failed. The plan itself says who reads the table: a lookup on the statements that
-    // ran, never a scan of the error text.
-    const readers = conceptMapReaders([...planViews.map(({ view }) => ({ label: view.label, sql: view.create_sql })), { label: targetLabel, sql: statement }]);
     envelope.diagnostics.push({
-      code: readers.length > 0 ? "compose_concept_map_failed" : "evaluation_error",
+      code: "evaluation_error",
       severity: "error",
-      message:
-        (readers.length > 0
-          ? `${readers.map((label) => `"${label}"`).join(", ")} reads ${CONCEPT_MAP_TABLE}, and this run's statement failed against it. `
-          : "") + engineMessage(err),
+      message: engineMessage(err),
     });
   }
   return envelope;
-}
-
-/** The distinct labels of `statements` whose SQL reads the derived concept-map table, in plan order. */
-function conceptMapReaders(statements: ReadonlyArray<{ label: string; sql: string }>): string[] {
-  const out: string[] = [];
-  for (const { label, sql } of statements) {
-    if (!readsConceptMap(sql) || out.includes(label)) continue;
-    out.push(label);
-  }
-  return out;
 }
 
 /** A run that failed BEFORE the planner ran (shape, source, data prerequisites): no step ran. */
