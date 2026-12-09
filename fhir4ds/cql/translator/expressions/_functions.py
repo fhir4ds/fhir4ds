@@ -2858,7 +2858,9 @@ class FunctionsMixin:
                 ),
             )
             if expanded_cql is not None:
-                return self.translate(expanded_cql)
+                # FHIR4-116: the body is translated in ITS library's scope.
+                with self.context.inlined_library(self._library_of_function(name)):
+                    return self.translate(expanded_cql)
 
         # WP-29: the CalculateAgeIn* family has fixed arities (CQL 1.5
         # §22.21): `CalculateAgeInYears(birthDate)` takes ONE argument and

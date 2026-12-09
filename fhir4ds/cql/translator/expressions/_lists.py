@@ -1254,7 +1254,9 @@ class ListsMixin:
                 method, expr.source, expr.arguments
             )
             if expanded_cql is not None:
-                return self.translate(expanded_cql)
+                # FHIR4-116: the body is translated in ITS library's scope.
+                with self.context.inlined_library(self._library_of_function(method)):
+                    return self.translate(expanded_cql)
 
         # CQL 1.5 section 22.21: `AgeInYears()` and `AgeInYearsAt(asOf)` are
         # the age of the PATIENT IN CONTEXT, so their method spelling

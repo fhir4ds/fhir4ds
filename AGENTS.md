@@ -6639,6 +6639,77 @@ holds, but the case is not exercising what its name claims.
 Verification on the strict-mode tree: `--suite us-core --skip-errors` 73/73,
 `--suite qi-core --skip-errors` 47/47, CQL conformance 1706/1706.
 
+## A MODEL-QUALIFIED retrieve resolves in its own model, or fails (FHIR4-116, 2026-12-07)
+
+CQL 1.5.3 (May 2019 STU4) Developer's Guide 3.2 "Multiple Data Models": "If the class name has a
+qualifier, then the qualifier specifies the model to be searched, and only that model is used to
+attempt a resolution. If the qualifier specifies the name of a model that cannot be found in the
+current library, an error is thrown that the referenced model cannot be found. [...] If no exact
+match is found, an error is thrown that the qualified class name cannot be resolved."
+
+- The test for "a model the library declares" is the LIBRARY's own `using` declarations
+  (`SQLTranslationContext.declared_models`, by local name), NOT the profile registry: a model the
+  registry knows but the library never declared (`[USQualityCore.MedicationRequest]` under
+  `using FHIR` alone) is an error too. Read it through `context.models_in_scope()`, NEVER
+  `context.declared_models` directly: while a function from an INCLUDED library is being
+  translated, it answers with THAT library's declarations (CQL 1.5.3 Developer's Guide 3: "Data
+  model references are not included from referenced libraries"). A measure that declares only
+  `using FHIR` may call an included function whose body uses a model that library declares. The
+  inliner marks the library only while it EXPANDS a body; the three sites that TRANSLATE the
+  expanded body afterwards wrap it in `context.inlined_library(inliner.library_of(name))`
+  (`_functions.py`, `_lists.py` method form, `_query.py` method-invocation list source). The
+  first version of this fix checked every retrieve against the INCLUDING library and rejected
+  that call — found by code review, not by any gate.
+- `_translate_retrieve`: a qualified type resolves through `ProfileRegistry._model_profiles`,
+  keyed by (model NAMESPACE, name). The flat `_named_profiles` map cannot answer it — 13 profile
+  names are defined by both QI-Core and the US Quality Core models and the flat map keeps one.
+  A class the model does not have is a typed `TranslationError` unless it is the base FHIR type
+  (`[USQualityCore.Encounter]` is the base Encounter). `FHIR.`/`System.` qualifiers and the
+  UNQUALIFIED path are unchanged.
+- Entries of the primary QI-Core profile file carry no `namespace` key; `from_json` files them
+  under `QICore` (also the versioned file `from_model_config` loads).
+- WHAT THIS DOES NOT CHANGE, deliberately: which URLs the meta.profile filter OR-chains and
+  whether it is on (`needs_profile_filter`, `profile_filter_urls`, `cte_builder`), which are
+  looked up by URL. A URL alone does not say which model named it: several entries share one URL
+  (the US Core vital-sign profiles appear in both files with DIFFERENT filter flags), so a
+  "prefer the entry whose own URL matches" rule switched `[USCore.BMIProfile]`'s filter OFF
+  (a silent widening in qi-core) while switching eleven US Quality Core filters ON — us-core DQM
+  fell to 65/74 and ten answers moved. Consequence today: `[USQualityCore.X]` still also matches
+  the QI-Core sibling profile, and `[USQualityCore.SimpleObservation]` carries no filter (the
+  curated flag is kept per NAME). Scoping that to the model's own entry needs the model carried
+  to the filter site and a per-measure look at every answer that moves — OPEN, carded
+  separately. Probe rule for this area: measure a rule across every registry URL BEFORE writing
+  it (`needs_profile_filter` / `profile_filter_urls` old vs new), then let the DQM answer digests
+  judge it.
+- LATENT BUG found, not reached by this change: `derived_alias_refs._rewrite_scope` assigns
+  `rebound` inside one branch of a function that also reads it as a parameter
+  (`UnboundLocalError` when the root node is a `SQLSelect`). It surfaced on us-core CMS156 under
+  the first, wider attempt; fix it when next touching that file.
+- Referee: `fhir4ds/cql/duckdb/tests/integration/test_fhir4_116_model_qualified_retrieve.py`
+  (21), including a corpus guard that every model-qualified retrieve in both gated suites
+  resolves under the spec rule (830 sites, 46 (model, type) pairs; the qualifiers are FHIR,
+  USCore and USQualityCore, all declared; no measure writes a `QICore.`-qualified retrieve).
+  LESSON: that guard was VACUOUS in its first version — it scanned a path that did not exist
+  (`Path(__file__).parents[4]` is `fhir4ds/`, the repo root is `parents[5]`), so it passed on an
+  empty scan while this file and the PR claimed the corpus was covered; a code reviewer caught
+  it. A corpus guard must fail when it finds nothing: assert the directory exists, assert the
+  scan is non-empty, and bound what it skips (the three fixture files the parser rejects today
+  are named in `_UNPARSEABLE_FIXTURES`). Blast radius: 33 of 121 measures changed SQL (us-core
+  only — the CTEs of qualified retrieves are now named for their own model's profile), 0 answers
+  changed, 47/47 and 74/74.
+- FOUND WHILE WRITING THE INCLUDE TEST, PRE-EXISTING ON dev 624c1969e06, NOT this change: a
+  query-bodied function defined in an INCLUDED library and called inside an aggregate lowers
+  WITHOUT patient correlation. `define function F(): [Observation] O return O.id` in a helper,
+  `Count(Helper.F())` in the measure -> `(SELECT COUNT(*) FROM "Observation" AS O)`: every
+  patient gets the corpus-wide count, and the `return O.id` projection is dropped. The same
+  function defined in the measure itself, or written inline, is correlated
+  (`WHERE O.patient_id = _pt.patient_id`). No gated measure shows it (both suites 100%); carded
+  separately. When a new test's expected value looks wrong, check the same expression on `dev`
+  before pinning it — pinning `[3, 3]` here would have frozen the leak.
+- OPEN, not started: an UNRESOLVABLE CANONICAL in the terminology position
+  (`[Observation: "http://example.org/StructureDefinition/nope"]`) lowers to a retrieve that
+  matches nothing and answers 0 rows with no error.
+
 ## A file lifted from a stale worktree silently reverts whatever landed since (2026-11-28)
 
 Two agents worked the same repo from different bases in one session: one on `2e2888d3ee0`, the
