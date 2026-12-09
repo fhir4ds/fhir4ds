@@ -220,7 +220,7 @@ def _tables(manifest: dict) -> dict[str, str]:
         tables[stem] = stem
     # The manifest's own name for the map table: its SQL reads `omop.omop_conceptmap`, and that resolves to
     # the `concept_map` VIEW — then `node_labels` renames the label to the QUERY that projects it, which is
-    # what a dependent Query joins (vocabulary_id and all).
+    # what a dependent Query joins.
     tables[MANIFEST_CONCEPTMAP_TABLE] = CONCEPT_MAP_VIEW
     return tables
 
@@ -471,30 +471,11 @@ def _view_columns(select: list[dict], out: list[str]) -> list[str]:
     return out
 
 
-# The vocabulary naming, from the wheel's `vocabulary.json` — the same file whose priority the shipped
-# Queries' reduction reads. Nothing is hand-written here: the systems the descriptor names and this rule
-# does not are added on top by `vocabulary_expression`, ordered by vocabulary id.
-def vocabulary_rule() -> list[tuple[str, str]]:
-    """`[(system, vocabulary_id)]`, in `vocabulary.json`'s order (its own declaration of the pairing)."""
-    table = json.loads((OMOP / "vocabulary.json").read_text(encoding="utf-8"))["vocabulary"]
-    return [(entry["system"], entry["vocabulary_id"]) for entry in table]
-
-
-def vocabulary_expression(descriptor_vocabularies: dict[str, str], server_system: str) -> str:
-    """``vocabulary_id``: this example's own rule first, then the vocabularies the descriptor names for
-    systems the rule does not know, else the system itself (the rule's fallback)."""
-    rule = vocabulary_rule()
-    rule.extend(
-        (uri, label)
-        for label, uri in sorted(descriptor_vocabularies.items())
-        if uri not in {known for known, _ in rule}
-    )
-    whens = "\n".join(
-        f"    WHEN {server_system} = {_sql_literal(uri)} THEN {_sql_literal(label)}"
-        for uri, label in rule
-    )
-    return f"CASE\n{whens}\n    ELSE {server_system}\nEND"
-
+# The runtime map names NO vocabulary (review REV-006). It used to derive a per-row `vocabulary_id`
+# from `vocabulary.json` + the server descriptor; no shipped Query reads that column (the reduction's
+# `map` CTE selects `source_system`, `concept_code`, `concept_id` only), so it was dead data that read
+# as authoritative and could drift from `vocabulary.json`. The library is the only place a vocabulary
+# is named — `vocabulary.json` and the `vocabulary` CTE inside each reducing Query.
 
 # --------------------------------------------------------------------------------------------------
 # The FHIR-vocabulary anchors: the OMOP concepts NO Athena source map can express
@@ -544,14 +525,14 @@ SYSTEMLESS_CODE_PATHS: tuple[dict[str, str], ...] = (
 def _anchors_cte(anchors: tuple[tuple[str, str, str], ...]) -> str:
     """The ``fhir_vocabulary`` CTE: the anchors as rows of the map's own shape."""
     values = ",\n".join(
-        f"        ({_sql_literal(system)}, {_sql_literal(system)}, {_sql_literal(code)}, {_sql_literal(concept)})"
+        f"        ({_sql_literal(system)}, {_sql_literal(code)}, {_sql_literal(concept)})"
         for system, code, concept in anchors
     )
     return (
         "anchors AS (\n"
         "    SELECT * FROM (VALUES\n"
         f"{values}\n"
-        "    ) AS a(vocabulary_id, source_system, concept_code, concept_id)\n"
+        "    ) AS a(source_system, concept_code, concept_id)\n"
         ")"
     )
 
@@ -565,7 +546,7 @@ def conceptmap_query_sql(
     ``concept_map`` is the View over the ConceptMap RESOURCE (id ``athena-crosswalk``) the app inserts into
     ``resources``: one row per ``(source_system, source_code, target concept id)`` the terminology server
     answered for THIS dataset. This node gives those rows the vocabulary the OMOP Queries read —
-    ``vocabulary_id`` from this example's own rule — and adds the FHIR-vocabulary anchors, which WIN over
+    and adds the FHIR-vocabulary anchors, which WIN over
     the map's rows for those codes via the anti-join (an anchored code is a vocabulary fact the server
     refuses, and the anchor is the answer either way).
 
@@ -573,8 +554,9 @@ def conceptmap_query_sql(
     LEFT JOINs, and a duplicate map row would fan every one of them out (measured once at 25 patients → 50).
 
     What this Query exposes is a CONTRACT the other Queries join on — ``source_system``, ``concept_code``,
-    ``concept_id``, ``vocabulary_id`` — so the columns are checked here rather than discovered in a broken
-    run.
+    ``concept_id`` — so the columns are checked here rather than discovered in a broken run. It names no
+    VOCABULARY: the library's reducing Queries derive the priority from their own ``vocabulary`` CTE, so a
+    ``vocabulary_id`` here would be dead data that could only drift (review REV-006).
     """
     anchors = fhir_vocabulary_anchors() if anchors is None else anchors
     columns = _view_columns(_concept_map_view()["select"], [])
@@ -584,7 +566,6 @@ def conceptmap_query_sql(
             f"build_omop_example: the concept_map View has the columns {columns}; this Query reads "
             f"{expected} and the two are written together — fix whichever moved"
         )
-    vocabulary = vocabulary_expression(pin["vocabularies"], SERVER_SYSTEM)
     # The map's shape: what the View gives, plus the two columns nobody supplies (an Athena translation
     # carries no display name, and every row it answers is an equivalence).
     tail = (
@@ -593,7 +574,6 @@ def conceptmap_query_sql(
     )
     translated_arm = (
         "    SELECT\n"
-        "        vocabulary_id,\n"
         "        source_system,\n"
         "        source_code AS concept_code,\n"
         "        concept_id,\n"
@@ -611,7 +591,6 @@ def conceptmap_query_sql(
         anchor_arm = (
             "    UNION ALL\n"
             "    SELECT\n"
-            "        vocabulary_id,\n"
             "        source_system,\n"
             "        concept_code,\n"
             "        concept_id,\n"
@@ -630,7 +609,6 @@ def conceptmap_query_sql(
         + anchor_note
         + "WITH translated AS (\n"
         "SELECT\n"
-        f"    {vocabulary} AS vocabulary_id,\n"
         "    source_system,\n"
         "    source_code,\n"
         "    target_concept_id AS concept_id\n"
@@ -641,7 +619,6 @@ def conceptmap_query_sql(
         # DISTINCT: the map is a LOOKUP, and a lookup must not answer twice for one code (a dependent Query
         # is a LEFT JOIN, so a second row duplicates the row it decorates).
         "SELECT DISTINCT\n"
-        "    vocabulary_id,\n"
         "    source_system,\n"
         "    concept_code,\n"
         "    concept_id,\n"

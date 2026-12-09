@@ -195,9 +195,11 @@ test("the map node answers from the concept_map View: vocabulary names, concept 
   await openExample(page);
   expect(await runNode(page, "query", "athena_concept_map")).toBe("ok");
   await expectResultRows(page, MAP_ROWS);
-  // The rows are the data's codes (RxNorm / CVX / SNOMED) plus the FHIR-vocabulary anchors.
+  // A row is a SYSTEM, a code and the concept id the server answered: the map names no vocabulary
+  // (REV-006 — the library's reducing Queries own the priority), so the first column is a code system.
   const cells = await page.getByTestId("output-table").locator("tbody tr").first().innerText();
-  expect(cells).toMatch(/RxNorm|CVX|SNOMED|administrative-gender|v3-ActCode|condition-category/);
+  expect(cells).toMatch(/^(http|urn:oid)/);
+  expect(cells).not.toMatch(/RxNorm|CVX|SNOMED/);
   // The SQL names the VIEW and nothing else: no URL, no read_parquet, no dependency on a dataset map.
   await page.getByTestId("console-tab-sql").click();
   const sql = await page.getByTestId("sql-view").innerText();

@@ -212,7 +212,7 @@ def _note(document: dict[str, Any]) -> str:
         "A table with no rows on THIS data says why in the results area (e.g. this dataset holds no\n"
         "`DeviceUsage` resource, so `device_exposure` is empty).\n\n"
         "The Views carry no vocabulary: `source_code`/`source_system` are each resource's FIRST coding, and\n"
-        "every `vocabulary_id` and `*_type_concept_id` is the Query's own.\n\n"
+        "the type concepts, the priority and the reduction to one row per event are the Queries' own.\n\n"
         "## Views\n\n"
         + "".join(f"- `{label}`\n" for label in views)
         + "\n## Queries\n\n"

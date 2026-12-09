@@ -240,43 +240,9 @@ def _view_columns(select: list[dict], out: list[str]) -> list[str]:
     return out
 
 
-def _view_vocabulary_rule(view: dict[str, Any], column_name: str) -> list[tuple[str, str]]:
-    """The View's own vocabulary rule, as (system uri, vocabulary id) pairs in its order.
-
-    ``conceptmap-view.json`` names a system's vocabulary with a nested ``iif(source = '<uri>', '<id>', …)``
-    chain over its ``*_uri`` constants and falls back to the system itself. The generator re-reads that
-    chain (never a copy of it), so a change to the View's rule lands here on the next regeneration.
-    """
-    constants = {str(c["name"]): str(c["valueString"]) for c in view.get("constant") or []}
-    paths: list[str] = []
-
-    def walk(select: list[dict]) -> None:
-        for item in select:
-            for column in item.get("column") or []:
-                if column.get("name") == column_name:
-                    paths.append(str(column["path"]))
-            walk(item.get("select") or [])
-
-    walk(view["select"])
-    if len(paths) != 1:
-        raise SystemExit(f"build_omop_compose_samples: conceptmap-view.json must define {column_name!r} exactly once (found {len(paths)})")
-    rule: list[tuple[str, str]] = []
-    for constant, label in re.findall(r"iif\(source\s*=\s*%([A-Za-z][A-Za-z0-9_]*)\s*,\s*'([^']*)'", paths[0]):
-        if constant not in constants:
-            raise SystemExit(f"build_omop_compose_samples: {column_name} uses %{constant}, which the View does not declare")
-        rule.append((constants[constant], label))
-    if not rule:
-        raise SystemExit(f"build_omop_compose_samples: {column_name} is not the expected iif(source = %<uri>, '<id>', …) chain: {paths[0]}")
-    return rule
-
-
-def vocabulary_expression(view: dict[str, Any], descriptor_vocabularies: dict[str, str], server_system: str) -> str:
-    """``vocabulary_id`` over the server file: the View's own rule first, then the vocabularies the
-    server names for systems the View's rule does not know, else the system (the View's fallback)."""
-    rule = _view_vocabulary_rule(view, "vocabulary_id")
-    rule.extend((uri, label) for label, uri in sorted(descriptor_vocabularies.items()) if uri not in {known for known, _ in rule})
-    whens = "\n".join(f"    WHEN {server_system} = {_sql_literal(uri)} THEN {_sql_literal(label)}" for uri, label in rule)
-    return f"CASE\n{whens}\n    ELSE {server_system}\nEND"
+# No vocabulary naming lives here (review REV-006): the runtime map Query names no vocabulary any more,
+# and `_view_vocabulary_rule`/`vocabulary_expression` — which re-read the pre-BUGFIX-001 iif chain over
+# the View's `%*_uri` constants — are gone with it. The library's reducing Queries own the priority.
 
 
 def conceptmap_nodes(pin: dict[str, Any]) -> list[dict]:

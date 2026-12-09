@@ -219,9 +219,10 @@ def test_the_demo_s_concept_map_is_the_resolved_table_plus_the_fhir_anchors():
     assert "anchors AS (" in our_map["sql"]
     assert "FROM anchors AS f" in our_map["sql"]
     assert our_map["sql"].count("ANTI JOIN anchors") == 1
-    # The vocabulary names come from the View's rule plus the server's own vocabulary map.
-    assert "THEN 'SNOMED'" in our_map["sql"]
-    assert "THEN 'RxNorm'" in our_map["sql"]
+    # …and it names NO vocabulary (review REV-006): the library's reducing Queries own the priority, so a
+    # `vocabulary_id` here would be dead data that could only drift from `vocabulary.json`.
+    assert "vocabulary_id" not in our_map["sql"]
+    assert "THEN 'SNOMED'" not in our_map["sql"]
     # The header says what it is and where the rows come from: the View over the resolved resource.
     assert "read from the" in our_map["sql"]
     assert "athena-crosswalk" in our_map["sql"]

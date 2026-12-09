@@ -23,14 +23,6 @@ MANIFEST = json.loads((OMOP_DIR / "manifest.json").read_text())
 VOCABULARY = json.loads((OMOP_DIR / "vocabulary.json").read_text())
 SUPPLEMENTS = json.loads((OMOP_DIR / "conceptmap-supplements.json").read_text())
 
-# Every table whose Query reduces exploded codings, with the event key it partitions by.
-REDUCING = {
-    "condition-occurrence-omop.json": "condition_occurrence_id",
-    "procedure-occurrence-omop.json": "procedure_occurrence_id",
-    "measurement-omop.json": "measurement_id",
-    "observation-omop.json": "observation_id",
-    "drug-exposure-omop.json": "drug_exposure_id",
-}
 VOCABULARY_ROW = re.compile(r"\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*(\d+)\s*\)")
 
 
@@ -40,6 +32,26 @@ def library_sql(name: str) -> str:
     entries = [c for c in library["content"] if c.get("contentType", "").startswith("application/sql")]
     duckdb = [c for c in entries if "dialect=duckdb" in c.get("contentType", "")]
     return base64.b64decode((duckdb or entries)[0]["data"]).decode()
+
+
+# Every table whose Query reduces exploded codings — DERIVED, never a literal list (review REV-007):
+# the manifest names the Queries and the reduction is the `QUALIFY ROW_NUMBER` that selects one coding
+# per event, so a table that starts (or stops) reducing is picked up by these gates with no edit here.
+def reducing_queries(manifest: dict | None = None) -> dict[str, str]:
+    """`{table: library file}` for every manifest Query whose SQL reduces exploded codings."""
+    if manifest is None:
+        manifest = MANIFEST
+    found: dict[str, str] = {}
+    for table, library in (manifest.get("sql_queries") or {}).items():
+        name = library if library.endswith(".json") else f"{library}.json"
+        if not (OMOP_DIR / "sqlqueries" / name).is_file():
+            continue
+        if "QUALIFY ROW_NUMBER" in library_sql(name):
+            found[table] = name
+    return found
+
+
+REDUCING = reducing_queries()
 
 
 def vocabulary_cte_rows(sql: str) -> list[list[str]]:
@@ -102,11 +114,12 @@ class TestVocabularyJsonIsThePriorityTheQueriesUse:
             [entry["vocabulary_id"], entry["system"], str(entry["priority"])]
             for entry in VOCABULARY["vocabulary"]
         ]
-        for name in REDUCING:
+        assert REDUCING, "no reducing Query found: this gate would be vacuous"
+        for name in REDUCING.values():
             assert vocabulary_cte_rows(library_sql(name)) == expected, name
 
     def test_the_priority_order_is_the_one_the_reduction_reads(self):
-        for name in REDUCING:
+        for name in REDUCING.values():
             sql = library_sql(name)
             assert "vocabulary_priority NULLS LAST" in sql, name
             assert "CASE WHEN concept_id IS NULL OR concept_id = 0 THEN 1 ELSE 0 END" in sql, name
@@ -168,3 +181,46 @@ class TestTheTypeConceptSplitTheManifestDocuments:
         sql = library_sql("condition-occurrence-omop.json")
         assert "32810" not in sql
         assert "LEFT JOIN map AS t" in sql
+
+
+class TestTheGateIsSelfExtending:
+    """Review REV-007: the reducing set must follow the manifest, not a hand-kept list.
+
+    `REDUCING` was five literal filenames, so a sixth reducing Query (or a table that starts reducing)
+    would silently escape the vocabulary-equality and reduction-shape gates below.
+    """
+
+    def test_the_reducing_set_is_derived_from_the_manifest_not_listed(self):
+        # A manifest naming the same libraries plus a synthetic entry pointing at a reducing one: the
+        # derivation must find it with nobody editing a list.
+        synthetic = {"sql_queries": dict(MANIFEST["sql_queries"])}
+        synthetic["sql_queries"]["not_a_table"] = "measurement-omop.json"
+        synthetic["sql_queries"]["plain_table"] = "person-omop.json"
+        derived = reducing_queries(synthetic)
+        assert "not_a_table" in derived, derived
+        assert "plain_table" not in derived, derived  # person does not reduce
+        assert set(derived) - {"not_a_table"} == set(REDUCING), derived
+
+    def test_every_manifest_query_that_reduces_is_gated(self):
+        derived = reducing_queries(MANIFEST)
+        declared = {
+            table
+            for table, library in MANIFEST["sql_queries"].items()
+            if "QUALIFY ROW_NUMBER" in library_sql(
+                library if library.endswith(".json") else f"{library}.json")
+        }
+        assert set(derived) == declared, (sorted(derived), sorted(declared))
+        assert derived, "no reducing query found: the gates below would be vacuous"
+
+
+class TestTheAgentsDoctrineNamesTheDriftGate:
+    """Review REV-005: AGENTS.md is the file a maintainer reads first; it must not stop short."""
+
+    def test_agents_md_says_the_cte_is_rendered_and_names_the_gate(self):
+        agents = (OMOP_DIR.parents[1] / "AGENTS.md").read_text()
+        doctrine = agents[agents.index("THE VIEWS EXTRACT AND THE QUERIES MAP"):]
+        assert "vocabulary.json" in doctrine
+        assert "rendered from" in doctrine.lower(), "the CTE's provenance must be stated"
+        assert "TestVocabularyJsonIsThePriorityTheQueriesUse" in doctrine, (
+            "the drift gate must be named, or the duplication has no referee a maintainer can find"
+        )

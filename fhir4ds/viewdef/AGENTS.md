@@ -88,6 +88,14 @@ The SQLQuery hashes with a NULL guard, so optional foreign keys stay NULL.
   whatever its system. Codings EXPLODE to one row per code, then reduce to
   one row per event (`ROW_NUMBER() OVER (PARTITION BY the event key)`), and
   `medication` resolves a `medication[x]` reference to the code it carries.
+  The `vocabulary` CTE is RENDERED FROM `vocabulary.json` — there is no
+  generator, so the five copies are hand-written and the drift gate is
+  `tests/omop/test_manifest_contract.py::TestVocabularyJsonIsThePriorityTheQueriesUse`,
+  which parses the CTEs back out of the SQL and compares them with the file
+  in order. Change a priority on either side without the other and that test
+  is the one that fails; the reducing set it gates is DERIVED from
+  `manifest.sql_queries` ∩ "the SQL has `QUALIFY ROW_NUMBER`" (`reducing_queries()`),
+  so a new reducing table is gated without editing a list.
   Both web apps build their OMOP samples from THIS shipped library
   (`web/cql-cleanroom/scripts/build_omop_example.py`,
   `web/viewing-room/scripts/build_omop_compose_samples.py`), never from a

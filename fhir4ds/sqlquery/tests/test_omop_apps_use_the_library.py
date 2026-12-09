@@ -145,3 +145,24 @@ class TestTheExampleIsTheLibrary:
             # stripped out, which is all the canvas rewrite touches.
             normalise = lambda text: __import__("re").sub(r'"[A-Za-z_][A-Za-z0-9_]*"|omop\.[a-z_]+', "X", text)
             assert normalise(sql) == normalise(wheel), slug
+
+
+class TestTheRuntimeMapNamesNoVocabulary:
+    """Review REV-006: the runtime map Query must not carry a `vocabulary_id` nobody reads.
+
+    It derived one from its own rule plus the server descriptor, and no shipped Query reads the column
+    any more (the `map` CTE selects only `source_system`, `concept_code`, `concept_id`), so it was dead
+    data that read as authoritative and could drift from `vocabulary.json`. Dropped rather than
+    re-documented: the library is the only place a vocabulary is named.
+    """
+
+    def test_the_map_query_selects_no_vocabulary_id(self):
+        generator = _generator()
+        sql = generator.conceptmap_query_sql(generator.load_pin())
+        assert "vocabulary_id" not in sql, sql
+
+    def test_the_map_query_keeps_the_contract_the_queries_join_on(self):
+        generator = _generator()
+        sql = generator.conceptmap_query_sql(generator.load_pin())
+        for column in ("source_system", "concept_code", "concept_id", "concept_name", "equivalence"):
+            assert column in sql, column
