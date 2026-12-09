@@ -181,6 +181,16 @@ export function ConnectSection({
         connecting={connecting}
         onDisconnect={onDisconnect}
       />
+
+      {/* A row DuckDB rejected is not in the table, so the roster must not
+          quietly imply it is: say how many were skipped. */}
+      {(ingest?.skippedRows ?? 0) > 0 && (
+        <div className="roster__skipped" role="status">
+          {ingest!.skippedRows} row
+          {ingest!.skippedRows === 1 ? "" : "s"} could not be inserted and
+          {ingest!.skippedRows === 1 ? " was" : " were"} skipped.
+        </div>
+      )}
     </div>
   );
 }
