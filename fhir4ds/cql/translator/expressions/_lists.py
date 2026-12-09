@@ -90,6 +90,7 @@ from ...translator.expressions._utils import (
     _row_element_column,
     _element_iteration_select,
     _is_list_returning_sql,
+    _list_element_sql_type,
     _list_has_order_by,
     _contains_sql_subquery,
     _ensure_scalar_body,
@@ -104,6 +105,39 @@ if TYPE_CHECKING:
     from ...translator.context import SQLTranslationContext
 
 logger = logging.getLogger(__name__)
+
+
+def _list_element_cast_type(cql_type: object) -> Optional[str]:
+    """The scalar DuckDB type of a declared ``List<T>`` element, or ``None``.
+
+    QA-D03-001: a query-valued define (``define Ints: [Observation] O return
+    O.valueInteger``) is typed ``List<Integer>`` — the inference layer knows
+    that — but its element travels through ``fhirpath_text`` (VARCHAR). The
+    per-patient list built by the list-operator path must therefore CAST each
+    element back to the declared type, or a typed needle never equals a member
+    (``10 in "Ints"`` FALSE while ``'10' in "Ints"`` TRUE).
+
+    Element types the translator transports as JSON TEXT (Quantity,
+    Interval<T>, Concept, Any, tuples, and String, whose text IS the
+    representation) keep VARCHAR: ``_list_element_sql_type`` answers
+    ``VARCHAR[]`` for them and no cast is emitted. Reuses that table so the
+    two answers cannot drift.
+    """
+    text = str(cql_type or "").strip()
+    if not (text.startswith("List<") and text.endswith(">")):
+        return None
+    array_type = _list_element_sql_type(text[len("List<"):-1])
+    if not array_type.endswith("[]"):
+        return None
+    return array_type[: -len("[]")] or None
+
+
+def _declared_list_type(result: SQLExpression, meta: object) -> SQLExpression:
+    """Carry a define's declared ``List<T>`` type onto *result*. QA-D03-001."""
+    declared = str(getattr(meta, "cql_type", "") or "").strip()
+    if declared.startswith("List<") and declared != "List<Any>":
+        result.result_type = declared
+    return result
 
 from ...translator.fhirpath_builder import (
     build_coding_exists_expr,
@@ -3207,16 +3241,32 @@ class ListsMixin:
         per-patient LIST here. Returns None when the operand keeps the
         existing (literal / stored-list / dynamic-property) paths.
         """
-        def _patient_list(from_expr, col: str = "resource") -> SQLExpression:
+        def _patient_list(
+            from_expr, col: str = "resource", cast_to: Optional[str] = None
+        ) -> SQLExpression:
+            """The per-patient element list of *from_expr*.
+
+            QA-D03-001: ``cast_to`` is the ELEMENT's SQL type when the define
+            declares one. An element-rows define transports each element through
+            ``fhirpath_text`` (VARCHAR), so the aggregated list is a ``VARCHAR[]``
+            and a typed CQL needle never equals its members by value
+            (``10 in "Ints"`` was FALSE while ``'10' in "Ints"`` was TRUE).
+            ``TRY_CAST`` per row keeps an unrepresentable element NULL instead
+            of failing the whole list.
+            """
             _outer_pid = self._correlation_patient_alias()
+            _element: SQLExpression = SQLQualifiedIdentifier(
+                parts=["_lst_src", col]
+            )
+            if cast_to and cast_to != "VARCHAR":
+                _element = SQLCast(
+                    expression=_element, target_type=cast_to, try_cast=True
+                )
             return SQLFunctionCall(
                 name="COALESCE",
                 args=[
                     SQLSubquery(query=SQLSelect(
-                        columns=[SQLFunctionCall(
-                            name="list",
-                            args=[SQLQualifiedIdentifier(parts=["_lst_src", col])],
-                        )],
+                        columns=[SQLFunctionCall(name="list", args=[_element])],
                         from_clause=SQLAlias(expr=from_expr, alias="_lst_src"),
                         where=SQLBinaryOp(
                             operator="=",
@@ -3271,6 +3321,7 @@ class ListsMixin:
                 # Element-rows value CTE: LIST()-aggregate the value column
                 # rows per patient.
                 _col = meta.value_column or "value"
+                _element_type = _list_element_cast_type(meta.cql_type)
                 # FHIR4-92: when the define's own body reads no CTE its rows
                 # are patient-independent, so build the list from the BODY —
                 # a scan of the define's rows CTE buys nothing there and costs
@@ -3281,10 +3332,17 @@ class ListsMixin:
                 # what carries the per-patient correlation.
                 _body_list = self._inline_element_rows_define_list(node.name)
                 if _body_list is not None:
-                    return _shared((node.name, _col), _body_list)
-                return _shared(
-                    (node.name, _col),
-                    _patient_list(SQLIdentifier(name=node.name, quoted=True), col=_col),
+                    return _declared_list_type(_shared((node.name, _col), _body_list), meta)
+                return _declared_list_type(
+                    _shared(
+                        (node.name, _col),
+                        _patient_list(
+                            SQLIdentifier(name=node.name, quoted=True),
+                            col=_col,
+                            cast_to=_element_type,
+                        ),
+                    ),
+                    meta,
                 )
 
         # Retrieve union (`Length([Observation] union [Condition])`) —
