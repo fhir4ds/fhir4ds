@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import APIRouter, Body, Request
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 
 from . import bulk_publish, search, versioning
 from .config import context_for
@@ -599,17 +599,138 @@ def apply_bundle(request: Request, body: Any | None = Body(default=None)) -> Res
     )
 
 
-@router.get("/$bulk-publish", summary="Bulk publish manifest")
-def bulk_publish_manifest(request: Request) -> Response:
-    """The manifest the browser demo consumes straight off the Hub."""
-    context = context_for(request)
-    flusher = context.flusher
+#: Advertised feed URLs depend on these request headers, and the feed responses
+#: are cacheable (§sched-5), so a shared cache must key on them (RFC 9111 §4.1).
+#: ``Host`` is part of the request URI already; naming it keeps that explicit.
+FEED_VARY = "X-Forwarded-Proto, Host"
+
+#: Header values that may decide the advertised scheme. Anything else (a
+#: protocol-relative URL, ``javascript:``, a comma list) is ignored.
+_TRUSTED_SCHEMES = frozenset({"http", "https"})
+
+#: ``host[:port]`` or ``[v6][:port]``. A resolved host that does not match is
+#: replaced by the ASGI server's own tuple.
+_HOST_PATTERN = re.compile(r"^(?:[A-Za-z0-9.\-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$")
+
+
+def _client_base_url(request: Request) -> str:
+    """The base URL a *client* should use, honouring a TLS-terminating proxy.
+
+    Behind a proxy the ASGI scope says ``http`` even when the client is on
+    ``https``, so a manifest built from ``request.base_url`` advertises URLs the
+    proxy then 301s — and at worst a browser on an https page refuses them as
+    mixed content. The proxy's own ``X-Forwarded-Proto`` carries the truth, and
+    only that header is honoured.
+
+    The **host** comes from the request's own ``Host`` header (which a proxy
+    preserves and which is part of the cache key), never from
+    ``X-Forwarded-Host``: these responses carry ``Cache-Control: max-age``, so a
+    shared cache would serve one forged request's host to every client for the
+    whole window, pointing SMART clients at an attacker's server for the
+    published resources. ``Vary`` (``FEED_VARY``) declares the dependency.
+    """
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    scheme = proto if proto in _TRUSTED_SCHEMES else request.url.scheme
+    host = (request.headers.get("host") or "").strip()
+    if not _HOST_PATTERN.fullmatch(host):
+        host = _server_authority(request, scheme)
+    return f"{scheme}://{host}".rstrip("/")
+
+
+def _server_authority(request: Request, scheme: str) -> str:
+    """``host[:port]`` from the ASGI scope, for a missing/implausible ``Host``."""
+    server = request.scope.get("server") or ()
+    if len(server) == 2 and server[0]:
+        name, port = server
+        if port is None or int(port) == (443 if scheme == "https" else 80):
+            return str(name)
+        return f"{name}:{port}"
+    return request.url.netloc or "localhost"
+
+
+def _flusher(request: Request):
+    """The publish store's flush manager, or a typed 422 when there is none."""
+    flusher = context_for(request).flusher
     if flusher is None:
         raise unprocessable("This server has no publish store configured")
-    manifest = flusher.manifest(str(request.base_url).rstrip("/"))
+    return flusher
+
+
+@router.get("/$bulk-publish", summary="Bulk publish manifest")
+def bulk_publish_manifest(request: Request) -> Response:
+    """The feed's index: a SMART Scheduling Links manifest.
+
+    One ``output`` entry per resource type the publish store carries; each
+    ``url`` serves only that type (§sched-11), and every URL points back at this
+    server's ``/bulk-publish/<Type>.ndjson`` route, which needs no key and no
+    Hugging Face token (§sched-9). ``request`` is the manifest's own URL as a
+    string, and ``error`` is an empty array — the specification's field table.
+    The body is the same whatever ``Accept`` says (§sched-2), and
+    ``Cache-Control: max-age`` is the polling hint (§sched-5, one minute per
+    §sched-6).
+    """
+    flusher = _flusher(request)
+    base_url = _client_base_url(request)
+    manifest = flusher.manifest(base_url)
     return Response(
         content=json.dumps(manifest, ensure_ascii=False),
         media_type="application/json",
+        headers={
+            "Cache-Control": f"max-age={bulk_publish.FEED_MAX_AGE_SECONDS}",
+            "Vary": FEED_VARY,
+        },
+    )
+
+
+@router.get(
+    f"{bulk_publish.FILE_ROUTE_PREFIX}/{{resource_type}}{bulk_publish.FILE_SUFFIX}",
+    summary="Stream one resource type of the bulk publish feed as NDJSON",
+)
+def bulk_publish_type_file(resource_type: str, request: Request) -> Response:
+    """Stream every published resource of one type, one JSON resource per line.
+
+    Public like ``$bulk-publish`` itself (§sched-9): a SMART client fetches the
+    URLs the manifest advertises with no credentials, and the bytes do not
+    depend on ``Accept`` (§sched-3). ``resource_type`` may only be a plain FHIR
+    resource-type name — anything else (a path, ``..``, a NUL byte, a
+    lower-case word) is a typed 400, and a well-formed type the store does not
+    carry is a typed 404, so a client picks a type and can never address a file.
+
+    Reads the parts off the publish store's local snapshot through a DuckDB
+    connection of its own: streaming never holds the server's connection lock,
+    so a large feed cannot block a request. The parts are listed **once** and
+    counted before the response starts, so an unreadable part is a status code
+    rather than a truncated body and an absent type is a ``404`` without a
+    second scan; tombstones are skipped (a SMART client has no representation
+    for a deleted resource) and only the latest version of each id is served.
+    """
+    if not bulk_publish.RESOURCE_TYPE_PATTERN.fullmatch(resource_type or ""):
+        raise bad_request(
+            f"{resource_type!r} is not a FHIR resource type name",
+            expression=["type"],
+        )
+    flusher = _flusher(request)
+    parts = bulk_publish.part_paths(flusher.snapshot_root)
+    if not parts:
+        raise not_found(
+            "Nothing has been published yet", expression=["type"]
+        )
+    # One scan answers both questions: is every part readable (a bad part is a
+    # status code, never a body that stops halfway) and does this type exist.
+    # The same list is handed to the stream — no second glob, no TOCTOU window
+    # where a flush could make the two disagree.
+    if bulk_publish.count_published_rows(parts, resource_type) == 0:
+        raise not_found(
+            f"No published resources of type {resource_type!r}",
+            expression=["type"],
+        )
+    return StreamingResponse(
+        bulk_publish.iter_type_ndjson(parts, resource_type),
+        media_type=bulk_publish.NDJSON_MEDIA_TYPE,
+        headers={
+            "Cache-Control": f"max-age={bulk_publish.FEED_MAX_AGE_SECONDS}",
+            "Vary": FEED_VARY,
+        },
     )
 
 

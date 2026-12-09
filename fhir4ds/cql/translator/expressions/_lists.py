@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import copy
 import logging
 import re as _re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
@@ -1004,7 +1005,36 @@ class ListsMixin:
                 _fused_projection = self._filtered_navigation_list(expr)
                 if _fused_projection is not None:
                     return _fused_projection
-            if _fused is None and _method_lower in {"first", "last"} and isinstance(expr.source, Query):
+            # The built-in `first()` / `last()` take ONE operand (Appendix B
+            # `First(source List<T>)`). With arguments, the call is a library's OWN
+            # `first(n)` when one is declared — then the inliner path further down
+            # handles it and must get its chance — and otherwise invalid CQL:
+            # dropping the arguments (as the redirect below used to) turned
+            # `(...).first(1)` into `First(...)`.
+            _library_first = False
+            if (
+                _method_lower in {"first", "last"}
+                and expr.arguments
+                and self.context.function_inliner is not None
+            ):
+                _library_first = (
+                    self.context.function_inliner.expand_function(
+                        _method_lower, expr.source, expr.arguments
+                    )
+                    is not None
+                )
+            if _method_lower in {"first", "last"} and expr.arguments and not _library_first:
+                raise TranslationError(
+                    f"'{_method_lower}' takes no arguments besides the collection it is called "
+                    f"on (got {len(expr.arguments)}): {_method_lower}({', '.join('@this' for _ in expr.arguments)}). "
+                    "First and Last are declared with a single List<T> operand."
+                )
+            if (
+                _fused is None
+                and not _library_first
+                and _method_lower in {"first", "last"}
+                and isinstance(expr.source, Query)
+            ):
                 # WP-44: a QUERY receiver (`(from … N where … return N).first()`) IS the function form
                 # `First(from …)` (CQL 1.5: `X.f()` is `f(X)`). Translated as a LIST the query is a bare
                 # select, and `list_extract(<select>, 1)` made DuckDB read a SCALAR subquery: a binder
@@ -1254,7 +1284,9 @@ class ListsMixin:
                 method, expr.source, expr.arguments
             )
             if expanded_cql is not None:
-                return self.translate(expanded_cql)
+                # FHIR4-116: the body is translated in ITS library's scope.
+                with self.context.inlined_library(self._library_of_function(method)):
+                    return self.translate(expanded_cql)
 
         # CQL 1.5 section 22.21: `AgeInYears()` and `AgeInYearsAt(asOf)` are
         # the age of the PATIENT IN CONTEXT, so their method spelling
@@ -1821,13 +1853,31 @@ class ListsMixin:
         # orders by a `resource` column, neither of which exists there (`Referenced table "_list" not
         # found`); before the where-site iterated the source, the `where` was simply lost.
         if _element_iteration_select(source_sql) is not None:
+            # A sorted source: the query's own `sort by` is this select's ORDER BY, so the
+            # first (or last) element by the CQL sort is its first row — keep the order for
+            # First, reverse every key for Last, and take one row. This deliberately does
+            # NOT go through `list()`: DuckDB's `list()` aggregate does not in general keep
+            # its input's ORDER BY once the input is large and is aggregated in parallel
+            # (measured by code review: 150k elements -> a wrong, run-dependent answer).
+            # Nor may it re-sort the built list: a `list_sort` fallback that used to sit
+            # here sorted the SERIALIZED element text and answered '-1' where -3 was right
+            # for `First(from {1, 2, 3} N return Tuple { s: N * -1 } sort by s).s`.
+            _ordered_select = (
+                source_sql.query if isinstance(source_sql, SQLSubquery) else source_sql
+            )
+            if query.sort and isinstance(_ordered_select, SQLSelect) and _ordered_select.order_by:
+                ordered = copy.copy(_ordered_select)
+                if direction != "ASC":
+                    # every key reversed (a direction may read "DESC NULLS FIRST"): the
+                    # last row by the CQL sort is the first row by the reversed sort
+                    ordered.order_by = [
+                        (key, "ASC" if str(d).upper().startswith("DESC") else "DESC")
+                        for key, d in _ordered_select.order_by
+                    ]
+                ordered.limit = 1
+                return SQLSubquery(query=ordered)
+            # An unsorted source: the list's own (unspecified) order.
             list_expr = _coerce_query_rows_to_list(source_sql)
-            if query.sort and not _list_has_order_by(list_expr):
-                # The CQL sort direction, not the First/Last one (the index below is First/Last).
-                sort_dir = (query.sort.by[0].direction if query.sort.by else None) or "asc"
-                list_expr = SQLFunctionCall(
-                    name="list_sort", args=[list_expr, SQLLiteral(value=sort_dir.lower())]
-                )
             return SQLFunctionCall(
                 name="list_extract",
                 args=[list_expr, SQLLiteral(value=1 if direction == "ASC" else -1)],

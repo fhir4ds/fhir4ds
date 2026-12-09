@@ -2157,7 +2157,16 @@ class FunctionsMixin:
                         name="LIST_EXTRACT",
                         args=[_fused, SQLLiteral(value=1 if name.lower() == "first" else -1)],
                     )
-                if self._is_list_typed_ast(arg):
+                # A SORTED list-valued query must not be read through `list()`: that
+                # aggregate does not in general keep its input's ORDER BY once the input
+                # is large (150k+ elements answered a wrong, run-dependent element). The
+                # window path takes the row from the ordered select instead. `from Q sort
+                # by …` arrives as the parser's transparent wrapper, whose own `sort` is
+                # empty, so look through it (WP-44).
+                _sorted_query = self._transparent_wrapper_inner_query(arg)
+                if _sorted_query is None or not isinstance(_sorted_query, Query):
+                    _sorted_query = arg
+                if self._is_list_typed_ast(arg) and not _sorted_query.sort:
                     source = _coerce_query_rows_to_list(self.translate(arg, usage=ExprUsage.LIST))
                     return SQLFunctionCall(
                         name="LIST_EXTRACT",
@@ -2858,7 +2867,9 @@ class FunctionsMixin:
                 ),
             )
             if expanded_cql is not None:
-                return self.translate(expanded_cql)
+                # FHIR4-116: the body is translated in ITS library's scope.
+                with self.context.inlined_library(self._library_of_function(name)):
+                    return self.translate(expanded_cql)
 
         # WP-29: the CalculateAgeIn* family has fixed arities (CQL 1.5
         # §22.21): `CalculateAgeInYears(birthDate)` takes ONE argument and

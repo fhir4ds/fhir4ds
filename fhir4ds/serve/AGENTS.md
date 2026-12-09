@@ -27,7 +27,7 @@ Design doc: `docs/design/serve-layer.md`. Container assets:
 | `store.py` | also holds the phase-3 publish store: `PublishStore` protocol, `TreeStore` (part naming, `meta/state.json`, dirty tracking), `LocalDirStore` |
 | `hf_store.py` | `HfDatasetStore`: `snapshot_download` at boot, one `create_commit` per flush, one retry on a `409` parent conflict |
 | `flusher.py` | `FlushManager`: pending buffer, 30 s / 50-row cadence, forced flush, health counters |
-| `bulk_publish.py` | `$bulk-publish` manifest, dataset README, definition files. Path constants |
+| `bulk_publish.py` | `$bulk-publish` feed: the SMART Scheduling Links manifest, the per-type NDJSON stream (its own DuckDB connection), dataset README and definition files. Path constants |
 | `metadata.py` | `RouteSpec`, `cap_interaction`, `cap_operation`, `build_capability_statement` |
 | `parameters.py` | FHIR `Parameters` body parsing → typed bag; `ParameterSpec` declarations |
 | `execution.py` | Operation pipeline: validate → negotiate format → cap `_limit` → run under lock → serialize |
@@ -138,8 +138,41 @@ Capabilities live in `fhir4ds/operations/capabilities/`
   are `400 not-supported` on the generic routes; the registry owns their
   canonical handling. Do not "helpfully" route them into the log.
 - **Publish only to `fhir4ds/bulk-publish-demo-data`.** Other `fhir4ds/*` and
-  `joelmontavon/*` repositories belong to other teams; data must stay synthetic
-  because the repo and its history are public.
+  `joelmontavon/*` repositories belong to other teams. The demo repository is
+  **private today**: its Hub API and every `resolve` URL answer `401` to an
+  anonymous client (that is why the dataset's own manifest copy could never be
+  a working feed). Data must stay synthetic regardless — the repository could
+  be made public without a history rewrite, and published resource bodies are
+  permanent.
+- **`$bulk-publish` is SMART Scheduling Links 1.0.0, not Bulk Data `$export`.**
+  The manifest is `{transactionTime, request (URL **string**), output[], error[]}`
+  with one `output` entry **per resource type** naming
+  `/bulk-publish/<Type>.ndjson`; there is no `requiresAccessToken`. Files carry
+  no `$` in the path, are public (§sched-9) and `Accept`-independent
+  (§sched-2/§sched-3), and both routes send `Cache-Control: max-age` (§sched-5)
+  plus `Vary: X-Forwarded-Proto, Host` (RFC 9111 §4.1: the advertised URLs
+  depend on those headers, and the response is cacheable).
+  The type file streams the store's local snapshot over its OWN DuckDB
+  connection — never the server lock. Before the body starts it runs
+  `count(*) … WHERE resourceType = ?` over the whole `read_parquet(...)` list
+  (`bulk_publish.count_published_rows`): that reading scan opens every part's
+  footer and the payload column's validity, so an unreadable part is a status
+  code instead of a truncated `200`, and its count answers the type's `404` in
+  the same pass. `LIMIT 0` does **not** work here — it short-circuits the plan
+  and reads no file at all (REV-65-001). Parts are listed once and that list
+  feeds the stream. Advertised types go through the same
+  `RESOURCE_TYPE_PATTERN` the route enforces (log-and-skip the rest), so the
+  manifest never names a URL the route answers `400` for; a type name is
+  percent-encoded into the path. A non-type name is a 400, an absent type a 404,
+  unreadable parts a 422 whose body says only that (the paths and SQL go to the
+  log — both routes are public), and a manifest whose *every* part is unreadable
+  is a 422, never a `200` with an empty `output`. The dataset carries **no**
+  manifest: it could not be a working feed (private repo, parquet parts), and a
+  document named `$bulk-publish` that is not a manifest misleads clients. The
+  store only adds files, so a dataset published by an older release may still
+  hold a stale `$bulk-publish`; the README says so instead of claiming it does
+  not exist. Tests name their clause: `tests/test_bulk_publish_files.py`.
+
 
 ## Known Fragile Areas
 
@@ -265,7 +298,7 @@ Capabilities live in `fhir4ds/operations/capabilities/`
 ## Validation
 
 ```bash
-python3 -m pytest fhir4ds/serve/tests -q          # 209 tests, ~35s (1 skipped)
+python3 -m pytest fhir4ds/serve/tests -q          # 324 tests, ~2.6min (1 skipped)
 python3 -m pytest fhir4ds/cql/tests/unit -q       # the facade's own suite, unchanged
 python3 -m ruff check fhir4ds/serve fhir4ds/operations/capabilities/ fhir4ds/cli/
 python3 fhir4ds/serve/tests/container_smoke.py    # docker build + run + 24 probes

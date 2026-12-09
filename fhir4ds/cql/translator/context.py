@@ -10,7 +10,8 @@ from __future__ import annotations
 import re
 from enum import Enum, auto
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Set, Tuple
 
 if TYPE_CHECKING:
     from ..translator.queries import SQLQueryBuilder
@@ -730,10 +731,12 @@ class SQLTranslationContext:
     # Profile registry for QI Core profile/model knowledge (Layer 2)
     profile_registry: Optional["ProfileRegistry"] = None
     # Data-model using declarations of the library being translated (e.g.
-    # ['USQualityCore', 'USCore', 'FHIR']). Profiled retrieves scope their
-    # meta.profile URL family from this: US Quality Core 0.1.0-cibuild
-    # (QI-Core 6) unifies the paired Condition profiles; QI-Core retrieves
-    # distinguish them.
+    # ['USQualityCore', 'USCore', 'FHIR']), by local name. FHIR4-116: a
+    # model-QUALIFIED retrieve is resolved in its model only, and a model this
+    # library does not declare is a translation error (CQL 1.5.3 Developer's
+    # Guide 3.2). Set per library by the translator's `_setup_context`; read
+    # through `models_in_scope()`, which answers for an INLINED body too.
+    declared_models: "frozenset[str]" = frozenset()
 
     # Precomputed column name mappings (FHIRPath → SQL column), from versioned FHIR R4 dir
     column_mappings: Optional[Dict[str, str]] = None
@@ -1176,6 +1179,47 @@ class SQLTranslationContext:
         self.resource_alias = alias
         self.resource_type = resource_type
 
+    def models_in_scope(self) -> "frozenset[str]":
+        """Local names of the data models declared by the library whose code is
+        being translated right now.
+
+        That is the CURRENT library, except while a definition or function from an
+        INCLUDED library is being inlined: a model reference is resolved in the
+        library that wrote it (CQL 1.5.3 Developer's Guide 3: "Data model references
+        are not included from referenced libraries"), so an inlined body is checked
+        against ITS library's `using` declarations. Without this, a measure that
+        declares only `using FHIR` could not call an included function whose body
+        uses a model that library declares.
+        """
+        inlining = getattr(self, "_current_inlining_library", None)
+        if inlining is not None:
+            for key, info in (getattr(self, "includes", None) or {}).items():
+                if inlining not in (key, getattr(info, "alias", None), getattr(info, "name", None)):
+                    continue
+                usings = getattr(getattr(info, "library_ast", None), "using", None)
+                if usings is not None:
+                    return frozenset(
+                        using.alias or using.model.rsplit(".", 1)[-1] for using in usings
+                    )
+        return self.declared_models
+
+    @contextmanager
+    def inlined_library(self, library: Optional[str]) -> Iterator[None]:
+        """Scope within which translated code comes from the INCLUDED library `library`.
+
+        Yields, then restores the previous library. Use it around the translation of a
+        function body the inliner expanded: the inliner marks the library only while it
+        EXPANDS the body, and the caller translates the result afterwards. `None` leaves
+        the current library in place.
+        """
+        previous = getattr(self, "_current_inlining_library", None)
+        if library is not None:
+            self._current_inlining_library = library
+        try:
+            yield
+        finally:
+            self._current_inlining_library = previous
+
     def clear_resource_context(self) -> None:
         """Clear the current resource context."""
         self.resource_alias = None
@@ -1259,6 +1303,7 @@ class SQLTranslationContext:
         # translator re-applies its configured value in _setup_context, so a
         # reset must not leave a previous library's version in place.
         self.cql_version = DEFAULT_CQL_VERSION
+        self.declared_models = frozenset()
         self._context_type = "Unfiltered"
         self._definition_names.clear()
         self._included_definition_names.clear()

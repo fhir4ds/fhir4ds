@@ -194,7 +194,27 @@ class FunctionInliner:
             fluent=bool(getattr(function, "is_fluent", False)),
         )
 
+    def library_of(self, name: str) -> Optional[str]:
+        """The library (include alias) whose function `name` is, when that is
+        unambiguous; None when no registered function has the name, or more
+        than one library does.
+
+        FHIR4-116: a function body is translated in the scope of the library
+        that DEFINED it, so a model-qualified retrieve inside it is checked
+        against that library's `using` declarations, not the caller's.
+        """
+        libraries = set()
+        for key in self._functions:
+            if key.endswith(f".{name}"):
+                libraries.add(key[: -len(name) - 1])
+            elif key == name and "." in name:
+                # the call is written qualified (`Helper.F`): its prefix IS the library
+                libraries.add(name.rsplit(".", 1)[0])
+        libraries.discard("")  # a function of the CURRENT library: no include scope
+        return libraries.pop() if len(libraries) == 1 else None
+
     def get_function(self, name: str, library_name: Optional[str] = None) -> Optional[FunctionDef]:
+
         """
         Get a registered function by name.
 
