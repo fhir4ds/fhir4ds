@@ -10416,3 +10416,11 @@ function bodies need the CQL definition AST index before retrieve lowering.
 Keep the conformance runner's preliminary translation until direct compilation
 also matches the fixtures that rely on previously inferred promotion or type
 metadata, including QI-Core CMS832 and US Core CMS136.
+
+### Single-pass CTE rendering and lateral candidate keys
+
+Materialization analysis and SQL emission share one rendering of each
+CTE body. The lateral pass caches candidate identity only during
+collection in one SELECT. Keep scope validation and the SQL equality
+check used by substitution, since nested scopes and shared AST nodes
+can be rewritten between passes.

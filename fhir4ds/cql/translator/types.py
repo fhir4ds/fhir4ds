@@ -1307,7 +1307,9 @@ class CTEDefinition:
     materialized: Optional[bool] = None
 
     def to_sql(self) -> str:
-        query_sql = self.query.to_sql()
+        return self._format_sql(self.query.to_sql())
+
+    def _format_sql(self, query_sql: str) -> str:
         mat = "MATERIALIZED " if self.materialized is True else ""
         if self.columns:
             cols = f"({', '.join(self.columns)})"
@@ -1633,7 +1635,7 @@ class SQLFragment:
     main_query: SQLSelect
     ctes: List[CTEDefinition] = field(default_factory=list)
 
-    def _resolve_materialization(self) -> None:
+    def _resolve_materialization(self, rendered: dict[str, str], main_sql: str) -> None:
         """PERF phase2 item 3: resolve AUTO (``materialized is None``) CTEs
         by reference count. A CTE referenced by MORE THAN ONE consumer keeps
         ``AS MATERIALIZED`` (re-inlining a multi-ref CTE duplicates its scan
@@ -1667,15 +1669,7 @@ class SQLFragment:
         """
         if not any(cte.materialized is None for cte in self.ctes):
             return
-        rendered = {
-            cte.name: cte.query.to_sql()
-            for cte in self.ctes
-        }
-        main_sql = self.main_query.to_sql()
-        masked = {
-            cte.name: _mask_quoted_sql(cte.query.to_sql())
-            for cte in self.ctes
-        }
+        masked = {name: _mask_quoted_sql(body) for name, body in rendered.items()}
         masked_main = _mask_quoted_sql(main_sql)
 
         def _nested_reference(name: str, consumer: str, consumer_masked: str) -> bool:
@@ -1714,10 +1708,14 @@ class SQLFragment:
         if not self.ctes:
             return self.main_query.to_sql()
 
-        self._resolve_materialization()
-        cte_parts = [cte.to_sql() for cte in self.ctes]
+        bodies = [cte.query.to_sql() for cte in self.ctes]
+        main_sql = self.main_query.to_sql()
+        self._resolve_materialization(
+            {cte.name: body for cte, body in zip(self.ctes, bodies)}, main_sql
+        )
+        cte_parts = [cte._format_sql(body) for cte, body in zip(self.ctes, bodies)]
         with_clause = "WITH " + ",\n".join(cte_parts)
-        return f"{with_clause}\n{self.main_query.to_sql()}"
+        return f"{with_clause}\n{main_sql}"
 
 
 
@@ -2029,8 +2027,9 @@ class SQLFragment:
             # Lateral aliases appended to this SELECT are visible to the projection
             # and WHERE clause, but not to earlier JOIN ON conditions.
             candidates = {}  # sql_str -> (node, count)
-            self._collect_candidates(select.columns, candidates, min_occ)
-            self._collect_candidates(select.where, candidates, min_occ)
+            candidate_keys: dict[int, str | None] = {}
+            self._collect_candidates(select.columns, candidates, candidate_keys)
+            self._collect_candidates(select.where, candidates, candidate_keys)
         finally:
             self._current_dedup_aliases = prev_aliases
 
@@ -2190,45 +2189,48 @@ class SQLFragment:
         for field_info in fields(value):
             self._dedup_nested_scopes(getattr(value, field_info.name), min_occ)
 
-    def _collect_candidates(self, node: 'SQLExpression', candidates: dict, min_occ: int) -> None:
-        """Walk the AST and collect scalar subqueries that appear multiple times."""
+    def _collect_candidates(
+        self, node: Any, candidates: dict, candidate_keys: dict[int, str | None]
+    ) -> None:
+        """Count candidates, sharing their keys only within this SELECT scope."""
         if node is None:
             return
 
         if isinstance(node, (list, tuple)):
             for item in node:
-                self._collect_candidates(item, candidates, min_occ)
+                self._collect_candidates(item, candidates, candidate_keys)
             return
 
         if isinstance(node, dict):
             for item in node.values():
-                self._collect_candidates(item, candidates, min_occ)
+                self._collect_candidates(item, candidates, candidate_keys)
             return
 
-        if isinstance(node, SQLSubquery):
+        node_id = id(node)
+        if node_id in candidate_keys:
+            key = candidate_keys[node_id]
+        elif isinstance(node, SQLSubquery):
             sql_str = node.to_sql()
             # Only consider larger correlated subqueries. Small subqueries do not
             # materially affect CMS1218 SQL size and are less worth the join churn.
-            if 'patient_id' in sql_str and len(sql_str) > 200:
-                if self._lateral_candidate_scope_safe(node):
-                    count = candidates.get(sql_str, (None, 0))[1] + 1
-                    candidates[sql_str] = (node, count)
-            return
-
-        if self._is_lateral_scalar_candidate(node):
-            if self._lateral_candidate_scope_safe(node):
-                sql_str = node.to_sql()
-                count = candidates.get(sql_str, (None, 0))[1] + 1
-                candidates[sql_str] = (node, count)
-            return
-
-        if isinstance(node, SQLExists):
+            key = None
+            if 'patient_id' in sql_str and len(sql_str) > 200 and self._lateral_candidate_scope_safe(node):
+                key = sql_str
+        elif self._is_lateral_scalar_candidate(node):
+            key = node.to_sql() if self._lateral_candidate_scope_safe(node) else None
+        elif isinstance(node, SQLExists):
             # EXISTS owns a nested SELECT scope. Hoisting an expression found only
             # inside that scope to the outer SELECT would be invalid.
             return
+        else:
+            for child in self._iter_child_expressions(node):
+                self._collect_candidates(child, candidates, candidate_keys)
+            return
 
-        for child in self._iter_child_expressions(node):
-            self._collect_candidates(child, candidates, min_occ)
+        candidate_keys[node_id] = key
+        if key is not None:
+            count = candidates.get(key, (None, 0))[1] + 1
+            candidates[key] = (node, count)
 
     def _lateral_candidate_scope_safe(self, node: 'SQLExpression') -> bool:
         """Whether hoisting this expression into a LATERAL is scope-safe.
@@ -2350,9 +2352,7 @@ class SQLFragment:
             return False
         # Very small direct field reads are usually cheaper than an extra lateral
         # join. Complex first args, such as scalar subqueries, remain eligible.
-        if len(node.to_sql()) <= 80 and isinstance(
-            node.args[0], (SQLIdentifier, SQLQualifiedIdentifier)
-        ):
+        if isinstance(node.args[0], (SQLIdentifier, SQLQualifiedIdentifier)) and len(node.to_sql()) <= 80:
             return False
         return True
 

@@ -197,3 +197,21 @@ define Total: Count([Condition])
         parse_cql(cql), output_columns={"IP": "IP"}, patient_ids=["p1"],
     )
     assert "FROM _patients" not in _condition_base(sql)
+
+
+def test_materialization_and_emission_share_rendered_bodies(monkeypatch):
+    from fhir4ds.cql.translator.types import CTEDefinition, SQLFragment, SQLIdentifier, SQLSelect
+
+    cte = SQLSelect(columns=[SQLIdentifier(name="x")])
+    main = SQLSelect(columns=[SQLIdentifier(name="x")], from_clause=SQLIdentifier(name="c"))
+    fragment = SQLFragment(main_query=main, ctes=[CTEDefinition(name="c", query=cte)])
+    rendered = []
+    original = SQLSelect.to_sql
+
+    def count_renders(query, parent_precedence=0):
+        rendered.append(id(query))
+        return original(query, parent_precedence)
+
+    monkeypatch.setattr(SQLSelect, "to_sql", count_renders)
+    assert fragment.to_sql() == "WITH c AS (\nSELECT x\n)\nSELECT x FROM c"
+    assert rendered == [id(cte), id(main)]
