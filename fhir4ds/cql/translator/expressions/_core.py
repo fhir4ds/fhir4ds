@@ -151,12 +151,13 @@ def _supplied_quantity_parts(value: Any) -> Optional[Tuple[Any, str]]:
 
 
 class CoreMixin:
+    """Mixin providing literal, identifier, and basic conversion translations."""
 
     def _library_of_function(self, function_name: str) -> Optional[str]:
         """The include alias of the library that defines `function_name`, if unambiguous."""
         inliner = getattr(self.context, "function_inliner", None)
         return inliner.library_of(function_name) if inliner is not None else None
-    """Mixin providing literal, identifier, and basic conversion translations."""
+
     @staticmethod
     def _bare_parameter_type_name(cql_type: Optional[str]) -> Optional[str]:
         """Return the bare CQL type name for parameter metadata."""

@@ -127,6 +127,23 @@ _BUILTIN_AGE_METHOD_OPERATORS: dict[str, str] = {
 }
 
 
+def _mirror_sort_direction(direction_text: str) -> str:
+    """The mirror of one ORDER BY key: reverse the direction AND re-derive the null ordering.
+
+    The CQL sort emits ``ASC NULLS LAST`` / ``DESC NULLS FIRST`` (design doc §9.4), so the
+    reverse of a sort is the opposite direction with the null ordering that direction calls
+    for. Rewriting the direction WORD alone is not a mirror: DuckDB's ``default_null_order``
+    is ``NULLS LAST`` for BOTH directions, so ``ORDER BY N DESC`` reads ``[3, 1, null]`` where
+    the CQL tail of ``sort by N asc`` (``[1, 3, null]``) is the null — ``Last(from {1, null, 3}
+    N sort by N asc)`` answered 3 instead of null. The ROW_NUMBER First/Last path below has
+    always done it this way; this is the element-list path's copy of that rule.
+    """
+    text = str(direction_text).strip().upper()
+    reversed_direction = "ASC" if text.startswith("DESC") else "DESC"
+    nulls_order = "NULLS FIRST" if reversed_direction == "DESC" else "NULLS LAST"
+    return f"{reversed_direction} {nulls_order}"
+
+
 def _stored_list_define_is_a_list(meta: Any, body_ast: Any) -> bool:
     """FHIR4-81/101: does a stored-list define hold a LIST for the indexer to index?
 
@@ -1029,6 +1046,23 @@ class ListsMixin:
                     f"on (got {len(expr.arguments)}): {_method_lower}({', '.join('@this' for _ in expr.arguments)}). "
                     "First and Last are declared with a single List<T> operand."
                 )
+            if _library_first:
+                # REV-002: the inliner CAN expand a library-defined `first`/`last`, so the
+                # LIBRARY's body is the answer. Answering it here keeps the built-in dispatch
+                # below unreachable for this call — that dispatch returns
+                # `list_extract(<receiver>, 1)` with the ARGUMENTS DROPPED, so a library's
+                # own `first(n)` was silently replaced by the built-in (`{5, 6, 7}.first(2)`
+                # answered 5, the built-in's first element, instead of the library's answer).
+                # The inliner is consulted through the same expansion the generic path at the
+                # end of this method uses, including its library scope.
+                _expanded_first = self.context.function_inliner.expand_function(
+                    _method_lower, expr.source, expr.arguments
+                )
+                if _expanded_first is not None:
+                    with self.context.inlined_library(
+                        self._library_of_function(_method_lower)
+                    ):
+                        return self.translate(_expanded_first)
             if (
                 _fused is None
                 and not _library_first
@@ -1086,11 +1120,15 @@ class ListsMixin:
             )
 
         # Handle common method invocations
-        if method.lower() == "first":
+        # REV-002: these two branches answer the BUILT-IN First/Last, so they must be
+        # unreachable once `_library_first` is set (a library-defined `first`/`last` is
+        # answered above by inlining its body). The guard is explicit so a future edit
+        # cannot reintroduce the silent substitution.
+        if method.lower() == "first" and not _library_first:
             # DuckDB uses list_extract with 1-based indexing
             return SQLFunctionCall(name="list_extract", args=[source, SQLLiteral(value=1)])
 
-        if method.lower() == "last":
+        if method.lower() == "last" and not _library_first:
             # DuckDB uses list_extract with -1 for last element
             return SQLFunctionCall(name="list_extract", args=[source, SQLLiteral(value=-1)])
 
@@ -1868,10 +1906,16 @@ class ListsMixin:
             if query.sort and isinstance(_ordered_select, SQLSelect) and _ordered_select.order_by:
                 ordered = copy.copy(_ordered_select)
                 if direction != "ASC":
-                    # every key reversed (a direction may read "DESC NULLS FIRST"): the
-                    # last row by the CQL sort is the first row by the reversed sort
+                    # every key mirrored: the last row by the CQL sort is the first row by
+                    # the reversed sort. Reversing the DIRECTION is not enough — the mirror
+                    # of `ASC NULLS LAST` is `DESC NULLS FIRST`, and DuckDB's
+                    # `default_null_order` is NULLS LAST for BOTH directions, so
+                    # `ORDER BY N DESC` alone reads [3, 1, null] where the CQL tail of
+                    # `sort by N asc` is the null (`Last(from {1, null, 3} N sort by N asc)`
+                    # answered 3). Re-derive the null ordering from the reversed direction,
+                    # exactly as the ROW_NUMBER path below does.
                     ordered.order_by = [
-                        (key, "ASC" if str(d).upper().startswith("DESC") else "DESC")
+                        (key, _mirror_sort_direction(d))
                         for key, d in _ordered_select.order_by
                     ]
                 ordered.limit = 1

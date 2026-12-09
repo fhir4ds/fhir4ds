@@ -114,6 +114,26 @@ def _values(con, sql: str) -> list:
     return out
 
 
+def _values_nullable(con, sql: str) -> list:
+    """`_values`, but a NULL cell is spelled 'NULL'.
+
+    `str()` alone is not a stable expectation for a null: pandas renders a nullable-typed
+    cell as '<NA>' and an object-typed one as 'None', and the dtype depends on the column's
+    other rows."""
+    import pandas as pd
+
+    rows = con.execute(sql).df().sort_values("patient_id")
+    out = []
+    for value in rows["R"].tolist():
+        if hasattr(value, "tolist"):
+            out.append(str(value.tolist()))
+        elif value is None or pd.isna(value):
+            out.append("NULL")
+        else:
+            out.append(str(value))
+    return out
+
+
 #: label -> (expression, expected per-patient value for p1, p2)
 _VALUE_CASES = [
     ("object elements, where on a property",
@@ -212,6 +232,49 @@ _SORTED_CASES = [
      ["6000", "6000"]),
 ]
 
+#: REV-001: First and Last are the two ENDS of the CQL `sort by` order, and that order is
+#: `ASC NULLS LAST` / `DESC NULLS FIRST` (design doc §9.4). So all four quadrants over a
+#: null-bearing key have a definite answer, and the answer for a Given direction is NOT
+#: symmetric: `sort by N asc` is [1, 3, null] and `sort by N desc` is [null, 3, 1].
+#:
+#: The Last-of-ascending answer was WRONG (3): reversing only the direction word dropped the
+#: explicit NULLS clause, and DuckDB's `default_null_order` is NULLS LAST for BOTH
+#: directions, so the mirror query `ORDER BY N DESC` reads [3, 1, null] and takes 3 where the
+#: CQL tail is the null. The mirror is the reversed direction with the null ordering
+#: RE-DERIVED from it (`DESC NULLS FIRST`), which the sibling ROW_NUMBER path already did.
+_SORTED_NULL_QUADRANTS = [
+    ("first, ascending: head of [1, 3, null]", "First(from {1, null, 3} N sort by N asc)", ["1", "1"]),
+    ("last, ascending: tail of [1, 3, null] is the NULL", "Last(from {1, null, 3} N sort by N asc)",
+     ["NULL", "NULL"]),
+    ("first, descending: head of [null, 3, 1] is the NULL", "First(from {1, null, 3} N sort by N desc)",
+     ["NULL", "NULL"]),
+    ("last, descending: tail of [null, 3, 1]", "Last(from {1, null, 3} N sort by N desc)", ["1", "1"]),
+    # control: the DESC mirror is plain ASC, and DuckDB's ASC default IS NULLS LAST, so the
+    # descending half was right before the fix and must stay right (both ends pinned).
+    ("control, descending with a null: head", "First(from {1, 2, 3} N sort by (if N = 3 then null else N) desc)",
+     ["3", "3"]),
+    ("control, descending with a null: tail", "Last(from {1, 2, 3} N sort by (if N = 3 then null else N) desc)",
+     ["1", "1"]),
+    # two keys where only the SECOND can be null: key1 = [0, 1, 1] for N = 1, 2, 3 so it ties
+    # N = 2 and N = 3, and key2 = [1, null, 3] puts the null after 3 (`NULLS LAST`). The order
+    # is [1, 3, 2], so Last is 2 — the direction-word-only mirror answered 3.
+    ("two keys, the null in the SECOND key",
+     "Last(from {1, 2, 3} N sort by (if N = 1 then 0 else 1) asc, (if N = 2 then null else N) asc)",
+     ["2", "2"]),
+]
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "expression", "expected"), _SORTED_NULL_QUADRANTS, ids=[c[0] for c in _SORTED_NULL_QUADRANTS]
+)
+def test_the_quadrants_of_first_and_last_over_a_null_keyed_sorted_list(engine, label, expression, expected):
+    """Every end of every direction, over a key that can be null. Only `Last(sort asc)` was
+    wrong (REV-001); the other five rows are controls."""
+    with _engine(engine) as con:
+        sql = _translate(con, expression)
+        assert _values_nullable(con, sql) == expected, label
+
 
 @pytest.mark.parametrize("engine", ["python", "c++"])
 @pytest.mark.parametrize(("label", "expression", "expected"), _SORTED_CASES, ids=[c[0] for c in _SORTED_CASES])
@@ -271,6 +334,49 @@ def test_a_librarys_own_fluent_first_with_an_argument_is_not_the_builtin():
     defining = defining[: defining.index(") SELECT _pt.patient_id, ") + 1]
     # the built-in redirect would read the receiver as a LIST and take index 1
     assert "list_extract((SELECT COALESCE(list(" not in defining, defining[:300]
+
+
+#: REV-002: a library that declares its OWN `first`/`last` must have it CALLED. The arity
+#: guard steps aside for it (correct), but the built-in dispatch below it answered
+#: `list_extract(<receiver>, 1)` with the arguments dropped, so the body was never reached:
+#: both spellings below answered 5 (the built-in's answer) instead of the library's. The
+#: answer is the assertion, not a SQL substring — a substring both shapes satisfy is what
+#: let this regress (the old referee asserted only the absence of `list_extract((SELECT
+#: COALESCE(list(`).
+_LIBRARY_FIRST_CASES = [
+    # non-fluent `first(xs, n)` returns its receiver: the WHOLE list. The built-in answers 5.
+    ("non-fluent first(xs, n): xs", "define function first(xs List<Integer>, n Integer):\n  xs\n\n",
+     "{5, 6, 7}.first(2)", ["[5, 6, 7]", "[5, 6, 7]"]),
+    # fluent `first(source, n)` indexes: the CQL indexer is 0-based, so `source[1]` is 6.
+    # The built-in answers 5.
+    ("fluent first(source, n): source[n]",
+     "define fluent function first(source List<Integer>, n Integer):\n  source[n]\n\n",
+     "{5, 6, 7}.first(1)", ["6", "6"]),
+    # the same for `last`: the built-in would answer 7.
+    ("non-fluent last(xs, n): xs", "define function last(xs List<Integer>, n Integer):\n  xs\n\n",
+     "{5, 6, 7}.last(2)", ["[5, 6, 7]", "[5, 6, 7]"]),
+]
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "definitions", "expression", "expected"),
+    _LIBRARY_FIRST_CASES,
+    ids=[c[0] for c in _LIBRARY_FIRST_CASES],
+)
+def test_a_librarys_own_first_answers_the_library_function(engine, label, definitions, expression, expected):
+    """Both spellings, both operators: the answer must come from the library's body."""
+    from fhir4ds.cql.parser import parse_cql
+    from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
+    with _engine(engine) as con:
+        library = parse_cql(_HEADER + definitions + 'define "R": ' + expression + "\n")
+        translator = CQLToSQLTranslator(connection=con, library_loader=lambda *args: None)
+        translator.translate_library(library)
+        sql = translator.translate_library_to_population_sql(
+            library=library, output_columns={"R": "R"}, parameters={}, patient_ids=None
+        )
+        assert _values(con, sql) == expected, label
 
 
 def test_the_no_arguments_error_is_only_for_first_and_last():
