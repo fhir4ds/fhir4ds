@@ -18,22 +18,23 @@
     "device-exposure-source-view": "DeviceUsage -> device_exposure_source (reshape only)",
     "measurement-source-view": "Observation (Quantity-valued) -> measurement_source (reshape only)",
     "observation-source-view": "Observation (non-Quantity) -> observation_source (reshape only)",
-    "death-source-view": "Patient.deceased -> death_source (reshape only)"
+    "death-source-view": "Patient.deceased -> death_source (reshape only)",
+    "medication-view": "Medication -> medication (id + its exploded codings; the target of a drug's medicationReference)"
   },
   "conceptmap_source": {
-    "canonical_form": "STANDARD MONOLITHIC ConceptMap (all groups in one resource) \u2014 the converter contract",
+    "canonical_form": "STANDARD MONOLITHIC ConceptMap (all groups in one resource) — the converter contract",
     "supplements": "conceptmap-supplements.json (monolithic)",
     "athena_converter": "medterm4ds side emits the same monolithic form; flattening happens query-side via the conceptmap VD (rev 2)"
   },
   "v54_variant": {
     "status": "designed, not shipped",
-    "delta": "v5.5 adds only optional fields (observation.value_as_date, unit_source_concept_id, value_as_source_concept_id; measurement.value_as_source_concept_id; specimen visit FKs) and vocabulary metadata tables \u2014 none in this spine scope. A v5.4 manifest flags the observation/measurement views to drop those columns."
+    "delta": "v5.5 adds only optional fields (observation.value_as_date, unit_source_concept_id, value_as_source_concept_id; measurement.value_as_source_concept_id; specimen visit FKs) and vocabulary metadata tables — none in this spine scope. A v5.4 manifest flags the observation/measurement views to drop those columns."
   },
   "etl_assumptions": [
     "type_concept_id defaults: 32810 (EHR record) family per event table; per-branch drug types 38000177/38000175/38000180; condition category -> 38000245/43542353",
-    "provider/care_site integer FKs left 0 (FHIR carries references, not stable integers) \u2014 documented policy",
+    "provider/care_site integer FKs left 0 (FHIR carries references, not stable integers) — documented policy",
     "person/visit/PK ids: xxhash-style positive 63-bit hash of the FHIR id string (runner projections)",
-    "observation_period is ETL-defined per THEMIS (aggregate derivation, not a row mapping) \u2014 not in the VD library v1"
+    "observation_period is ETL-defined per THEMIS (aggregate derivation, not a row mapping) — not in the VD library v1"
   ],
   "sql_queries": {
     "person": "person-omop",

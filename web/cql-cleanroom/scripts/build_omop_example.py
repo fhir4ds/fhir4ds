@@ -135,8 +135,9 @@ CONCEPT_MAP_VIEW = "concept_map"
 CROSSWALK_RESOURCE_ID = "athena-crosswalk"
 # The View over `Medication` resources: a drug source may reference one instead of naming its code inline.
 MEDICATION_VIEW = "medication"
-# The two Views this generator writes itself: the wheel's mapping has no counterpart for either.
-SYNTHETIC_VIEWS: tuple[str, ...] = (MEDICATION_VIEW, CONCEPT_MAP_VIEW)
+# The only View this generator still writes itself. `medication` used to be here too; the wheel ships
+# it now (BUGFIX-003), so the demo reads the package's own.
+SYNTHETIC_VIEWS: tuple[str, ...] = (CONCEPT_MAP_VIEW,)
 CONCEPTMAP_TABLE = "athena_concept_map"
 # The column the flattened map holds a code's system in.
 SERVER_SYSTEM = "source_system"

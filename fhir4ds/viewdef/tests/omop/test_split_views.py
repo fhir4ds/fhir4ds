@@ -109,6 +109,8 @@ def _compose(con, table):
         for arm in DRUG_ARMS:
             _source_view(con, f"drug-exposure-{arm.replace('_', '-')}-source-view",
                          f"drug_exposure__{arm}")
+        # a drug may point at a Medication instead of carrying its code
+        _source_view(con, "medication-view", "medication")
     else:
         _source_view(con, f"{table.replace('_', '-')}-source-view", f"{table}_source")
     return con.execute(_library_sql(table)).fetchall()

@@ -59,6 +59,11 @@
           "name": "src",
           "path": "'Immunization'",
           "type": "string"
+        },
+        {
+          "name": "medication_reference",
+          "path": "medication.ofType(Reference).reference",
+          "type": "string"
         }
       ],
       "select": [
