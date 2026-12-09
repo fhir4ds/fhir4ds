@@ -137,6 +137,14 @@ def register_udfs(
     except _duckdb_mod.Error:
         pass  # connection is alive, other DuckDB errors are expected
 
+    # Engine 2.x tuning, BEFORE any branch: the early return below ("already
+    # registered") and the Python-UDF fallback both used to skip it, so a
+    # connection whose CQL extension was loaded directly never received the
+    # settings translated CQL relies on. Idempotent and version-guarded.
+    from fhir4ds.core import _apply_engine_2x_planner_tuning
+
+    _apply_engine_2x_planner_tuning(conn)
+
     # Check if CQL UDFs are already registered (not just fhirpath).
     try:
         conn.execute("SELECT AgeInYears(NULL)").fetchone()
