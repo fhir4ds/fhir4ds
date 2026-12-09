@@ -252,3 +252,361 @@ class TestQueryDefineElementType:
 # ---------------------------------------------------------------------------
 # QA-D03-002 / 003 / 004 — the JSON-array list source
 # ---------------------------------------------------------------------------
+
+_JSON_LIST_CONSUMERS = {
+    # membership (was FALSE: the elements were the VARCHAR text '1'/'2')
+    "In": "1 in expand Interval[1, 2] per 1",
+    "InMiss": "9 in expand Interval[1, 2] per 1",
+    "Contains": "expand Interval[1, 2] per 1 contains 1",
+    "Includes": "expand Interval[1, 2] per 1 includes 1",
+    "ProperlyIncludes": "expand Interval[1, 2] per 1 properly includes {1}",
+    "IncludedIn": "{1} included in expand Interval[1, 2] per 1",
+    # set operations
+    "Union": "Count({9} union expand Interval[1, 2] per 1)",
+    "Except": "Count(expand Interval[1, 2] per 1 except {1})",
+    "Intersect": "Count(expand Interval[1, 2] per 1 intersect {1})",
+    "Distinct": "Count(distinct expand Interval[1, 2] per 1)",
+    # subsetting (was '[' — the first CHARACTER of the JSON text)
+    "Take": "Take(expand Interval[1, 2] per 1, 1)",
+    "Skip": "Skip(expand Interval[1, 2] per 1, 1)",
+    "Tail": "Tail(expand Interval[1, 2] per 1)",
+    "Indexer": "expand Interval[1, 2] per 1[0]",
+    "Length": "Length(expand Interval[1, 2] per 1)",
+    # aggregates (Sum/Min raised Binder errors)
+    "Sum": "Sum(expand Interval[1, 2] per 1)",
+    "Min": "Min(expand Interval[1, 2] per 1)",
+    "Max": "Max(expand Interval[1, 2] per 1)",
+    # element types other than Integer keep their own comparison space
+    "TemporalIn": "@2024-01-02 in expand Interval[@2024-01-01, @2024-01-03] per day",
+    "DecimalIn": "1.5 in expand Interval[1.5, 2.5] per 1",
+    # a query-valued define reaching `includes` (ConversionException ... "NULL"[])
+    "DefineIncludes": "\"Strs\" includes 'amended'",
+}
+
+_JSON_LIST_EXPECTED = {
+    "In": True,
+    "InMiss": False,
+    "Contains": True,
+    "Includes": True,
+    "ProperlyIncludes": True,
+    "IncludedIn": True,
+    "Union": 3,
+    "Except": 1,
+    "Intersect": 1,
+    "Distinct": 2,
+    "Take": [1.0],
+    "Skip": [2.0],
+    "Tail": [2.0],
+    "Indexer": 1.0,
+    "Length": 2,
+    "Sum": 3.0,
+    "Min": 1.0,
+    "Max": 2.0,
+    "TemporalIn": True,
+    "DecimalIn": True,
+}
+
+
+class TestJsonListSourceConsumers:
+    """QA-D03-002/003/004: the JSON-array list source, for EVERY consumer.
+
+    ``expand`` / ``collapse`` return a JSON-array **VARCHAR**, and
+    ``_coerce_json_list_source`` is the one place a list consumer parses it.
+    Only ``exists``/``Count``/``First``/``Last`` and the equality/membership
+    lowerings went through it, so the rest of the family either character-sliced
+    the text (``Take(expand …, 1)`` answered ``'['``) or binder-failed:
+
+        "Strs" includes 'amended'          ConversionException … "NULL"[]
+        expand … includes 1                Cannot mix INTEGER_LITERAL and "NULL"[]
+        expand … properly includes {1}     array_length(VARCHAR)
+        Sum(expand …)                      patient_id must appear in the GROUP BY
+        Min(expand …)                      list_aggr(VARCHAR, STRING_LITERAL)
+        Count(distinct expand …)           UNNEST() for correlated expressions
+        Count({9} union expand …)          lists of types INTEGER[] and VARCHAR[]
+
+    The element TYPE matters as much as the coercion: ``expand`` of an Integer
+    interval is ``List<Integer>`` (CQL 1.5.3 §19.10 ``Expand`` returns
+    ``List<T>``), but a ``["VARCHAR"]`` cast makes 1 the text ``'1'`` and a
+    typed needle never equals it (``1 in expand Interval[1, 2] per 1`` was
+    FALSE while ``'1' in …`` was TRUE). The expand lowering records the point
+    type on its call (``json_list_element_type``) for the helper to parse with.
+    """
+
+    def test_every_list_consumer_parses_the_json_array_source(self):
+        text = (
+            _PREAMBLE
+            + _TYPED_DEFINES
+            + "".join(
+                f'define "{name}": {expr}\n'
+                for name, expr in _JSON_LIST_CONSUMERS.items()
+            )
+            + _EPILOGUE
+        )
+        for ctx, label in _connections():
+            with ctx as con:
+                _populate(con, _TYPED_RESOURCES)
+                rows = _evaluate(con, text, list(_JSON_LIST_CONSUMERS))
+                for name, expected in _JSON_LIST_EXPECTED.items():
+                    actual = rows["p1"][name]
+                    if isinstance(actual, tuple):
+                        actual = list(actual)
+                    assert actual == expected, (
+                        f"{label}: {name} ({_JSON_LIST_CONSUMERS[name]}) = "
+                        f"{actual!r}, expected {expected!r}"
+                    )
+                # "Strs" is per patient: p1 has an 'amended' Observation, p2
+                # only 'final'/'cancelled'.
+                assert rows["p1"]["DefineIncludes"] is True, label
+                assert rows["p2"]["DefineIncludes"] is False, label
+
+    def test_the_expand_point_type_decides_the_parsed_element_type(self):
+        """Shape pin: a numeric expansion is parsed as numbers, a temporal one as text."""
+        text = (
+            _PREAMBLE
+            + 'define "NumIn": 1 in expand Interval[1, 2] per 1\n'
+            + 'define "DayIn": @2024-01-02 in '
+            'expand Interval[@2024-01-01, @2024-01-03] per day\n'
+            + 'define "NumSum": Sum(expand Interval[1, 2] per 1)\n'
+            + _EPILOGUE
+        )
+        from fhir4ds.cql.parser import parse_cql
+        from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
+        for ctx, label in _connections():
+            with ctx as con:
+                library = parse_cql(text)
+                translator = CQLToSQLTranslator(connection=con)
+                translator.translate_library(library)
+                sql = translator.translate_library_to_population_sql(
+                    library=library,
+                    output_columns={"NumIn": "NumIn", "DayIn": "DayIn", "NumSum": "NumSum"},
+                )
+                assert "from_json(expand_points(" in sql, label
+                assert '\'["DOUBLE"]\'' in sql, (
+                    f"{label}: an Integer expansion must parse as DOUBLE "
+                    f"numbers; got:\n{sql}"
+                )
+                assert '\'["VARCHAR"]\'' in sql, (
+                    f"{label}: a Date expansion keeps its ISO text; got:\n{sql}"
+                )
+
+
+# ---------------------------------------------------------------------------
+# QA-D03-005 — point operands of the interval family
+# ---------------------------------------------------------------------------
+
+_POINT_CONSUMERS = {
+    # the six operators that did not promote a point (Binder: No function
+    # matches 'intervalOverlaps(VARCHAR, INTEGER_LITERAL)')
+    "Overlaps": "Interval[1, 5] overlaps 3",
+    "Meets": "Interval[1, 5] meets 6",
+    "MeetsBefore": "Interval[1, 5] meets before 3",
+    "OverlapsBefore": "Interval[1, 5] overlaps before 3",
+    "OverlapsAfter": "Interval[1, 5] overlaps after 3",
+    "IntersectPoint": "PointFrom(Interval[1, 5] intersect 3)",
+    # except of a properly-contained point yields null (§19.12 single-interval rule)
+    "ExceptPoint": "IsNull(Interval[1, 5] except 3)",
+    # siblings whose point overloads already existed: unchanged controls
+    "Before": "Interval[1, 5] before 9",
+    "After": "Interval[6, 9] after 3",
+    "Includes": "Interval[1, 5] includes 3",
+    "ProperlyIncludes": "Interval[1, 5] properly includes 3",
+    "IncludedIn": "3 included in Interval[1, 5]",
+    "During": "3 during Interval[1, 5]",
+    "In": "3 in Interval[1, 5]",
+    # official fixtures anchor the rule for the family
+    # (IntegerIntervalPointAfterTrue / IntegerIntervalAfterPointTrue)
+    "FixturePointAfter": "12 after Interval[1, 10]",
+    "FixtureAfterPoint": "Interval[11, 20] after 5",
+    # a genuine interval right operand still takes the interval overload
+    "IntervalMeets": "Interval[1, 5] meets Interval[6, 10]",
+    "IntervalOverlaps": "Interval[1, 5] overlaps Interval[5, 7]",
+}
+
+_POINT_EXPECTED = {
+    "Overlaps": True,
+    "Meets": True,
+    "MeetsBefore": False,
+    "OverlapsBefore": True,
+    "OverlapsAfter": True,
+    "IntersectPoint": '3',
+    "ExceptPoint": True,
+    "Before": True,
+    "After": True,
+    "Includes": True,
+    "ProperlyIncludes": True,
+    "IncludedIn": True,
+    "During": True,
+    "In": True,
+    "FixturePointAfter": True,
+    "FixtureAfterPoint": True,
+    "IntervalMeets": True,
+    "IntervalOverlaps": True,
+}
+
+
+class TestPointIntervalPromotion:
+    """QA-D03-005: a POINT beside an interval is the degenerate ``[point, point]``.
+
+    CQL 1.5.3 Appendix B spells ``overlaps`` / ``meets`` / ``meets before`` /
+    ``overlaps before`` / ``overlaps after`` / ``except`` / ``intersect`` over
+    ``Interval<T>``, and the reference engine promotes a point operand (the
+    official fixtures pin it for the sibling ``before``/``after`` family:
+    ``IntegerIntervalAfterPointTrue`` is ``Interval[11, 20] after 5`` and
+    ``IntegerIntervalPointAfterTrue`` is ``12 after Interval[1, 10]``).
+
+    Without the promotion the point reached the UDF as an ``INTEGER_LITERAL``
+    and the call did not bind, while ``before``/``after``/``includes``/
+    ``included in``/``during``/``in`` — whose point overloads exist — answered.
+    """
+
+    def test_point_operands_promote_to_degenerate_intervals(self):
+        text = (
+            _PREAMBLE
+            + "".join(
+                f'define "{name}": {expr}\n'
+                for name, expr in _POINT_CONSUMERS.items()
+            )
+            + _EPILOGUE
+        )
+        for ctx, label in _connections():
+            with ctx as con:
+                _populate(con, _TYPED_RESOURCES)
+                rows = _evaluate(con, text, list(_POINT_CONSUMERS))
+                for name, expected in _POINT_EXPECTED.items():
+                    actual = rows["p1"][name]
+                    assert actual == expected, (
+                        f"{label}: {name} ({_POINT_CONSUMERS[name]}) = "
+                        f"{actual!r}, expected {expected!r}"
+                    )
+
+    def test_the_point_side_is_wrapped_by_the_translator(self):
+        text = (
+            _PREAMBLE
+            + 'define "OverlapsPoint": Interval[1, 5] overlaps 3\n'
+            + 'define "OverlapsInterval": Interval[1, 5] overlaps Interval[3, 4]\n'
+            + _EPILOGUE
+        )
+        from fhir4ds.cql.parser import parse_cql
+        from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
+        for ctx, label in _connections():
+            with ctx as con:
+                library = parse_cql(text)
+                translator = CQLToSQLTranslator(connection=con)
+                translator.translate_library(library)
+                sql = translator.translate_library_to_population_sql(
+                    library=library,
+                    output_columns={
+                        "OverlapsPoint": "OverlapsPoint",
+                        "OverlapsInterval": "OverlapsInterval",
+                    },
+                )
+                point_call = sql.split("intervalOverlaps(")[1]
+                assert "intervalFromBounds" in point_call.split(")")[0] or (
+                    "intervalFromBounds" in point_call[:400]
+                ), (
+                    f"{label}: the point operand must be promoted to "
+                    f"intervalFromBounds; got:\n{sql}"
+                )
+                # An interval right operand is untouched (exactly two
+                # intervalFromBounds calls, one per side).
+                assert sql.count("intervalFromBounds(") == 4, (
+                    f"{label}: expected the point promotion plus the three "
+                    f"interval literals; got:\n{sql}"
+                )
+
+
+# ---------------------------------------------------------------------------
+# QA-D03-006 — a nested literal query source with a clause
+# ---------------------------------------------------------------------------
+
+_NESTED_CONSUMERS = {
+    # works today (no clause references the alias)
+    "Plain": "Count(from (from {1,2,3} N return N) M)",
+    # every clause spelling raised "More than one row returned by a subquery"
+    "Where": "Count(from (from {1,2,3} N return N) M where M > 1)",
+    "Let": "Count(from (from {1,2,3} N return N) M let Y: M return Y)",
+    "Return": "Count(from (from {1,2,3} N return N) M return M)",
+    "WhereReturn": "Count(from (from {1,2,3} N return N) M where M > 1 return M)",
+    "WhereSort": "First(from (from {1,2,3} N return N) M where M > 1 sort by M desc)",
+    "Sort": "First(from (from {1,2,3} N return N) M sort by M desc)",
+    # control: a plain literal source
+    "LiteralSource": "Count(from {1,2,3} M where M > 1)",
+}
+
+_NESTED_EXPECTED = {
+    "Plain": 3,
+    "Where": 2,
+    "Let": 3,
+    "Return": 3,
+    "WhereReturn": 2,
+    "WhereSort": 3,
+    "Sort": 3,
+    "LiteralSource": 2,
+}
+
+
+class TestNestedLiteralQuerySource:
+    """QA-D03-006: a nested literal query source binds its alias per ELEMENT.
+
+    CQL 1.5.3 §4: a query source may be any list-valued expression and the
+    where/let/return clauses belong to the OUTER query. ``Count(from (from
+    {1,2,3} N return N) M)`` answered 3, but adding any clause that references
+    ``M`` raised ``More than one row returned by a subquery used as an
+    expression``: the alias was bound to the nested query's multi-row scalar
+    subquery instead of to one element at a time. The define spelling, a plain
+    literal source and a retrieve-bodied nested source all worked, which is what
+    isolated the defect to the nested-LITERAL source shape.
+    """
+
+    def test_nested_literal_source_binds_the_alias_per_element(self):
+        prelude = 'define "Nested": (from {1,2,3} N return N)\n'
+        text = (
+            _PREAMBLE
+            + prelude
+            + "".join(
+                f'define "{name}": {expr}\n'
+                for name, expr in _NESTED_CONSUMERS.items()
+            )
+            + _EPILOGUE
+        )
+        for ctx, label in _connections():
+            with ctx as con:
+                _populate(con, _TYPED_RESOURCES)
+                rows = _evaluate(con, text, list(_NESTED_CONSUMERS))
+                for name, expected in _NESTED_EXPECTED.items():
+                    actual = rows["p1"][name]
+                    assert actual == expected, (
+                        f"{label}: {name} ({_NESTED_CONSUMERS[name]}) = "
+                        f"{actual!r}, expected {expected!r}"
+                    )
+
+    def test_the_define_spelling_answers_the_same(self):
+        """Control in its OWN library: the define spelling was already correct."""
+        text = (
+            _PREAMBLE
+            + 'define "Nested": (from {1,2,3} N return N)\n'
+            + 'define "FromDefine": Count(from "Nested" M where M > 1)\n'
+            + _EPILOGUE
+        )
+        for ctx, label in _connections():
+            with ctx as con:
+                _populate(con, _TYPED_RESOURCES)
+                rows = _evaluate(con, text, ["FromDefine"])
+                assert rows["p1"]["FromDefine"] == 2, f"{label}: {rows['p1']!r}"
+
+    def test_a_retrieve_bodied_nested_source_keeps_its_correlation(self):
+        text = (
+            _PREAMBLE
+            + 'define "Ids": Count(from (from [Observation] O return O.id) X '
+            'where X = \'o1\')\n'
+            + _EPILOGUE
+        )
+        for ctx, label in _connections():
+            with ctx as con:
+                _populate(con, _TYPED_RESOURCES)
+                rows = _evaluate(con, text, ["Ids"])
+                # p1 owns o1 and o2; p2 owns neither.
+                assert rows["p1"]["Ids"] == 1, f"{label}: {rows['p1']!r}"
+                assert rows["p2"]["Ids"] == 0, f"{label}: {rows['p2']!r}"

@@ -1282,7 +1282,28 @@ JSON_LIST_SOURCE_FUNCS = frozenset(
 _JSON_LIST_SOURCE_FUNCS = JSON_LIST_SOURCE_FUNCS
 
 
-def _coerce_json_list_source(node):
+def _expand_point_element_sql_type(point_type):
+    """The SQL element type of the JSON array ``expand()`` produces.
+
+    CQL 1.5 §19.10: ``expand(argument Interval<T>, per Quantity) List<T>``. The
+    list travels as a JSON array, so a numeric point type must be parsed back as
+    a NUMBER or a typed needle never equals its text form; Date/DateTime/Time
+    and Quantity keep their JSON text (that IS the transport their consumers
+    decode). ``None`` means "not statically known" — the caller then decides
+    from the data at run time.
+    """
+    bare = str(point_type or "").strip()
+    if bare.startswith("Interval<") and bare.endswith(">"):
+        bare = bare[len("Interval<"):-1]
+    bare = bare.split(".")[-1].strip()
+    if bare in ("Integer", "Long", "Decimal"):
+        return "DOUBLE"
+    if bare in ("Date", "DateTime", "Time", "Quantity", "String", "Boolean"):
+        return "VARCHAR"
+    return None
+
+
+def _coerce_json_list_source(node, element_type=None):
     """Rewrite a JSON-array-string list function call to a native DuckDB list.
 
     ``collapse_intervals``/``collapse_intervals_per``/``expand*`` return a JSON
@@ -1292,15 +1313,81 @@ def _coerce_json_list_source(node):
     HISTORIAN JSON-list doctrine (``_JSON_LIST_FUNCS`` in ``_functions.py``,
     the LIST_EXTRACT wrap in ``_lists.py``) to the list equality/membership
     lowering sites (D3 EXPLORER 2026-11-17).
-    """
-    from ...translator.types import SQLFunctionCall, SQLLiteral
 
-    if (
-        isinstance(node, SQLFunctionCall)
-        and node.name in _JSON_LIST_SOURCE_FUNCS
+    QA-D03-002/003/004 (v0.0.29): this is the ONE place every list consumer
+    must route a JSON-array source through. Half of them did
+    (``in``/``contains``/``includes``/the list equalities) while
+    ``Take``/``Skip``/``Tail``/``Length``/the indexer/``Distinct``/the
+    aggregates/``union`` did not, so those character-sliced the text
+    (``Take(expand …, 1)`` -> ``'['``) or binder-failed.
+
+    The ELEMENT type matters as much as the coercion: ``expand`` of an
+    Integer interval is ``List<Integer>`` (CQL 1.5 §19.10 ``Expand`` returns
+    ``List<T>``), but a ``["VARCHAR"]`` cast turns 1 into ``'1'`` and a typed
+    needle never equals it (``1 in expand Interval[1, 2] per 1`` was FALSE).
+    The expand lowering annotates its call with the point type it expanded
+    (``json_list_element_type``); anything still unknown decides from the
+    first element's JSON type at run time.
+    """
+    from ...translator.types import (
+        SQLBinaryOp,
+        SQLCase,
+        SQLFunctionCall,
+        SQLLiteral,
+        SQLRaw,
+    )
+
+    if not (
+        isinstance(node, SQLFunctionCall) and node.name in _JSON_LIST_SOURCE_FUNCS
     ):
+        # Idempotent: a caller downstream must not wrap an already-coerced
+        # source a second time (`from_json(<list>, ...)` does not bind).
+        if (
+            isinstance(node, SQLFunctionCall)
+            and node.name == "from_json"
+            and node.args
+            and isinstance(node.args[0], SQLFunctionCall)
+            and node.args[0].name in _JSON_LIST_SOURCE_FUNCS
+        ):
+            return node
+        return node
+
+    target = element_type or getattr(node, "json_list_element_type", None)
+    if target:
         return SQLFunctionCall(
-            name="from_json",
-            args=[node, SQLLiteral(value='["VARCHAR"]')],
+            name="from_json", args=[node, SQLLiteral(value=f'["{target}"]')]
         )
-    return node
+    if node.name in ("collapse_intervals", "collapse_intervals_per"):
+        # Collapse yields INTERVALS (JSON objects); their text is the transport.
+        return SQLFunctionCall(
+            name="from_json", args=[node, SQLLiteral(value='["VARCHAR"]')]
+        )
+    # Dynamic point type: a numeric expansion compares numerically, a temporal
+    # one keeps its ISO text.
+    numeric_first = SQLBinaryOp(
+        operator="IN",
+        left=SQLFunctionCall(
+            name="json_type",
+            args=[
+                SQLFunctionCall(
+                    name="json_extract", args=[node, SQLLiteral(value="$[0]")]
+                )
+            ],
+        ),
+        right=SQLRaw(
+            raw_sql=(
+                "('UBIGINT', 'BIGINT', 'HUGEINT', 'DOUBLE', "
+                "'SIGNED', 'INTEGER')"
+            )
+        ),
+    )
+    return SQLFunctionCall(
+        name="from_json",
+        args=[
+            node,
+            SQLCase(
+                when_clauses=[(numeric_first, SQLLiteral(value='["DOUBLE"]'))],
+                else_clause=SQLLiteral(value='["VARCHAR"]'),
+            ),
+        ],
+    )

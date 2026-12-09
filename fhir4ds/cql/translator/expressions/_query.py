@@ -248,6 +248,28 @@ def _demoted_rows_source_cte(sql_expr) -> "str | None":
     return fc.expr.name
 
 
+def _nested_query_source_is_a_list_literal(nested_query) -> bool:
+    """True when a nested query's own source is a LIST LITERAL.
+
+    QA-D03-006 narrows to this shape on purpose. A nested query source whose
+    rows carry PATIENT correlation (a retrieve body, a query over a define)
+    already lowers correctly — its `where` is pushed into the correlated inner
+    select — and rerouting it through the element-iteration path would DROP the
+    `patient_id` correlation and answer with every patient's rows. Only the
+    patient-independent list-literal body needs the element binding.
+    """
+    sources = getattr(nested_query, "source", None)
+    if isinstance(sources, list):
+        if len(sources) != 1:
+            return False
+        sources = sources[0]
+    expression = getattr(sources, "expression", sources)
+    if isinstance(expression, ListExpression):
+        return True
+    # `( <query> ) Alias` wrapper: descend the single transparent level.
+    return isinstance(expression, Query) and _nested_query_source_is_a_list_literal(expression)
+
+
 def _is_iterable_list_source(source_expr) -> bool:
     """True when *source_expr* is a one-row scalar LIST projection.
 
@@ -3834,6 +3856,34 @@ class QueryMixin:
             _body: SQLExpression = SQLIdentifier(name=_lt_param)
             if node.return_clause:
                 _body = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
+
+            # CQL §19.29: a sort clause orders the RESULT, and the result here
+            # is a LIST value — `list()` is an aggregate, so a trailing ORDER
+            # BY cannot carry it. An ORDERED aggregate can
+            # (`list(<body> ORDER BY <key>)`), which preserves the order by
+            # construction instead of dropping the clause.
+            _order_by = []
+            _sort_clause = getattr(node, "sort", None)
+            if _sort_clause is not None and getattr(_sort_clause, "by", None):
+                for _sort_item in _sort_clause.by:
+                    _sort_expr = getattr(_sort_item, "expression", None)
+                    _key_name = getattr(_sort_expr, "name", None)
+                    if _sort_expr is None:
+                        _key = SQLIdentifier(name=_lt_param)
+                    elif _key_name == alias:
+                        # The iteration variable itself (`sort by M desc`).
+                        _key = SQLIdentifier(name=_lt_param)
+                    else:
+                        try:
+                            _key = self.translate(_sort_expr, usage=ExprUsage.SCALAR)
+                        except Exception:  # noqa: BLE001 - an unresolvable key is skipped
+                            _key = None
+                    if _key is None:
+                        continue
+                    _direction = (getattr(_sort_item, "direction", None) or "asc").upper()
+                    _order = "ASC" if _direction in ("ASC", "ASCENDING") else "DESC"
+                    _nulls = "NULLS LAST" if _order == "ASC" else "NULLS FIRST"
+                    _order_by.append((_key, f"{_order} {_nulls}"))
         finally:
             # Pop even on exception: a leaked scope corrupts alias resolution
             # for every later translation in this library.
@@ -3847,9 +3897,13 @@ class QueryMixin:
             )])),
             alias="_lt_unnest",
         )
-        # No ORDER BY: list() is an aggregate, so a non-aggregated ORDER BY is
-        # invalid. Element order follows the source list order.
-        _list_expr = SQLFunctionCall(name="list", args=[_body])
+        # No trailing ORDER BY: list() is an aggregate. An ORDERED list
+        # aggregate carries the sort instead (see above).
+        _list_expr = SQLFunctionCall(
+            name="list",
+            args=[_body],
+            order_by=list(_order_by) or None,
+        )
         result: SQLExpression = SQLSubquery(query=SQLSelect(
             columns=[_list_expr],
             from_clause=_unnest_from,
@@ -6639,6 +6693,38 @@ class QueryMixin:
                         return self._translate_query_over_list_source(
                             node, source_expr, alias, usage, source_expr_node,
                         )
+
+        # QA-D03-006: a NESTED-query source with any clause.
+        #
+        # `Count(from (from {1,2,3} N return N) M where M > 1)` binds `M` to a
+        # multi-row scalar subquery of the nested query's rows
+        # (`(SELECT N FROM (SELECT unnest([1,2,3]) AS N) AS _list)`) → "More
+        # than one row returned by a subquery used as an expression". The
+        # same source WITHOUT a clause and the define spelling both work: a
+        # query source binds its alias to EACH ELEMENT (CQL 1.5 §Query), and
+        # without a clause nothing references the alias, so the list value is
+        # the result. A nested query that lowers to a ROW projection (a
+        # SQLSubquery over a single column) is therefore a list of its
+        # elements — coerce it to that list and iterate them exactly as the
+        # FHIR4-60 list-source path does, which also applies the where/return
+        # clause per element. A `sort` clause is carried by an ORDERED list
+        # aggregate (`list(x ORDER BY k)`), so the element order is preserved
+        # rather than silently dropped.
+        if (
+            not isinstance(node.source, list)
+            and alias
+            and (node.where or node.return_clause or getattr(node, "sort", None))
+            and isinstance(source_expr_node, Query)
+            and isinstance(source_expr, SQLSubquery)
+            and _nested_query_source_is_a_list_literal(source_expr_node)
+        ):
+            from ._utils import _coerce_query_rows_to_list
+
+            _nested_list_source = _coerce_query_rows_to_list(source_expr)
+            if _is_iterable_list_source(_nested_list_source):
+                return self._translate_query_over_list_source(
+                    node, _nested_list_source, alias, usage, source_expr_node,
+                )
 
         # Register alias in context for property access
         # Store the source SQL expression so property access can use it

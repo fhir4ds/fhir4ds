@@ -1616,15 +1616,7 @@ class ListsMixin:
         # fhirpath, or fhirpath_text), convert it to a DuckDB list before calling
         # LIST_EXTRACT.  These UDFs return JSON array text which DuckDB cannot
         # index directly — it must first be parsed into a native list type.
-        _json_string_funcs = {
-            'json_extract_string', 'json_extract',
-            # JSON-returning interval list functions (CQL-15 EXPLORER QA-001):
-            # collapse_intervals/collapse_intervals_per/expand return JSON
-            # array text (VARCHAR); LIST_EXTRACT over the raw string does
-            # character extraction. Parse to a DuckDB list first, mirroring
-            # the First/Last handling in _lists (JSON list funcs doctrine).
-            'collapse_intervals', 'collapse_intervals_per', 'expand',
-        }
+        _json_string_funcs = {'json_extract_string', 'json_extract'}
         if isinstance(source, SQLFunctionCall) and source.name in _json_string_funcs:
             source = SQLFunctionCall(
                 name="from_json",
@@ -1644,6 +1636,11 @@ class ListsMixin:
             source = SQLFunctionCall(name='fhirpath', args=source.args)
         # fhirpath/fhirpath_json already return arrays — no conversion needed
 
+        # QA-D03-003: an expand/collapse JSON-array source is VARCHAR text and
+        # `LIST_EXTRACT` over it answered the first CHARACTER ('['). ONE
+        # coercion for the whole family (JSON list funcs doctrine, CQL-15).
+        source = _coerce_json_list_source(source)
+
         return SQLFunctionCall(name="LIST_EXTRACT", args=[source, adjusted_index])
 
     def _translate_skip_expression(self, node: SkipExpression, boolean_context: bool = False) -> SQLExpression:
@@ -1657,6 +1654,9 @@ class ListsMixin:
         # to scalar fhirpath_text (first-node truncation); Skip must see the
         # full element list (CQL 1.5 §10.23).
         source = _promote_fhirpath_text_list(source)
+        # QA-D03-003: a JSON-array source (expand/collapse) is TEXT, so Skip
+        # counted characters. Parse it like every other list consumer does.
+        source = _coerce_json_list_source(source)
         # CQL-19 EXPLORER QA-002: retrieve-shaped sources (bare retrieves,
         # resource-define aliases, retrieve unions, query returns) lower
         # rows-shaped and must be materialized into the element list.
@@ -1677,6 +1677,9 @@ class ListsMixin:
         # full list projection — Take over VARCHAR character-slices the first
         # node ('P') instead of taking the first ELEMENT (CQL 1.5 §10.24).
         source = _promote_fhirpath_text_list(source)
+        # QA-D03-003: `Take(expand …, 1)` sliced the JSON text and answered
+        # '[' — a JSON-array source must be parsed to a list first.
+        source = _coerce_json_list_source(source)
         # CQL-19 EXPLORER QA-002: retrieve-shaped sources lower rows-shaped
         # and must be materialized into the element list.
         _full_list = self._list_operator_full_list_source(node.source)
@@ -1851,6 +1854,9 @@ class ListsMixin:
         # lower to scalar fhirpath_text; promote to the full list projection
         # so Distinct sees every element (and LIST() aggregation is not needed).
         source = _promote_fhirpath_text_list(source)
+        # QA-D03-004: a JSON-array source is VARCHAR text; `Distinct` over it
+        # raised UNNEST()/array_length binder errors. Parse it once, here.
+        source = _coerce_json_list_source(source)
         if _is_list_returning_sql(source):
             return SQLFunctionCall(name='"Distinct"', args=[source])
         # WP-31: a retrieve-shaped source is materialised PER PATIENT by the

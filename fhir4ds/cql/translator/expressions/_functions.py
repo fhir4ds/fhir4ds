@@ -84,7 +84,9 @@ from ...translator.expressions._utils import (
     BINARY_OPERATOR_MAP,
     UNARY_OPERATOR_MAP,
     JSON_LIST_SOURCE_FUNCS,
+    _coerce_json_list_source,
     _coerce_query_rows_to_list,
+    _expand_point_element_sql_type,
     _is_list_returning_sql,
     _contains_sql_subquery,
     _ensure_scalar_body,
@@ -2442,6 +2444,11 @@ class FunctionsMixin:
         ):
             from ...translator.expressions._utils import _promote_fhirpath_text_list
             args[0] = _promote_fhirpath_text_list(args[0])
+            # QA-D03-002/003: the same family over an expand/collapse
+            # JSON-array source needs the native list, not its text
+            # (`Length(expand …)` was `array_length(VARCHAR)`,
+            # `Take(expand …, 1)` sliced a character).
+            args[0] = _coerce_json_list_source(args[0])
 
         # CQL 1.5 logical spec CanConvert(x, T): true iff x can be converted
         # to T. Lower to the same runtime check the ConvertsToT family uses
@@ -4230,6 +4237,10 @@ class FunctionsMixin:
             _list_src = self._unwrap_list_source(arg)
             if _list_src is not None:
                 source_sql = self.translate(_list_src, usage=ExprUsage.SCALAR)
+                # QA-D03-004: `expand` is `List<T>` (CQL 1.5 §19.10) but the
+                # list travels as JSON-array TEXT; parse it (with the point
+                # type the expand lowering recorded) before list_min/list_max.
+                source_sql = _coerce_json_list_source(source_sql)
                 if isinstance(source_sql, SQLArray) or _is_list_returning_sql(source_sql):
                     quantity_result = self._translate_quantity_list_aggregate(name, source_sql)
                     if quantity_result is not None:
@@ -4264,8 +4275,16 @@ class FunctionsMixin:
             if _is_json_list:
                 if name.lower() == "count":
                     return SQLFunctionCall(name="json_array_length", args=[source_sql])
-                # Other aggregates on JSON interval lists are not meaningful
-                return None
+                # QA-D03-004: `expand` returns List<T> (CQL 1.5 §19.10), so
+                # Sum/Min/Max/Avg over an expansion ARE defined — parse the
+                # JSON array with the element type the expand lowering
+                # recorded and continue on the ordinary list-aggregate path.
+                # A `collapse` result holds INTERVALS, which no aggregate is
+                # defined over: it carries no element type and keeps its
+                # previous lowering.
+                if getattr(source_sql, "json_list_element_type", None) is None:
+                    return None
+                source_sql = _coerce_json_list_source(source_sql)
             if isinstance(source_sql, SQLArray) or _is_list_returning_sql(source_sql):
                 quantity_result = self._translate_quantity_list_aggregate(name, source_sql)
                 if quantity_result is not None:
@@ -6092,10 +6111,20 @@ class FunctionsMixin:
         if is_single_interval:
             # Single-interval overload → expand_points UDF (accepts VARCHAR)
             fn_name = "expand_points" if len(func.arguments) > 1 else "expand_points1"
+            # QA-D03-002: `expand Interval<T>` is `List<T>` (CQL 1.5 §19.10),
+            # so the JSON elements are numbers for a numeric point type and ISO
+            # text for a temporal/Quantity one. Record which, so the ONE
+            # coercion helper can parse the array with the right element type.
+            element_type = _expand_point_element_sql_type(
+                self._static_structural_type_name(ast_arg)
+            )
             if len(func.arguments) > 1:
                 per_arg = self.translate(func.arguments[1], usage=ExprUsage.SCALAR)
-                return SQLFunctionCall(name=fn_name, args=[first_arg, per_arg])
-            return SQLFunctionCall(name=fn_name, args=[first_arg])
+                result = SQLFunctionCall(name=fn_name, args=[first_arg, per_arg])
+            else:
+                result = SQLFunctionCall(name=fn_name, args=[first_arg])
+            result.json_list_element_type = element_type
+            return result
 
         # List-of-intervals: check for integer interval optimization.
         # { Interval[low, high] } with no per → generate_series for DuckDB list.

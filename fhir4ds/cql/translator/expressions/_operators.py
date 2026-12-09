@@ -1422,10 +1422,21 @@ class OperatorsMixin:
         answered False. The parameter's declaration says `List<T>` whatever its value: the
         resolver that lowers the reference (`_parameter_list_reference_ast`) answers the
         overload too.
+
+        QA-D03-004 (v0.0.29): `_is_list_returning_sql` is the SAME predicate the
+        `_is_list_operands` gate above this one uses, so the two must agree. They
+        did not: the expand/collapse family, `Take`/`Skip`/`Tail`, `flatten`,
+        `list_concat`/`list_transform`, and a hoisted `List<Any>` value lookup
+        (`_share_define_list`, FHIR4-109) were LIST operands to the gate but
+        scalar to this classifier, so `X includes <element>` fell through to the
+        list-list overload with a scalar right operand — `CQLListHasAllEq(<list>,
+        1)` → `COALESCE(INTEGER_LITERAL, [])` Binder Error, and
+        `"Strs" includes 'amended'` → `ConversionException ... "NULL"[]`.
         """
         return (
             self._is_single_list_expr(sql_expr, cql_expr)
             or self._parameter_list_reference_ast(cql_expr) is not None
+            or _is_list_returning_sql(sql_expr)
         )
 
     def _list_contains_call(
@@ -4466,6 +4477,8 @@ class OperatorsMixin:
             left_is_interval = self._is_fhir_interval_expression(left)
             right_is_interval = self._is_fhir_interval_expression(right)
             if left_is_interval or right_is_interval:
+                # QA-D03-005: a point peer is the degenerate interval.
+                left, right = self._promote_point_interval_operands(left, right, expr)
                 return SQLFunctionCall(name="intervalExcept", args=[left, right])
             # Fallback: CQL except for literal lists
             return self._list_except_call(left, right, expr.left, expr.right)
@@ -4729,6 +4742,11 @@ class OperatorsMixin:
                 and not self._is_fhir_interval_expression(right)
             ):
                 right = _promote_fhirpath_text_list(right)
+            # QA-D03-004: the JSON-array family (expand/collapse) is TEXT, and
+            # this branch reads its operands with array_length/list macros — the
+            # same coercion every other list consumer routes through.
+            left = _coerce_json_list_source(left)
+            right = _coerce_json_list_source(right)
             if self._is_list_operands(left, right, expr):
                 left_is_list = _properly_is_list(left, getattr(expr, 'left', None))
                 right_is_list = _properly_is_list(right, getattr(expr, 'right', None))
@@ -4839,6 +4857,11 @@ class OperatorsMixin:
                 and not self._is_fhir_interval_expression(right)
             ):
                 right = _promote_fhirpath_text_list(right)
+            # QA-D03-004: the JSON-array family (expand/collapse) is TEXT, and
+            # this branch reads its operands with array_length/list macros — the
+            # same coercion every other list consumer routes through.
+            left = _coerce_json_list_source(left)
+            right = _coerce_json_list_source(right)
             if self._is_list_operands(left, right, expr):
                 left_is_list = _properly_is_list(left, getattr(expr, 'left', None))
                 right_is_list = _properly_is_list(right, getattr(expr, 'right', None))
@@ -5027,6 +5050,11 @@ class OperatorsMixin:
                     SQLLiteral(value=_precision),
                 ],
             )
+        if operator in ("meets", "meets before", "meets after"):
+            # QA-D03-005: `Interval[1, 5] meets 6` — a point peer of an
+            # interval is the degenerate interval [point, point] (the
+            # sibling `before`/`after` point overloads already answer).
+            left, right = self._promote_point_interval_operands(left, right, expr)
         if operator == "meets":
             left = self._ensure_resource_to_interval(left, expr.left)
             right = self._ensure_resource_to_interval(right, expr.right)
@@ -7684,6 +7712,8 @@ class OperatorsMixin:
                              or isinstance(expr.right, CQLInterval))
         if left_is_interval or right_is_interval:
             # Use intervalIntersect UDF for type-safe comparison of interval bounds
+            # QA-D03-005: a point peer is the degenerate interval.
+            left, right = self._promote_point_interval_operands(left, right, expr)
             return SQLFunctionCall(name="intervalIntersect", args=[left, right])
         # Fallback: CQL intersect for literal lists.
         return self._list_intersect_call(left, right, expr.left, expr.right)
@@ -7862,6 +7892,8 @@ class OperatorsMixin:
         # Convert bare resource aliases to their primary date intervals
         left = self._ensure_resource_to_interval(left, expr.left)
         right = self._ensure_resource_to_interval(right, expr.right)
+        # QA-D03-005: a POINT peer of an interval is the degenerate interval.
+        left, right = self._promote_point_interval_operands(left, right, expr)
         # Check if right side is a 'precision of' expression
         if isinstance(expr.right, BinaryExpression) and expr.right.operator == "precision of":
             precision = getattr(expr.right.left, 'value', 'day')
@@ -8108,6 +8140,8 @@ class OperatorsMixin:
         # Convert bare resource aliases to their primary date intervals
         left = self._ensure_resource_to_interval(left, expr.left)
         right = self._ensure_resource_to_interval(right, expr.right)
+        # QA-D03-005: a POINT peer of an interval is the degenerate interval.
+        left, right = self._promote_point_interval_operands(left, right, expr)
         if isinstance(expr.right, BinaryExpression) and expr.right.operator == "precision of":
             precision = getattr(expr.right.left, 'value', 'day')
             if isinstance(precision, str):
@@ -8176,6 +8210,8 @@ class OperatorsMixin:
         # Convert bare resource aliases to their primary date intervals
         left = self._ensure_resource_to_interval(left, expr.left)
         right = self._ensure_resource_to_interval(right, expr.right)
+        # QA-D03-005: a POINT peer of an interval is the degenerate interval.
+        left, right = self._promote_point_interval_operands(left, right, expr)
         if isinstance(expr.right, BinaryExpression) and expr.right.operator == "precision of":
             precision = getattr(expr.right.left, 'value', 'day')
             if isinstance(precision, str):
@@ -8442,6 +8478,81 @@ class OperatorsMixin:
             name="intervalFromBounds",
             args=[cast_point, cast_point, SQLLiteral(value=True), SQLLiteral(value=True)],
         )
+
+    @staticmethod
+    def _interval_point_operand(sql_expr: SQLExpression, cql_expr: object) -> bool:
+        """True when *sql_expr* is a POINT value (a valid ``Interval<T>`` peer).
+
+        QA-D03-005: the interval overloads accept a point by promoting it to
+        the degenerate interval ``[point, point]``, so "is a point" means "is
+        not itself an interval, a list, a row collection or null".
+        """
+        if isinstance(
+            sql_expr,
+            (
+                SQLNull,
+                SQLArray,
+                SQLSelect,
+                SQLSubquery,
+                SQLUnion,
+                SQLIntersect,
+                SQLExcept,
+            ),
+        ):
+            return False
+        if isinstance(cql_expr, (ListExpression, Interval, Query, Retrieve)):
+            return False
+        if getattr(sql_expr, "result_type", None) is not None and str(
+            getattr(sql_expr, "result_type", "")
+        ).lower().startswith("list<"):
+            return False
+        if _is_list_returning_sql(sql_expr):
+            return False
+        return True
+
+    def _promote_point_interval_operands(
+        self, left: SQLExpression, right: SQLExpression, expr
+    ) -> Tuple[SQLExpression, SQLExpression]:
+        """Promote a POINT operand beside an interval to ``[point, point]``.
+
+        CQL 1.5 Appendix B spells the ``overlaps`` / ``meets`` /
+        ``meets before`` / ``meets after`` / ``overlaps before`` /
+        ``overlaps after`` / ``except`` / ``intersect`` loads over
+        ``Interval<T>`` only, and the reference engine promotes a point
+        operand to the degenerate interval. The official fixtures anchor the
+        rule for the whole family — ``IntegerIntervalAfterPointTrue``
+        (``Interval[11, 20] after 5``) and ``IntegerIntervalPointAfterTrue``
+        (``12 after Interval[1, 10]``).
+
+        Without it the point reached the UDF as an ``INTEGER_LITERAL``
+        (``No function matches 'intervalOverlaps(VARCHAR, INTEGER_LITERAL)'``)
+        while the sibling operators — whose point overloads DO exist
+        (``before``/``after``/``includes``/``included in``/``during``/``in``/
+        ``starts``/``ends``) — answered. Those siblings never reach here.
+        """
+        left_ast = getattr(expr, "left", None)
+        right_ast = getattr(expr, "right", None)
+        # A `precision of` wrapper (<precision> of <interval>) is not a point:
+        # the precision branches own that shape.
+        for node in (left_ast, right_ast):
+            if isinstance(node, BinaryExpression) and node.operator == "precision of":
+                return left, right
+
+        def _is_interval(sql_expr, node) -> bool:
+            if self._is_fhir_interval_expression(sql_expr) or isinstance(node, Interval):
+                return True
+            static_type = self._static_structural_type_name(node) or ""
+            return static_type.startswith("Interval<")
+
+        left_is_interval = _is_interval(left, left_ast)
+        right_is_interval = _is_interval(right, right_ast)
+        if left_is_interval and not right_is_interval:
+            if self._interval_point_operand(right, right_ast):
+                right = self._point_as_interval(right)
+        elif right_is_interval and not left_is_interval:
+            if self._interval_point_operand(left, left_ast):
+                left = self._point_as_interval(left)
+        return left, right
 
     @staticmethod
     def _interval_same_at_precision(
