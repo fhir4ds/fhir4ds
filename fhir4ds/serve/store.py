@@ -260,12 +260,13 @@ def split_reference(reference: str) -> tuple[str | None, str | None]:
 # The dataset is an append-only tree:
 #
 #     README.md
-#     $bulk-publish                     aggregator manifest
-#     publishers/<publisher>/$bulk-publish
 #     resources/dt=YYYY-MM-DD/part-<seq>.parquet
 #     viewdefinitions/*.json
 #     sqlqueries/*.json
 #     meta/state.json                   {"seq": <int>, "revision": "<sha>"}
+#
+# No `$bulk-publish` document lives here: the feed is served live by the
+# server (fhir4ds/serve/bulk_publish.py). Durability only.
 #
 # `_seq` is the writer's single monotonic integer: assigned before the row is
 # buffered, persisted in meta/state.json with every commit, and never reused

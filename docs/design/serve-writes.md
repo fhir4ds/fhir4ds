@@ -48,14 +48,20 @@ reused: a row buffered but never committed leaves a gap (tested).
 
 ```
 README.md
-$bulk-publish                                  aggregator manifest
-publishers/<publisher>/$bulk-publish           per-publisher manifest
 resources/dt=YYYY-MM-DD/part-<seq>.parquet     id, resourceType, resource,
                                                patient_ref, _seq, _deleted,
                                                _ingested_at
 viewdefinitions/*.json   sqlqueries/*.json
 meta/state.json                                {seq, revision}
 ```
+
+The dataset is **durability only**: it carries no `$bulk-publish` document.
+The feed is served live by the server (see "The `$bulk-publish` feed" below);
+a manifest committed here could not be a working one, because this repository is
+private (anonymous `resolve` URLs answer `401`) and the parts are parquet rather
+than NDJSON. The store only adds files, so a dataset first published by an
+older release may still carry a stale `$bulk-publish` from that release; the
+README says so, and nothing deletes it automatically.
 
 Parts are written once, never rewritten. The store abstraction
 (`PublishStore`, `LocalDirStore`, `HfDatasetStore`) lives in `store.py` /
@@ -74,7 +80,45 @@ shared in `TreeStore` so the local and Hub stores cannot drift.
 | GET | `/{type}/{id}/_history/{vid}` | vread |
 | POST | `/Bundle` | `transaction`/`batch`, entries in order, one flush |
 | POST | `/admin/flush` | commit now → `{revision, committed, pending, last_error}` |
-| GET | `/$bulk-publish` | the feed manifest |
+| GET | `/$bulk-publish` | the feed manifest (SMART Scheduling Links) |
+
+## The `$bulk-publish` feed
+
+`$bulk-publish` is owned by **HL7 SMART Scheduling Links 1.0.0**, so the feed is
+that guide's manifest — not Bulk Data's `$export` document. Two routes, both
+public (§sched-9) and both independent of `Accept` (§sched-2/§sched-3), both
+with `Cache-Control: max-age=60` (§sched-5; clients poll no more than once a
+minute, §sched-6) and `Vary: X-Forwarded-Proto, Host` (RFC 9111 §4.1 — the
+advertised URLs depend on those headers, and the response is cacheable).
+
+| Method | Path | Body |
+| --- | --- | --- |
+| GET | `/$bulk-publish` | `{transactionTime, request, output[], error[]}` — `request` is the manifest's URL **string**, one `output` entry per resource type in the store, each `url` naming the route below |
+| GET | `/bulk-publish/{Type}.ndjson` | every published resource of that type, one per line, `Content-Type: application/fhir+ndjson` |
+
+The type file carries no `$` — only the manifest is an operation-shaped URL. A
+type that is not a plain FHIR resource-type name (`[A-Z][A-Za-z0-9]+`) is a
+typed `400`; a well-formed type the store does not carry is a typed `404`. The
+manifest advertises types through that same predicate (a data-supplied name is
+log-and-skipped), so an advertised URL always serves, and the type name is
+percent-encoded into the path. The file is streamed from the store's local
+snapshot over a DuckDB connection of its own (never the server's lock),
+tombstones are skipped, and only the latest version of each id is served.
+
+Before the body starts the route runs one reading scan —
+`count(*) … WHERE resourceType = ?` over the whole `read_parquet(...)` list —
+which opens every part's footer and answers the type's `404` in the same pass.
+That is why an unreadable part is a `422` status rather than a truncated `200`;
+`LIMIT 0` would not do it, because it short-circuits the plan and reads no file.
+The response body of that `422` says only that a published part could not be
+read: the paths and SQL go to the server log, since both routes are public. A
+manifest whose *every* part is unreadable is a `422` too, never a `200` with an
+empty `output` that reads as "nothing published".
+
+The advertised host comes from the request's own `Host` header and the scheme
+from `X-Forwarded-Proto`; `X-Forwarded-Host` is deliberately ignored, because a
+shared cache keys on the URL, not on a forwarded header, and one forged request
+would otherwise poison the cached manifest for the whole `max-age` window.
 
 Writes accept `application/fhir+json` or `application/json`; anything else is
 `415`. Every error is an `OperationOutcome`.
@@ -133,14 +177,21 @@ tick. `GET /health` reports `pending`, `last_commit`, `last_commit_at`,
    `pending` in `/health`, `committed` from `/admin/flush`.
 2. **Deleted reads are `410 Gone`** (not 404) — the tombstone is evidence the
    resource existed; documented here as the choice the brief left open.
-3. **`$bulk-publish` output entries are parts, not resource types.**
-   `output[].type` is `"resources"` and each `url` is one published parquet
-   part. The layout is date-partitioned, so a per-FHIR-type URL would need a
-   second duplicated copy of the data; the browser demo parses parts directly.
-4. **Manifest URLs use `resolve/main/...`**, not a commit sha: the manifest is
-   written by the same commit that writes the parts, so a sha-qualified URL
-   would be self-referential. With `LocalDirStore` (no repository) the URLs are
-   `file://` so a local run stays inspectable.
+3. **`$bulk-publish` output entries are resource types, not parts.** The spec's
+   `output[].type` is a FHIR resource type and its URL serves only that type
+   (§sched-11), so the manifest lists one entry per type present in the publish
+   store and each URL is `…/bulk-publish/<Type>.ndjson`. This supersedes the
+   phase-3 decision to advertise parquet parts with `type: "resources"`: a part
+   is not type-scoped and parquet is not NDJSON, so that document was a Bulk
+   Data-shaped index of the dataset, not a feed a SMART client could read. It
+   costs one `DISTINCT resourceType` scan over the parts per manifest request —
+   no second copy of the data, and no re-partitioning.
+4. **The dataset carries no manifest.** A `$bulk-publish` document inside the
+   dataset cannot be conformant: the demo repository is private, so every
+   `resolve` URL answers `401` to a client without a token, and a part is
+   parquet. A file with that name is worse than none — a client that finds one
+   will follow it. Flushes still write the parts, the README, the served
+   definitions and `meta/state.json`; the feed is derived from the parts live.
 5. **`POST` with an existing id is a `400 duplicate`**, not an implicit update:
    silent upsert would hide a client that meant `PUT`.
 6. **No cross-process locking**, by design and stated in the README: one writer,
@@ -152,15 +203,6 @@ tick. `GET /health` reports `pending`, `last_commit`, `last_commit_at`,
    result set (this surface speaks fhir+json regardless), and every generic
    client sends it — so it is accepted and ignored
    (`search.NON_FILTER_PARAMETERS`).
-8. **`output[].type` stays `"resources"` (no per-type grouping).** Bulk Data uses
-   per-type entries because each URL is a per-type NDJSON file. Here a URL is a
-   date-partitioned parquet **part** that spans types, so a per-type entry would
-   either name a URL that is not type-scoped or require a second, duplicated
-   copy of the data. Consumers filter columnarly
-   (`WHERE resourceType = 'Observation'`). Changing this means re-partitioning
-   parts by type (`resources/type=<Type>/dt=…/part-<seq>.parquet`), which
-   departs from the brief's fixed layout and re-publishes the dataset — offered,
-   not taken.
 
 ## Review fixes (post-addendum self-review)
 
@@ -191,7 +233,7 @@ seven are fixed, each with a regression test that failed first:
 ## Verification
 
 ```bash
-pytest fhir4ds/serve/tests -q                                  # 209 passed, 1 skipped
+pytest fhir4ds/serve/tests -q                                  # 314 passed, 1 skipped
 FHIR4DS_HF_INTEGRATION=1 HF_TOKEN=... \
   pytest fhir4ds/serve/tests/test_store_hf.py -q               # live publish
 ```
