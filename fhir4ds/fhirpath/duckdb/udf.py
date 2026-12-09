@@ -858,12 +858,21 @@ def _is_obvious_non_string_literal_arg(arg: str) -> bool:
     )
 
 
+#: A QUANTITY literal, as seen through ``_function_scan_text`` (the unit string
+#: is masked to ``S``): ``1 'cm'`` scans as ``1 S``. QA-D02-004: a quantity is
+#: not an Integer argument, so ``'abc'.substring(1 'cm')`` is a statically-invalid
+#: call on both surfaces (native rejects it; the fallback accepted it because
+#: its literal classifier stopped at String/Boolean/Decimal).
+_QUANTITY_LITERAL_ARG_RE = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?\s+S")
+
+
 def _is_obvious_non_integer_literal_arg(arg: str) -> bool:
     stripped = arg.strip()
     return (
         _is_string_literal_arg(stripped)
         or stripped in {"true", "false"}
         or _DECIMAL_LITERAL_RE.fullmatch(stripped) is not None
+        or _QUANTITY_LITERAL_ARG_RE.fullmatch(stripped) is not None
         or stripped == "D"
     )
 
@@ -1617,6 +1626,46 @@ def _resolve_choice_oftype(resource_dict: dict, expression: str) -> list:
     # source's last segment being a known choice-type base name.
     source_last_segment = source_expression.rsplit(".", 1)[-1]
     if source_last_segment not in _get_choice_type_lookup():
+        return []
+
+    # QA-D01-002 (v0.0.29): the lookup above is FLAT across resource types, so
+    # an ordinary field that merely shares another resource's choice base name
+    # (`value`, `effective`, `onset`, …) passed it. The rescue then ran
+    # `of_type_fn` over RAW Python values, which `TypeInfo.from_value` types in
+    # the SYSTEM namespace — so unqualified `ofType(String)` matched FHIR
+    # `string` data (`Patient.identifier.value.ofType(String)` answered
+    # ['12345'] while the engine, which types the element as FHIR string,
+    # answered []). Require the CONTAINER at hand to populate one of the
+    # base's declared arms: that is what makes the source a value[x] choice.
+    # A miss defers to the engine (FP-15 HISTORIAN "guard-on-empty": a rescue
+    # may only supply a value it actually resolved).
+    field_names = _get_choice_type_lookup()[source_last_segment]
+    containers: list = []
+    parent_expression = source_expression.rsplit(".", 1)[0] if "." in source_expression else ""
+    if parent_expression:
+        try:
+            containers = [
+                item
+                for item in _evaluate_raw_items(resource_dict, parent_expression)
+                if isinstance(item, dict)
+            ]
+        except (
+            FHIRPathError,
+            NotImplementedError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            IndexError,
+        ):
+            containers = []
+    if not containers:
+        containers = [resource_dict]
+    if not any(
+        container.get(field_name) is not None
+        for container in containers
+        for field_name in field_names
+    ):
         return []
 
     try:

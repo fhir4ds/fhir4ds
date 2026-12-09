@@ -4125,11 +4125,18 @@ Second personality on §6.1 (~180 fresh dual-path cases in
   precision), `23 ~ 23 '1'`, year↔month conversion equivalence, all
   official R4 testEquivalent/testNotEquivalent/testNEquality fixture
   semantics, and the FP-01 mixed calendar/UCUM year/month pins.
-- **Re-verified pinned doctrine (QA-002, LOW INTENDED):** `23 'Cel' ~
-  73.4 '[degF]'` stays EMPTY in both engines per the FP-13 HISTORIAN
-  offset-temperature guard (affine UCUM conversion unimplemented by
-  design; the N1 spec example claiming true is outranked by the wrong-
-  result risk documented 2026-06-29). `!~`/`!=` are EMPTY consistently.
+- **SUPERSEDED pin (QA-D01-003, v0.0.29):** `23 'Cel' ~ 73.4 '[degF]'` is
+  **FALSE** in both engines and `!~` is **TRUE** — the offset-temperature
+  quantity is "not comparable", and the v0.0.24 it2 corpus-refresh
+  adjudication (official testEquivalent28/29) makes `~` answer false rather
+  than the empty the FP-13 HISTORIAN guard produced. `=`/`!=` DO stay empty
+  for offset temperatures, and the FP-13 HISTORIAN note above is superseded
+  on the `~`/`!~` half only. Authoritative statement:
+  `fhir4ds/fhirpath/AGENTS.md` ("v0.0.26 Domain 2 HISTORIAN adjudications",
+  which names this root-AGENTS pin as superseded); pinned by
+  `fhir4ds/fhirpath/duckdb/tests/integration/test_equality_parity.py:735`
+  and re-measured on this tree (`~` false, `!~` true, `=` empty, `!=` empty,
+  native == fallback).
 - **Structural (ARCH-001, LOW DEFERRED):** the decimal-equivalence
   precision rule lives in FOUR native sites; the duplication is why the
   first fix attempt patched non-executing sites. Extract a shared helper
