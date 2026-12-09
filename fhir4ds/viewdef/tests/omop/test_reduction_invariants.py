@@ -13,7 +13,10 @@ decoded SQL rather than by the earlier tests:
 * **REV-003 — the partition key must separate id-less events.** The reduction partitions by the event
   key, and every NULL key is one partition, so N id-less resources collapsed to 1 row where `dev`
   emitted N. Dropping an event that HAS a resolvable coding is the one failure mode this design must
-  not have (card §2.1.4).
+  not have (card §2.1.4). The key's remaining boundary — two id-less events that differ ONLY in their
+  codings still reduce to one row, because the key excludes the coding columns by construction — is
+  documented in `manifest.json` (`coding_reduction.event_key`) and `AGENTS.md` and asserted below,
+  rather than left to be discovered.
 """
 
 import json
@@ -148,6 +151,36 @@ class TestIdlessEventsAreNotCollapsed:
         assert con.execute(
             "SELECT count(*), min(condition_concept_id) FROM omop.condition_occurrence"
         ).fetchone() == (1, 313217)
+
+    def test_two_idless_events_differing_only_in_their_codings_reduce_to_one_row(self):
+        """DOCUMENTED, ACCEPTED BOUNDARY — asserted, not silently assumed.
+
+        The key is the event's own `id`; an id-less row is keyed by its NON-CODING columns, because an
+        event's own codings are exactly what has to group together. So two id-less resources that agree
+        on every non-coding column and differ only in their coding are indistinguishable to the key: they
+        reduce to ONE row, the priority winner's concept id survives, and the loser's concept is gone.
+        FHIR requires `id` (1..1), so valid FHIR cannot reach this; only a non-strict load can. No event
+        ordinal is invented to close it, because nothing the Queries can derive is stable across the
+        ViewDefinition/Query boundary (the Views have already exploded the codings and dropped the source
+        row). REV-003 closed as documented-and-accepted.
+        """
+        condition = {"resourceType": "Condition", "subject": {"reference": "Patient/p1"},
+                     "onsetDateTime": "2024-02-10T08:30:00Z"}
+        con = _views_connection(
+            {**condition, "code": {"coding": [_coding(SCT, "38341003")]}},
+            {**condition, "code": {"coding": [_coding("http://hl7.org/fhir/sid/icd-10", "I10")]}},
+            *_duplicated_map((SCT, "38341003", "313217"),
+                             ("http://hl7.org/fhir/sid/icd-10", "I10", "31991")),
+        )
+        rows = con.execute(
+            "SELECT count(*), min(condition_concept_id) FROM omop.condition_occurrence"
+        ).fetchone()
+        # ONE row — the two events are one event to the key — carrying the higher-priority concept ...
+        assert rows == (1, 313217), rows
+        # ... and the coding that lost is nowhere in the table: that is the loss the boundary names.
+        assert con.execute(
+            "SELECT count(*) FROM omop.condition_occurrence WHERE condition_concept_id = 31991"
+        ).fetchone() == (0,)
 
     def test_an_idless_row_does_not_collide_with_an_identified_one(self):
         con = _views_connection(
