@@ -44,12 +44,13 @@ define "IP": exists "Cond1"
 """
 
 
-def _pop_sql(cql: str) -> str:
+def _pop_sql(cql: str, **patient_scope) -> str:
     t = CQLToSQLTranslator()
     return t.translate_library_to_population_sql(
         library=parse_cql(cql),
         output_columns={"IP": "IP"},
         parameters={"Measurement Period": ("2026-01-01", "2026-12-31")},
+        **patient_scope,
     )
 
 
@@ -162,3 +163,37 @@ class TestConditionalMaterialization:
             ],
         )
         assert "AS MATERIALIZED" not in frag2.to_sql()
+
+
+def _condition_base(sql: str) -> str:
+    return sql.split('"_rt_Condition" AS MATERIALIZED (\n', 1)[1].split("\n),", 1)[0]
+
+
+def test_shared_retrieves_use_explicit_patient_cohort():
+    for scope in ({"patient_ids": ["p1"]}, {"patient_scope": "target_table"}):
+        assert "FROM _patients" in _condition_base(_pop_sql(_CQL_MULTI, **scope))
+    assert "FROM _patients" not in _condition_base(_pop_sql(_CQL_MULTI))
+
+
+def test_shared_retrieves_keep_mixed_contexts_unfiltered():
+    cql = _CQL_MULTI.replace('define "First1":', 'context Unfiltered\ndefine "First1":')
+    assert "FROM _patients" not in _condition_base(_pop_sql(cql, patient_ids=["p1"]))
+
+
+def test_shared_retrieves_keep_related_context_unfiltered():
+    cql = _CQL_MULTI.replace('[Condition: "VS1"]', '[Condition -> subject]')
+    assert "FROM _patients" not in _condition_base(_pop_sql(cql, patient_ids=["p1"]))
+
+
+def test_shared_retrieves_keep_unfiltered_included_definitions():
+    included = parse_cql("""
+library Helpers
+context Unfiltered
+define Total: Count([Condition])
+""")
+    cql = _CQL_MULTI.replace("valueset", "include Helpers\nvalueset", 1)
+    translator = CQLToSQLTranslator(library_loader=lambda name, version=None: included)
+    sql = translator.translate_library_to_population_sql(
+        parse_cql(cql), output_columns={"IP": "IP"}, patient_ids=["p1"],
+    )
+    assert "FROM _patients" not in _condition_base(sql)

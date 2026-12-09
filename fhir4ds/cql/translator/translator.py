@@ -98,6 +98,7 @@ from ..translator.types import (
 from ..translator.queries import SQLQueryBuilder, CTEReference
 from ..translator.cql_version import DEFAULT_CQL_VERSION, validate_cql_version
 from ..translator.context import (
+    CQL_PATIENT_CONTEXT,
     MeasurementPeriod,
     RowShape as _ContextRowShape,
     SQLTranslationContext as ContextSQLTranslationContext,
@@ -1113,6 +1114,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 _by_type.setdefault(_t, []).append(_i)
             _shared_types = {t for t, idxs in _by_type.items() if len(idxs) >= 2}
             if _shared_types:
+                restrict_retrieves = self._patient_only_retrieves and (
+                    patient_ids is not None or patient_scope == "target_table"
+                )
                 # Collision guard (second-opinion risk 5): a definition CTE
                 # legitimately named e.g. "Encounter" would collide with the
                 # _rt_ prefix only if a library defined exactly "_rt_X" —
@@ -1145,7 +1149,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 for _t in sorted(_shared_types):
                     _base_defs.append(CTEDefinition(
                         name=f'"_rt_{_t}"',
-                        query=build_resource_type_base_cte(_t),
+                        query=build_resource_type_base_cte(
+                            _t, restrict_to_patients=restrict_retrieves
+                        ),
                         materialized=True,
                     ))
                     seen_cte_names.add(f'"_rt_{_t}"')
@@ -4096,6 +4102,29 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     "access_level": stmt.access_level,
                 })
 
+    def _has_patient_only_retrieves(self, library: Library) -> bool:
+        """Check whether shared retrieve scans may be restricted to the cohort."""
+        default_context = library.context.name if library.context else None
+        if any(
+            isinstance(stmt, Definition)
+            and (stmt.context or default_context) != CQL_PATIENT_CONTEXT
+            for stmt in library.statements
+        ):
+            # An unfiltered definition can consume a Patient define across patients.
+            return False
+
+        safe = True
+
+        def visit(node):
+            nonlocal safe
+            if isinstance(node, Retrieve) and (
+                node.navigation_path is not None or default_context != CQL_PATIENT_CONTEXT
+            ):
+                safe = False
+
+        self._walk_ast(library, visit)
+        return safe
+
     def _setup_context(self, library: Library) -> None:
         """
         Initialize translation context from library declarations.
@@ -4103,6 +4132,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         Args:
             library: The parsed CQL library.
         """
+        self._patient_only_retrieves = self._has_patient_only_retrieves(library)
         # STRICT PROFILE MODE: every context this translator creates (main
         # library and included libraries) inherits the flag; the retrieve
         # builder reads it to decide whether a profile-qualified retrieve

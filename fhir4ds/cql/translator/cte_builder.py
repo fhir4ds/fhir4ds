@@ -1325,7 +1325,7 @@ def rewrite_retrieve_to_base(
     return new_select
 
 
-def build_resource_type_base_cte(resource_type: str) -> SQLSelect:
+def build_resource_type_base_cte(resource_type: str, *, restrict_to_patients: bool = False) -> SQLSelect:
     """Build the per-resourceType base CTE body all retrieves of that type share.
 
     ``"_rt_<Type>" AS MATERIALIZED (
@@ -1333,6 +1333,32 @@ def build_resource_type_base_cte(resource_type: str) -> SQLSelect:
         FROM resources r WHERE r.resourceType = '<Type>'
     )``
     """
+    resource_type_filter = SQLBinaryOp(
+        operator="=",
+        left=SQLQualifiedIdentifier(parts=["r", "resourceType"]),
+        right=SQLLiteral(resource_type),
+    )
+    where = resource_type_filter
+    if restrict_to_patients:
+        patient_ref = SQLQualifiedIdentifier(parts=["r", "patient_ref"])
+        cohort_filter = SQLBinaryOp(
+            operator="IN",
+            left=patient_ref,
+            right=SQLSubquery(query=SQLSelect(
+                columns=[SQLIdentifier(name="patient_id")],
+                from_clause=SQLIdentifier(name="_patients"),
+            )),
+        )
+        # Rows without a subject can still be used as reference targets.
+        where = SQLBinaryOp(
+            operator="AND",
+            left=resource_type_filter,
+            right=SQLBinaryOp(
+                operator="OR",
+                left=cohort_filter,
+                right=SQLBinaryOp(operator="IS", left=patient_ref, right=SQLNull()),
+            ),
+        )
     return SQLSelect(
         columns=[
             SQLAlias(
@@ -1344,9 +1370,5 @@ def build_resource_type_base_cte(resource_type: str) -> SQLSelect:
         ],
         from_clause=SQLAlias(expr=SQLIdentifier(name="resources"), alias="r",
                              implicit_alias=True),
-        where=SQLBinaryOp(
-            operator="=",
-            left=SQLQualifiedIdentifier(parts=["r", "resourceType"]),
-            right=SQLLiteral(resource_type),
-        ),
+        where=where,
     )

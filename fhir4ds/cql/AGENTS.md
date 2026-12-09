@@ -10397,3 +10397,12 @@ assertion that `web/website/docs/user-guide/terminology/autocoding.md` lists
 every emitted grade and never presents an alias as emitted). When the emitted
 vocabulary changes upstream, update `MATCH_GRADE_RANK` and the doc together;
 the test fails otherwise.
+
+### Patient cohort filters on shared retrieves
+
+A shared resource-type CTE can apply the explicit cohort before terminology
+evaluation when the main and included libraries use Patient-context
+retrieves. Mixed contexts and related-context retrieves keep the original
+scan scope. Keep subjectless resources available and leave direct reference
+lookups on the original source. Recheck both fixture suites when expanding
+this eligibility.

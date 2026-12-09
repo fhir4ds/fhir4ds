@@ -193,6 +193,7 @@ class IncludeHandlerMixin:
             if self._library_loader is None:
                 # Track as unresolved for downstream error reporting (QA8-001).
                 context.mark_include_unresolved(alias)
+                self._patient_only_retrieves = False
                 continue
 
             # --- Circular include detection (QA8-002) ---
@@ -553,6 +554,8 @@ class IncludeHandlerMixin:
         from the cache so the cached originals remain pristine.
         """
         import copy as _copy
+
+        self._patient_only_retrieves &= included_translator._patient_only_retrieves
 
         # S22f-promotion review fix 3: propagate the context-patient
         # property markers from the child library's context under the
