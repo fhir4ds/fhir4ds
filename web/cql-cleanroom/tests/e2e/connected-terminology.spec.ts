@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // c-cleanroom-redo S1: connected terminology — VSAC import + UMLS lookup via
 // File > Add; plus THE STANDALONE REGRESSION GUARD: zero /api/* requests in
@@ -20,8 +21,8 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", "19092", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );
@@ -117,16 +118,18 @@ test("connected: no terminology items in File>Add (removed per S1R)", async ({ p
 });
 
 test("rider#2: env keys present → all three fields disabled with env placeholders", async ({ page }) => {
-  // Spawn a second server WITH the env vars set (port 19098).
+  // Spawn a second server WITH the env vars set (port 19098), on its own
+  // fresh workspace.
+  const ws2 = await mkdtemp(join(tmpdir(), "ccr-s1-ws-"));
   const { spawn: sp } = (await import("node:child_process")) as { spawn: typeof import("node:child_process").spawn };
   const proc = sp(
     "/usr/bin/python3",
-    ["-m", "fhir4ds.cli", "dev", "/tmp/opencode/ccr-s1-ws", "--port", "19098", "--no-open"],
+    ["-m", "fhir4ds.cli", "dev", ws2, "--port", "19098", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
+      cwd: REPO_DIR,
       env: {
         ...process.env,
-        PYTHONPATH: "/mnt/d/fhir4ds",
+        PYTHONPATH: REPO_DIR,
         PATH: process.env.PATH ?? "",
         VSAC_API_KEY: "env-test",
         UMLS_API_KEY: "env-test",

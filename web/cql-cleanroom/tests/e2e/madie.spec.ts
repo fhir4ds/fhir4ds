@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { zipSync } from "fflate";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { bootTextReady, openTestsDrawer } from "./bootText";
 
 /**
@@ -67,7 +69,7 @@ test("MADiE package import → evaluate → export round-trip", async ({ page })
     "cql/RoundTrip-1.0.0.cql": enc(MAIN_CQL),
     "resources/measure-RoundTrip-1.0.0.json": enc(JSON.stringify(MEASURE, null, 2)),
   });
-  const tmp = "/tmp/opencode/roundtrip-package.zip";
+  const tmp = join(fs.mkdtempSync(join(tmpdir(), "ccr-madie-")), "roundtrip-package.zip");
   fs.writeFileSync(tmp, bytes);
   await page.setInputFiles("[data-testid=madie-import-input]", tmp);
   await page.waitForFunction(
@@ -108,7 +110,7 @@ test("MADiE package import → evaluate → export round-trip", async ({ page })
       await page.click("[data-testid=file-save-workspace]");
     })(),
   ]);
-  const out = "/tmp/opencode/roundtrip-export.zip";
+  const out = join(fs.mkdtempSync(join(tmpdir(), "ccr-madie-")), "roundtrip-export.zip");
   await download.saveAs(out);
 
   // Validate the export layout in-node.
