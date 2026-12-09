@@ -795,6 +795,10 @@ static std::string formatDecimalNumber(double value, const std::string &source_t
 static std::string shortestRoundTripText(double value);
 static std::string jsonNumberText(yyjson_val *val);
 static bool isNumericType(const FPValue &v);
+// QA-D02-001: quantityEquivalentState (defined above roundDecimalSourceText)
+// rounds a same-unit Quantity pair exactly, at the least precise operand's
+// precision, instead of comparing converted doubles.
+static std::string roundDecimalSourceText(const std::string &source_text, int64_t precision);
 
 // Materialize a yyjson string into std::string preserving embedded NUL bytes.
 // Required because yyjson_get_str() returns a NUL-terminated const char*, and
@@ -1872,6 +1876,34 @@ static int quantityEquivalentState(const FPValue &left, const FPValue &right) {
 	     isOffsetTemperatureUnit(right.quantity_unit))) {
 		return 0;
 	}
+	// QA-D02-001 (v0.0.29): a SAME-UNIT pair needs no conversion, so §6.1.2's
+	// rule is the plain Decimal one: "values must be equal, comparison is done
+	// on values rounded to the precision of the least precise operand. Trailing
+	// zeroes after the decimal are ignored in determining precision." The
+	// half-width tolerance below is the CROSS-UNIT rule (it exists to absorb
+	// conversion error); applying it here made the answer depend on binary64
+	// noise in a conversion the pair never needed — `1 'cm' ~ 1.5 'cm'` was
+	// TRUE natively (0.01 vs 0.015 in metres, |diff| = 0.004999...) and FALSE
+	// in the Python fallback (`equality.py::is_equivalent`, which rounds),
+	// while `1 'g' ~ 1.5 'g'` stayed FALSE on both because grams are the base
+	// unit and the subtraction is exact. Round both sides exactly, like
+	// `quantityValuesEqual` already does for `=`.
+	if (left.quantity_unit == right.quantity_unit) {
+		std::string left_text, right_text;
+		if (quantityValueTextForComparison(left, left_text) &&
+		    quantityValueTextForComparison(right, right_text)) {
+			int dp = std::min(leastPrecisionDecimalPlaces(left),
+			                  leastPrecisionDecimalPlaces(right));
+			if (dp < 0) {
+				dp = 0;
+			}
+			return compareDecimalText(roundDecimalSourceText(left_text, dp),
+			                          roundDecimalSourceText(right_text, dp)) == 0
+			           ? 1
+			           : 0;
+		}
+	}
+
 	// FP-01 SKEPTIC QA-003 (2026-08-16): year↔month pairs compare in
 	// months (§5.5.7 "1 year = 12 months"); other time pairs convert with
 	// the §5.5.7 calendar factors for calendar keyword year/month operands
@@ -8581,6 +8613,39 @@ FPCollection Evaluator::fn_iif(const ASTNode &criterion, const ASTNode &trueResu
 	return {};
 }
 
+// QA-D02-002 (v0.0.29): a repeating element may be encoded as a single JSON
+// OBJECT instead of an array (`"extension": {"url": ...}`). FHIR R4 forbids it,
+// but the shape is what a strict "one value means scalar" serializer produces,
+// and the official R4 fixture testLessThan28 depends on reading it: the fixture
+// document carries `_birthDate.extension` as an object. Every other navigation
+// tolerates a singleton object (`name`, `given`, `contained`), so `extension`
+// must too — skipping it made `extension(url).exists()` FALSE and
+// `birthDate.extension(url).valueDateTime` NULL on the native engine only.
+static void CollectExtensionMatches(yyjson_val *extensions, const std::string &target_url,
+                                   FPCollection &result) {
+	if (!extensions) {
+		return;
+	}
+	if (yyjson_is_obj(extensions)) {
+		yyjson_val *url_val = yyjson_obj_get(extensions, "url");
+		if (url_val && yyjson_is_str(url_val) && target_url == yyjson_get_str(url_val)) {
+			result.push_back(FPValue::FromJson(extensions));
+		}
+		return;
+	}
+	if (!yyjson_is_arr(extensions)) {
+		return;
+	}
+	size_t idx, max;
+	yyjson_val *ext;
+	yyjson_arr_foreach(extensions, idx, max, ext) {
+		yyjson_val *url_val = yyjson_obj_get(ext, "url");
+		if (url_val && yyjson_is_str(url_val) && target_url == yyjson_get_str(url_val)) {
+			result.push_back(FPValue::FromJson(ext));
+		}
+	}
+}
+
 FPCollection Evaluator::fn_extension(const FPCollection &input, const FPCollection &url_arg) {
 	if (url_arg.empty()) {
 		return {};
@@ -8591,36 +8656,14 @@ FPCollection Evaluator::fn_extension(const FPCollection &input, const FPCollecti
 	for (const auto &item : input) {
 		if (item.primitive_shadow && yyjson_is_obj(item.primitive_shadow)) {
 			yyjson_val *extensions = yyjson_obj_get(item.primitive_shadow, "extension");
-			if (extensions && yyjson_is_arr(extensions)) {
-				size_t idx2, max2;
-				yyjson_val *ext;
-				yyjson_arr_foreach(extensions, idx2, max2, ext) {
-					yyjson_val *url_val = yyjson_obj_get(ext, "url");
-					if (url_val && yyjson_is_str(url_val)) {
-						if (target_url == yyjson_get_str(url_val)) {
-							result.push_back(FPValue::FromJson(ext));
-						}
-					}
-				}
-			}
+			CollectExtensionMatches(extensions, target_url, result);
 			continue;
 		}
 
 		// For JSON objects, look at direct extension field
 		if (item.type == FPValue::Type::JsonVal && item.json_val && yyjson_is_obj(item.json_val)) {
 			yyjson_val *extensions = yyjson_obj_get(item.json_val, "extension");
-			if (extensions && yyjson_is_arr(extensions)) {
-				size_t idx2, max2;
-				yyjson_val *ext;
-				yyjson_arr_foreach(extensions, idx2, max2, ext) {
-					yyjson_val *url_val = yyjson_obj_get(ext, "url");
-					if (url_val && yyjson_is_str(url_val)) {
-						if (target_url == yyjson_get_str(url_val)) {
-							result.push_back(FPValue::FromJson(ext));
-						}
-					}
-				}
-			}
+			CollectExtensionMatches(extensions, target_url, result);
 			continue;
 		}
 
@@ -8630,18 +8673,7 @@ FPCollection Evaluator::fn_extension(const FPCollection &input, const FPCollecti
 			yyjson_val *shadow_obj = yyjson_obj_get(resource_context_, shadow.c_str());
 			if (shadow_obj && yyjson_is_obj(shadow_obj)) {
 				yyjson_val *extensions = yyjson_obj_get(shadow_obj, "extension");
-				if (extensions && yyjson_is_arr(extensions)) {
-					size_t idx2, max2;
-					yyjson_val *ext;
-					yyjson_arr_foreach(extensions, idx2, max2, ext) {
-						yyjson_val *url_val = yyjson_obj_get(ext, "url");
-						if (url_val && yyjson_is_str(url_val)) {
-							if (target_url == yyjson_get_str(url_val)) {
-								result.push_back(FPValue::FromJson(ext));
-							}
-						}
-					}
-				}
+				CollectExtensionMatches(extensions, target_url, result);
 			}
 		}
 	}
