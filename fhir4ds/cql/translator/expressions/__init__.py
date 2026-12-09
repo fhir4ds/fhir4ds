@@ -437,7 +437,7 @@ class ExpressionTranslator(
             # FunctionRef (First/Last) wrapping a Query with return clause
             if isinstance(cql_ast, FunctionRef):
                 fn = getattr(cql_ast, 'name', '')
-                if fn in ('First', 'Last'):
+                if fn.lower() in ('first', 'last'):
                     args = getattr(cql_ast, 'arguments', []) or []
                     if args and isinstance(args[0], CQLQuery):
                         outer_q = args[0]
@@ -459,6 +459,7 @@ class ExpressionTranslator(
                         if hasattr(inner_src, 'expression') and isinstance(inner_src.expression, CQLQuery):
                             if inner_src.expression.return_clause is not None:
                                 return "value"
+                        return self._trace_source_column(name, set(_visited) - {name})
                 # Scalar constructor functions produce value column
                 if fn.lower() in ('datetime', 'date', 'time', 'now', 'today',
                                   'tointeger', 'todecimal', 'tostring', 'toboolean',
@@ -601,7 +602,7 @@ class ExpressionTranslator(
         _visited.add(name)
 
         from ...parser.ast_nodes import (
-            Query as CQLQuery, Retrieve, Identifier as CQLIdentifier,
+            Query as CQLQuery, Retrieve, Identifier as CQLIdentifier, FunctionRef,
             QuerySource, Property, QualifiedIdentifier, BinaryExpression, TupleExpression,
         )
 
@@ -672,6 +673,15 @@ class ExpressionTranslator(
                     right_col = _trace_expr_column(expr.right)
                     return "resource" if "resource" in (left_col, right_col) else "value"
             return "value"
+
+        # First/Last select a single element, preserving the query's element column.
+        if (
+            isinstance(cql_ast, FunctionRef)
+            and cql_ast.name.lower() in ("first", "last")
+            and cql_ast.arguments
+            and isinstance(cql_ast.arguments[0], CQLQuery)
+        ):
+            return _trace_expr_column(cql_ast.arguments[0])
 
         # Union/intersect/except → recurse so scalar-return query unions stay values.
         if isinstance(cql_ast, BinaryExpression):

@@ -1593,6 +1593,8 @@ def run_optimization_phases(
     library: Library,
     context: SQLTranslationContext,
     translator: CQLToSQLTranslator,
+    *,
+    definition_order: Optional[List[Definition]] = None,
 ) -> Tuple[Dict[str, SQLExpression], Phase1Result, Phase2Result, OptimizationStats]:
     """
     Run all three optimization phases.
@@ -1603,6 +1605,7 @@ def run_optimization_phases(
         library: Parsed CQL library
         context: Translation context
         translator: Translator instance
+        definition_order: Optional dependency order for definition lowering
 
     Returns:
         Tuple of (resolved_asts, phase1_result, phase2_result, stats)
@@ -1682,7 +1685,8 @@ def run_optimization_phases(
         if isinstance(statement, Definition) and hasattr(statement, 'name') and statement.name:
             context._definition_cql_asts[statement.name] = statement.expression
 
-    for statement in library.statements:
+    definitions = library.statements if definition_order is None else definition_order
+    for statement in definitions:
         if not isinstance(statement, Definition):
             continue
         if not hasattr(statement, 'name') or not statement.name:

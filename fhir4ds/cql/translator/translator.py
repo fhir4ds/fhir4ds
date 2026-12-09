@@ -508,7 +508,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Type inference, the promotion scans and the lowering all walk definition ->
         # referenced definition; on a cycle the inference exhausts the Python stack
         # (RecursionError) or the lowering emits a CTE that references itself.
-        self._check_definition_cycles(library)
+        self._definition_dependency_order(library)
 
         # Perform global definition promotion scan to identify shared definitions
         self._scan_for_promoted_definitions(library)
@@ -940,6 +940,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if isinstance(stmt, Definition) and not isinstance(stmt, FunctionDefinition):
                 self._context.expression_definitions[stmt.name] = getattr(stmt, 'expression', stmt)
 
+        # Promoted function bodies can navigate tuples from named query
+        # definitions before retrieve optimization populates the AST index.
+        self._context._definition_cql_asts = self._context.expression_definitions.copy()
+        definition_order = self._definition_dependency_order(library)
+
         # Function promotion pre-scan
         self._scan_for_promoted_definitions(library)
         self._scan_for_promoted_functions(library)
@@ -967,7 +972,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Phase 3: Resolve placeholders in definition ASTs
         try:
             resolved_asts, phase1_result, phase2_result, opt_stats = run_optimization_phases(
-                library, self._context, self
+                library, self._context, self, definition_order=definition_order
             )
             self._phase2_cte_name_map = phase2_result.cte_name_map
         except RecursionError:
@@ -2735,9 +2740,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         expr_translator = ExpressionTranslator(context)
         return expr_translator.translate(expr)
 
-    def _check_definition_cycles(self, library) -> None:
-        """Raise ``TranslationError`` when a definition references itself through other
-        definitions, naming the path (``"A" → "B" → "A"``).
+    def _definition_dependency_order(self, library: Library) -> list[Definition]:
+        """Order dependencies before consumers and raise on a definition cycle.
 
         An edge is an ``Identifier`` that names a definition of this library. A query
         alias shadows a definition of the same name inside its query (``({1}) X return X``
@@ -2747,7 +2751,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         from ..parser.ast_nodes import Identifier, LetClause, Query, QuerySource, Retrieve
 
         definitions = [stmt for stmt in library.statements if isinstance(stmt, Definition)]
-        by_name = {stmt.name for stmt in definitions}
+        by_name = {stmt.name: stmt for stmt in definitions}
 
         def _aliases(query: Query) -> set:
             sources = query.source if isinstance(query.source, list) else [query.source]
@@ -2790,6 +2794,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         state = {}  # 1 = on the current path, 2 = done
         path = []
+        ordered = []
 
         def _visit(name: str) -> None:
             if state.get(name) == 1:
@@ -2805,9 +2810,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 _visit(ref)
             path.pop()
             state[name] = 2
+            ordered.append(by_name[name])
 
         for name in graph:
             _visit(name)
+        return ordered
 
     def _scan_for_promoted_definitions(self, library: Library) -> None:
         """

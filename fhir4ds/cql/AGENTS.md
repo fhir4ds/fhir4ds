@@ -10406,3 +10406,13 @@ retrieves. Mixed contexts and related-context retrieves keep the original
 scan scope. Keep subjectless resources available and leave direct reference
 lookups on the original source. Recheck both fixture suites when expanding
 this eligibility.
+
+### Forward definition shapes in population SQL
+
+Resolve named definition dependencies before consumers in the standalone
+population path. First and Last preserve the selected query element's physical
+column, including the implicit return of a retrieved resource. Promoted
+function bodies need the CQL definition AST index before retrieve lowering.
+Keep the conformance runner's preliminary translation until direct compilation
+also matches the fixtures that rely on previously inferred promotion or type
+metadata, including QI-Core CMS832 and US Core CMS136.
