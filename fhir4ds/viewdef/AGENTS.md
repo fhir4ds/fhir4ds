@@ -117,6 +117,59 @@ The SQLQuery hashes with a NULL guard, so optional foreign keys stay NULL.
   `web/viewing-room/scripts/build_omop_compose_samples.py`), never from a
   divergent copy: a divergence layer in those generators means the browser
   runs a mapping the wheel does not ship. Do not reintroduce one.
+- THE CDM COLUMN CONTRACTS THE LIBRARY OWNS, AND THE ONES IT REFUSES
+  (v0.0.29 QA wave 2, QA-D05-001..007). Each of these is a deliberate answer,
+  not an oversight; the manifest's `etl_assumptions` says the same thing for
+  a consumer who reads data rather than code:
+  - **`reference -> id` reads only WELL-FORMED, TARGET-TYPED references.**
+    Every `person_id` / `visit_occurrence_id` / device column derives its id
+    with ONE expression: `urn:uuid:{id}` (non-empty), or
+    `^(https?://.*)?<Type>/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$`
+    with any `/_history/{vid}` stripped to the current id. A trailing slash, an
+    empty segment, a bare id, or a reference to another resource type
+    attributes NOTHING (`split('/').last()` did all four wrong and keyed the
+    VERSION id of a versioned reference). This is the loader/adapter rule, not a
+    new one: `FHIRDataLoader._extract_patient_ref` and
+    `FileSystemSource._raw_fhir_patient_ref_sql` enforce the same grammar for the
+    same reason, and `tests/omop/test_qa_v0029_d05.py` pins the forms that must
+    attribute. Keep the three in lockstep; a view that is more permissive than
+    the loader silently orphans events from `person`. The FHIRPath form has to
+    avoid nested quantifiers (`([^/]+/)*`) — the shared ReDoS guard rejects them
+    and the matcher then answers EMPTY, so the pattern is written `(https?://.*)?`.
+  - **`person_id` is NULL for an id-less Patient.** DuckDB `hash(NULL)` is not
+    NULL, so an unguarded hash gave every id-less Patient ONE fabricated primary
+    key and doubled every person-level aggregate. `CASE WHEN person_source_value
+    IS NULL THEN NULL ELSE hash(...) END`, exactly like the sibling foreign keys.
+  - **`race_concept_id` / `ethnicity_concept_id` are 0, and the birth date parts
+    are INTEGER.** Both race columns are `NOT NULL` in CDM 5.5 and FHIR R4
+    Patient has no such element (the values live in the US Core omb-race /
+    omb-ethnicity extensions), so the Queries emit the CDM's own unmapped value
+    0. A path declared `integer` must EVALUATE to an Integer — the engine
+    validates the declared type and raises `violates collection=false / declared
+    type integer` on a VARCHAR — so the birth parts go through `.toInteger()`.
+  - **A CDM date column accepts the dateTime arm AND the Period arm** of a FHIR
+    choice (`Period.start` for a start column, `Period.end` for an end column),
+    the same fallback the drug arms always used for `effective[x]`. Age/Range/
+    string arms stay NULL: they are not a date.
+  - **The drug arm's date and datetime of the SAME fact must agree.** A
+    MedicationRequest's `end_date` and `end_datetime` both read
+    `dosageInstruction.timing.boundsPeriod.end` when it exists, both fall back to
+    `authoredOn` otherwise. An edit that lands on one column only is the bug this
+    pair was found with.
+  - **`death.cause_source_value` is deliberately NULL**: FHIR records WHEN a
+    patient died, never a cause; carrying the timestamp there duplicated
+    `death_datetime` inside a `*_source_value` column.
+  - **The `map` CTE reads `MIN(concept_id) FILTER (WHERE concept_id <> 0)`.** A
+    plain `MIN` prefers an explicit 0 (OMOP's "No matching concept"), which the
+    reduction's first ordering rule reads as UNRESOLVED, so a converter that
+    emits a 0 row beside its real target lost every mapping for that code. A code
+    whose ONLY row is 0 stays unresolved (concept 0 downstream), as before.
+  - The vocabulary gate proves USE, not presence: `reduction_order_terms()`
+    parses the `QUALIFY ROW_NUMBER` ORDER BY back out and requires the documented
+    chain, and `reducing_queries()` derives over `sql_queries` + `analytics_queries`
+    (the two maps are shaped differently: a CDM table -> Library name, and a
+    Library name -> description). Deleting `vocabulary_priority NULLS LAST,` from
+    one Query's ORDER BY is a gate failure (QA-D05-008).
 
 ## Known Fragile Areas
 

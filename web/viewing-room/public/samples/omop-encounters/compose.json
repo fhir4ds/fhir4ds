@@ -85,7 +85,7 @@
               },
               {
                 "name": "person_id",
-                "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+                "path": "iif(subject.reference.matches('^urn:uuid:.+$'), subject.reference.substring(9), iif(subject.reference.matches('^(https?://.*)?Patient/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), subject.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
                 "type": "string"
               },
               {
@@ -132,7 +132,7 @@
       "kind": "query",
       "label": "visit_occurrence_omop",
       "resource": "https://example.org/SQLQuery/visit_occurrence_omop",
-      "sql": "WITH\nmap AS (\n    -- one row per (system, code): the map is a LOOKUP, and a second row would fan the event out\n    SELECT\n        source_system,\n        concept_code,\n        MIN(TRY_CAST(concept_id AS BIGINT)) AS concept_id\n    FROM \"athena_concept_map\"\n    GROUP BY source_system, concept_code\n)\nSELECT\n    CASE WHEN x.\"visit_occurrence_id\" IS NULL THEN NULL ELSE CAST(hash(x.\"visit_occurrence_id\") & 9223372036854775807 AS BIGINT) END AS \"visit_occurrence_id\",\n    CASE WHEN x.\"person_id\" IS NULL THEN NULL ELSE CAST(hash(x.\"person_id\") & 9223372036854775807 AS BIGINT) END AS \"person_id\",\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0) AS \"visit_concept_id\",\n    x.\"visit_start_date\",\n    x.\"visit_start_datetime\",\n    x.\"visit_end_date\",\n    x.\"visit_end_datetime\",\n    32810 AS \"visit_type_concept_id\",\n    x.\"visit_source_value\"\nFROM \"visit_occurrence_source\" AS x\nLEFT JOIN map AS cm\n       ON x.source_code = cm.concept_code\n      AND x.source_system = cm.source_system",
+      "sql": "WITH\nmap AS (\n    -- one row per (system, code): the map is a LOOKUP, and a second row would fan the event out\n    SELECT\n        source_system,\n        concept_code,\n        -- `0` is OMOP's \"no matching concept\", not a mapping: it must never win\n        -- over a real target for the same code, so it is filtered out of the read\n        MIN(TRY_CAST(concept_id AS BIGINT)) FILTER (\n            WHERE TRY_CAST(concept_id AS BIGINT) <> 0\n        ) AS concept_id\n    FROM \"athena_concept_map\"\n    GROUP BY source_system, concept_code\n)\nSELECT\n    CASE WHEN x.\"visit_occurrence_id\" IS NULL THEN NULL ELSE CAST(hash(x.\"visit_occurrence_id\") & 9223372036854775807 AS BIGINT) END AS \"visit_occurrence_id\",\n    CASE WHEN x.\"person_id\" IS NULL THEN NULL ELSE CAST(hash(x.\"person_id\") & 9223372036854775807 AS BIGINT) END AS \"person_id\",\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0) AS \"visit_concept_id\",\n    x.\"visit_start_date\",\n    x.\"visit_start_datetime\",\n    x.\"visit_end_date\",\n    x.\"visit_end_datetime\",\n    32810 AS \"visit_type_concept_id\",\n    x.\"visit_source_value\"\nFROM \"visit_occurrence_source\" AS x\nLEFT JOIN map AS cm\n       ON x.source_code = cm.concept_code\n      AND x.source_system = cm.source_system",
       "dependsOn": [
         "athena_concept_map",
         "visit_occurrence_source"

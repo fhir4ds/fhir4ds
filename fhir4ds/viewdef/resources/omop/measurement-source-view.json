@@ -12,17 +12,17 @@
         },
         {
           "name": "person_id",
-          "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(subject.reference.matches('^urn:uuid:.+$'), subject.reference.substring(9), iif(subject.reference.matches('^(https?://.*)?Patient/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), subject.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
           "name": "measurement_date",
-          "path": "effective.ofType(dateTime).substring(0, 10)",
+          "path": "iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime).substring(0, 10), effective.ofType(Period).start.substring(0, 10))",
           "type": "date"
         },
         {
           "name": "measurement_datetime",
-          "path": "effective.ofType(dateTime)",
+          "path": "iif(effective.ofType(dateTime).exists(), effective.ofType(dateTime), effective.ofType(Period).start)",
           "type": "dateTime"
         },
         {
@@ -52,7 +52,7 @@
         },
         {
           "name": "visit_occurrence_id",
-          "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(encounter.reference.matches('^urn:uuid:.+$'), encounter.reference.substring(9), iif(encounter.reference.matches('^(https?://.*)?Encounter/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), encounter.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         }
       ],

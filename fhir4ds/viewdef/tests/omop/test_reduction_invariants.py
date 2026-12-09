@@ -4,7 +4,10 @@ Two invariants the shipped Queries must hold, both found by the reviewer's probe
 decoded SQL rather than by the earlier tests:
 
 * **REV-002 — the map is read through ONE deduplicated lookup.** The five reducing Queries wrap
-  `omop.omop_conceptmap` in a `map` CTE (`GROUP BY source_system, concept_code`, `MIN(concept_id)`)
+  `omop.omop_conceptmap` in a `map` CTE (`GROUP BY source_system, concept_code`,
+  `MIN(concept_id) FILTER (WHERE concept_id <> 0)` — v0.0.29 QA-D05-006: a plain `MIN` preferred an
+  explicit 0, OMOP's "No matching concept", so a code with a 0 row beside its real target lost the
+  mapping)
   because `conceptmap-view` flattens whatever ConceptMap the corpus carries and nothing forbids two
   groups with the same `source`. `person` and `visit_occurrence` were still joining the map raw, so one
   duplicated map row doubled a patient and a visit — and a doubled `person` table doubles every

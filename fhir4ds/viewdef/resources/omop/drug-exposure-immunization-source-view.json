@@ -12,7 +12,7 @@
         },
         {
           "name": "person_id",
-          "path": "patient.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(patient.reference.matches('^urn:uuid:.+$'), patient.reference.substring(9), iif(patient.reference.matches('^(https?://.*)?Patient/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), patient.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
@@ -52,7 +52,7 @@
         },
         {
           "name": "visit_occurrence_id",
-          "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(encounter.reference.matches('^urn:uuid:.+$'), encounter.reference.substring(9), iif(encounter.reference.matches('^(https?://.*)?Encounter/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), encounter.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
