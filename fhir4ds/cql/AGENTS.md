@@ -10409,13 +10409,12 @@ this eligibility.
 
 ### Forward definition shapes in population SQL
 
-Resolve named definition dependencies before consumers in the standalone
-population path. First and Last preserve the selected query element's physical
-column, including the implicit return of a retrieved resource. Promoted
-function bodies need the CQL definition AST index before retrieve lowering.
-Keep the conformance runner's preliminary translation until direct compilation
-also matches the fixtures that rely on previously inferred promotion or type
-metadata, including QI-Core CMS832 and US Core CMS136.
+First and Last preserve the selected query element's physical column,
+including the implicit return of a retrieved resource. Promoted function
+bodies need the CQL definition AST index before retrieve lowering. Preserve
+authored lowering order. Dependency-order lowering changed CMS136 results
+even after a metadata pass. The conformance runner's preliminary pass
+collects definition metadata without building or rewriting retrieve SQL.
 
 ### Single-pass CTE rendering and lateral candidate keys
 

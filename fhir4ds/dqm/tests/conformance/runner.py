@@ -397,7 +397,7 @@ def _translate_measure(
         strict_profiles=strict_profiles,
     )
     start = time.perf_counter()
-    translator.translate_library(library)
+    translator.prepare_population_metadata(library)
     library_translation_ms = _elapsed_ms(start)
 
     start = time.perf_counter()

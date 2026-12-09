@@ -1594,7 +1594,7 @@ def run_optimization_phases(
     context: SQLTranslationContext,
     translator: CQLToSQLTranslator,
     *,
-    definition_order: Optional[List[Definition]] = None,
+    metadata_only: bool = False,
 ) -> Tuple[Dict[str, SQLExpression], Phase1Result, Phase2Result, OptimizationStats]:
     """
     Run all three optimization phases.
@@ -1605,7 +1605,7 @@ def run_optimization_phases(
         library: Parsed CQL library
         context: Translation context
         translator: Translator instance
-        definition_order: Optional dependency order for definition lowering
+        metadata_only: Stop after lowering definitions to populate their metadata
 
     Returns:
         Tuple of (resolved_asts, phase1_result, phase2_result, stats)
@@ -1685,8 +1685,7 @@ def run_optimization_phases(
         if isinstance(statement, Definition) and hasattr(statement, 'name') and statement.name:
             context._definition_cql_asts[statement.name] = statement.expression
 
-    definitions = library.statements if definition_order is None else definition_order
-    for statement in definitions:
+    for statement in library.statements:
         if not isinstance(statement, Definition):
             continue
         if not hasattr(statement, 'name') or not statement.name:
@@ -1695,6 +1694,8 @@ def run_optimization_phases(
         # Translate to SQL AST (retrieves become placeholders)
         sql_ast = translator.translate_definition(statement)
         phase1_result.definition_asts[statement.name] = sql_ast
+        if metadata_only:
+            continue
 
         # Find all AST-level placeholders in this definition
         placeholders = find_all_placeholders(sql_ast)
@@ -1722,6 +1723,9 @@ def run_optimization_phases(
         meta = context.definition_meta.get(statement.name)
         if meta is not None and getattr(meta, "uses_demographics", False):
             phase1_result.needs_patient_demographics = True
+
+    if metadata_only:
+        return phase1_result.definition_asts, phase1_result, phase2_result, stats
 
     # Scan function promotion CTE bodies for placeholders (done once, not per-definition)
     for fn_ctes in context._function_promotion_ctes.values():

@@ -448,24 +448,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         return cte.name
 
-    def translate_library(self, library: Library) -> Dict[str, SQLExpression]:
-        """
-        Translate an entire CQL library to SQL.
-
-        This method uses the three-phase retrieve optimization:
-        1. Translate definitions with retrieve placeholders
-        2. Build retrieve CTEs with precomputed columns
-        3. Resolve placeholders in definition ASTs
-
-        Args:
-            library: The parsed CQL library AST.
-
-        Returns:
-            Dictionary mapping definition names to their SQL expressions.
-
-        Raises:
-            TranslationError: If translation fails for any definition.
-        """
+    def _prepare_library_translation(self, library: Library) -> None:
+        """Register declarations and initialize named-definition lowering."""
         # Reset context for new library
         self._context.clear()
 
@@ -508,7 +492,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Type inference, the promotion scans and the lowering all walk definition ->
         # referenced definition; on a cycle the inference exhausts the Python stack
         # (RecursionError) or the lowering emits a CTE that references itself.
-        self._definition_dependency_order(library)
+        self._check_definition_cycles(library)
 
         # Perform global definition promotion scan to identify shared definitions
         self._scan_for_promoted_definitions(library)
@@ -523,6 +507,33 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         for stmt in library.statements:
             if isinstance(stmt, Definition) and not isinstance(stmt, FunctionDefinition):
                 self._context.expression_definitions[stmt.name] = getattr(stmt, 'expression', stmt)
+
+    def prepare_population_metadata(self, library: Library) -> None:
+        """Populate definition metadata without optimizing disposable SQL."""
+        self._prepare_library_translation(library)
+        run_optimization_phases(library, self._context, self, metadata_only=True)
+        from .type_map import TypeMapBuilder
+        TypeMapBuilder(self._context).attach()
+
+    def translate_library(self, library: Library) -> Dict[str, SQLExpression]:
+        """
+        Translate an entire CQL library to SQL.
+
+        This method uses the three-phase retrieve optimization:
+        1. Translate definitions with retrieve placeholders
+        2. Build retrieve CTEs with precomputed columns
+        3. Resolve placeholders in definition ASTs
+
+        Args:
+            library: The parsed CQL library AST.
+
+        Returns:
+            Dictionary mapping definition names to their SQL expressions.
+
+        Raises:
+            TranslationError: If translation fails for any definition.
+        """
+        self._prepare_library_translation(library)
 
         # Use three-phase optimization to translate and resolve placeholders
         resolved_asts, phase1_result, phase2_result, opt_stats = run_optimization_phases(
@@ -943,7 +954,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Promoted function bodies can navigate tuples from named query
         # definitions before retrieve optimization populates the AST index.
         self._context._definition_cql_asts = self._context.expression_definitions.copy()
-        definition_order = self._definition_dependency_order(library)
+        self._check_definition_cycles(library)
 
         # Function promotion pre-scan
         self._scan_for_promoted_definitions(library)
@@ -972,7 +983,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Phase 3: Resolve placeholders in definition ASTs
         try:
             resolved_asts, phase1_result, phase2_result, opt_stats = run_optimization_phases(
-                library, self._context, self, definition_order=definition_order
+                library, self._context, self
             )
             self._phase2_cte_name_map = phase2_result.cte_name_map
         except RecursionError:
@@ -2747,8 +2758,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         expr_translator = ExpressionTranslator(context)
         return expr_translator.translate(expr)
 
-    def _definition_dependency_order(self, library: Library) -> list[Definition]:
-        """Order dependencies before consumers and raise on a definition cycle.
+    def _check_definition_cycles(self, library: Library) -> None:
+        """Reject a definition cycle and report the dependency path.
 
         An edge is an ``Identifier`` that names a definition of this library. A query
         alias shadows a definition of the same name inside its query (``({1}) X return X``
@@ -2758,7 +2769,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         from ..parser.ast_nodes import Identifier, LetClause, Query, QuerySource, Retrieve
 
         definitions = [stmt for stmt in library.statements if isinstance(stmt, Definition)]
-        by_name = {stmt.name: stmt for stmt in definitions}
+        by_name = {stmt.name for stmt in definitions}
 
         def _aliases(query: Query) -> set:
             sources = query.source if isinstance(query.source, list) else [query.source]
@@ -2801,7 +2812,6 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         state = {}  # 1 = on the current path, 2 = done
         path = []
-        ordered = []
 
         def _visit(name: str) -> None:
             if state.get(name) == 1:
@@ -2817,11 +2827,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 _visit(ref)
             path.pop()
             state[name] = 2
-            ordered.append(by_name[name])
 
         for name in graph:
             _visit(name)
-        return ordered
 
     def _scan_for_promoted_definitions(self, library: Library) -> None:
         """
