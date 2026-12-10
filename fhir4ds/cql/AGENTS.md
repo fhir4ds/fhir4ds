@@ -8208,25 +8208,40 @@ When adding a new adapter or endpoint operation, decide explicitly which class a
 refusal raises; a new "permanent gap" path that returns `[]` + WARNING recreates
 the silent-under-match bug this ruling exists to prevent.
 
-## Interval-point `properly includes`: authored vs effective bounds (AMUX-168, 2026-11-24)
+## Interval-point `properly includes` (AMUX-168, 2026-11-24; SUPERSEDED by FHIR4-135, 2026-12-10)
 
-`fhir4ds/cql/duckdb/udf/interval.py::intervalProperlyContains` compares the
-point strictly against the AUTHORED bound. `_parse_interval` normalizes an open
-bound into the closed effective bound, so the comparison must be `cmp <= 0` when
-the bound came from an open bound (`low_closed and low_was_open`) and `cmp < 0`
-when it was authored closed — `Interval(1, 5] properly includes 2` is TRUE
-(reference engine: `ProperContainsEvaluator.properContains` = `After(point,
-start) && Before(point, end)` on the raw bounds). Closed-boundary strictness is
-fixture-pinned and must NOT change: cql-tests fixtures `TimeProperContainsFalse`
-/ `TimeProperInFalse` expect FALSE for a point equal to a CLOSED start, so
-cql-tests PR #159's flip is deliberately not applied (see the NOT A BUG
-registry adjudication in `extensions/cql/AGENTS.md`). The same normalizer bug
-leaked Time bounds as raw millisecond counts — Time bounds are integers, so the
-Time case in `_parse_interval` must precede the plain-integer case and re-render
-via `_format_time_bound_for_raw` at the authored precision. Pinned by
+`fhir4ds/cql/duckdb/udf/interval.py::intervalProperlyContains` now DELEGATES to
+`intervalContains` and then rejects the unit interval `[point, point]`, which is
+Appendix B §Properly Includes read literally: "returns true if the interval
+contains (i.e. includes) the point, and the interval is not a unit interval
+containing only the point." Containment owns the bracket rules, so a CLOSED
+boundary point IS properly included.
+
+AMUX-168 had derived a finer rule — compare the point strictly against the
+AUTHORED bound (`cmp <= 0` when the bound came from an open bound, `cmp < 0`
+when authored closed) — because the bundled fixtures `TimeProperContainsFalse` /
+`TimeProperInFalse` required FALSE at a closed start. Upstream MERGED cql-tests
+PR #159 (2026-12-08), renaming them `...Start` and pinning TRUE, so that
+adjudication lost its premise. Two pieces of AMUX-168 SURVIVE and are still
+asserted: an authored-OPEN bound's effective successor is INSIDE the interval
+(`Interval(1, 5] properly includes 2` is TRUE while the authored boundary point
+`1` is not), and an OPEN null bound stays UNCERTAIN. Do NOT re-derive the
+bracket rules in this function again — the earlier duplication is what let the
+two halves disagree.
+
+The same AMUX-168 normalizer bug is unchanged and still load-bearing: Time
+bounds are integers, so the Time case in `_parse_interval` must precede the
+plain-integer case and re-render via `_format_time_bound_for_raw` at the
+authored precision (otherwise `start of Interval(@T12:00:00.000, ...)` leaks
+`'43200001'`). Pinned by
 `duckdb/tests/integration/test_interval_part3_parity.py::
 test_cql_interval_point_properly_includes_authored_bound_amux168` (dual-engine
 + no-Python parity).
+
+NOTE — the cqframework REFERENCE ENGINE still answers `false`
+(`cqframework/clinical_quality_language#1854`, opened with PR #159). Being
+different from it here is expected: the spec prose and the merged corpus are the
+authority, and the tracked issue is that engine catching up.
 
 ## AMUX-171 — Time ms-null combined precision at interval boundaries (2026-11-24)
 
@@ -8738,7 +8753,14 @@ Give it its own card.
 
 ## cql-tests corpus pin + official-gate failure ledger (FHIR4-37, 2026-11-24)
 
-**Pin**: upstream `cqframework/cql-tests` **0a8f7d3** (2026-11-21, "Merge pull
+**Pin (current)**: upstream `cqframework/cql-tests`
+**79139fc** (2026-12-09, "Merge pull request #166 … fractional-second-literal-tests"),
+previous `0a8f7d3` (2026-11-21). The refresh is FHIR4-135 — 12 merged PRs, +187
+gate cells (2,043 -> 2,230); read that section for the eight defects it exposed
+and the `versionTo` pairing rule it had to fix. The paragraph below records the
+PREVIOUS pin's procedure and gate history, which is still how a refresh works.
+
+**Pin (previous)**: upstream `cqframework/cql-tests` **0a8f7d3** (2026-11-21, "Merge pull
 request #186 … truncate-integer-range-tests"), previous `316c493` (2026-11-16).
 Both halves of the pin must agree: the `cql-tests` entry is a **gitlink**
 in the fhir4ds index AND a working clone. They had drifted (gitlink `f724ee4`
@@ -8776,8 +8798,11 @@ FHIR4-134, 2026-12-05; gate 2036 → 2039):** `_validate_equivalence_signature` 
 `expressions/_operators.py` raises a typed `TranslationError` ("Could not resolve call to operator
 … with signature (…)", the reference engine's message) for `~` / `!~` when BOTH operand types are
 statically known and no `T` satisfies `Equivalent<T>(T, T)`: two tuple literals (or define aliases
-of one) with different element sets (CQL 1.5.3 §9.6 "of the same type"), and an AUTHORED untyped
-`null ~ null`. DOCTRINE: the element comparisons the translator synthesises for list/tuple literals
+of one) with different element sets (CQL 1.5.3 §9.6 "of the same type"). FHIR4-135 REMOVED the
+other half — an AUTHORED untyped `null ~ null` is no longer rejected: §9.6 defines the answer
+("or if they are both null; and false otherwise") with no `T` to infer, and upstream cql-tests #189
+replaced both `invalid=` markers with those values (EquivUntypedNullNull -> true,
+NotEquivalentNullNull -> false), so rejecting it kept two CORRECT cells permanently red. DOCTRINE: the element comparisons the translator synthesises for list/tuple literals
 are not authored calls — `{1, 3, 5, null} !~ {1, 3, 5, null}` takes its type from the enclosing
 literal (official NotEquivalentWithNullIsFalse) and must keep evaluating; they are marked
 `_synthetic_element_comparison`. Unknown / `Any` / dynamic operands are never rejected. `=` / `!=`
@@ -10461,3 +10486,112 @@ that build a per-patient expectation table keep `None` for the absent cell and n
 projected column through the helper; do not blanket-rewrite every `None` in a test file — a
 `None` that is a parameter, a sentinel, or a `fetchone()`/`fetchall()` result is correct as
 written (`fetchone` is not dtype-inferred, so only pandas frames have this hazard).
+
+## FHIR4-135 — cql-tests pin refresh past 79139fc (2026-12-10)
+
+The card said "refresh the pin past upstream #183/#184". Upstream had other
+plans: **#183 and #184 are still OPEN**, while **12 other PRs merged**
+(#159, #166, #187, #189, #191, #195, #196, #197, #198, #201, #204, #205), taking
+the gate corpus from 2,043 to **2,230** cells. Refreshing was therefore not a
+rubber stamp — it exposed 8 defects, 5 of which had nothing to do with #183/#184.
+
+**Pin bookkeeping.** `79139fcc69e16dc4e8a4546e608889f4fee61961` (2026-12-09) in
+ALL THREE places that must agree: the vendored files, `corpus_manifest.json`
+(pin/date/subject/`xml_file_count` 16/`test_count` 2230) and
+`official/CQL_TESTS_README.md`. A refreshed corpus is a **1:1 rsync of the 20
+tracked upstream files** (`--exclude .git --exclude .github`); the count in the
+manifest is what the GATE collects, i.e. parsed `<test>` elements only —
+`grep '<test name='` over-counts by 12 here because fixtures inside XML comments
+are not tests. `test_cql_corpus_gate_integrity::
+test_corpus_manifest_is_the_single_source_of_truth` now asserts the collected
+count, so a stale `test_count` fails instead of quietly moving the denominator.
+
+**Gate**: 2,218/2,230 at the refresh (all 12 failures mislabelled "pre-2.0"),
+**2,226/2,230** after the four fixes below. The remaining 4 are upstream-open and
+must NOT be "fixed" locally: `DateTimeDurationBetweenUncertainInterval` and
+`TimeDurationBetweenHourDiffPrecision2` (oracle corrected only in open #183) and
+`TimeProperContainsNull` / `TimeProperInNull` (capped at 1.5.2 only by open #184).
+
+**The `versionTo` pairing trap, and the rule that replaces it.** The gate treated
+a `versionTo < 2.0` pin as superseded only when a sibling asserted the same
+expression with `version` starting `2.0`. The corpus declares "this pin is
+replaced" in TWO spellings, and the second one was invisible:
+
+| pairing | upstream | old gate |
+|---|---|---|
+| `versionTo="1.5.3"` + `version="2.0"` | #187 successor/predecessor | superseded |
+| `versionTo="1.5.2"` + `version="1.5.3"` | #184 Time ms-null | **kept running and failing** |
+
+`_version_tuple()` + a "later pin" comparison replace the string test: a cap is
+superseded by a sibling asserting the byte-identical expression at any STRICTLY
+LATER version. Measured behaviour-neutral on this pin (the 6 superable cells are
+all the `2.0` spelling, the 7th has no sibling), and pinned by
+`test_cql_corpus_gate_integrity::test_version_to_cap_is_superseded_by_any_later_pin`
++ `::test_a_cap_at_or_above_2_0_is_never_superseded_by_a_later_pin` (which also
+pin the two negatives: a cap whose replacement asserts a DIFFERENT expression,
+and a cap with no sibling, both keep running).
+
+**What the 8 defects were, and the doctrine each left behind.**
+
+1. **An AUTHORED untyped `null ~ null` must EVALUATE** (`EquivUntypedNullNull`
+   -> true, `NotEquivalentNullNull` -> false, from merged #189). WP-53 had made
+   it a static `TranslationError` because the fixtures then said
+   `invalid="semantic"`. §9.6 defines the answer ("or if they are both null; and
+   false otherwise") with no `T` needed, so the rejection was rejecting a correct
+   answer. The TUPLE half of WP-53 stands and is still pinned; only the null half
+   was removed (`_validate_equivalence_signature`). LESSON: WP-53 was right to
+   reject calls the corpus declared invalid, but a fixture's `invalid=` marker is
+   a CLAIM about the spec, not the spec — when upstream withdraws the claim, the
+   rejection has to go with it.
+
+2. **Quantity arithmetic is exact at the CQL Decimal scale.** `0.1 'mg' + 0.2
+   'mg'` summed the binary64 pair -> `0.30000000000000004`, so
+   `= 0.3 'mg'` was FALSE. Both engines fixed (see the commit for the
+   Python-Decimal / C++-scale-8 split and why). DOCTRINE: a Quantity's `value` is
+   a `Decimal` (§Types/Quantity), so any quantity arithmetic that transits
+   binary64 must be brought back to the implementation scale (8) before it is
+   compared or rendered. `quantityMultiply` / `quantityDivide` still render raw
+   binary64 — same family, deliberately NOT widened here (they need a scale
+   decision per operator, and a product legitimately exceeds 8 fractional
+   digits), and that is the next card if a fixture asserts it.
+
+3. **`ToChars` now exists** (3 cells). It is NOT in any published CQL reference —
+   checked CQL 1.5.3/2019May, the current 2.0 R2 and build.fhir.org — but merged
+   #201 added three fixtures (version 1.5) from the cqframework engine's own copy
+   of the suite, so the reference engine has it and the corpus asserts it. It is
+   implemented as a SQL MACRO in `duckdb/macros/conversion.py` (so the browser
+   gets it from the generated `cql-macros.ts` with no C++ work), returns
+   `List<String>`, and is declared in `_function_return_type` + registered in
+   `_is_list_returning_sql` so list consumers see a LIST, not a row aggregate.
+   DOCTRINE: the characters must come from a POSITION, never from a set —
+   `'aab'` -> `{'a','a','b'}`, and `|`/union or any distinct path would destroy
+   exactly the content the operator is about. The string is bound ONCE into a
+   derived table (FHIR4-123) and the builtins are `system.`-qualified because
+   this connection registers CQL macros named `Length`/`Substring`.
+
+4. **A closed boundary point IS properly included** (2 cells) — see the
+   AMUX-168 section above; the reference engine still disagrees and that is
+   tracked upstream as cqframework/clinical_quality_language#1854.
+
+**The list-order seam (CQL ordered vs FHIRPath unordered) — a DOCTRINE, not a bug.**
+CQL §9.3 Equal and §9.6 Equivalent both say "for each element in the lists, **in
+order**", so BOTH of CQL's list comparisons are order-sensitive. FHIRPath `=`
+compares collections in order but FHIRPath `~` is ORDER-INDEPENDENT. The two
+engines therefore answer the same question differently, and both are right:
+
+    CQL       {'a','b'} ~ {'b','a'}                    -> false
+    FHIRPath  ('a'.combine('b')) ~ ('b'.combine('a'))  -> true
+
+They are implemented twice ON PURPOSE — CQL in `duckdb/macros/list.py`
+(`CQLListEqualEq` / `CQLListEquivalentEq` join on `generate_subscripts(...)
+USING (_cql_*_pos)`, i.e. positional) and FHIRPath in its own engine. NEVER
+"unify" them: routing CQL at a FHIRPath evaluator would silently make CQL `~`
+order-independent, and routing FHIRPath at the CQL macro would break the
+forthcoming FHIRPath spec alignment. The guard is
+`duckdb/tests/integration/test_list_order_semantics_fhir4_135.py`, which pins the
+three legitimate CQL lowerings (a static literal FOLDS element-wise, a define
+alias uses `CQLListEquivalentEq`, a dynamic FHIR navigation passes
+`from_json(fhirpath(...))` INTO that macro), asserts no comparison is ever
+delegated to a FHIRPath predicate, and pins both languages' answers so the
+FHIRPath change has one place to land. When FHIRPath aligns with CQL, edit the
+FHIRPath half of that file and leave the CQL half alone.
