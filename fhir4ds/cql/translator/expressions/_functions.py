@@ -1892,6 +1892,112 @@ class FunctionsMixin:
         ))
 
     @staticmethod
+    def _element_list_row_selects(list_sql: "SQLExpression") -> "list":
+        """Every ``SELECT … FROM "<CTE>" AS alias`` inside a coerced element list.
+
+        QA-D09-001 (v0.0.29): the ELEMENT-LIST lowering of a query aggregate keeps
+        the row select it projects from; recovering it is what lets MIN/MAX keep a
+        winning-resource twin on this path at all.
+        """
+        from ...translator.types import SQLAlias as _SA
+        from ...translator.types import SQLIdentifier as _SI
+        from ...translator.types import SQLSelect as _SS
+
+        found: list = []
+        seen: set = set()
+
+        def _walk(node) -> None:
+            if node is None or id(node) in seen:
+                return
+            seen.add(id(node))
+            if isinstance(node, (list, tuple)):
+                for child in node:
+                    _walk(child)
+                return
+            if isinstance(node, _SS):
+                from_clause = node.from_clause
+                if (
+                    isinstance(from_clause, _SA)
+                    and isinstance(getattr(from_clause, "expr", None), _SI)
+                    and getattr(from_clause.expr, "quoted", False)
+                    and node.columns
+                ):
+                    found.append(node)
+            for field_name in getattr(node, "__dataclass_fields__", {}):
+                _walk(getattr(node, field_name, None))
+
+        _walk(list_sql)
+        return found
+
+    def _minmax_target_from_element_list(
+        self, list_sql: "SQLExpression", agg_func: str
+    ) -> "Optional[SQLExpression]":
+        """``arg_min``/``arg_max`` attribution for a MIN/MAX over an element list.
+
+        QA-D09-001 (v0.0.29): `Min("BPs" O return (O.value as
+        FHIR.Quantity).value)` lowers through the ELEMENT-LIST path (the return is
+        a scalar) rather than a row aggregate, and that path attached no
+        winning-resource twin. FULL-audit evidence then synthesized a target from
+        the defining CTE's `resource` column — which holds the scalar VALUE — and
+        cited `target="/"`. The row select is still in the emitted SQL, so the twin
+        is built from it exactly like `_build_minmax_audit_target` does.
+
+        Returns None when no resource-shaped row select can be recovered (the
+        caller then simply carries no target, which is honest).
+        """
+        from ...translator.types import SQLAlias as _SA
+        from ...translator.types import SQLIdentifier as _SI
+        from ...translator.types import SQLSelect as _SS
+        from ...translator.types import SQLSubquery as _SQ
+        from ._operators import _build_resource_id_expr
+
+        for row_select in self._element_list_row_selects(list_sql):
+            from_clause = row_select.from_clause
+            src_alias = getattr(from_clause, "alias", None)
+            src_expr = getattr(from_clause, "expr", None)
+            if not (src_alias and isinstance(src_expr, _SI)):
+                continue
+            meta = self.context.definition_meta.get(src_expr.name)
+            if not meta or not getattr(meta, "has_resource", False):
+                continue
+            value_alias = next(
+                (
+                    column.alias
+                    for column in row_select.columns or []
+                    if isinstance(column, _SA) and getattr(column, "alias", None)
+                ),
+                None,
+            )
+            if value_alias is None:
+                continue
+            rid_expr = _build_resource_id_expr(
+                SQLQualifiedIdentifier(parts=[src_alias, "resource"])
+            )
+            twin = _SS(
+                columns=[*(row_select.columns or []), _SA(expr=rid_expr, alias="_rid")],
+                from_clause=row_select.from_clause,
+                where=row_select.where,
+                joins=row_select.joins,
+                group_by=row_select.group_by,
+                having=row_select.having,
+                distinct=False,
+            )
+            arg_func = "arg_min" if agg_func.lower() == "min" else "arg_max"
+            return _SQ(query=_SS(
+                columns=[
+                    SQLFunctionCall(
+                        name=arg_func,
+                        args=[
+                            SQLIdentifier(name="_rid"),
+                            SQLIdentifier(name=value_alias),
+                        ],
+                    )
+                ],
+                from_clause=_SA(expr=_SQ(query=twin), alias="_agg"),
+            ))
+        return None
+
+    @staticmethod
     def _extract_innermost_query(node: Any) -> Optional[Any]:
         """Walk through wrapper Query nodes to find the one with a real WHERE.
 
@@ -4172,6 +4278,18 @@ class FunctionsMixin:
                         name, numeric_list, _query_elems,
                     )
                     if dispatched is not None:
+                        # QA-D09-001 (v0.0.29): MIN/MAX over a NUMERIC element list
+                        # carries the same winning-resource twin the Quantity branch
+                        # above keeps (MT-008). Without it, FULL-audit evidence cited
+                        # `target="/"` for `Min(BPs O return (O.value as
+                        # FHIR.Quantity).value) < 140`.
+                        if (getattr(self.context, "audit_mode", False)
+                                and name.lower() in ("min", "max")):
+                            target = self._minmax_target_from_element_list(
+                                numeric_list, name,
+                            )
+                            if target is not None:
+                                dispatched._audit_target = target
                         return _maybe_negate(dispatched)
             # FHIR4-115: aggregates whose answer changes under de-duplication and that the LIST
             # dispatcher can serve were handled above (through `_query_element_list`); the rest
@@ -4184,6 +4302,16 @@ class FunctionsMixin:
                         name, _deduped, self._static_list_element_types(arg),
                     )
                     if dispatched is not None:
+                        # QA-D09-001 (v0.0.29): the UNTYPED element-list branch needs the
+                        # same winning-resource twin (a numeric Min/Max over a retrieve
+                        # whose element type is not statically known lands here).
+                        if (getattr(self.context, "audit_mode", False)
+                                and name.lower() in ("min", "max")):
+                            target = self._minmax_target_from_element_list(
+                                _deduped, name,
+                            )
+                            if target is not None:
+                                dispatched._audit_target = target
                         return _maybe_negate(dispatched)
             result = self._wrap_list_aggregate(agg_func, source_sql)
             if result is not None:

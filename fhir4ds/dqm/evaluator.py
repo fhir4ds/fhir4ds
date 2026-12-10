@@ -29,6 +29,12 @@ from .types import AuditMode, AuditOrStrategy, AuditPersona, GroupMap, Populatio
 logger = logging.getLogger(__name__)
 
 
+# QA-D09-004 (v0.0.29): the label a valueless (null) stratum carries. FHIR states
+# value absence with the `dataAbsentReason` extension, code `unknown`; the text is
+# the same word so a reader sees one vocabulary, not a fabricated "null".
+_ABSENT_STRATUM_TEXT = "unknown"
+
+
 _TARGET_PATIENT_TABLE = "_fhir4ds_target_patients"
 
 # QA-20-001/002 (iteration 20): the population counts a DQM summary publishes.
@@ -268,7 +274,8 @@ class MeasureEvaluator:
             dataframe=result_df,
             populations=populations,
             parameters=parameters or {},
-            measure_url=pop_map.cql_library_ref,
+            measure_url=pop_map.measure_canonical,
+            cql_library_url=pop_map.cql_library_ref,
             pop_map=pop_map,
         )
 
@@ -376,7 +383,7 @@ class MeasureEvaluator:
             pop_map=pop_map,
             populations=populations,
             parameters=parameters or {},
-            measure_url=pop_map.cql_library_ref,
+            measure_url=pop_map.measure_canonical,
             audit_mode=effective_mode,
             filter_to_ip=filter_to_ip,
             patient_scope=patient_scope,
@@ -459,6 +466,7 @@ class MeasureEvaluator:
             populations=compiled.populations,
             parameters=compiled.parameters,
             measure_url=compiled.measure_url,
+            cql_library_url=compiled.pop_map.cql_library_ref if compiled.pop_map else None,
             pop_map=compiled.pop_map,
         )
 
@@ -544,8 +552,14 @@ class MeasureEvaluator:
                         performance_rate, numer_final, denom_final,
                     )
                     performance_rate = max(0.0, min(1.0, performance_rate))
+                performance_rate = round(performance_rate, 4)
             else:
-                performance_rate = 0.0
+                # QA-D09-006 (v0.0.29): FHIR R4 `MeasureReport.group.measureScore` is
+                # "calculated ... based on the contents of the populations". An empty
+                # denominator leaves the proportion UNDEFINED — 0.0 is a claim that
+                # every eligible patient failed, which is indistinguishable from a
+                # genuine 0%. `None` means "not computed"; the report omits the score.
+                performance_rate = None
 
             # Use distinct patient count if patient_id column exists,
             # guarding against any residual row duplication from audit JOINs.
@@ -556,7 +570,7 @@ class MeasureEvaluator:
 
             summary = {
                 **counts,
-                "performance_rate": round(performance_rate, 4),
+                "performance_rate": performance_rate,
                 "total_patients": total,
             }
 
@@ -701,9 +715,15 @@ class MeasureEvaluator:
                 values = frame[col_name].apply(self._stratifier_value)
                 keys = self._ordered_unique(values)
                 if self._has_boolean_values(keys):
-                    keys = [True, False]
+                    # QA-D09-004 (v0.0.29): a boolean-shaped stratifier describes
+                    # strata in terms of `true`/`false`, but a patient whose value
+                    # is NULL belongs to NEITHER — forcing the key set to
+                    # [True, False] silently dropped that patient, so
+                    # sum(stratum IPP) disagreed with the group IPP. The null
+                    # value is its own (absent) stratum.
+                    keys = [True, False] + [key for key in keys if key is None]
                 for key in keys:
-                    mask = values == key
+                    mask = self._stratum_mask(values, key)
                     base["strata"].append(
                         {
                             "value": key,
@@ -731,6 +751,20 @@ class MeasureEvaluator:
                 mask = pd.Series(False, index=stratum_mask.index, dtype=bool)
             counts[pop.population_code] = int((stratum_mask & mask).sum())
         return counts
+
+    @staticmethod
+    def _stratum_mask(values: pd.Series, key: Any) -> pd.Series:
+        """Boolean mask of the rows whose stratifier value is *key*.
+
+        QA-D09-004 (v0.0.29): ``Series == None`` is never True in pandas (object
+        dtype compares element-wise and a null value equals nothing), so the
+        absent stratum used to be created and then match NO patient — its counts
+        published as zeros while the group's own counts included those patients.
+        A null key matches the null values explicitly.
+        """
+        if key is None:
+            return values.map(lambda value: value is None).astype(bool)
+        return values == key
 
     @staticmethod
     def _stratifier_value(value: Any) -> Any:
@@ -784,7 +818,7 @@ class MeasureEvaluator:
         if isinstance(value, (bool, np.bool_)):
             return "true" if bool(value) else "false"
         if value is None:
-            return "null"
+            return _ABSENT_STRATUM_TEXT
         return str(value)
 
     # ── Export Methods ──────────────────────────────────────────────────
@@ -1008,11 +1042,18 @@ class MeasureEvaluator:
             "resourceType": "MeasureReport",
             "status": status,
             "type": report_type,
-            "measure": pop_map.cql_library_ref,
             "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "period": {"start": ps, "end": pe},
             "group": groups,
         }
+        # QA-D09-003/QA-D09-005 (v0.0.29): FHIR R4 14.15 `MeasureReport.measure`
+        # is 0..1 canonical(Measure) — "a reference to the Measure that was
+        # calculated to produce this report". The CQL Library canonical is a
+        # different resource type and was published here for every shipped
+        # measure. When the Measure declares no `url` the element is OMITTED:
+        # FHIR JSON has no element nulls (0..1 elements are absent, not null).
+        if pop_map.measure_canonical:
+            report["measure"] = pop_map.measure_canonical
         if report_type == "subject-list" and contained_lists:
             report["contained"] = contained_lists
 
@@ -1028,10 +1069,15 @@ class MeasureEvaluator:
             report["text"] = self._individual_report_text(report, patient_id)
 
         if report_type == "summary":
-            report["extension"] = [{
-                "url": "http://hl7.org/fhir/us/davinci-deqm/StructureDefinition/performanceRate",
-                "valueDecimal": summary["performance_rate"],
-            }]
+            # QA-D09-006 (v0.0.29): a proportion whose denominator is empty has no
+            # rate — publishing 0.0 claims "nobody met it", which is a different
+            # statement from "there is nobody to meet it". The extension is
+            # OMITTED rather than fabricated.
+            if summary.get("performance_rate") is not None:
+                report["extension"] = [{
+                    "url": "http://hl7.org/fhir/us/davinci-deqm/StructureDefinition/performanceRate",
+                    "valueDecimal": summary["performance_rate"],
+                }]
 
         return report
 
@@ -1210,22 +1256,49 @@ class MeasureEvaluator:
                 )
             }
             if "components" in stratum_summary:
-                stratum["component"] = [
-                    {
-                        **(
-                            {"code": {"text": component["code_text"]}}
-                            if component.get("code_text")
-                            else {}
-                        ),
-                        "value": {"text": component.get("text", "null")},
-                    }
-                    for component in stratum_summary["components"]
-                ]
+                components = []
+                for component in stratum_summary["components"]:
+                    entry: dict[str, Any] = {}
+                    if component.get("code_text"):
+                        entry["code"] = {"text": component["code_text"]}
+                    if component.get("value") is None:
+                        # QA-D09-004: an absent component value is not the string
+                        # "null" — FHIR says so with `dataAbsentReason`, and the
+                        # component's value[x] is 1..1 so a value must still carry
+                        # the reason.
+                        entry["extension"] = [self._data_absent_reason_extension()]
+                        entry["value"] = {"text": _ABSENT_STRATUM_TEXT}
+                    else:
+                        entry["value"] = {"text": component.get("text", _ABSENT_STRATUM_TEXT)}
+                    components.append(entry)
+                stratum["component"] = components
+            elif stratum_summary.get("value") is None:
+                # QA-D09-004: a null-valued stratum is the ABSENT stratum. FHIR R4
+                # `stratum.value` is 0..1, so the element is omitted and the absence
+                # is stated with `dataAbsentReason` — never a fabricated
+                # `{"text": "null"}` value.
+                stratum["extension"] = [self._data_absent_reason_extension()]
             else:
-                stratum["value"] = {"text": stratum_summary.get("text", "null")}
+                stratum["value"] = {
+                    "text": stratum_summary.get("text", _ABSENT_STRATUM_TEXT)
+                }
             stratifier["stratum"].append(stratum)
 
         return stratifier
+
+    @staticmethod
+    def _data_absent_reason_extension() -> dict[str, Any]:
+        """The FHIR ``dataAbsentReason`` extension for a valueless stratum."""
+        return {
+            "url": "http://hl7.org/fhir/StructureDefinition/dataAbsentReason",
+            "valueCodeableConcept": {
+                "coding": [{
+                    "system": "http://terminology.hl7.org/CodeSystem/data-absent-reason",
+                    "code": "unknown",
+                }],
+                "text": _ABSENT_STRATUM_TEXT,
+            },
+        }
 
     def _measure_report_stratum_populations(
         self, counts: dict[str, int], group: GroupMap

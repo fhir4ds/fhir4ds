@@ -21,11 +21,20 @@ from fhir4ds.dqm.types import (
 )
 
 
-def _make_pop_map(measure_url="http://example.com/Library/Test"):
-    """Helper to build a minimal PopulationMap for testing exports."""
+def _make_pop_map(
+    measure_url="http://example.com/Library/Test",
+    measure_canonical="http://example.com/Measure/Test",
+):
+    """Helper to build a minimal PopulationMap for testing exports.
+
+    QA-D09-003 (v0.0.29): a Measure declares BOTH a `url` (its own canonical) and a
+    CQL `library` canonical; the report publishes the former and the two differ for
+    every shipped measure, so the fixture keeps them distinct.
+    """
     return PopulationMap(
         measure_id="test-measure",
         cql_library_ref=measure_url,
+        measure_canonical=measure_canonical,
         groups=[
             GroupMap(
                 group_id="group-0",
@@ -79,7 +88,8 @@ def _make_measure_result():
             "numerator": "Numerator",
         },
         parameters={"Measurement Period": ("2024-01-01", "2024-12-31")},
-        measure_url=pop_map.cql_library_ref,
+        measure_url=pop_map.measure_canonical,
+        cql_library_url=pop_map.cql_library_ref,
         pop_map=pop_map,
     )
 
@@ -759,7 +769,7 @@ class TestToMeasureReport:
         assert report["resourceType"] == "MeasureReport"
         assert report["status"] == "complete"
         assert report["type"] == "summary"
-        assert report["measure"] == "http://example.com/Library/Test"
+        assert report["measure"] == "http://example.com/Measure/Test"
         assert report["period"]["start"] == "2024-01-01"
         assert report["period"]["end"] == "2024-12-31"
         assert len(report["group"]) == 1
@@ -917,7 +927,7 @@ class TestToMeasureReport:
         df = _make_result_df()
         report = evaluator.to_measure_report(df)
         assert report["resourceType"] == "MeasureReport"
-        assert report["measure"] == "http://example.com/Library/Test"
+        assert report["measure"] == "http://example.com/Measure/Test"
 
     def test_to_measure_report_no_prior_evaluate_raises(self):
         """to_measure_report with a DataFrame and no prior evaluate() must raise."""
@@ -1007,7 +1017,11 @@ class TestMeasureResultDataclass:
         assert isinstance(mr.dataframe, pd.DataFrame)
         assert isinstance(mr.populations, dict)
         assert isinstance(mr.parameters, dict)
-        assert mr.measure_url == "http://example.com/Library/Test"
+        # QA-D09-003 (v0.0.29): measure_url is the MEASURE canonical (what a
+        # MeasureReport publishes); the CQL Library canonical is its own field so
+        # neither identity is lost.
+        assert mr.measure_url == "http://example.com/Measure/Test"
+        assert mr.cql_library_url == "http://example.com/Library/Test"
         assert mr.pop_map is not None
 
     def test_measure_result_defaults(self):

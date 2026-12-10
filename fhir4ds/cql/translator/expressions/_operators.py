@@ -641,29 +641,45 @@ def _static_integer_arithmetic_overflows(expr: Any) -> bool:
 def _build_resource_id_expr(resource_ref: "SQLExpression") -> "SQLExpression":
     """Build an AST expression for ``resourceType/id`` from a resource column.
 
-    Produces: COALESCE(fhirpath_text(ref, 'resourceType'), '') || '/' ||
-              COALESCE(fhirpath_text(ref, 'id'), '')
+    Produces: ``CASE WHEN <ref>.id IS NULL THEN NULL
+              ELSE COALESCE(<ref>.resourceType,'') || '/' || <ref>.id END``
+
+    QA-D09-001 (v0.0.29): the previous unconditional
+    ``COALESCE(rt,'') || '/' || COALESCE(id,'')`` could never be NULL, so a
+    column that is NOT a resource (a define's scalar value column that happens to
+    be named ``resource``) produced the string ``"/"`` — a target that resolves to
+    no resource, and a narrative line ``Finding: / value=120.0``. An id-less
+    value now yields NULL, which every consumer already treats as "no target".
     """
-    return SQLBinaryOp(
+    id_expr = SQLFunctionCall(
+        name="fhirpath_text", args=[resource_ref, SQLLiteral("id")]
+    )
+    concat = SQLBinaryOp(
         operator="||",
         left=SQLBinaryOp(
             operator="||",
             left=SQLFunctionCall(
                 name="COALESCE",
                 args=[
-                    SQLFunctionCall(name="fhirpath_text", args=[resource_ref, SQLLiteral("resourceType")]),
+                    SQLFunctionCall(
+                        name="fhirpath_text",
+                        args=[resource_ref, SQLLiteral("resourceType")],
+                    ),
                     SQLLiteral(""),
                 ],
             ),
             right=SQLLiteral("/"),
         ),
-        right=SQLFunctionCall(
-            name="COALESCE",
-            args=[
-                SQLFunctionCall(name="fhirpath_text", args=[resource_ref, SQLLiteral("id")]),
-                SQLLiteral(""),
-            ],
-        ),
+        right=id_expr,
+    )
+    return SQLCase(
+        when_clauses=[
+            (
+                SQLUnaryOp(operator="IS NULL", operand=id_expr, prefix=False),
+                SQLNull(),
+            )
+        ],
+        else_clause=concat,
     )
 
 
@@ -857,6 +873,18 @@ def _synthesize_target_from_resource_select(
             return None
         resource_ref = SQLRaw(resource_sql)
 
+    if isinstance(resource_ref, (SQLQualifiedIdentifier, SQLIdentifier)):
+        # QA-D09-001 (v0.0.29): a column literally NAMED `resource` is only a
+        # resource when the CTE it comes from carries resources. A scalar define's
+        # CTE projects its VALUE under that name (`Min("BPs" O return …) AS
+        # resource`), and synthesizing a target from it published `"/"` — a string
+        # that resolves to no resource. Value-shaped CTEs get no synthesized target.
+        cte_name = _extract_cte_name_from_select(select) if context is not None else None
+        if cte_name and context is not None:
+            meta = getattr(context, "definition_meta", {}).get(cte_name)
+            if meta is not None and not getattr(meta, "has_resource", False):
+                return None
+
     id_expr = _build_resource_id_expr(resource_ref)
     # Iteration 27 QA-021: the synthesized target twin must return EXACTLY
     # ONE row — multi-row sources (Count over a rows define with N resource
@@ -867,21 +895,30 @@ def _synthesize_target_from_resource_select(
     target_select = SQLSelect(
         columns=[
             SQLFunctionCall(
-                name="COALESCE",
+                name="NULLIF",
                 args=[
                     SQLFunctionCall(
-                        name="array_to_string",
+                        name="COALESCE",
                         args=[
                             SQLFunctionCall(
-                                name="list_sort",
-                                args=[SQLFunctionCall(name="list_distinct", args=[
-                                    SQLFunctionCall(name="list", args=[id_expr]),
-                                ])],
+                                name="array_to_string",
+                                args=[
+                                    SQLFunctionCall(
+                                        name="list_sort",
+                                        args=[SQLFunctionCall(name="list_distinct", args=[
+                                            SQLFunctionCall(name="list", args=[id_expr]),
+                                        ])],
+                                    ),
+                                    SQLLiteral(value=","),
+                                ],
                             ),
-                            SQLLiteral(value=","),
+                            SQLCast(expression=SQLNull(), target_type="VARCHAR"),
                         ],
                     ),
-                    SQLCast(expression=SQLNull(), target_type="VARCHAR"),
+                    # QA-D09-001: `list(null)` is a one-element list, so the join of a
+                    # NULL id is the EMPTY STRING, not NULL — an evidence target must
+                    # never be ''. Empty means "no target", which is NULL.
+                    SQLLiteral(value=""),
                 ],
             ),
         ],

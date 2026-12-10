@@ -69,6 +69,10 @@ class MeasureParser:
 
         measure_id = measure.get("id", "unknown")
         cql_ref = self._extract_cql_library_ref(measure)
+        # QA-D09-003 (v0.0.29): the Measure's own canonical is a different value
+        # from the CQL Library canonical, and it is the one a MeasureReport
+        # publishes in `measure`.
+        measure_canonical = measure.get("url")
         groups_json = measure.get("group", [])
         if not groups_json:
             raise MeasureParseError(f"Measure '{measure_id}' has no group element")
@@ -79,7 +83,12 @@ class MeasureParser:
             )
 
         groups = [self._parse_group(g, i) for i, g in enumerate(groups_json)]
-        return PopulationMap(measure_id=measure_id, cql_library_ref=cql_ref, groups=groups)
+        return PopulationMap(
+            measure_id=measure_id,
+            cql_library_ref=cql_ref,
+            groups=groups,
+            measure_canonical=measure_canonical,
+        )
 
     def _extract_measure_from_bundle(self, bundle: dict) -> dict:
         """Extract the first Measure resource from a FHIR Bundle."""

@@ -86,3 +86,9 @@ class PopulationMap:
     measure_id: str
     cql_library_ref: str | None
     groups: list[GroupMap] = field(default_factory=list)
+    # QA-D09-003 (v0.0.29): the MEASURE's own canonical (`Measure.url`), which is
+    # what `MeasureReport.measure` must carry — `cql_library_ref` is a Library
+    # canonical, a different resource type, and every shipped measure has
+    # `url != library[0]`. Both are kept: the library ref still identifies the CQL
+    # those reports were computed from.
+    measure_canonical: str | None = None
