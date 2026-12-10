@@ -317,6 +317,11 @@
 
 ## Known Fragile Areas
 
+- **Repeated ordered lookups over an intersection preserve resource rows.**
+  Keep the patient and complete resource as the lookup key, the caller's
+  original rank ordering, and a left join for an empty scalar lookup.
+  Only move lookup predicates whose SQL expression and alias scopes are known.
+
 - **Count correlation caches candidate presence.** A shared SQL subtree can
   occur in more than one scope. Keep alias visibility and correlation
   decisions in the scoped walk.

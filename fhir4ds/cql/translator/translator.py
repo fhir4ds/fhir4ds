@@ -1394,6 +1394,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             fragment.main_query = optimize_property_access(
                 fragment.main_query, self._context.column_registry
             )
+        if not self._context.audit_mode:
+            from .ordered_lookups import rank_repeated_lookups
+
+            fragment.ctes = rank_repeated_lookups(fragment.ctes)
         import os
 
         if os.environ.get("FHIR4DS_CQL_LATERAL_DEDUP", "1") != "0":
