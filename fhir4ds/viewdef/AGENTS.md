@@ -147,6 +147,26 @@ The SQLQuery hashes with a NULL guard, so optional foreign keys stay NULL.
     0. A path declared `integer` must EVALUATE to an Integer — the engine
     validates the declared type and raises `violates collection=false / declared
     type integer` on a VARCHAR — so the birth parts go through `.toInteger()`.
+  - **The drug arm's `medicationReference` join is TARGET-TYPED too**
+    (v0.0.29 second review, REV-011). The Queries' SQL form of the same rule is
+    `urn:uuid:{id}` -> `regexp_replace(ref,'^urn:uuid:','')`, else
+    `regexp_full_match(ref, '^(https?://.*)?Medication/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$')`
+    -> last segment with `/_history/...` stripped, else `NULL`. Taking the last
+    path segment unconditionally (what the join did) resolved `Group/m1` or
+    `Device/m1` to `Medication/m1`.
+    GOTCHA that shaped the expression: on a `fhir4ds.create_connection()` the CQL
+    `Substring` macro shadows DuckDB's native `substring` and is **0-based**, so
+    `substring(ref, 10)` silently drops a character. Any shipped SQLQuery that
+    must run on BOTH a registered connection and plain duckdb (the web apps)
+    should use `regexp_replace`/`list_last` rather than `substring`.
+  - **`drug_exposure_id` hashes `<src>||'/'||<id>`** (REV-012). The table unions
+    five resource types, so hashing the bare `id` gave two events of different
+    types the SAME primary key (`MedicationRequest/same-id` +
+    `MedicationDispense/same-id` -> one repeated key). The partition key was
+    already `(src, event_key)`; the surrogate now matches it. Changing it moves
+    every `drug_exposure_id` value, which is why it is a `*_id`-only change: the
+    keys are surrogates, and `tests/omop/test_rev011_rev012_drug_exposure.py`
+    pins both the distinctness and the NULL-id guard.
   - **A CDM date column accepts the dateTime arm AND the Period arm** of a FHIR
     choice (`Period.start` for a start column, `Period.end` for an end column),
     the same fallback the drug arms always used for `effective[x]`. Age/Range/
