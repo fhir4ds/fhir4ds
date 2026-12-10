@@ -516,6 +516,42 @@ def is_element_list_set_operation(source_ast: Any, definition_meta: Any = None) 
     )
 
 
+def names_library_definition(context: Any, name: str) -> bool:
+    """True when ``name`` names a definition (or parameter-free statement) of the library.
+
+    Used by the REV-009 rule: a QUOTED identifier names a library-level definition, so the
+    answer must not depend on whether a same-named query alias happens to be in scope.
+    """
+    if not name:
+        return False
+    if name in (getattr(context, "promoted_definitions", None) or ()):
+        return True
+    if name in (getattr(context, "expression_definitions", None) or {}):
+        return True
+    if name in (getattr(context, "_definition_cql_asts", None) or {}):
+        return True
+    get_definition = getattr(context, "get_definition", None)
+    return bool(get_definition is not None and get_definition(name) is not None)
+
+
+def identifier_binds_a_query_alias(context: Any, ident: Any) -> bool:
+    """True when *ident* is bound by a lexical QUERY ALIAS in scope.
+
+    REV-009 (CQL 1.5.3 §Queries / §Lexical): a **double-quoted** identifier names a
+    library-level definition — query aliases are unquoted and shadow only the unquoted
+    spelling of their own name. So ``define "Obs": [Observation]`` beside an alias
+    ``Obs`` leaves ``"Obs"`` pointing at the define, while the unquoted ``Obs`` keeps
+    the lexical binding the QA-D08-002 aggregate-accumulator fix relies on.
+    """
+    name = getattr(ident, "name", None)
+    if not name:
+        return False
+    if getattr(ident, "quoted", False) and names_library_definition(context, name):
+        return False
+    is_alias = getattr(context, "is_alias", None)
+    return bool(is_alias is not None and is_alias(name))
+
+
 def alias_is_bound_to_elements(context: Any, name: str) -> bool:
     """True when query alias ``name`` is bound to each ELEMENT of its source.
 

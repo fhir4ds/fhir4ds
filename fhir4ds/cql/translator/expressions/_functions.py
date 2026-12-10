@@ -93,6 +93,7 @@ from ...translator.expressions._utils import (
     escape_fhirpath_string_literal,
     _get_qicore_extension_fhirpath,
     _resolve_library_code_constant,
+    identifier_binds_a_query_alias,
 )
 from ...translator.expressions._operators import (
     _ensure_parse_quantity,
@@ -3404,8 +3405,12 @@ class FunctionsMixin:
             # values) or as an element placeholder (`add_alias(alias,
             # ast_expr=SQLIdentifier(name="_lt_<alias>"))`). Both resolve to a
             # single element through `_translate_identifier(SCALAR)`.
+            #
+            # REV-009: the element binding is the UNQUOTED spelling only — a
+            # double-quoted `"N"` names the library definition of that name, so
+            # the aggregate is over the DEFINE's list, not over one element.
             if (
-                self.context.is_alias(arg.name)
+                identifier_binds_a_query_alias(self.context, arg)
                 and arg.name not in self.context.promoted_definitions
                 and (
                     getattr(symbol, "table_alias", None)

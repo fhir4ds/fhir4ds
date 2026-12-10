@@ -10423,3 +10423,25 @@ the reader is dead, so it raises in strict and non-strict mode alike; and `load_
 validates `Bundle.entry`'s SHAPE before the falsy collapse, so `entry: {}` / `""` / `0` /
 `false` is a `TypeError` like its truthy twin instead of a silent 0-row load (`entry: null`
 and an absent `entry` remain legal empty bundles, 0..*).
+
+## A QUOTED identifier is a library definition; an alias shadows only the UNQUOTED spelling (REV-009, v0.0.29)
+
+CQL 1.5.3 §Queries / §Lexical: a query's `<alias>` is an unquoted identifier, and a
+double-quoted identifier names a LIBRARY-level definition. So a define and an alias may share a
+spelling and the two references stay apart:
+
+    define "Obs": [Observation]
+    define "Q": (from [Encounter] Obs return all Count("Obs"))   -- the DEFINE (2 per patient)
+    define "R": (from [Encounter] Obs return all Obs.id)         -- the ALIAS  (the Encounter id)
+
+`6ed9e64f0ee` (the QA-D08-002 aggregate-accumulator fix) put `and not is_alias(name)` in front
+of the promote-to-CTE lookup without consulting `Identifier.quoted`, so the QUOTED reference was
+captured by the alias and lowered to `COUNT(Obs.resource)` — a silent wrong count, no error.
+`aggregate Result starting 0: Result + X` (unquoted, the fix) must stay 6 with `define "Result":
+99` in scope, while `"Result"` in that body is the define (102). The rule lives in ONE predicate,
+`expressions/_utils.py::identifier_binds_a_query_alias`, applied at every binding site in
+`_core._translate_identifier` (the four definition-inlining gates, the promotion guard, the
+alias branch, and the `lookup_symbol` alias-symbol guard) plus the FHIR4-63 aggregate gate in
+`_functions.py`. A quoted identifier falls through to the library-definition lowering instead of
+`symbol = None`, so any NEW "is this a lexical alias?" test must use the predicate rather than
+`context.is_alias(name)`. Pinned by `tests/unit/test_rev009_quoted_definition_reference.py`.
