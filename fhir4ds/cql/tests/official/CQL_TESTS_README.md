@@ -170,6 +170,38 @@ that is still open**, so nothing here is a value this engine gets wrong:
 | `CqlIntervalOperatorsTest::TimeProperContainsNull` | 1.0 | `null` | `false` | upstream **#184** (open): §Time combines seconds and milliseconds into ONE decimal, so `.001` is a real boundary (AMUX-171) |
 | `::TimeProperInNull` | 1.0 | `null` | `false` | same |
 
+Those four are also on the gate's **upstream-pending ledger**
+(`run_cql.py::UPSTREAM_PENDING_FIXTURES`), which is why they do not drag the
+compliance rate down while they wait:
+
+```
+Summary: 2226/2230 tests passed (99.8%)
+  4 cell(s) pending an upstream fixture correction - NOT counted as engine failures:
+       2  #183  DateTimeDurationBetweenUncertainInterval, TimeDurationBetweenHourDiffPrecision2
+       2  #184  TimeProperContainsNull, TimeProperInNull
+  compliance rate over the 2226 cell(s) the engine owes: 2226/2226 (100.0%)
+  ledger expires 2027-03-10; a listed cell that starts passing fails this gate ...
+```
+
+The ledger is NOT a skip list, and it is checked in four directions — any one of
+them fails the gate:
+
+| condition | why it fails |
+|---|---|
+| a listed cell starts **passing** | the fix landed (or the entry was wrong): delete the entry and its row above |
+| a listed cell is **missing** from its corpus file | the fixture was renamed or dropped; a stale entry must not linger |
+| the ledger is **expired** (`UPSTREAM_PENDING_EXPIRY`) | "upstream still owes this" is a claim that needs re-verification |
+| an entry names a cell that is **not pre-2.0** | that would be our own 2.0 disagreement wearing an upstream excuse |
+
+A cell on the ledger still records `"passed": false` plus `"pending_upstream":
+"<PR>"` in `conformance/reports/cql_report.json`, so the report never claims it
+passed; `run_all.py` excludes the marked cells from BOTH sides of its total so
+the master gate is not shown a fake gap. The ledger is scoped to the corpus files
+a run actually reads, so a slice run (tests, `--corpus-dir`) is unaffected.
+
+When #183/#184 merge: refresh the pin, and the first run fails on the now-passing
+cells, which is the reminder to delete the entries.
+
 The engine runs `DEFAULT_CQL_VERSION` (2.0), and the gate only *skips* a
 `versionTo`-capped pin when a SIBLING asserts the same expression at a LATER
 version (see the `versionTo` note above) — these four are not capped at all in

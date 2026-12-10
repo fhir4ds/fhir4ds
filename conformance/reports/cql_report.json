@@ -5366,6 +5366,7 @@
         "result": {
           "passed": false,
           "error": "Expected {'start': 17, 'end': 44, 'lowClosed': True, 'highClosed': True} (dict), got {\"start\":16,\"end\":44,\"lowClosed\":true,\"highClosed\":true} (str)",
+          "pending_upstream": "183",
           "failure_class": "pre-2.0 fixture run against a CQL 2.0 engine",
           "fixture_version": "1.4"
         }
@@ -5495,6 +5496,7 @@
         "result": {
           "passed": false,
           "error": "Expected 1 (int), got {\"start\":0,\"end\":1,\"lowClosed\":true,\"highClosed\":true} (str)",
+          "pending_upstream": "183",
           "failure_class": "pre-2.0 fixture run against a CQL 2.0 engine",
           "fixture_version": "1.4"
         }
@@ -8542,6 +8544,7 @@
         "result": {
           "passed": false,
           "error": "Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]",
+          "pending_upstream": "184",
           "failure_class": "pre-2.0 fixture run against a CQL 2.0 engine",
           "fixture_version": "1.0"
         }
@@ -8581,6 +8584,7 @@
         "result": {
           "passed": false,
           "error": "Expected None (NoneType), got False (bool) [Boolean comparison: a false result is not null]",
+          "pending_upstream": "184",
           "failure_class": "pre-2.0 fixture run against a CQL 2.0 engine",
           "fixture_version": "1.0"
         }

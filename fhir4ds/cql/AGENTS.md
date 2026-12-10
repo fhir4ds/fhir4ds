@@ -10573,6 +10573,24 @@ and a cap with no sibling, both keep running).
    AMUX-168 section above; the reference engine still disagrees and that is
    tracked upstream as cqframework/clinical_quality_language#1854.
 
+**The upstream-pending ledger (`run_cql.py::UPSTREAM_PENDING_FIXTURES`, 2026-12-10).**
+A cell whose FIXTURE upstream is still correcting — where the engine already
+answers the corrected value — is not an engine failure and must not be counted as
+one, but it also must not become a skip list. The ledger therefore answers four
+questions, and any wrong answer FAILS the gate: a listed cell that starts passing
+(the fix landed: delete the entry), a listed cell missing from its file (renamed
+or dropped), an expired `UPSTREAM_PENDING_EXPIRY` (the claim needs
+re-verification), and an entry whose fixture is not pre-2.0 (that would be OUR
+2.0 disagreement wearing an upstream excuse — the test
+`test_the_shipped_ledger_names_only_cells_the_corpus_still_asserts` enforces it).
+The cell still records `passed: false` plus `pending_upstream: "<PR>"`, so nothing
+claims it passed; `run_all.get_summary` drops those marked cells from BOTH sides
+of the master total. DO NOT solve this class with `pytest.skip`, an XML edit, or a
+"known failures" list keyed by test name: the first two shrink or falsify the
+denominator and the third rots silently. The ledger is scoped to the files a run
+reads, so a slice run is unaffected. Model:
+`fhir4ds/operations/tests/wasm_parity/known_gaps.json`.
+
 **The list-order seam (CQL ordered vs FHIRPath unordered) — a DOCTRINE, not a bug.**
 CQL §9.3 Equal and §9.6 Equivalent both say "for each element in the lists, **in
 order**", so BOTH of CQL's list comparisons are order-sensitive. FHIRPath `=`

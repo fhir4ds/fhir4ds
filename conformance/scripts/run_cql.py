@@ -56,6 +56,7 @@ DEFAULT_MANIFEST_FILE = Path("fhir4ds/cql/tests/official/corpus_manifest.json")
 # treats as INCOMPLETE-but-informational while upstream fixture PRs are open.
 EXIT_OK = 0
 EXIT_CORPUS_INTEGRITY = 2
+EXIT_LEDGER_STALE = 3
 
 # Suite key used for corpus-integrity failures. It appears in the report so
 # every downstream reader (run_all.get_summary, conformance_log._collect_stats)
@@ -613,6 +614,35 @@ FAILURE_ASSERTS_STATIC_ERROR = "fixture asserts a static error the engine evalua
 FAILURE_PRE_2_0_FIXTURE = "pre-2.0 fixture run against a CQL 2.0 engine"
 FAILURE_ORACLE_MISMATCH = "UNEXPLAINED oracle mismatch"
 
+#: Fixture cells the CORPUS ITSELF will correct, keyed by (corpus file, test name)
+#: to the upstream cql-tests PR that carries the correction.
+#:
+#: This is a LEDGER, not a silencer. The engine already answers the CORRECTED
+#: value, so such a cell cannot pass until that PR merges and the pin moves - but
+#: an entry must not outlive its fix. Every direction is checked
+#: (``_check_upstream_pending``): a listed cell that starts PASSING fails the gate
+#: ("upstream fixed it, delete the entry"), a listed cell that is no longer in the
+#: corpus fails, and the whole ledger expires so a forgotten entry surfaces
+#: instead of ageing quietly. Same contract as
+#: ``fhir4ds/operations/tests/wasm_parity/known_gaps.json``.
+UPSTREAM_PENDING_FIXTURES: dict[tuple[str, str], str] = {
+    # #183 "Count duration uncertainties from the end of an imprecise start".
+    ("CqlDateTimeOperatorsTest.xml", "DateTimeDurationBetweenUncertainInterval"): "183",
+    ("CqlDateTimeOperatorsTest.xml", "TimeDurationBetweenHourDiffPrecision2"): "183",
+    # #184 "Compare a value without milliseconds as .000 in interval includes".
+    ("CqlIntervalOperatorsTest.xml", "TimeProperContainsNull"): "184",
+    ("CqlIntervalOperatorsTest.xml", "TimeProperInNull"): "184",
+}
+
+#: Re-verify (or delete) the ledger by this date. An entry is a claim that
+#: upstream still owes a correction; that claim is only true for a while.
+UPSTREAM_PENDING_EXPIRY = "2027-03-10"
+
+
+def _upstream_pending_pr(filename: str, test_name: str) -> str | None:
+    """The upstream PR that will correct this cell, or None."""
+    return UPSTREAM_PENDING_FIXTURES.get((filename, test_name))
+
 
 def classify_failure(corpus_test: "CorpusTest") -> str:
     """Attribute one failing cell to the reason its FIXTURE implies.
@@ -1044,6 +1074,12 @@ def main(argv: list[str] | None = None) -> int:
     passed_tests = 0
     failures_by_class: dict[str, int] = {}
     unreadable_files = []
+    # Ledger bookkeeping (UPSTREAM_PENDING_FIXTURES). Cells still failing under a
+    # live upstream PR are reported separately instead of as engine failures; a
+    # listed cell that PASSES, or vanishes from the corpus, is a gate failure.
+    pending_seen: dict[str, list[str]] = {}
+    pending_seen_keys: set[tuple[str, str]] = set()
+    ledger_rot: list[str] = []
 
     print(f"Running {len(test_files)} CQL test files...")
 
@@ -1075,17 +1111,36 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 passed, reason = run_test(conn, corpus_test.test_elem)
                 test_obj["result"]["passed"] = passed
+                pending_pr = _upstream_pending_pr(filename, corpus_test.name)
+                if passed and pending_pr is not None:
+                    # The cell the ledger says upstream still owes us a fix for
+                    # now PASSES: the fix landed (or the ledger is wrong). Either
+                    # way the entry is obsolete and must be deleted, so this is a
+                    # gate failure rather than a note.
+                    ledger_rot.append(f"{filename}::{corpus_test.name} (#{pending_pr})")
                 if not passed:
                     test_obj["result"]["error"] = reason
-                    # Attribute the cell to the FIXTURE that asserted it (its
-                    # version gate or its invalid= marker), so the pass rate is
-                    # never read without its composition.
-                    failure_class = classify_failure(corpus_test)
-                    test_obj["result"]["failure_class"] = failure_class
-                    test_obj["result"]["fixture_version"] = corpus_test.fixture_version
-                    if corpus_test.invalid_kind:
-                        test_obj["result"]["invalid"] = corpus_test.invalid_kind
-                    failures_by_class[failure_class] = failures_by_class.get(failure_class, 0) + 1
+                    if pending_pr is not None:
+                        # Not counted as an engine failure: the engine answers
+                        # the value the fixture will assert once the PR merges.
+                        test_obj["result"]["pending_upstream"] = pending_pr
+                        pending_seen.setdefault(pending_pr, []).append(
+                            f"{filename}::{corpus_test.name}"
+                        )
+                        pending_seen_keys.add((filename, corpus_test.name))
+                        # Attributed anyway, so the report still says WHY.
+                        test_obj["result"]["failure_class"] = classify_failure(corpus_test)
+                        test_obj["result"]["fixture_version"] = corpus_test.fixture_version
+                    else:
+                        # Attribute the cell to the FIXTURE that asserted it (its
+                        # version gate or its invalid= marker), so the pass rate is
+                        # never read without its composition.
+                        failure_class = classify_failure(corpus_test)
+                        test_obj["result"]["failure_class"] = failure_class
+                        test_obj["result"]["fixture_version"] = corpus_test.fixture_version
+                        if corpus_test.invalid_kind:
+                            test_obj["result"]["invalid"] = corpus_test.invalid_kind
+                        failures_by_class[failure_class] = failures_by_class.get(failure_class, 0) + 1
 
             file_results.append(test_obj)
             total_tests += 1
@@ -1122,9 +1177,59 @@ def main(argv: list[str] | None = None) -> int:
     with open(report_path, "w") as f:
         json.dump(report, f, indent=2)
 
+    # ---- upstream-pending ledger (see UPSTREAM_PENDING_FIXTURES) -------------
+    pending_total = sum(len(cells) for cells in pending_seen.values())
+    assessed_total = total_tests - pending_total
+    ledger_problems: list[str] = []
+    if ledger_rot:
+        ledger_problems.append(
+            "the upstream-pending ledger lists cell(s) that now PASS, so the entry is "
+            "obsolete: " + ", ".join(ledger_rot) + ". Delete the entry (and its "
+            "counterpart in official/CQL_TESTS_README.md); the fixture it guarded for "
+            "is corrected."
+        )
+    run_files = {path.name for path in test_files}
+    applicable_entries = {
+        key for key in UPSTREAM_PENDING_FIXTURES if key[0] in run_files
+    }
+    stale_entries = sorted(applicable_entries - pending_seen_keys)
+    if stale_entries:
+        ledger_problems.append(
+            "the upstream-pending ledger names cell(s) that are not failing in this "
+            "corpus: "
+            + ", ".join(f"{fname}::{name} (#{UPSTREAM_PENDING_FIXTURES[(fname, name)]})"
+                        for fname, name in stale_entries)
+            + ". A renamed or already-corrected fixture must not stay on the ledger."
+        )
+    if applicable_entries and date.today() > date.fromisoformat(UPSTREAM_PENDING_EXPIRY):
+        ledger_problems.append(
+            f"the upstream-pending ledger expired on {UPSTREAM_PENDING_EXPIRY}: re-verify "
+            "that each listed upstream PR is still open (and still carries the "
+            "correction), then move the date - or delete the entries if they landed."
+        )
+
     print(f"\nConformance report generated at {report_path}")
     if total_tests > 0:
         print(f"Summary: {passed_tests}/{total_tests} tests passed ({passed_tests/total_tests:.1%})")
+        if pending_total:
+            print(
+                f"  {pending_total} cell(s) pending an upstream fixture correction - NOT counted "
+                "as engine failures:"
+            )
+            for pr in sorted(pending_seen):
+                cells = pending_seen[pr]
+                print(f"    {len(cells):4d}  #{pr}  " + ", ".join(c.split('::')[1] for c in cells))
+            if assessed_total:
+                print(
+                    f"  compliance rate over the {assessed_total} cell(s) the engine owes: "
+                    f"{passed_tests}/{assessed_total} ({passed_tests/assessed_total:.1%})"
+                )
+            else:
+                print("  every cell in this run is pending upstream - no engine cell to rate")
+            print(
+                f"  ledger expires {UPSTREAM_PENDING_EXPIRY}; a listed cell that starts "
+                "passing fails this gate so the entry cannot outlive its fix."
+            )
         if failures_by_class:
             attributed = sum(failures_by_class.values())
             print(
@@ -1142,6 +1247,15 @@ def main(argv: list[str] | None = None) -> int:
                     "Treat those as regressions, not as known cells."
                 )
     log_run("CQL", report_path)
+
+    if ledger_problems:
+        for problem in ledger_problems:
+            print(f"Error: {problem}")
+        print(
+            "\nCQL CONFORMANCE GATE FAILED on the upstream-pending ledger: it is a claim "
+            "about what upstream still owes, and that claim is no longer true."
+        )
+        return EXIT_LEDGER_STALE
 
     if integrity_shortfall:
         for problem in integrity_shortfall:
