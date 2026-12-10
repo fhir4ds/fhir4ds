@@ -267,13 +267,7 @@ def _write_measure_outputs(
         for row in result.dataframe.to_dict("records"):
             patient_id = str(row.get("patient_id", "unknown"))
             patient_df = result.dataframe[result.dataframe["patient_id"] == row.get("patient_id")]
-            patient_result = result.__class__(
-                dataframe=patient_df,
-                populations=result.populations,
-                parameters=result.parameters,
-                measure_url=result.measure_url,
-                pop_map=result.pop_map,
-            )
+            patient_result = result.per_patient(patient_df)
             report = evaluator.to_measure_report(
                 patient_result,
                 period_start=config.period_start,
