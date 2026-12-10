@@ -700,6 +700,18 @@
         }
       },
       {
+        "name": "AddDecimalExact",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "AddQuantityDecimalExact",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "CeilingNull",
         "result": {
           "passed": true
@@ -1893,6 +1905,19 @@
         }
       },
       {
+        "name": "SuccessorOf1QCM",
+        "result": {
+          "passed": true,
+          "skipped": "superseded by 2.0 pin"
+        }
+      },
+      {
+        "name": "SuccessorOf1QCMPrecision",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "SuccessorOfJan12000",
         "result": {
           "passed": true
@@ -2221,6 +2246,12 @@
         }
       },
       {
+        "name": "DateTimeBetweenIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "SimpleEqTrueTrue",
         "result": {
           "passed": true
@@ -2246,6 +2277,12 @@
       },
       {
         "name": "SimpleEqNullNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SimpleEqUntypedNullNull",
         "result": {
           "passed": true
         }
@@ -2413,6 +2450,36 @@
         }
       },
       {
+        "name": "TupleEqualBothNullTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TupleEqualBothNullFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TupleEqualMixedNullNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TupleEqualMixedNullFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TupleEqualMixedNullFalseReversed",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "TupleEqDateTimeTrue",
         "result": {
           "passed": true
@@ -2510,6 +2577,54 @@
       },
       {
         "name": "DateTimeEqUncertain",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "RatioNotEqual2",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IntegerEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LongEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DecimalEqualIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "StringEqualIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "QuantityEqualIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "RatioEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeEqualIsNull",
         "result": {
           "passed": true
         }
@@ -2666,6 +2781,42 @@
       },
       {
         "name": "UncertaintyGreaterFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeGreaterIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IntegerGreaterIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LongGreaterIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DecimalGreaterIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "QuantityGreaterIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "NullGreaterIsNull",
         "result": {
           "passed": true
         }
@@ -2839,6 +2990,42 @@
         }
       },
       {
+        "name": "DateTimeGreaterOrEqualIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IntegerGreaterOrEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LongGreaterOrEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DecimalGreaterOrEqualIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "QuantityGreaterOrEqualIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "NullGreaterOrEqualIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "LessZZ",
         "result": {
           "passed": true
@@ -2996,6 +3183,42 @@
       },
       {
         "name": "UncertaintyLessFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeLessIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IntegerLessIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LongLessIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DecimalLessIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "QuantityLessIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "NullLessIsNull",
         "result": {
           "passed": true
         }
@@ -3169,6 +3392,42 @@
         }
       },
       {
+        "name": "DateTimeLessOrEqualIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IntegerLessOrEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LongLessOrEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DecimalLessOrEqualIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "QuantityLessOrEqualIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "NullLessOrEqualIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "EquivTrueTrue",
         "result": {
           "passed": true
@@ -3194,6 +3453,12 @@
       },
       {
         "name": "EquivNullNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "EquivUntypedNullNull",
         "result": {
           "passed": true
         }
@@ -3333,21 +3598,13 @@
       {
         "name": "EquivTupleJohnJohnFalse",
         "result": {
-          "passed": false,
-          "error": "Expected error or NULL per CQL \u00a716, got False",
-          "failure_class": "fixture asserts a static error the engine evaluates",
-          "fixture_version": "1.5",
-          "invalid": "true"
+          "passed": true
         }
       },
       {
         "name": "EquivTupleJohnJohnFalse2",
         "result": {
-          "passed": false,
-          "error": "Expected error or NULL per CQL \u00a716, got False",
-          "failure_class": "fixture asserts a static error the engine evaluates",
-          "fixture_version": "1.5",
-          "invalid": "true"
+          "passed": true
         }
       },
       {
@@ -3399,6 +3656,60 @@
         }
       },
       {
+        "name": "RatioEquivalent2",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "EquivLong1Long2",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IntegerEquivalentIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LongEquivalentIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DecimalEquivalentIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "StringEquivalentIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "RatioEquivalentIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ListEquivalentIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeEquivalentIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "SimpleNotEqTrueTrue",
         "result": {
           "passed": true
@@ -3424,6 +3735,12 @@
       },
       {
         "name": "SimpleNotEqNullNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SimpleNotEqUntypedNullNull",
         "result": {
           "passed": true
         }
@@ -3555,6 +3872,18 @@
         }
       },
       {
+        "name": "TupleNotEqualMixedNullFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TupleNotEqualMixedNullFalseReversed",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "DateTimeNotEqTodayToday",
         "result": {
           "passed": true
@@ -3580,6 +3909,42 @@
       },
       {
         "name": "DateTimeNotEqUncertain",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IntegerNotEqualIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LongNotEqualIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DecimalNotEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "StringNotEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "QuantityNotEqualIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeNotEqualIsNull",
         "result": {
           "passed": true
         }
@@ -3623,11 +3988,19 @@
       {
         "name": "NotEquivalentNullNull",
         "result": {
-          "passed": false,
-          "error": "Expected error or NULL per CQL \u00a716, got False",
-          "failure_class": "fixture asserts a static error the engine evaluates",
-          "fixture_version": "1.0",
-          "invalid": "semantic"
+          "passed": true
+        }
+      },
+      {
+        "name": "ListNotEquivalentIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeNotEquivalentIsTrue",
+        "result": {
+          "passed": true
         }
       },
       {
@@ -4161,6 +4534,12 @@
         }
       },
       {
+        "name": "DateAddMonthsToLastDayOfMonth",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "DateTimeAfterYearTrue",
         "result": {
           "passed": true
@@ -4323,6 +4702,30 @@
         }
       },
       {
+        "name": "AfterIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "AfterIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "AfterUncertainIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "AfterIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "DateTimeBeforeYearTrue",
         "result": {
           "passed": true
@@ -4473,6 +4876,30 @@
         }
       },
       {
+        "name": "BeforeIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "BeforeIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "BeforeUncertainIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "BeforeIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "DateTimeYear",
         "result": {
           "passed": true
@@ -4611,6 +5038,18 @@
         }
       },
       {
+        "name": "MonthFrom",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TimeZoneOffsetFrom",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "DateTimeDifferenceYear",
         "result": {
           "passed": true
@@ -4708,6 +5147,54 @@
       },
       {
         "name": "DateTimeDifferenceYearBoundary",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeDifferenceHoursBoundary",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeDifferenceSecondsBoundary",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeDifferenceDaysBefore1970",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateDifferenceWeeksAcrossSunday",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateDifferenceWeeksNegative",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateDifferenceDaysToMaximumDate",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DifferenceInMonths",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DifferenceIsNull",
         "result": {
           "passed": true
         }
@@ -4858,6 +5345,18 @@
       },
       {
         "name": "DateTimeDurationBetweenYearBoundary",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DurationInMonths",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DurationIsNull",
         "result": {
           "passed": true
         }
@@ -5211,6 +5710,30 @@
         }
       },
       {
+        "name": "SameAsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SameAsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "UncertainSameAsIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SameAsIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "DateTimeSameOrAfterYearTrue1",
         "result": {
           "passed": true
@@ -5439,6 +5962,30 @@
         }
       },
       {
+        "name": "SameOrAfterTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SameOrAfterFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "UncertainSameOrAfterIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SameOrAfterIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "DateTimeSameOrBeforeYearTrue1",
         "result": {
           "passed": true
@@ -5650,6 +6197,30 @@
       },
       {
         "name": "TimeSameOrBeforeMillisFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SameOrBeforeTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SameOrBeforeFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "UncertainSameOrBeforeIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SameOrBeforeIsNull",
         "result": {
           "passed": true
         }
@@ -5930,6 +6501,12 @@
       },
       {
         "name": "TestMessageNullSource",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TestMessageNullCondition",
         "result": {
           "passed": true
         }
@@ -6864,6 +7441,18 @@
       },
       {
         "name": "Issue32Interval",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateInOpenStartInterval",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeInOpenStartInterval",
         "result": {
           "passed": true
         }
@@ -7943,7 +8532,7 @@
         }
       },
       {
-        "name": "TimeProperContainsFalse",
+        "name": "TimeProperContainsStart",
         "result": {
           "passed": true
         }
@@ -7982,7 +8571,7 @@
         }
       },
       {
-        "name": "TimeProperInFalse",
+        "name": "TimeProperInStart",
         "result": {
           "passed": true
         }
@@ -8637,6 +9226,30 @@
         }
       },
       {
+        "name": "ContainsIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ContainsIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ContainsIsAlsoFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ContainsNullIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "EquivalentContainsIsTrue",
         "result": {
           "passed": true
@@ -8728,6 +9341,12 @@
       },
       {
         "name": "DistinctNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DistinctIsNull",
         "result": {
           "passed": true
         }
@@ -8829,6 +9448,24 @@
         }
       },
       {
+        "name": "EqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "EqualIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "EqualIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "ExceptEmptyListAndEmptyList",
         "result": {
           "passed": true
@@ -8877,6 +9514,12 @@
         }
       },
       {
+        "name": "ExceptIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "ExistsEmpty",
         "result": {
           "passed": true
@@ -8919,6 +9562,36 @@
         }
       },
       {
+        "name": "ExistsListWithNullAndNonNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ExistsIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ExistsIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ExistsIsAlsoFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ExistsIsAlsoAlsoFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "FlattenEmpty",
         "result": {
           "passed": true
@@ -8950,6 +9623,36 @@
       },
       {
         "name": "FlattenNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "FlattenNullListLast",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "FlattenNullListFirst",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "FlattenNullListBetween",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "FlattenOnlyNullLists",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "FlattenIsNull",
         "result": {
           "passed": true
         }
@@ -8992,6 +9695,18 @@
       },
       {
         "name": "FirstNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "First1",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "FirstIsNull",
         "result": {
           "passed": true
         }
@@ -9046,6 +9761,30 @@
       },
       {
         "name": "InTimeFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "InIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "InIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "InIsAlsoFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "NullInIsTrue",
         "result": {
           "passed": true
         }
@@ -9141,6 +9880,18 @@
         }
       },
       {
+        "name": "IncludesIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IncludesIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "IncludedInEmptyAndEmpty",
         "result": {
           "passed": true
@@ -9207,6 +9958,18 @@
         }
       },
       {
+        "name": "IncludedInIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IncludedInIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "IndexerNull1List",
         "result": {
           "passed": true
@@ -9244,6 +10007,24 @@
       },
       {
         "name": "IndexerTime",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "Indexer",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IndexerIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IndexerIsAlsoNull",
         "result": {
           "passed": true
         }
@@ -9297,6 +10078,24 @@
         }
       },
       {
+        "name": "IndexOfFound",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IndexOfNotFound",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IndexOfIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "IntersectEmptyListAndEmptyList",
         "result": {
           "passed": true
@@ -9339,6 +10138,12 @@
         }
       },
       {
+        "name": "IntersectIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "LastEmpty",
         "result": {
           "passed": true
@@ -9370,6 +10175,18 @@
       },
       {
         "name": "LastTime",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "Last5",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LastIsNull",
         "result": {
           "passed": true
         }
@@ -9412,6 +10229,12 @@
       },
       {
         "name": "LengthNullList",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "Length3",
         "result": {
           "passed": true
         }
@@ -9489,6 +10312,30 @@
         }
       },
       {
+        "name": "EquivalentEmptyAndNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "EquivalentIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "EquivalentIsAlsoTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "EquivalentIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "NotEqualEmptyAndEmpty",
         "result": {
           "passed": true
@@ -9544,6 +10391,24 @@
       },
       {
         "name": "NotEqualTimeFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "NotEqualIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "NotEqualIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "NotEqualIsNull",
         "result": {
           "passed": true
         }
@@ -9807,6 +10672,24 @@
         }
       },
       {
+        "name": "ProperlyIncludesIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ProperlyIncludesIsAlsoTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ProperlyIncludesIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "ProperIncludedInEmptyAndEmpty",
         "result": {
           "passed": true
@@ -9862,6 +10745,18 @@
       },
       {
         "name": "ProperlyIncludedInNulRight",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ProperlyIncludedInIsTrue",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ProperlyIncludedInIsFalse",
         "result": {
           "passed": true
         }
@@ -9946,6 +10841,12 @@
       },
       {
         "name": "SkipNegative",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "SkipIsNull",
         "result": {
           "passed": true
         }
@@ -10084,6 +10985,12 @@
       },
       {
         "name": "TakeNegative",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TakeIsNull",
         "result": {
           "passed": true
         }
@@ -10511,6 +11418,24 @@
         }
       },
       {
+        "name": "EmptyListNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ListNotNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsNullIsFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "IsFalseFalse",
         "result": {
           "passed": true
@@ -10747,6 +11672,18 @@
         }
       },
       {
+        "name": "CombineWithNullsAndSeparator",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "CombineWithTrailingNullAndSeparator",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "ConcatenateNullNull",
         "result": {
           "passed": true
@@ -10861,6 +11798,12 @@
         }
       },
       {
+        "name": "IndexerNonAscii",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "LastPositionOfNull",
         "result": {
           "passed": true
@@ -10897,6 +11840,12 @@
         }
       },
       {
+        "name": "LastPositionOfNonAscii",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "LengthNullString",
         "result": {
           "passed": true
@@ -10916,6 +11865,18 @@
       },
       {
         "name": "LengthAB",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LengthNonAscii",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "LengthNullFromSubstring",
         "result": {
           "passed": true
         }
@@ -11054,6 +12015,12 @@
       },
       {
         "name": "PositionOfEmptyIs0",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "PositionOfNonAscii",
         "result": {
           "passed": true
         }
@@ -11239,6 +12206,12 @@
         }
       },
       {
+        "name": "SubstringNonAscii",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "UpperNull",
         "result": {
           "passed": true
@@ -11375,6 +12348,72 @@
         }
       },
       {
+        "name": "IsAny2",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsAny3",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsAny4",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsAny5",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsAny6",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsIntervalFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsIntervalTrue1",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsIntervalTrue2",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsListFalse",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsListTrue1",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "IsListTrue2",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "StringNoToBoolean",
         "result": {
           "passed": true
@@ -11424,6 +12463,30 @@
       },
       {
         "name": "Integer0ToBoolean",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "StringToChars",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "EmptyStringToChars",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "NullToChars",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ToCharsMalformed",
         "result": {
           "passed": true
         }
@@ -11549,6 +12612,12 @@
         }
       },
       {
+        "name": "ToDecimalIsNull",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "StringToRatio",
         "result": {
           "passed": true
@@ -11580,6 +12649,12 @@
       },
       {
         "name": "BooleanTrueToInteger",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ToIntegerIsNull",
         "result": {
           "passed": true
         }
@@ -11622,6 +12697,12 @@
       },
       {
         "name": "BooleanTrueToString",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "ToStringIsNull",
         "result": {
           "passed": true
         }
@@ -11787,6 +12868,24 @@
         }
       },
       {
+        "name": "DateTimeMillisParsing1Digit",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeMillisParsing2Digits",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "DateTimeMillisParsing4Digits",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "LongProper",
         "result": {
           "passed": true
@@ -11854,6 +12953,18 @@
       },
       {
         "name": "TimeMillisParsing",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TimeMillisParsing1Digit",
+        "result": {
+          "passed": true
+        }
+      },
+      {
+        "name": "TimeMillisParsing2Digits",
         "result": {
           "passed": true
         }
