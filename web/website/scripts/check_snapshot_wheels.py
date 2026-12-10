@@ -43,6 +43,57 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
+# The version the tree is releasing. Read from ``pyproject.toml`` rather than
+# the installed package: the website CI job has no fhir4ds install, and
+# ``main()`` must compare the committed snapshots with the tree it is checking.
+# A snapshot that is internally consistent but one release behind is exactly the
+# 0.0.18 / 0.0.27 dead-demo class one level up: the demo installs the previous
+# release while every self-consistency check passes (v0.0.29 QA-D10-003).
+_PYPROJECT = Path("pyproject.toml")
+
+
+def current_package_version(root: Path | None = None) -> str | None:
+    """The ``[project] version`` of this tree, or None when it cannot be read."""
+    base = REPO_ROOT if root is None else root
+    try:
+        text = (base / _PYPROJECT).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    project = re.search(r"(?ms)^\[project\]\s+.*?^version\s*=\s*\"([^\"]+)\"", text)
+    return project.group(1) if project else None
+
+
+def release_version_problems(label: str, names: set[str], current: str | None) -> list[str]:
+    """Problems for wheel names that are not the tree's release version.
+
+    ``names`` are wheel basenames (``fhir4ds_v2-<x.y.z>-py3-none-any.whl``).
+    A committed copy from an older release means the browser installs that
+    release: the snapshot (or app ``public/`` dir) has to be REBUILT and
+    re-copied, not merely tolerated because its JS agrees with itself.
+    """
+    if current is None:
+        return []
+    problems: list[str] = []
+    for name in sorted(names):
+        match = WHEEL_REF.match(name)
+        if match is None:
+            continue  # already reported as an unrecognisable name
+        version = match.group(1)
+        if version == current:
+            continue
+        older = tuple(int(x) for x in version.split(".")) < tuple(
+            int(x) for x in current.split(".")
+        )
+        where = "predates" if older else "is ahead of"
+        problems.append(
+            f"{label}: committed wheel {name} {where} the release version "
+            f"{current}: this surface would serve the {'previous' if older else 'wrong'} "
+            f"release. Rebuild the app against the {current} wheel and re-copy it "
+            f"(both the snapshot root and assets/); see the deploy steps in AGENTS.md."
+        )
+    return problems
+
+
 # Every directory that is copied verbatim to a public web surface.
 SNAPSHOT_DIRS = [
     "web/website/static/wasm-app",
@@ -172,6 +223,11 @@ def check_wheel_copy_dir(dir_rel: str) -> list[str]:
         problems.append(f"{dir_rel}: no fhir4ds wheel committed; the app cannot build/serve")
     for wheel in wheels:
         problems.extend(wheel_copy_problems(wheel, dir_rel))
+    problems.extend(
+        release_version_problems(
+            dir_rel, {wheel.name for wheel in wheels}, current_package_version()
+        )
+    )
     return problems
 
 
@@ -275,6 +331,7 @@ def check_snapshot(snapshot_rel: str) -> list[str]:
         for wheel in sorted(sub.glob("fhir4ds_v2-*.whl")):
             problems.extend(wheel_copy_problems(wheel, label))
     problems.extend(planner_problems(snapshot_rel, present))
+    problems.extend(release_version_problems(snapshot_rel, present, current_package_version()))
     return problems
 
 
@@ -282,6 +339,14 @@ def main() -> int:
     problems = [p for rel in SNAPSHOT_DIRS for p in check_snapshot(rel)]
     problems.extend(p for rel in WHEEL_COPY_DIRS for p in check_wheel_copy_dir(rel))
     problems.extend(uncovered_wheel_dirs())
+    if current_package_version() is None:
+        # Without the tree's version the staleness comparison above silently
+        # becomes a no-op, which is the failure mode this whole check exists to
+        # prevent. Say so instead of reporting "ok".
+        problems.append(
+            "pyproject.toml: cannot read the [project] version, so the committed "
+            "snapshots cannot be compared with the release being built"
+        )
     if problems:
         print("browser snapshot / wheel consistency: FAIL")
         for p in problems:
