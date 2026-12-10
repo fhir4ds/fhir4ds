@@ -204,6 +204,21 @@ class CustomBuildHook(BuildHookInterface):
                 )
                 return
 
+        if dst.exists():
+            # QA-D10-005 (v0.0.29): the committed bundle at the destination IS
+            # package data. No build-tree candidate means "no fresh build to
+            # copy", NOT "no binary ships" — announcing a Python-UDF fallback
+            # here was false (every slot is in the wheel, md5-identical to the
+            # repo copy) and would put a limitation into the release notes that
+            # does not exist. The 2.0/*156 slots in particular are built on
+            # their own ABI schedules and normally reach the tree by commit.
+            self.app.display_info(
+                f"[fhir4ds] C++ {ext_cfg['name']} extension: shipping the committed "
+                f"bundle {dst} as package data (no build-tree candidate under "
+                f"{repo_dir}; set {ext_cfg['env_var']} to bundle a specific binary)."
+            )
+            return
+
         self.app.display_info(
             f"[fhir4ds] No compiled C++ {ext_cfg['name']} extension found — "
             f"Python UDF fallback will be used at runtime. "

@@ -16,7 +16,18 @@ from typing import Any
 
 import duckdb
 import numpy as np
-import pandas as pd
+try:
+    import pandas as pd
+except ImportError as exc:  # actionable: name the missing extra, not the module
+    # QA-D10-006 (v0.0.29): pandas is the `[measures]` extra, and this module
+    # is the first thing a measure caller imports. A bare
+    # ModuleNotFoundError: No module named 'pandas' left the reader to guess
+    # which extra to install — every sibling optional surface (serve, hapi,
+    # mongo) names its extra instead.
+    raise ImportError(
+        "fhir4ds.dqm requires the optional measures extra: "
+        "pip install 'fhir4ds-v2[measures]'"
+    ) from exc
 
 from .artifacts import ArtifactResolver, LibraryArtifact, create_artifact_resolver
 from .audit import AuditEngine
