@@ -229,20 +229,24 @@ test("S13: dep cells EACH show a populated table after running a dependents", as
   }
 });
 
-test("S14: many-define library — cards keep floor height, list scrolls, resize works", async ({ page }) => {
-  await page.goto(`${BASE}/cleanroom/`, { waitUntil: "domcontentloaded", timeout: 60000 });
-  await page.waitForTimeout(12000);
-  // Type a >=10-define library into the default editor. Auto-adoption may
-  // have opened cells on the default library — switch to TEXT first.
-  const toggle0 = page.locator('[data-testid="cell-view-toggle"]');
-  if ((await toggle0.getAttribute("aria-checked")) === "true") await toggle0.click();
+/** Type the 12-define ManyLib library over the text editor's content, from TEXT view. */
+async function typeManyLib(page: import("@playwright/test").Page) {
+  // Auto-adoption may have opened cells on the open library: switch to TEXT first.
+  const toggle = page.locator('[data-testid="cell-view-toggle"]');
+  if ((await toggle.getAttribute("aria-checked")) === "true") await toggle.click();
   await page.waitForTimeout(800);
-  const editor = page.locator('[data-testid="cql-editor"]');
-  await editor.click();
+  await page.locator('[data-testid="cql-editor"]').click();
   await page.keyboard.press("Control+a");
   const defs = Array.from({ length: 12 }, (_, i) => `// # %% [name: D${i + 1}]\ndefine D${i + 1}: ${i + 1} = ${i + 1}`).join("\n\n");
   await page.keyboard.type(`library ManyLib version '1.0.0'\nusing FHIR version '4.0.1'\ncontext Patient\n\n${defs}\n`, { delay: 5 });
   await page.waitForTimeout(2500);
+}
+
+test("S14: many-define library — cards keep floor height, list scrolls, resize works", async ({ page }) => {
+  await page.goto(`${BASE}/cleanroom/`, { waitUntil: "domcontentloaded", timeout: 60000 });
+  await page.waitForTimeout(12000);
+  // Type a >=10-define library over whatever the text editor shows.
+  await typeManyLib(page);
   // Open cells.
   const toggle = page.locator('[data-testid="cell-view-toggle"]');
   if ((await toggle.getAttribute("aria-checked")) !== "true") await toggle.click();
@@ -285,16 +289,23 @@ test("S14: many-define library — cards keep floor height, list scrolls, resize
   await page.waitForTimeout(400);
   const reset = await editorHeight();
   expect(Math.abs(reset - baseline)).toBeLessThan(8);
-  // Persistence: re-apply a resize, reload, verify it is restored.
+  // Persistence: a resized height is stored PER LIBRARY (by the library's name in the text)
+  // and is restored when that library is open again. A reload reopens the SERVER's workspace,
+  // not the text typed into the editor (connected mode keeps content on disk, S21), so ManyLib
+  // is typed again and its first define must come back at the stored height.
   await handle.focus();
   await page.keyboard.press("ArrowDown");
   await page.waitForTimeout(300);
   const persisted = await editorHeight();
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForTimeout(15000);
+  await typeManyLib(page);
   const toggle2 = page.locator('[data-testid="cell-view-toggle"]');
   if ((await toggle2.getAttribute("aria-checked")) !== "true") await toggle2.click();
   await page.waitForTimeout(1500);
+  // We are comparing ManyLib's D1 with itself.
+  await expect(defineCards).toHaveCount(12);
+  await expect(firstCard).toHaveAttribute("data-cell", "D1");
   const restored = await editorHeight();
   expect(Math.abs(restored - persisted)).toBeLessThan(8);
 });
