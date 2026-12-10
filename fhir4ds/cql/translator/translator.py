@@ -3756,6 +3756,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     alias="_row_key",
                 ),
                 SQLAlias(expr=result_sql, alias="value"),
+                SQLAlias(
+                    expr=SQLCast(
+                        expression=SQLQualifiedIdentifier(parts=[synthetic_alias, "resource"]),
+                        target_type="VARCHAR",
+                    ),
+                    alias="_resource_key",
+                ),
             ],
             from_clause=SQLAlias(
                 expr=SQLIdentifier(name=source_cte_name, quoted=True),

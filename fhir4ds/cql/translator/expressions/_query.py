@@ -2970,25 +2970,28 @@ class QueryMixin:
         ))
 
     def _make_function_cte_lookup(self, cte_name: str, source_alias: str,
-                                   func_name: Optional[str] = None) -> SQLExpression:
-        """Build (SELECT value FROM fn_cte WHERE patient_id AND _row_key = fhirpath_text(resource, 'id'))."""
+                                   func_name: Optional[str] = None,
+                                   *, match_resource: bool = False) -> SQLExpression:
+        """Look up a promoted function output within the current patient."""
+        resource = SQLQualifiedIdentifier(parts=[source_alias, "resource"])
+        key_column = "_resource_key" if match_resource else "_row_key"
+        key = (
+            SQLCast(expression=resource, target_type="VARCHAR")
+            if match_resource
+            else SQLFunctionCall(name="fhirpath_text", args=[resource, SQLLiteral("id")])
+        )
+        comparison = "IS NOT DISTINCT FROM" if match_resource else "="
         where_cond = SQLBinaryOp(
             left=SQLBinaryOp(
                 left=SQLQualifiedIdentifier(parts=["_fv", "patient_id"]),
-                operator="=",
+                operator=comparison,
                 right=SQLQualifiedIdentifier(parts=[source_alias, "patient_id"]),
             ),
             operator="AND",
             right=SQLBinaryOp(
-                left=SQLQualifiedIdentifier(parts=["_fv", "_row_key"]),
-                operator="=",
-                right=SQLFunctionCall(
-                    name="fhirpath_text",
-                    args=[
-                        SQLQualifiedIdentifier(parts=[source_alias, "resource"]),
-                        SQLLiteral(value="id"),
-                    ],
-                ),
+                left=SQLQualifiedIdentifier(parts=["_fv", key_column]),
+                operator=comparison,
+                right=key,
             ),
         )
         lookup = SQLSubquery(query=SQLSelect(
@@ -2998,6 +3001,9 @@ class QueryMixin:
                 alias="_fv",
             ),
             where=where_cond,
+            # Exact duplicates of the same patient and payload produce
+            # the same value, so collapse them at the scalar lookup.
+            distinct=match_resource,
         ))
         # List-valued promoted functions (e.g. encounterDiagnosis()) store a
         # LIST in the CTE value column. Consumers (in_valueset's list guard,
