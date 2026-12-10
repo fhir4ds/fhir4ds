@@ -25,6 +25,7 @@ from contextlib import contextmanager
 import duckdb
 import pytest
 
+from .cell_absence import cell_is_absent
 from .wasm_runtime_helpers import no_python_connection
 
 _HEADER = "library WP55 version '1.0.0'\nusing FHIR version '4.0.1'\ncontext Patient\n\n"
@@ -156,8 +157,10 @@ def test_the_answer_is_right(engine, label):
     with _engine(engine) as con:
         rows = _run(con, _library(), [f"I {label}"])
     got = rows[f"I {label}"].tolist()
+    # The third patient has no family name, so that cell holds NO VALUE — `None` on
+    # duckdb 1.5.x + pandas 2, `nan` on duckdb 2.0 + pandas 3 (see `cell_absence`).
     if isinstance(expected[0], bool) or expected[0] is None:
-        got = [None if v is None or (isinstance(v, float) and v != v) else bool(v) for v in got]
+        got = [None if cell_is_absent(v) else bool(v) for v in got]
     else:
-        got = [None if v is None else str(v) for v in got]
+        got = [None if cell_is_absent(v) else str(v) for v in got]
     assert got == expected, f"{label}: {got}"

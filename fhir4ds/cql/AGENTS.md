@@ -10445,3 +10445,19 @@ alias branch, and the `lookup_symbol` alias-symbol guard) plus the FHIR4-63 aggr
 `_functions.py`. A quoted identifier falls through to the library-definition lowering instead of
 `symbol = None`, so any NEW "is this a lexical alias?" test must use the predicate rather than
 `context.is_alias(name)`. Pinned by `tests/unit/test_rev009_quoted_definition_reference.py`.
+
+## A missing string CELL is `nan` under duckdb 2.0 + pandas 3, not `None` (v0.0.29 CI)
+
+`duckdb.connect().execute(sql).df()` marks a SQL NULL differently per generation: under
+duckdb 1.5.x + pandas 1/2 a string column is `object` dtype whose missing marker is `None`;
+under duckdb 2.0 + pandas 3 the same column is inferred to pandas' new `str` dtype whose
+missing marker is `float('nan')`. The SQL answer never moved — `str(nan)` is `'nan'` and
+`bool(nan)` is `True`, so only the Python-side reading did. Test assertions must therefore ask
+"is this cell ABSENT" rather than compare it with `None`:
+`fhir4ds/cql/duckdb/tests/integration/cell_absence.py::cell_is_absent` (a `pd.isna` test that
+treats structured cells as values), the same predicate the product uses for the same reason —
+`fhir4ds/dqm/evaluator.py::_cell_is_absent` (v0.0.29 QA-D09-004, the stratifier fix). Fixtures
+that build a per-patient expectation table keep `None` for the absent cell and normalize the
+projected column through the helper; do not blanket-rewrite every `None` in a test file — a
+`None` that is a parameter, a sentinel, or a `fetchone()`/`fetchall()` result is correct as
+written (`fetchone` is not dtype-inferred, so only pandas frames have this hazard).
