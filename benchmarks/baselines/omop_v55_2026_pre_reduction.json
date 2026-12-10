@@ -1,0 +1,31 @@
+{
+  "_provenance": {
+    "status": "SUPERSEDED / HISTORICAL",
+    "superseded_by": "benchmarks/baselines/omop_v55_2026.{json,md}",
+    "note": "These numbers describe the PRE-v0.0.29 OMOP design (events fanned out across the flattened ConceptMap, no coding reduction). The shipped library now explodes codings and reduces to one row per event, so this ladder CANNOT be reproduced and is NOT comparable with the current baseline. Kept as history, not as a reference.",
+    "original_capture": "2026-11-01 (fhir4ds 0.0.19)"
+  },
+  "scale": {
+    "1x_demo": {
+      "resources_staged": 10,
+      "composition_ms": 437.7,
+      "query_all_tables_ms": 113.4,
+      "total_rows": 10
+    },
+    "50x_demo": {
+      "resources_staged": 500,
+      "composition_ms": 447.8,
+      "query_all_tables_ms": 165.8,
+      "total_rows": 145050
+    },
+    "200x_demo": {
+      "resources_staged": 2000,
+      "composition_ms": 451.5,
+      "query_all_tables_ms": 658.1,
+      "total_rows": 8320200
+    }
+  },
+  "meta": {
+    "vd_generation_ms_13_views": 213.7
+  }
+}

@@ -156,3 +156,55 @@ implementing them, this benchmark MUST be re-run on BOTH DuckDB 1.5.5 and
 2.0.0 and compared against the committed baseline. Do not delete or overwrite
 the current baseline artifacts (`benchmarks/scaling/results/`) — they are the
 reference point for that dual-version retest.
+
+## OMOP demo-bundle ladder, post-reduction (v0.0.29, 2026-12-10)
+
+`scaling/omop_demo_ladder.py` re-took the demo-bundle ladder after the OMOP
+library changed algorithm. Since `cd8ece09d3c` / `f34568ee4b4` the Views
+EXPLODE each event's codings and the reducing SQLQueries REDUCE back to one row
+per event (`QUALIFY ROW_NUMBER()`), so the old ladder
+(`baselines/omop_v55_2026_pre_reduction.{json,md}`, 8,320,200 rows at ~2,000
+resources) measured a different query set and cannot be reproduced.
+
+```
+python3 benchmarks/scaling/omop_demo_ladder.py                 # 1x/45x/182x + cost + EXPLAIN
+python3 benchmarks/scaling/omop_demo_ladder.py --replicas 1 --no-labor --no-write
+```
+
+Durable facts and gotchas:
+
+- **Rows are the headline, not ms.** 2,002 resources → 2,002 rows (one row per
+  event) versus a 4,160x fan-out before. A timing-only baseline would have
+  hidden the entire design change.
+- **Report the exact staged count.** The demo bundle is 11 resources, so the
+  historical "10 / 500 / 2,000" rungs are replicas 1x / 45x / 182x = 11 / 495
+  / 2,002. Do not force the round number — truncating a replica drops
+  references and changes rows.
+- **Replication must rebase ids AND references** (`-r{k}` suffix on both), or
+  replicas collide on `hash(id)` keys and every table collapses to 1x rows.
+- **The reduction is cheap; the explosion is not.** With/without measurement
+  on `condition_occurrence` (10,000 synthetic events, same Query reading the
+  exploded `keyed` CTE instead of `winner`): +2.5 % at 5 codings/event, +1.2 %
+  at 20. Quote the numbers in `baselines/omop_v55_2026.md`; the domain-7
+  sweep's 20.3 s / 1.6 % figures came from a different probe and were NOT
+  reproduced here.
+- **Noise floor at the smallest rung is real**: three runs gave
+  query-all-tables 106.5–110.6 ms (3.7 %) and `condition_occurrence`
+  13.5–16.2 ms (19.9 %). Anything sub-20 ms is "a few ms plus spread".
+- `benchmarks/scaling/results/` is **gitignored**. The committed reference is
+  `benchmarks/baselines/`. The `results/omop/` tree (including
+  `profiles/*_explain.txt` and the `query_name` SQL text inside
+  `*_profile.json`) is pre-v0.0.29 local scratch — current profiles are
+  regenerated into `results/omop-demo/profiles/` by the harness
+  (`--explain-replicas 182`).
+
+## Standard set, and what it costs here (2026-12-10)
+
+| Suite | Command | Cost | Notes |
+|---|---|---|---|
+| Benchmark tests | `pytest benchmarks/` | <1 s | 3 tests. Needs `benchmarks/__init__.py` (present): without it a third-party `benchmarks` package on the path shadows the repository directory and collection fails with `No module named 'benchmarks.runner'`. |
+| Cross-engine comparison | `run_comparison.py --runs 1 --skip-cr` | ~100 s | 47/47 measures, 100 % accuracy, 31.3 s exec + 22.4 s translation. **`--skip-cr` still merges CACHED clinical-reasoning runs from `output/`** — do not present the generated `COMPARISON.md` as a fresh two-engine comparison, and restore the committed file afterwards (a 1-run `--skip-cr` report is strictly worse than the committed 5-run two-engine one). The Java engine needs Gradle + `./gradlew shadowJar`; neither was built here. |
+| DQM perf gate | `benchmarks/runner/dqm_perf_report.py --current conformance/reports/dqm_report.json --baseline baselines/dqm_2025.json --fail-on-regression` | <1 s | Run it against the conformance gate's own report. 2026-12-10: 1.049x suite total (82,867 vs 79,015 ms), 0 timing regressions, 0 accuracy regressions. |
+| Measure scaling | `scaling/run_measures.py --rung 100` / `--rung 1000` | 33 s / 3.5 min | Corpora under `/mnt/d/scaling-data/s3-raw` (28,743 patients available). Rung 5,000 needs >33 GB — do not start it casually. |
+| Synthea OMOP ladder (1k→100k) | `scaling/run_omop_ladder.py` | hours | Not re-run for 0.0.29 (pre-reduction baseline, banner-marked). |
+| Autocoding benchmark | `benchmarks/autocoding/` | needs ML stack + corpus | Not run; no corpus here. |
