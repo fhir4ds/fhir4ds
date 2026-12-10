@@ -641,29 +641,45 @@ def _static_integer_arithmetic_overflows(expr: Any) -> bool:
 def _build_resource_id_expr(resource_ref: "SQLExpression") -> "SQLExpression":
     """Build an AST expression for ``resourceType/id`` from a resource column.
 
-    Produces: COALESCE(fhirpath_text(ref, 'resourceType'), '') || '/' ||
-              COALESCE(fhirpath_text(ref, 'id'), '')
+    Produces: ``CASE WHEN <ref>.id IS NULL THEN NULL
+              ELSE COALESCE(<ref>.resourceType,'') || '/' || <ref>.id END``
+
+    QA-D09-001 (v0.0.29): the previous unconditional
+    ``COALESCE(rt,'') || '/' || COALESCE(id,'')`` could never be NULL, so a
+    column that is NOT a resource (a define's scalar value column that happens to
+    be named ``resource``) produced the string ``"/"`` — a target that resolves to
+    no resource, and a narrative line ``Finding: / value=120.0``. An id-less
+    value now yields NULL, which every consumer already treats as "no target".
     """
-    return SQLBinaryOp(
+    id_expr = SQLFunctionCall(
+        name="fhirpath_text", args=[resource_ref, SQLLiteral("id")]
+    )
+    concat = SQLBinaryOp(
         operator="||",
         left=SQLBinaryOp(
             operator="||",
             left=SQLFunctionCall(
                 name="COALESCE",
                 args=[
-                    SQLFunctionCall(name="fhirpath_text", args=[resource_ref, SQLLiteral("resourceType")]),
+                    SQLFunctionCall(
+                        name="fhirpath_text",
+                        args=[resource_ref, SQLLiteral("resourceType")],
+                    ),
                     SQLLiteral(""),
                 ],
             ),
             right=SQLLiteral("/"),
         ),
-        right=SQLFunctionCall(
-            name="COALESCE",
-            args=[
-                SQLFunctionCall(name="fhirpath_text", args=[resource_ref, SQLLiteral("id")]),
-                SQLLiteral(""),
-            ],
-        ),
+        right=id_expr,
+    )
+    return SQLCase(
+        when_clauses=[
+            (
+                SQLUnaryOp(operator="IS NULL", operand=id_expr, prefix=False),
+                SQLNull(),
+            )
+        ],
+        else_clause=concat,
     )
 
 
@@ -857,6 +873,18 @@ def _synthesize_target_from_resource_select(
             return None
         resource_ref = SQLRaw(resource_sql)
 
+    if isinstance(resource_ref, (SQLQualifiedIdentifier, SQLIdentifier)):
+        # QA-D09-001 (v0.0.29): a column literally NAMED `resource` is only a
+        # resource when the CTE it comes from carries resources. A scalar define's
+        # CTE projects its VALUE under that name (`Min("BPs" O return …) AS
+        # resource`), and synthesizing a target from it published `"/"` — a string
+        # that resolves to no resource. Value-shaped CTEs get no synthesized target.
+        cte_name = _extract_cte_name_from_select(select) if context is not None else None
+        if cte_name and context is not None:
+            meta = getattr(context, "definition_meta", {}).get(cte_name)
+            if meta is not None and not getattr(meta, "has_resource", False):
+                return None
+
     id_expr = _build_resource_id_expr(resource_ref)
     # Iteration 27 QA-021: the synthesized target twin must return EXACTLY
     # ONE row — multi-row sources (Count over a rows define with N resource
@@ -867,21 +895,30 @@ def _synthesize_target_from_resource_select(
     target_select = SQLSelect(
         columns=[
             SQLFunctionCall(
-                name="COALESCE",
+                name="NULLIF",
                 args=[
                     SQLFunctionCall(
-                        name="array_to_string",
+                        name="COALESCE",
                         args=[
                             SQLFunctionCall(
-                                name="list_sort",
-                                args=[SQLFunctionCall(name="list_distinct", args=[
-                                    SQLFunctionCall(name="list", args=[id_expr]),
-                                ])],
+                                name="array_to_string",
+                                args=[
+                                    SQLFunctionCall(
+                                        name="list_sort",
+                                        args=[SQLFunctionCall(name="list_distinct", args=[
+                                            SQLFunctionCall(name="list", args=[id_expr]),
+                                        ])],
+                                    ),
+                                    SQLLiteral(value=","),
+                                ],
                             ),
-                            SQLLiteral(value=","),
+                            SQLCast(expression=SQLNull(), target_type="VARCHAR"),
                         ],
                     ),
-                    SQLCast(expression=SQLNull(), target_type="VARCHAR"),
+                    # QA-D09-001: `list(null)` is a one-element list, so the join of a
+                    # NULL id is the EMPTY STRING, not NULL — an evidence target must
+                    # never be ''. Empty means "no target", which is NULL.
+                    SQLLiteral(value=""),
                 ],
             ),
         ],
@@ -1422,10 +1459,21 @@ class OperatorsMixin:
         answered False. The parameter's declaration says `List<T>` whatever its value: the
         resolver that lowers the reference (`_parameter_list_reference_ast`) answers the
         overload too.
+
+        QA-D03-004 (v0.0.29): `_is_list_returning_sql` is the SAME predicate the
+        `_is_list_operands` gate above this one uses, so the two must agree. They
+        did not: the expand/collapse family, `Take`/`Skip`/`Tail`, `flatten`,
+        `list_concat`/`list_transform`, and a hoisted `List<Any>` value lookup
+        (`_share_define_list`, FHIR4-109) were LIST operands to the gate but
+        scalar to this classifier, so `X includes <element>` fell through to the
+        list-list overload with a scalar right operand — `CQLListHasAllEq(<list>,
+        1)` → `COALESCE(INTEGER_LITERAL, [])` Binder Error, and
+        `"Strs" includes 'amended'` → `ConversionException ... "NULL"[]`.
         """
         return (
             self._is_single_list_expr(sql_expr, cql_expr)
             or self._parameter_list_reference_ast(cql_expr) is not None
+            or _is_list_returning_sql(sql_expr)
         )
 
     def _list_contains_call(
@@ -3333,11 +3381,16 @@ class OperatorsMixin:
         return str(getattr(cql_type, "name", None) or cql_type)
 
     def _navigation_holds_one_element(self, body: Property) -> bool:
-        """Whether the FHIR schema gives this navigation at most ONE element (``Patient.gender``)."""
-        from ...translator.argument_types import argument_type
-        from ...translator.overload import NamedType
+        """Whether the FHIR schema gives this navigation at most ONE element (``Patient.gender``).
 
-        return isinstance(argument_type(self.context, body), NamedType)
+        A single-valued CHOICE (``Patient.deceased``: Boolean or DateTime) is one value too
+        (WP-24): a reference to a define of it is the navigation it names, so ``"D" is
+        Boolean`` and ``"D" as Boolean`` lower exactly as the inline spelling does.
+        """
+        from ...translator.argument_types import argument_type
+        from ...translator.overload import ChoiceType, NamedType
+
+        return isinstance(argument_type(self.context, body), (NamedType, ChoiceType))
 
     def _as_scalar_navigation(self, node: Any) -> Any:
         """A define reference whose navigation holds at most ONE element, as that navigation.
@@ -4461,6 +4514,8 @@ class OperatorsMixin:
             left_is_interval = self._is_fhir_interval_expression(left)
             right_is_interval = self._is_fhir_interval_expression(right)
             if left_is_interval or right_is_interval:
+                # QA-D03-005: a point peer is the degenerate interval.
+                left, right = self._promote_point_interval_operands(left, right, expr)
                 return SQLFunctionCall(name="intervalExcept", args=[left, right])
             # Fallback: CQL except for literal lists
             return self._list_except_call(left, right, expr.left, expr.right)
@@ -4724,6 +4779,11 @@ class OperatorsMixin:
                 and not self._is_fhir_interval_expression(right)
             ):
                 right = _promote_fhirpath_text_list(right)
+            # QA-D03-004: the JSON-array family (expand/collapse) is TEXT, and
+            # this branch reads its operands with array_length/list macros — the
+            # same coercion every other list consumer routes through.
+            left = _coerce_json_list_source(left)
+            right = _coerce_json_list_source(right)
             if self._is_list_operands(left, right, expr):
                 left_is_list = _properly_is_list(left, getattr(expr, 'left', None))
                 right_is_list = _properly_is_list(right, getattr(expr, 'right', None))
@@ -4834,6 +4894,11 @@ class OperatorsMixin:
                 and not self._is_fhir_interval_expression(right)
             ):
                 right = _promote_fhirpath_text_list(right)
+            # QA-D03-004: the JSON-array family (expand/collapse) is TEXT, and
+            # this branch reads its operands with array_length/list macros — the
+            # same coercion every other list consumer routes through.
+            left = _coerce_json_list_source(left)
+            right = _coerce_json_list_source(right)
             if self._is_list_operands(left, right, expr):
                 left_is_list = _properly_is_list(left, getattr(expr, 'left', None))
                 right_is_list = _properly_is_list(right, getattr(expr, 'right', None))
@@ -5022,6 +5087,11 @@ class OperatorsMixin:
                     SQLLiteral(value=_precision),
                 ],
             )
+        if operator in ("meets", "meets before", "meets after"):
+            # QA-D03-005: `Interval[1, 5] meets 6` — a point peer of an
+            # interval is the degenerate interval [point, point] (the
+            # sibling `before`/`after` point overloads already answer).
+            left, right = self._promote_point_interval_operands(left, right, expr)
         if operator == "meets":
             left = self._ensure_resource_to_interval(left, expr.left)
             right = self._ensure_resource_to_interval(right, expr.right)
@@ -7008,13 +7078,20 @@ class OperatorsMixin:
         # the jsonConcat fallback wraps a whole list operand as a single
         # element (nested list). Null operands are treated as empty lists
         # (§10.25 / cqframework clinical_quality_language#887).
+        # WP-45: an operand that was CONVERTED to a per-patient list value is a list even
+        # when its SQL is a scalar lookup subquery (`(SELECT sub.value FROM "G" AS sub
+        # ... LIMIT 1)`, a stored-list define), which `_is_list_returning_sql` cannot see.
+        # Without this the union of two stored-list defines took the jsonConcat fallback.
+        def _is_converted_list_value(operand, converted) -> bool:
+            return converted and isinstance(operand, SQLSubquery)
+
         if (
             not left_is_rows
             and not right_is_rows
             and not isinstance(left, SQLArray)
             and not isinstance(right, SQLArray)
-            and _is_list_returning_sql(left)
-            and _is_list_returning_sql(right)
+            and (_is_list_returning_sql(left) or _is_converted_list_value(left, _left_converted))
+            and (_is_list_returning_sql(right) or _is_converted_list_value(right, _right_converted))
         ):
             # CSE hoist BEFORE the CASE construction: the arms below embed
             # each operand 4x, quadrupling per union level on left-nested
@@ -7339,6 +7416,9 @@ class OperatorsMixin:
                 continue
             seen.add(id(n))
             node_count += 1
+            if isinstance(n, RetrievePlaceholder):
+                # WP-55: not renderable yet (see _list_operand_is_hoistable).
+                return operand
             if isinstance(n, SQLFunctionCall) and n.name in (
                 '"Distinct"', "list_concat", "jsonConcat",
             ):
@@ -7501,6 +7581,14 @@ class OperatorsMixin:
         for node in nodes:
             if isinstance(node, SQLRaw):
                 return False
+            if isinstance(node, RetrievePlaceholder):
+                # WP-55: a retrieve is still a placeholder at this point; it resolves to a
+                # CTE only in the later placeholder pass. Registering the value CTE needs
+                # the operand's SQL text (its reuse key), and a placeholder cannot be
+                # rendered — `First({{ First([Patient]).name.family }}) = 'Montavon'` died
+                # with "Unresolved retrieve placeholder". Left in place, the operand
+                # resolves with everything else.
+                return False
             if isinstance(node, SQLQualifiedIdentifier):
                 if node.parts[0].lower() not in bound and node.parts[0].lower() != "_pt":
                     return False
@@ -7661,6 +7749,8 @@ class OperatorsMixin:
                              or isinstance(expr.right, CQLInterval))
         if left_is_interval or right_is_interval:
             # Use intervalIntersect UDF for type-safe comparison of interval bounds
+            # QA-D03-005: a point peer is the degenerate interval.
+            left, right = self._promote_point_interval_operands(left, right, expr)
             return SQLFunctionCall(name="intervalIntersect", args=[left, right])
         # Fallback: CQL intersect for literal lists.
         return self._list_intersect_call(left, right, expr.left, expr.right)
@@ -7839,6 +7929,8 @@ class OperatorsMixin:
         # Convert bare resource aliases to their primary date intervals
         left = self._ensure_resource_to_interval(left, expr.left)
         right = self._ensure_resource_to_interval(right, expr.right)
+        # QA-D03-005: a POINT peer of an interval is the degenerate interval.
+        left, right = self._promote_point_interval_operands(left, right, expr)
         # Check if right side is a 'precision of' expression
         if isinstance(expr.right, BinaryExpression) and expr.right.operator == "precision of":
             precision = getattr(expr.right.left, 'value', 'day')
@@ -8085,6 +8177,8 @@ class OperatorsMixin:
         # Convert bare resource aliases to their primary date intervals
         left = self._ensure_resource_to_interval(left, expr.left)
         right = self._ensure_resource_to_interval(right, expr.right)
+        # QA-D03-005: a POINT peer of an interval is the degenerate interval.
+        left, right = self._promote_point_interval_operands(left, right, expr)
         if isinstance(expr.right, BinaryExpression) and expr.right.operator == "precision of":
             precision = getattr(expr.right.left, 'value', 'day')
             if isinstance(precision, str):
@@ -8153,6 +8247,8 @@ class OperatorsMixin:
         # Convert bare resource aliases to their primary date intervals
         left = self._ensure_resource_to_interval(left, expr.left)
         right = self._ensure_resource_to_interval(right, expr.right)
+        # QA-D03-005: a POINT peer of an interval is the degenerate interval.
+        left, right = self._promote_point_interval_operands(left, right, expr)
         if isinstance(expr.right, BinaryExpression) and expr.right.operator == "precision of":
             precision = getattr(expr.right.left, 'value', 'day')
             if isinstance(precision, str):
@@ -8419,6 +8515,112 @@ class OperatorsMixin:
             name="intervalFromBounds",
             args=[cast_point, cast_point, SQLLiteral(value=True), SQLLiteral(value=True)],
         )
+
+    #: CQL ``Interval<T>`` point types (Appendix B: Integer, Long, Decimal,
+    #: Quantity, Date, DateTime, Time). Boolean and String are NOT point types,
+    #: so a Boolean/String operand is never evidence that a degenerate interval
+    #: should be fabricated around it.
+    _INTERVAL_POINT_STATIC_TYPES = frozenset(
+        {"integer", "long", "decimal", "quantity", "date", "datetime", "time"}
+    )
+
+    def _interval_point_operand(self, sql_expr: SQLExpression, cql_expr: object) -> bool:
+        """True when *sql_expr* is PROVABLY a POINT value (an ``Interval<T>`` peer).
+
+        QA-D03-005: the interval overloads accept a point by promoting it to
+        the degenerate interval ``[point, point]``. That promotion is a
+        FABRICATION — it invents bounds the author never wrote — so it is only
+        safe on evidence. This predicate therefore asks for POSITIVE evidence
+        (a statically known CQL point type) instead of "not provably something
+        else".
+
+        The earlier "unless it looks like a list/interval/row" reading of the
+        same question promoted a value whose type was merely UNKNOWN, and
+        CMS136 (us-core 2025, group 2) is what that costs: a query alias bound
+        per element of ``List<Interval<Date>>`` (``ADHDMedication`` in
+        ``return all ADHDMedication intersect <interval>``) has no static
+        entry in ``_static_structural_type_name``, so the whole interval was
+        wrapped as ``[<interval>, <interval>]`` and the intersection with the
+        phase interval answered NULL — 25 patients' Initial Population 2 /
+        Denominator 2 / Numerator 2 / Denominator Exclusion 2 all flipped to
+        false, silently.
+
+        An operand this predicate declines simply keeps the pre-QA-D03-005
+        shape, so a genuinely unprovable peer raises its Binder Error loudly
+        instead of returning a confidently wrong interval.
+        """
+        if isinstance(
+            sql_expr,
+            (
+                SQLNull,
+                SQLArray,
+                SQLSelect,
+                SQLSubquery,
+                SQLUnion,
+                SQLIntersect,
+                SQLExcept,
+            ),
+        ):
+            return False
+        if isinstance(cql_expr, (ListExpression, Interval, Query, Retrieve)):
+            return False
+        if getattr(sql_expr, "result_type", None) is not None and str(
+            getattr(sql_expr, "result_type", "")
+        ).lower().startswith("list<"):
+            return False
+        if _is_list_returning_sql(sql_expr):
+            return False
+        static_type = self._static_structural_type_name(cql_expr)
+        if not static_type:
+            return False
+        if static_type.startswith(("Interval<", "List<", "Tuple {")):
+            return False
+        bare_type = static_type.split("<")[0].split(".")[-1].strip().lower()
+        return bare_type in self._INTERVAL_POINT_STATIC_TYPES
+
+    def _promote_point_interval_operands(
+        self, left: SQLExpression, right: SQLExpression, expr
+    ) -> Tuple[SQLExpression, SQLExpression]:
+        """Promote a POINT operand beside an interval to ``[point, point]``.
+
+        CQL 1.5 Appendix B spells the ``overlaps`` / ``meets`` /
+        ``meets before`` / ``meets after`` / ``overlaps before`` /
+        ``overlaps after`` / ``except`` / ``intersect`` loads over
+        ``Interval<T>`` only, and the reference engine promotes a point
+        operand to the degenerate interval. The official fixtures anchor the
+        rule for the whole family — ``IntegerIntervalAfterPointTrue``
+        (``Interval[11, 20] after 5``) and ``IntegerIntervalPointAfterTrue``
+        (``12 after Interval[1, 10]``).
+
+        Without it the point reached the UDF as an ``INTEGER_LITERAL``
+        (``No function matches 'intervalOverlaps(VARCHAR, INTEGER_LITERAL)'``)
+        while the sibling operators — whose point overloads DO exist
+        (``before``/``after``/``includes``/``included in``/``during``/``in``/
+        ``starts``/``ends``) — answered. Those siblings never reach here.
+        """
+        left_ast = getattr(expr, "left", None)
+        right_ast = getattr(expr, "right", None)
+        # A `precision of` wrapper (<precision> of <interval>) is not a point:
+        # the precision branches own that shape.
+        for node in (left_ast, right_ast):
+            if isinstance(node, BinaryExpression) and node.operator == "precision of":
+                return left, right
+
+        def _is_interval(sql_expr, node) -> bool:
+            if self._is_fhir_interval_expression(sql_expr) or isinstance(node, Interval):
+                return True
+            static_type = self._static_structural_type_name(node) or ""
+            return static_type.startswith("Interval<")
+
+        left_is_interval = _is_interval(left, left_ast)
+        right_is_interval = _is_interval(right, right_ast)
+        if left_is_interval and not right_is_interval:
+            if self._interval_point_operand(right, right_ast):
+                right = self._point_as_interval(right)
+        elif right_is_interval and not left_is_interval:
+            if self._interval_point_operand(left, left_ast):
+                left = self._point_as_interval(left)
+        return left, right
 
     @staticmethod
     def _interval_same_at_precision(
@@ -9231,15 +9433,76 @@ class OperatorsMixin:
             result: SQLExpression = SQLLiteral(value=False)
         else:
             result = self._and_all([
-                self.translate(
-                    BinaryExpression(operator="~", left=left_item, right=right_item),
-                    usage=ExprUsage.BOOLEAN,
-                )
+                self._synthetic_element_equivalence(left_item, right_item)
                 for left_item, right_item in zip(expr.left.elements, expr.right.elements)
             ])
         if is_negated:
             return SQLUnaryOp(operator="NOT", operand=result)
         return result
+
+    def _synthetic_element_equivalence(self, left_item: object, right_item: object) -> SQLExpression:
+        """Element-wise ``~`` the translator synthesises for a list or tuple operand.
+
+        Not an authored call: its operands take their type from the enclosing literal
+        (``{1, 3, 5, null} !~ {...}`` — official EquivalentDateTimeTrue /
+        NotEquivalentWithNullIsFalse), so the authored-call signature check is skipped.
+        """
+        comparison = BinaryExpression(operator="~", left=left_item, right=right_item)
+        comparison._synthetic_element_comparison = True
+        return self.translate(comparison, usage=ExprUsage.BOOLEAN)
+
+    def _untyped_null_literal(self, node: object) -> bool:
+        """True for the ``null`` literal with no declared or cast type."""
+        return isinstance(node, Literal) and node.value is None and not getattr(node, "type", None)
+
+    def _raise_unresolved_equivalence(self, expr: BinaryExpression, left_sig: str, right_sig: str) -> None:
+        """Reject an equivalence call that matches no declared signature.
+
+        CQL 1.5.3 Appendix B declares ``Equivalent<T>(left T, right T) Boolean`` and
+        ``NotEquivalent<T>`` likewise. When both operand types are statically known and
+        no ``T`` satisfies the signature the call does not resolve; the reference
+        engine (and the official fixtures, ``invalid="true"`` / ``"semantic"``) report
+        that at translation time. The message is the reference engine's own.
+        """
+        operator_name = "NotEquivalent" if expr.operator == "!~" else "Equivalent"
+        raise TranslationError(
+            f"Could not resolve call to operator {operator_name} with signature "
+            f"({left_sig}, {right_sig})."
+        )
+
+    def _tuple_signature(self, tuple_expr: TupleExpression) -> str:
+        def _system_name(value_ast: object) -> str:
+            inferred = self._infer_static_cql_type_for_logical_operand(value_ast) or "Any"
+            return inferred if "." in inferred else f"System.{inferred}"
+
+        # Rendered as the reference engine prints it: `tuple{Id:System.Integer,Name:System.String}`.
+        elements = ",".join(
+            f"{element.name}:{_system_name(element.type)}" for element in tuple_expr.elements
+        )
+        return f"tuple{{{elements}}}"
+
+    def _validate_equivalence_signature(self, expr: BinaryExpression) -> None:
+        """Static signature check for ``~`` / ``!~``; no-op unless BOTH types are known
+        and the call is definitely unresolvable (WP-53)."""
+        synthetic = bool(getattr(expr, "_synthetic_element_comparison", False))
+        if (
+            not synthetic
+            and self._untyped_null_literal(expr.left)
+            and self._untyped_null_literal(expr.right)
+        ):
+            # Nothing to infer T from -> the reference engine's semantic error.
+            self._raise_unresolved_equivalence(expr, "null", "null")
+        left_tuple, _ = self._resolve_tuple_equivalence_operand(expr.left)
+        right_tuple, _ = self._resolve_tuple_equivalence_operand(expr.right)
+        if left_tuple is None or right_tuple is None:
+            return
+        left_names = {element.name for element in left_tuple.elements}
+        right_names = {element.name for element in right_tuple.elements}
+        if left_names != right_names:
+            # 9.6 Equivalent: tuples are equivalent iff they are "of the same type".
+            self._raise_unresolved_equivalence(
+                expr, self._tuple_signature(left_tuple), self._tuple_signature(right_tuple)
+            )
 
     def _resolve_tuple_equivalence_operand(self, node):
         """Resolve a TupleExpression operand directly or through a define alias.
@@ -9265,16 +9528,12 @@ class OperatorsMixin:
             return None
         left_elems = {element.name: element.type for element in left_tuple.elements}
         right_elems = {element.name: element.type for element in right_tuple.elements}
-        if set(left_elems) != set(right_elems):
-            result: SQLExpression = SQLLiteral(value=False)
-        else:
-            result = self._and_all([
-                self.translate(
-                    BinaryExpression(operator="~", left=left_elems[name], right=right_elems[name]),
-                    usage=ExprUsage.BOOLEAN,
-                )
-                for name in sorted(left_elems)
-            ])
+        # Differing element sets no longer reach here: _validate_equivalence_signature
+        # rejects them (WP-53).
+        result = self._and_all([
+            self._synthetic_element_equivalence(left_elems[name], right_elems[name])
+            for name in sorted(left_elems)
+        ])
         # Alias operands carry runtime-null possibility. Per CQL §9
         # Equivalent: null ~ null -> true; null ~ value -> false (never
         # null). Literal-vs-literal cannot be null, so the wrap is only
@@ -9654,6 +9913,8 @@ class OperatorsMixin:
     def _translate_equivalence_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""
         is_negated = operator == "!~"
+
+        self._validate_equivalence_signature(expr)
 
         left_is_interval = self._is_fhir_interval_expression(left)
         right_is_interval = self._is_fhir_interval_expression(right)

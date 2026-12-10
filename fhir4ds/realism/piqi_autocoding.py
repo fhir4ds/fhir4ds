@@ -644,6 +644,21 @@ def _autocoded_any(resource: dict) -> bool:
     return False
 
 
+def _autocoder_config(min_match_grade: str, search_mode: str):
+    """The ONE ``AutoCoderConfig`` the auto-coding leg runs with.
+
+    Shared with the FHIR4-54 tripwire (``count_codable_resources``) so the codability
+    mirror reads the SAME gates — ``codeable_paths``, ``category_overrides``,
+    ``enabled`` — as the leg that ran (REV-013). When the leg is configured with custom
+    paths, a mirror built from ``DEFAULT_PATHS`` would see no codable resource and turn
+    the tripwire into a silent no-op: exactly the false CLEAN it exists to prevent.
+    """
+    from fhir4ds.cql.loader.auto_coder import AutoCoderConfig
+
+    return AutoCoderConfig(min_match_grade=min_match_grade,
+                           search_mode=search_mode)
+
+
 def run_autocoder(stripped: list[dict], endpoint,
                   min_match_grade: str = "certain",
                   max_passes: int = 3,
@@ -666,7 +681,7 @@ def run_autocoder(stripped: list[dict], endpoint,
     (medterm4ds ``docs/threading-and-embedding.md``: one thread per DuckDB
     connection)."""
     import duckdb  # cache table only; standalone connection
-    from fhir4ds.cql.loader.auto_coder import AutoCoder, AutoCoderConfig
+    from fhir4ds.cql.loader.auto_coder import AutoCoder
 
     if threads is None:
         threads = default_duckdb_threads()
@@ -674,9 +689,8 @@ def run_autocoder(stripped: list[dict], endpoint,
     passes = []
     try:
         coder = AutoCoder(endpoint, cache_conn,
-                          config=AutoCoderConfig(
-                              min_match_grade=min_match_grade,
-                              search_mode=search_mode))
+                          config=_autocoder_config(min_match_grade,
+                                                   search_mode))
 
         def _uncoded_count() -> int:
             return sum(1 for r in stripped if not _autocoded_any(r))
@@ -718,8 +732,66 @@ def endpoint_error_summary(stats: dict) -> tuple[int, Optional[str]]:
     return count, (str(first) if first else None)
 
 
+def _walk_codeable_path(resource: dict, dotted_path: str):
+    """Follow a dotted path (``image.site``) to a value, dict members only."""
+    current: Any = resource
+    for segment in dotted_path.split("."):
+        if not isinstance(current, dict):
+            return None
+        current = current.get(segment)
+    return current
+
+
+def count_codable_resources(resources: list[dict], config=None) -> int:
+    """Resources the AutoCoder could have turned into at least one search.
+
+    Mirrors the AutoCoder's OWN gates (``fhir4ds.cql.loader.auto_coder``): a
+    resolvable discovery category, a CodeableConcept on one of the configured
+    paths, ``enabled``, and usable query text from ``_resolve_query_text``. A
+    resource that passes none of them can never produce a coding, so a leg that
+    codes nothing because of it has not broken — v0.0.29 QA-D12-002: the
+    tripwire added for FHIR4-54 (a guard against a false CLEAN) raised a false
+    ALARM on a Patient-only corpus, writing no report and exiting 2 with the
+    failure misattributed to the terminology stack.
+
+    ``config`` is the ``AutoCoderConfig`` the leg actually ran with
+    (:func:`_autocoder_config`); ``None`` means "a default-configured
+    AutoCoder". The gates are read FROM it rather than from the module
+    constants (REV-013): a leg configured with custom ``codeable_paths`` or
+    ``category_overrides`` is mirrored faithfully, so a corpus codable only
+    through a custom path still counts and the tripwire cannot become a silent
+    no-op.
+    """
+    from fhir4ds.cql.loader.auto_coder import AutoCoderConfig, _resolve_query_text
+    from fhir4ds.cql.loader.category import resolve_category
+
+    settings = config if config is not None else AutoCoderConfig()
+    if not settings.enabled:
+        return 0
+    codable = 0
+    for resource in resources:
+        resource_type = resource.get("resourceType")
+        if not isinstance(resource_type, str):
+            continue
+        if resolve_category(resource_type, settings.category_overrides) is None:
+            continue
+        paths = settings.codeable_paths.get(resource_type) or []
+        for dotted_path in paths:
+            cc = _walk_codeable_path(resource, dotted_path)
+            if not isinstance(cc, dict):
+                continue
+            text, _source, _system = _resolve_query_text(
+                cc, strict_coded_skip=False
+            )
+            if isinstance(text, str) and text.strip():
+                codable += 1
+                break
+    return codable
+
+
 def assert_autocoding_coded_something(stripped: list[dict],
-                                      stats: dict) -> int:
+                                      stats: dict,
+                                      config=None) -> int:
     """Return the number of coded resources; raise when the leg coded none.
 
     Called by :func:`run_benchmark` immediately after the auto-coding leg,
@@ -728,7 +800,10 @@ def assert_autocoding_coded_something(stripped: list[dict],
     landed on one of its codings.
 
     A zero-resource input is not a failure (there is nothing to code); an
-    input with codable resources and zero codings always is.
+    input with codable resources and zero codings always is. "Codable" is
+    decided by :func:`count_codable_resources`, which mirrors the AutoCoder's
+    own gates — a Patient-only (or otherwise uncodable) corpus is a legitimate
+    slice, not a broken search stack (v0.0.29 QA-D12-002).
     """
     total = len(stripped)
     coded = sum(1 for r in stripped if _autocoded_any(r))
@@ -744,11 +819,22 @@ def assert_autocoding_coded_something(stripped: list[dict],
             errors, coded, total, first)
     if total == 0 or coded:
         return coded
+    codable = count_codable_resources(stripped, config)
+    if codable == 0:
+        # Nothing was codable, so nothing could have been searched: record that
+        # the leg had no work rather than blaming the search stack.
+        stats["codable_resources"] = 0
+        _logger.info(
+            "auto-coding leg: none of the %d resource(s) carry a codable "
+            "CodeableConcept, so no codings were due", total)
+        return coded
+    stats["codable_resources"] = codable
     detail = (f", endpoint_errors={errors}, first_endpoint_error={first!r}"
               if errors else "")
     raise AutocodingCoverageError(
         "auto-coding leg produced NO codings for "
-        f"{total} stripped resource(s){detail}. Every terminology search was "
+        f"{total} stripped resource(s) despite {codable} with usable search "
+        f"text{detail}. Every terminology search was "
         "empty or raised and the adapter degraded it to [] — this is a "
         "harness failure, not a low-scoring corpus, so no report is written. "
         "Check the medterm4ds search stack / terminology artifacts (the "
@@ -1055,7 +1141,9 @@ def run_benchmark(corpus_path: Union[str, Path], output_dir: Union[str, Path],
             # scorecard is recomputed and a report looks merely unimproved.
             report["autocoding"]["coded_resources"] = (
                 assert_autocoding_coded_something(
-                    slice_resources, report["autocoding"]))
+                    slice_resources, report["autocoding"],
+                    # REV-013: the codability mirror reads the leg's OWN gates.
+                    config=_autocoder_config(min_match_grade, search_mode)))
             report["augmentation"] = augmentation_stats(slice_resources)
             report["append_invariants"] = append_invariants(
                 originals, slice_resources)
@@ -1089,7 +1177,9 @@ def run_benchmark(corpus_path: Union[str, Path], output_dir: Union[str, Path],
             # BEFORE/CEILING/AFTER legs run on an uncoded corpus.
             report["autocoding"]["coded_resources"] = (
                 assert_autocoding_coded_something(
-                    stripped, report["autocoding"]))
+                    stripped, report["autocoding"],
+                    # REV-013: the codability mirror reads the leg's OWN gates.
+                    config=_autocoder_config(min_match_grade, search_mode)))
             report["gold_accuracy"] = gold_accuracy(gold, stripped)
 
         report["baseline"] = evaluate_slice(slice_resources, rubric,
@@ -1318,10 +1408,16 @@ def _make_endpoint(http_base_url: Optional[str]):
         from fhir4ds.cql.terminology.http_adapter import (
             HTTPTerminologyEndpoint,
         )
-        # A long benchmark against a restartable server must not let a few
-        # transient failures trip the breaker and poison the whole run.
+        # A long benchmark against a restartable server must not let a couple of
+        # transient failures trip the breaker and poison the whole run — so the
+        # default (5) is raised — but a truly dead server must still stop being
+        # hammered. 50 consecutive failures is far past "transient" for one
+        # corpus and still ends a dead-server run quickly. The DEGRADATION
+        # signal does not depend on the breaker: the adapter now carries the
+        # cumulative counters that ``run_autocoder`` reads (v0.0.29 QA-D12-001;
+        # the old value of 10**9 meant the leg had no signal at all).
         return HTTPTerminologyEndpoint(
-            http_base_url, breaker_threshold=10 ** 9)
+            http_base_url, breaker_threshold=50)
     from fhir4ds.cql.terminology.in_process_adapter import (
         InProcessTerminologyEndpoint,
     )

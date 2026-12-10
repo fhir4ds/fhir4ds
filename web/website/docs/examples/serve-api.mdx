@@ -521,15 +521,33 @@ curl -X POST "$BASE/Bundle" -H "X-Write-Key: $WRITE_KEY" \
 
 ## The bulk-publish feed
 
-`GET /$bulk-publish` serves the Bulk-Data-shaped manifest of the append-only
-dataset every write lands in:
+`$bulk-publish` is owned by **HL7 SMART Scheduling Links 1.0.0**, not by the
+FHIR Bulk Data `$export` guide, and since 0.0.29 this server serves the
+Scheduling Links shape: one `output` entry **per resource type**, each beside a
+URL that serves only that type.
+
+`GET /$bulk-publish` is the manifest — `transactionTime`, `request` (the
+manifest's own URL), `output[]` and `error[]`. There is no
+`requiresAccessToken`: the feed is public by design.
 
 <TryIt method="GET" path="/$bulk-publish" label="manifest" />
 
-On this public demo the manifest's part URLs point into the private dataset,
-so they answer `401` anonymously — the API is the public window; direct
-dataset consumption is for key holders. The [Bulk Publish demo](./bulk-publish.mdx)
-shows the full client-side consume story against your own server.
+`GET /bulk-publish/<Type>.ndjson` is that type's data, one FHIR resource per
+line — the latest version of each id, tombstones skipped, `Content-Type:
+application/fhir/ndjson`. The path carries no `$`: only the manifest is an
+operation-shaped URL. A name that is not a resource type is a `400`, an absent
+type a `404`.
+
+<TryIt method="GET" path="/bulk-publish/Slot.ndjson" label="Slot NDJSON" />
+
+Both are keyless and independent of `Accept`, and both carry
+`Cache-Control: max-age` so a client knows when polling again is worth it
+(Scheduling Links asks clients not to poll more than once a minute). The
+manifest is derived from the dataset on each request; nothing named
+`$bulk-publish` is written into the dataset, so a restart cannot serve a stale
+feed. The [Bulk Publish demo](./bulk-publish.mdx) shows the full client-side
+consume story against your own server; the [release notes](/docs/getting-started/releases/)
+record the per-publisher path this replaces.
 
 ## Error behavior worth knowing
 

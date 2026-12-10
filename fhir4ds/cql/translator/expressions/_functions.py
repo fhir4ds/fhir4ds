@@ -84,13 +84,16 @@ from ...translator.expressions._utils import (
     BINARY_OPERATOR_MAP,
     UNARY_OPERATOR_MAP,
     JSON_LIST_SOURCE_FUNCS,
+    _coerce_json_list_source,
     _coerce_query_rows_to_list,
+    _expand_point_element_sql_type,
     _is_list_returning_sql,
     _contains_sql_subquery,
     _ensure_scalar_body,
     escape_fhirpath_string_literal,
     _get_qicore_extension_fhirpath,
     _resolve_library_code_constant,
+    identifier_binds_a_query_alias,
 )
 from ...translator.expressions._operators import (
     _ensure_parse_quantity,
@@ -690,7 +693,28 @@ class FunctionsMixin:
                 if isinstance(returned, Identifier) and returned.name in alias_types:
                     return alias_types.get(returned.name)
                 returned_type = _element_type(returned)
-                return {returned_type} if returned_type else None
+                if returned_type:
+                    return {returned_type}
+
+                # WP-50 (FHIR4-131 residual): the return expression is a NAVIGATION the
+                # local `_element_type` cannot read (`O.valueQuantity.value`). The sibling
+                # DEFINE of this query IS typed, by the library's own inference, which walks
+                # the FHIR schema — so ask that. Deliberately narrow on both axes:
+                #   * only a navigation `Property` return: an arithmetic return
+                #     (`days between ... + 1`, CMS128 CumulativeMedicationDuration) keeps
+                #     the None the CQL-20 guard gives it on purpose;
+                #   * only a NUMERIC element type, the one route this feeds (the numeric
+                #     aggregate lowering); a wider answer re-routes lowering far from the
+                #     edit (CMS128 47/47 -> 46/47, CQL-20 HISTORIAN).
+                from ...parser.ast_nodes import Property as _NavProperty
+                from ..type_map import infer_cql_type_compat
+
+                if not isinstance(returned, _NavProperty):
+                    return None
+                inferred = _from_cql_type(infer_cql_type_compat(self.context, node))
+                if inferred and inferred <= {"Integer", "Long", "Decimal"}:
+                    return inferred
+                return None
 
             if len(source_expr_types) == 1:
                 return source_expr_types[0]
@@ -903,7 +927,7 @@ class FunctionsMixin:
                         return True
                 return False
 
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias()
             _src_alias = None
             _fc = inner_query.from_clause
             if isinstance(_fc, SQLAlias):
@@ -936,7 +960,7 @@ class FunctionsMixin:
 
                 _collect_inner_aliases(_fc)
                 if _outer_pid in _internal_aliases:
-                    _outer_pid = self.context.patient_alias or "_pt"
+                    _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
             if _src_alias and _is_cte_backed(_fc):
                 _corr = SQLBinaryOp(
                     operator="=",
@@ -1654,7 +1678,7 @@ class FunctionsMixin:
         the query alias — CMS117's two defines are aggregated that way and are
         therefore deliberately NOT shared.
         """
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         value_col = getattr(meta, "value_column", None) or "value"
         inline = SQLFunctionCall(
             name="COALESCE",
@@ -1869,6 +1893,112 @@ class FunctionsMixin:
         ))
 
     @staticmethod
+    def _element_list_row_selects(list_sql: "SQLExpression") -> "list":
+        """Every ``SELECT … FROM "<CTE>" AS alias`` inside a coerced element list.
+
+        QA-D09-001 (v0.0.29): the ELEMENT-LIST lowering of a query aggregate keeps
+        the row select it projects from; recovering it is what lets MIN/MAX keep a
+        winning-resource twin on this path at all.
+        """
+        from ...translator.types import SQLAlias as _SA
+        from ...translator.types import SQLIdentifier as _SI
+        from ...translator.types import SQLSelect as _SS
+
+        found: list = []
+        seen: set = set()
+
+        def _walk(node) -> None:
+            if node is None or id(node) in seen:
+                return
+            seen.add(id(node))
+            if isinstance(node, (list, tuple)):
+                for child in node:
+                    _walk(child)
+                return
+            if isinstance(node, _SS):
+                from_clause = node.from_clause
+                if (
+                    isinstance(from_clause, _SA)
+                    and isinstance(getattr(from_clause, "expr", None), _SI)
+                    and getattr(from_clause.expr, "quoted", False)
+                    and node.columns
+                ):
+                    found.append(node)
+            for field_name in getattr(node, "__dataclass_fields__", {}):
+                _walk(getattr(node, field_name, None))
+
+        _walk(list_sql)
+        return found
+
+    def _minmax_target_from_element_list(
+        self, list_sql: "SQLExpression", agg_func: str
+    ) -> "Optional[SQLExpression]":
+        """``arg_min``/``arg_max`` attribution for a MIN/MAX over an element list.
+
+        QA-D09-001 (v0.0.29): `Min("BPs" O return (O.value as
+        FHIR.Quantity).value)` lowers through the ELEMENT-LIST path (the return is
+        a scalar) rather than a row aggregate, and that path attached no
+        winning-resource twin. FULL-audit evidence then synthesized a target from
+        the defining CTE's `resource` column — which holds the scalar VALUE — and
+        cited `target="/"`. The row select is still in the emitted SQL, so the twin
+        is built from it exactly like `_build_minmax_audit_target` does.
+
+        Returns None when no resource-shaped row select can be recovered (the
+        caller then simply carries no target, which is honest).
+        """
+        from ...translator.types import SQLAlias as _SA
+        from ...translator.types import SQLIdentifier as _SI
+        from ...translator.types import SQLSelect as _SS
+        from ...translator.types import SQLSubquery as _SQ
+        from ._operators import _build_resource_id_expr
+
+        for row_select in self._element_list_row_selects(list_sql):
+            from_clause = row_select.from_clause
+            src_alias = getattr(from_clause, "alias", None)
+            src_expr = getattr(from_clause, "expr", None)
+            if not (src_alias and isinstance(src_expr, _SI)):
+                continue
+            meta = self.context.definition_meta.get(src_expr.name)
+            if not meta or not getattr(meta, "has_resource", False):
+                continue
+            value_alias = next(
+                (
+                    column.alias
+                    for column in row_select.columns or []
+                    if isinstance(column, _SA) and getattr(column, "alias", None)
+                ),
+                None,
+            )
+            if value_alias is None:
+                continue
+            rid_expr = _build_resource_id_expr(
+                SQLQualifiedIdentifier(parts=[src_alias, "resource"])
+            )
+            twin = _SS(
+                columns=[*(row_select.columns or []), _SA(expr=rid_expr, alias="_rid")],
+                from_clause=row_select.from_clause,
+                where=row_select.where,
+                joins=row_select.joins,
+                group_by=row_select.group_by,
+                having=row_select.having,
+                distinct=False,
+            )
+            arg_func = "arg_min" if agg_func.lower() == "min" else "arg_max"
+            return _SQ(query=_SS(
+                columns=[
+                    SQLFunctionCall(
+                        name=arg_func,
+                        args=[
+                            SQLIdentifier(name="_rid"),
+                            SQLIdentifier(name=value_alias),
+                        ],
+                    )
+                ],
+                from_clause=_SA(expr=_SQ(query=twin), alias="_agg"),
+            ))
+        return None
+
+    @staticmethod
     def _extract_innermost_query(node: Any) -> Optional[Any]:
         """Walk through wrapper Query nodes to find the one with a real WHERE.
 
@@ -1936,7 +2066,7 @@ class FunctionsMixin:
         )
 
         # Inject patient correlation.
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         # Scope guard: the correlation target must be a table actually IN the
         # built select's FROM/JOIN chain (or _pt). context.resource_alias can
         # hold the ENCLOSING query's alias-under-definition when this query is
@@ -2136,7 +2266,16 @@ class FunctionsMixin:
                         name="LIST_EXTRACT",
                         args=[_fused, SQLLiteral(value=1 if name.lower() == "first" else -1)],
                     )
-                if self._is_list_typed_ast(arg):
+                # A SORTED list-valued query must not be read through `list()`: that
+                # aggregate does not in general keep its input's ORDER BY once the input
+                # is large (150k+ elements answered a wrong, run-dependent element). The
+                # window path takes the row from the ordered select instead. `from Q sort
+                # by …` arrives as the parser's transparent wrapper, whose own `sort` is
+                # empty, so look through it (WP-44).
+                _sorted_query = self._transparent_wrapper_inner_query(arg)
+                if _sorted_query is None or not isinstance(_sorted_query, Query):
+                    _sorted_query = arg
+                if self._is_list_typed_ast(arg) and not _sorted_query.sort:
                     source = _coerce_query_rows_to_list(self.translate(arg, usage=ExprUsage.LIST))
                     return SQLFunctionCall(
                         name="LIST_EXTRACT",
@@ -2412,6 +2551,11 @@ class FunctionsMixin:
         ):
             from ...translator.expressions._utils import _promote_fhirpath_text_list
             args[0] = _promote_fhirpath_text_list(args[0])
+            # QA-D03-002/003: the same family over an expand/collapse
+            # JSON-array source needs the native list, not its text
+            # (`Length(expand …)` was `array_length(VARCHAR)`,
+            # `Take(expand …, 1)` sliced a character).
+            args[0] = _coerce_json_list_source(args[0])
 
         # CQL 1.5 logical spec CanConvert(x, T): true iff x can be converted
         # to T. Lower to the same runtime check the ConvertsToT family uses
@@ -2837,7 +2981,9 @@ class FunctionsMixin:
                 ),
             )
             if expanded_cql is not None:
-                return self.translate(expanded_cql)
+                # FHIR4-116: the body is translated in ITS library's scope.
+                with self.context.inlined_library(self._library_of_function(name)):
+                    return self.translate(expanded_cql)
 
         # WP-29: the CalculateAgeIn* family has fixed arities (CQL 1.5
         # §22.21): `CalculateAgeInYears(birthDate)` takes ONE argument and
@@ -3259,8 +3405,12 @@ class FunctionsMixin:
             # values) or as an element placeholder (`add_alias(alias,
             # ast_expr=SQLIdentifier(name="_lt_<alias>"))`). Both resolve to a
             # single element through `_translate_identifier(SCALAR)`.
+            #
+            # REV-009: the element binding is the UNQUOTED spelling only — a
+            # double-quoted `"N"` names the library definition of that name, so
+            # the aggregate is over the DEFINE's list, not over one element.
             if (
-                self.context.is_alias(arg.name)
+                identifier_binds_a_query_alias(self.context, arg)
                 and arg.name not in self.context.promoted_definitions
                 and (
                     getattr(symbol, "table_alias", None)
@@ -3555,7 +3705,7 @@ class FunctionsMixin:
                 if agg_func == "COUNT"
                 else SQLFunctionCall(name=agg_func, args=[SQLQualifiedIdentifier(parts=["_agg_src", "resource"])])
             )
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias()
             correlated = SQLSubquery(query=SQLSelect(
                 columns=[agg_col],
                 from_clause=SQLAlias(expr=placeholder, alias="_agg_src"),
@@ -3645,7 +3795,7 @@ class FunctionsMixin:
                     # resource_alias points at the alias being defined —
                     # self-correlation (mirrors the Min/Max-union branch;
                     # review MEDIUM-4).
-                    _outer_pid = self.context.patient_alias or "_pt"
+                    _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
                     correlated = SQLSubquery(query=SQLSelect(
                         columns=[SQLFunctionCall(name="COUNT", args=[SQLIdentifier(name="*")])],
                         from_clause=SQLAlias(expr=union_sql, alias="_agg_src"),
@@ -3727,7 +3877,7 @@ class FunctionsMixin:
                     # "B")) X`) where resource_alias may already point at
                     # the alias being defined — self-correlation. The union
                     # CTEs are patient-keyed (_pt doctrine).
-                    _outer_pid = self.context.patient_alias or "_pt"
+                    _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
                     correlated = SQLSubquery(query=SQLSelect(
                         columns=[
                             SQLAlias(
@@ -4133,6 +4283,18 @@ class FunctionsMixin:
                         name, numeric_list, _query_elems,
                     )
                     if dispatched is not None:
+                        # QA-D09-001 (v0.0.29): MIN/MAX over a NUMERIC element list
+                        # carries the same winning-resource twin the Quantity branch
+                        # above keeps (MT-008). Without it, FULL-audit evidence cited
+                        # `target="/"` for `Min(BPs O return (O.value as
+                        # FHIR.Quantity).value) < 140`.
+                        if (getattr(self.context, "audit_mode", False)
+                                and name.lower() in ("min", "max")):
+                            target = self._minmax_target_from_element_list(
+                                numeric_list, name,
+                            )
+                            if target is not None:
+                                dispatched._audit_target = target
                         return _maybe_negate(dispatched)
             # FHIR4-115: aggregates whose answer changes under de-duplication and that the LIST
             # dispatcher can serve were handled above (through `_query_element_list`); the rest
@@ -4145,6 +4307,16 @@ class FunctionsMixin:
                         name, _deduped, self._static_list_element_types(arg),
                     )
                     if dispatched is not None:
+                        # QA-D09-001 (v0.0.29): the UNTYPED element-list branch needs the
+                        # same winning-resource twin (a numeric Min/Max over a retrieve
+                        # whose element type is not statically known lands here).
+                        if (getattr(self.context, "audit_mode", False)
+                                and name.lower() in ("min", "max")):
+                            target = self._minmax_target_from_element_list(
+                                _deduped, name,
+                            )
+                            if target is not None:
+                                dispatched._audit_target = target
                         return _maybe_negate(dispatched)
             result = self._wrap_list_aggregate(agg_func, source_sql)
             if result is not None:
@@ -4198,6 +4370,10 @@ class FunctionsMixin:
             _list_src = self._unwrap_list_source(arg)
             if _list_src is not None:
                 source_sql = self.translate(_list_src, usage=ExprUsage.SCALAR)
+                # QA-D03-004: `expand` is `List<T>` (CQL 1.5 §19.10) but the
+                # list travels as JSON-array TEXT; parse it (with the point
+                # type the expand lowering recorded) before list_min/list_max.
+                source_sql = _coerce_json_list_source(source_sql)
                 if isinstance(source_sql, SQLArray) or _is_list_returning_sql(source_sql):
                     quantity_result = self._translate_quantity_list_aggregate(name, source_sql)
                     if quantity_result is not None:
@@ -4232,8 +4408,16 @@ class FunctionsMixin:
             if _is_json_list:
                 if name.lower() == "count":
                     return SQLFunctionCall(name="json_array_length", args=[source_sql])
-                # Other aggregates on JSON interval lists are not meaningful
-                return None
+                # QA-D03-004: `expand` returns List<T> (CQL 1.5 §19.10), so
+                # Sum/Min/Max/Avg over an expansion ARE defined — parse the
+                # JSON array with the element type the expand lowering
+                # recorded and continue on the ordinary list-aggregate path.
+                # A `collapse` result holds INTERVALS, which no aggregate is
+                # defined over: it carries no element type and keeps its
+                # previous lowering.
+                if getattr(source_sql, "json_list_element_type", None) is None:
+                    return None
+                source_sql = _coerce_json_list_source(source_sql)
             if isinstance(source_sql, SQLArray) or _is_list_returning_sql(source_sql):
                 quantity_result = self._translate_quantity_list_aggregate(name, source_sql)
                 if quantity_result is not None:
@@ -4445,7 +4629,7 @@ class FunctionsMixin:
         NULL, matching that contract.
         """
         placeholder = self.translate(retrieve, usage=ExprUsage.LIST)
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         extracted = SQLFunctionCall(
             name="list_extract",
             args=[
@@ -4506,7 +4690,7 @@ class FunctionsMixin:
         cte_name = self._definition_resource_cte_name(name)
         if cte_name is None:
             return None
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         inline = SQLSubquery(query=SQLSelect(
             columns=[SQLFunctionCall(
                 name="list",
@@ -4554,7 +4738,7 @@ class FunctionsMixin:
                     name="list_extract",
                     args=[rows_list, SQLLiteral(value=1 if first else -1)],
                 )
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         extracted = SQLFunctionCall(
             name="list_extract",
             args=[
@@ -5936,9 +6120,7 @@ class FunctionsMixin:
             for (cte_name, _), ref in self.context.query_builder.cte_references.items():
                 if ref.alias == alias_name:
                     outer_pid = (
-                        self.context.resource_alias
-                        or self.context.patient_alias
-                        or "_pt"
+                        self._correlation_patient_alias()
                     )
                     arg = SQLSubquery(query=SQLSelect(
                         columns=[SQLFunctionCall(
@@ -6062,10 +6244,20 @@ class FunctionsMixin:
         if is_single_interval:
             # Single-interval overload → expand_points UDF (accepts VARCHAR)
             fn_name = "expand_points" if len(func.arguments) > 1 else "expand_points1"
+            # QA-D03-002: `expand Interval<T>` is `List<T>` (CQL 1.5 §19.10),
+            # so the JSON elements are numbers for a numeric point type and ISO
+            # text for a temporal/Quantity one. Record which, so the ONE
+            # coercion helper can parse the array with the right element type.
+            element_type = _expand_point_element_sql_type(
+                self._static_structural_type_name(ast_arg)
+            )
             if len(func.arguments) > 1:
                 per_arg = self.translate(func.arguments[1], usage=ExprUsage.SCALAR)
-                return SQLFunctionCall(name=fn_name, args=[first_arg, per_arg])
-            return SQLFunctionCall(name=fn_name, args=[first_arg])
+                result = SQLFunctionCall(name=fn_name, args=[first_arg, per_arg])
+            else:
+                result = SQLFunctionCall(name=fn_name, args=[first_arg])
+            result.json_list_element_type = element_type
+            return result
 
         # List-of-intervals: check for integer interval optimization.
         # { Interval[low, high] } with no per → generate_series for DuckDB list.
@@ -6193,7 +6385,7 @@ class FunctionsMixin:
         # Always correlate on patient_id. During translate_library(),
         # patient_alias is None; fall back to "_pt" which gets fixed up
         # later by replace_qualified_alias in translator.py.
-        outer_alias = self.context.patient_alias or "_pt"
+        outer_alias = self._correlation_patient_alias(include_resource_alias=False)
         if self.context.current_patient_id:
             correlation_where = SQLBinaryOp(
                 operator="=",
@@ -6268,8 +6460,10 @@ class FunctionsMixin:
         """
         from ...translator.placeholder import RetrievePlaceholder
 
-        # Determine the outer alias to correlate against
-        outer_alias = self.context.resource_alias or self.context.patient_alias
+        # Determine the outer alias to correlate against. WP-43: an alias bound to
+        # each ELEMENT of a list source has no patient_id; correlate to the row
+        # alias recorded for it, or to the enclosing patient.
+        outer_alias = self._correlation_patient_alias()
         if not outer_alias and self.context.is_patient_context():
             # translate_library() builds patient-scalar CTE bodies before the
             # surrounding FROM _patients AS _pt wrapper exists.  Use the same
@@ -6496,7 +6690,7 @@ class FunctionsMixin:
         if birth_date is None:
             # Use the current Patient columns folded into _patients.
             self.context._needs_demographics = True
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias()
             if _outer_pid == "_pt":
                 birth_date = SQLQualifiedIdentifier(parts=["_pt", "birth_date"])
             else:
@@ -6615,7 +6809,7 @@ class FunctionsMixin:
             calc_udf_name = calc_udf_map.get(name.lower(), "CalculateAgeInYearsAt")
 
             if birth_date is None:
-                _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+                _outer_pid = self._correlation_patient_alias()
                 if _outer_pid == "_pt":
                     birth_date = SQLQualifiedIdentifier(parts=["_pt", "birth_date"])
                 else:

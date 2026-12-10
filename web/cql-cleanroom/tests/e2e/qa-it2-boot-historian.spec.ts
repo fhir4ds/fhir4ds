@@ -9,8 +9,26 @@
  *  C5 COI failure message carries actionable guidance
  */
 import { test, expect, type Page } from "@playwright/test";
+import { readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const WHEEL = "fhir4ds_v2-0.0.25-py3-none-any.whl";
+/**
+ * The wheel this build serves — DERIVED, never spelled (v0.0.29 QA-D10-004).
+ *
+ * ``public/`` holds exactly one ``fhir4ds_v2-*.whl`` (vite.config.ts refuses a
+ * build with zero or several), and the version badge renders the LOADED wheel's
+ * version, so hardcoding either name makes the spec red by construction on the
+ * next release bump.
+ */
+const PUBLIC_DIR = fileURLToPath(new URL("../../public", import.meta.url));
+const WHEEL = (() => {
+  const wheels = readdirSync(PUBLIC_DIR).filter((f) => /^fhir4ds_v2-\d+\.\d+\.\d+-py3-none-any\.whl$/.test(f));
+  if (wheels.length !== 1) {
+    throw new Error(`expected exactly one fhir4ds_v2-*.whl in ${PUBLIC_DIR}, found ${wheels.length}: ${wheels.join(", ")}`);
+  }
+  return wheels[0];
+})();
+const VERSION = /^fhir4ds_v2-(\d+\.\d+\.\d+)-/.exec(WHEEL)![1];
 
 async function coldCache(page: Page) {
   const cdp = await page.context().newCDPSession(page);
@@ -74,7 +92,7 @@ test("C3: version badge matches the served wheel and the worker report", async (
   await page.waitForFunction(() => (window as any).__cleanroomBooted === true, null, { timeout: 120_000 });
   const badge = page.locator(".version-badge");
   await expect(badge).toBeVisible();
-  await expect(badge).toContainText("0.0.25");
+  await expect(badge).toContainText(VERSION);
   // the actual wheel asset served by this build
   const head = await page.request.head(`/${WHEEL}`);
   expect(head.ok()).toBe(true);

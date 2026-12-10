@@ -1430,12 +1430,21 @@ class TestExternalReviewB16ClinicalAndTupleEquivalence:
                 False,
             ),
             ("define T1: Tuple { a: 1 }\ndefine D: T1 ~ Tuple { a: 2 }", False),
-            ("define T1: Tuple { a: 1 }\ndefine D: T1 ~ Tuple { b: 1 }", False),
             ("define D: Tuple { a: 1, b: 'x' } ~ Tuple { a: 1, b: 'X' }", True),
         ]
         for tail, want in cases:
             got = self._population_row("library T\ncontext Patient\n" + tail)
             assert got == want, f"{tail!r}: want {want}, got {got}"
+        # WP-53 (FHIR4-134): different element sets are different tuple types, so the
+        # call does not resolve (CQL 1.5.3 §9.6, Appendix B Equivalent<T>(T, T)). This
+        # used to be pinned as `False`; the official fixture EquivTupleJohnJohnFalse
+        # demands rejection.
+        from fhir4ds.cql.errors import TranslationError
+
+        with pytest.raises(TranslationError, match="Could not resolve call to operator"):
+            self._population_row(
+                "library T\ncontext Patient\ndefine T1: Tuple { a: 1 }\ndefine D: T1 ~ Tuple { b: 1 }"
+            )
 
 
 class TestExternalReviewB17AggregateWhereAndAuditDemotion:

@@ -1,25 +1,318 @@
 {
+  "_meta": {
+    "package_version": "0.0.29",
+    "captured": "2026-12-10",
+    "design": "POST-REDUCTION. The shipped OMOP library explodes each event's codings (one row per code) and then reduces back to ONE ROW PER EVENT with QUALIFY ROW_NUMBER() in the reducing SQLQueries.",
+    "harness": "benchmarks/scaling/omop_demo_ladder.py",
+    "method": "per rung: fresh DuckDB connection, demo bundle replicated with rebased ids/references, create_omop_views (composition), then one CTAS per final OMOP table (median of 3 reps) = query_all_tables_ms",
+    "duckdb": "1.5.6",
+    "python": "3.10.12",
+    "rungs": "demo-bundle replicas 1x/45x/182x = 11 / 495 / 2,002 resources staged",
+    "vd_generation_ms_15_views": 184.1,
+    "views_created": 19,
+    "noise_1x": {
+      "note": "three independent runs of the 1x rung (run_0 is the recorded ladder row). Per-table numbers at this rung are sub-20 ms, so the spread is the harness noise floor: quote it beside the small-rung figures.",
+      "run_0": {
+        "composition_ms": 265.0,
+        "query_all_tables_ms": 110.6,
+        "drug_exposure_ms": 38.7,
+        "condition_occurrence_ms": 16.2
+      },
+      "run_1": {
+        "composition_ms": 252.5,
+        "query_all_tables_ms": 106.5,
+        "drug_exposure_ms": 38.9,
+        "condition_occurrence_ms": 13.5
+      },
+      "run_2": {
+        "composition_ms": 260.2,
+        "query_all_tables_ms": 109.8,
+        "drug_exposure_ms": 39.8,
+        "condition_occurrence_ms": 13.6
+      },
+      "spread": {
+        "composition_ms": {
+          "values": [
+            265.0,
+            252.5,
+            260.2
+          ],
+          "median": 260.2,
+          "range_pct": 4.8
+        },
+        "query_all_tables_ms": {
+          "values": [
+            110.6,
+            106.5,
+            109.8
+          ],
+          "median": 109.8,
+          "range_pct": 3.7
+        },
+        "drug_exposure_ms": {
+          "values": [
+            38.7,
+            38.9,
+            39.8
+          ],
+          "median": 38.9,
+          "range_pct": 2.8
+        },
+        "condition_occurrence_ms": {
+          "values": [
+            16.2,
+            13.5,
+            13.6
+          ],
+          "median": 13.6,
+          "range_pct": 19.9
+        }
+      }
+    },
+    "supersedes": "benchmarks/baselines/omop_v55_2026_pre_reduction.{json,md} (pre-v0.0.29 design, 4,160x fan-out, NOT comparable)"
+  },
   "scale": {
     "1x_demo": {
-      "resources_staged": 10,
-      "composition_ms": 437.7,
-      "query_all_tables_ms": 113.4,
-      "total_rows": 10
+      "resources_staged": 11,
+      "replicas": 1,
+      "composition_ms": 265.0,
+      "query_all_tables_ms": 110.6,
+      "total_rows": 11,
+      "per_table": {
+        "person": {
+          "rows": 2,
+          "exec_ms_median": 6.2
+        },
+        "visit_occurrence": {
+          "rows": 1,
+          "exec_ms_median": 7.6
+        },
+        "condition_occurrence": {
+          "rows": 1,
+          "exec_ms_median": 16.2
+        },
+        "procedure_occurrence": {
+          "rows": 1,
+          "exec_ms_median": 10.5
+        },
+        "drug_exposure": {
+          "rows": 3,
+          "exec_ms_median": 38.7
+        },
+        "device_exposure": {
+          "rows": 0,
+          "exec_ms_median": 4.5
+        },
+        "measurement": {
+          "rows": 1,
+          "exec_ms_median": 14.5
+        },
+        "observation": {
+          "rows": 1,
+          "exec_ms_median": 10.1
+        },
+        "death": {
+          "rows": 1,
+          "exec_ms_median": 2.3
+        }
+      },
+      "exploded_vs_reduced": {
+        "condition_occurrence": {
+          "source_view": "condition_occurrence_source",
+          "rows_exploded": 2,
+          "rows_reduced": 1
+        },
+        "procedure_occurrence": {
+          "source_view": "procedure_occurrence_source",
+          "rows_exploded": 1,
+          "rows_reduced": 1
+        },
+        "measurement": {
+          "source_view": "measurement_source",
+          "rows_exploded": 1,
+          "rows_reduced": 1
+        },
+        "observation": {
+          "source_view": "observation_source",
+          "rows_exploded": 1,
+          "rows_reduced": 1
+        }
+      }
     },
-    "50x_demo": {
-      "resources_staged": 500,
-      "composition_ms": 447.8,
-      "query_all_tables_ms": 165.8,
-      "total_rows": 145050
+    "45x_demo": {
+      "resources_staged": 495,
+      "replicas": 45,
+      "composition_ms": 286.2,
+      "query_all_tables_ms": 225.9,
+      "total_rows": 495,
+      "per_table": {
+        "person": {
+          "rows": 90,
+          "exec_ms_median": 14.7
+        },
+        "visit_occurrence": {
+          "rows": 45,
+          "exec_ms_median": 18.5
+        },
+        "condition_occurrence": {
+          "rows": 45,
+          "exec_ms_median": 37.2
+        },
+        "procedure_occurrence": {
+          "rows": 45,
+          "exec_ms_median": 32.6
+        },
+        "drug_exposure": {
+          "rows": 135,
+          "exec_ms_median": 58.4
+        },
+        "device_exposure": {
+          "rows": 0,
+          "exec_ms_median": 4.6
+        },
+        "measurement": {
+          "rows": 45,
+          "exec_ms_median": 29.7
+        },
+        "observation": {
+          "rows": 45,
+          "exec_ms_median": 26.2
+        },
+        "death": {
+          "rows": 45,
+          "exec_ms_median": 4.0
+        }
+      },
+      "exploded_vs_reduced": {
+        "condition_occurrence": {
+          "source_view": "condition_occurrence_source",
+          "rows_exploded": 90,
+          "rows_reduced": 45
+        },
+        "procedure_occurrence": {
+          "source_view": "procedure_occurrence_source",
+          "rows_exploded": 45,
+          "rows_reduced": 45
+        },
+        "measurement": {
+          "source_view": "measurement_source",
+          "rows_exploded": 45,
+          "rows_reduced": 45
+        },
+        "observation": {
+          "source_view": "observation_source",
+          "rows_exploded": 45,
+          "rows_reduced": 45
+        }
+      }
     },
-    "200x_demo": {
-      "resources_staged": 2000,
-      "composition_ms": 451.5,
-      "query_all_tables_ms": 658.1,
-      "total_rows": 8320200
+    "182x_demo": {
+      "resources_staged": 2002,
+      "replicas": 182,
+      "composition_ms": 274.5,
+      "query_all_tables_ms": 524.3,
+      "total_rows": 2002,
+      "per_table": {
+        "person": {
+          "rows": 364,
+          "exec_ms_median": 27.8
+        },
+        "visit_occurrence": {
+          "rows": 182,
+          "exec_ms_median": 54.7
+        },
+        "condition_occurrence": {
+          "rows": 182,
+          "exec_ms_median": 90.8
+        },
+        "procedure_occurrence": {
+          "rows": 182,
+          "exec_ms_median": 73.5
+        },
+        "drug_exposure": {
+          "rows": 546,
+          "exec_ms_median": 114.3
+        },
+        "device_exposure": {
+          "rows": 0,
+          "exec_ms_median": 5.4
+        },
+        "measurement": {
+          "rows": 182,
+          "exec_ms_median": 74.8
+        },
+        "observation": {
+          "rows": 182,
+          "exec_ms_median": 74.2
+        },
+        "death": {
+          "rows": 182,
+          "exec_ms_median": 8.8
+        }
+      },
+      "exploded_vs_reduced": {
+        "condition_occurrence": {
+          "source_view": "condition_occurrence_source",
+          "rows_exploded": 364,
+          "rows_reduced": 182
+        },
+        "procedure_occurrence": {
+          "source_view": "procedure_occurrence_source",
+          "rows_exploded": 182,
+          "rows_reduced": 182
+        },
+        "measurement": {
+          "source_view": "measurement_source",
+          "rows_exploded": 182,
+          "rows_reduced": 182
+        },
+        "observation": {
+          "source_view": "observation_source",
+          "rows_exploded": 182,
+          "rows_reduced": 182
+        }
+      }
     }
   },
-  "meta": {
-    "vd_generation_ms_13_views": 213.7
+  "reduction_cost": {
+    "table": "condition_occurrence",
+    "method": "same Query with and without its reduction: the no-reduction variant reads the exploded `keyed` CTE instead of `winner`; 10,000 synthetic Condition events per row of the table, reduced result is always 10,000 rows (one per event)",
+    "runs": [
+      {
+        "codings_per_event": 1,
+        "fan_out": 1.0,
+        "exploded_rows": 10000,
+        "exploded_ms": 2165.2,
+        "reduced_rows": 10000,
+        "reduced_ms": 2138.4,
+        "overhead_ms": -26.8,
+        "overhead_pct": -1.2
+      },
+      {
+        "codings_per_event": 5,
+        "fan_out": 5.0,
+        "exploded_rows": 50000,
+        "exploded_ms": 2210.1,
+        "reduced_rows": 10000,
+        "reduced_ms": 2266.4,
+        "overhead_ms": 56.3,
+        "overhead_pct": 2.5
+      },
+      {
+        "codings_per_event": 20,
+        "fan_out": 20.0,
+        "exploded_rows": 200000,
+        "exploded_ms": 2712.0,
+        "reduced_rows": 10000,
+        "reduced_ms": 2743.3,
+        "overhead_ms": 31.3,
+        "overhead_pct": 1.2
+      }
+    ]
+  },
+  "explain_182x": {
+    "condition_occurrence_reduced_ms": 91.6,
+    "condition_occurrence_exploded_ms": 91.7,
+    "note": "single EXPLAIN ANALYZE capture per variant at the 182x rung; a prior capture of the same pair read 87.4 / 89.8 ms, so treat the difference as noise. The profile JSONs carry the SQL text (results/omop-demo/profiles/, gitignored)."
   }
 }

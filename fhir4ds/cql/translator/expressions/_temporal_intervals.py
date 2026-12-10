@@ -822,6 +822,12 @@ class IntervalMixin:
                     return False
                 if isinstance(source_expr, ListExpression):
                     return True
+                # WP-42 / WP-44: an element-list set operation source
+                # (`from ({1, 2} union {2, 3}) N`) is a list source too.
+                from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+                if _is_element_list_set_op(source_expr, self.context.definition_meta):
+                    return True
                 if isinstance(source_expr, Identifier):
                     ast_defs = getattr(self.context, "_definition_cql_asts", {})
                     ast_def = ast_defs.get(source_expr.name)

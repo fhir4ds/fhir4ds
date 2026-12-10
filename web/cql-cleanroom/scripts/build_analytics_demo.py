@@ -202,7 +202,7 @@ def _note(document: dict[str, Any]) -> str:
         f"`{omop.CROSSWALK_RESOURCE_ID}`): the codes in these 206 resources are translated by\n"
         f"{source['endpoint']}\n"
         f"({source['operation']}, release {source['release']}), and the\n"
-        f"{len(omop.FHIR_VOCABULARY_ANCHORS)} FHIR-vocabulary anchors (gender, encounter class, condition\n"
+        f"{len(omop.fhir_vocabulary_anchors())} FHIR-vocabulary anchors (gender, encounter class, condition\n"
         "category) are added because no Athena source-code map can express them — so every concept-id\n"
         "column answers. There is NO dataset ConceptMap node and none is needed: the map is derived from\n"
         "the codes this data carries, and a ConceptMap the data carries is dropped, never read.\n"
@@ -212,7 +212,7 @@ def _note(document: dict[str, Any]) -> str:
         "A table with no rows on THIS data says why in the results area (e.g. this dataset holds no\n"
         "`DeviceUsage` resource, so `device_exposure` is empty).\n\n"
         "The Views carry no vocabulary: `source_code`/`source_system` are each resource's FIRST coding, and\n"
-        "every `vocabulary_id` and `*_type_concept_id` is the Query's own.\n\n"
+        "the type concepts, the priority and the reduction to one row per event are the Queries' own.\n\n"
         "## Views\n\n"
         + "".join(f"- `{label}`\n" for label in views)
         + "\n## Queries\n\n"

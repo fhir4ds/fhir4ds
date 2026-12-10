@@ -294,12 +294,59 @@ def _lookup(context: Any, root: str, path: str, current_type: Optional[str]) -> 
     return (element_type, False) if element_type is not None else (None, False)
 
 
+def _single_element_retrieve_type(chain_root: Any) -> Optional[str]:
+    """The resource type a chain starts from when its root selects ONE element of a retrieve.
+
+    ``First([Patient]).name.family``: ``First`` of a list of Patient is one Patient (CQL 1.5
+    §10.1 First returns ``T``), so the navigation starts at a Patient. The same for ``Last``,
+    the indexer and ``singleton from``. WP-24 second half: without this the chain's root was
+    not a FHIR type name and the whole navigation stayed untyped.
+    """
+    from ..parser.ast_nodes import (
+        FirstExpression, FunctionRef, IndexerExpression, LastExpression, MethodInvocation,
+        Retrieve, SingletonExpression,
+    )
+
+    _FIRST_LAST = {"first", "last", "singletonfrom", "singleton from", "single"}
+    source: Any = None
+    if isinstance(chain_root, (FirstExpression, LastExpression, IndexerExpression, SingletonExpression)):
+        source = getattr(chain_root, "source", None)
+    elif isinstance(chain_root, FunctionRef) and str(chain_root.name or "").lower() in _FIRST_LAST:
+        # `First(X)` parses as a function call, not a FirstExpression.
+        arguments = list(getattr(chain_root, "arguments", None) or [])
+        source = arguments[0] if len(arguments) == 1 else None
+    elif (
+        isinstance(chain_root, MethodInvocation)
+        and str(getattr(chain_root, "name", "") or "").lower() in _FIRST_LAST
+        and not getattr(chain_root, "arguments", None)
+    ):
+        # `X.first()` parses as a method invocation on the source.
+        source = getattr(chain_root, "source", None)
+    if isinstance(source, Retrieve):
+        resource_type = str(getattr(source, "type", "") or "").split(".")[-1]
+        return resource_type or None
+    return None
+
+
 def _navigation_type(context: Any, node: Property) -> Optional[CqlType]:
     """Type of a property chain rooted at a FHIR-typed name (``E.period.start``)."""
     root, parts = property_chain_parts(node)
-    if not root or not parts:
-        return None
-    root_type = _root_type(context, root)
+    root_type: Optional[NamedType] = None
+    if root:
+        root_type = _root_type(context, root)
+    else:
+        # The chain's root is not a name (`First([Patient]).name.family`), so the helper
+        # above returns no parts either: collect them, and type the root as ONE element of
+        # the retrieve it selects from (WP-24 second half).
+        chain_root = node
+        parts = []
+        while isinstance(chain_root, Property):
+            parts.append(chain_root.path)
+            chain_root = chain_root.source
+        parts.reverse()
+        resource = _single_element_retrieve_type(chain_root)
+        if resource is not None and TypeModel(context).is_fhir_type(resource):
+            root_type = NamedType(resource, "FHIR")
     if root_type is None:
         return None
     root_name = _base_type(context, root_type.name)

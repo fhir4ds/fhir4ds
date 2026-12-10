@@ -457,6 +457,163 @@ def _promote_fhirpath_text_list(node):
     return node
 
 
+_SET_OPERATOR_SPELLINGS = frozenset({"union", "|", "intersect", "except"})
+
+
+def _is_list_valued_operand(operand: Any, definition_meta: Any, _depth: int = 0) -> bool:
+    """True when ``operand`` of a set operation is an element LIST in CQL.
+
+    A list literal, ``null``, a nested element-list set operation, or a reference to a
+    definition that stores a list value and holds no resource (``DefinitionMeta``).
+    """
+    from ...parser.ast_nodes import (
+        BinaryExpression as _BinOp,
+        Identifier as _Identifier,
+        ListExpression as _ListExpr,
+        Literal as _Literal,
+    )
+
+    if isinstance(operand, _ListExpr):
+        return True
+    if isinstance(operand, _Literal) and operand.value is None:
+        return True
+    if isinstance(operand, _BinOp) and _depth < 8:
+        if str(getattr(operand, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
+            return False
+        return all(
+            _is_list_valued_operand(side, definition_meta, _depth + 1)
+            for side in (getattr(operand, "left", None), getattr(operand, "right", None))
+        )
+    if isinstance(operand, _Identifier):
+        meta = (definition_meta or {}).get(operand.name)
+        return bool(
+            meta is not None
+            and getattr(meta, "stores_list_value", False)
+            and not getattr(meta, "has_resource", False)
+        )
+    return False
+
+
+def is_element_list_set_operation(source_ast: Any, definition_meta: Any = None) -> bool:
+    """True when a set operation iterates ELEMENTS because every operand is a list VALUE
+    (``{1, 2} union {2, 3}``, ``"Givens" union "Prefixes"``).
+
+    The one source-kind rule for this shape (WP-42 / WP-45): the query lowering's source hook,
+    the alias resolution and the union lowering all ask this, instead of each recognising a
+    different SQL spelling of the same list. A set operation over RETRIEVES or resource
+    defines is a row-level operation and answers False here. ``definition_meta`` is the
+    translator's ``{name: DefinitionMeta}`` mapping (None when no definition is referenced).
+    """
+    from ...parser.ast_nodes import BinaryExpression as _BinOp
+
+    if not isinstance(source_ast, _BinOp):
+        return False
+    if str(getattr(source_ast, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
+        return False
+    return all(
+        _is_list_valued_operand(side, definition_meta)
+        for side in (getattr(source_ast, "left", None), getattr(source_ast, "right", None))
+    )
+
+
+def names_library_definition(context: Any, name: str) -> bool:
+    """True when ``name`` names a definition (or parameter-free statement) of the library.
+
+    Used by the REV-009 rule: a QUOTED identifier names a library-level definition, so the
+    answer must not depend on whether a same-named query alias happens to be in scope.
+    """
+    if not name:
+        return False
+    if name in (getattr(context, "promoted_definitions", None) or ()):
+        return True
+    if name in (getattr(context, "expression_definitions", None) or {}):
+        return True
+    if name in (getattr(context, "_definition_cql_asts", None) or {}):
+        return True
+    get_definition = getattr(context, "get_definition", None)
+    return bool(get_definition is not None and get_definition(name) is not None)
+
+
+def identifier_binds_a_query_alias(context: Any, ident: Any) -> bool:
+    """True when *ident* is bound by a lexical QUERY ALIAS in scope.
+
+    REV-009 (CQL 1.5.3 §Queries / §Lexical): a **double-quoted** identifier names a
+    library-level definition — query aliases are unquoted and shadow only the unquoted
+    spelling of their own name. So ``define "Obs": [Observation]`` beside an alias
+    ``Obs`` leaves ``"Obs"`` pointing at the define, while the unquoted ``Obs`` keeps
+    the lexical binding the QA-D08-002 aggregate-accumulator fix relies on.
+    """
+    name = getattr(ident, "name", None)
+    if not name:
+        return False
+    if getattr(ident, "quoted", False) and names_library_definition(context, name):
+        return False
+    is_alias = getattr(context, "is_alias", None)
+    return bool(is_alias is not None and is_alias(name))
+
+
+def alias_is_bound_to_elements(context: Any, name: str) -> bool:
+    """True when query alias ``name`` is bound to each ELEMENT of its source.
+
+    The element-source registrations bind an alias to ONE column: a list LITERAL source
+    (`from {1, 2, 3} N`), an element-list set operation, or the FHIR4-96 element marker
+    (the alias registered as its own SQL identifier). Such an alias has no ``patient_id``
+    and is not a row: a sort key naming it is the element column (WP-47), and patient
+    correlation through it must fall back to the enclosing patient alias (WP-41/WP-43).
+    A rows source (a retrieve, a resource define) answers False.
+    """
+    from ...parser.ast_nodes import ListExpression as _ListExpr
+
+    if not name or not getattr(context, "is_alias", lambda _n: False)(name):
+        return False
+    source_ast = (getattr(context, "_alias_source_asts", None) or {}).get(name)
+    if isinstance(source_ast, _ListExpr) or is_element_list_set_operation(
+        source_ast, getattr(context, "definition_meta", None)
+    ):
+        return True
+    symbol = context.lookup_symbol(name)
+    if symbol is None:
+        return False
+    registered = getattr(symbol, "ast_expr", None)
+    if getattr(registered, "name", None) and not getattr(registered, "parts", None):
+        if registered.name == getattr(symbol, "table_alias", None):
+            return True  # the FHIR4-96 element marker
+    # An alias bound to no table and no CTE is a lambda's element parameter (the
+    # per-element list path, `from Patient.name.given N`), never a row.
+    return not getattr(symbol, "table_alias", None) and not getattr(symbol, "cte_name", None)
+
+
+def _element_iteration_select(node) -> str | None:
+    """The element alias when *node* is the wrap a query's clauses are applied to a LIST through.
+
+    ``SELECT <expr> FROM (SELECT unnest(<list>) AS <alias>) AS _list [WHERE …] [ORDER BY …]`` — built by the
+    list-literal hook and by the where-apply site for a source that is still a bare list VALUE (WP-42). Such a
+    select iterates the ELEMENTS of one list; it is not a patient-keyed row source, so a consumer that partitions
+    by ``patient_id`` or reads a ``resource`` column must take the list back (``_coerce_query_rows_to_list``)
+    instead. Returns None for every other shape.
+    """
+    select = node.query if isinstance(node, SQLSubquery) else node
+    if not isinstance(select, SQLSelect):
+        return None
+    frm = select.from_clause
+    if not isinstance(frm, SQLAlias) or frm.alias != "_list":
+        return None
+    inner = frm.expr
+    if not isinstance(inner, SQLSubquery) or not isinstance(inner.query, SQLSelect):
+        return None
+    columns = inner.query.columns
+    if len(columns) != 1 or not isinstance(columns[0], SQLAlias):
+        return None
+    column = columns[0]
+    if not isinstance(column.expr, SQLFunctionCall) or column.expr.name != "unnest":
+        return None
+    # ONE projected column: the element itself, or the query's `return` expression over it
+    # (`SELECT N + 10 FROM (SELECT unnest(<list>) AS N) AS _list WHERE …`).
+    if len(select.columns) != 1:
+        return None
+    return column.alias
+
+
 def _is_list_returning_sql(node) -> bool:
     """Return True if *node* is an SQL expression that returns a list/array.
 
@@ -1161,7 +1318,28 @@ JSON_LIST_SOURCE_FUNCS = frozenset(
 _JSON_LIST_SOURCE_FUNCS = JSON_LIST_SOURCE_FUNCS
 
 
-def _coerce_json_list_source(node):
+def _expand_point_element_sql_type(point_type):
+    """The SQL element type of the JSON array ``expand()`` produces.
+
+    CQL 1.5 §19.10: ``expand(argument Interval<T>, per Quantity) List<T>``. The
+    list travels as a JSON array, so a numeric point type must be parsed back as
+    a NUMBER or a typed needle never equals its text form; Date/DateTime/Time
+    and Quantity keep their JSON text (that IS the transport their consumers
+    decode). ``None`` means "not statically known" — the caller then decides
+    from the data at run time.
+    """
+    bare = str(point_type or "").strip()
+    if bare.startswith("Interval<") and bare.endswith(">"):
+        bare = bare[len("Interval<"):-1]
+    bare = bare.split(".")[-1].strip()
+    if bare in ("Integer", "Long", "Decimal"):
+        return "DOUBLE"
+    if bare in ("Date", "DateTime", "Time", "Quantity", "String", "Boolean"):
+        return "VARCHAR"
+    return None
+
+
+def _coerce_json_list_source(node, element_type=None):
     """Rewrite a JSON-array-string list function call to a native DuckDB list.
 
     ``collapse_intervals``/``collapse_intervals_per``/``expand*`` return a JSON
@@ -1171,15 +1349,74 @@ def _coerce_json_list_source(node):
     HISTORIAN JSON-list doctrine (``_JSON_LIST_FUNCS`` in ``_functions.py``,
     the LIST_EXTRACT wrap in ``_lists.py``) to the list equality/membership
     lowering sites (D3 EXPLORER 2026-11-17).
-    """
-    from ...translator.types import SQLFunctionCall, SQLLiteral
 
-    if (
-        isinstance(node, SQLFunctionCall)
-        and node.name in _JSON_LIST_SOURCE_FUNCS
+    QA-D03-002/003/004 (v0.0.29): this is the ONE place every list consumer
+    must route a JSON-array source through. Half of them did
+    (``in``/``contains``/``includes``/the list equalities) while
+    ``Take``/``Skip``/``Tail``/``Length``/the indexer/``Distinct``/the
+    aggregates/``union`` did not, so those character-sliced the text
+    (``Take(expand …, 1)`` -> ``'['``) or binder-failed.
+
+    The ELEMENT type matters as much as the coercion: ``expand`` of an
+    Integer interval is ``List<Integer>`` (CQL 1.5 §19.10 ``Expand`` returns
+    ``List<T>``), but a ``["VARCHAR"]`` cast turns 1 into ``'1'`` and a typed
+    needle never equals it (``1 in expand Interval[1, 2] per 1`` was FALSE).
+    The expand lowering annotates its call with the point type it expanded
+    (``json_list_element_type``); anything still unknown decides from the
+    first element's JSON type at run time.
+    """
+    from ...translator.types import (
+        SQLBinaryOp,
+        SQLCase,
+        SQLFunctionCall,
+        SQLLiteral,
+        SQLRaw,
+    )
+
+    if not (
+        isinstance(node, SQLFunctionCall) and node.name in _JSON_LIST_SOURCE_FUNCS
     ):
+        # Idempotent by construction: only the UDF names above are wrapped, so
+        # an already-coerced `from_json(<udf>, ...)` source falls through
+        # unchanged (a second wrap would not bind).
+        return node
+
+    target = element_type or getattr(node, "json_list_element_type", None)
+    if target:
         return SQLFunctionCall(
-            name="from_json",
-            args=[node, SQLLiteral(value='["VARCHAR"]')],
+            name="from_json", args=[node, SQLLiteral(value=f'["{target}"]')]
         )
-    return node
+    if node.name in ("collapse_intervals", "collapse_intervals_per"):
+        # Collapse yields INTERVALS (JSON objects); their text is the transport.
+        return SQLFunctionCall(
+            name="from_json", args=[node, SQLLiteral(value='["VARCHAR"]')]
+        )
+    # Dynamic point type: a numeric expansion compares numerically, a temporal
+    # one keeps its ISO text.
+    numeric_first = SQLBinaryOp(
+        operator="IN",
+        left=SQLFunctionCall(
+            name="json_type",
+            args=[
+                SQLFunctionCall(
+                    name="json_extract", args=[node, SQLLiteral(value="$[0]")]
+                )
+            ],
+        ),
+        right=SQLRaw(
+            raw_sql=(
+                "('UBIGINT', 'BIGINT', 'HUGEINT', 'DOUBLE', "
+                "'SIGNED', 'INTEGER')"
+            )
+        ),
+    )
+    return SQLFunctionCall(
+        name="from_json",
+        args=[
+            node,
+            SQLCase(
+                when_clauses=[(numeric_first, SQLLiteral(value='["DOUBLE"]'))],
+                else_clause=SQLLiteral(value='["VARCHAR"]'),
+            ),
+        ],
+    )

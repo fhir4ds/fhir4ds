@@ -94,7 +94,9 @@ class TestPerson:
         rows = _run(conn, "person-source-view")
         # No person_id: the integer key belongs to the SQLQuery, and the
         # source id is the only identity the reshape needs to carry.
-        assert rows == [("p1", "1974", "12", "25", "1974-12-25", "male")]
+        # v0.0.29 QA-D05-004: the birth date parts are CDM INTEGERs (`.toInteger()`),
+        # not the VARCHAR substrings they used to be.
+        assert rows == [("p1", 1974, 12, 25, "1974-12-25", "male")]
 
 
 class TestVisitOccurrence:
@@ -147,6 +149,13 @@ class TestConditionOccurrence:
             "category": [{"coding": [{"system": CONDCAT, "code": "encounter-diagnosis"}]}]}
 
     def test_coding_precedence_snomed_over_icd10(self, conn):
+        """SNOMED wins over ICD-10-CM for the SAME resource — because its coding RESOLVES.
+
+        The rule is the Query's (§2.1.3: a coding whose ``(system, code)`` is absent from the map must
+        not win over one that is there; the concept map is what decides, and only the Query can see
+        it). The View emits one row per coding and nothing else. See
+        ``test_coding_explosion.py::test_one_row_per_event_prefers_the_coding_that_resolves``.
+        """
         conn.execute("INSERT INTO __vd_src VALUES (?)", [json.dumps(self.COND)])
         _stage_maps(conn, [
             (SCT, "38341003", "313217"),

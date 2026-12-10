@@ -504,9 +504,20 @@ static std::pair<bool, std::string> FastPathLookup(const char *json_data, idx_t 
 
 	for (size_t seg_idx = seg_start; seg_idx < segments.size(); seg_idx++) {
 		const auto &seg = segments[seg_idx];
-		// FHIRPath auto-flattens arrays: descend into first element if current is an array
+		// FHIRPath auto-flattens arrays: descend into first element if current is an array.
+		// QA-D01-001: null elements are dropped by the evaluator, so the fast path skips
+		// them here as well (an array of `[null, {...}]` still descends into `{...}`).
 		if (current && yyjson_is_arr(current)) {
-			current = yyjson_arr_get_first(current);
+			yyjson_val *first = nullptr;
+			size_t arr_idx, arr_max;
+			yyjson_val *elem;
+			yyjson_arr_foreach(current, arr_idx, arr_max, elem) {
+				if (!yyjson_is_null(elem)) {
+					first = elem;
+					break;
+				}
+			}
+			current = first;
 		}
 		if (!current || !yyjson_is_obj(current)) {
 			yyjson_doc_free(doc);
@@ -537,7 +548,23 @@ static std::pair<bool, std::string> FastPathLookup(const char *json_data, idx_t 
 		} else if (yyjson_is_bool(current)) {
 			result = std::make_pair(true, std::string(yyjson_get_bool(current) ? "true" : "false"));
 		} else if (yyjson_is_arr(current)) {
-			yyjson_val *first = yyjson_arr_get_first(current);
+			// QA-D01-001 (v0.0.29): JSON-null array elements are DROPPED by the
+			// full evaluator (`AddFlattenedJsonValue`), so the fast path must
+			// skip them too. Serializing `yyjson_arr_get_first()` unconditionally
+			// made `fhirpath_text` answer the string "null" for
+			// `{name:[{given:[null,"b"]}]}` while `fhirpath()`/`fhirpath_json()`
+			// on the same expression answered ["b"], and fabricated a non-null
+			// "null" where the collection is EMPTY (all-null array). Mirrors the
+			// `yyjson_is_null(current)` guard on the scalar branch below.
+			yyjson_val *first = nullptr;
+			size_t idx, max;
+			yyjson_val *elem;
+			yyjson_arr_foreach(current, idx, max, elem) {
+				if (!yyjson_is_null(elem)) {
+					first = elem;
+					break;
+				}
+			}
 			if (first && yyjson_is_str(first)) {
 				result = std::make_pair(true, std::string(yyjson_get_str(first)));
 			} else if (first) {

@@ -503,6 +503,12 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             stmt.name for stmt in library.statements if isinstance(stmt, Definition)
         }
 
+        # WP-52: reject a cycle in the definition graph BEFORE anything follows it.
+        # Type inference, the promotion scans and the lowering all walk definition ->
+        # referenced definition; on a cycle the inference exhausts the Python stack
+        # (RecursionError) or the lowering emits a CTE that references itself.
+        self._check_definition_cycles(library)
+
         # Perform global definition promotion scan to identify shared definitions
         self._scan_for_promoted_definitions(library)
 
@@ -927,6 +933,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         self._context._definition_names = {
             stmt.name for stmt in library.statements if isinstance(stmt, Definition)
         }
+
+        # WP-52 / QA-D08-001 (v0.0.29): the cyclic-definition guard belongs on BOTH
+        # translation entry points. It was wired into `translate_library` only, so the
+        # POPULATION path — what `evaluate_measure` and the DQM pipeline use — let a
+        # cycle through: DuckDB answered `Catalog Error: Table with name B does not
+        # exist!` (no CQL names, no mention of a circular reference), and a two-line
+        # cyclic library raised the misleading "exceeds maximum nesting depth".
+        self._check_definition_cycles(library)
 
         # Pre-register all definition ASTs for forward-reference shape inference.
         for stmt in library.statements:
@@ -2260,9 +2274,21 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 if isinstance(_o, _DefIdentifier3):
                     _om = self._context.definition_meta.get(_o.name)
                     if _om is not None and not getattr(_om, "has_resource", False):
-                        return bool(
+                        if (
                             getattr(_om, "stores_list_value", False)
                             or _om.shape == _ContextRowShape.PATIENT_MULTI_VALUE
+                        ):
+                            return True
+                        # WP-49: a reference to a SCALAR define (a single-valued
+                        # navigation, `define "Gen": Patient.gender`) is promoted to a
+                        # one-element list by `union` (CQL 1.5.3 Appendix B, Union: list
+                        # promotion), so the result is an element list exactly as when the
+                        # navigation is spelled inline.
+                        _ot = str(getattr(_om, "cql_type", "") or "")
+                        return not (
+                            _ot.startswith("List<")
+                            or _ot.startswith("Interval<")
+                            or _ot in ("", "Any")
                         )
                 return False
             _uexpr = definition.expression
@@ -2391,6 +2417,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 cql_type = _single_element_type
                 shape = _ScalarNavRowShape.PATIENT_SCALAR
 
+
             # FHIR4-75: a define whose body is a list cast to a list type —
             # `({} as List<String>)`, `(null as List<String>)` — IS a stored
             # list; the cast only names the element type. The body alone
@@ -2479,13 +2506,29 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     result = _coerce_query_rows_to_list(result)
                 from .expressions._utils import _promote_fhirpath_text_list
                 from ..translator.context import RowShape as _RowShape
-                result = _promote_fhirpath_text_list(result)
-                cql_type = (
-                    f"List<{_navigation_element_type}>"
-                    if _navigation_element_type
-                    else "List<Any>"
+                # WP-49: a SINGLE-VALUED navigation (`Patient.gender`) reaches this
+                # branch too, although it holds a scalar in CQL (the path is 0..1 in the
+                # FHIR schema). It keeps its scalar extraction (no list promotion, not a
+                # stored list) and is typed with the element's CQL type, so it answers
+                # exactly like the inline spelling at every operand position and a define
+                # built on it (`if P.active then "Gen" else 'none'`) is not `Any` — which
+                # the materialisation reads as a RESOURCE type.
+                _scalar_nav_type = (
+                    None
+                    if (_definition_is_query_list or _navigation_element_type)
+                    else self._navigation_scalar_cql_type(definition.expression)
                 )
-                _definition_stores_list_value = True
+                if _scalar_nav_type is not None:
+                    cql_type = _scalar_nav_type
+                    shape = _RowShape.PATIENT_SCALAR
+                else:
+                    result = _promote_fhirpath_text_list(result)
+                    cql_type = (
+                        f"List<{_navigation_element_type}>"
+                        if _navigation_element_type
+                        else "List<Any>"
+                    )
+                    _definition_stores_list_value = True
                 # The CTE stores ONE row per patient whose value column holds
                 # the full element list — the same physical shape as a static
                 # list-literal define. Marking it PATIENT_SCALAR is what makes
@@ -2534,7 +2577,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             })
             value_column = "resource" if has_resource else "value"
             if shape in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN) and cql_type not in _CQL_PRIMITIVE_TYPES:
-                if not cql_type.startswith("List<") and not cql_type.startswith("Interval<"):
+                if not cql_type.startswith(("List<", "Interval<", "Choice<")):
+                    # `Choice<...>` (WP-24) is a scalar whose element type is a choice,
+                    # not a resource.
                     value_column = "resource"
                     has_resource = True
 
@@ -2691,6 +2736,108 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         expr_translator = ExpressionTranslator(context)
         return expr_translator.translate(expr)
+
+    def _check_definition_cycles(self, library) -> None:
+        """Raise ``TranslationError`` when a definition references itself through other
+        definitions, naming the path (``"A" → "B" → "A"``).
+
+        An edge is an ``Identifier`` that names a definition of this library. A query
+        alias shadows a definition of the same name inside its query (``({1}) X return X``
+        refers to the alias), so identifiers bound by an enclosing query are not edges.
+        """
+        from dataclasses import fields, is_dataclass
+        from ..parser.ast_nodes import Identifier, LetClause, Query, QuerySource, Retrieve
+
+        definitions = [stmt for stmt in library.statements if isinstance(stmt, Definition)]
+        by_name = {stmt.name for stmt in definitions}
+        # QA-D08-003 (v0.0.29): a parameter DEFAULT is an expression that is inlined at
+        # every reference to the parameter, so a cycle closed through one is a real cycle
+        # (`parameter P Integer default "A"` + `define "A": P + 1` emitted a CTE that
+        # referenced itself and DuckDB answered `Circular reference to CTE "A"`). Parameter
+        # names are graph nodes; a parameter with no default has no outgoing edge.
+        parameter_defaults = {
+            param.name: param.default
+            for param in (getattr(library, "parameters", None) or [])
+            if getattr(param, "name", None)
+        }
+        by_name |= set(parameter_defaults)
+
+        def _aliases(query: Query) -> set:
+            sources = query.source if isinstance(query.source, list) else [query.source]
+            names = {src.alias for src in sources if isinstance(src, QuerySource) and src.alias}
+            for let in getattr(query, "let_clauses", None) or []:
+                if isinstance(let, LetClause) and let.alias:
+                    names.add(let.alias)
+            for clause in list(getattr(query, "with_clauses", None) or []) + list(
+                getattr(query, "relationships", None) or []
+            ):
+                if getattr(clause, "alias", None):
+                    names.add(clause.alias)
+            # QA-D08-002 (v0.0.29): the aggregate clause's ACCUMULATOR is a lexical
+            # binding too — CQL 1.5.3 §Queries nests it inside the library's scope, so
+            # `aggregate Result starting 0: Result + X` reads the accumulator, never a
+            # define named `Result`. Without it the graph fabricated an edge from the
+            # fold to that define and REJECTED the spec-valid
+            # `define "Result": "S"` + `define "S": (…) X aggregate Result …`.
+            aggregate = getattr(query, "aggregate", None)
+            aggregate_name = getattr(aggregate, "identifier", None) if aggregate else None
+            if aggregate_name:
+                names.add(aggregate_name)
+            return names
+
+        def _references(node: object, bound: frozenset, out: list) -> None:
+            if isinstance(node, Identifier):
+                if node.name in by_name and node.name not in bound:
+                    out.append(node.name)
+                return
+            if isinstance(node, Query):
+                bound = bound | _aliases(node)
+            if isinstance(node, Retrieve):
+                # `[Condition: "Diabetes"]`: the terminology operand names a value set or
+                # code, never a definition, even when a definition has the same name.
+                return
+            if isinstance(node, (list, tuple)):
+                for item in node:
+                    _references(item, bound, out)
+                return
+            if not is_dataclass(node):
+                return
+            for field in fields(node):
+                _references(getattr(node, field.name), bound, out)
+
+        graph = {}
+        for stmt in definitions:
+            refs = []
+            _references(stmt.expression, frozenset(), refs)
+            graph[stmt.name] = refs
+        for name, default_expr in parameter_defaults.items():
+            refs = []
+            if default_expr is not None:
+                _references(default_expr, frozenset(), refs)
+            graph.setdefault(name, []).extend(refs)
+        for name in by_name:
+            graph.setdefault(name, [])
+
+        state = {}  # 1 = on the current path, 2 = done
+        path = []
+
+        def _visit(name: str) -> None:
+            if state.get(name) == 1:
+                cycle = path[path.index(name):] + [name]
+                raise TranslationError(
+                    "Circular definition reference detected: " + " → ".join(f'"{n}"' for n in cycle)
+                )
+            if state.get(name) == 2:
+                return
+            state[name] = 1
+            path.append(name)
+            for ref in graph[name]:
+                _visit(ref)
+            path.pop()
+            state[name] = 2
+
+        for name in graph:
+            _visit(name)
 
     def _scan_for_promoted_definitions(self, library: Library) -> None:
         """
@@ -4002,6 +4149,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # every context this translator creates inherits the policy so
         # included libraries translate with the same semantics.
         self._context.cql_version = getattr(self, "_cql_version", DEFAULT_CQL_VERSION)
+
+        # FHIR4-116: the data models THIS library declares, by local name (`using X`
+        # declares X; `using a.b.X called Z` declares Z). A model-qualified retrieve
+        # is resolved against its model only, and a model the library does not
+        # declare is a translation error (CQL 1.5.3 Developer's Guide 3.2).
+        self._context.declared_models = frozenset(
+            using.alias or using.model.rsplit(".", 1)[-1] for using in library.using
+        )
 
         # CQL 2.0 model definitions (trial-use, chunk CQL20-E): register
         # `define type` / `define context ... of type ...` /

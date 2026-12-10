@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import copy
 import logging
 import re as _re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
@@ -87,7 +88,9 @@ from ...translator.expressions._utils import (
     _coerce_query_rows_to_list,
     _coerce_json_list_source,
     _row_element_column,
+    _element_iteration_select,
     _is_list_returning_sql,
+    _list_element_sql_type,
     _list_has_order_by,
     _contains_sql_subquery,
     _ensure_scalar_body,
@@ -102,6 +105,39 @@ if TYPE_CHECKING:
     from ...translator.context import SQLTranslationContext
 
 logger = logging.getLogger(__name__)
+
+
+def _list_element_cast_type(cql_type: object) -> Optional[str]:
+    """The scalar DuckDB type of a declared ``List<T>`` element, or ``None``.
+
+    QA-D03-001: a query-valued define (``define Ints: [Observation] O return
+    O.valueInteger``) is typed ``List<Integer>`` — the inference layer knows
+    that — but its element travels through ``fhirpath_text`` (VARCHAR). The
+    per-patient list built by the list-operator path must therefore CAST each
+    element back to the declared type, or a typed needle never equals a member
+    (``10 in "Ints"`` FALSE while ``'10' in "Ints"`` TRUE).
+
+    Element types the translator transports as JSON TEXT (Quantity,
+    Interval<T>, Concept, Any, tuples, and String, whose text IS the
+    representation) keep VARCHAR: ``_list_element_sql_type`` answers
+    ``VARCHAR[]`` for them and no cast is emitted. Reuses that table so the
+    two answers cannot drift.
+    """
+    text = str(cql_type or "").strip()
+    if not (text.startswith("List<") and text.endswith(">")):
+        return None
+    array_type = _list_element_sql_type(text[len("List<"):-1])
+    if not array_type.endswith("[]"):
+        return None
+    return array_type[: -len("[]")] or None
+
+
+def _declared_list_type(result: SQLExpression, meta: object) -> SQLExpression:
+    """Carry a define's declared ``List<T>`` type onto *result*. QA-D03-001."""
+    declared = str(getattr(meta, "cql_type", "") or "").strip()
+    if declared.startswith("List<") and declared != "List<Any>":
+        result.result_type = declared
+    return result
 
 from ...translator.fhirpath_builder import (
     build_coding_exists_expr,
@@ -123,6 +159,23 @@ _BUILTIN_AGE_METHOD_OPERATORS: dict[str, str] = {
         for unit in ("years", "months", "weeks", "days", "hours", "minutes", "seconds")
     },
 }
+
+
+def _mirror_sort_direction(direction_text: str) -> str:
+    """The mirror of one ORDER BY key: reverse the direction AND re-derive the null ordering.
+
+    The CQL sort emits ``ASC NULLS LAST`` / ``DESC NULLS FIRST`` (design doc §9.4), so the
+    reverse of a sort is the opposite direction with the null ordering that direction calls
+    for. Rewriting the direction WORD alone is not a mirror: DuckDB's ``default_null_order``
+    is ``NULLS LAST`` for BOTH directions, so ``ORDER BY N DESC`` reads ``[3, 1, null]`` where
+    the CQL tail of ``sort by N asc`` (``[1, 3, null]``) is the null — ``Last(from {1, null, 3}
+    N sort by N asc)`` answered 3 instead of null. The ROW_NUMBER First/Last path below has
+    always done it this way; this is the element-list path's copy of that rule.
+    """
+    text = str(direction_text).strip().upper()
+    reversed_direction = "ASC" if text.startswith("DESC") else "DESC"
+    nulls_order = "NULLS FIRST" if reversed_direction == "DESC" else "NULLS LAST"
+    return f"{reversed_direction} {nulls_order}"
 
 
 def _stored_list_define_is_a_list(meta: Any, body_ast: Any) -> bool:
@@ -310,7 +363,7 @@ class ListsMixin:
                                 break
                     if row_alias and _carries_pid:
                         from ._query import _patient_correlated_where
-                        outer = self.context.patient_alias or "_pt"
+                        outer = self._correlation_patient_alias(include_resource_alias=False)
                         inner_select.where = _patient_correlated_where(
                             inner_select.where, row_alias, outer
                         )
@@ -332,8 +385,38 @@ class ListsMixin:
             if _multi_row is not None:
                 elements.append(_multi_row)
                 continue
-            elements.append(self.translate(source or element, boolean_context=False))
+            element_ast = source or element
+            element_sql = None
+            if isinstance(element_ast, Property) and self._navigation_is_multi_valued(
+                element_ast
+            ):
+                # WP-54: a list selector does not flatten. A multi-valued navigation
+                # element (`{Patient.name.given}`) is ONE element that is a list, exactly
+                # as a reference to a stored-list define is. Translated for a scalar it
+                # is the first value only, so `First({Patient.name.given})` answered the
+                # first name, `Last` the same, and `exists` False for a patient with no
+                # names. Promoted to the list it is (CQL-18), the selector nests — the
+                # official fixture `Flatten({{1,2}, {3,4}})` only makes sense if it does.
+                # A single-valued navigation stays a scalar element.
+                element_sql = _promote_fhirpath_text_list(
+                    self.translate(element_ast, usage=ExprUsage.LIST)
+                )
+            if element_sql is None:
+                element_sql = self.translate(element_ast, boolean_context=False)
+            elements.append(element_sql)
         return SQLArray(elements=elements)
+
+    def _navigation_is_multi_valued(self, navigation: Property) -> bool:
+        """Whether the FHIR schema gives this navigation MORE THAN ONE element.
+
+        Decided by the schema (``argument_type`` is the one typing authority), never by the
+        lowered SQL: a navigation's scalar and list spellings look the same at the SQL level
+        until it is promoted.
+        """
+        from ...translator.argument_types import argument_type
+        from ...translator.overload import ListType
+
+        return isinstance(argument_type(self.context, navigation), ListType)
 
     def _validate_list_selector_common_type(self, lst: ListExpression) -> None:
         """CQL-18 EXPLORER QA-005: list selector elements must share a common
@@ -931,9 +1014,7 @@ class ListsMixin:
             _rows_def_cte = self._definition_resource_cte_name(expr.source.name)
         if _rows_def_cte is not None:
             _outer_pid = (
-                self.context.resource_alias
-                or self.context.patient_alias
-                or "_pt"
+                self._correlation_patient_alias()
             )
             source = SQLSubquery(query=SQLSelect(
                 columns=[
@@ -975,6 +1056,64 @@ class ListsMixin:
                 _fused_projection = self._filtered_navigation_list(expr)
                 if _fused_projection is not None:
                     return _fused_projection
+            # The built-in `first()` / `last()` take ONE operand (Appendix B
+            # `First(source List<T>)`). With arguments, the call is a library's OWN
+            # `first(n)` when one is declared — then the inliner path further down
+            # handles it and must get its chance — and otherwise invalid CQL:
+            # dropping the arguments (as the redirect below used to) turned
+            # `(...).first(1)` into `First(...)`.
+            _library_first = False
+            if (
+                _method_lower in {"first", "last"}
+                and expr.arguments
+                and self.context.function_inliner is not None
+            ):
+                _library_first = (
+                    self.context.function_inliner.expand_function(
+                        _method_lower, expr.source, expr.arguments
+                    )
+                    is not None
+                )
+            if _method_lower in {"first", "last"} and expr.arguments and not _library_first:
+                raise TranslationError(
+                    f"'{_method_lower}' takes no arguments besides the collection it is called "
+                    f"on (got {len(expr.arguments)}): {_method_lower}({', '.join('@this' for _ in expr.arguments)}). "
+                    "First and Last are declared with a single List<T> operand."
+                )
+            if _library_first:
+                # REV-002: the inliner CAN expand a library-defined `first`/`last`, so the
+                # LIBRARY's body is the answer. Answering it here keeps the built-in dispatch
+                # below unreachable for this call — that dispatch returns
+                # `list_extract(<receiver>, 1)` with the ARGUMENTS DROPPED, so a library's
+                # own `first(n)` was silently replaced by the built-in (`{5, 6, 7}.first(2)`
+                # answered 5, the built-in's first element, instead of the library's answer).
+                # The inliner is consulted through the same expansion the generic path at the
+                # end of this method uses, including its library scope.
+                _expanded_first = self.context.function_inliner.expand_function(
+                    _method_lower, expr.source, expr.arguments
+                )
+                if _expanded_first is not None:
+                    with self.context.inlined_library(
+                        self._library_of_function(_method_lower)
+                    ):
+                        return self.translate(_expanded_first)
+            if (
+                _fused is None
+                and not _library_first
+                and _method_lower in {"first", "last"}
+                and isinstance(expr.source, Query)
+            ):
+                # WP-44: a QUERY receiver (`(from … N where … return N).first()`) IS the function form
+                # `First(from …)` (CQL 1.5: `X.f()` is `f(X)`). Translated as a LIST the query is a bare
+                # select, and `list_extract(<select>, 1)` made DuckDB read a SCALAR subquery: a binder
+                # error for an Integer result and, for a String result, the VARCHAR overload — the first
+                # CHARACTER of one arbitrary row. One implementation of First/Last over a query.
+                return self.translate(
+                    FunctionRef(
+                        name="First" if _method_lower == "first" else "Last", arguments=[expr.source]
+                    ),
+                    boolean_context=boolean_context,
+                )
             source = _fused if _fused is not None else self.translate(expr.source, usage=source_usage)
         args = [self.translate(arg, boolean_context=False) for arg in expr.arguments]
 
@@ -1015,11 +1154,15 @@ class ListsMixin:
             )
 
         # Handle common method invocations
-        if method.lower() == "first":
+        # REV-002: these two branches answer the BUILT-IN First/Last, so they must be
+        # unreachable once `_library_first` is set (a library-defined `first`/`last` is
+        # answered above by inlining its body). The guard is explicit so a future edit
+        # cannot reintroduce the silent substitution.
+        if method.lower() == "first" and not _library_first:
             # DuckDB uses list_extract with 1-based indexing
             return SQLFunctionCall(name="list_extract", args=[source, SQLLiteral(value=1)])
 
-        if method.lower() == "last":
+        if method.lower() == "last" and not _library_first:
             # DuckDB uses list_extract with -1 for last element
             return SQLFunctionCall(name="list_extract", args=[source, SQLLiteral(value=-1)])
 
@@ -1213,7 +1356,9 @@ class ListsMixin:
                 method, expr.source, expr.arguments
             )
             if expanded_cql is not None:
-                return self.translate(expanded_cql)
+                # FHIR4-116: the body is translated in ITS library's scope.
+                with self.context.inlined_library(self._library_of_function(method)):
+                    return self.translate(expanded_cql)
 
         # CQL 1.5 section 22.21: `AgeInYears()` and `AgeInYearsAt(asOf)` are
         # the age of the PATIENT IN CONTEXT, so their method spelling
@@ -1471,15 +1616,7 @@ class ListsMixin:
         # fhirpath, or fhirpath_text), convert it to a DuckDB list before calling
         # LIST_EXTRACT.  These UDFs return JSON array text which DuckDB cannot
         # index directly — it must first be parsed into a native list type.
-        _json_string_funcs = {
-            'json_extract_string', 'json_extract',
-            # JSON-returning interval list functions (CQL-15 EXPLORER QA-001):
-            # collapse_intervals/collapse_intervals_per/expand return JSON
-            # array text (VARCHAR); LIST_EXTRACT over the raw string does
-            # character extraction. Parse to a DuckDB list first, mirroring
-            # the First/Last handling in _lists (JSON list funcs doctrine).
-            'collapse_intervals', 'collapse_intervals_per', 'expand',
-        }
+        _json_string_funcs = {'json_extract_string', 'json_extract'}
         if isinstance(source, SQLFunctionCall) and source.name in _json_string_funcs:
             source = SQLFunctionCall(
                 name="from_json",
@@ -1499,6 +1636,11 @@ class ListsMixin:
             source = SQLFunctionCall(name='fhirpath', args=source.args)
         # fhirpath/fhirpath_json already return arrays — no conversion needed
 
+        # QA-D03-003: an expand/collapse JSON-array source is VARCHAR text and
+        # `LIST_EXTRACT` over it answered the first CHARACTER ('['). ONE
+        # coercion for the whole family (JSON list funcs doctrine, CQL-15).
+        source = _coerce_json_list_source(source)
+
         return SQLFunctionCall(name="LIST_EXTRACT", args=[source, adjusted_index])
 
     def _translate_skip_expression(self, node: SkipExpression, boolean_context: bool = False) -> SQLExpression:
@@ -1512,6 +1654,9 @@ class ListsMixin:
         # to scalar fhirpath_text (first-node truncation); Skip must see the
         # full element list (CQL 1.5 §10.23).
         source = _promote_fhirpath_text_list(source)
+        # QA-D03-003: a JSON-array source (expand/collapse) is TEXT, so Skip
+        # counted characters. Parse it like every other list consumer does.
+        source = _coerce_json_list_source(source)
         # CQL-19 EXPLORER QA-002: retrieve-shaped sources (bare retrieves,
         # resource-define aliases, retrieve unions, query returns) lower
         # rows-shaped and must be materialized into the element list.
@@ -1532,6 +1677,9 @@ class ListsMixin:
         # full list projection — Take over VARCHAR character-slices the first
         # node ('P') instead of taking the first ELEMENT (CQL 1.5 §10.24).
         source = _promote_fhirpath_text_list(source)
+        # QA-D03-003: `Take(expand …, 1)` sliced the JSON text and answered
+        # '[' — a JSON-array source must be parsed to a list first.
+        source = _coerce_json_list_source(source)
         # CQL-19 EXPLORER QA-002: retrieve-shaped sources lower rows-shaped
         # and must be materialized into the element list.
         _full_list = self._list_operator_full_list_source(node.source)
@@ -1641,7 +1789,7 @@ class ListsMixin:
             _cql_type = str(getattr(meta, "cql_type", "") or "")
             if _cql_type.startswith("List<") and _cql_type.endswith(">"):
                 _distinct_elems = {_cql_type[len("List<"):-1]}
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias()
             # Build: list_distinct((SELECT COALESCE(LIST(cte.col), []) FROM cte WHERE cte.patient_id = outer.patient_id))
             # Wrap the SELECT in SQLSubquery inside SQLFunctionCall so the CTE builder
             # does not unwrap it (it only unwraps top-level SQLSubquery → SQLSelect).
@@ -1706,6 +1854,9 @@ class ListsMixin:
         # lower to scalar fhirpath_text; promote to the full list projection
         # so Distinct sees every element (and LIST() aggregation is not needed).
         source = _promote_fhirpath_text_list(source)
+        # QA-D03-004: a JSON-array source is VARCHAR text; `Distinct` over it
+        # raised UNNEST()/array_length binder errors. Parse it once, here.
+        source = _coerce_json_list_source(source)
         if _is_list_returning_sql(source):
             return SQLFunctionCall(name='"Distinct"', args=[source])
         # WP-31: a retrieve-shaped source is materialised PER PATIENT by the
@@ -1760,9 +1911,61 @@ class ListsMixin:
         """
         from ...translator.types import SQLWindowFunction, SQLAlias, SQLSubquery
 
+        # WP-44: `First(from Q sort by …)` arrives as the parser's TRANSPARENT wrapper (FHIR4-115,
+        # `_is_transparent_query_wrapper`): every clause — the `sort` included — is Q's and the wrapper
+        # has none, so the ORDER BY below fell back to the resource id and the sort was dropped
+        # without a word (`First(from [Observation] O sort by O.valueInteger desc …)` answered the
+        # first row by id). The wrapper's value IS Q's value.
+        _wrapped = self._transparent_wrapper_inner_query(query)
+        if isinstance(_wrapped, Query):
+            query = _wrapped
+
         # Translate the source query to get the base SELECT
         # We need to wrap it with ROW_NUMBER window function
         source_sql = self.translate(query, boolean_context=False)
+
+        # WP-42: a query whose source is a list VALUE (a set operation of lists) is iterated by its
+        # where-apply site as `SELECT <alias> FROM (SELECT unnest(<list>) AS <alias>) AS _list WHERE …`
+        # (`_element_iteration_select`). That select is the list again — filtered — not a patient-keyed
+        # row source: take the element from the LIST. The window below partitions by `patient_id` and
+        # orders by a `resource` column, neither of which exists there (`Referenced table "_list" not
+        # found`); before the where-site iterated the source, the `where` was simply lost.
+        if _element_iteration_select(source_sql) is not None:
+            # A sorted source: the query's own `sort by` is this select's ORDER BY, so the
+            # first (or last) element by the CQL sort is its first row — keep the order for
+            # First, reverse every key for Last, and take one row. This deliberately does
+            # NOT go through `list()`: DuckDB's `list()` aggregate does not in general keep
+            # its input's ORDER BY once the input is large and is aggregated in parallel
+            # (measured by code review: 150k elements -> a wrong, run-dependent answer).
+            # Nor may it re-sort the built list: a `list_sort` fallback that used to sit
+            # here sorted the SERIALIZED element text and answered '-1' where -3 was right
+            # for `First(from {1, 2, 3} N return Tuple { s: N * -1 } sort by s).s`.
+            _ordered_select = (
+                source_sql.query if isinstance(source_sql, SQLSubquery) else source_sql
+            )
+            if query.sort and isinstance(_ordered_select, SQLSelect) and _ordered_select.order_by:
+                ordered = copy.copy(_ordered_select)
+                if direction != "ASC":
+                    # every key mirrored: the last row by the CQL sort is the first row by
+                    # the reversed sort. Reversing the DIRECTION is not enough — the mirror
+                    # of `ASC NULLS LAST` is `DESC NULLS FIRST`, and DuckDB's
+                    # `default_null_order` is NULLS LAST for BOTH directions, so
+                    # `ORDER BY N DESC` alone reads [3, 1, null] where the CQL tail of
+                    # `sort by N asc` is the null (`Last(from {1, null, 3} N sort by N asc)`
+                    # answered 3). Re-derive the null ordering from the reversed direction,
+                    # exactly as the ROW_NUMBER path below does.
+                    ordered.order_by = [
+                        (key, _mirror_sort_direction(d))
+                        for key, d in _ordered_select.order_by
+                    ]
+                ordered.limit = 1
+                return SQLSubquery(query=ordered)
+            # An unsorted source: the list's own (unspecified) order.
+            list_expr = _coerce_query_rows_to_list(source_sql)
+            return SQLFunctionCall(
+                name="list_extract",
+                args=[list_expr, SQLLiteral(value=1 if direction == "ASC" else -1)],
+            )
 
         # Extract computed columns from the translated source.
         # If the inner query has a return clause, these will be the computed
@@ -3044,16 +3247,32 @@ class ListsMixin:
         per-patient LIST here. Returns None when the operand keeps the
         existing (literal / stored-list / dynamic-property) paths.
         """
-        def _patient_list(from_expr, col: str = "resource") -> SQLExpression:
-            _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        def _patient_list(
+            from_expr, col: str = "resource", cast_to: Optional[str] = None
+        ) -> SQLExpression:
+            """The per-patient element list of *from_expr*.
+
+            QA-D03-001: ``cast_to`` is the ELEMENT's SQL type when the define
+            declares one. An element-rows define transports each element through
+            ``fhirpath_text`` (VARCHAR), so the aggregated list is a ``VARCHAR[]``
+            and a typed CQL needle never equals its members by value
+            (``10 in "Ints"`` was FALSE while ``'10' in "Ints"`` was TRUE).
+            ``TRY_CAST`` per row keeps an unrepresentable element NULL instead
+            of failing the whole list.
+            """
+            _outer_pid = self._correlation_patient_alias()
+            _element: SQLExpression = SQLQualifiedIdentifier(
+                parts=["_lst_src", col]
+            )
+            if cast_to and cast_to != "VARCHAR":
+                _element = SQLCast(
+                    expression=_element, target_type=cast_to, try_cast=True
+                )
             return SQLFunctionCall(
                 name="COALESCE",
                 args=[
                     SQLSubquery(query=SQLSelect(
-                        columns=[SQLFunctionCall(
-                            name="list",
-                            args=[SQLQualifiedIdentifier(parts=["_lst_src", col])],
-                        )],
+                        columns=[SQLFunctionCall(name="list", args=[_element])],
                         from_clause=SQLAlias(expr=from_expr, alias="_lst_src"),
                         where=SQLBinaryOp(
                             operator="=",
@@ -3108,6 +3327,7 @@ class ListsMixin:
                 # Element-rows value CTE: LIST()-aggregate the value column
                 # rows per patient.
                 _col = meta.value_column or "value"
+                _element_type = _list_element_cast_type(meta.cql_type)
                 # FHIR4-92: when the define's own body reads no CTE its rows
                 # are patient-independent, so build the list from the BODY —
                 # a scan of the define's rows CTE buys nothing there and costs
@@ -3118,10 +3338,17 @@ class ListsMixin:
                 # what carries the per-patient correlation.
                 _body_list = self._inline_element_rows_define_list(node.name)
                 if _body_list is not None:
-                    return _shared((node.name, _col), _body_list)
-                return _shared(
-                    (node.name, _col),
-                    _patient_list(SQLIdentifier(name=node.name, quoted=True), col=_col),
+                    return _declared_list_type(_shared((node.name, _col), _body_list), meta)
+                return _declared_list_type(
+                    _shared(
+                        (node.name, _col),
+                        _patient_list(
+                            SQLIdentifier(name=node.name, quoted=True),
+                            col=_col,
+                            cast_to=_element_type,
+                        ),
+                    ),
+                    meta,
                 )
 
         # Retrieve union (`Length([Observation] union [Condition])`) —
@@ -3690,7 +3917,7 @@ class ListsMixin:
         # sub.patient_id = <outer>.patient_id).
         from ...translator.placeholder import RetrievePlaceholder as _RetPl
         if isinstance(source, _RetPl):
-            outer_alias = self.context.patient_alias or "_pt"
+            outer_alias = self._correlation_patient_alias(include_resource_alias=False)
             if self.context.current_patient_id:
                 correlation_where = SQLBinaryOp(
                     operator="=",
@@ -3784,7 +4011,7 @@ class ListsMixin:
             # Always correlate on patient_id. During translate_library(),
             # patient_alias is None; fall back to "_pt" which gets fixed up
             # later by replace_qualified_alias in translator.py.
-            outer_alias = self.context.patient_alias or "_pt"
+            outer_alias = self._correlation_patient_alias(include_resource_alias=False)
             if self.context.current_patient_id:
                 correlation_where = SQLBinaryOp(
                     operator="=",

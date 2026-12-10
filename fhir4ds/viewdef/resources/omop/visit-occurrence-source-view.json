@@ -2,12 +2,6 @@
   "name": "visit_occurrence_source",
   "status": "draft",
   "resource": "Encounter",
-  "constant": [
-    {
-      "name": "ehr_type_concept",
-      "valueString": "32810"
-    }
-  ],
   "select": [
     {
       "column": [
@@ -18,7 +12,7 @@
         },
         {
           "name": "person_id",
-          "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(subject.reference.matches('^urn:uuid:.+$'), subject.reference.substring(9), iif(subject.reference.matches('^(https?://.*)?Patient/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), subject.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
@@ -40,11 +34,6 @@
           "name": "visit_end_datetime",
           "path": "period.end",
           "type": "dateTime"
-        },
-        {
-          "name": "visit_type_concept_id",
-          "path": "%ehr_type_concept",
-          "type": "string"
         },
         {
           "name": "visit_source_value",

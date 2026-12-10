@@ -16,7 +16,6 @@ The card also asks that the define spelling's SQL equal the inline spelling's; t
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -169,19 +168,18 @@ _GROUPS = {
 _THROUGH_THE_DEFINE = {"g": '"Gen"', "b": '"B"', "b2": '"B2"'}
 _THROUGH_THE_NAVIGATION = {"g": "Patient.gender", "b": "Patient.birthDate", "b2": "Patient.birthDate"}
 
-#: Templates whose two spellings both FAIL, for a reason of their own that this card does not touch:
-#: an aggregate body over a context navigation is rewritten against a row alias the recursion cannot see
-#: (`Referenced table "P" not found`), in the inline spelling as much as through the define.
-_BOTH_SPELLINGS_RAISE = {
-    "aggregate body": "BinderException",
-}
-#: The ONE template whose two spellings differ in SQL by a single token: the projected column is aliased
-#: `resource` through the define and `value` inline. The reference itself lowers identically; the alias is
-#: chosen from the DEFINE's declared type (`define Gen: Patient.gender` is still filed `List<Any>`), which
-#: is the definition-typing layer's to change, not this card's. Pinned so the difference cannot hide.
-_ALIAS_ONLY_DIFFERENCE = {"if result"}
-_COLUMN_ALIAS = re.compile(r"\) AS (?:resource|value) FROM ")
+#: No template has both spellings failing. "aggregate body"
+#: (`First([Patient] P aggregate R starting '': <navigation>)`) used to raise
+#: BinderException in BOTH spellings — an aggregate body over a context navigation was
+#: rewritten against a row alias the recursion could not see. WP-51 (WP-41/WP-43) gave the
+#: correlation one rule, so it now translates; the parity and SQL-equality referees below
+#: cover it like every other template.
 
+#: WP-23 pinned ONE template ("if result") whose spellings differed by a single token: the projected
+#: column was aliased `resource` through the define and `value` inline, because `define Gen:
+#: Patient.gender` was filed `List<Any>` and the define built on it was `Any` = a resource.
+#: WP-49 typed the single-valued navigation, so every template now lowers identically and no
+#: template is exempt from the SQL-equality referee.
 
 @contextmanager
 def _python_connection():
@@ -295,10 +293,6 @@ def test_the_define_spelling_answers_what_the_navigation_answers_inline(group) -
             define_answers, _, define_error = _run(con, through_define)
             inline_answers, _, inline_error = _run(con, through_navigation)
             context = f"[{engine}] {label}: {through_define!r} vs {through_navigation!r}"
-            if label in _BOTH_SPELLINGS_RAISE:
-                # parity here is that BOTH spellings fail the same way
-                assert define_error == inline_error == _BOTH_SPELLINGS_RAISE[label], context
-                continue
             assert define_error is None, f"{context}: the define spelling raised {define_error}"
             assert inline_error is None, f"{context}: the inline spelling raised {inline_error}"
             got, want = _answer(define_answers), _answer(inline_answers)
@@ -311,21 +305,11 @@ def test_the_define_spelling_lowers_as_the_navigation_lowers_inline(group) -> No
     templates = _templates(group)
     for engine, con in _engines():
         for label, template in templates:
-            if label in _BOTH_SPELLINGS_RAISE:
-                continue
             through_define, through_navigation = _spellings(template)
             _, define_sql, define_error = _run(con, through_define)
             _, inline_sql, inline_error = _run(con, through_navigation)
             context = f"[{engine}] {label}: {through_define!r} vs {through_navigation!r}"
             assert define_error is None and inline_error is None, context
-            if label in _ALIAS_ONLY_DIFFERENCE:
-                # the reference lowers identically; the projected column is named after the DEFINE's
-                # declared type, which this card does not change — pinned so the difference is seen
-                assert define_sql != inline_sql, f"{context}: the two spellings now lower identically"
-                assert _COLUMN_ALIAS.sub(") AS <column> FROM ", define_sql) == _COLUMN_ALIAS.sub(
-                    ") AS <column> FROM ", inline_sql
-                ), f"{context}:\n  define: {define_sql!r}\n  inline: {inline_sql!r}"
-                continue
             assert define_sql == inline_sql, f"{context}:\n  define: {define_sql!r}\n  inline: {inline_sql!r}"
 
 

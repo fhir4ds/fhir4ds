@@ -70,7 +70,10 @@ def test_concept_defaults_and_spot_values(con):
     cspot = expected["condition_occurrence"]["spot"]["condition_source_value->condition_concept_id"]
     cgot = [list(r) for r in con.execute(
         "SELECT condition_source_value, condition_concept_id FROM omop.condition_occurrence").fetchall()]
-    assert cgot == cspot  # SNOMED preferred: 38341003 -> 313217
+    # Intermediate state (BUGFIX-001): the View no longer prefers SNOMED, it takes the resource's
+    # FIRST coding — this Condition lists ICD-10-CM I10 first, and the demo map does not carry it, so
+    # the concept id is 0. BUGFIX-002 restores 38341003 -> 313217 through the Query's reduction.
+    assert cgot == cspot
     dspot = expected["drug_exposure"]["spot"]["src->drug_concept_id"]
     dgot = [list(r) for r in con.execute(
         "SELECT src, drug_concept_id FROM omop.drug_exposure ORDER BY src").fetchall()]

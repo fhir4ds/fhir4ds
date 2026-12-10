@@ -137,6 +137,26 @@ def unprocessable(
     return ServeError(422, [Issue(code=code, diagnostics=message, expression=tuple(expression or ()))])
 
 
+# QA-D08-004 (v0.0.29): FHIR R4 `OperationOutcome.issue.severity` is 1..1 with a
+# REQUIRED binding to http://hl7.org/fhir/issue-severity — a normative,
+# content-complete code system with exactly four codes:
+# fatal | error | warning | information. The capability layer's internal
+# vocabulary is ``error | warning | info``, so ``info`` is translated at this
+# boundary instead of being copied into the FHIR field.
+_SEVERITY_BY_DIAGNOSTIC = {
+    "fatal": "fatal",
+    "error": "error",
+    "warning": "warning",
+    "information": "information",
+    "info": "information",
+}
+
+
+def issue_severity(severity: str) -> str:
+    """Map a capability-layer severity onto the FHIR ``issue-severity`` value set."""
+    return _SEVERITY_BY_DIAGNOSTIC.get(str(severity).lower(), "information")
+
+
 def from_diagnostics(diagnostics: Sequence[Diagnostics]) -> ServeError:
     """Build a :class:`ServeError` from capability diagnostics.
 
@@ -157,7 +177,7 @@ def from_diagnostics(diagnostics: Sequence[Diagnostics]) -> ServeError:
             Issue(
                 code=ISSUE_CODE_BY_DIAGNOSTIC_CODE.get(item.code, "processing"),
                 diagnostics=item.message,
-                severity=item.severity,
+                severity=issue_severity(item.severity),
                 expression=tuple(
                     [item.location.library] if item.location and item.location.library else ()
                 ),

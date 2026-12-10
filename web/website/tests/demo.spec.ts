@@ -1,13 +1,22 @@
 import { test, expect } from "@playwright/test";
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+
+/**
+ * The version the homepage advertises — DERIVED from the source that renders it
+ * (v0.0.29 QA-D10-004: a spec must never spell a release version; hardcoding it
+ * makes the suite red by construction on every bump).
+ */
+const PRODUCT_VERSION = /PRODUCT_VERSION\s*=\s*['"]([0-9][0-9.]*)['"]/.exec(
+  readFileSync(join(process.cwd(), "src", "pages", "index.tsx"), "utf8"),
+)![1];
 
 test.describe("Landing page", () => {
   test("loads with correct hero subtitle and stats", async ({ page }) => {
     await page.goto(".");
     await expect(page).toHaveTitle(/FHIR for Data Science/);
     await expect(page.getByRole("heading", { level: 1, name: "FHIR for Data Science" })).toBeVisible();
-    await expect(page.getByText("v0.0.28")).toBeVisible();
+    await expect(page.getByText(`v${PRODUCT_VERSION}`)).toBeVisible();
 
     // Hero secondary line
     await expect(page.getByText("Production-Scale FHIR Analytics. Running Anywhere.")).toBeVisible();

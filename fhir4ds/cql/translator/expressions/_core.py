@@ -152,6 +152,12 @@ def _supplied_quantity_parts(value: Any) -> Optional[Tuple[Any, str]]:
 
 class CoreMixin:
     """Mixin providing literal, identifier, and basic conversion translations."""
+
+    def _library_of_function(self, function_name: str) -> Optional[str]:
+        """The include alias of the library that defines `function_name`, if unambiguous."""
+        inliner = getattr(self.context, "function_inliner", None)
+        return inliner.library_of(function_name) if inliner is not None else None
+
     @staticmethod
     def _bare_parameter_type_name(cql_type: Optional[str]) -> Optional[str]:
         """Return the bare CQL type name for parameter metadata."""
@@ -701,7 +707,7 @@ class CoreMixin:
                 )
             )
             if not has_table:
-                return self.context.patient_alias or "_pt"
+                return self._correlation_patient_alias(include_resource_alias=False)
         return ra or self.context.patient_alias or "_pt"
 
     def _build_promoted_definition_lookup(self, name: str, usage: ExprUsage) -> SQLExpression:
@@ -758,6 +764,39 @@ class CoreMixin:
             return SQLCast(expression=res, target_type="BOOLEAN")
         return res
 
+    def _alias_binds_an_element(self, name: str) -> bool:
+        from ._utils import alias_is_bound_to_elements
+
+        return alias_is_bound_to_elements(self.context, name)
+
+    def _correlation_patient_alias(self, *, include_resource_alias: bool = True) -> str:
+        """The alias whose ``patient_id`` correlates an inner lookup to the current row.
+
+        Normally the row alias in scope (``context.resource_alias``). An alias bound to
+        each ELEMENT of a list source (``from {1, 2, 3} N where ... exists ([Observation]
+        X where X.valueInteger = 20)``) has no ``patient_id``: the element belongs to the
+        patient through the query, so the correlation goes to the enclosing patient
+        (WP-41 / WP-43).
+        """
+        from ._utils import alias_is_bound_to_elements
+
+        candidates = (self.context.resource_alias, self.context.patient_alias)
+        if not include_resource_alias:
+            # Callers that must not trust a stale resource alias keep their old order.
+            candidates = candidates[1:]
+        for alias in candidates:
+            if not alias:
+                continue
+            binding = self.context.lookup_symbol(alias)
+            row_alias = getattr(binding, "patient_row_alias", None) if binding else None
+            if row_alias:
+                # WP-25: the alias names the ELEMENT of a flattened value projection;
+                # the row — and its patient_id — belongs to the recorded row alias.
+                return row_alias
+            if not alias_is_bound_to_elements(self.context, alias):
+                return alias
+        return "_pt"
+
     def _translate_identifier(self, ident: Identifier, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:
         """Translate a CQL identifier to SQL.
 
@@ -775,6 +814,19 @@ class CoreMixin:
 
         name = ident.name
 
+        # REV-009 (v0.0.29): a DOUBLE-QUOTED identifier names a library-level
+        # definition; query aliases are unquoted and shadow only the unquoted
+        # spelling of their own name (CQL 1.5.3 §Queries / §Lexical). One
+        # predicate decides it for every site below, so a quoted reference can
+        # never be captured by a same-named alias — `define "Obs": [Observation]`
+        # beside the alias `Obs` must leave `Count("Obs")` counting the DEFINE
+        # (it lowered to `COUNT(Obs.resource)` — the alias — a silent wrong
+        # answer). The UNQUOTED spelling still lets a lexical binding win, which
+        # is the QA-D08-002 aggregate-accumulator rule.
+        from ._utils import identifier_binds_a_query_alias as _binds_alias
+
+        alias_binding = _binds_alias(self.context, ident)
+
         # CQL-02 QA-004: statically-known clinical literal definitions (Code
         # selectors, Concept instances, ValueSet/CodeSystem references) are
         # library constants with no retrieve/query dependency. Inline them at
@@ -782,14 +834,14 @@ class CoreMixin:
         # against literal CTEs that have no patient_id column (Binder error
         # end-to-end). Must run before alias/promotion/CTE resolution so all
         # reference paths agree.
-        if not self.context.is_alias(name):
+        if not alias_binding:
             clinical_source = self._definition_source_ast(name)
             if clinical_source is not None and self._is_static_clinical_definition(clinical_source):
                 return self.translate(clinical_source, usage=usage)
 
         # CQL-03 QA-002: temporal literal defines are library constants too;
         # inline them for the same patient-correlated-CTE reason.
-        if not self.context.is_alias(name):
+        if not alias_binding:
             temporal_source = self._definition_source_ast(name)
             if temporal_source is not None and self._is_static_temporal_definition(temporal_source):
                 return self.translate(temporal_source, usage=usage)
@@ -797,7 +849,7 @@ class CoreMixin:
         # V22-QA-001: scalar literal defines (Integer/Decimal/String/
         # Boolean/null, incl. alias chains) are library constants; inline
         # them for the same patient-correlated-CTE reason.
-        if not self.context.is_alias(name):
+        if not alias_binding:
             scalar_source = self._definition_source_ast(name)
             if scalar_source is not None and self._is_static_scalar_literal_definition(scalar_source):
                 return self.translate(scalar_source, usage=usage)
@@ -815,7 +867,7 @@ class CoreMixin:
         # collection consumers that reach this method (`exists`, `distinct`, the
         # indexer) substitute the navigation themselves (`expressions/_lists.py`);
         # the other collection consumers resolve the define by its metadata.
-        if not self.context.is_alias(name):
+        if not alias_binding:
             scalar_navigation = self._as_scalar_navigation(ident)
             if scalar_navigation is not None:
                 return self.translate(scalar_navigation, usage=usage)
@@ -823,16 +875,35 @@ class CoreMixin:
         # Check if this definition is promoted to a global CTE for deduplication.
         # If so, we MUST return a subquery lookup instead of the full AST
         # to prevent combinatorial explosion.
-        if name in self.context.promoted_definitions:
+        #
+        # QA-D08-002 (v0.0.29): a name bound by a LEXICAL scope wins over a library
+        # definition of the same name — CQL 1.5.3 §Queries `aggregate <identifier>
+        # starting <init>: <expr>` introduces the accumulator as a scope nested
+        # inside the library's, so `aggregate Result starting 0: Result + X` must
+        # read the accumulator even when a define `Result` exists. The promotion
+        # lookup fired before the alias branch and replaced the accumulator with
+        # the define's CTE (a same-named define made the fold answer 102 instead of
+        # 6, and a `final_definition` shape bind-failed on `Referenced table "sub"`).
+        #
+        # REV-009: the lexical binding is the UNQUOTED spelling only. A quoted
+        # `"Result"` names the library definition even inside the fold body.
+        if name in self.context.promoted_definitions and not alias_binding:
             return self._build_promoted_definition_lookup(name, usage)
 
         # Check if this is a known alias with a stored SQL expression
-        if self.context.is_alias(name):
+        if alias_binding:
             symbol = self.context.lookup_symbol(name)
             table_alias = getattr(symbol, "table_alias", None) if symbol else None
             if table_alias and usage == ExprUsage.SCALAR:
                 source_ast = getattr(self.context, "_alias_source_asts", {}).get(name)
                 if isinstance(source_ast, ListExpression):
+                    return SQLIdentifier(name=table_alias)
+                # WP-42 / WP-45: an element-list set operation as the source
+                # (`from ({1, 2} union {2, 3}) N`, `from ("A" union "B") N`) binds the
+                # alias to each ELEMENT, exactly as a list literal does.
+                from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+                if _is_element_list_set_op(source_ast, self.context.definition_meta):
                     return SQLIdentifier(name=table_alias)
                 # FHIR4-128: a reference to a list-typed PARAMETER as a query
                 # source binds the alias to each ELEMENT, exactly as a list
@@ -959,6 +1030,14 @@ class CoreMixin:
 
         # Look up in symbol table
         symbol = self.context.lookup_symbol(name)
+        if (
+            symbol is not None
+            and symbol.symbol_type == "alias"
+            and not alias_binding
+        ):
+            # REV-009: an alias symbol is in scope but a QUOTED reference cannot
+            # bind it, so fall through to the library-definition lookup below.
+            symbol = None
         if symbol:
             if symbol.symbol_type == "parameter":
                 # CQL 2.0 include `bind` clause (FHIR-33126): the bound
@@ -1128,6 +1207,10 @@ class CoreMixin:
                 _row_alias = getattr(_binding, "patient_row_alias", None) if _binding is not None else None
                 if _row_alias:
                     outer_alias = _row_alias
+            if outer_alias and self._alias_binds_an_element(outer_alias):
+                # WP-41: an element alias has no patient; the element belongs to the
+                # patient through the enclosing query.
+                outer_alias = None
             if outer_alias:
                 outer_pid = SQLQualifiedIdentifier(parts=[outer_alias, "patient_id"])
             else:

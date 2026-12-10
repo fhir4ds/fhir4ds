@@ -538,7 +538,13 @@ describe("the shipped OMOP samples are valid v3 documents (Amendment 5, R12 + R2
       // and that the map Query sits immediately before the entry Query.
       const labels = doc.nodes.map((n) => n.label);
       expect(new Set(labels).size).toBe(labels.length);
-      expect(labels.slice(-2)).toEqual(["athena_concept_map", query]);
+      // The map Query precedes the entry Query, because it is one of its dependencies. It need not be
+      // ADJACENT: the generator orders nodes by dependency, and once the entry Query reads the map
+      // through its own `map` CTE the concept-map pair leads the document instead of trailing it.
+      const mapAt = labels.indexOf("athena_concept_map");
+      expect(mapAt, `${slug}: the map Query is missing`).toBeGreaterThanOrEqual(0);
+      expect(mapAt).toBeLessThan(labels.lastIndexOf(query));
+      expect(labels.at(-1)).toBe(query);
       let at = 0;
       for (const label of views) {
         const found = labels.indexOf(label, at);

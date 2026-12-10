@@ -25,10 +25,11 @@ into the same ``resources`` table every other resource lives in. There is no Par
 ``read_parquet``, no URL, no session table and no dataset ConceptMap supplement: the map is derived from
 the loaded resources, so a sample needs no ConceptMap of its own.
 
-The Views carry no vocabulary (owner, 2026-12-07): they are the Cleanroom generator's own
-(``omop.demo_view``) — ``source_code``/``source_system`` are each resource's FIRST coding — and the Query
-bodies are its own too (``omop.demo_query_sql``), so a ``*_type_concept_id`` is the Query's constant and
-the drug side reads a referenced ``Medication`` through the ``medication`` View.
+The mapping is the WHEEL's, verbatim (owner, 2026-12-09): every View node is
+``fhir4ds/viewdef/resources/omop/<stem>.json`` byte for byte and every Query body is the Library's SQL
+with only the node labels rewritten, so this app cannot demonstrate a mapping the package does not ship.
+The rig that used to rewrite them is gone with the divergence it existed for: the shipped Views carry
+no constant, explode their codings, and name the ``medication`` reference themselves.
 
 The concept-map Query BODY is not written here: it is
 ``web/cql-cleanroom/scripts/build_omop_example.py``'s ``conceptmap_query_sql``,
@@ -159,9 +160,10 @@ def _library_sql(name: str) -> tuple[str, str, str]:
 def _tables() -> dict[str, str]:
     """Every table the DEMO produces (the Cleanroom generator's own answer — one implementation).
 
-    That includes the two Views this example family writes itself: ``medication`` (a drug source may point
-    at a Medication instead of carrying its code) and ``concept_map`` (the resolved Athena crosswalk as a
-    ConceptMap resource), neither of which the wheel's manifest names.
+    That includes the ONE View this example family still writes itself: ``concept_map`` (the resolved
+    Athena crosswalk as a ConceptMap resource), which the wheel's manifest does not name. ``medication``
+    used to be here too; the wheel ships `medication-view.json` now (BUGFIX-003), so the demo reads the
+    package's own — ``SYNTHETIC_VIEWS`` in the Cleanroom generator is ``(CONCEPT_MAP_VIEW,)``.
     """
     manifest = json.loads((OMOP / "manifest.json").read_text(encoding="utf-8"))
     _refuse_what_has_no_node(manifest)
@@ -169,8 +171,8 @@ def _tables() -> dict[str, str]:
 
 
 def _view_json(stem: str) -> dict:
-    """The DEMO's ViewDefinition for a stem: the wheel's shape minus every vocabulary fact (see the
-    Cleanroom generator's docstring — the two apps ship the same Views or they ship different answers)."""
+    """The ViewDefinition for a stem: the wheel's own, VERBATIM (see the Cleanroom generator's docstring —
+    the two apps ship the same Views or they ship different answers), or the runtime map's."""
     return omop.demo_view(stem)
 
 
@@ -192,7 +194,7 @@ def _read_tables(sql: str, tables: dict[str, str], sample: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------------------------------
-# The concept map: pinned release, declaration and SQL — ALL of it from the Cleanroom's generator
+# The RUNTIME concept map: pinned release, declaration and SQL — all from the Cleanroom's generator
 # --------------------------------------------------------------------------------------------------
 
 
@@ -239,43 +241,9 @@ def _view_columns(select: list[dict], out: list[str]) -> list[str]:
     return out
 
 
-def _view_vocabulary_rule(view: dict[str, Any], column_name: str) -> list[tuple[str, str]]:
-    """The View's own vocabulary rule, as (system uri, vocabulary id) pairs in its order.
-
-    ``conceptmap-view.json`` names a system's vocabulary with a nested ``iif(source = '<uri>', '<id>', …)``
-    chain over its ``*_uri`` constants and falls back to the system itself. The generator re-reads that
-    chain (never a copy of it), so a change to the View's rule lands here on the next regeneration.
-    """
-    constants = {str(c["name"]): str(c["valueString"]) for c in view.get("constant") or []}
-    paths: list[str] = []
-
-    def walk(select: list[dict]) -> None:
-        for item in select:
-            for column in item.get("column") or []:
-                if column.get("name") == column_name:
-                    paths.append(str(column["path"]))
-            walk(item.get("select") or [])
-
-    walk(view["select"])
-    if len(paths) != 1:
-        raise SystemExit(f"build_omop_compose_samples: conceptmap-view.json must define {column_name!r} exactly once (found {len(paths)})")
-    rule: list[tuple[str, str]] = []
-    for constant, label in re.findall(r"iif\(source\s*=\s*%([A-Za-z][A-Za-z0-9_]*)\s*,\s*'([^']*)'", paths[0]):
-        if constant not in constants:
-            raise SystemExit(f"build_omop_compose_samples: {column_name} uses %{constant}, which the View does not declare")
-        rule.append((constants[constant], label))
-    if not rule:
-        raise SystemExit(f"build_omop_compose_samples: {column_name} is not the expected iif(source = %<uri>, '<id>', …) chain: {paths[0]}")
-    return rule
-
-
-def vocabulary_expression(view: dict[str, Any], descriptor_vocabularies: dict[str, str], server_system: str) -> str:
-    """``vocabulary_id`` over the server file: the View's own rule first, then the vocabularies the
-    server names for systems the View's rule does not know, else the system (the View's fallback)."""
-    rule = _view_vocabulary_rule(view, "vocabulary_id")
-    rule.extend((uri, label) for label, uri in sorted(descriptor_vocabularies.items()) if uri not in {known for known, _ in rule})
-    whens = "\n".join(f"    WHEN {server_system} = {_sql_literal(uri)} THEN {_sql_literal(label)}" for uri, label in rule)
-    return f"CASE\n{whens}\n    ELSE {server_system}\nEND"
+# No vocabulary naming lives here (review REV-006): the runtime map Query names no vocabulary any more,
+# and `_view_vocabulary_rule`/`vocabulary_expression` — which re-read the pre-BUGFIX-001 iif chain over
+# the View's `%*_uri` constants — are gone with it. The library's reducing Queries own the priority.
 
 
 def conceptmap_nodes(pin: dict[str, Any]) -> list[dict]:
@@ -304,15 +272,19 @@ def conceptmap_nodes(pin: dict[str, Any]) -> list[dict]:
     ]
 
 
-def build_sample(slug: str, table: str, library_file: str, pin: dict[str, Any]) -> tuple[dict, bytes]:
-    """The composition document for one sample: its View nodes, then its Query node (v3, ``compose: 3``)."""
+def build_sample(
+    slug: str, table: str, library_file: str, pin: dict[str, Any] | None = None
+) -> tuple[dict, bytes]:
+    """The composition document for one sample: its View nodes, then its Query node (v3, ``compose: 3``).
+
+    ``pin`` is the ConceptMap pin the Query's SQL is built from; ``None`` means "use the committed
+    pin". It USED to be overwritten unconditionally with ``load_pin()``, so the ``pin`` that
+    ``build_all`` threads in (and that ``--update-pin`` just wrote) was silently ignored.
+    """
     tables = _tables()
-    pin = load_pin()
+    if pin is None:
+        pin = load_pin()
     library_id, title, sql = _library_sql(library_file)
-    # The demo's own adjustments (a type concept the Views no longer carry, and the drug side's
-    # `medication` lookup) — the Cleanroom generator's ONE implementation, applied in the manifest's spelling
-    # so `_read_tables` below sees every table the shipped SQL reads.
-    sql = omop.demo_query_sql(table, sql)
     read = _read_tables(sql, tables, slug)
     nodes: list[dict] = []
     for read_table in read:

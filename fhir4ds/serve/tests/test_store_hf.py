@@ -19,7 +19,6 @@ import json
 import os
 import sys
 import types
-import urllib.request
 import uuid
 
 import pytest
@@ -169,7 +168,6 @@ def test_publish_100_observations_then_reput_one(tmp_path):
             publish_dir=str(tmp_path / "cache"),
             publish_backend="hf",
             publish_repository=REPO,
-            publisher="fhir4ds-serve",
             flush_autostart=False,
         )
     )
@@ -230,15 +228,13 @@ def test_publish_100_observations_then_reput_one(tmp_path):
     finally:
         con.close()
 
-    # The manifest is public: no auth, plain fetch.
-    manifest_url = f"https://huggingface.co/datasets/{REPO}/resolve/main/$bulk-publish"
-    with urllib.request.urlopen(manifest_url, timeout=60) as response:
-        manifest = json.loads(response.read().decode("utf-8"))
-    assert manifest["request"]["method"] == "GET"
-    assert any("resources/" in entry["url"] for entry in manifest["output"])
-
+    # The feed is public: no key, no token. The dataset itself carries no
+    # manifest (the live one is derived from the parts), so a client asks the
+    # server, and every output URL is that server's own per-type NDJSON route.
     live = client.get("/$bulk-publish").json()
-    assert live["output"] and all(
-        entry["url"].startswith(f"https://huggingface.co/datasets/{REPO}/resolve/main/")
-        for entry in live["output"]
+    assert live["output"], "the flushed types are advertised"
+    assert {entry["type"] for entry in live["output"]} >= {"Observation"}
+    assert all(
+        entry["url"].startswith("http://testserver/bulk-publish/") for entry in live["output"]
     )
+    assert "requiresAccessToken" not in live

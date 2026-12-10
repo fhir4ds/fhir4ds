@@ -24,17 +24,32 @@ def check_number_param(val):
     return data
 
 
+def _describe_operand(data) -> str:
+    """A readable rendering of an offending operand for a type-check message.
+
+    QA-D02-003: ``json.dumps`` raises ``TypeError`` for values that are not
+    JSON-serializable (``FP_Quantity``, temporal nodes, ``ResourceNode``), which
+    replaced the intended typed ``FHIRPathError`` with a raw ``TypeError`` —
+    the error class then no longer identified the function's contract. Fall back
+    to the value's own text so the check always raises its contract error.
+    """
+    try:
+        return json.dumps(data)
+    except (TypeError, ValueError):
+        return str(data)
+
+
 def check_boolean_param(val):
     data = util.get_data(val)
     if data is True or data is False:
         return data
-    raise FHIRPathError("Expected boolean, got: " + json.dumps(data))
+    raise FHIRPathError("Expected boolean, got: " + _describe_operand(data))
 
 
 def check_string_param(val):
     data = util.get_data(val)
     if not isinstance(data, str):
-        raise FHIRPathError("Expected string, got: " + json.dumps(data))
+        raise FHIRPathError("Expected string, got: " + _describe_operand(data))
     return data
 
 

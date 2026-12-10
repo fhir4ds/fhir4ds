@@ -33,6 +33,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 from ..duckdb.udf.system_resolver import SystemResolver
+from .endpoint import expansion_shape_error
 from .system_mappings import category_to_system_param
 from .errors import TerminologyCapabilityError
 from .types import CodeRef, SearchResult
@@ -201,6 +202,16 @@ class HTTPTerminologyEndpoint:
         # Breaker state — guarded by ``self._lock`` (FDD Step 4 / INV-A5).
         self._consecutive_failures: int = 0
         self._tripped_until: float = 0.0
+        # FHIR4-54 / v0.0.29 QA-D12-001: CUMULATIVE swallowed-failure counters,
+        # mirroring InProcessTerminologyEndpoint. The breaker's
+        # ``_consecutive_failures`` resets on success and therefore cannot answer
+        # "did this leg degrade?" — a partially failed HTTP auto-coding run used
+        # to report CLEAN (``degraded=None``) where the same corpus in-process
+        # reported ``degraded=True, endpoint_errors=1``. The reporting contract is
+        # duck-typed on ``degradation_report`` (piqi_autocoding), so an adapter
+        # without it is invisible to the report.
+        self._swallowed_failures: int = 0
+        self._first_swallowed_error: str = ""
         # ``threading.Lock`` (not RLock) — every acquisition is a single
         # critical section, no recursive entry needed. Stdlib only.
         self._lock = threading.Lock()
@@ -250,10 +261,22 @@ class HTTPTerminologyEndpoint:
             self._consecutive_failures = 0
             self._tripped_until = 0.0
 
-    def _on_call_failure(self) -> None:
-        """Increment failure counters and trip the breaker when threshold met."""
+    def _on_call_failure(self, reason: "BaseException | str | None" = None) -> None:
+        """Increment failure counters and trip the breaker when threshold met.
+
+        Every swallowed failure comes through here so the coordinates survive
+        into the caller's report (FHIR4-54, v0.0.29 QA-D12-001). ``reason`` is
+        recorded for the FIRST failure only — one representative cause is what
+        distinguishes "the whole leg was broken" from "a few codes missed".
+        """
         with self._lock:
             self._consecutive_failures += 1
+            self._swallowed_failures += 1
+            if reason is not None and not self._first_swallowed_error:
+                if isinstance(reason, BaseException):
+                    self._first_swallowed_error = f"{type(reason).__name__}: {reason}"
+                else:
+                    self._first_swallowed_error = str(reason)
             tripped = self._consecutive_failures >= self._breaker_threshold
             if tripped:
                 self._tripped_until = time.monotonic() + self._breaker_cooldown_seconds
@@ -266,6 +289,30 @@ class HTTPTerminologyEndpoint:
                 failure_count,
                 cooldown,
             )
+
+    # ------------------------------------------------------------------
+    # Degradation reporting (FHIR4-54 parity with the in-process adapter)
+    # ------------------------------------------------------------------
+
+    @property
+    def swallowed_failure_count(self) -> int:
+        """Cumulative backend-call failures swallowed since construction."""
+        with self._lock:
+            return int(self._swallowed_failures)
+
+    @property
+    def first_swallowed_error(self) -> str:
+        """Text of the first swallowed failure, or ``''`` when none."""
+        with self._lock:
+            return self._first_swallowed_error
+
+    def degradation_report(self) -> dict:
+        """Swallowed-failure coordinates for a caller's run report."""
+        with self._lock:
+            return {
+                "endpoint_errors": int(self._swallowed_failures),
+                "first_endpoint_error": self._first_swallowed_error or None,
+            }
 
     @staticmethod
     def _require_httpx():
@@ -478,6 +525,21 @@ class HTTPTerminologyEndpoint:
                     )
                 response.raise_for_status()
                 payload = response.json()
+            # QA-D12-003 (v0.0.29): a 200 whose body is not a ValueSet $expand
+            # result (None, a JSON list, a bare string, a ValueSet with no
+            # 'expansion', a non-array 'contains') is a BACKEND failure, not an
+            # empty expansion. It used to answer [] with no log line, no counter
+            # increment and a closed breaker — the AMUX-115 silently-empty
+            # membership mode one layer below the capability-refusal guard.
+            shape = expansion_shape_error(payload)
+            if shape is not None:
+                _logger.warning(
+                    "terminology $expand for %s returned an unusable body: %s",
+                    valueset_url,
+                    shape,
+                )
+                self._on_call_failure(f"expand body shape: {shape}")
+                return []
             result = self._contains_to_coderefs(self._parse_contains(payload))
             self._on_call_success()
             return result
@@ -489,8 +551,8 @@ class HTTPTerminologyEndpoint:
             # then returned [] silently — recreating the silent-under-match
             # degradation the AMUX-115 ruling exists to prevent.
             raise
-        except Exception:
-            self._on_call_failure()
+        except Exception as exc:
+            self._on_call_failure(exc)
             raise
 
     @staticmethod
@@ -568,6 +630,19 @@ class HTTPTerminologyEndpoint:
                     )
                 response.raise_for_status()
                 payload = response.json()
+            # QA-D12-003 (v0.0.29): the POSTed expansion must also be a
+            # ValueSet $expand result; a wrong-shaped 200 is a backend failure,
+            # not an empty expansion (same doctrine as expand()).
+            shape = expansion_shape_error(payload)
+            if shape is not None:
+                _logger.warning(
+                    "terminology $expand (intensional) for %s returned an "
+                    "unusable body: %s",
+                    value_set.get("url", "<intensional>"),
+                    shape,
+                )
+                self._on_call_failure(f"intensional expand body shape: {shape}")
+                return []
             result = self._contains_to_coderefs(self._parse_contains(payload))
             self._on_call_success()
             return result
@@ -575,8 +650,8 @@ class HTTPTerminologyEndpoint:
             # QA-D12H-002: capability refusals never count toward the
             # breaker (see expand()'s note for the full rationale).
             raise
-        except Exception:
-            self._on_call_failure()
+        except Exception as exc:
+            self._on_call_failure(exc)
             raise
 
     def search_text(
@@ -629,8 +704,8 @@ class HTTPTerminologyEndpoint:
             result = self._search_payload_to_results(payload, mode=mode)
             self._on_call_success()
             return result
-        except Exception:
-            self._on_call_failure()
+        except Exception as exc:
+            self._on_call_failure(exc)
             raise
 
     def search_batch(

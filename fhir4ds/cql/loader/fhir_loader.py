@@ -45,6 +45,59 @@ _CLOSED_CONNECTION_ERRORS: tuple = (
     (duckdb.ConnectionException,) if duckdb is not None else ()
 )
 
+# FHIR R4 references.html §2.3.0.2 publishes the literal-reference grammar:
+#   ((http|https)://([A-Za-z0-9\-\.\:\%\$\]*/)+)?
+#   (Patient|...)/[A-Za-z0-9\-\.]{1,64}(/_history/[A-Za-z0-9\-\.]{1,64})?
+# One type segment, one id, an optional version — NO empty segment, NO trailing
+# slash. These are the same anchored shapes `FileSystemSource._raw_fhir_patient_ref_sql`
+# matches, so the loader and the raw-JSON adapter attribute the same patient for
+# any document (v0.0.29 QA-D06-001: the loader's `split('/')` with empty segments
+# dropped attributed `Patient/p1/`, `/Patient/p1`, `Patient//p1` and even
+# `urn:uuid:`, and a list-form reference picked a DIFFERENT patient per mode).
+_PATIENT_REFERENCE_PATTERNS = (
+    re.compile(r"^Patient/([^/]+)$"),
+    re.compile(r"^Patient/([^/]+)/_history/[^/]+$"),
+    re.compile(r"^https?://.*/Patient/([^/]+)$"),
+    re.compile(r"^https?://.*/Patient/([^/]+)/_history/[^/]+$"),
+)
+_URN_UUID_REFERENCE = re.compile(r"^urn:uuid:(.+)$")
+
+
+def _decoded_lines(handle, path: Path):
+    """Yield a text handle's lines, attributing a decode failure to the file (QA-D06-002).
+
+    ``load_file`` wraps the same bytes as ``Invalid FHIR JSON in <path>``; a raw
+    ``UnicodeDecodeError`` out of ``load_ndjson`` named neither the file nor the
+    line, which is what an operator needs to find a Windows-1252 export.
+    """
+    try:
+        for line in handle:
+            yield line
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Invalid FHIR JSON in {path}: the file is not valid UTF-8 ({exc})"
+        ) from exc
+
+
+def _patient_id_from_reference(reference: str) -> Optional[str]:
+    """The Patient id a FHIR R4 reference names, or ``None`` when it names nobody.
+
+    Accepts only the well-formed shapes the R4 reference grammar allows: a
+    relative ``Patient/{id}``, an absolute URL ending ``/Patient/{id}``, either
+    with an optional ``/_history/{vid}`` (resolved to the current id), and a
+    bundle-local ``urn:uuid:{id}``. A trailing slash, an empty segment, a bare
+    id, a contained-resource fragment (``#id``) or a reference to another
+    resource type (``Group/{id}``) attributes nothing.
+    """
+    urn = _URN_UUID_REFERENCE.match(reference)
+    if urn:
+        return urn.group(1)
+    for pattern in _PATIENT_REFERENCE_PATTERNS:
+        match = pattern.match(reference)
+        if match:
+            return match.group(1)
+    return None
+
 
 def _translate_closed_connection(operation: str):
     """Re-raise a raw DuckDB closed-connection error as a namespaced one (INV-8).
@@ -336,9 +389,15 @@ class FHIRDataLoader:
           current id), or a bundle-local ``urn:uuid:`` reference whose
           target type is not expressed in the URL.
         - Returns None when the reference targets another resource type
-          (e.g. ``Group/{id}``, ``Location/{id}``) or is a bare id, so
-          non-patient subjects cannot fabricate phantom patient ids in
-          patient-context evaluation.
+          (e.g. ``Group/{id}``, ``Location/{id}``), is a bare id, or is not a
+          well-formed FHIR reference (a trailing slash, an empty segment, an
+          empty ``urn:uuid:``), so non-patient subjects cannot fabricate
+          phantom patient ids in patient-context evaluation.
+
+        The accepted shapes are exactly the R4 reference grammar, which
+        ``FileSystemSource._raw_fhir_patient_ref_sql`` also matches: one
+        document therefore attributes the SAME patient whichever ingestion
+        mode reads it (v0.0.29 QA-D06-001).
         """
         resource_type = resource.get("resourceType")
 
@@ -360,19 +419,9 @@ class FHIRDataLoader:
                 reference = ref_obj.get("reference")
                 if not reference or not isinstance(reference, str):
                     continue
-                if reference.startswith("urn:uuid:"):
-                    # Bundle-local references carry no target type in the URL.
-                    return reference[9:]  # len("urn:uuid:") == 9
-                if "/" not in reference:
-                    # Bare ids are not valid FHIR R4 references (which must
-                    # be Type/id, absolute, or a URN) and carry no target
-                    # type, so they cannot be safely attributed to a patient.
-                    continue
-                segments = [s for s in reference.split("/") if s]
-                if len(segments) >= 2 and segments[-2] == "_history":
-                    segments = segments[:-2]
-                if len(segments) >= 2 and segments[-2] == "Patient":
-                    return segments[-1]
+                patient_id = _patient_id_from_reference(reference)
+                if patient_id is not None:
+                    return patient_id
 
         return None
 
@@ -704,9 +753,19 @@ class FHIRDataLoader:
                 f"{sorted(_FHIR_BUNDLE_TYPES)}"
             )
 
-        entries = bundle.get("entry") or []
+        entries = bundle.get("entry")
+        if entries is None:
+            # `entry` is 0..*: absent (or an explicit JSON null) is a legal empty bundle.
+            entries = []
         if not isinstance(entries, list):
-            raise TypeError("Bundle.entry must be a list")
+            # QA-D06-003 (v0.0.29): this guard ran AFTER `entry or []`, so every FALSY
+            # non-list ({}, "", 0, false) collapsed to the empty list and loaded 0 rows
+            # silently while the truthy non-list raised. Validate the SHAPE first.
+            raise TypeError(
+                f"Bundle.entry must be a list (Bundle.entry is 0..*), got "
+                f"{type(entries).__name__}"
+            )
+
 
         resources = []
         for index, entry in enumerate(entries):
@@ -811,7 +870,8 @@ class FHIRDataLoader:
         # utf-8-sig tolerates a UTF-8 BOM (RFC 8259 §8.1 permits ignoring
         # it) on the first line of Windows-origin exports.
         with open(path, encoding="utf-8-sig") as f:
-            for line_num, line in enumerate(f, 1):
+            lines = _decoded_lines(f, path)
+            for line_num, line in enumerate(lines, 1):
                 line = line.strip()
                 if line:
                     try:

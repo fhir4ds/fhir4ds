@@ -16,7 +16,19 @@ from typing import Any
 
 import duckdb
 import numpy as np
-import pandas as pd
+
+try:
+    import pandas as pd
+except ImportError as exc:  # actionable: name the missing extra, not the module
+    # QA-D10-006 (v0.0.29): pandas is the `[measures]` extra, and this module
+    # is the first thing a measure caller imports. A bare
+    # ModuleNotFoundError: No module named 'pandas' left the reader to guess
+    # which extra to install — every sibling optional surface (serve, hapi,
+    # mongo) names its extra instead.
+    raise ImportError(
+        "fhir4ds.dqm requires the optional measures extra: "
+        "pip install 'fhir4ds-v2[measures]'"
+    ) from exc
 
 from .artifacts import ArtifactResolver, LibraryArtifact, create_artifact_resolver
 from .audit import AuditEngine
@@ -27,6 +39,12 @@ from .parser import MeasureParser
 from .types import AuditMode, AuditOrStrategy, AuditPersona, GroupMap, PopulationMap
 
 logger = logging.getLogger(__name__)
+
+
+# QA-D09-004 (v0.0.29): the label a valueless (null) stratum carries. FHIR states
+# value absence with the `dataAbsentReason` extension, code `unknown`; the text is
+# the same word so a reader sees one vocabulary, not a fabricated "null".
+_ABSENT_STRATUM_TEXT = "unknown"
 
 
 _TARGET_PATIENT_TABLE = "_fhir4ds_target_patients"
@@ -47,6 +65,13 @@ _POPULATION_SUMMARY_KEYS = (
     "numerator_exclusion",
     "numerator_final",
     "measure_population",
+    # QA-D04-001 (v0.0.29): the continuous-variable populations. The parser accepts them
+    # (MeasurePopulationType), so the summary must publish them — the invariant above is
+    # "computed then lost is impossible", and a declared population with no entry here would
+    # be exactly that.
+    "measure_population_exclusion",
+    "measure_observation",
+    "measure_population_observation",
 )
 
 _CQL_INCLUDE_RE = re.compile(
@@ -261,7 +286,8 @@ class MeasureEvaluator:
             dataframe=result_df,
             populations=populations,
             parameters=parameters or {},
-            measure_url=pop_map.cql_library_ref,
+            measure_url=pop_map.measure_canonical,
+            cql_library_url=pop_map.cql_library_ref,
             pop_map=pop_map,
         )
 
@@ -369,7 +395,7 @@ class MeasureEvaluator:
             pop_map=pop_map,
             populations=populations,
             parameters=parameters or {},
-            measure_url=pop_map.cql_library_ref,
+            measure_url=pop_map.measure_canonical,
             audit_mode=effective_mode,
             filter_to_ip=filter_to_ip,
             patient_scope=patient_scope,
@@ -452,6 +478,7 @@ class MeasureEvaluator:
             populations=compiled.populations,
             parameters=compiled.parameters,
             measure_url=compiled.measure_url,
+            cql_library_url=compiled.pop_map.cql_library_ref if compiled.pop_map else None,
             pop_map=compiled.pop_map,
         )
 
@@ -537,8 +564,14 @@ class MeasureEvaluator:
                         performance_rate, numer_final, denom_final,
                     )
                     performance_rate = max(0.0, min(1.0, performance_rate))
+                performance_rate = round(performance_rate, 4)
             else:
-                performance_rate = 0.0
+                # QA-D09-006 (v0.0.29): FHIR R4 `MeasureReport.group.measureScore` is
+                # "calculated ... based on the contents of the populations". An empty
+                # denominator leaves the proportion UNDEFINED — 0.0 is a claim that
+                # every eligible patient failed, which is indistinguishable from a
+                # genuine 0%. `None` means "not computed"; the report omits the score.
+                performance_rate = None
 
             # Use distinct patient count if patient_id column exists,
             # guarding against any residual row duplication from audit JOINs.
@@ -549,7 +582,7 @@ class MeasureEvaluator:
 
             summary = {
                 **counts,
-                "performance_rate": round(performance_rate, 4),
+                "performance_rate": performance_rate,
                 "total_patients": total,
             }
 
@@ -607,6 +640,16 @@ class MeasureEvaluator:
             & population_mask("denominator_exception")
         )
 
+        measure_population_mask = ip_mask & population_mask("measure_population")
+        # QA-D04-001 (v0.0.29): the continuous-variable measure population has its own exclusion
+        # and observation populations. The exclusion narrows the population (an excluded member is
+        # not a measure-population member); the observations are what that population is measured
+        # on, so they are counted over the members that remain.
+        measure_population_excl_mask = (
+            measure_population_mask & population_mask("measure_population_exclusion")
+        )
+        measure_population_final_mask = measure_population_mask & ~measure_population_excl_mask
+
         return {
             "initial_population": ip_mask,
             "denominator": denom_mask,
@@ -617,7 +660,15 @@ class MeasureEvaluator:
             "numerator": numer_mask,
             "numerator_exclusion": numer_excl_mask,
             "numerator_final": numer_mask & ~numer_excl_mask,
-            "measure_population": ip_mask & population_mask("measure_population"),
+            "measure_population": measure_population_final_mask,
+            "measure_population_exclusion": measure_population_excl_mask,
+            "measure_observation": (
+                measure_population_final_mask & population_mask("measure_observation")
+            ),
+            "measure_population_observation": (
+                measure_population_final_mask
+                & population_mask("measure_population_observation")
+            ),
         }
 
     def _stratifier_summaries(
@@ -673,12 +724,19 @@ class MeasureEvaluator:
                 if col_name not in frame.columns:
                     summaries.append(base)
                     continue
-                values = frame[col_name].apply(self._stratifier_value)
+                values = self._stratifier_values(frame, col_name)
                 keys = self._ordered_unique(values)
                 if self._has_boolean_values(keys):
-                    keys = [True, False]
+                    # QA-D09-004 (v0.0.29): a boolean-shaped stratifier describes
+                    # strata in terms of `true`/`false`, but a patient whose value
+                    # is NULL belongs to NEITHER — forcing the key set to
+                    # [True, False] silently dropped that patient, so
+                    # sum(stratum IPP) disagreed with the group IPP. The null
+                    # value is its own (absent) stratum.
+                    absent = any(_cell_is_absent(key) for key in keys)
+                    keys = [True, False] + ([None] if absent else [])
                 for key in keys:
-                    mask = values == key
+                    mask = self._stratum_mask(values, key)
                     base["strata"].append(
                         {
                             "value": key,
@@ -708,15 +766,48 @@ class MeasureEvaluator:
         return counts
 
     @staticmethod
+    def _stratum_mask(values: pd.Series, key: Any) -> pd.Series:
+        """Boolean mask of the rows whose stratifier value is *key*.
+
+        QA-D09-004 (v0.0.29): ``Series == None`` is never True in pandas (object
+        dtype compares element-wise and a null value equals nothing), so the
+        absent stratum used to be created and then match NO patient — its counts
+        published as zeros while the group's own counts included those patients.
+        A null key matches the null values explicitly.
+
+        The null test must be a null TEST, not ``is None``: under pandas 3 /
+        duckdb 2.0 a missing string cell arrives as ``float('nan')``, which
+        ``is None`` never matched — the absent stratum existed, matched nobody
+        again, and published ``nan``.
+        """
+        if _cell_is_absent(key):
+            return values.map(_cell_is_absent).astype(bool)
+        return values == key
+
+    @staticmethod
+    def _stratifier_values(frame: pd.DataFrame, col_name: str) -> pd.Series:
+        """Normalize a stratifier column to an object-dtype Series of values.
+
+        ``Series.apply`` re-infers its result dtype, so a normalized ``None``
+        handed back for a ``str``-dtype column (pandas 3 / duckdb 2.0) is
+        coerced straight back to ``nan`` — the normalization would be undone
+        before the keys were derived. Building the Series explicitly with
+        ``dtype=object`` keeps the absent value the one thing every consumer
+        agrees on: ``None``.
+        """
+        return pd.Series(
+            [MeasureEvaluator._stratifier_value(value) for value in frame[col_name].tolist()],
+            index=frame.index,
+            dtype=object,
+        )
+
+    @staticmethod
     def _stratifier_value(value: Any) -> Any:
         """Return the value part of a raw or audit-wrapped stratifier cell."""
         if isinstance(value, dict) and "result" in value:
             value = value.get("result")
-        try:
-            if pd.isna(value):
-                return None
-        except (TypeError, ValueError):
-            pass
+        if _cell_is_absent(value):
+            return None
         if isinstance(value, np.generic):
             return value.item()
         # QA-022 (iter 9): DuckDB LIST()-projected stratifier cells arrive as
@@ -758,8 +849,8 @@ class MeasureEvaluator:
         """Serialize a stratum value into MeasureReport text form."""
         if isinstance(value, (bool, np.bool_)):
             return "true" if bool(value) else "false"
-        if value is None:
-            return "null"
+        if _cell_is_absent(value):
+            return _ABSENT_STRATUM_TEXT
         return str(value)
 
     # ── Export Methods ──────────────────────────────────────────────────
@@ -954,6 +1045,17 @@ class MeasureEvaluator:
                         }
                 populations.append(population_report)
             group_report: dict[str, Any] = {"population": populations}
+            # QA-D04-002 (v0.0.29): FHIR R4 14.15.3 `MeasureReport.group.measureScore` — "the
+            # measure score for this population group". The report used to publish ONE pooled
+            # rate in a report-level DEQM extension, which is neither group's score on a
+            # multi-group measure. A group's own score is computable from its own attributed
+            # members, so it is published per group. A group with nobody in its (exclusion-
+            # adjusted) denominator publishes NO score: 0.0 would be a fabricated rate for a
+            # group that has no denominator, and its population counts already say so.
+            if group_summary.get("denominator_final", 0) > 0:
+                group_report["measureScore"] = {
+                    "value": group_summary["performance_rate"],
+                }
             if group.source_group_id:
                 group_report["id"] = group.source_group_id
                 group_report["extension"] = [{
@@ -972,11 +1074,18 @@ class MeasureEvaluator:
             "resourceType": "MeasureReport",
             "status": status,
             "type": report_type,
-            "measure": pop_map.cql_library_ref,
             "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "period": {"start": ps, "end": pe},
             "group": groups,
         }
+        # QA-D09-003/QA-D09-005 (v0.0.29): FHIR R4 14.15 `MeasureReport.measure`
+        # is 0..1 canonical(Measure) — "a reference to the Measure that was
+        # calculated to produce this report". The CQL Library canonical is a
+        # different resource type and was published here for every shipped
+        # measure. When the Measure declares no `url` the element is OMITTED:
+        # FHIR JSON has no element nulls (0..1 elements are absent, not null).
+        if pop_map.measure_canonical:
+            report["measure"] = pop_map.measure_canonical
         if report_type == "subject-list" and contained_lists:
             report["contained"] = contained_lists
 
@@ -992,10 +1101,15 @@ class MeasureEvaluator:
             report["text"] = self._individual_report_text(report, patient_id)
 
         if report_type == "summary":
-            report["extension"] = [{
-                "url": "http://hl7.org/fhir/us/davinci-deqm/StructureDefinition/performanceRate",
-                "valueDecimal": summary["performance_rate"],
-            }]
+            # QA-D09-006 (v0.0.29): a proportion whose denominator is empty has no
+            # rate — publishing 0.0 claims "nobody met it", which is a different
+            # statement from "there is nobody to meet it". The extension is
+            # OMITTED rather than fabricated.
+            if summary.get("performance_rate") is not None:
+                report["extension"] = [{
+                    "url": "http://hl7.org/fhir/us/davinci-deqm/StructureDefinition/performanceRate",
+                    "valueDecimal": summary["performance_rate"],
+                }]
 
         return report
 
@@ -1135,11 +1249,7 @@ class MeasureEvaluator:
         return value
 
     def _is_null_like(self, value: Any) -> bool:
-        if value is None:
-            return True
-        if isinstance(value, float) and np.isnan(value):
-            return True
-        return bool(pd.isna(value)) if not isinstance(value, (dict, list, tuple, np.ndarray)) else False
+        return _cell_is_absent(value)
 
     def _individual_report_text(
         self, report: dict[str, Any], patient_id: str | None,
@@ -1174,22 +1284,49 @@ class MeasureEvaluator:
                 )
             }
             if "components" in stratum_summary:
-                stratum["component"] = [
-                    {
-                        **(
-                            {"code": {"text": component["code_text"]}}
-                            if component.get("code_text")
-                            else {}
-                        ),
-                        "value": {"text": component.get("text", "null")},
-                    }
-                    for component in stratum_summary["components"]
-                ]
+                components = []
+                for component in stratum_summary["components"]:
+                    entry: dict[str, Any] = {}
+                    if component.get("code_text"):
+                        entry["code"] = {"text": component["code_text"]}
+                    if _cell_is_absent(component.get("value")):
+                        # QA-D09-004: an absent component value is not the string
+                        # "null" — FHIR says so with `dataAbsentReason`, and the
+                        # component's value[x] is 1..1 so a value must still carry
+                        # the reason.
+                        entry["extension"] = [self._data_absent_reason_extension()]
+                        entry["value"] = {"text": _ABSENT_STRATUM_TEXT}
+                    else:
+                        entry["value"] = {"text": component.get("text", _ABSENT_STRATUM_TEXT)}
+                    components.append(entry)
+                stratum["component"] = components
+            elif _cell_is_absent(stratum_summary.get("value")):
+                # QA-D09-004: a null-valued stratum is the ABSENT stratum. FHIR R4
+                # `stratum.value` is 0..1, so the element is omitted and the absence
+                # is stated with `dataAbsentReason` — never a fabricated
+                # `{"text": "null"}` value.
+                stratum["extension"] = [self._data_absent_reason_extension()]
             else:
-                stratum["value"] = {"text": stratum_summary.get("text", "null")}
+                stratum["value"] = {
+                    "text": stratum_summary.get("text", _ABSENT_STRATUM_TEXT)
+                }
             stratifier["stratum"].append(stratum)
 
         return stratifier
+
+    @staticmethod
+    def _data_absent_reason_extension() -> dict[str, Any]:
+        """The FHIR ``dataAbsentReason`` extension for a valueless stratum."""
+        return {
+            "url": "http://hl7.org/fhir/StructureDefinition/dataAbsentReason",
+            "valueCodeableConcept": {
+                "coding": [{
+                    "system": "http://terminology.hl7.org/CodeSystem/data-absent-reason",
+                    "code": "unknown",
+                }],
+                "text": _ABSENT_STRATUM_TEXT,
+            },
+        }
 
     def _measure_report_stratum_populations(
         self, counts: dict[str, int], group: GroupMap
@@ -1739,16 +1876,17 @@ class MeasureEvaluator:
     def _filter_to_initial_population(
         self, df: pd.DataFrame, audit_mode: AuditMode,
     ) -> pd.DataFrame:
-        """Filter DataFrame to only rows where Initial Population is truthy."""
+        """Filter DataFrame to only rows that are in the initial population.
+
+        QA-D04-003 (v0.0.29): this used ``astype(bool)`` (PRESENCE) while every count used
+        ``_audit_cell_is_true`` (element truthiness for LIST()-encoded Boolean cells), so a
+        ``['false']`` cell was kept here and excluded from every published count. One predicate
+        for both: the filtered frame can no longer contain a patient outside the population.
+        """
         ip_col = self._col_name("initial-population")
         if ip_col not in df.columns:
             return df
-        if audit_mode != AuditMode.NONE:
-            mask = df[ip_col].apply(
-                lambda x: x.get("result", False) if isinstance(x, dict) else bool(x)
-            )
-        else:
-            mask = df[ip_col].astype(bool)
+        mask = df[ip_col].apply(_audit_cell_is_true)
         return df[mask].reset_index(drop=True)
 
     def _add_narratives(self, df: pd.DataFrame, pop_map: PopulationMap,
@@ -1833,6 +1971,32 @@ class MeasureEvaluator:
 
 
 # ── Module-level helpers ───────────────────────────────────────────────
+
+
+def _cell_is_absent(value: Any) -> bool:
+    """Whether a DataFrame cell holds no value at all.
+
+    Ask this instead of ``value is None``: a missing cell does not arrive as
+    ``None`` on every engine. Under pandas 3 / duckdb 2.0 a string-valued
+    column is inferred to the new ``str`` dtype, whose missing marker is
+    ``float('nan')``, so an identity test never matched and the absent stratum
+    both matched no patient and published a fabricated ``nan``/``'nan'`` value
+    (v0.0.29 QA-D09-004 regression). ``pd.NA`` and ``NaT`` are the same class
+    of answer. Absence is therefore a null TEST (``pd.isna``), never identity.
+
+    Structured cells (dict/list/ndarray) are values even when empty, so they
+    never answer absent — ``pd.isna`` on them is element-wise, not a scalar.
+    A genuine ``False``/``0``/``''`` is a value, not an absence.
+    """
+    if value is None:
+        return True
+    if isinstance(value, (dict, list, tuple, set, np.ndarray)):
+        return False
+    try:
+        missing = pd.isna(value)
+    except (TypeError, ValueError):
+        return False
+    return bool(missing)
 
 
 def _audit_cell_is_true(value: Any) -> bool:

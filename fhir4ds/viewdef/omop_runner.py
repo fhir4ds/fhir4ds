@@ -1,11 +1,15 @@
 """OMOP CDM v5.5 mapping — thin configuration over the generic runner.
 
-Rev 2 (view-as-join-target): the composition lives entirely in
-``resources/omop/manifest.json`` (views, unions, projections,
-materialize) and executes through :mod:`fhir4ds.viewdef.runner`.
-The monolithic ConceptMap is the standard converter contract; the
-conceptmap VD flattens it into the ``omop.omop_conceptmap`` join
-target; event VDs join that VIEW via ``Join.view``.
+The composition lives entirely in ``resources/omop/manifest.json``
+(``views``, ``materialize``, ``sql_queries``) and executes through
+:mod:`fhir4ds.viewdef.runner`. The monolithic ConceptMap is the standard
+converter contract; the conceptmap VD flattens it into the
+``omop.omop_conceptmap`` table the Queries read.
+
+Since 0.0.29 the Views only EXTRACT (no vocabulary, no OMOP constant, no
+classification) and every ``sqlqueries/<table>-omop`` Query owns the mapping:
+the map join, the integer keys, the type concepts, the vocabulary priority
+and the coding reduction. There is no ``Join.view`` in this library.
 """
 
 from pathlib import Path

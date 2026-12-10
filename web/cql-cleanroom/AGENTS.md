@@ -289,9 +289,10 @@ FDDs: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_CLEANROOM*.md`
 
 ## The OMOP example: every table, data fetched from HF (2026-12-04)
 
-- **What it is.** `public/examples/omop-workspace.zip` (~6 KB) — the workspace's whole canvas in one
-  package: the 14 ViewDefinitions of the wheel source `fhir4ds/viewdef/resources/omop` (labelled with the
-  TABLE each Query reads, so `drug_exposure__medication_request`) and the manifest's 9 SQLQueries
+- **What it is.** `public/examples/omop-workspace.zip` (~8.7 KB) — the workspace's whole canvas in one
+  package: the 15 ViewDefinitions of the wheel source `fhir4ds/viewdef/resources/omop` (labelled with the
+  TABLE each Query reads, so `drug_exposure__medication_request`; `medication` is the
+  `medicationReference` resolver added in 0.0.29) and the manifest's 9 SQLQueries
   (labelled with their table names) plus the `athena_concept_map` QUERY. It opens on `drug_exposure`.
   Generated ONLY by
   `scripts/build_omop_example.py` (never hand-edit the zip): `--check` compares bytes against the pin,

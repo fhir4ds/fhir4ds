@@ -223,9 +223,6 @@ def _configure_writes(context: ServeContext, settings: ServeConfig) -> Any:
         publish_store,
         interval=settings.flush_interval_seconds,
         batch_size=settings.flush_batch_size,
-        publisher=settings.publisher,
-        repository=settings.publish_repository,
-        request_url="/$bulk-publish",
         definition_provider=lambda: _definitions(context),
         key_provider=(
             context.keys.key_snapshot if context.keys is not None else None

@@ -137,7 +137,7 @@ executes it verbatim (exact-SQL doctrine). Playwright serves the BUILT dist on :
   "run once when ready" effect re-fires it).
 - Journeys: `tests/e2e/journey-compose.spec.ts` (VR-1…VR-63 + 33b + 47b; no journey presses a Run
   button — `nextRun(page, trigger)` waits on `data-run-seq`). They run on the COMMITTED wheel in
-  `public/` (0.0.28 carries the planner); no local-wheel swap is needed. Before a release commit the
+  `public/` (0.0.29 carries the planner); no local-wheel swap is needed. Before a release commit the
   committed wheel may lack the planner, and they are then red on a clean checkout by construction.
 - The compose sample is a gallery entry like any other: `journey-gallery.spec.ts`
   (`SAMPLE_ROWS`, option count) and `journey-suites.spec.ts` (option count, optgroup list

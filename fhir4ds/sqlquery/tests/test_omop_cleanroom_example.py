@@ -282,7 +282,13 @@ def test_the_concept_map_is_the_terminology_server_s_translation_never_a_snapsho
             continue
         blob = json.dumps(node["viewDefinition"])
         assert "constant" not in node["viewDefinition"], node["label"]
-        assert "%" not in blob, f"{node['label']} still names a constant"
+        # `%<name>` other than a FHIRPath built-in is a ViewDefinition constant: `%rowIndex` is the
+        # runtime discriminator the shipped Views use to explode their codings.
+        named = {
+            m for m in re.findall(r"%([A-Za-z][A-Za-z0-9_]*)", blob)
+            if m not in {"context", "resource", "rootResource", "rowIndex", "ucum"}
+        }
+        assert named == set(), f"{node['label']} still names the constant(s) {sorted(named)}"
         for uri in DELETED_SYSTEMS:
             assert uri not in blob, f"{node['label']} still names {uri}"
         for concept in ("32810", "38000177", "38000175", "38000180"):
@@ -328,74 +334,34 @@ def _generator():
 
 
 def test_the_example_s_sql_is_the_wheel_source_s_own():
-    """Every Query body is the manifest Library's SQL: the demo's two adjustments, the label rewrite, and
-    the DERIVED system filter.
+    """Every Query body is the manifest Library's SQL, verbatim but for the node labels.
 
-    Nothing hand-written: a type concept the Views gave up is the Query's constant (or its `src` CASE), and
-    the concept-map join's system filter comes from the generator's measured table — by the same functions
-    the generator ships with, so the test and the shipped SQL cannot drift.
+    Nothing hand-written and nothing adjusted: the type concepts, the coding explosion and the
+    reduction are the LIBRARY's (card §2.1/§2.2), so the demo no longer rewrites them. The only
+    rewrite left is the one a canvas needs — `omop.<table>` -> the label of the node that produces it.
     """
     generator = _generator()
     manifest = _manifest()
-    tables = generator._tables(manifest)
     label_by_table, _ = generator.node_labels(manifest)
     nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
     for table, library_file in manifest["sql_queries"].items():
-        library_sql = generator.demo_query_sql(table, _library_sql(library_file))
+        library_sql = _library_sql(library_file)
         labelled = QUALIFIED.sub(lambda m: f'"{label_by_table[m.group(1)]}"', library_sql)
-        expected = generator.apply_concept_map_system_filters(
-            labelled, generator.concept_map_system_sets(library_sql, table)
-        )
-        assert expected == nodes[table]["sql"], table
+        assert labelled == nodes[table]["sql"], table
 
 
-def test_each_table_reads_only_the_code_systems_it_can_use():
-    """The owner's list, now written down per table: a SYSTEM filter on every concept-map join, no code filter.
+def test_no_table_filter_is_synthesised_on_the_map_join():
+    """The per-table concept-map SYSTEM filter is retired with the layer that measured it.
 
-    It used to be DERIVED from the source View's own `%*_uri` constants. The Views carry no vocabulary now,
-    so the sets are the generator's measured `TABLE_CODE_SYSTEMS` (the value that derivation produced on the
-    shipped dataset, verbatim) — a join that names its system as a literal (`person`) keeps that equality.
-    A table that reads no concept (device_exposure, death) has no join at all; the map node is the map and is
-    never filtered.
+    Each shipped Query now reduces its exploded codings over ONE shared `map` CTE, so there is no
+    per-table join left to filter; the map is read whole, as its own contract says. A filter
+    reappearing here would mean the demo knows something about vocabularies the library does not.
     """
-    generator = _generator()
-    manifest = _manifest()
     nodes = {node["label"]: node for node in _example()["document"]["nodes"]}
-    expected_systems: dict[str, list[str]] = {
-        "person": ["http://hl7.org/fhir/administrative-gender"],
-        "visit_occurrence": ["http://terminology.hl7.org/CodeSystem/v3-ActCode"],
-        "condition_occurrence": [
-            "http://snomed.info/sct",
-            "http://hl7.org/fhir/sid/icd-10-cm",
-            "http://hl7.org/fhir/sid/icd-10",
-            "http://terminology.hl7.org/CodeSystem/condition-category",
-        ],
-        "procedure_occurrence": ["http://snomed.info/sct", "http://www.ama-assn.org/go/cpt"],
-        "drug_exposure": [
-            "http://www.nlm.nih.gov/research/umls/rxnorm",
-            "http://hl7.org/fhir/sid/cvx",
-        ],
-        "measurement": ["http://loinc.org", "http://snomed.info/sct"],
-        "observation": ["http://loinc.org", "http://snomed.info/sct"],
-    }
-    for table, library_file in manifest["sql_queries"].items():
-        systems = generator.concept_map_system_sets(
-            generator.demo_query_sql(table, _library_sql(library_file)), table
-        )
-        listed = [system for group in systems.values() for system in group]
-        assert sorted(listed) == sorted(expected_systems.get(table, [])), table
-        # The shipped SQL carries exactly those systems, as an IN list at each join, and never a code test.
-        sql = nodes[table]["sql"]
-        for system in listed:
-            assert f"'{system}'" in sql, f"{table} does not filter on {system}"
-        if listed:
-            # A join that names ONE system keeps its equality (`person`); every other join gets the IN list.
-            assert re.search(r"AND \w+\.source_system (IN \(|=\s*')", sql), table
-            assert not re.search(r"\bconcept_code\s+IN\s*\(", sql), f"{table} filters CODES, not systems"
-    # The two tables that read no concept have no join; the map node is the map, unfiltered.
-    for label in ("device_exposure", "death"):
-        assert f'"{SERVER_TABLE}"' not in nodes[label]["sql"], label
-    assert "IN (" not in _conceptmap_node_sql(nodes[SERVER_TABLE])
+    for label, node in nodes.items():
+        if node["kind"] != "query":
+            continue
+        assert "source_system IN (" not in node["sql"], label
 
 
 def test_the_concept_map_node_is_the_same_body_the_viewing_room_writes():

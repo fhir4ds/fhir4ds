@@ -219,9 +219,10 @@ def test_the_demo_s_concept_map_is_the_resolved_table_plus_the_fhir_anchors():
     assert "anchors AS (" in our_map["sql"]
     assert "FROM anchors AS f" in our_map["sql"]
     assert our_map["sql"].count("ANTI JOIN anchors") == 1
-    # The vocabulary names come from the View's rule plus the server's own vocabulary map.
-    assert "THEN 'SNOMED'" in our_map["sql"]
-    assert "THEN 'RxNorm'" in our_map["sql"]
+    # …and it names NO vocabulary (review REV-006): the library's reducing Queries own the priority, so a
+    # `vocabulary_id` here would be dead data that could only drift from `vocabulary.json`.
+    assert "vocabulary_id" not in our_map["sql"]
+    assert "THEN 'SNOMED'" not in our_map["sql"]
     # The header says what it is and where the rows come from: the View over the resolved resource.
     assert "read from the" in our_map["sql"]
     assert "athena-crosswalk" in our_map["sql"]
@@ -336,7 +337,7 @@ def _generator_anchors() -> set[tuple[str, str, str]]:
     try:
         import build_omop_example  # noqa: PLC0415
 
-        return set(build_omop_example.FHIR_VOCABULARY_ANCHORS)
+        return set(build_omop_example.fhir_vocabulary_anchors())
     finally:
         sys.path.remove(str(scripts))
 
@@ -360,7 +361,7 @@ def test_the_anchors_are_the_conceptmap_views_own_rows():
     assert rows, "the View answered nothing for the supplement ConceptMap"
     assert set(rows) == _generator_anchors(), (
         "the demo's anchors are not what the mapping's ConceptMap View yields for the supplement "
-        "(change web/cql-cleanroom/scripts/build_omop_example.py's FHIR_VOCABULARY_ANCHORS to match)"
+        "(the demo reads them from conceptmap-supplements.json: one of the two moved)"
     )
     assert len(rows) == 7, rows
 

@@ -105,17 +105,30 @@ class TestNavigationDefineTyping:
         assert str(meta["ListLiteral"].cql_type) == "List<String>"
         assert str(meta["QueryList"].cql_type) == "List<Any>"
 
-    def test_untypeable_and_single_valued_navigation_keep_list_any(self):
+    def test_the_gate_only_replaces_the_untyped_placeholder(self):
         """The gate is narrow: it can only replace the ``List<Any>`` placeholder.
 
-        ``First([Patient]).name.family`` — the chain root is not a FHIR type name, so no
-        element type is known (the FHIR4-81 escape hatch depends on this staying ``Any``).
-        A single-valued path (``Observation.subject.reference``) must not be typed as a
-        list, which would disagree with its physical scalar shape.
+        ``First([Patient]).name.family`` used to stay ``List<Any>`` because the chain root is
+        not a FHIR type name (the FHIR4-81 escape hatch depended on that; FHIR4-101 removed
+        the carve-out, so nothing depends on it any more). WP-24 second half types the root
+        as ONE element of the retrieve it selects from, so it is now the same element as its
+        sibling ``Patient.name.family``: ``List<String>``. A single-valued path
+        (``Observation.subject.reference``) is typed as the scalar it holds since WP-49.
         """
         meta = _translate()
-        assert str(meta["Untypeable"].cql_type) == "List<Any>"
-        assert str(meta["SingleValued"].cql_type) == "List<Any>"
+        assert str(meta["Untypeable"].cql_type) == "List<String>"
+        assert str(meta["SingleValued"].cql_type) == "String"
+
+    def test_a_choice_with_complex_arms_stays_list_any(self):
+        """Still untyped: a choice whose arms are not all primitives has no one element type."""
+        from fhir4ds.cql.parser import parse_cql
+        from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
+        translator = CQLToSQLTranslator()
+        translator.translate_library(parse_cql(
+            _LIBRARY + 'define "ExtV": Patient.extension.value\n'
+        ))
+        assert str(translator._context.definition_meta["ExtV"].cql_type) == "List<Any>"
 
 
 class TestNavigationDefineConsumers:

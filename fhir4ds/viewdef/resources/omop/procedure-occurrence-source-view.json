@@ -2,28 +2,6 @@
   "name": "procedure_occurrence_source",
   "status": "draft",
   "resource": "Procedure",
-  "constant": [
-    {
-      "name": "snomed_uri",
-      "valueString": "http://snomed.info/sct"
-    },
-    {
-      "name": "icd10cm_uri",
-      "valueString": "http://hl7.org/fhir/sid/icd-10-cm"
-    },
-    {
-      "name": "icd10pcs_uri",
-      "valueString": "http://www.ihe.net/CodeSystem/procedureCodes"
-    },
-    {
-      "name": "cpt4_uri",
-      "valueString": "http://www.ama-assn.org/go/cpt"
-    },
-    {
-      "name": "ehr_type_concept",
-      "valueString": "32810"
-    }
-  ],
   "select": [
     {
       "column": [
@@ -34,23 +12,18 @@
         },
         {
           "name": "person_id",
-          "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(subject.reference.matches('^urn:uuid:.+$'), subject.reference.substring(9), iif(subject.reference.matches('^(https?://.*)?Patient/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), subject.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
           "name": "procedure_date",
-          "path": "performed.ofType(dateTime).substring(0, 10)",
+          "path": "iif(performed.ofType(dateTime).exists(), performed.ofType(dateTime).substring(0, 10), performed.ofType(Period).start.substring(0, 10))",
           "type": "date"
         },
         {
           "name": "procedure_datetime",
-          "path": "performed.ofType(dateTime)",
+          "path": "iif(performed.ofType(dateTime).exists(), performed.ofType(dateTime), performed.ofType(Period).start)",
           "type": "dateTime"
-        },
-        {
-          "name": "procedure_type_concept_id",
-          "path": "%ehr_type_concept",
-          "type": "string"
         },
         {
           "name": "quantity",
@@ -58,24 +31,36 @@
           "type": "integer"
         },
         {
-          "name": "procedure_source_value",
-          "path": "iif(code.coding.where(system=%snomed_uri).exists(), code.coding.where(system=%snomed_uri).code.first(), iif(code.coding.where(system=%cpt4_uri).exists(), code.coding.where(system=%cpt4_uri).code.first(), code.coding.code.first()))",
-          "type": "code"
-        },
-        {
           "name": "visit_occurrence_id",
-          "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(encounter.reference.matches('^urn:uuid:.+$'), encounter.reference.substring(9), iif(encounter.reference.matches('^(https?://.*)?Encounter/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), encounter.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
-        },
+        }
+      ],
+      "select": [
         {
-          "name": "source_code",
-          "path": "iif(code.coding.where(system=%snomed_uri).exists(), code.coding.where(system=%snomed_uri).code.first(), iif(code.coding.where(system=%cpt4_uri).exists(), code.coding.where(system=%cpt4_uri).code.first(), code.coding.code.first()))",
-          "type": "string"
-        },
-        {
-          "name": "source_system",
-          "path": "iif(code.coding.where(system=%snomed_uri).exists(), %snomed_uri, iif(code.coding.where(system=%cpt4_uri).exists(), %cpt4_uri, code.coding.system.first()))",
-          "type": "string"
+          "forEachOrNull": "code.coding",
+          "column": [
+            {
+              "name": "source_code",
+              "path": "code",
+              "type": "string"
+            },
+            {
+              "name": "source_system",
+              "path": "system",
+              "type": "string"
+            },
+            {
+              "name": "procedure_source_value",
+              "path": "code",
+              "type": "code"
+            },
+            {
+              "name": "coding_index",
+              "path": "%rowIndex",
+              "type": "integer"
+            }
+          ]
         }
       ]
     }

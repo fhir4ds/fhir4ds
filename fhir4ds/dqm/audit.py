@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any
 
@@ -87,6 +88,16 @@ class AuditEngine:
 
     def _compact_evidence(self, flat_evidence: list[dict]) -> list[dict]:
         """Group flat evidence items by trace, attribute, operator, and threshold."""
+        # QA-D09-002 (v0.0.29): pruning is not idempotent unless it says so. An
+        # already-GROUPED item ({trace, attribute, operator, threshold, findings})
+        # is not a flat SQL evidence row: `item.get("target")` is None, so the
+        # second pass replaced every target with {"target": None} and erased the
+        # causal evidence with no error. Grouped input is returned unchanged.
+        if flat_evidence and all(
+            isinstance(item, dict) and "findings" in item for item in flat_evidence
+        ):
+            return [copy.deepcopy(item) for item in flat_evidence]
+
         compacted = {}
         for item in flat_evidence:
             if not isinstance(item, dict):

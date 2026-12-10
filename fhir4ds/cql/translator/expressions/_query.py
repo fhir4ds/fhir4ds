@@ -74,6 +74,7 @@ from ...translator.expressions._utils import (
     _fold_list_start_sql,
     _fold_start_is_typed_list,
     _is_list_returning_sql,
+    is_element_list_set_operation,
 )
 
 # CQL 1.5 Appendix B aggregate functions whose result type IS their argument's
@@ -245,6 +246,28 @@ def _demoted_rows_source_cte(sql_expr) -> "str | None":
     ):
         return None
     return fc.expr.name
+
+
+def _nested_query_source_is_a_list_literal(nested_query) -> bool:
+    """True when a nested query's own source is a LIST LITERAL.
+
+    QA-D03-006 narrows to this shape on purpose. A nested query source whose
+    rows carry PATIENT correlation (a retrieve body, a query over a define)
+    already lowers correctly — its `where` is pushed into the correlated inner
+    select — and rerouting it through the element-iteration path would DROP the
+    `patient_id` correlation and answer with every patient's rows. Only the
+    patient-independent list-literal body needs the element binding.
+    """
+    sources = getattr(nested_query, "source", None)
+    if isinstance(sources, list):
+        if len(sources) != 1:
+            return False
+        sources = sources[0]
+    expression = getattr(sources, "expression", sources)
+    if isinstance(expression, ListExpression):
+        return True
+    # `( <query> ) Alias` wrapper: descend the single transparent level.
+    return isinstance(expression, Query) and _nested_query_source_is_a_list_literal(expression)
 
 
 def _is_iterable_list_source(source_expr) -> bool:
@@ -798,6 +821,12 @@ def _source_contributes_a_list(node: Any, ast_expr: Any, definition_meta: Any) -
     from ...parser.ast_nodes import ListExpression as _ListExpression
 
     if isinstance(ast_expr, _ListExpression):
+        return True
+    # WP-42: an element-list set operation (`{1, 2} union {2, 3}`) contributes elements
+    # exactly as a list literal does.
+    from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+    if _is_element_list_set_op(ast_expr, definition_meta):
         return True
     if isinstance(node, SQLSubquery):
         node = node.query
@@ -2465,8 +2494,40 @@ class QueryMixin:
         _model_qualifier = getattr(node, "model", None)
         resolved = None
         if _model_qualifier and _model_qualifier not in ("FHIR", "System"):
+            # FHIR4-116. CQL 1.5.3 (May 2019 STU4) Developer's Guide 3.2 "Multiple Data
+            # Models": "If the class name has a qualifier, then the qualifier specifies the
+            # model to be searched, and only that model is used to attempt a resolution. If
+            # the qualifier specifies the name of a model that cannot be found in the current
+            # library, an error is thrown that the referenced model cannot be found. [...]
+            # If no exact match is found, an error is thrown that the qualified class name
+            # cannot be resolved." The qualifier used to be decoration: a miss here fell
+            # through to the NAMESPACE-BLIND name lookup and then to the bare base type, so
+            # `[BogusModel.Observation]` returned every Observation and
+            # `[USQualityCore.ConditionProblemsHealthConcerns]` filtered on a QI-Core URL.
+            # The library whose code is being translated (the INCLUDED library
+            # while its body is inlined), never the caller's declarations.
+            declared = self.context.models_in_scope()
+            if _model_qualifier not in declared:
+                raise TranslationError(
+                    f"Data model '{_model_qualifier}' in retrieve "
+                    f"[{_model_qualifier}.{resource_type}] cannot be found: this library "
+                    f"does not declare it. Reference it with a `using` declaration "
+                    f"(declared: {', '.join(sorted(declared)) or 'none'})."
+                )
             resolved = registry.resolve_qualified_profile(_model_qualifier, resource_type)
-        if resolved is None:
+            if resolved is None:
+                # no profiled class of that name in that model: the class is the base
+                # FHIR type (e.g. [USQualityCore.Encounter]), which must itself exist
+                schema = getattr(self.context, "fhir_schema", None)
+                known = set(getattr(schema, "resources", {}) or {}) | _spec_resource_types()
+                if resource_type not in known:
+                    raise TranslationError(
+                        f"Qualified type '{_model_qualifier}.{resource_type}' in retrieve "
+                        f"[{_model_qualifier}.{resource_type}] cannot be resolved: the "
+                        f"'{_model_qualifier}' data model declares no class "
+                        f"'{resource_type}'."
+                    )
+        else:
             resolved = registry.resolve_named_profile(resource_type)
         if resolved is not None:
             resource_type, profile_url = resolved
@@ -3301,6 +3362,16 @@ class QueryMixin:
         op_lower = op.lower()
         if op_lower not in ('intersect', 'union', 'except', '|'):
             return None
+        # WP-45: a set operation over element LISTS (`from ("Givens" union "Families")
+        # N`) is ONE list value, and the query iterates its elements. A row-level set
+        # operation over the defines' CTE rows would make every element a ROW whose
+        # resource column holds the whole stored list — and, without the per-patient
+        # predicate, answer every patient from every patient's list. The source hook
+        # and the alias binding already know this source kind; leave it to them.
+        from ._utils import is_element_list_set_operation as _is_element_list_set_op
+
+        if _is_element_list_set_op(src_expr, self.context.definition_meta):
+            return None
 
         def _definition_has_resource_rows(name: str, visited: set[str] | None = None) -> bool:
             """Return whether a definition is resource-row shaped, including forward refs."""
@@ -3728,6 +3799,12 @@ class QueryMixin:
             and _is_iterable_list_source(source_expr)
         )
 
+    def _sort_key_is_element_alias(self, name: str) -> bool:
+        """True when query alias ``name`` is bound to each ELEMENT of its source (WP-47)."""
+        from ._utils import alias_is_bound_to_elements
+
+        return alias_is_bound_to_elements(self.context, name)
+
     def _translate_query_over_list_source(
         self, node, source_expr, alias: str, usage: ExprUsage, source_ast=None,
     ) -> SQLExpression:
@@ -3779,6 +3856,34 @@ class QueryMixin:
             _body: SQLExpression = SQLIdentifier(name=_lt_param)
             if node.return_clause:
                 _body = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
+
+            # CQL §19.29: a sort clause orders the RESULT, and the result here
+            # is a LIST value — `list()` is an aggregate, so a trailing ORDER
+            # BY cannot carry it. An ORDERED aggregate can
+            # (`list(<body> ORDER BY <key>)`), which preserves the order by
+            # construction instead of dropping the clause.
+            _order_by = []
+            _sort_clause = getattr(node, "sort", None)
+            if _sort_clause is not None and getattr(_sort_clause, "by", None):
+                for _sort_item in _sort_clause.by:
+                    _sort_expr = getattr(_sort_item, "expression", None)
+                    _key_name = getattr(_sort_expr, "name", None)
+                    if _sort_expr is None:
+                        _key = SQLIdentifier(name=_lt_param)
+                    elif _key_name == alias:
+                        # The iteration variable itself (`sort by M desc`).
+                        _key = SQLIdentifier(name=_lt_param)
+                    else:
+                        try:
+                            _key = self.translate(_sort_expr, usage=ExprUsage.SCALAR)
+                        except Exception:  # noqa: BLE001 - an unresolvable key is skipped
+                            _key = None
+                    if _key is None:
+                        continue
+                    _direction = (getattr(_sort_item, "direction", None) or "asc").upper()
+                    _order = "ASC" if _direction in ("ASC", "ASCENDING") else "DESC"
+                    _nulls = "NULLS LAST" if _order == "ASC" else "NULLS FIRST"
+                    _order_by.append((_key, f"{_order} {_nulls}"))
         finally:
             # Pop even on exception: a leaked scope corrupts alias resolution
             # for every later translation in this library.
@@ -3792,9 +3897,13 @@ class QueryMixin:
             )])),
             alias="_lt_unnest",
         )
-        # No ORDER BY: list() is an aggregate, so a non-aggregated ORDER BY is
-        # invalid. Element order follows the source list order.
-        _list_expr = SQLFunctionCall(name="list", args=[_body])
+        # No trailing ORDER BY: list() is an aggregate. An ORDERED list
+        # aggregate carries the sort instead (see above).
+        _list_expr = SQLFunctionCall(
+            name="list",
+            args=[_body],
+            order_by=list(_order_by) or None,
+        )
         result: SQLExpression = SQLSubquery(query=SQLSelect(
             columns=[_list_expr],
             from_clause=_unnest_from,
@@ -4005,7 +4114,7 @@ class QueryMixin:
         )
 
         # Build patient_id correlation
-        _outer_alias = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_alias = self._correlation_patient_alias()
         _patient_corr = SQLBinaryOp(
             left=SQLQualifiedIdentifier(parts=[_bb_src, "patient_id"]),
             operator="=",
@@ -6483,9 +6592,17 @@ class QueryMixin:
                     # Check for MethodInvocation returning a list (e.g.,
                     # Alias.claimDiagnosis()) used as a query source.
                     # These need UNNEST so the outer WHERE applies per-element.
-                    _method_done = self._try_method_invocation_list_source(
-                        source_expr_node, source_alias, node, usage,
-                    )
+                    # FHIR4-116: an expanded function body is translated in ITS
+                    # library's scope, so its model-qualified retrieves are
+                    # checked against that library's `using` declarations.
+                    with self.context.inlined_library(
+                        self._library_of_function(
+                            getattr(source_expr_node, "method", None) or ""
+                        )
+                    ):
+                        _method_done = self._try_method_invocation_list_source(
+                            source_expr_node, source_alias, node, usage,
+                        )
                     if _method_done is not None:
                         return _method_done
 
@@ -6525,9 +6642,12 @@ class QueryMixin:
                     # reference the iteration variable.  Only wrap when the
                     # query actually uses the alias in a filter or projection.
                     if (
-                        _is_list_value_source_sql(source_expr)
+                        (
+                            _is_list_value_source_sql(source_expr)
+                            or is_element_list_set_operation(source_expr_node, self.context.definition_meta)
+                        )
                         and alias
-                        and (node.where or node.return_clause)
+                        and (node.where or node.return_clause or node.sort or node.let_clauses)
                     ):
                         _unnest_call = SQLFunctionCall(name="unnest", args=[source_expr])
                         _inner = SQLSelect(columns=[SQLAlias(expr=_unnest_call, alias=alias)])
@@ -6549,7 +6669,7 @@ class QueryMixin:
                         # (iteration 10 QA-017). UNNEST it like the array
                         # source so the alias iterates the elements.
                         _unnest_call = SQLFunctionCall(name="unnest", args=[source_expr])
-                        _outer_pid = self.context.patient_alias or "_pt"
+                        _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
                         _inner = SQLSelect(columns=[
                             SQLAlias(expr=_unnest_call, alias=alias),
                             SQLAlias(
@@ -6573,6 +6693,38 @@ class QueryMixin:
                         return self._translate_query_over_list_source(
                             node, source_expr, alias, usage, source_expr_node,
                         )
+
+        # QA-D03-006: a NESTED-query source with any clause.
+        #
+        # `Count(from (from {1,2,3} N return N) M where M > 1)` binds `M` to a
+        # multi-row scalar subquery of the nested query's rows
+        # (`(SELECT N FROM (SELECT unnest([1,2,3]) AS N) AS _list)`) → "More
+        # than one row returned by a subquery used as an expression". The
+        # same source WITHOUT a clause and the define spelling both work: a
+        # query source binds its alias to EACH ELEMENT (CQL 1.5 §Query), and
+        # without a clause nothing references the alias, so the list value is
+        # the result. A nested query that lowers to a ROW projection (a
+        # SQLSubquery over a single column) is therefore a list of its
+        # elements — coerce it to that list and iterate them exactly as the
+        # FHIR4-60 list-source path does, which also applies the where/return
+        # clause per element. A `sort` clause is carried by an ORDERED list
+        # aggregate (`list(x ORDER BY k)`), so the element order is preserved
+        # rather than silently dropped.
+        if (
+            not isinstance(node.source, list)
+            and alias
+            and (node.where or node.return_clause or getattr(node, "sort", None))
+            and isinstance(source_expr_node, Query)
+            and isinstance(source_expr, SQLSubquery)
+            and _nested_query_source_is_a_list_literal(source_expr_node)
+        ):
+            from ._utils import _coerce_query_rows_to_list
+
+            _nested_list_source = _coerce_query_rows_to_list(source_expr)
+            if _is_iterable_list_source(_nested_list_source):
+                return self._translate_query_over_list_source(
+                    node, _nested_list_source, alias, usage, source_expr_node,
+                )
 
         # Register alias in context for property access
         # Store the source SQL expression so property access can use it
@@ -7307,6 +7459,30 @@ class QueryMixin:
 
         # Apply WHERE clause if present (skip when multi-source already handled it)
         if not _multi_source_done and node.where and not _defer_where_to_list_transform:
+            # WP-42: a source that is still a bare list VALUE here (an inline navigation union,
+            # `Patient.name.given union Patient.name.prefix`) was iterated by no path above, and
+            # the scalar branch below wrapped `CASE WHEN <where> THEN <list> END` with the alias
+            # unbound -- the `where` was lost without a word. CQL 1.5 §Query applies the clauses
+            # to the ELEMENTS: iterate the list now (the wrap `_element_iteration_select`
+            # recognises) and bind the alias to the element column (the FHIR4-96 marker).
+            if alias and isinstance(result, SQLFunctionCall) and _is_list_returning_sql(result):
+                result = SQLSelect(
+                    columns=[SQLIdentifier(name=alias)],
+                    from_clause=SQLAlias(
+                        expr=SQLSubquery(query=SQLSelect(
+                            columns=[SQLAlias(expr=SQLFunctionCall(name="unnest", args=[result]), alias=alias)],
+                        )),
+                        alias="_list",
+                    ),
+                )
+                self.context.add_alias(alias, table_alias=alias, ast_expr=SQLIdentifier(name=alias))
+                # Record the source for the alias, as the sibling hooks do: a navigation on
+                # the element (`N.family` over a list of HumanName) is typed from it. Without
+                # this the where-site wrap bound the alias as a bare table alias and
+                # `N.family` emitted `fhirpath_text(N.resource, …)`, a column that does not
+                # exist (Binder Error: Referenced table "N" not found) where the same line
+                # answered correctly before.
+                self.context._alias_source_asts[alias] = source_expr_node
             where_expr = _demote_audit_struct_to_bool(self.translate(node.where, usage=ExprUsage.BOOLEAN))
             if isinstance(result, SQLSelect):
                 # Combine with existing WHERE
@@ -7894,6 +8070,13 @@ class QueryMixin:
                     self.context.push_scope()
                     try:
                         self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
+                        if getattr(node, "let_clauses", None):
+                            # WP-46: the lets were first translated where the alias was
+                            # still bound to the whole source (`from Patient.name.given N
+                            # let m: N > 'B' where m` filtered the whole navigation). Inside
+                            # this lambda scope the alias IS each element, so a let read by
+                            # the where or the return is translated again, per element.
+                            self._process_let_clauses(node.let_clauses, node=node)
                         _lt_body = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
                         if _defer_where_to_list_transform and node.where:
                             # Per-element WHERE in the same lambda scope as the
@@ -8166,6 +8349,12 @@ class QueryMixin:
                 _scalar_navigation = self._as_scalar_navigation(sort_item.expression)
                 if _scalar_navigation is not None:
                     return self.translate(_scalar_navigation, usage=ExprUsage.SCALAR)
+                # WP-47: the sort key IS the iteration variable of an element source
+                # (`from {1, 2, 3} N sort by N desc`). The element hook's select carries the
+                # element as a bare, unaliased column, so `_col_aliases` cannot see it; the
+                # alias names that column and the key resolves to it.
+                if _sort_ident_name and self._sort_key_is_element_alias(_sort_ident_name):
+                    return SQLIdentifier(name=_sort_ident_name)
                 return None  # simple identifier not in columns or let variables
 
             _order_items = []
@@ -8333,7 +8522,7 @@ class QueryMixin:
             # table", so the shape rules below still apply.
             # The enclosing patient alias is the correlation target of every fold source;
             # the shape branches below keep their own "_pt" spelling.
-            _outer_pid = self.context.patient_alias or "_pt"
+            _outer_pid = self._correlation_patient_alias(include_resource_alias=False)
             _fold_plan = _fold_source_element_sql(
                 source_list,
                 self.context.definition_meta,
@@ -8566,7 +8755,7 @@ class QueryMixin:
                     _ms_plan = _fold_source_element_sql(
                         _ms_from,
                         self.context.definition_meta,
-                        self.context.patient_alias or "_pt",
+                        self._correlation_patient_alias(include_resource_alias=False),
                         where_is_reapplied=node.where is not None,
                     )
                     _rows_table = (
@@ -8791,7 +8980,7 @@ class QueryMixin:
                         # The aggregate body binds the element alias (e.g. "I")
                         # as resource_alias, so correlate to the PATIENT alias,
                         # which is the enclosing "_patients AS _pt" scope.
-                        self.context.patient_alias or "_pt",
+                        self._correlation_patient_alias(include_resource_alias=False),
                     )
                     if _fold_plan is not None:
                         # A definition source contributes the elements its metadata declares

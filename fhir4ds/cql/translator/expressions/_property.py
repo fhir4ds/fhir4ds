@@ -237,7 +237,7 @@ class PropertyMixin:
             and _schema is not None
             and _schema.is_multi_valued_element(_res_type, full_path)
         )
-        _outer_pid = self.context.resource_alias or self.context.patient_alias or "_pt"
+        _outer_pid = self._correlation_patient_alias()
         if _multi:
             _elem_type = ""
             if _schema is not None:
@@ -817,9 +817,7 @@ class PropertyMixin:
                     if strategy.kind == _RefKind.EXISTS:
                         return self._build_correlated_exists(full_name)
                     _outer_pid_alias = (
-                        self.context.resource_alias
-                        or self.context.patient_alias
-                        or "_pt"
+                        self._correlation_patient_alias()
                     )
                     subquery = SQLSubquery(query=SQLSelect(
                         columns=[SQLQualifiedIdentifier(parts=["sub", strategy.column])],
@@ -863,7 +861,15 @@ class PropertyMixin:
                     # Property access should use: alias.resource or alias.column_name
                     resource_col = SQLQualifiedIdentifier(parts=[table_alias, "resource"])
                     source_ast = self.context._alias_source_asts.get(source_name)
-                    if self._static_tuple_field_type(source_ast, path):
+                    # `_alias_source_asts` is NOT cleared when a name is rebound: an alias
+                    # first bound to a list literal and later to a retrieve keeps the
+                    # literal's entry. The typed-element branch is therefore consulted only
+                    # for an alias with no CTE, which is what an element wrap binds; a
+                    # retrieve alias carries its resource CTE.
+                    _is_element_wrap = not getattr(symbol, "cte_name", None)
+                    if self._static_tuple_field_type(source_ast, path) or (
+                        _is_element_wrap and self._elements_are_typed(source_ast)
+                    ):
                         func_name = "fhirpath_bool" if boolean_context else "fhirpath_text"
                         return SQLFunctionCall(
                             name=func_name,
@@ -1078,7 +1084,15 @@ class PropertyMixin:
                 if table_alias:
                     resource_col = SQLQualifiedIdentifier(parts=[table_alias, "resource"])
                     source_ast = self.context._alias_source_asts.get(alias_name)
-                    if self._static_tuple_field_type(source_ast, path):
+                    # `_alias_source_asts` is NOT cleared when a name is rebound: an alias
+                    # first bound to a list literal and later to a retrieve keeps the
+                    # literal's entry. The typed-element branch is therefore consulted only
+                    # for an alias with no CTE, which is what an element wrap binds; a
+                    # retrieve alias carries its resource CTE.
+                    _is_element_wrap = not getattr(symbol, "cte_name", None)
+                    if self._static_tuple_field_type(source_ast, path) or (
+                        _is_element_wrap and self._elements_are_typed(source_ast)
+                    ):
                         func_name = "fhirpath_bool" if boolean_context else "fhirpath_text"
                         return SQLFunctionCall(
                             name=func_name,
@@ -1277,7 +1291,7 @@ class PropertyMixin:
         # to_json(struct_pack(...)) which produces plain JSON, not FHIR resources.
         # fhirpath_text cannot evaluate on non-FHIR JSON, so use
         # json_extract_string instead.
-        if self._is_tuple_json_source(source_sql):
+        if self._is_tuple_json_source(source_sql) or self._source_is_tuple_typed(prop):
             # List-valued tuple fields (e.g. USCoreCommon race().detailed —
             # `detailed: (E.exts('detailed')) d return d.value as FHIR.Coding`)
             # serialize into the tuple JSON as a JSON ARRAY. json_extract_string
@@ -1486,6 +1500,101 @@ class PropertyMixin:
                 from ._utils import _is_list_returning_sql
                 return _is_list_returning_sql(args[i + 1])
         return False
+
+    def _iterates_resource_rows(self, source_ast: Any, _depth: int = 0) -> bool:
+        """Whether a query source iterates table ROWS that carry a `resource` column.
+
+        True for a retrieve, for a define reference that holds resources, for an INCLUDED
+        library's define reference, and for any set operation with such an operand
+        (`[Observation] union [Observation]`). False for a list literal, for a navigation
+        (`Patient.name`, whose elements are JSON values), for a define that STORES a list
+        value (`define "A": distinct [Observation]` keeps the resources as JSON), and for a
+        set operation of those. Anything unrecognised counts as rows: that keeps today's
+        `alias.resource` navigation rather than guessing.
+        """
+        from ...parser.ast_nodes import (
+            BinaryExpression,
+            Identifier,
+            ListExpression,
+            Property,
+            QuerySource,
+            Retrieve,
+        )
+
+        if isinstance(source_ast, QuerySource):
+            source_ast = source_ast.expression
+        if isinstance(source_ast, Retrieve):
+            return True
+        if isinstance(source_ast, ListExpression):
+            return False
+        if isinstance(source_ast, Identifier):
+            meta = (getattr(self.context, "definition_meta", None) or {}).get(source_ast.name)
+            return bool(getattr(meta, "has_resource", True))
+        if isinstance(source_ast, Property):
+            # `Library."Define"` is a define reference written as a property, not a
+            # navigation: an included library's list of Encounters is rows. Treating it as
+            # a navigation made us-core CMS108 a binder error. The source must be one of
+            # the INCLUDED LIBRARIES' aliases: `Patient.name` is also a property with an
+            # identifier source, and it IS a navigation.
+            source = source_ast.source
+            return isinstance(source, Identifier) and source.name in (
+                getattr(self.context, "includes", None) or {}
+            )
+        if isinstance(source_ast, BinaryExpression) and _depth < 8:
+            return any(
+                self._iterates_resource_rows(side, _depth + 1)
+                for side in (source_ast.left, source_ast.right)
+            )
+        return True
+
+    def _elements_are_typed(self, source_ast: Any) -> bool:
+        """Whether a query source is statically a LIST of typed JSON ELEMENTS (a list of
+        FHIR types, or of tuples): its alias is one JSON element, so a property of it is
+        navigation over the element column — `fhirpath_text(<alias>, path)`.
+
+        `_static_tuple_field_type` already recognises tuple elements of a list literal,
+        a query or a define. It does not recognise a NAVIGATION nor a set operation of
+        navigations, so `from (Patient.name union Patient.name) N where N.family = …`
+        fell through to resource navigation (`fhirpath_text(N.resource, …)`, a column
+        that does not exist) where the single-navigation spelling answered correctly.
+
+        Two facts are needed and neither alone is enough. To the typing layer a RETRIEVE
+        is also "a list of typed elements", while its alias is a table row — so the
+        AUTHORED shape decides rows or elements first (`_iterates_resource_rows`). And the
+        element TYPE cannot decide it either: `distinct [Observation]` is a list of the
+        same resource type as `[Observation]`, stored as JSON values.
+        """
+        from ..argument_types import argument_type
+        from ..overload import ListType, NamedType, TupleType
+
+        if self._iterates_resource_rows(source_ast):
+            return False
+        element = argument_type(self.context, source_ast)
+        if not isinstance(element, ListType):
+            return False
+        return isinstance(element.element, (NamedType, TupleType))
+
+    def _source_is_tuple_typed(self, node: Any) -> bool:
+        """Whether the property's SOURCE is statically a CQL tuple — by TYPE.
+
+        `_is_tuple_json_source` decides by the lowered SQL SHAPE (a `json_object`, or a
+        subquery whose first column is one). That misses a tuple reached through a list
+        value: `First(from {1, 2, 3} N return Tuple { v: N, w: N + 1 }).w` lowers to
+        `list_extract(<subquery over json_object>, 1)`, which is neither, so `.w` was
+        lowered as navigation on a FHIR RESOURCE (`fhirpath`) and answered a one-element
+        list instead of the element. The typing layer already answers `TupleType` for it.
+
+        Asked only for a property on a FUNCTION result, so the `alias.field` path inside
+        queries does not pay for a type inference on every navigation.
+        """
+        from ...parser.ast_nodes import FunctionRef as _FunctionRef
+        from ..argument_types import argument_type
+        from ..overload import TupleType
+
+        source = getattr(node, "source", None)
+        if not isinstance(source, _FunctionRef):
+            return False
+        return isinstance(argument_type(self.context, source), TupleType)
 
     @staticmethod
     def _is_tuple_json_source(sql: SQLExpression) -> bool:

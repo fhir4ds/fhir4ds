@@ -301,3 +301,66 @@ class TestEndpointDegradationCounters(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNothingCodableIsNotAFailure(unittest.TestCase):
+    """v0.0.29 QA-D12-002 — the false ALARM half of the FIR4-54 tripwire.
+
+    The tripwire exists because a leg that coded nothing once produced a false
+    CLEAN. It then raised for an input with nothing codable at all: a
+    Patient-only corpus (a legitimate ``--no-strip`` utilisation slice) exited 2
+    with the cause misattributed to the medterm4ds search stack, and wrote no
+    report. Codability is the AutoCoder's own question, so the guard now asks it.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.mkdtemp()
+        cls.base = Path(cls._tmp)
+        corpus = cls.base / "patients_only"
+        corpus.mkdir()
+        rows = [_patient("p1"), _patient("p2"), _patient("p3")]
+        (corpus / "p.ndjson").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        cls.corpus_path = str(corpus)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+    def test_a_patient_only_input_is_not_a_coverage_failure(self):
+        stripped = [_patient("p1"), _patient("p2")]
+        stats: dict = {}
+        self.assertEqual(pa.assert_autocoding_coded_something(stripped, stats), 0)
+        self.assertEqual(stats["codable_resources"], 0)
+        self.assertNotIn("degraded", stats)
+
+    def test_codability_mirrors_the_autocoder_gates(self):
+        # A standard-system coding with no text is not auto-codable (INV-4:
+        # no double-coding) — so it must not count as "something to code".
+        coded = _condition("c9", "p1", "99591", "http://snomed.info/sct", "Sepsis")
+        self.assertEqual(pa.count_codable_resources([coded]), 0)
+        # A local/imported system with display text is.
+        local = _condition("c1", "p1", "99591", "mimic-icd9cm", "Sepsis")
+        self.assertEqual(pa.count_codable_resources([local]), 1)
+
+    def test_a_codable_input_with_no_codings_still_raises(self):
+        condition = _condition("c1", "p1", "99591", "mimic-icd9cm", "Sepsis")
+        stats = {"endpoint_errors": 2, "first_endpoint_error": "RuntimeError: boom"}
+        with self.assertRaises(pa.AutocodingCoverageError) as ctx:
+            pa.assert_autocoding_coded_something([condition], stats)
+        message = str(ctx.exception)
+        self.assertIn("NO codings", message)
+        self.assertIn("usable search text", message)
+        self.assertIn("endpoint_errors=2", message)
+
+    def test_the_public_no_strip_path_writes_a_report(self):
+        """The reachable false alarm: ``--no-strip`` over a Patient-only slice."""
+        out = self.base / "no_strip_patients"
+        report = pa.run_benchmark(
+            self.corpus_path, out, num_patients=3, no_strip=True,
+            _test_endpoint=_StubEndpoint(coded=False),
+        )
+        self.assertTrue((out / "piqi_autocoding_report.json").exists())
+        self.assertEqual(report["autocoding"]["coded_resources"], 0)
+        self.assertEqual(report["autocoding"]["codable_resources"], 0)

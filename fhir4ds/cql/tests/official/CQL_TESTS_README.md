@@ -144,15 +144,18 @@ cell in `conformance/reports/cql_report.json` (`failure_class`, `fixture_version
 
 | cell | fixture `version` | fixture says | engine says | why |
 |---|---|---|---|---|
-| `CqlComparisonOperatorsTest::EquivTupleJohnJohnFalse` | 1.5 | `invalid="true"`: reject the call | `false` | different tuple TYPES; §Equivalent's rule ("same type, all elements equivalent by name") makes `false` a legitimate evaluation, so the fixture demands a static-typing check this engine does not implement |
-| `::EquivTupleJohnJohnFalse2` | 1.5 | `invalid="true"` | `false` | same |
-| `::NotEquivalentNullNull` | 1.0 | `invalid="semantic"`: reject `null !~ null` | `false` | §Equivalent: both-null are equivalent, so `!~` is false |
+| `CqlComparisonOperatorsTest::EquivTupleJohnJohnFalse` | 1.5 | `invalid="true"`: reject the call | **rejected (WP-53)** | different tuple TYPES; §Equivalent's rule ("same type, all elements equivalent by name") makes `false` a legitimate evaluation, so the fixture demands a static-typing check this engine does not implement |
+| `::EquivTupleJohnJohnFalse2` | 1.5 | `invalid="true"` | **rejected (WP-53)** | same |
+| `::NotEquivalentNullNull` | 1.0 | `invalid="semantic"`: reject `null !~ null` | **rejected (WP-53)** | §Equivalent: both-null are equivalent, so `!~` is false |
 | `CqlDateTimeOperatorsTest::DateTimeDurationBetweenUncertainInterval` | 1.4 | `Interval[17, 44]` | `[16, 44]` | upstream #183: the uncertain low bound starts from the first comparand's MAXIMUM possible value (AMUX-169) |
 | `::TimeDurationBetweenHourDiffPrecision2` | 1.4 | `1` | `[0, 1]` | upstream #183: an operand whose precision IS the requested unit still has unknown finer components |
 | `CqlIntervalOperatorsTest::TimeProperContainsNull` | 1.0 | `null` | `false` | upstream #184: §Time combines seconds and milliseconds into ONE decimal, so `.001` is a real boundary (AMUX-171) |
 | `::TimeProperInNull` | 1.0 | `null` | `false` | same |
 
-Read it as two facts, not one: **four cells encode pre-2.0 semantics** and **three
+Since WP-53 (2026-12-05) the three static-error cells pass: the gate is **2039/2043** and the
+`fixture asserts a static error` class is EMPTY; the three rows above record what moved. Only the
+four pre-2.0 cells remain. Before WP-53 it read as two facts, and the rest of this section
+describes that earlier state: **four cells encode pre-2.0 semantics** and **three
 assert a static error instead of a value**. The engine runs `DEFAULT_CQL_VERSION`
 (2.0), and the gate only *skips* a pre-2.0 pin when a byte-identical 2.0 sibling
 exists in the corpus — these have none in this snapshot, so they run and fail

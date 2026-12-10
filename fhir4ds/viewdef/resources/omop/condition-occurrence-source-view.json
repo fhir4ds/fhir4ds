@@ -2,24 +2,6 @@
   "name": "omop_condition_occurrence_source",
   "status": "draft",
   "resource": "Condition",
-  "constant": [
-    {
-      "name": "snomed_uri",
-      "valueString": "http://snomed.info/sct"
-    },
-    {
-      "name": "icd10cm_uri",
-      "valueString": "http://hl7.org/fhir/sid/icd-10-cm"
-    },
-    {
-      "name": "icd10_uri",
-      "valueString": "http://hl7.org/fhir/sid/icd-10"
-    },
-    {
-      "name": "ehr_type_concept",
-      "valueString": "32810"
-    }
-  ],
   "select": [
     {
       "column": [
@@ -30,27 +12,27 @@
         },
         {
           "name": "person_id",
-          "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(subject.reference.matches('^urn:uuid:.+$'), subject.reference.substring(9), iif(subject.reference.matches('^(https?://.*)?Patient/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), subject.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
           "name": "condition_start_date",
-          "path": "onset.ofType(dateTime).substring(0, 10)",
+          "path": "iif(onset.ofType(dateTime).exists(), onset.ofType(dateTime).substring(0, 10), onset.ofType(Period).start.substring(0, 10))",
           "type": "date"
         },
         {
           "name": "condition_start_datetime",
-          "path": "onset.ofType(dateTime)",
+          "path": "iif(onset.ofType(dateTime).exists(), onset.ofType(dateTime), onset.ofType(Period).start)",
           "type": "dateTime"
         },
         {
           "name": "condition_end_date",
-          "path": "abatement.ofType(dateTime).substring(0, 10)",
+          "path": "iif(abatement.ofType(dateTime).exists(), abatement.ofType(dateTime).substring(0, 10), abatement.ofType(Period).end.substring(0, 10))",
           "type": "date"
         },
         {
           "name": "condition_end_datetime",
-          "path": "abatement.ofType(dateTime)",
+          "path": "iif(abatement.ofType(dateTime).exists(), abatement.ofType(dateTime), abatement.ofType(Period).end)",
           "type": "dateTime"
         },
         {
@@ -59,23 +41,8 @@
           "type": "code"
         },
         {
-          "name": "condition_source_value",
-          "path": "iif(code.coding.where(system=%snomed_uri).exists(), code.coding.where(system=%snomed_uri).code.first(), iif(code.coding.where(system=%icd10cm_uri).exists(), code.coding.where(system=%icd10cm_uri).code.first(), iif(code.coding.where(system=%icd10_uri).exists(), code.coding.where(system=%icd10_uri).code.first(), code.coding.code.first())))",
-          "type": "code"
-        },
-        {
           "name": "visit_occurrence_id",
-          "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
-          "type": "string"
-        },
-        {
-          "name": "source_code",
-          "path": "iif(code.coding.where(system=%snomed_uri).exists(), code.coding.where(system=%snomed_uri).code.first(), iif(code.coding.where(system=%icd10cm_uri).exists(), code.coding.where(system=%icd10cm_uri).code.first(), iif(code.coding.where(system=%icd10_uri).exists(), code.coding.where(system=%icd10_uri).code.first(), code.coding.code.first())))",
-          "type": "string"
-        },
-        {
-          "name": "source_system",
-          "path": "iif(code.coding.where(system=%snomed_uri).exists(), %snomed_uri, iif(code.coding.where(system=%icd10cm_uri).exists(), %icd10cm_uri, iif(code.coding.where(system=%icd10_uri).exists(), %icd10_uri, code.coding.system.first())))",
+          "path": "iif(encounter.reference.matches('^urn:uuid:.+$'), encounter.reference.substring(9), iif(encounter.reference.matches('^(https?://.*)?Encounter/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), encounter.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
@@ -87,6 +54,33 @@
           "name": "category_source_system",
           "path": "category.coding.system.first()",
           "type": "string"
+        }
+      ],
+      "select": [
+        {
+          "forEachOrNull": "code.coding",
+          "column": [
+            {
+              "name": "source_code",
+              "path": "code",
+              "type": "string"
+            },
+            {
+              "name": "source_system",
+              "path": "system",
+              "type": "string"
+            },
+            {
+              "name": "condition_source_value",
+              "path": "code",
+              "type": "code"
+            },
+            {
+              "name": "coding_index",
+              "path": "%rowIndex",
+              "type": "integer"
+            }
+          ]
         }
       ]
     }

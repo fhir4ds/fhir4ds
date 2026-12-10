@@ -8,9 +8,6 @@ token and no Hub. The Hub-backed path is exercised separately in
 from __future__ import annotations
 
 import json
-import pathlib
-import urllib.parse
-import urllib.request
 
 import duckdb
 import pytest
@@ -213,6 +210,45 @@ def test_delete_tombstones_and_hides_from_reads(client, app_connection):
 
 def test_delete_unknown_is_404(client):
     assert client.delete("/Patient/absent", headers=FHIR_JSON).status_code == 404
+
+
+def test_vread_of_a_delete_version_is_410(client):
+    """FHIR R4 §3.1.0.3: a version where the resource was DELETED answers 410.
+
+    Before v0.0.29 QA-D13-002 the DELETE version answered 200 carrying the
+    PREVIOUS version's body, so a client that resolved the ETag the delete
+    returned (or a versioned reference to that version) was told the resource
+    was alive. The history Bundle for the same store already calls it
+    ``DELETE/204``, so 200 contradicted the server's own account of that
+    version.
+    """
+    client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
+    client.put("/Patient/p1", json=patient("p1", family="Jones"), headers=FHIR_JSON)
+    assert client.delete("/Patient/p1", headers=FHIR_JSON).status_code == 204
+
+    # Live versions keep answering 200 with their own body.
+    assert client.get("/Patient/p1/_history/1").json()["name"][0]["family"] == "Smith"
+    assert client.get("/Patient/p1/_history/2").json()["name"][0]["family"] == "Jones"
+
+    response = client.get("/Patient/p1/_history/3")
+
+    assert response.status_code == 410
+    body = response.json()
+    assert body["resourceType"] == "OperationOutcome"
+    assert body["issue"][0]["code"] == "deleted"
+    # The delete itself advertised this version, so the message must name it.
+    assert 'W/"3"' in body["issue"][0]["diagnostics"]
+
+
+def test_vread_of_a_delete_version_is_410_after_recreate(client):
+    """A tombstone stays a tombstone even when the id exists again."""
+    client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
+    assert client.delete("/Patient/p1", headers=FHIR_JSON).status_code == 204
+    client.put("/Patient/p1", json=patient("p1", family="Back"), headers=FHIR_JSON)
+
+    assert client.get("/Patient/p1").status_code == 200  # the live resource
+    assert client.get("/Patient/p1/_history/2").status_code == 410  # the delete
+    assert client.get("/Patient/p1/_history/3").json()["name"][0]["family"] == "Back"
 
 
 def test_deleted_resource_can_be_recreated(client):
@@ -545,25 +581,29 @@ def test_upload_failure_does_not_double_publish(tmp_path):
     assert manager.last_error is None
 
 
-def test_bulk_publish_manifest_lists_the_published_part(client, publish_dir):
+def test_bulk_publish_manifest_lists_the_published_resource_types(client, publish_dir):
+    """The live manifest advertises one NDJSON file per type, and only types.
+
+    The dataset keeps durability only (parts, README, state): a ``$bulk-publish``
+    document inside it could not be a working feed — the repository is private
+    and the parts are parquet — so the flush writes no manifest file.
+    """
     client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
     client.post("/admin/flush")
 
     manifest = client.get("/$bulk-publish").json()
 
-    assert manifest["request"]["method"] == "GET"
-    assert manifest["output"], "a flushed part must be advertised"
-    url = manifest["output"][0]["url"]
-    assert url.startswith("file://")
-    # ``as_uri`` percent-encodes the partition (``dt=...`` -> ``dt%3D...``).
-    path = pathlib.Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path))
-    assert path.exists()
-    assert path.is_relative_to(publish_dir)
+    assert [entry["type"] for entry in manifest["output"]] == ["Patient"]
+    assert manifest["output"][0]["url"] == "http://testserver/bulk-publish/Patient.ndjson"
+    assert manifest["request"] == "http://testserver/$bulk-publish"
+    assert manifest["error"] == []
 
-    # The manifest is also a file in the dataset, so it works with the server down.
-    assert (publish_dir / "$bulk-publish").exists()
-    assert (publish_dir / "publishers" / "fhir4ds-serve" / "$bulk-publish").exists()
+    # Durability files stay; the manifest document does not.
+    assert sorted((publish_dir / "resources").rglob("part-*.parquet"))
     assert (publish_dir / "README.md").exists()
+    assert (publish_dir / "meta" / "state.json").exists()
+    assert not (publish_dir / "$bulk-publish").exists()
+    assert not (publish_dir / "publishers").exists()
 
 
 def test_dataset_carries_served_definitions(client, publish_dir, connection, store):
