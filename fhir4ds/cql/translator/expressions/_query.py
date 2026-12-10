@@ -56,6 +56,7 @@ from ...translator.types import (
     SQLNull,
     SQLQualifiedIdentifier,
     SQLRaw,
+    SQLRecursiveFold,
     SQLSelect,
     SQLStructFieldAccess,
     SQLSubquery,
@@ -8902,7 +8903,7 @@ class QueryMixin:
                         if _ms_anchor_type is not None
                         else f"CAST({_start_sql} AS BIGINT)"
                     )
-                result = SQLRaw(
+                result = SQLRecursiveFold(
                     _fold_sql(
                         start_sql=_anchor_sql,
                         items_sql=_items_sql,
@@ -9106,7 +9107,7 @@ class QueryMixin:
                             f"{_plan_where_suffix})"
                         )
                         _current = [("__cur", _FOLD_CUR_SINGLE)]
-                    result = SQLRaw(
+                    result = SQLRecursiveFold(
                         _fold_sql(
                             start_sql=_start_sql,
                             items_sql=_items_sql,

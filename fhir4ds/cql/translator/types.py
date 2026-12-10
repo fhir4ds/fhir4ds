@@ -306,6 +306,10 @@ class SQLRaw(SQLExpression):
         return self.raw_sql.startswith("DATE ")
 
 
+class SQLRecursiveFold(SQLRaw):
+    """A scalar result of the translator's recursive aggregate query."""
+
+
 @dataclass
 class SQLNamedArg(SQLExpression):
     """

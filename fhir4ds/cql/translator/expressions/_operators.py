@@ -173,6 +173,7 @@ from ...translator.types import (
     SQLParameterRef,
     SQLQualifiedIdentifier,
     SQLRaw,
+    SQLRecursiveFold,
     SQLSelect,
     SQLSubquery,
     SQLUnaryOp,
@@ -7101,6 +7102,20 @@ class OperatorsMixin:
             # sharing and re-exponentiates (CMS136: 201 -> 327,775 nodes).
             left = self._hoist_list_union_operand(left)
             right = self._hoist_list_union_operand(right)
+            projected_lists = None
+            if isinstance(left, SQLRecursiveFold) or isinstance(right, SQLRecursiveFold):
+                # The fold is opaque to the value-CTE hoister and can depend
+                # on the current row. Bind each input once in the same scope
+                # before the null checks and Distinct macro expand it.
+                alias = "__union_lists"
+                projected_lists = SQLAlias(
+                    expr=SQLSubquery(SQLSelect(columns=[
+                        SQLAlias(left, "lhs"), SQLAlias(right, "rhs"),
+                    ])),
+                    alias=alias,
+                )
+                left = SQLQualifiedIdentifier([alias, "lhs"])
+                right = SQLQualifiedIdentifier([alias, "rhs"])
             left_null = SQLUnaryOp(operator="IS NULL", operand=left, prefix=False)
             right_null = SQLUnaryOp(operator="IS NULL", operand=right, prefix=False)
             result = SQLFunctionCall(
@@ -7114,6 +7129,9 @@ class OperatorsMixin:
                     else_clause=SQLFunctionCall(name="list_concat", args=[left, right]),
                 )],
             )
+            if projected_lists is not None:
+                result = SQLSubquery(SQLSelect(columns=[result], from_clause=projected_lists))
+                result.stores_patient_list = True
             # Mark the define as a single list value so the population wrap
             # does not LIST()-aggregate it into a nested list.
             result.result_type = "List<Any>"

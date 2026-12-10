@@ -212,6 +212,37 @@ define "IdsInSortOrder":
     aggregate R starting (null as List<String>): R union {I}
 """
 
+_CQL_FOLD_UNION = _CQL_TUPLE_FIELD + """
+define function Fold(Items List<String>):
+  Items I aggregate R starting (null as List<String>): R union {I}
+define "Combined":
+  Fold(("Requests" M where M.id != 'm-c' and M.id != 'm-d'
+    return all {id: M.id, authored: M.authoredOn} sort by authored).id)
+    union Fold(("Requests" M where M.id != 'm-a'
+      return all {id: M.id, authored: M.authoredOn} sort by authored).id)
+"""
+
+
+def test_union_of_sorted_folds_binds_each_list_once():
+    for context_manager, engine in _engines():
+        with context_manager as con:
+            _load(con, "p1", _SAME_DAY_IDS)
+            con.executemany(
+                "INSERT INTO resources VALUES (?, ?, ?::JSON, ?)",
+                [
+                    ["p2", "Patient", json.dumps(_patient("p2")), "p2"],
+                    ["p3", "Patient", json.dumps(_patient("p3")), "p3"],
+                    ["m-d", "MedicationRequest", json.dumps(_request("m-d", "p3")), "p3"],
+                ],
+            )
+            sql = _translate(_CQL_FOLD_UNION, con, {"Combined": "Combined"})
+            assert sql.count("WITH RECURSIVE __fold") == 2, engine
+            rows = dict(con.execute(sql).fetchall())
+            assert _as_list(rows["p1"]) == ["m-a", "m-b", "m-c"], engine
+            assert _as_list(rows["p2"]) == [], engine
+            assert _as_list(rows["p3"]) == ["m-d"], engine
+
+
 #: ``"<resource-rows define>" contains <element>`` and ``<element> in "<resource-rows
 #: define>"``: the list define is referenced in scalar position, where it arrives as a
 #: LIMIT-1 subquery — the CMS986 shape.
