@@ -126,4 +126,15 @@ test("MADiE package import → evaluate → export round-trip", async ({ page })
     throw new Error(`library[0]: ${exportedMeasure.library[0]}`);
   }
   expect(exportedMeasure.name).toBe("RoundTrip");
+
+  // The other half of the round trip: Open re-imports the package that was just
+  // exported. (This step used to be s18-checkpoint's S18-6, which ran against a
+  // CONNECTED server, where Save opens the folder picker instead of downloading.)
+  await page.click("[data-testid=file-menu]");
+  await page.locator("[data-testid=file-open]").hover();
+  await page.waitForTimeout(600);
+  await page.setInputFiles("[data-testid=madie-import-input]", out);
+  await expect(page.locator("[data-testid=status-note]")).toContainText(/imported measure package/i, {
+    timeout: 30_000,
+  });
 });

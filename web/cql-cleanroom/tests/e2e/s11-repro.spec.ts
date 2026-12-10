@@ -265,12 +265,14 @@ test("S14: many-define library — cards keep floor height, list scrolls, resize
   );
   expect(scroll.s).toBeGreaterThan(scroll.c);
   // (3) Drag-resize: keyboard-resize the first handle, assert its editor grew.
-  // The FIRST editor in the list (the library's leading cell), measured against its own
-  // starting height: `heights` above holds the defines only.
-  const firstEditor = page.locator('[data-testid="cell-monaco"]').first();
+  // A DEFINE's card is resized (the first one), measured against its own starting
+  // height: `heights` above holds the defines only. "First" means the first CARD's:
+  // the first editor on the page is the library header's, above the cards.
+  const firstCard = page.locator('[data-testid="cell-card"]').first();
+  const firstEditor = firstCard.locator('[data-testid="cell-monaco"]');
   const editorHeight = () => firstEditor.evaluate((el) => el.getBoundingClientRect().height);
   const baseline = await editorHeight();
-  const handle = page.locator('[data-testid="cell-resize"]').first();
+  const handle = firstCard.locator('[data-testid="cell-resize"]');
   await handle.focus();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
