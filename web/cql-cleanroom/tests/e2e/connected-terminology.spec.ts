@@ -88,20 +88,22 @@ test("connected: Settings > Terminology… opens consolidated popup with all con
 test("connected: valueset editor shows UMLS strip; disabled without key + explain chip", async ({ page }) => {
   await page.goto(`${BASE}/cleanroom/`, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForTimeout(12000);
-  // Open the workspace valueset section via NavRail > Valuesets (native path)
-  await page.getByRole("button", { name: "Valuesets" }).click();
-  await page.waitForTimeout(800);
-  // Open any workspace valueset editor tab (the section lists them)
-  const first = page.locator('[data-testid*="valueset"]').first();
-  await first.click().catch(() => {});
+  // Open the workspace valueset section through the rail's section toggle (the
+  // redesigned navigation has no button named "Valuesets").
+  await page.click("[data-testid=nav-toggle-valuesets]");
+  // Open a workspace valueset's editor: the rail names each item
+  // nav-item-valueset-<id>. (The old locator, "any id containing valueset",
+  // now matches the toggle itself.)
+  const firstValueSet = page.locator('[data-testid^="nav-item-valueset-"]').first();
+  await firstValueSet.click();
+  // The strip is there whenever a valueset editor is open (ValuesetEditor.tsx).
   const strip = page.locator('[data-testid="umls-strip"]');
-  // Strip appears when a valueset editor tab is open + connected
-  if (await strip.count()) {
-    await expect(strip).toBeVisible();
-    await expect(page.locator('[data-testid="umls-strip-search"]')).toBeVisible();
-    if (!(await page.locator('[data-testid="umls-strip-search"]').isEnabled())) {
-      await expect(strip).toContainText(/UMLS_API_KEY/);
-    }
+  await expect(strip).toBeVisible();
+  await expect(page.locator('[data-testid="umls-strip-search"]')).toBeVisible();
+  if (!(await page.locator('[data-testid="umls-strip-search"]').isEnabled())) {
+    // The explanation says HOW to enable the search; it names the Settings page now
+    // (it used to name the UMLS_API_KEY environment variable).
+    await expect(strip).toContainText(/add a UMLS key in Settings/);
   }
   // Dialog-free: no term-dialog anywhere
   await expect(page.locator('[data-testid="term-dialog"]')).toHaveCount(0);
