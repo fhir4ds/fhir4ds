@@ -191,4 +191,27 @@ def registerConversionMacros(con: "duckdb.DuckDBPyConnection") -> None:
     )
 
 
+    # FHIR4-135: CQL ToChars(String) List<String> - every character of the
+    # string, IN ORDER and with duplicates ('aab' -> {'a','a','b'}). It is not
+    # in any published CQL reference (checked 1.5.3/2019May, the current
+    # 2.0 R2 and build.fhir.org), but upstream cql-tests #201 added three
+    # fixtures for it (version="1.5") from the cqframework engine's own copy of
+    # the suite, so the reference engine has it and the corpus asserts it.
+    #
+    # The characters must NOT come from a set: `|`/union would de-duplicate and
+    # a sort would reorder, which is the whole content of the operator. The
+    # string is bound ONCE into a derived table (a macro may not assume its
+    # argument re-evaluates to the same value - FHIR4-123 doctrine) and the
+    # builtins are `system.`-qualified because this connection registers CQL
+    # macros named `Length`/`Substring` that shadow them.
+    con.execute(
+        "CREATE OR REPLACE MACRO ToChars(s) AS "
+        "CASE WHEN s IS NULL THEN NULL ELSE "
+        "(SELECT list_transform("
+        "range(1, system.length(_tc.v) + 1), "
+        "i -> system.substr(_tc.v, i, 1)) "
+        "FROM (SELECT s AS v) AS _tc) END"
+    )
+
+
 __all__ = ["registerConversionMacros"]

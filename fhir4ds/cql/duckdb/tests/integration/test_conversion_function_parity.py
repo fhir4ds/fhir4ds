@@ -656,3 +656,113 @@ class TestExternalReviewB13ToStringQuantityAggregate:
         assert "QuantityToString" not in sql
         _, sql = _run("ToString(42)")
         assert "QuantityToString" not in sql
+
+
+def test_cql_tochars_returns_the_characters_in_order_fhir4_135() -> None:
+    """`ToChars` returns every character, IN ORDER and with duplicates.
+
+    CqlTypeOperatorsTest::{StringToChars,EmptyStringToChars,NullToChars} arrived
+    with cql-tests #201 (from the cqframework engine's own copy of the suite).
+    The operator is in NO published CQL reference (1.5.3/2019May, current 2.0 R2,
+    build.fhir.org), so it exists here because the corpus asserts it - see the
+    FHIR4-135 entry in fhir4ds/cql/AGENTS.md.
+
+    ORDER AND DUPLICATES ARE THE OPERATOR: `'aab'` -> `{'a','a','b'}`. Rendering
+    the characters through a set (`|`, union, any distinct path) would delete
+    exactly the content this operator reports, so it is pinned directly.
+
+    Both engines, because ToChars is a SQL MACRO registered on the shared macro
+    layer - the desktop Python-fallback connection, the native-loaded connection
+    and the browser (generated `cql-macros.ts`) must answer alike.
+    """
+    library = """library ToChars135 version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define Chars: ToChars('abc123')
+define Repeated: ToChars('aab')
+define Empty: ToChars('')
+define NullChars: ToChars(null)
+define Unicode: ToChars('a日b')
+define Counted: Count(ToChars('aab'))
+define FirstChar: First(ToChars('abc'))
+define LastChar: Last(ToChars('abc'))
+define Indexed: ToChars('abc')[2]
+define LengthOf: Length(ToChars('abc'))
+define EqualsLiteral: ToChars('abc123') = {'a','b','c','1','2','3'}
+define ReversedIsNot: ToChars('aab') = {'a','b','a'}
+"""
+    expected = {
+        "Chars": ["a", "b", "c", "1", "2", "3"],
+        "Repeated": ["a", "a", "b"],
+        "Empty": [],
+        "NullChars": None,
+        "Unicode": ["a", "日", "b"],
+        "Counted": 3,
+        "FirstChar": "a",
+        "LastChar": "c",
+        "Indexed": "c",
+        "LengthOf": 3,
+        "EqualsLiteral": True,
+        "ReversedIsNot": False,
+    }
+    translated = translate_cql(library)
+    def _assert_engine(label: str, connection) -> None:
+        for name, want in expected.items():
+            got = connection.execute(f"SELECT {translated[name].to_sql()}").fetchone()[0]
+            assert got == want, f"{label} {name}: got {got!r}, expected {want!r}"
+
+    for label, connection in (
+        ("python", _python_only_connection()),
+        ("native", _cpp_connection()),
+    ):
+        try:
+            _assert_engine(label, connection)
+        finally:
+            connection.close()
+    # Third engine: C++ extensions with no Python UDFs - the browser's world. A
+    # macro is the reason this needs nothing engine-specific.
+    from .wasm_runtime_helpers import no_python_connection
+
+    with no_python_connection() as no_py:
+        _assert_engine("no-python", no_py)
+
+
+def test_cql_tochars_define_is_stored_as_one_list_value_fhir4_135() -> None:
+    """`define C: ToChars('aab')` is ONE row holding the list, like `expand`.
+
+    Consumers of a define reference must not aggregate the CTE's ROWS. Without
+    the stored-list marker the define was filed as element rows, so `Count("C")`
+    counted rows (1) and `First("C")` read a row, not the character list. The
+    literal-list spelling of the same value was already correct, which is what
+    made the difference visible.
+
+    Asserted on POPULATION SQL - the surface that materialises the definition
+    CTEs. (`translate_cql` returns bare expressions with no WITH clause, so a
+    define reference there dangles on the CTE; that is the documented
+    expression-surface limitation of CTE-backed defines, not a ToChars issue.)
+    """
+    from fhir4ds.cql.loader import FHIRDataLoader
+
+    con = _python_only_connection()
+    try:
+        FHIRDataLoader(con).load_resources([{"resourceType": "Patient", "id": "p1", "active": True}])
+        library = parse_cql(
+            "library ToCharsDefine135 version '1.0.0'\n"
+            "using FHIR version '4.0.1'\n"
+            "context Patient\n"
+            "define \"C\": ToChars('aab')\n"
+            "define \"N\": Count(\"C\")\n"
+            'define "F": First("C")\n'
+            'define "Eq": "C" = {\'a\',\'a\',\'b\'}\n'
+        )
+        meta = CQLToSQLTranslator().translate_library(library)
+        sql = CQLToSQLTranslator().translate_library_to_population_sql(
+            library, output_columns={"C": "C", "N": "N", "F": "F", "Eq": "Eq"}
+        )
+        row = con.execute(sql).fetchone()
+        assert row[1] == ["a", "a", "b"], row
+        assert row[2] == 3, f"Count over the define must count ELEMENTS: {row}"
+        assert row[3] == "a", row
+        assert row[4] is True, row
+    finally:
+        con.close()
