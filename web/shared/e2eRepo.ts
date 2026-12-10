@@ -50,3 +50,39 @@ export function backendSpawnOptions(cwd: string = REPO_DIR): {
 } {
   return { cwd, env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" } };
 }
+
+/**
+ * Every row of a PAGED results table, in order.
+ *
+ * Results tables show RESULT_PAGE_SIZE rows at a time (a 0.0.28 highlight: "paging and run
+ * statistics in the footer"), with a pager `${tableTestId}-pager` whose info line reads
+ * "1–10 of 66" and whose controls are `${tableTestId}-first|prev|next|last`
+ * (`PaginatedTable.tsx` in the cleanroom, `PagingBar.tsx` in compose-ui). A test that
+ * counts `tbody tr` therefore sees one page, not the result (WP-60).
+ *
+ * Returns the rows' texts and the total the pager states.
+ */
+export async function allResultRows(
+  page: { locator: (selector: string) => any },
+  tableTestId: string,
+): Promise<{ rows: string[]; total: number | null; pages: number }> {
+  const pager = page.locator(`[data-testid="${tableTestId}-pager"]`);
+  const rowsOf = () => page.locator(`[data-testid="${tableTestId}"] tbody tr`).allInnerTexts() as Promise<string[]>;
+  const infoText = async () =>
+    (await pager.locator(".table-pager-info").first().innerText().catch(() => "")) as string;
+  const rows: string[] = [];
+  let pages = 0;
+  for (;;) {
+    const info = await infoText();
+    rows.push(...(await rowsOf()));
+    pages += 1;
+    const next = pager.locator(`[data-testid="${tableTestId}-next"]`);
+    if ((await next.count()) === 0 || (await next.first().isDisabled())) {
+      const total = /of\s+(\d+)/.exec(info);
+      return { rows, total: total ? Number(total[1]) : rows.length, pages };
+    }
+    await next.first().click();
+    // Wait for the page to actually change before reading rows again.
+    for (let i = 0; i < 200 && (await infoText()) === info; i += 1) await new Promise((r) => setTimeout(r, 50));
+  }
+}
