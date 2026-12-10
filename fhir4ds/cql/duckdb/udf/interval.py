@@ -1377,9 +1377,8 @@ def intervalProperlyContains(interval: str | None, point: str | None) -> bool | 
     # STRICTLY against an authored-closed bound (cmp < 0), so a point equal to a
     # closed start or end was "not properly included"; it was pinned to the
     # then-current fixtures TimeProperContainsFalse / TimeProperInFalse.
-    # cql-tests PR #159 (MERGED upstream) renamed them ...Start and flipped the
-    # oracle to true, and the reference engine's ProperContainsEvaluator agrees
-    # (properContains = contains && not unitInterval). Delegating also keeps
+    # cql-tests PR #159 (MERGED upstream 2026-12-08) renamed them ...Start and
+    # flipped the oracle to true. Delegating also keeps
     # AMUX-168's real bug fixed: _parse_interval rewrites an open bound into its
     # closed effective successor, and intervalContains honours that, so
     # Interval(1, 5] properly includes 2 stays TRUE.
@@ -1391,14 +1390,13 @@ def intervalProperlyContains(interval: str | None, point: str | None) -> bool | 
     # interval is exactly the point it contains, so it does not PROPERLY
     # include it.
     if low is not None and high is not None:
-        if _is_temporal_string(_interval_bound(iv, "low", "low_raw")) and _is_temporal_string(
-            _interval_bound(iv, "high", "high_raw")
-        ):
-            span = _precision_aware_compare(
-                _interval_bound(iv, "low", "low_raw"), _interval_bound(iv, "high", "high_raw")
-            )
-        else:
-            span = _compare_interval_values(low, high)
+        low_raw = _interval_bound(iv, "low", "low_raw")
+        high_raw = _interval_bound(iv, "high", "high_raw")
+        span = (
+            _precision_aware_compare(low_raw, high_raw)
+            if _is_temporal_string(low_raw) and _is_temporal_string(high_raw)
+            else _compare_interval_values(low, high)
+        )
         if span == 0:
             return False
     return True
