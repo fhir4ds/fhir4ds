@@ -317,6 +317,10 @@
 
 ## Known Fragile Areas
 
+- **Retrieve properties are grouped across profile variants.** Keep authored
+  key order for emission and fallback terminology paths. A profile-specific
+  code path takes precedence over its group's fallback.
+
 - **Shared ValueSet filters are local to one SQL statement.** Only matching
   top-level conjuncts on the same resource base can move to one materialized
   relation. The comparator, terminology path, and URL form the match key.

@@ -180,6 +180,9 @@ def scan_definition_for_properties(
             ("Condition", "Diabetes", None): {"onsetDateTime", "status"}
         }
     """
+    if not placeholders:
+        return {}
+
     # Find all properties accessed in this definition
     all_properties = scan_ast_for_properties(ast)
 
@@ -1624,6 +1627,7 @@ def run_optimization_phases(
     stats = OptimizationStats()
     phase1_result = Phase1Result()
     phase2_result = Phase2Result()
+    definition_placeholder_counts: dict[str, int] = {}
 
     # ========================================================================
     # PRE-SCAN: Check for implicit current-patient age usage in CQL library
@@ -1699,6 +1703,7 @@ def run_optimization_phases(
 
         # Find all AST-level placeholders in this definition
         placeholders = find_all_placeholders(sql_ast)
+        definition_placeholder_counts[statement.name] = len(placeholders)
         phase1_result.placeholders.extend(placeholders)
         stats.num_retrieves += len(placeholders)
 
@@ -1772,30 +1777,27 @@ def run_optimization_phases(
         if placeholder.code_property:
             code_property_map[placeholder.key] = placeholder.code_property
 
-    # First pass: group keys by (resource_type, valueset) and merge properties.
-    # We build each CTE once with the union of all properties from every profile
-    # key that shares the same resource_type + valueset.
-    # Track which CTE names have already been built so we don't overwrite.
+    # Profile variants often use the same CTE name. Collect the union of their
+    # properties once per resource type and ValueSet, in authored key order
+    # so the first available fallback code path stays deterministic.
+    properties_by_group: dict[tuple, set[str]] = {}
+    code_property_by_group: dict[tuple, str] = {}
+    for key in all_retrieve_keys:
+        group = key[:2]
+        properties_by_group.setdefault(group, set()).update(
+            phase1_result.property_usage.get(key, ())
+        )
+        code_property = code_property_map.get(key)
+        if code_property:
+            code_property_by_group.setdefault(group, code_property)
+
     _built_cte_names: Dict[str, Tuple[SQLSelect, Dict[str, "ColumnInfo"]]] = {}
 
     for key in all_retrieve_keys:
         resource_type, valueset, profile_url = key
-        # Merge properties from ALL keys that will generate the same CTE name.
-        # Keys that differ only by profile_url typically produce the same name
-        # (unless it's a negation profile like "cancelled" which gets a suffix).
-        # Since we don't know the final name until build_retrieve_cte, we merge
-        # all properties for keys sharing (resource_type, valueset) as a pre-step.
-        merged_properties = set()
-        merged_code_property = code_property_map.get(key)
-        merged_profile_urls = []
-        for other_key in all_retrieve_keys:  # ordered (see above)
-            o_rt, o_vs, o_profile = other_key
-            if o_rt == resource_type and o_vs == valueset:
-                merged_properties.update(phase1_result.property_usage.get(other_key, set()))
-                if o_profile:
-                    merged_profile_urls.append(o_profile)
-                if not merged_code_property and other_key in code_property_map:
-                    merged_code_property = code_property_map[other_key]
+        group = (resource_type, valueset)
+        merged_properties = properties_by_group[group]
+        merged_code_property = code_property_map.get(key) or code_property_by_group.get(group)
 
         # Build CTE (may produce a name that was already built by another key)
         cte_name, cte_ast, column_info = build_retrieve_cte(
@@ -1861,9 +1863,8 @@ def run_optimization_phases(
             )
             context._let_variable_ctes[def_name][let_cte_name] = optimized_body
 
-        # Count resolved placeholders (definition + let-variable CTEs)
-        placeholders_in_def = find_all_placeholders(ast)
-        stats.num_placeholders_resolved += len(placeholders_in_def)
+        # Report the definition placeholders already counted in phase 1.
+        stats.num_placeholders_resolved += definition_placeholder_counts[def_name]
 
         # Count optimized fhirpath calls (compare before/after)
         # This is a simple heuristic - count fhirpath calls in original
