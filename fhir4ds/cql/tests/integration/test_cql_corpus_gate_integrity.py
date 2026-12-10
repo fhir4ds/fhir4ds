@@ -229,6 +229,94 @@ def test_corpus_manifest_is_the_single_source_of_truth():
         f"manifest pins {manifest['xml_file_count']} XML files, corpus has {len(files)}; "
         "refresh the manifest with the pin"
     )
+    # The case count is what the rate is measured over, so a stale count makes
+    # the gate's denominator a fiction. Count the way the gate counts (parsed
+    # elements only - a `<test>` inside an XML comment is not a test).
+    collected = sum(1 for _ in run_cql.iter_corpus_tests(corpus))
+    assert collected == manifest["test_count"], (
+        f"manifest pins {manifest['test_count']} tests, the gate collects {collected}; "
+        "refresh the manifest and CQL_TESTS_README.md with the pin"
+    )
+
+
+# ---------------------------------------------------------------------------
+# run_cql: version gating (FHIR4-135 - the versionTo pairing trap)
+# ---------------------------------------------------------------------------
+
+_VERSIONED_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<tests xmlns="http://hl7.org/fhirpath/tests" name="Synthetic" version="1.0">
+    <group name="G">
+{cases}
+    </group>
+</tests>
+"""
+
+
+def _test_cell(name: str, expression: str, output: str, **attrs) -> str:
+    rendered = " ".join(f'{k}="{v}"' for k, v in attrs.items())
+    prefix = f" {rendered}" if rendered else ""
+    return (
+        f'        <test name="{name}"{prefix}>\n'
+        f"            <expression>{expression}</expression>\n"
+        f"            <output>{output}</output>\n"
+        f"        </test>"
+    )
+
+
+def _superseded(tmp_path: Path, cells: list[str]) -> dict[str, bool]:
+    corpus = tmp_path / "versioned"
+    corpus.mkdir()
+    (corpus / "Synthetic.xml").write_text(
+        _VERSIONED_XML.format(cases="\n".join(cells)), encoding="utf-8"
+    )
+    return {test.name: test.superseded for test in run_cql.iter_file_tests(corpus / "Synthetic.xml")}
+
+
+def test_version_to_cap_is_superseded_by_any_later_pin(tmp_path):
+    """A cap is superseded by the corpus's replacement, whatever its version.
+
+    FHIR4-135. The corpus declares "this pin is replaced" in TWO spellings:
+    ``versionTo="1.5.3"`` + ``version="2.0"`` (upstream #187) and
+    ``versionTo="1.5.2"`` + ``version="1.5.3"`` (upstream #184). The gate used
+    to accept only a ``2.0`` sibling, so the second pairing left the capped
+    cell RUNNING and FAILING forever - a correction upstream shipped reading as
+    a permanent red cell here.
+    """
+    cells = [
+        _test_cell("CappedBy2_0", "1 + 1", "2", version="1.0", versionTo="1.5.3"),
+        _test_cell("CappedBy2_0Precision", "1 + 1", "2", version="2.0"),
+        _test_cell("CappedBy1_5_3", "null !~ null", "false", version="1.0", versionTo="1.5.2"),
+        _test_cell("CappedBy1_5_3Now", "null !~ null", "false", version="1.5.3"),
+        # A cap whose replacement asserts a DIFFERENT expression is NOT a
+        # replacement: the capped cell must keep running.
+        _test_cell("UnrelatedCap", "2 + 2", "4", version="1.0", versionTo="1.5.2"),
+        _test_cell("SomethingElse", "3 + 3", "6", version="1.5.3"),
+        # A cap with no sibling at all keeps running (nothing replaced it).
+        _test_cell("LonelyCap", "4 + 4", "8", versionTo="1.3"),
+    ]
+    superseded = _superseded(tmp_path, cells)
+
+    assert superseded["CappedBy2_0"] is True, "a 2.0 sibling still supersedes (unchanged)"
+    assert superseded["CappedBy1_5_3"] is True, (
+        "a 1.5.3 sibling supersedes a 1.5.2 cap (upstream #184 pairing)"
+    )
+    assert superseded["CappedBy2_0Precision"] is False, "the replacement itself always runs"
+    assert superseded["CappedBy1_5_3Now"] is False
+    assert superseded["UnrelatedCap"] is False, (
+        "only a BYTE-IDENTICAL expression counts as a replacement"
+    )
+    assert superseded["LonelyCap"] is False, "a cap with no sibling has not been replaced"
+
+
+def test_a_cap_at_or_above_2_0_is_never_superseded_by_a_later_pin(tmp_path):
+    """Capping at 2.0+ is "still current", not "replaced"."""
+    cells = [
+        _test_cell("CappedAt2_0", "1 + 1", "2", version="2.0", versionTo="2.0"),
+        _test_cell("CappedAt2_0Future", "1 + 1", "2", version="2.1"),
+    ]
+    superseded = _superseded(tmp_path, cells)
+    assert superseded["CappedAt2_0"] is False
+    assert superseded["CappedAt2_0Future"] is False
 
 
 # ---------------------------------------------------------------------------

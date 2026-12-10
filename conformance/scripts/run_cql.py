@@ -882,6 +882,25 @@ def assess_test(test_elem, execution: TestExecution) -> tuple[bool, str]:
         return False, str(e)
 
 
+_CQL_VERSION_2_0 = (2, 0, 0)
+
+
+def _version_tuple(text: str | None) -> tuple[int, int, int] | None:
+    """Parse a corpus ``version``/``versionTo`` attribute into a comparable tuple.
+
+    ``None`` when absent or unparseable, so an unknown version is never
+    mistaken for "old" or "later". Only the three leading numeric components
+    are significant (the corpus writes ``2.0``, ``2.0.0`` and ``1.5.3``).
+    """
+    if not text:
+        return None
+    parts = re.findall(r"\d+", text)
+    if not parts:
+        return None
+    head = tuple(int(p) for p in parts[:3])
+    return head + (0,) * (3 - len(head))
+
+
 def iter_file_tests(filepath: Path) -> Iterator[CorpusTest]:
     """Yield every test of one corpus file, applying the gate's version gating.
 
@@ -894,26 +913,33 @@ def iter_file_tests(filepath: Path) -> Iterator[CorpusTest]:
         test_name = test_elem.get("name", "unnamed")
         # CQL version gating (f724ee4 corpus): fixtures carry version
         # ranges. We implement CQL 2.0 semantics (precision-stepped
-        # predecessor/successor, ~in/~contains, Slice, ...), so tests
-        # capped at versionTo < 2.0 whose 2.0 re-pin exists under a
-        # *Precision/suffixed name are superseded — but the corpus
-        # convention is versionTo="1.5.3" vs version="2.0" DUPLICATES
-        # of the same expression. Gate: run tests valid AT 2.0 only
-        # (version absent, or version <= 2.0), and skip tests whose
-        # versionTo < 2.0 when a same-expression 2.0 variant exists.
-        t_version_to = test_elem.get("versionTo")
+        # predecessor/successor, ~in/~contains, Slice, ...), so a pin that
+        # the CORPUS ITSELF later replaced must not be scored: a test capped
+        # at ``versionTo < 2.0`` is superseded when a sibling asserts the
+        # BYTE-IDENTICAL expression at a LATER version.
+        #
+        # FHIR4-135: "later" is a version comparison, not the literal string
+        # "2.0". The corpus pairs a cap with its replacement in TWO spellings —
+        # ``versionTo="1.5.3"`` + ``version="2.0"`` (the successor/predecessor
+        # cluster, upstream #187) and ``versionTo="1.5.2"`` + ``version="1.5.3"``
+        # (the Time ms-null cells, upstream #184). The old "starts with 2.0"
+        # test honoured only the first: with the #184 pairing the capped cell
+        # kept running and kept failing, so a correction upstream shipped as a
+        # permanent red cell here. Both spellings are the corpus declaring
+        # "this pin is replaced", which is exactly what the gate must honour.
+        t_version_to = _version_tuple(test_elem.get("versionTo"))
         superseded = False
-        if t_version_to is not None and t_version_to.strip() not in ("2.0", "2.0.0"):
-            # superseded pre-2.0 pin; check for a 2.0 sibling of the same expression
+        if t_version_to is not None and t_version_to < _CQL_VERSION_2_0:
             expr_el = test_elem.find("ns:expression", NS)
             expr_text = (expr_el.text or "").strip() if expr_el is not None else ""
-            has_2_0_sibling = any(
-                (s.get("version") or "").startswith("2.0")
-                and ((s.find("ns:expression", NS).text or "").strip() == expr_text if s.find("ns:expression", NS) is not None else False)
+            superseded = any(
+                _version_tuple(s.get("version")) is not None
+                and _version_tuple(s.get("version")) > t_version_to
+                and s.find("ns:expression", NS) is not None
+                and (s.find("ns:expression", NS).text or "").strip() == expr_text
                 for s in tests
                 if s is not test_elem
             )
-            superseded = has_2_0_sibling
         expr_elem = test_elem.find("ns:expression", NS)
         invalid_attr = (expr_elem.get("invalid") or "").strip() if expr_elem is not None else ""
         yield CorpusTest(
