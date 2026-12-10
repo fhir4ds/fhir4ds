@@ -987,3 +987,102 @@ def test_expand_serializes_with_search_on_the_same_engine(
         "expand() and search_text() share the engine's DuckDB connection and "
         f"must serialize; observed {overlap['seen']} concurrent calls"
     )
+
+
+# ----------------------------------------------------------------------
+# QA-D12-003 — a wrong-shaped expansion body is a failure, not an empty one
+# ----------------------------------------------------------------------
+
+_MALFORMED_EXPANSIONS = [
+    None,
+    [],
+    ["no-codes"],
+    "https://snomed.info/sct",
+    {"resourceType": "ValueSet"},
+    {"expansion": []},
+    {"expansion": {"contains": "x"}},
+]
+
+
+@pytest.mark.parametrize("payload", _MALFORMED_EXPANSIONS)
+def test_malformed_expansion_body_is_counted_and_logged(
+    payload, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    """A backend that cannot produce a well-formed expansion must not look empty.
+
+    Before v0.0.29 QA-D12-003 each of these answered ``[]`` with no log line,
+    no counter increment and a closed breaker — CQL ``in ValueSet`` membership
+    then answered all-false with nothing to diagnose (the AMUX-115 mode).
+    """
+    import logging
+
+    # Install the stub FIRST: it replaces ``medterm4ds.apps.fhir_api`` in
+    # sys.modules, so the module the adapter imports must be the stub's.
+    _install_medterm4ds_stub(monkeypatch)
+    import medterm4ds.apps.fhir_api as fhir_api_mod
+
+    fhir_api_mod.expand_url_pattern = MagicMock(return_value=payload)
+
+    from fhir4ds.cql.terminology.in_process_adapter import (
+        InProcessTerminologyEndpoint,
+    )
+
+    adapter = InProcessTerminologyEndpoint(breaker_threshold=5)
+    with caplog.at_level(logging.WARNING):
+        assert adapter.expand("http://example.org/ValueSet/Foo") == []
+    assert adapter.swallowed_failure_count == 1, payload
+    assert adapter._consecutive_failures == 1
+    assert adapter.degradation_report()["endpoint_errors"] == 1
+    assert any("unusable body" in record.getMessage() for record in caplog.records)
+
+
+def test_a_well_formed_empty_expansion_is_not_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_medterm4ds_stub(monkeypatch)
+
+    from fhir4ds.cql.terminology.in_process_adapter import (
+        InProcessTerminologyEndpoint,
+    )
+
+    adapter = InProcessTerminologyEndpoint()
+    assert adapter.expand("http://example.org/ValueSet/Foo") == []
+    assert adapter.swallowed_failure_count == 0
+
+
+# ----------------------------------------------------------------------
+# QA-D12-004 — the intensional fallback feeds the cumulative counter
+# ----------------------------------------------------------------------
+
+
+def test_expand_intensional_fallback_feeds_the_cumulative_counter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one degrade path that never counted (its ``expand`` sibling did: 0 vs 1).
+
+    The BREAKER must still stay closed — a missing optional helper is not a
+    backend fault — so only the cumulative counter moves (v0.0.29 QA-D12-004).
+    """
+    engine = _install_medterm4ds_stub(monkeypatch)
+    terminology = engine.terminology
+    monkeypatch.delitem(sys.modules, "medterm4ds.apps.fhir_api")
+    monkeypatch.delitem(sys.modules, "medterm4ds.apps")
+    del terminology.expand_intensional
+
+    from fhir4ds.cql.terminology.in_process_adapter import (
+        InProcessTerminologyEndpoint,
+    )
+
+    adapter = InProcessTerminologyEndpoint(breaker_threshold=2)
+    body = {"resourceType": "ValueSet", "compose": {"include": []}}
+    assert adapter.expand_intensional(body) == []
+    assert adapter.swallowed_failure_count == 1, "the degradation was not reported"
+    assert adapter.first_swallowed_error
+    assert adapter._consecutive_failures == 0, "a missing helper must not trip the breaker"
+
+    # Its expand() twin has always counted; the pair is the invariant.
+    del terminology.expand_url
+    other = InProcessTerminologyEndpoint(breaker_threshold=2)
+    assert other.expand("http://example.org/ValueSet/Foo") == []
+    assert other.swallowed_failure_count == 1
+    assert other._consecutive_failures == 1

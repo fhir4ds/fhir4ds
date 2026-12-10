@@ -718,6 +718,52 @@ def endpoint_error_summary(stats: dict) -> tuple[int, Optional[str]]:
     return count, (str(first) if first else None)
 
 
+def _walk_codeable_path(resource: dict, dotted_path: str):
+    """Follow a dotted path (``image.site``) to a value, dict members only."""
+    current: Any = resource
+    for segment in dotted_path.split("."):
+        if not isinstance(current, dict):
+            return None
+        current = current.get(segment)
+    return current
+
+
+def count_codable_resources(resources: list[dict]) -> int:
+    """Resources the AutoCoder could have turned into at least one search.
+
+    Mirrors the AutoCoder's OWN gates (``fhir4ds.cql.loader.auto_coder``): a
+    resolvable discovery category, a CodeableConcept on one of the configured
+    paths, and usable query text from ``_resolve_query_text``. A resource that
+    passes none of them can never produce a coding, so a leg that codes nothing
+    because of it has not broken — v0.0.29 QA-D12-002: the tripwire added for
+    FHIR4-54 (a guard against a false CLEAN) raised a false ALARM on a
+    Patient-only corpus, writing no report and exiting 2 with the failure
+    misattributed to the terminology stack.
+    """
+    from fhir4ds.cql.loader.auto_coder import DEFAULT_PATHS, _resolve_query_text
+    from fhir4ds.cql.loader.category import resolve_category
+
+    codable = 0
+    for resource in resources:
+        resource_type = resource.get("resourceType")
+        if not isinstance(resource_type, str):
+            continue
+        if resolve_category(resource_type, None) is None:
+            continue
+        paths = DEFAULT_PATHS.get(resource_type) or []
+        for dotted_path in paths:
+            cc = _walk_codeable_path(resource, dotted_path)
+            if not isinstance(cc, dict):
+                continue
+            text, _source, _system = _resolve_query_text(
+                cc, strict_coded_skip=False
+            )
+            if isinstance(text, str) and text.strip():
+                codable += 1
+                break
+    return codable
+
+
 def assert_autocoding_coded_something(stripped: list[dict],
                                       stats: dict) -> int:
     """Return the number of coded resources; raise when the leg coded none.
@@ -728,7 +774,10 @@ def assert_autocoding_coded_something(stripped: list[dict],
     landed on one of its codings.
 
     A zero-resource input is not a failure (there is nothing to code); an
-    input with codable resources and zero codings always is.
+    input with codable resources and zero codings always is. "Codable" is
+    decided by :func:`count_codable_resources`, which mirrors the AutoCoder's
+    own gates — a Patient-only (or otherwise uncodable) corpus is a legitimate
+    slice, not a broken search stack (v0.0.29 QA-D12-002).
     """
     total = len(stripped)
     coded = sum(1 for r in stripped if _autocoded_any(r))
@@ -744,11 +793,22 @@ def assert_autocoding_coded_something(stripped: list[dict],
             errors, coded, total, first)
     if total == 0 or coded:
         return coded
+    codable = count_codable_resources(stripped)
+    if codable == 0:
+        # Nothing was codable, so nothing could have been searched: record that
+        # the leg had no work rather than blaming the search stack.
+        stats["codable_resources"] = 0
+        _logger.info(
+            "auto-coding leg: none of the %d resource(s) carry a codable "
+            "CodeableConcept, so no codings were due", total)
+        return coded
+    stats["codable_resources"] = codable
     detail = (f", endpoint_errors={errors}, first_endpoint_error={first!r}"
               if errors else "")
     raise AutocodingCoverageError(
         "auto-coding leg produced NO codings for "
-        f"{total} stripped resource(s){detail}. Every terminology search was "
+        f"{total} stripped resource(s) despite {codable} with usable search "
+        f"text{detail}. Every terminology search was "
         "empty or raised and the adapter degraded it to [] — this is a "
         "harness failure, not a low-scoring corpus, so no report is written. "
         "Check the medterm4ds search stack / terminology artifacts (the "
@@ -1318,10 +1378,16 @@ def _make_endpoint(http_base_url: Optional[str]):
         from fhir4ds.cql.terminology.http_adapter import (
             HTTPTerminologyEndpoint,
         )
-        # A long benchmark against a restartable server must not let a few
-        # transient failures trip the breaker and poison the whole run.
+        # A long benchmark against a restartable server must not let a couple of
+        # transient failures trip the breaker and poison the whole run — so the
+        # default (5) is raised — but a truly dead server must still stop being
+        # hammered. 50 consecutive failures is far past "transient" for one
+        # corpus and still ends a dead-server run quickly. The DEGRADATION
+        # signal does not depend on the breaker: the adapter now carries the
+        # cumulative counters that ``run_autocoder`` reads (v0.0.29 QA-D12-001;
+        # the old value of 10**9 meant the leg had no signal at all).
         return HTTPTerminologyEndpoint(
-            http_base_url, breaker_threshold=10 ** 9)
+            http_base_url, breaker_threshold=50)
     from fhir4ds.cql.terminology.in_process_adapter import (
         InProcessTerminologyEndpoint,
     )

@@ -163,3 +163,35 @@ def require_dict_arg(value: object, name: str) -> None:
     """
     if not isinstance(value, dict):
         raise TypeError(f"{name} must be a dict, got {type(value).__name__}")
+
+
+def expansion_shape_error(payload: object) -> str | None:
+    """Why ``payload`` cannot be read as a FHIR ValueSet ``$expand`` result.
+
+    ``None`` means well formed. Both adapters read the same shape — an object
+    whose ``expansion`` (when present) is an object whose ``contains`` (when
+    present) is a list — so the judgement lives here, in ONE place
+    (v0.0.29 QA-D12-003).
+
+    A wrong-shaped 200 used to be indistinguishable from a legitimate empty
+    expansion: the adapters answered ``[]`` with no log line, no counter
+    increment and a closed breaker, which is the AMUX-115 "silently empty
+    membership" failure mode one layer below the capability-refusal guard.
+
+    Deliberate tolerances (pinned by QA-D12E-001/002/003): item-level junk
+    INSIDE ``contains[]`` is skipped by the callers, and an ``expansion`` with
+    no ``contains`` is a legitimately empty expansion.
+    """
+    if not isinstance(payload, dict):
+        return f"expand body is not a JSON object (got {type(payload).__name__})"
+    if "expansion" not in payload:
+        return "expand body has no 'expansion' member (not a ValueSet $expand result)"
+    expansion = payload["expansion"]
+    if expansion is None:
+        return "expand body has a null 'expansion' member"
+    if not isinstance(expansion, dict):
+        return f"expand body's 'expansion' is {type(expansion).__name__}, not an object"
+    contains = expansion.get("contains")
+    if contains is not None and not isinstance(contains, list):
+        return f"expand body's 'expansion.contains' is {type(contains).__name__}, not an array"
+    return None

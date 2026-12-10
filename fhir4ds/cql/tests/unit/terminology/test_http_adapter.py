@@ -846,3 +846,102 @@ def test_qa_d12e001_search_skips_non_string_system_entries():
     assert [r.code for r in results] == ["718-7"]
     failures, _ = adapter._breaker_snapshot()
     assert failures == 0
+
+
+# ----------------------------------------------------------------------
+# QA-D12-001 — the degradation signal exists on THIS adapter too
+# ----------------------------------------------------------------------
+
+
+def test_degradation_report_matches_the_run_report_contract():
+    """``piqi_autocoding`` duck-types ``degradation_report``; HTTP had none.
+
+    Same corpus, same 1-of-2 failures: over ``--http-base-url`` the leg
+    reported ``degraded=None`` while the in-process leg reported
+    ``degraded=True, endpoint_errors=1``, so a half-broken HTTP leg looked
+    clean (v0.0.29 QA-D12-001, FHIR4-54 doctrine).
+    """
+    adapter = HTTPTerminologyEndpoint("http://localhost:8001/fhir")
+    assert adapter.degradation_report() == {
+        "endpoint_errors": 0,
+        "first_endpoint_error": None,
+    }
+    assert adapter.swallowed_failure_count == 0
+    assert adapter.first_swallowed_error == ""
+
+    payload = _search_bundle([])
+    response = _MockResponse(payload)
+
+    class _Boom(_MockClient):
+        def get(self, url, params=None):
+            raise RuntimeError("connection reset")
+
+    with patch.object(adapter, "_client", return_value=_Boom(response, [])):
+        with pytest.raises(RuntimeError):
+            adapter.expand("http://example.org/ValueSet/Foo")
+
+    report = adapter.degradation_report()
+    assert report["endpoint_errors"] == 1
+    assert "connection reset" in (report["first_endpoint_error"] or "")
+    # The breaker's consecutive counter is a DIFFERENT number: it resets on
+    # success, which is exactly why the cumulative counter has to exist.
+    assert adapter._breaker_snapshot()[0] == 1
+
+
+def test_the_benchmark_breaker_threshold_is_sane():
+    """``_make_endpoint`` used 10**9, so the breaker could never trip."""
+    from fhir4ds.realism.piqi_autocoding import _make_endpoint
+
+    adapter = _make_endpoint("http://localhost:8001/fhir")
+    assert adapter._breaker_threshold < 10 ** 6, adapter._breaker_threshold
+    assert adapter._breaker_threshold == 50
+
+
+# ----------------------------------------------------------------------
+# QA-D12-003 — a wrong-shaped 200 is a failure, not an empty expansion
+# ----------------------------------------------------------------------
+
+
+_MALFORMED_EXPANSIONS = [
+    None,
+    [],
+    ["ValueSet"],
+    "https://snomed.info/sct",
+    {"resourceType": "ValueSet"},          # no expansion
+    {"expansion": []},                      # expansion is a list
+    {"expansion": {"contains": "x"}},       # contains is not an array
+]
+
+
+@pytest.mark.parametrize("payload", _MALFORMED_EXPANSIONS)
+def test_a_malformed_expansion_body_is_a_counted_failure(payload):
+    adapter = HTTPTerminologyEndpoint("http://localhost:8001/fhir")
+    records: list[tuple[str, str, dict]] = []
+    with patch.object(adapter, "_client", return_value=_MockClient(_MockResponse(payload), records)):
+        assert adapter.expand("http://example.org/ValueSet/Foo") == []
+    assert records, "the request was attempted"
+    assert adapter.swallowed_failure_count == 1, payload
+    assert adapter._breaker_snapshot()[0] == 1
+    assert adapter.first_swallowed_error
+
+
+@pytest.mark.parametrize("payload", _MALFORMED_EXPANSIONS)
+def test_a_malformed_intensional_body_is_a_counted_failure(payload):
+    adapter = HTTPTerminologyEndpoint("http://localhost:8001/fhir")
+    view = {"resourceType": "ValueSet", "url": "http://example.org/ValueSet/Foo",
+            "compose": {"include": [{"system": "http://snomed.info/sct"}]}}
+    with patch.object(adapter, "_client", return_value=_MockClient(_MockResponse(payload), [])):
+        assert adapter.expand_intensional(view) == []
+    assert adapter.swallowed_failure_count == 1, payload
+
+
+def test_a_well_formed_empty_expansion_is_still_a_success():
+    """The legitimate empty answer must not be counted as a failure."""
+    adapter = HTTPTerminologyEndpoint("http://localhost:8001/fhir")
+    with patch.object(
+        adapter, "_client",
+        return_value=_MockClient(_MockResponse(_expand_payload([])), []),
+    ):
+        assert adapter.expand("http://example.org/ValueSet/Foo") == []
+    assert adapter.swallowed_failure_count == 0
+    assert adapter._breaker_snapshot()[0] == 0
