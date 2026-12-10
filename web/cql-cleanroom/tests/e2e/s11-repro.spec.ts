@@ -77,16 +77,20 @@ test("S11 narrow: cell editors size to CONTENT (long cell taller)", async ({ pag
   await page.waitForTimeout(1200);
   // Content-height: the 13-line 'Long' cell must be substantially taller
   // than the 1-line 'IsAdult' cell, and taller than the old fixed 140px.
-  const heights = await page.locator('[data-testid="cell-monaco"]').evaluateAll((els) =>
-    els.map((el) => el.getBoundingClientRect().height),
-  );
+  // Cells are addressed BY NAME, not by position: the cell view also shows a
+  // leading cell for the library's own text, so `cell-monaco` is not 1:1 with
+  // the defines (WP-60).
+  const heightOf = (name: string) =>
+    page
+      .locator(`[data-testid="cell-card"][data-cell="${name}"] [data-testid="cell-monaco"]`)
+      .evaluate((el) => el.getBoundingClientRect().height);
   // Fixture: IsAdult (1 line), Long (13 lines), Combined (1 line).
   // S15 auto-fit: 1-line cells ~35px (ONE-line min), 13-line ~263px.
-  expect(heights.length).toBe(3);
-  const longH = heights[1];
-  for (const h of [heights[0], heights[2]]) expect(longH).toBeGreaterThan(h + 60);
+  const shorts = await Promise.all(["IsAdult", "Combined"].map(heightOf));
+  const longH = await heightOf("Long");
+  for (const h of shorts) expect(longH).toBeGreaterThan(h + 60);
   expect(longH).toBeGreaterThan(200);
-  for (const h of [heights[0], heights[2]]) expect(h).toBeLessThan(80);
+  for (const h of shorts) expect(h).toBeLessThan(80);
 });
 
 test("S11 narrow: text <-> cells round-trip at 1000px", async ({ page }) => {
@@ -244,9 +248,12 @@ test("S14: many-define library — cards keep floor height, list scrolls, resize
   if ((await toggle.getAttribute("aria-checked")) !== "true") await toggle.click();
   await page.waitForTimeout(1500);
   // S15 auto-fit: 12 one-line defines render ~35px each (one-line min).
-  const heights = await page.locator('[data-testid="cell-monaco"]').evaluateAll((els) =>
-    els.map((el) => el.getBoundingClientRect().height),
-  );
+  // Only the twelve defines (by name): the leading library-text cell is not one of them.
+  const defineCards = page.locator('[data-testid="cell-card"][data-cell^="D"]');
+  await expect(defineCards).toHaveCount(12);
+  const heights = await defineCards
+    .locator("[data-testid=cell-monaco]")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
   expect(heights).toHaveLength(12);
   for (const h of heights) {
     expect(h).toBeGreaterThanOrEqual(30);
@@ -258,30 +265,35 @@ test("S14: many-define library — cards keep floor height, list scrolls, resize
   );
   expect(scroll.s).toBeGreaterThan(scroll.c);
   // (3) Drag-resize: keyboard-resize the first handle, assert its editor grew.
+  // The FIRST editor in the list (the library's leading cell), measured against its own
+  // starting height: `heights` above holds the defines only.
+  const firstEditor = page.locator('[data-testid="cell-monaco"]').first();
+  const editorHeight = () => firstEditor.evaluate((el) => el.getBoundingClientRect().height);
+  const baseline = await editorHeight();
   const handle = page.locator('[data-testid="cell-resize"]').first();
   await handle.focus();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await page.waitForTimeout(400);
-  const grown = await page.locator('[data-testid="cell-monaco"]').first().evaluate((el) => el.getBoundingClientRect().height);
-  expect(grown).toBeGreaterThanOrEqual(heights[0] + 30);
+  const grown = await editorHeight();
+  expect(grown).toBeGreaterThanOrEqual(baseline + 30);
   // Reset: Enter cycles override off -> back to natural height.
   await handle.focus();
   await page.keyboard.press("Enter");
   await page.waitForTimeout(400);
-  const reset = await page.locator('[data-testid="cell-monaco"]').first().evaluate((el) => el.getBoundingClientRect().height);
-  expect(Math.abs(reset - heights[0])).toBeLessThan(8);
+  const reset = await editorHeight();
+  expect(Math.abs(reset - baseline)).toBeLessThan(8);
   // Persistence: re-apply a resize, reload, verify it is restored.
   await handle.focus();
   await page.keyboard.press("ArrowDown");
   await page.waitForTimeout(300);
-  const persisted = await page.locator('[data-testid="cell-monaco"]').first().evaluate((el) => el.getBoundingClientRect().height);
+  const persisted = await editorHeight();
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForTimeout(15000);
   const toggle2 = page.locator('[data-testid="cell-view-toggle"]');
   if ((await toggle2.getAttribute("aria-checked")) !== "true") await toggle2.click();
   await page.waitForTimeout(1500);
-  const restored = await page.locator('[data-testid="cell-monaco"]').first().evaluate((el) => el.getBoundingClientRect().height);
+  const restored = await editorHeight();
   expect(Math.abs(restored - persisted)).toBeLessThan(8);
 });
 
