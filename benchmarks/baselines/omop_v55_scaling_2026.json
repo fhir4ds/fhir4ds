@@ -1,4 +1,9 @@
 {
+ "_provenance": {
+  "status": "SUPERSEDED / HISTORICAL",
+  "note": "Pre-v0.0.29 OMOP design (coding explosion WITHOUT the reduction to one row per event). Not comparable with the current library and not re-taken for 0.0.29: re-staging the 100,000-patient rung is a multi-hour job.",
+  "superseded_by": "benchmarks/baselines/omop_v55_2026.{json,md}"
+ },
  "campaign": "omop-scaling-2026-11",
  "date": "2026-11-03",
  "config": {

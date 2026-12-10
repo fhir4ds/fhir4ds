@@ -1,3 +1,11 @@
+> **SUPERSEDED / HISTORICAL — pre-v0.0.29 design. Not comparable.**
+> Captured 2026-11-02..05 and refreshed 2026-11-06, before the coding reduction landed (2026-12-08, `cd8ece09d3c`).
+> The shipped library now explodes codings and reduces to one row per event
+> (`QUALIFY ROW_NUMBER()` in the reducing SQLQueries), so these row counts are
+> a different algorithm. NOT re-taken for 0.0.29:
+> re-staging the 100,000-patient rung is a multi-hour job (see `benchmarks/scaling/OMOP_LADDER.md`).
+> Current demo-bundle baseline: `benchmarks/baselines/omop_v55_2026.{json,md}`.
+
 # OMOP v5.5 ViewDefinition / SQLQuery — scaling ladder (Synthea 1k→10k→100k)
 
 *Campaign 2026-11-02..05 (Joel). Harness: `benchmarks/scaling/run_omop_ladder.py` — one command runs stage → workload A (OMOP composition) → workload B (drug-exposure SQLQuery sample) → EXPLAIN legs.*

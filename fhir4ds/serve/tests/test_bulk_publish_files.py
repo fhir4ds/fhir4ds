@@ -19,6 +19,7 @@ no Hub. The Hub-backed path is ``test_store_hf.py`` (skipped without a token).
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
 import time
 
@@ -595,3 +596,61 @@ def test_a_multi_line_non_json_resource_does_not_truncate_the_stream(
     lines = [line for line in response.text.splitlines() if line.strip()]
     assert len(lines) == 2, lines
     assert "line one line two (not JSON)" in lines, lines
+
+
+# ---------------------------------------------------------------------------
+# QA-D11-007 — the parts list its own siblings can use, from any CWD
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def one_patient_dataset(tmp_path):
+    """A hand-built published dataset: one Patient part under ``resources/``."""
+    import duckdb
+
+    root = tmp_path / "dataset"
+    parts_dir = root / "resources" / "dt=2026-01-01"
+    parts_dir.mkdir(parents=True)
+    part = parts_dir / "part-00000000.parquet"
+    con = duckdb.connect()
+    try:
+        con.execute(
+            "COPY (SELECT 'Patient' AS resourceType, "
+            "? AS resource, false AS _deleted, 1 AS _seq, 'p1' AS id) "
+            f"TO '{part}' (FORMAT parquet)",
+            ['{"resourceType":"Patient","id":"p1"}'],
+        )
+    finally:
+        con.close()
+    assert part.is_file()
+    return root
+
+
+def test_collect_parts_returns_absolute_paths(one_patient_dataset) -> None:
+    from fhir4ds.serve import bulk_publish
+
+    parts = bulk_publish.collect_parts(Path(one_patient_dataset))
+    assert parts, "the dataset has a part"
+    assert all(Path(part).is_absolute() for part in parts), parts
+    # part_paths is the documented absolute form; the two now agree.
+    assert parts == bulk_publish.part_paths(Path(one_patient_dataset))
+
+
+def test_collect_parts_composes_with_its_siblings_from_another_cwd(
+    one_patient_dataset, tmp_path, monkeypatch
+) -> None:
+    """The natural composition — list the dataset, then count it — is CWD-free.
+
+    Before the fix the same call answered 1 from the dataset root and raised
+    ``ServeError`` (422, "a published part could not be read") from anywhere
+    else, because DuckDB resolved the relative paths against the CWD.
+    """
+    from fhir4ds.serve import bulk_publish
+
+    monkeypatch.chdir(tmp_path)  # NOT the dataset root
+    parts = bulk_publish.collect_parts(Path(one_patient_dataset))
+    assert bulk_publish.count_published_rows(parts, "Patient") == 1
+
+    lines = list(bulk_publish.iter_type_ndjson(parts, "Patient"))
+    assert lines and b"Patient/p1" not in b"".join(lines)  # sanity: it is NDJSON
+    assert b'"id": "p1"' in b"".join(lines) or b'"id":"p1"' in b"".join(lines)

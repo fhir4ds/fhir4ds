@@ -1,4 +1,9 @@
 {
+  "_provenance": {
+    "status": "SUPERSEDED / HISTORICAL",
+    "note": "Pre-v0.0.29 OMOP design (coding explosion WITHOUT the reduction to one row per event). Not comparable with the current library and not re-taken for 0.0.29.",
+    "superseded_by": "benchmarks/baselines/omop_v55_2026.{json,md}"
+  },
   "dataset": "fhir4ds/omop-demo (25-patient Synthea cohort + 71,444-concept chunked RxNorm ConceptMap)",
   "runs": {
     "patient": {

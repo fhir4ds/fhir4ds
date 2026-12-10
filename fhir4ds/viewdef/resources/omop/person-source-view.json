@@ -12,18 +12,18 @@
         },
         {
           "name": "year_of_birth",
-          "path": "birthDate.substring(0, 4)",
-          "type": "string"
+          "path": "birthDate.substring(0, 4).toInteger()",
+          "type": "integer"
         },
         {
           "name": "month_of_birth",
-          "path": "birthDate.substring(5, 2)",
-          "type": "string"
+          "path": "birthDate.substring(5, 2).toInteger()",
+          "type": "integer"
         },
         {
           "name": "day_of_birth",
-          "path": "birthDate.substring(8, 2)",
-          "type": "string"
+          "path": "birthDate.substring(8, 2).toInteger()",
+          "type": "integer"
         },
         {
           "name": "birth_datetime",

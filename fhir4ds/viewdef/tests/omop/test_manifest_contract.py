@@ -37,13 +37,28 @@ def library_sql(name: str) -> str:
 # Every table whose Query reduces exploded codings — DERIVED, never a literal list (review REV-007):
 # the manifest names the Queries and the reduction is the `QUALIFY ROW_NUMBER` that selects one coding
 # per event, so a table that starts (or stops) reducing is picked up by these gates with no edit here.
-def reducing_queries(manifest: dict | None = None) -> dict[str, str]:
-    """`{table: library file}` for every manifest Query whose SQL reduces exploded codings."""
+#
+# QA-D05-008 (v0.0.29): the derivation must cover EVERY Query the manifest names. It read
+# `sql_queries` only, so a reducing Query filed under `analytics_queries` escaped the vocabulary
+# gates entirely. Note the two maps are shaped differently: `sql_queries` maps a CDM table to a
+# Library name, `analytics_queries` maps a Library name to a prose description.
+def manifest_queries(manifest: dict | None = None) -> dict[str, str]:
+    """`{key: library file}` for every Query the manifest names, CDM table or analytics Query."""
     if manifest is None:
         manifest = MANIFEST
+    found = {
+        table: library if library.endswith(".json") else f"{library}.json"
+        for table, library in (manifest.get("sql_queries") or {}).items()
+    }
+    for name in manifest.get("analytics_queries") or {}:
+        found.setdefault(name, f"{name}.json")
+    return found
+
+
+def reducing_queries(manifest: dict | None = None) -> dict[str, str]:
+    """`{table: library file}` for every manifest Query whose SQL reduces exploded codings."""
     found: dict[str, str] = {}
-    for table, library in (manifest.get("sql_queries") or {}).items():
-        name = library if library.endswith(".json") else f"{library}.json"
+    for table, name in manifest_queries(manifest).items():
         if not (OMOP_DIR / "sqlqueries" / name).is_file():
             continue
         if "QUALIFY ROW_NUMBER" in library_sql(name):
@@ -52,6 +67,50 @@ def reducing_queries(manifest: dict | None = None) -> dict[str, str]:
 
 
 REDUCING = reducing_queries()
+
+#: The reduction's ordering chain (manifest `coding_reduction.rule`): (1) a coding the map RESOLVES,
+#: (2) the vocabulary priority from `vocabulary.json`, (3) a stable tie-break. The first two keys are
+#: FIXED and the tie-break tail is per-table (drug_exposure orders the referenced Medication's
+#: codings too, REV-001), so the gate holds the documented prefix and the tie-break's shape rather
+#: than one literal key list. QA-D05-008 (v0.0.29): the gate used to assert only that the priority
+#: string appeared SOMEWHERE in the SQL, so deleting it from the ORDER BY stayed green while the
+#: table silently stopped ordering by vocabulary.
+REDUCTION_ORDER = [
+    "CASE WHEN concept_id IS NULL OR concept_id = 0 THEN 1 ELSE 0 END",
+    "vocabulary_priority NULLS LAST",
+]
+
+
+def reduction_order_terms(sql: str) -> list[str]:
+    """The ORDER BY keys of the ROW_NUMBER window that picks one coding per event."""
+    marker = "QUALIFY ROW_NUMBER() OVER ("
+    assert marker in sql, "no reduction window in this Query"
+    window = sql[sql.index(marker) + len(marker):]
+    window = window[: window.index(") = 1")]
+    ordering = window[window.index("ORDER BY") + len("ORDER BY"):]
+    terms = []
+    for line in ordering.splitlines():
+        term = " ".join(line.split("--")[0].split()).rstrip(",").strip()
+        if term:
+            terms.append(term)
+    return terms
+
+
+def reduction_order_violations(sql: str) -> list[str]:
+    """Why this Query's reduction would not order by the documented chain (empty when it does)."""
+    terms = reduction_order_terms(sql)
+    problems = []
+    for position, expected in enumerate(REDUCTION_ORDER):
+        actual = terms[position] if position < len(terms) else None
+        if actual != expected:
+            problems.append(f"key {position + 1}: expected {expected!r}, found {actual!r}")
+    # (3) the stable tie-break: a system key and a coding key at least, and a TOTAL order
+    # (`NULLS LAST` on the last key) so the winner never depends on row order.
+    if len(terms) < len(REDUCTION_ORDER) + 2:
+        problems.append(f"the tie-break needs a system and a coding key, found {terms!r}")
+    if not terms or not terms[-1].endswith("NULLS LAST"):
+        problems.append(f"the last key must be NULLS LAST for a total order, found {terms!r}")
+    return problems
 
 
 def vocabulary_cte_rows(sql: str) -> list[list[str]]:
@@ -123,6 +182,23 @@ class TestVocabularyJsonIsThePriorityTheQueriesUse:
             sql = library_sql(name)
             assert "vocabulary_priority NULLS LAST" in sql, name
             assert "CASE WHEN concept_id IS NULL OR concept_id = 0 THEN 1 ELSE 0 END" in sql, name
+
+    def test_the_reduction_orders_by_the_whole_chain(self):
+        """QA-D05-008: presence is not use — the ORDER BY itself must carry the priority."""
+        assert REDUCING, "no reducing Query found: this gate would be vacuous"
+        for name in REDUCING.values():
+            terms = reduction_order_terms(library_sql(name))
+            assert terms[: len(REDUCTION_ORDER)] == REDUCTION_ORDER, (name, terms)
+            assert reduction_order_violations(library_sql(name)) == [], name
+
+    def test_dropping_the_priority_from_the_order_by_is_caught(self):
+        """The gate's own teeth: this is the edit that used to stay green (QA-D05-008)."""
+        sql = library_sql("measurement-omop.json")
+        broken = sql.replace("            vocabulary_priority NULLS LAST,\n", "")
+        assert broken != sql, "the measurement reduction no longer orders by the priority"
+        assert reduction_order_violations(broken), (
+            "a reduction ordered without vocabulary_priority must be a gate failure"
+        )
 
     def test_priority_is_ascending_and_unique_per_system(self):
         systems = [entry["system"] for entry in VOCABULARY["vocabulary"]]
@@ -205,12 +281,21 @@ class TestTheGateIsSelfExtending:
         derived = reducing_queries(MANIFEST)
         declared = {
             table
-            for table, library in MANIFEST["sql_queries"].items()
+            for table, library in manifest_queries(MANIFEST).items()
             if "QUALIFY ROW_NUMBER" in library_sql(
                 library if library.endswith(".json") else f"{library}.json")
         }
         assert set(derived) == declared, (sorted(derived), sorted(declared))
         assert derived, "no reducing query found: the gates below would be vacuous"
+
+    def test_a_reducing_query_filed_under_analytics_queries_is_still_gated(self):
+        """QA-D05-008: the derivation read `sql_queries` only, so this Query escaped every gate."""
+        synthetic = {
+            "sql_queries": dict(MANIFEST["sql_queries"]),
+            # `analytics_queries` maps a Library name to a description: the KEY is the file.
+            "analytics_queries": {"measurement-omop": "a reducing Query filed as an analytical one"},
+        }
+        assert "measurement-omop" in reducing_queries(synthetic)
 
 
 class TestTheAgentsDoctrineNamesTheDriftGate:

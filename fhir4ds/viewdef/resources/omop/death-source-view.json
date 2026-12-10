@@ -22,8 +22,8 @@
         },
         {
           "name": "cause_source_value",
-          "path": "deceased.ofType(dateTime)",
-          "type": "dateTime"
+          "path": "iif(0 = 1, '', null)",
+          "type": "string"
         }
       ],
       "where": [

@@ -132,13 +132,14 @@ df = result.df()
 ---
 
 ### `generate_view_sql`
-`generate_view_sql(view_definition) -> str`
+`generate_view_sql(view_definition_or_json, *, source_table="resources") -> str`
 
 Generates optimized DuckDB SQL from a declarative SQL-on-FHIR v2 ViewDefinition.
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `view_definition` | `dict | str` | The ViewDefinition JSON as a dict or string. |
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `view_definition_or_json` | `ViewDefinition | dict | str` | - | The ViewDefinition: the parsed object, its JSON form as a dict, or a JSON string. |
+| `source_table` | `str | None` | `"resources"` | Source table name, matching the `FHIRDataLoader` schema (the generated SQL adds a `resource_type` filter). `None` uses per-type pluralized tables instead (e.g. `patients`). |
 
 ```python
 sql = fhir4ds.generate_view_sql(my_view_json)

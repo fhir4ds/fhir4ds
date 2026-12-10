@@ -1,3 +1,11 @@
+> **SUPERSEDED / HISTORICAL — pre-v0.0.29 design. Not comparable.**
+> Captured 2026-10-26 (fhir4ds 0.0.19), before the coding reduction landed (2026-12-08, `cd8ece09d3c`).
+> The shipped library now explodes codings and reduces to one row per event
+> (`QUALIFY ROW_NUMBER()` in the reducing SQLQueries), so these row counts are
+> a different algorithm. NOT re-taken for 0.0.29:
+> it needs the `fhir4ds/omop-demo` HF dataset download; the row counts would change with the reduction.
+> Current demo-bundle baseline: `benchmarks/baselines/omop_v55_2026.{json,md}`.
+
 # OMOP v5.5 on real data — Synthea 25-patient cohort (v0.0.19 / session 2026-10-26)
 
 Environment: WSL2, DuckDB 1.5.x desktop, Python 3.10, fhir4ds 0.0.19.

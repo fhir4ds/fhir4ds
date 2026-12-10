@@ -12,7 +12,7 @@
         },
         {
           "name": "person_id",
-          "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(subject.reference.matches('^urn:uuid:.+$'), subject.reference.substring(9), iif(subject.reference.matches('^(https?://.*)?Patient/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), subject.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
@@ -22,27 +22,27 @@
         },
         {
           "name": "device_exposure_start_date",
-          "path": "timingTiming.event.first().substring(0, 10)",
+          "path": "iif(timing.ofType(Timing).exists(), timing.ofType(Timing).event.first().substring(0, 10), timing.ofType(Period).start.substring(0, 10))",
           "type": "date"
         },
         {
           "name": "device_exposure_start_datetime",
-          "path": "timingTiming.event.first()",
+          "path": "iif(timing.ofType(Timing).exists(), timing.ofType(Timing).event.first(), timing.ofType(Period).start)",
           "type": "dateTime"
         },
         {
           "name": "device_exposure_end_date",
-          "path": "timingTiming.event.last().substring(0, 10)",
+          "path": "iif(timing.ofType(Timing).exists(), timing.ofType(Timing).event.last().substring(0, 10), timing.ofType(Period).end.substring(0, 10))",
           "type": "date"
         },
         {
           "name": "device_exposure_end_datetime",
-          "path": "timingTiming.event.last()",
+          "path": "iif(timing.ofType(Timing).exists(), timing.ofType(Timing).event.last(), timing.ofType(Period).end)",
           "type": "dateTime"
         },
         {
           "name": "unique_device_id",
-          "path": "device.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(device.reference.matches('^urn:uuid:.+$'), device.reference.substring(9), iif(device.reference.matches('^(https?://.*)?Device/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), device.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
@@ -52,12 +52,12 @@
         },
         {
           "name": "device_source_value",
-          "path": "device.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(device.reference.matches('^urn:uuid:.+$'), device.reference.substring(9), iif(device.reference.matches('^(https?://.*)?Device/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), device.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
           "name": "visit_occurrence_id",
-          "path": "context.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(context.reference.matches('^urn:uuid:.+$'), context.reference.substring(9), iif(context.reference.matches('^(https?://.*)?Encounter/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), context.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         }
       ]

@@ -62,7 +62,7 @@ from .runner import (
 from .dispatch import run_sql, SQLDispatchError
 from .lint import lint_sql_body, LintWarning
 
-__version__ = "0.0.28"
+__version__ = "0.0.29"
 
 __all__ = [
     # Version

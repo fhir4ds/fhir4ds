@@ -122,14 +122,17 @@ The unified engine is rigorously tested against official specifications.
 | Component | Unit Tests | Official Compliance |
 |-----------|------------|---------------------|
 | `fhir4ds.fhirpath` | ✅ Passing | 1038/1038 FHIRPath R4 (100%) |
-| `fhir4ds.cql` | ✅ Passing | 2036/2043 CQL (7 cells attributed to fixtures; see the release notes) |
+| `fhir4ds.cql` | ✅ Passing | 2039/2043 CQL (4 cells attributed to pre-2.0 fixtures; see the release notes) |
 | `fhir4ds.viewdef` | ✅ Passing | 144/144 ViewDefinition v2 (100%) |
-| OMOP CDM v5.5 | ✅ Passing | 38/38 OMOP mapping suite (100%) |
+| OMOP CDM v5.5 | ✅ Passing | 39/39 OMOP mapping suite (100%) |
 | `fhir4ds.sqlquery` | ✅ Passing | SQL-on-FHIR Analytics Layer Library profile validation (no official corpus) |
 | `fhir4ds.dqm` | ✅ Passing | 47/47 measures, 11,762 cells DQM QI-Core 2025; 74/74 measures, 22,145 cells DQM US-Core 2025 (100%) |
 
-These are the v0.0.28 gate results: 3,377 of 3,384 across the suites, counting
-each DQM measure as one entry (its cell counts are in the table).
+These are the v0.0.29 gate results: 3,381 of 3,385 across the suites, counting
+each DQM measure as one entry (its cell counts are in the table). The CQL row
+moved from 2036 to 2039 in this release: three cells that used to be attributed
+to the engine now pass, and the four that remain are pre-2.0 fixtures run
+against a CQL 2.0 engine.
 
 ## Browser Apps
 

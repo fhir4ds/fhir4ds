@@ -11,7 +11,7 @@ from ..parser.ast_nodes import (
     ContextDefinition, ParameterDefinition, Definition, Literal,
     DateTimeLiteral, TimeLiteral, Interval, Identifier, QualifiedIdentifier,
     Property, FunctionRef, BinaryExpression, UnaryExpression, Query,
-    QuerySource, Retrieve, WithClause, LetClause, SortClause, SortByItem,
+    QuerySource, Retrieve, RetrieveFilter, WithClause, LetClause, SortClause, SortByItem,
     TypeSpecifier, NamedTypeSpecifier, IntervalTypeSpecifier, ListTypeSpecifier,
     TupleTypeSpecifier, Quantity, ConditionalExpression, CaseExpression,
     CaseItem, ListExpression, TupleExpression, InstanceExpression,

@@ -45,6 +45,7 @@ import time
 from typing import Any, Optional
 
 from ..duckdb.udf.system_resolver import SystemResolver
+from .endpoint import expansion_shape_error
 from .errors import TerminologyCapabilityError
 from .system_mappings import (
     CATEGORY_TO_SOURCES,
@@ -315,7 +316,10 @@ class InProcessTerminologyEndpoint:
         self._tripped_until = 0.0
 
     def _on_call_failure(
-        self, reason: "BaseException | str | None" = None
+        self,
+        reason: "BaseException | str | None" = None,
+        *,
+        count_breaker: bool = True,
     ) -> None:
         """Increment failure counters and trip the breaker when threshold met.
 
@@ -324,8 +328,14 @@ class InProcessTerminologyEndpoint:
         is recorded for the FIRST failure only: one representative cause is
         what distinguishes "the whole leg was broken" from "a few codes
         missed".
+
+        ``count_breaker=False`` feeds the CUMULATIVE counter only. That is for
+        degradations that are not faults of the backend (a missing optional
+        helper): the leg must still report that it degraded, while the breaker
+        must not trip and start fast-failing healthy calls (v0.0.29 QA-D12-004
+        — the ``expand_intensional`` helper-missing branch used to feed
+        neither).
         """
-        self._consecutive_failures += 1
         self._swallowed_failures += 1
         if reason is not None and not self._first_swallowed_error:
             if isinstance(reason, BaseException):
@@ -333,6 +343,9 @@ class InProcessTerminologyEndpoint:
                     f"{type(reason).__name__}: {reason}")
             else:
                 self._first_swallowed_error = str(reason)
+        if not count_breaker:
+            return
+        self._consecutive_failures += 1
         if self._consecutive_failures >= self._breaker_threshold:
             self._tripped_until = time.monotonic() + self._breaker_cooldown_seconds
             _logger.error(
@@ -475,11 +488,21 @@ class InProcessTerminologyEndpoint:
                 expanded = expand_url_pattern(
                     self._engine, valueset_url, count=1000, include_retired=True
                 )
-                contains = (
-                    expanded.get("expansion", {}).get("contains", [])
-                    if isinstance(expanded, dict)
-                    else []
-                )
+                # QA-D12-003 (v0.0.29): a wrong-shaped body (None, a list, a
+                # bare string, or a ValueSet without 'expansion') is a BACKEND
+                # failure, not an empty expansion. It used to be swallowed into
+                # [] with no log, no counter and a closed breaker — the
+                # AMUX-115 silently-empty-membership mode.
+                shape = expansion_shape_error(expanded)
+                if shape is not None:
+                    _logger.warning(
+                        "in_process expand for %s returned an unusable body: %s",
+                        valueset_url,
+                        shape,
+                    )
+                    self._on_call_failure(f"expand body shape: {shape}")
+                    return []
+                contains = expanded.get("expansion", {}).get("contains") or []
             except ValueError as e:
                 # QA-D12S-001 (v0.0.26 Domain 12 SKEPTIC): medterm4ds's
                 # expand_url_pattern raises ValueError precisely for
@@ -556,6 +579,19 @@ class InProcessTerminologyEndpoint:
                     "in_process expand_url failed for %s: %s", valueset_url, e
                 )
                 self._on_call_failure(e)
+                return []
+            if mt_refs is not None and not isinstance(mt_refs, (list, tuple)):
+                # QA-D12-003: the facade answers a flat list of CodeRefs. Any
+                # other container is drift, and iterating it yields items that
+                # silently convert to nothing.
+                _logger.warning(
+                    "in_process expand_url returned a %s (expected a list); "
+                    "degrading to [].",
+                    type(mt_refs).__name__,
+                )
+                self._on_call_failure(
+                    f"expand_url result shape ({type(mt_refs).__name__}); degraded to []"
+                )
                 return []
             refs: list[CodeRef] = []
             for mt_ref in mt_refs or []:
@@ -655,6 +691,21 @@ class InProcessTerminologyEndpoint:
                     expanded, _depth_cap_hit = result
                 else:
                     expanded, _depth_cap_hit = result, False
+                # QA-D12-003 (v0.0.29): a code list is a list (or None for a
+                # legitimately empty answer). A dict/str/number here is drift —
+                # iterating a string yields characters that are all skipped, so
+                # the bug surfaced as a silent [].
+                if expanded is not None and not isinstance(expanded, (list, tuple)):
+                    _logger.warning(
+                        "in_process expand_intensional got a %s as the code "
+                        "list (expected list); degrading to [].",
+                        type(expanded).__name__,
+                    )
+                    self._on_call_failure(
+                        f"unexpected intensional result shape "
+                        f"({type(expanded).__name__}); degraded to []"
+                    )
+                    return []
             except ValueError as e:
                 # QA-D12S-001: QC-252 (unresolvable compose system) and
                 # QC-246 (null concept code) ValueErrors are request-form
@@ -726,6 +777,17 @@ class InProcessTerminologyEndpoint:
                 )
                 self._on_call_failure(e)
                 return []
+            if mt_refs is not None and not isinstance(mt_refs, (list, tuple)):
+                _logger.warning(
+                    "in_process expand_intensional returned a %s (expected a "
+                    "list); degrading to [].",
+                    type(mt_refs).__name__,
+                )
+                self._on_call_failure(
+                    f"expand_intensional result shape ({type(mt_refs).__name__}); "
+                    "degraded to []"
+                )
+                return []
             refs = []
             for mt_ref in mt_refs or []:
                 ref = self._to_coderef(
@@ -742,6 +804,17 @@ class InProcessTerminologyEndpoint:
             "expand_intensional is not supported by the installed "
             "medterm4ds; use HTTP mode (FHIR4DS_TERMINOLOGY_MODE=http) "
             "for intensional ValueSet expansion. Returning []."
+        )
+        # QA-D12-004 (v0.0.29): the counter, not the breaker. A missing
+        # optional helper is not a fault of the backend — tripping the breaker
+        # would start fast-failing healthy calls — but the leg DID degrade, the
+        # report has to be able to say so (FHIR4-54 doctrine: a cumulative
+        # counter alongside the breaker). Its sibling ``expand()`` already fed
+        # the counter here; this branch fed nothing.
+        self._on_call_failure(
+            "medterm4ds expand_intensional helpers unavailable "
+            "(in_process.expand_intensional degraded to [])",
+            count_breaker=False,
         )
         return []
 

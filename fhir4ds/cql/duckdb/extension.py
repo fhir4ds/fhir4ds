@@ -278,7 +278,10 @@ def _try_load_bundled_cpp_extension(con: "duckdb.DuckDBPyConnection") -> bool:
         # the Python fallback on an unsupported line.
         if os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
             raise RuntimeError(msg)
-        _logger.info("duckdb_cql_py: %s", msg)
+        # WARNING, not INFO: an unsupported DuckDB line is a Python-UDF
+        # downgrade and must be visible at the default logging level
+        # (v0.0.29 QA-D10-002 — the twin defect fixed in the FHIRPath loader).
+        _logger.warning("duckdb_cql_py: %s", msg)
         return False
 
     ext_path = Path(__file__).parent / "extensions" / filename
@@ -349,18 +352,21 @@ def _try_load_bundled_cpp_extension(con: "duckdb.DuckDBPyConnection") -> bool:
                 "Python UDF fallback." % msg
             ) from exc
         if "unsigned" in msg or "signature" in msg:
-            # Try enabling unsigned extensions and retrying
-            try:
-                con.execute("SET allow_unsigned_extensions = true")
-                con.execute(f"LOAD '{escaped_path}'")
-                _logger.debug("duckdb_cql_py: loaded unsigned C++ extension from %s", ext_path)
-                return True
-            except duckdb.Error:
-                _logger.info(
-                    "duckdb_cql_py: C++ extension found but not loaded (unsigned dev build). "
-                    "Use duckdb.connect(config={'allow_unsigned_extensions': True}) to enable. "
-                    "Falling back to Python UDFs."
-                )
+            # The setting cannot be flipped after the database is running
+            # (DuckDB rejects `SET allow_unsigned_extensions` mid-session with
+            # "Cannot change allow_unsigned_extensions setting while database
+            # is running"), so there is no in-session retry: the connection
+            # must be created with the config up front. Mirrors the FHIRPath
+            # loader (SOF-VD-11 QA-001) — the downgrade is a WARNING at the
+            # default logging level, never a silent Python fallback
+            # (v0.0.29 QA-D10-002).
+            _logger.warning(
+                "duckdb_cql_py: bundled C++ extension is an unsigned dev "
+                "build and cannot be loaded on this connection. Reconnect with "
+                "duckdb.connect(config={'allow_unsigned_extensions': True}) "
+                "(or fhir4ds.create_connection(), which sets it by default) to enable "
+                "the native engine. Falling back to Python UDFs."
+            )
         else:
             _logger.warning("duckdb_cql_py: failed to load bundled C++ extension: %s", exc)
         return False
@@ -553,7 +559,7 @@ def _register_python_supplements(
         )
 
 
-def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> None:
+def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> dict:
     """
     Register all CQL functions with a DuckDB connection.
 
@@ -567,6 +573,14 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
     Args:
         con: A DuckDB connection object.
         include_fhirpath: If True (default), also register FHIRPath UDFs.
+
+    Returns:
+        The same engine-status mapping :func:`fhir4ds.register` answers, so a
+        caller can tell the native path from the Python fallback:
+        ``{'fhirpath_cpp': bool | None, 'cql_cpp': bool}``. ``fhirpath_cpp`` is
+        ``None`` when ``include_fhirpath=False`` (that half was not requested,
+        so it says nothing about which engine FHIRPath uses). The downgrade is
+        also logged at WARNING (v0.0.29 QA-D10-002), naming the remedy.
 
     Raises:
         TypeError: If *con* is not a DuckDB connection.
@@ -588,29 +602,38 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
     except duckdb.Error:
         pass  # connection is alive, other DuckDB errors are expected
 
+    # FHIRPath first (mirrors fhir4ds.register / core.register_cql), so the
+    # answer carries both engine verdicts.
+    fhirpath_cpp: bool | None = None
+    if include_fhirpath:
+        from fhir4ds.fhirpath.duckdb.extension import register_fhirpath
+
+        fhirpath_cpp = bool(register_fhirpath(con))
+
     # Try the bundled C++ extension first (bundled at wheel-build time when available)
     cpp_loaded = _try_load_bundled_cpp_extension(con)
     if cpp_loaded:
         # C++ extension loaded — still register Python-only UDFs that the C++
         # extension doesn't provide (interval algebra, extended datetime, etc.)
         # and SQL macros that supplement both backends.
-        _register_python_supplements(con, cpp_loaded=True, include_fhirpath=include_fhirpath)
-        return
+        _register_python_supplements(con, cpp_loaded=True, include_fhirpath=False)
+        return {"fhirpath_cpp": fhirpath_cpp, "cql_cpp": True}
 
     # Idempotency guard: if CQL UDFs already exist, skip registration
     try:
         con.execute("SELECT AgeInYears(NULL)").fetchone()
-        # If we get here, CQL UDFs are already registered; just ensure FHIRPath
-        if include_fhirpath:
-            from fhir4ds.fhirpath.duckdb.extension import register_fhirpath
-            register_fhirpath(con)
-        return
+        # If we get here, CQL UDFs are already registered; nothing more to do
+        # (FHIRPath was handled above).
+        return {"fhirpath_cpp": fhirpath_cpp, "cql_cpp": False}
     except duckdb.Error:
         pass  # not yet registered, proceed
 
-    _register_python_supplements(con, cpp_loaded=False, include_fhirpath=include_fhirpath)
+    _register_python_supplements(con, cpp_loaded=False, include_fhirpath=False)
+    return {"fhirpath_cpp": fhirpath_cpp, "cql_cpp": False}
 
 
-def register_cql(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> None:
+def register_cql(
+    con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True
+) -> dict:
     """Alias for register() for backward compatibility."""
-    register(con, include_fhirpath=include_fhirpath)
+    return register(con, include_fhirpath=include_fhirpath)

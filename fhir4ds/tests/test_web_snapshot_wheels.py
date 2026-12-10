@@ -158,3 +158,73 @@ def test_a_mis_named_wheel_is_reported_not_a_traceback(checker: ModuleType, tmp_
     problems = checker.check_snapshot("web/website/static/wasm-app")
     assert any("fhir4ds_v2-final-py3-none-any.whl" in p and "not a recognisable wheel name" in p for p in problems), problems
 
+
+
+def _release_tree(root: Path, version: str) -> None:
+    """A minimal tree whose pyproject.toml names the release being cut."""
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "fhir4ds-v2"\nversion = "%s"\n' % version, encoding="utf-8"
+    )
+
+
+def test_a_snapshot_one_release_behind_is_refused(
+    checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QA-D10-003 (v0.0.29): a stale snapshot used to pass every check.
+
+    ``check_snapshot`` only proved a snapshot is INTERNALLY consistent (its JS
+    names a wheel it contains, one version, opens as a zip), so a release that
+    bumped the package and left ``static/`` a whole release behind shipped a
+    demo that installs the PREVIOUS release while every gate stayed green. It
+    must now compare the committed wheel with the tree's version.
+    """
+    _release_tree(tmp_path, "0.0.28")
+    snapshot = tmp_path / "web" / "website" / "static" / "wasm-app"
+    (snapshot / "assets").mkdir(parents=True)
+    old = _synthetic_wheel(
+        snapshot / "fhir4ds_v2-0.0.27-py3-none-any.whl", _GOOD_RUNNER, _GOOD_INIT
+    )
+    (snapshot / "assets" / old.name).write_bytes(old.read_bytes())
+    (snapshot / "worker.js").write_text(
+        'new URL("fhir4ds_v2-0.0.27-py3-none-any.whl", import.meta.url)'
+    )
+    monkeypatch.setattr(checker, "REPO_ROOT", tmp_path)
+
+    problems = checker.check_snapshot("web/website/static/wasm-app")
+    assert problems, "a snapshot a release behind must not pass"
+    assert any(
+        "0.0.27" in p and "predates" in p and "0.0.28" in p for p in problems
+    ), problems
+
+
+def test_a_current_snapshot_passes_the_version_comparison(
+    checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The comparison must not be decoration: the matching case stays clean."""
+    _release_tree(tmp_path, "0.0.28")
+    snapshot = tmp_path / "web" / "website" / "static" / "wasm-app"
+    (snapshot / "assets").mkdir(parents=True)
+    wheel = _synthetic_wheel(
+        snapshot / "fhir4ds_v2-0.0.28-py3-none-any.whl", _GOOD_RUNNER, _GOOD_INIT
+    )
+    (snapshot / "assets" / wheel.name).write_bytes(wheel.read_bytes())
+    (snapshot / "worker.js").write_text(
+        'new URL("fhir4ds_v2-0.0.28-py3-none-any.whl", import.meta.url)'
+    )
+    monkeypatch.setattr(checker, "REPO_ROOT", tmp_path)
+
+    assert checker.check_snapshot("web/website/static/wasm-app") == []
+
+
+def test_a_stale_copy_in_an_app_public_dir_is_refused(
+    checker: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apps' build-time ``public/`` copies carry the same version contract."""
+    _release_tree(tmp_path, "0.0.28")
+    public = tmp_path / "web" / "wasm-demo" / "public"
+    public.mkdir(parents=True)
+    _synthetic_wheel(public / "fhir4ds_v2-0.0.27-py3-none-any.whl", _GOOD_RUNNER, _GOOD_INIT)
+    monkeypatch.setattr(checker, "REPO_ROOT", tmp_path)
+
+    problems = checker.check_wheel_copy_dir("web/wasm-demo/public")
+    assert any("predates" in p and "0.0.28" in p for p in problems), problems

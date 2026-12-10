@@ -130,14 +130,33 @@ the refresh (gitignored; regenerate by comparing against git history).
 
 ## OMOP v5.5 mapping timings
 
-`omop_v55_synthea_2026.json` / `.md` — the real-data baseline (25-patient
-Synthea cohort + 71,444-concept chunked RxNorm ConceptMap from the
-`fhir4ds/omop-demo` HF dataset): staging 12 ms–2.4 s, composition ~450 ms
-flat, 1,488 drug rows; browser run ~29 s in DuckDB-WASM.
+`omop_v55_synthea_2026.json` / `.md` — **HISTORICAL (v0.0.19, pre-reduction)**:
+the real-data baseline (25-patient Synthea cohort + 71,444-concept chunked
+RxNorm ConceptMap from the `fhir4ds/omop-demo` HF dataset). It describes the
+design that fanned events across the ConceptMap; the shipped library now
+reduces to one row per event, so it is markup-bannered as superseded and was
+not re-taken for 0.0.29 (it needs the HF download and its row counts would
+change).
 
-## OMOP v5.5 demo-bundle timings
+## OMOP v5.5 demo-bundle timings (current)
 
-`omop_v55_2026.json` / `.md` capture the v0.0.19 release baseline: VD
-generation 214 ms (13 views), composition ~450 ms at 10-2,000 staged
-resources, 8.3M composed rows at the 200x scale. Report-only; rerun via
-the release log or `benchmarks/output/omop_v55_timings.json`.
+`omop_v55_2026.json` / `.md` are the **v0.0.29 post-reduction** baseline, from
+`benchmarks/scaling/omop_demo_ladder.py`: the demo bundle replicated to
+11 / 495 / 2,002 staged resources, one CTAS per final OMOP table, per-table
+row counts and exec ms, plus a with/without-reduction cost curve for
+`condition_occurrence`. Headline: **2,002 rows at ~2,002 resources — one row
+per event**, versus 8,320,200 in the pre-reduction design. The reduction
+itself costs 0-3 % of the query's wall time at 1x-20x coding fan-out.
+
+`omop_v55_2026_pre_reduction.json` / `.md` are the **previous** demo-bundle
+baseline (v0.0.19). They record a different algorithm (4,160x fan-out) and are
+kept as history, banner-marked NOT comparable. Same treatment for
+`omop_v55_scaling_2026.json` / `.md` (the 1k→100k Synthea ladder, also
+pre-reduction, not re-taken).
+
+Raw per-rung JSON and EXPLAIN profiles for the current baseline live in
+`benchmarks/scaling/results/omop-demo/` (gitignored; regenerate with the
+harness). The older `benchmarks/scaling/results/omop/` tree — including its
+`profiles/*_explain.txt` and `*_profile.json`, whose `query_name` embeds the
+pre-fix SQL text — is **pre-v0.0.29 local scratch, not a reference**; it is
+gitignored and does not describe the shipped library.

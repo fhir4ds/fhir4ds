@@ -236,7 +236,13 @@ class TestMeasureParserBasic:
         pop_map = MeasureParser().parse(measure)
         assert pop_map.groups[0].population_basis == "Encounter"
 
-    def test_unknown_population_code_ignored(self):
+    def test_unknown_population_code_is_a_typed_error(self):
+        """QA-D04-001 (v0.0.29): an unsupported code used to be ignored with a warning.
+
+        A dropped population is a report that misstates its own measure (CMS986 declares
+        measure-population / -exclusion / -observation in all six groups), so an unsupported
+        code now fails the parse instead of losing a population.
+        """
         measure = {
             "resourceType": "Measure",
             "id": "test",
@@ -255,9 +261,43 @@ class TestMeasureParserBasic:
                 }
             ],
         }
+        with pytest.raises(MeasureParseError) as raised:
+            MeasureParser().parse(measure)
+        assert "unknown-code" in str(raised.value)
+
+    def test_a_valid_population_beside_a_dropped_one_still_parses(self):
+        """The control: a measure with only supported codes is unaffected (CMS986's shape)."""
+        measure = {
+            "resourceType": "Measure",
+            "id": "test",
+            "group": [
+                {
+                    "population": [
+                        {
+                            "code": {"coding": [{"code": "initial-population"}]},
+                            "criteria": {"expression": "IP"},
+                        },
+                        {
+                            "code": {"coding": [{"code": "measure-population"}]},
+                            "criteria": {"expression": "MP"},
+                        },
+                        {
+                            "code": {"coding": [{"code": "measure-population-exclusion"}]},
+                            "criteria": {"expression": "MPE"},
+                        },
+                        {
+                            "code": {"coding": [{"code": "measure-observation"}]},
+                            "criteria": {"expression": "MO"},
+                        },
+                    ]
+                }
+            ],
+        }
         pop_map = MeasureParser().parse(measure)
-        assert len(pop_map.groups[0].populations) == 1
-        assert pop_map.groups[0].populations[0].population_code == "initial-population"
+        assert [p.population_code for p in pop_map.groups[0].populations] == [
+            "initial-population", "measure-population",
+            "measure-population-exclusion", "measure-observation",
+        ]
 
 
 @pytest.mark.skipif(

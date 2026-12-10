@@ -946,6 +946,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             stmt.name for stmt in library.statements if isinstance(stmt, Definition)
         }
 
+        # WP-52 / QA-D08-001 (v0.0.29): the cyclic-definition guard belongs on BOTH
+        # translation entry points. It was wired into `translate_library` only, so the
+        # POPULATION path — what `evaluate_measure` and the DQM pipeline use — let a
+        # cycle through: DuckDB answered `Catalog Error: Table with name B does not
+        # exist!` (no CQL names, no mention of a circular reference), and a two-line
+        # cyclic library raised the misleading "exceeds maximum nesting depth".
+        self._check_definition_cycles(library)
+
         # Pre-register all definition ASTs for forward-reference shape inference.
         for stmt in library.statements:
             if isinstance(stmt, Definition) and not isinstance(stmt, FunctionDefinition):
@@ -2777,6 +2785,17 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         definitions = [stmt for stmt in library.statements if isinstance(stmt, Definition)]
         by_name = {stmt.name for stmt in definitions}
+        # QA-D08-003 (v0.0.29): a parameter DEFAULT is an expression that is inlined at
+        # every reference to the parameter, so a cycle closed through one is a real cycle
+        # (`parameter P Integer default "A"` + `define "A": P + 1` emitted a CTE that
+        # referenced itself and DuckDB answered `Circular reference to CTE "A"`). Parameter
+        # names are graph nodes; a parameter with no default has no outgoing edge.
+        parameter_defaults = {
+            param.name: param.default
+            for param in (getattr(library, "parameters", None) or [])
+            if getattr(param, "name", None)
+        }
+        by_name |= set(parameter_defaults)
 
         def _aliases(query: Query) -> set:
             sources = query.source if isinstance(query.source, list) else [query.source]
@@ -2789,6 +2808,16 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             ):
                 if getattr(clause, "alias", None):
                     names.add(clause.alias)
+            # QA-D08-002 (v0.0.29): the aggregate clause's ACCUMULATOR is a lexical
+            # binding too — CQL 1.5.3 §Queries nests it inside the library's scope, so
+            # `aggregate Result starting 0: Result + X` reads the accumulator, never a
+            # define named `Result`. Without it the graph fabricated an edge from the
+            # fold to that define and REJECTED the spec-valid
+            # `define "Result": "S"` + `define "S": (…) X aggregate Result …`.
+            aggregate = getattr(query, "aggregate", None)
+            aggregate_name = getattr(aggregate, "identifier", None) if aggregate else None
+            if aggregate_name:
+                names.add(aggregate_name)
             return names
 
         def _references(node: object, bound: frozenset, out: list) -> None:
@@ -2816,6 +2845,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             refs = []
             _references(stmt.expression, frozenset(), refs)
             graph[stmt.name] = refs
+        for name, default_expr in parameter_defaults.items():
+            refs = []
+            if default_expr is not None:
+                _references(default_expr, frozenset(), refs)
+            graph.setdefault(name, []).extend(refs)
+        for name in by_name:
+            graph.setdefault(name, [])
 
         state = {}  # 1 = on the current path, 2 = done
         path = []

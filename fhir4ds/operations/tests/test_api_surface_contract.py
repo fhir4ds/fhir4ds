@@ -9,6 +9,15 @@ Pins, as executable contract:
 3. the cross-package import graph stays one-way (viewdef/fhirpath never import
    the layers above them);
 4. PEP 562 lazy packages (serve, dqm) surface their lazy names in ``dir()``.
+
+v0.0.29 QA-D11-002: the ``__all__`` walk was a hand-written list of 12 TOP-LEVEL
+packages, so a subpackage could publish an unimportable name and the gate stayed
+green — which is exactly how ``fhir4ds.cql.parser.__all__`` named a class it
+never imported (QA-D11-001). The walk now ENUMERATES every package in the tree
+from disk; ``test_the_all_walk_reaches_every_package`` refuses a scan that
+finds fewer than the tree holds, and
+``test_the_all_walk_catches_a_synthetic_bad_entry`` proves the check fails on a
+broken entry.
 """
 import ast
 import importlib
@@ -59,6 +68,90 @@ PUBLIC_PACKAGES = [
     "fhir4ds.fhirpath",
 ]
 
+# Packages that are data directories, not Python surfaces: they carry an
+# ``__init__.py`` (often empty, or a JSON loader) but publish no names.
+_NOT_A_SURFACE = {
+    "fhir4ds.fhirpath.models",
+    "fhir4ds.fhirpath.models.dstu2",
+    "fhir4ds.fhirpath.models.r5",
+    "fhir4ds.fhirpath.models.stu3",
+    "fhir4ds.fhirpath.parser.generated",
+    "fhir4ds.operations.resources",
+    "fhir4ds.operations.resources.schemas",
+    "fhir4ds.operations.resources.schemas.datatypes",
+    "fhir4ds.viewdef.resources",
+}
+
+
+def _published_names(init: Path) -> list[str] | None:
+    """The literal names this ``__init__`` publishes in ``__all__``, or None.
+
+    None means the package publishes nothing (no ``__all__``, or an empty one):
+    there is no export contract that ``from pkg import *`` could break.
+    """
+    try:
+        tree = ast.parse(init.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return None
+    names: list[str] = []
+    for node in ast.walk(tree):
+        targets = []
+        value = None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets, value = [node.target], node.value
+        elif isinstance(node, ast.AugAssign):
+            targets, value = [node.target], node.value
+        if not any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets):
+            continue
+        if isinstance(value, (ast.List, ast.Tuple)):
+            names.extend(
+                e.value for e in value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            )
+    return names or None
+
+
+def _declares_all(init: Path) -> bool:
+    """True when this ``__init__.py`` publishes a non-empty ``__all__``."""
+    return _published_names(init) is not None
+
+
+def packages_with_all() -> list[str]:
+    """Every package in the tree that publishes an ``__all__``, from disk.
+
+    Enumerated (never hand-listed): the 12-name list this replaces is how a
+    broken subpackage ``__all__`` shipped through a green gate.
+    """
+    import fhir4ds
+
+    root = Path(fhir4ds.__file__).parent
+    found: list[str] = []
+    for init in sorted(root.rglob("__init__.py")):
+        parts = init.parts
+        if "__pycache__" in parts or "tests" in parts or "conformance" in parts:
+            continue
+        name = ".".join(init.parent.relative_to(root.parent).parts)
+        if name in _NOT_A_SURFACE or not _declares_all(init):
+            continue
+        found.append(name)
+    return found
+
+
+# Top-level names that must always be in the walk, so a broken enumeration
+# cannot shrink the gate back to "nothing to check".
+_ALWAYS_GUARDED = {
+    "fhir4ds",
+    "fhir4ds.cql.parser",
+    "fhir4ds.fhirpath",
+    "fhir4ds.viewdef",
+    "fhir4ds.sqlquery",
+    "fhir4ds.serve",
+    "fhir4ds.dqm",
+}
+
+ALL_PACKAGES = packages_with_all()
+
 # (subpackage dir, modules it must never import)
 ONE_WAY_RULES = [
     ("viewdef", ["fhir4ds.sqlquery", "fhir4ds.cql", "fhir4ds.dqm", "fhir4ds.serve"]),
@@ -72,7 +165,7 @@ ONE_WAY_RULES = [
     "pkg",
     [
         pytest.param(p, marks=_OPTIONAL_EXTRA_MARKS[p]) if p in _OPTIONAL_EXTRA_MARKS else p
-        for p in PUBLIC_PACKAGES
+        for p in ALL_PACKAGES
     ],
 )
 def test_all_names_importable(pkg):
@@ -81,6 +174,30 @@ def test_all_names_importable(pkg):
     assert names, f"{pkg} has no __all__"
     missing = [n for n in names if not hasattr(m, n)]
     assert not missing, f"{pkg}.__all__ has unimportable names: {missing}"
+
+
+def test_the_all_walk_reaches_every_package():
+    """The walk must cover the tree, not a list of favourites (QA-D11-002)."""
+    assert _ALWAYS_GUARDED <= set(ALL_PACKAGES), sorted(_ALWAYS_GUARDED - set(ALL_PACKAGES))
+    assert set(PUBLIC_PACKAGES) <= set(ALL_PACKAGES), sorted(set(PUBLIC_PACKAGES) - set(ALL_PACKAGES))
+    # 35 packages in the tree publish a non-empty ``__all__``; a scan that
+    # finds a handful has silently narrowed the gate back to decoration.
+    assert len(ALL_PACKAGES) >= 30, len(ALL_PACKAGES)
+
+
+def test_the_all_walk_catches_a_synthetic_bad_entry(monkeypatch):
+    """Prove the walk fails on a broken entry — the red half of QA-D11-002.
+
+    ``fhir4ds.cql.parser`` shipped ``RetrieveFilter`` in ``__all__`` without
+    importing it while this file passed 16/16. Recreate that shape: hide one
+    exported name and require the check to name it.
+    """
+    import fhir4ds.cql.parser as cql_parser
+
+    monkeypatch.delattr(cql_parser, "RetrieveFilter", raising=False)
+    with pytest.raises(AssertionError) as excinfo:
+        test_all_names_importable("fhir4ds.cql.parser")
+    assert "RetrieveFilter" in str(excinfo.value)
 
 
 def test_version_uniform_across_public_packages():

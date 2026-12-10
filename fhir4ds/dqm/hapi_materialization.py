@@ -1558,12 +1558,8 @@ def _persist_successful_measure(
             continue
 
         result_json, audit_json = split_patient_result_rows(patient_rows)
-        patient_result = MeasureResult(
-            dataframe=df[df["patient_id"].astype(str) == patient.patient_id],
-            populations=result.populations,
-            parameters=result.parameters,
-            measure_url=result.measure_url,
-            pop_map=result.pop_map,
+        patient_result = result.per_patient(
+            df[df["patient_id"].astype(str) == patient.patient_id]
         )
         summary = evaluator.summary_report(patient_result)
         measure_report_json = None

@@ -10443,3 +10443,51 @@ Prune after definition and output validation, before final SQL property and
 lateral passes. Follow transitive SQL references including identifiers carried
 in raw fragments. Audit output and unresolved aggregate-fold markers keep
 the complete CTE list because they can add dependencies during emission.
+
+## Ingestion parity — one reference grammar, one patient (v0.0.29 D6)
+
+`_extract_patient_ref` and `FileSystemSource._raw_fhir_patient_ref_sql` implement the same
+doctrine by two mechanisms, so they drift unless a test holds them together. `QA-D06-001`
+(v0.0.29) found they had: the loader split the reference on `/` and DROPPED empty segments, so
+`Patient/p1/`, `/Patient/p1`, `Patient//p1` and `urn:uuid:` all attributed a patient while the
+adapter's anchored regexes answered NULL — and a list-form `patient: [Patient/p2/, Patient/p3]`
+picked p2 through the loader and p3 through the adapter. FHIR R4 `references.html` §2.3.0.2
+publishes the grammar (one type segment, one id, optional `/_history/{vid}`; NO empty segment,
+NO trailing slash), so the LOADER was wrong and was tightened, never the adapter.
+`_patient_id_from_reference` now matches exactly
+`^Patient/([^/]+)(/_history/[^/]+)?$`, `^https?://.*/Patient/([^/]+)(/_history/[^/]+)?$` and
+`^urn:uuid:(.+)$`, and the candidate loop CONTINUES past a reference that names nobody (which
+is what makes the list form pick the same entry as the adapter). Pinned by
+`tests/unit/test_qa_v0029_d06_ingestion_parity.py`, which asserts ONE expected answer per
+reference form through BOTH modes. Keep mongo/hapi in the same table when touching them (they
+are stricter — typed relative/absolute only).
+
+Two more loader boundaries from the same sweep: `load_ndjson` now wraps a decode failure as
+`Invalid FHIR JSON in <path>: the file is not valid UTF-8 (...)` (`_decoded_lines`), because a
+raw `UnicodeDecodeError` named no file, and a decode failure cannot be skipped line-by-line —
+the reader is dead, so it raises in strict and non-strict mode alike; and `load_bundle`
+validates `Bundle.entry`'s SHAPE before the falsy collapse, so `entry: {}` / `""` / `0` /
+`false` is a `TypeError` like its truthy twin instead of a silent 0-row load (`entry: null`
+and an absent `entry` remain legal empty bundles, 0..*).
+
+## A QUOTED identifier is a library definition; an alias shadows only the UNQUOTED spelling (REV-009, v0.0.29)
+
+CQL 1.5.3 §Queries / §Lexical: a query's `<alias>` is an unquoted identifier, and a
+double-quoted identifier names a LIBRARY-level definition. So a define and an alias may share a
+spelling and the two references stay apart:
+
+    define "Obs": [Observation]
+    define "Q": (from [Encounter] Obs return all Count("Obs"))   -- the DEFINE (2 per patient)
+    define "R": (from [Encounter] Obs return all Obs.id)         -- the ALIAS  (the Encounter id)
+
+`6ed9e64f0ee` (the QA-D08-002 aggregate-accumulator fix) put `and not is_alias(name)` in front
+of the promote-to-CTE lookup without consulting `Identifier.quoted`, so the QUOTED reference was
+captured by the alias and lowered to `COUNT(Obs.resource)` — a silent wrong count, no error.
+`aggregate Result starting 0: Result + X` (unquoted, the fix) must stay 6 with `define "Result":
+99` in scope, while `"Result"` in that body is the define (102). The rule lives in ONE predicate,
+`expressions/_utils.py::identifier_binds_a_query_alias`, applied at every binding site in
+`_core._translate_identifier` (the four definition-inlining gates, the promotion guard, the
+alias branch, and the `lookup_symbol` alias-symbol guard) plus the FHIR4-63 aggregate gate in
+`_functions.py`. A quoted identifier falls through to the library-definition lowering instead of
+`symbol = None`, so any NEW "is this a lexical alias?" test must use the predicate rather than
+`context.is_alias(name)`. Pinned by `tests/unit/test_rev009_quoted_definition_reference.py`.

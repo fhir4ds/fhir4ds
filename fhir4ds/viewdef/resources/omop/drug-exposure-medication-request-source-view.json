@@ -12,7 +12,7 @@
         },
         {
           "name": "person_id",
-          "path": "subject.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(subject.reference.matches('^urn:uuid:.+$'), subject.reference.substring(9), iif(subject.reference.matches('^(https?://.*)?Patient/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), subject.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {
@@ -27,12 +27,12 @@
         },
         {
           "name": "drug_exposure_end_date",
-          "path": "iif(dosageInstruction.timing.boundsPeriod.end.exists(), dosageInstruction.timing.boundsPeriod.end.substring(0, 10), iif(dosageInstruction[0].asNeededBoolean.exists(), authoredOn.substring(0, 10), authoredOn.substring(0, 10)))",
+          "path": "iif(dosageInstruction.timing.boundsPeriod.end.exists(), dosageInstruction.timing.boundsPeriod.end.substring(0, 10), authoredOn.substring(0, 10))",
           "type": "date"
         },
         {
           "name": "drug_exposure_end_datetime",
-          "path": "authoredOn",
+          "path": "iif(dosageInstruction.timing.boundsPeriod.end.exists(), dosageInstruction.timing.boundsPeriod.end, authoredOn)",
           "type": "dateTime"
         },
         {
@@ -52,7 +52,7 @@
         },
         {
           "name": "visit_occurrence_id",
-          "path": "encounter.reference.replace('urn:uuid:', '').split('/').last()",
+          "path": "iif(encounter.reference.matches('^urn:uuid:.+$'), encounter.reference.substring(9), iif(encounter.reference.matches('^(https?://.*)?Encounter/[A-Za-z0-9.-]{1,64}(/_history/[A-Za-z0-9.-]{1,64})?$'), encounter.reference.replaceMatches('/_history/[^/]+$', '').split('/').last(), {}))",
           "type": "string"
         },
         {

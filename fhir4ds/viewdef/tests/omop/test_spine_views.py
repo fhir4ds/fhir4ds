@@ -94,7 +94,9 @@ class TestPerson:
         rows = _run(conn, "person-source-view")
         # No person_id: the integer key belongs to the SQLQuery, and the
         # source id is the only identity the reshape needs to carry.
-        assert rows == [("p1", "1974", "12", "25", "1974-12-25", "male")]
+        # v0.0.29 QA-D05-004: the birth date parts are CDM INTEGERs (`.toInteger()`),
+        # not the VARCHAR substrings they used to be.
+        assert rows == [("p1", 1974, 12, 25, "1974-12-25", "male")]
 
 
 class TestVisitOccurrence:
