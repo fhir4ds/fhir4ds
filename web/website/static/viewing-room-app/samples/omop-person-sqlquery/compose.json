@@ -85,18 +85,18 @@
               },
               {
                 "name": "year_of_birth",
-                "path": "birthDate.substring(0, 4)",
-                "type": "string"
+                "path": "birthDate.substring(0, 4).toInteger()",
+                "type": "integer"
               },
               {
                 "name": "month_of_birth",
-                "path": "birthDate.substring(5, 2)",
-                "type": "string"
+                "path": "birthDate.substring(5, 2).toInteger()",
+                "type": "integer"
               },
               {
                 "name": "day_of_birth",
-                "path": "birthDate.substring(8, 2)",
-                "type": "string"
+                "path": "birthDate.substring(8, 2).toInteger()",
+                "type": "integer"
               },
               {
                 "name": "birth_datetime",
@@ -117,7 +117,7 @@
       "kind": "query",
       "label": "person_omop",
       "resource": "https://example.org/SQLQuery/person_omop",
-      "sql": "-- OMOP person: the reshaped patients joined to the flattened ConceptMap.\n-- person_id is the OMOP surrogate key, assigned here from the source id;\n-- person_source_value keeps that FHIR id so the source record stays\n-- reachable.\nWITH\nmap AS (\n    -- one row per (system, code): the map is a LOOKUP, and a second row would fan the event out\n    SELECT\n        source_system,\n        concept_code,\n        MIN(TRY_CAST(concept_id AS BIGINT)) AS concept_id\n    FROM \"athena_concept_map\"\n    GROUP BY source_system, concept_code\n)\nSELECT\n    CAST(hash(p.person_source_value) & 9223372036854775807 AS BIGINT) AS person_id,\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0)                   AS gender_concept_id,\n    p.year_of_birth,\n    p.month_of_birth,\n    p.day_of_birth,\n    p.birth_datetime,\n    p.person_source_value,\n    p.gender_source_value\nFROM \"person_source\" AS p\nLEFT JOIN map AS cm\n       ON p.gender_source_value = cm.concept_code\n      AND cm.source_system = 'http://hl7.org/fhir/administrative-gender'",
+      "sql": "-- OMOP person: the reshaped patients joined to the flattened ConceptMap.\n-- person_id is the OMOP surrogate key, assigned here from the source id;\n-- person_source_value keeps that FHIR id so the source record stays\n-- reachable.\nWITH\nmap AS (\n    -- one row per (system, code): the map is a LOOKUP, and a second row would fan the event out\n    SELECT\n        source_system,\n        concept_code,\n        -- `0` is OMOP's \"no matching concept\", not a mapping: it must never win\n        -- over a real target for the same code, so it is filtered out of the read\n        MIN(TRY_CAST(concept_id AS BIGINT)) FILTER (\n            WHERE TRY_CAST(concept_id AS BIGINT) <> 0\n        ) AS concept_id\n    FROM \"athena_concept_map\"\n    GROUP BY source_system, concept_code\n)\nSELECT\n    -- an id-less Patient has no identity to key: NULL, never hash(NULL) (which is not NULL)\n    CASE WHEN p.person_source_value IS NULL THEN NULL\n         ELSE CAST(hash(p.person_source_value) & 9223372036854775807 AS BIGINT) END AS person_id,\n    COALESCE(TRY_CAST(cm.concept_id AS BIGINT), 0)                   AS gender_concept_id,\n    p.year_of_birth,\n    p.month_of_birth,\n    p.day_of_birth,\n    -- FHIR R4 Patient carries no race/ethnicity element (they live in the US Core\n    -- race/ethnicity extensions, which this mapping does not read) and CDM 5.5\n    -- declares both NOT NULL: 0 is OMOP's own \"No matching concept\".\n    0                                                                AS race_concept_id,\n    0                                                                AS ethnicity_concept_id,\n    p.birth_datetime,\n    p.person_source_value,\n    p.gender_source_value\nFROM \"person_source\" AS p\nLEFT JOIN map AS cm\n       ON p.gender_source_value = cm.concept_code\n      AND cm.source_system = 'http://hl7.org/fhir/administrative-gender'",
       "dependsOn": [
         "athena_concept_map",
         "person_source"
