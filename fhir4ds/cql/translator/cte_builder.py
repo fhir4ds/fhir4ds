@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from dataclasses import replace
 from typing import Dict, List, Optional, Set, Tuple, TYPE_CHECKING
 
 logger = logging.getLogger(__name__)
 
 from ..errors import TranslationError
 from .types import (
+    CTEDefinition,
+    SQLExpression,
     SQLSelect,
     SQLIdentifier,
     SQLLiteral,
@@ -1372,3 +1375,97 @@ def build_resource_type_base_cte(resource_type: str, *, restrict_to_patients: bo
                              implicit_alias=True),
         where=where,
     )
+
+
+def share_retrieve_valueset_filters(
+    ctes: list[CTEDefinition],
+    retrieve_names: set[str],
+    base_names: set[str],
+) -> list[CTEDefinition]:
+    """Share repeated top-level membership predicates on the same resource base."""
+    groups: dict[tuple[str, str, str, str], list[tuple[int, list[SQLExpression], int]]] = {}
+    for index, cte in enumerate(ctes):
+        if cte.name.strip('"') not in retrieve_names:
+            continue
+        query = cte.query
+        if not isinstance(query, SQLSelect) or query.where is None:
+            continue
+        source = query.from_clause
+        if not (
+            isinstance(source, SQLAlias)
+            and source.alias == "r"
+            and isinstance(source.expr, SQLIdentifier)
+            and source.expr.name in base_names
+        ):
+            continue
+        conjuncts = _flatten_and_chain(query.where)
+        for position, predicate in enumerate(conjuncts):
+            if not (
+                isinstance(predicate, SQLFunctionCall)
+                and predicate.name in {"in_valueset", "cql_equivalent_in_valueset"}
+                and len(predicate.args) == 3
+            ):
+                continue
+            resource, path, url = predicate.args
+            if not (
+                isinstance(resource, SQLQualifiedIdentifier)
+                and resource.parts == ["r", "resource"]
+                and isinstance(path, SQLLiteral) and isinstance(path.value, str)
+                and isinstance(url, SQLLiteral) and isinstance(url.value, str)
+            ):
+                continue
+            key = (source.expr.name, predicate.name, path.value, url.value)
+            groups.setdefault(key, []).append((index, conjuncts, position))
+            # Each retrieve can start from one filtered relation. Any other
+            # membership predicates still execute in its own WHERE clause.
+            break
+
+    repeated = [matches for matches in groups.values() if len(matches) > 1]
+    if not repeated:
+        return ctes
+
+    used_names = {cte.name.strip('"').casefold() for cte in ctes}
+    shared_before: dict[int, CTEDefinition] = {}
+    rewritten = ctes.copy()
+    next_suffix = 1
+    for matches in repeated:
+        name = f"_valueset_retrieve_{next_suffix}"
+        while name in used_names:
+            next_suffix += 1
+            name = f"_valueset_retrieve_{next_suffix}"
+        used_names.add(name)
+        next_suffix += 1
+
+        first, conjuncts, position = matches[0]
+        # WHERE keeps only TRUE. Moving a positive conjunct here preserves
+        # that rule for both false and unknown membership in every consumer.
+        shared_before[first] = CTEDefinition(
+            name=f'"{name}"',
+            query=SQLSelect(
+                columns=[SQLIdentifier(name="*")],
+                from_clause=ctes[first].query.from_clause,
+                where=conjuncts[position],
+            ),
+            materialized=True,
+        )
+        for index, conjuncts, position in matches:
+            cte = ctes[index]
+            remaining = iter(conjuncts[:position] + conjuncts[position + 1:])
+            where = next(remaining, None)
+            for conjunct in remaining:
+                where = SQLBinaryOp(operator="AND", left=where, right=conjunct)
+            rewritten[index] = replace(
+                cte,
+                query=replace(
+                    cte.query,
+                    from_clause=replace(cte.query.from_clause, expr=SQLIdentifier(name=name, quoted=True)),
+                    where=where,
+                ),
+            )
+
+    result = []
+    for index, cte in enumerate(rewritten):
+        if index in shared_before:
+            result.append(shared_before[index])
+        result.append(cte)
+    return result

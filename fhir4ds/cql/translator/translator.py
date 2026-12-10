@@ -1113,6 +1113,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         _retrieve_names.update(
             name for name in self._included_retrieve_ctes
         )
+        shared_retrieve_bases: set[str] = set()
         if _retrieve_names:
             from .cte_builder import (
                 build_resource_type_base_cte,
@@ -1163,6 +1164,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                             columns=_cdef.columns,
                         )
                 for _t in sorted(_shared_types):
+                    shared_retrieve_bases.add(f"_rt_{_t}")
                     _base_defs.append(CTEDefinition(
                         name=f'"_rt_{_t}"',
                         query=build_resource_type_base_cte(
@@ -1352,6 +1354,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         ):
             # Fold markers name dependencies only after SQL serialization.
             fragment.prune_unreferenced_ctes()
+        if shared_retrieve_bases:
+            from .cte_builder import share_retrieve_valueset_filters
+            fragment.ctes = share_retrieve_valueset_filters(
+                fragment.ctes, _retrieve_names, shared_retrieve_bases
+            )
         # A few high-level constructs synthesize FHIRPath calls after retrieve
         # optimization has resolved placeholders. Run the property-column pass
         # over the final AST as a last chance to reuse precomputed retrieve

@@ -317,6 +317,11 @@
 
 ## Known Fragile Areas
 
+- **Shared ValueSet filters are local to one SQL statement.** Only matching
+  top-level conjuncts on the same resource base can move to one materialized
+  relation. The comparator, terminology path, and URL form the match key.
+  Preserve each retrieve's other filters and keep OR branches in place.
+
 - **Included-library parse trees are read-only during translation.** Qualifying
   a local code in a function copies the affected nodes. The translated include
   cache must distinguish aliases whenever qualification changes the tree.
