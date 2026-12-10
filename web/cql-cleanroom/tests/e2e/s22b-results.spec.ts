@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
-import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // S22b (Q3): population result tables show ALL evaluated patients with
 // boolean columns + a summary line "Evaluated N · <col> T · …" — display
@@ -12,6 +12,13 @@ import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
 const BASE = "http://127.0.0.1:19185";
 let dir: string | null = null;
 let server: ChildProcess | null = null;
+// The 22-patient demo these tests run against. It used to be copied out of the cms125 EXAMPLE,
+// which retired it on 2026-10-24 (1c2528ea6c0 moved it to the example's _attic). The tests are
+// about "every patient of the dataset shows up", so they keep their own copy.
+const LEGACY_DEMO = join(
+  REPO_DIR,
+  "web/cql-cleanroom/tests/fixtures/legacy-cms125-demo",
+);
 
 test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "ccr-s22b-"));
@@ -19,17 +26,17 @@ test.beforeAll(async () => {
   await mkdir(join(dir, "data"), { recursive: true });
   await mkdir(join(dir, "valuesets"), { recursive: true });
   await copyFile(
-    `${EXAMPLES_DIR}/cms125-workspace/cql/CMS125Demo.cql`,
+    `${LEGACY_DEMO}/cql/CMS125Demo.cql`,
     join(dir, "cql", "CMS125Demo.cql"),
   );
   for (const vs of ["mammography.json", "preventive-encounter.json"]) {
     await copyFile(
-      `${EXAMPLES_DIR}/cms125-workspace/valuesets/${vs}`,
+      `${LEGACY_DEMO}/valuesets/${vs}`,
       join(dir, "valuesets", vs),
     );
   }
   await copyFile(
-    `${EXAMPLES_DIR}/cms125-workspace/data/patients.ndjson`,
+    `${LEGACY_DEMO}/data/patients.ndjson`,
     join(dir, "data", "patients.ndjson"),
   );
   server = spawn(

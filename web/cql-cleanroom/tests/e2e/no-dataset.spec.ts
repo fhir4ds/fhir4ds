@@ -62,9 +62,14 @@ test("S9: empty workspace cell run -> typed NO_DATASET output", async ({ page })
   // Open the retrieving library R (Libraries drawer) and run its cell.
   await page.locator('[data-testid="nav-toggle-libraries"]').click();
   const libPanel = page.locator('[data-testid="nav-panel"], .nav-panel').first();
-  const diskRow = libPanel.locator(".nav-item", { hasText: "R" }).first();
+  // The panel also lists the featured example's libraries, and `hasText` is a
+  // case-insensitive "contains": "R" first matched "CMS125FHIRBreastCancerScreening".
+  // Match the item whose label STARTS with R. Its label and version pill read as one
+  // run of text ("R1.0.0"), so: R, then not a letter.
+  const diskRow = libPanel.locator(".nav-item", { hasText: /^R(?![A-Za-z])/ }).first();
   await diskRow.click({ timeout: 15000 });
-  await expect(page.getByRole("tab", { name: /^R$/i })).toBeVisible({ timeout: 15000 });
+  // The tab's name carries the library's version pill ("R 1.0.0"), so match the name's start.
+  await expect(page.getByRole("tab", { name: /^R(\s|$)/i })).toBeVisible({ timeout: 15000 });
   await page.waitForTimeout(3000);
   const toggle = page.locator('[data-testid="cell-view-toggle"]');
   if ((await toggle.getAttribute("aria-checked")) !== "true") await toggle.click();
@@ -88,7 +93,17 @@ test("S9: dataset-stats reports typed NO_DATASET on empty workspace", async ({ r
 test("S9: empty workspace console Run -> typed NO_DATASET note", async ({ page }) => {
   await page.goto(`${BASE}/cleanroom/`, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForTimeout(15000);
-  await page.getByRole("button", { name: /^Run$/ }).click().catch(() => {});
+  // The console's Run button is a TEXT-view control, and a connected boot opens in the
+  // cell view (its buttons are "Run All" and per-cell runs). Switch first. The click is
+  // not wrapped in a catch any more: a click that finds nothing waits until the whole
+  // test times out, so the catch never ran and the test hung for 180 s.
+  const toggle = page.locator('[data-testid="cell-view-toggle"]');
+  if ((await toggle.getAttribute("aria-checked")) === "true") {
+    await toggle.click();
+    await page.waitForTimeout(1500);
+  }
+  await page.getByRole("button", { name: /^Run$/ }).click({ timeout: 30000 });
+  await page.waitForTimeout(20000);
   // The default demo library may not retrieve; the R library does. The
   // cell leg covers R directly; here assert the console surface never
   // leaks a raw catalog error into the note when it DOES run server-side.
