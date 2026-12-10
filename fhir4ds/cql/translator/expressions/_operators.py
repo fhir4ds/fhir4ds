@@ -8516,13 +8516,38 @@ class OperatorsMixin:
             args=[cast_point, cast_point, SQLLiteral(value=True), SQLLiteral(value=True)],
         )
 
-    @staticmethod
-    def _interval_point_operand(sql_expr: SQLExpression, cql_expr: object) -> bool:
-        """True when *sql_expr* is a POINT value (a valid ``Interval<T>`` peer).
+    #: CQL ``Interval<T>`` point types (Appendix B: Integer, Long, Decimal,
+    #: Quantity, Date, DateTime, Time). Boolean and String are NOT point types,
+    #: so a Boolean/String operand is never evidence that a degenerate interval
+    #: should be fabricated around it.
+    _INTERVAL_POINT_STATIC_TYPES = frozenset(
+        {"integer", "long", "decimal", "quantity", "date", "datetime", "time"}
+    )
+
+    def _interval_point_operand(self, sql_expr: SQLExpression, cql_expr: object) -> bool:
+        """True when *sql_expr* is PROVABLY a POINT value (an ``Interval<T>`` peer).
 
         QA-D03-005: the interval overloads accept a point by promoting it to
-        the degenerate interval ``[point, point]``, so "is a point" means "is
-        not itself an interval, a list, a row collection or null".
+        the degenerate interval ``[point, point]``. That promotion is a
+        FABRICATION — it invents bounds the author never wrote — so it is only
+        safe on evidence. This predicate therefore asks for POSITIVE evidence
+        (a statically known CQL point type) instead of "not provably something
+        else".
+
+        The earlier "unless it looks like a list/interval/row" reading of the
+        same question promoted a value whose type was merely UNKNOWN, and
+        CMS136 (us-core 2025, group 2) is what that costs: a query alias bound
+        per element of ``List<Interval<Date>>`` (``ADHDMedication`` in
+        ``return all ADHDMedication intersect <interval>``) has no static
+        entry in ``_static_structural_type_name``, so the whole interval was
+        wrapped as ``[<interval>, <interval>]`` and the intersection with the
+        phase interval answered NULL — 25 patients' Initial Population 2 /
+        Denominator 2 / Numerator 2 / Denominator Exclusion 2 all flipped to
+        false, silently.
+
+        An operand this predicate declines simply keeps the pre-QA-D03-005
+        shape, so a genuinely unprovable peer raises its Binder Error loudly
+        instead of returning a confidently wrong interval.
         """
         if isinstance(
             sql_expr,
@@ -8545,7 +8570,13 @@ class OperatorsMixin:
             return False
         if _is_list_returning_sql(sql_expr):
             return False
-        return True
+        static_type = self._static_structural_type_name(cql_expr)
+        if not static_type:
+            return False
+        if static_type.startswith(("Interval<", "List<", "Tuple {")):
+            return False
+        bare_type = static_type.split("<")[0].split(".")[-1].strip().lower()
+        return bare_type in self._INTERVAL_POINT_STATIC_TYPES
 
     def _promote_point_interval_operands(
         self, left: SQLExpression, right: SQLExpression, expr
