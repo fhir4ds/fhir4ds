@@ -1836,6 +1836,46 @@ class TestResourceColumnLineage:
 class TestExternalReviewB19CoreWalkerBugs:
     """CORE-004/005/006 from the external parser/translator review."""
 
+    def test_count_correlation_skips_shared_predicates_without_counts(self, monkeypatch):
+        from ...translator import correlate_counts as cc
+        from ...translator.types import (
+            SQLAlias, SQLBinaryOp, SQLFunctionCall, SQLIdentifier,
+            SQLLiteral, SQLQualifiedIdentifier, SQLSelect, SQLSubquery,
+        )
+
+        predicate = SQLLiteral(True)
+        for _ in range(12):
+            predicate = SQLBinaryOp(operator="AND", left=predicate, right=predicate)
+        count = SQLSubquery(query=SQLSelect(
+            columns=[SQLFunctionCall(name="COUNT", args=[SQLIdentifier(name="*")])],
+            from_clause=SQLAlias(expr=SQLIdentifier(name="Observation"), alias="O"),
+            where=SQLBinaryOp(
+                operator="=", left=SQLQualifiedIdentifier(parts=["O", "code"]),
+                right=SQLQualifiedIdentifier(parts=["E", "code"]),
+            ),
+        ))
+        query = SQLSelect(
+            columns=[SQLIdentifier(name="*")],
+            from_clause=SQLAlias(expr=SQLIdentifier(name="Encounter"), alias="E"),
+            where=SQLBinaryOp(
+                operator="AND", left=predicate,
+                right=SQLBinaryOp(operator=">", left=count, right=SQLLiteral(0)),
+            ),
+        )
+
+        probes = 0
+        original = cc._is_count_star_subquery
+
+        def probe(node):
+            nonlocal probes
+            probes += 1
+            return original(node)
+
+        monkeypatch.setattr(cc, "_is_count_star_subquery", probe)
+        cc.correlate_count_subqueries(query)
+        assert "O.patient_id = E.patient_id" in count.query.where.to_sql()
+        assert probes < 100
+
     def test_correlate_counts_walks_union_operands_and_case_clauses(self):
         """CORE-004: list/tuple field values (SQLUnion.operands,
         SQLCase.when_clauses) must be traversed by the correlation walkers."""

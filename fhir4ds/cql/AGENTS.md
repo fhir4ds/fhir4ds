@@ -317,6 +317,10 @@
 
 ## Known Fragile Areas
 
+- **Count correlation caches candidate presence.** A shared SQL subtree can
+  occur in more than one scope. Keep alias visibility and correlation
+  decisions in the scoped walk.
+
 - **Retrieve properties are grouped across profile variants.** Keep authored
   key order for emission and fallback terminology paths. A profile-specific
   code path takes precedence over its group's fallback.
