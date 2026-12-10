@@ -76,7 +76,9 @@ jobs:
       # PR #60 and FHIR4-116). They are the designated gates for that family and none of them
       # was covered before: the unit half (test_wp52/test_wp53) runs in the `fhir4ds/cql/tests`
       # job, the integration half ran nowhere.
-      - name: Translator dependency tripwires (fhir4ds/cql/duckdb/tests)
+      # Split into groups so a red step NAMES the card that broke: the whole list in one step
+      # only reports "pytest failed", and this environment cannot download the job log.
+      - name: Tripwires — FHIR4-6x query-source cards
         env:
           FHIR4DS_REQUIRE_WASM_PARITY: "1"
         run: >
@@ -91,6 +93,12 @@ jobs:
           fhir4ds/cql/duckdb/tests/integration/test_fhir4_70_list_consumer_scalarization.py
           fhir4ds/cql/duckdb/tests/integration/test_fhir4_72_list_operand_determinism.py
           fhir4ds/cql/duckdb/tests/integration/test_fhir4_116_model_qualified_retrieve.py
+
+      - name: Tripwires — PR#60 and the WP selector cards
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
+        run: >
+          python -m pytest
           fhir4ds/cql/duckdb/tests/integration/test_pr60_review_regressions.py
           fhir4ds/cql/duckdb/tests/integration/test_wp42_set_operation_source_query.py
           fhir4ds/cql/duckdb/tests/integration/test_wp44_first_last_over_a_query.py
@@ -101,6 +109,12 @@ jobs:
           fhir4ds/cql/duckdb/tests/integration/test_wp51_query_source_kind.py
           fhir4ds/cql/duckdb/tests/integration/test_wp54_list_selector_does_not_flatten.py
           fhir4ds/cql/duckdb/tests/integration/test_wp55_selector_over_retrieve_navigation.py
+
+      - name: Tripwires — DQM strict scalar subqueries (FHIR4-48)
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
+        run: >
+          python -m pytest
           fhir4ds/dqm/tests/integration/test_strict_scalar_subqueries_fhir4_48.py
 
       # The WASM parity gates live in fhir4ds/operations/tests (Step 0 + Tier A here; Tier B
