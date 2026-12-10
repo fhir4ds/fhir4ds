@@ -1758,11 +1758,15 @@ class SQLFragment:
                 nested = True
             cte.materialized = refs > 1 or nested
 
-    def to_sql(self) -> str:
+    def to_sql(self, *, retrieve_names: Optional[set[str]] = None) -> str:
         if not self.ctes:
             return self.main_query.to_sql()
 
         bodies = [cte.query.to_sql() for cte in self.ctes]
+        if retrieve_names:
+            from .resource_unions import render_shared_resource_unions
+
+            render_shared_resource_unions(self.ctes, bodies, retrieve_names)
         main_sql = self.main_query.to_sql()
         self._resolve_materialization(
             {cte.name: body for cte, body in zip(self.ctes, bodies)}, main_sql

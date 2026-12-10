@@ -1408,7 +1408,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Gated for A/B validation; defaults ON once validated.
         if os.environ.get("FHIR4DS_CQL_PROMOTION_JOINS", "0") == "1":
             fragment.rewrite_promotion_lookups_as_joins()
-        sql_text = self._substitute_fold_placeholders(fragment.to_sql())
+        sql_text = self._substitute_fold_placeholders(fragment.to_sql(
+            retrieve_names=_retrieve_names if not self._context.audit_mode else None,
+        ))
         if self._context.column_registry:
             sql_text = optimize_rendered_property_access(
                 sql_text, self._context.column_registry
