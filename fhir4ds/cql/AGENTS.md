@@ -317,6 +317,10 @@
 
 ## Known Fragile Areas
 
+- **Included-library parse trees are read-only during translation.** Qualifying
+  a local code in a function copies the affected nodes. The translated include
+  cache must distinguish aliases whenever qualification changes the tree.
+
 - **`distinct` over a list PARAMETER reads the parameter's value (WP-32, 2026-11-29)**:
   `_translate_distinct_expression` (`expressions/_lists.py`) takes its CTE path (`FROM
   "<name>" AS _dq`) only for a DEFINE (`name in context.definition_meta`). A parameter is

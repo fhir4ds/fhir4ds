@@ -7,6 +7,7 @@ translating included library definitions, and managing prefixed names.
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any, Dict, List, Set, TYPE_CHECKING
 
@@ -212,6 +213,9 @@ class IncludeHandlerMixin:
                     include_chain=chain,
                 )
 
+            parsed_library = self._load_required_library(inc.path, alias)
+            included_library = self._qualify_library_local_codes(parsed_library, alias)
+
             # Check the shared cache first — avoid re-translating the same library
             # when it appears multiple times in the dependency graph (diamond pattern).
             # Cache key includes all parameter bindings (not just measurement period) so
@@ -250,14 +254,13 @@ class IncludeHandlerMixin:
                 context.audit_expressions,
                 model_key,
                 self._comparison_include_cache_component(inc),
+                # A local code used by an inlined function can embed the
+                # caller's alias in the translated library and function info.
+                alias if included_library is not parsed_library else None,
             )
             if cache_key in self._library_cache:
                 cached = self._library_cache[cache_key]
-                # Per-alias qualified copy (see _qualify_library_local_codes):
-                # the cached AST belongs to whichever alias loaded it first.
-                _cached_ast = _copy.deepcopy(cached["library_ast"])
-                self._qualify_library_local_codes(_cached_ast, alias)
-                lib_info.library_ast = _cached_ast
+                lib_info.library_ast = cached["library_ast"]
                 self._apply_included_library_results(
                     cached["translator"],
                     # Deep-copy resolved ASTs because _prefix_intra_library_refs
@@ -268,15 +271,6 @@ class IncludeHandlerMixin:
                     lib_info,
                 )
                 continue
-
-            # Cache miss — load and fully translate the library.
-            # For namespaced paths (e.g. hl7.fhir.uv.cql.FHIRHelpers), also try
-            # the last segment as the library name.
-            # Deep-copy so the alias-scoped code qualification below never
-            # mutates the shared library AST cache (the same library may be
-            # included under another alias by another caller).
-            included_library = _copy.deepcopy(self._load_required_library(inc.path, alias))
-            self._qualify_library_local_codes(included_library, alias)
 
             # CQL 2.0 (FHIR-57620): a versioned include references a specific
             # library version. Our loader resolves by identifier (the
@@ -821,7 +815,7 @@ class IncludeHandlerMixin:
             distinct=cte_ast.distinct,
         )
 
-    def _qualify_library_local_codes(self, library, alias: str) -> None:
+    def _qualify_library_local_codes(self, library: Library, alias: str) -> Library:
         """Qualify library-local code references used as EQUIVALENCE operands.
 
         A fluent function body may reference its library's own ``code``
@@ -846,8 +840,8 @@ class IncludeHandlerMixin:
         * Retrieve terminology is excluded for the same reason
           (``[Observation: code ~ "FACIT-Pal"]`` — CMS347 palliative care).
 
-        Runs on a per-include COPY of the library AST so the shared cache stays
-        pristine and two aliases never cross-qualify.
+        The parsed library is read-only. Copy only the nodes on paths to
+        qualified references so other aliases can reuse the original tree.
         """
         from ..parser.ast_nodes import (
             BinaryExpression,
@@ -858,7 +852,7 @@ class IncludeHandlerMixin:
 
         names = {c.name for c in getattr(library, "codes", []) or []}
         if not names:
-            return
+            return library
 
         _EQ_OPS = {"~", "!~", "=", "!=", "equivalent", "not equivalent"}
 
@@ -867,7 +861,9 @@ class IncludeHandlerMixin:
                 return expr
             if isinstance(expr, (list, tuple)):
                 items = [rewrite(e, _depth + 1) for e in expr]
-                return type(expr)(items) if isinstance(expr, tuple) else items
+                if all(new is old for new, old in zip(items, expr)):
+                    return expr
+                return tuple(items) if isinstance(expr, tuple) else items
             if isinstance(expr, BinaryExpression):
                 changed = False
                 left, right = expr.left, expr.right
@@ -884,37 +880,33 @@ class IncludeHandlerMixin:
                     changed = True
                 if not changed:
                     return expr
-                fields = {
-                    f: getattr(expr, f)
-                    for f in expr.__dataclass_fields__
-                }
-                fields["left"] = new_left
-                fields["right"] = new_right
-                try:
-                    return type(expr)(**fields)
-                except TypeError:
-                    expr.left, expr.right = new_left, new_right
-                    return expr
+                rewritten = copy.copy(expr)
+                rewritten.left, rewritten.right = new_left, new_right
+                return rewritten
             if not hasattr(expr, "__dataclass_fields__"):
                 return expr
-            changed = False
-            fields = {}
+            rewritten = expr
             for f in expr.__dataclass_fields__:
                 val = getattr(expr, f, None)
                 new_val = rewrite(val, _depth + 1)
                 if new_val is not val:
-                    changed = True
-                fields[f] = new_val
-            return type(expr)(**fields) if changed else expr
+                    if rewritten is expr:
+                        rewritten = copy.copy(expr)
+                    setattr(rewritten, f, new_val)
+            return rewritten
 
-        for stmt in getattr(library, "statements", []) or []:
-            if not isinstance(stmt, FunctionDefinition):
-                continue
-            body = getattr(stmt, "expression", None)
-            if body is not None:
-                new_body = rewrite(body)
-                if new_body is not body:
-                    stmt.expression = new_body
+        rewritten_library = library
+        for index, stmt in enumerate(library.statements):
+            if isinstance(stmt, FunctionDefinition):
+                new_body = rewrite(stmt.expression)
+                if new_body is not stmt.expression:
+                    if rewritten_library is library:
+                        rewritten_library = copy.copy(library)
+                        rewritten_library.statements = library.statements.copy()
+                    rewritten_statement = copy.copy(stmt)
+                    rewritten_statement.expression = new_body
+                    rewritten_library.statements[index] = rewritten_statement
+        return rewritten_library
 
     def _prefix_intra_library_refs(
         self, node: "SQLExpression", alias: str, def_names: set
@@ -1036,10 +1028,10 @@ class IncludeHandlerMixin:
             """Recursively scan a library AST and register its functions."""
             if library_ast is None:
                 return
-            lib_id = id(library_ast)
-            if lib_id in visited:
+            key = (id(library_ast), alias_prefix)
+            if key in visited:
                 return
-            visited.add(lib_id)
+            visited.add(key)
 
             # Register function definitions from this library
             func_count = 0
