@@ -862,7 +862,16 @@ class CoreMixin:
         # Check if this definition is promoted to a global CTE for deduplication.
         # If so, we MUST return a subquery lookup instead of the full AST
         # to prevent combinatorial explosion.
-        if name in self.context.promoted_definitions:
+        #
+        # QA-D08-002 (v0.0.29): a name bound by a LEXICAL scope wins over a library
+        # definition of the same name — CQL 1.5.3 §Queries `aggregate <identifier>
+        # starting <init>: <expr>` introduces the accumulator as a scope nested
+        # inside the library's, so `aggregate Result starting 0: Result + X` must
+        # read the accumulator even when a define `Result` exists. The promotion
+        # lookup fired before the alias branch and replaced the accumulator with
+        # the define's CTE (a same-named define made the fold answer 102 instead of
+        # 6, and a `final_definition` shape bind-failed on `Referenced table "sub"`).
+        if name in self.context.promoted_definitions and not self.context.is_alias(name):
             return self._build_promoted_definition_lookup(name, usage)
 
         # Check if this is a known alias with a stored SQL expression
