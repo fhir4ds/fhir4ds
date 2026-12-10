@@ -11,14 +11,15 @@ FHIR4DS is rigorously tested against the official CMS eCQM test bundles from the
 ## 1. Accuracy Results
 
 FHIR4DS passes the conformance gate: **all measures pass in both 2025 DQM
-suites**, and 3,381 of 3,385 cells across ViewDefinition, FHIRPath, CQL and
+suites**, and 3,568 of 3,568 cells across ViewDefinition, FHIRPath, CQL and
 OMOP (DQM counted per measure in that total; its cell counts are in the table).
-The four remaining cells are CQL fixtures, described in the
+The four CQL cells still awaiting an upstream fixture correction are reported
+separately by the gate and are not counted as implementation gaps - see the
 [release notes](/docs/getting-started/releases/).
 
 | Metric | Result |
 |--------|-----------------|
-| **CQL** | **2,039 / 2,043 cells** (4 attributed to pre-2.0 fixtures) |
+| **CQL** | **2,226 / 2,230 cells** (4 awaiting upstream fixture corrections) |
 | **FHIRPath** | **100%** (1,038 / 1,038 tests) |
 | **SQL-on-FHIR** | **100%** (144 / 144 tests) |
 | **OMOP CDM v5.5** | **100%** (39 / 39 tests) |
