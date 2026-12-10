@@ -204,13 +204,20 @@ def registerConversionMacros(con: "duckdb.DuckDBPyConnection") -> None:
     # argument re-evaluates to the same value - FHIR4-123 doctrine) and the
     # builtins are `system.`-qualified because this connection registers CQL
     # macros named `Length`/`Substring` that shadow them.
+    # NO LAMBDA, deliberately. DuckDB 2.0 rejects the arrow form by default
+    # ("Deprecated lambda arrow (->) ... transition to the new lambda syntax"),
+    # and the 1.5.x line does not accept the replacement, so any lambda here is
+    # a dual-line trap: `ToChars('aab')` bound fine on 1.5.6 and raised a
+    # BinderException on 2.0.0. An ordered aggregate over an unnest does the
+    # same job on both, and COALESCE turns the empty-string case (range(1, 1)
+    # yields no rows, so list() is NULL) into the empty list the operator owes.
     con.execute(
         "CREATE OR REPLACE MACRO ToChars(s) AS "
-        "CASE WHEN s IS NULL THEN NULL ELSE "
-        "(SELECT list_transform("
-        "range(1, system.length(_tc.v) + 1), "
-        "i -> system.substr(_tc.v, i, 1)) "
-        "FROM (SELECT s AS v) AS _tc) END"
+        "CASE WHEN s IS NULL THEN NULL ELSE COALESCE("
+        "(SELECT list(system.substr(_tc.v, _i.i, 1) ORDER BY _i.i) "
+        "FROM (SELECT s AS v) AS _tc, "
+        "unnest(range(1, system.length(_tc.v) + 1)) AS _i(i)), "
+        "CAST([] AS VARCHAR[])) END"
     )
 
 
