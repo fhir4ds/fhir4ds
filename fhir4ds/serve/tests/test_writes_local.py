@@ -212,6 +212,45 @@ def test_delete_unknown_is_404(client):
     assert client.delete("/Patient/absent", headers=FHIR_JSON).status_code == 404
 
 
+def test_vread_of_a_delete_version_is_410(client):
+    """FHIR R4 §3.1.0.3: a version where the resource was DELETED answers 410.
+
+    Before v0.0.29 QA-D13-002 the DELETE version answered 200 carrying the
+    PREVIOUS version's body, so a client that resolved the ETag the delete
+    returned (or a versioned reference to that version) was told the resource
+    was alive. The history Bundle for the same store already calls it
+    ``DELETE/204``, so 200 contradicted the server's own account of that
+    version.
+    """
+    client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
+    client.put("/Patient/p1", json=patient("p1", family="Jones"), headers=FHIR_JSON)
+    assert client.delete("/Patient/p1", headers=FHIR_JSON).status_code == 204
+
+    # Live versions keep answering 200 with their own body.
+    assert client.get("/Patient/p1/_history/1").json()["name"][0]["family"] == "Smith"
+    assert client.get("/Patient/p1/_history/2").json()["name"][0]["family"] == "Jones"
+
+    response = client.get("/Patient/p1/_history/3")
+
+    assert response.status_code == 410
+    body = response.json()
+    assert body["resourceType"] == "OperationOutcome"
+    assert body["issue"][0]["code"] == "deleted"
+    # The delete itself advertised this version, so the message must name it.
+    assert 'W/"3"' in body["issue"][0]["diagnostics"]
+
+
+def test_vread_of_a_delete_version_is_410_after_recreate(client):
+    """A tombstone stays a tombstone even when the id exists again."""
+    client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
+    assert client.delete("/Patient/p1", headers=FHIR_JSON).status_code == 204
+    client.put("/Patient/p1", json=patient("p1", family="Back"), headers=FHIR_JSON)
+
+    assert client.get("/Patient/p1").status_code == 200  # the live resource
+    assert client.get("/Patient/p1/_history/2").status_code == 410  # the delete
+    assert client.get("/Patient/p1/_history/3").json()["name"][0]["family"] == "Back"
+
+
 def test_deleted_resource_can_be_recreated(client):
     client.post("/Patient", json=patient("p1"), headers=FHIR_JSON)
     client.delete("/Patient/p1", headers=FHIR_JSON)

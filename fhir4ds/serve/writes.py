@@ -268,6 +268,26 @@ class ResourceWriter:
             raise not_found(
                 f"{resource_type}/{resource_id} has no version W/\"{seq}\""
             )
+        if row["deleted"]:
+            # FHIR R4 §3.1.0.3 (vread): "If the version referred to is actually
+            # one where the resource was deleted, the server should return a 410
+            # status code." Without this branch a DELETE version answered 200
+            # carrying the PREVIOUS version's body, so a client following the
+            # ETag the delete returned was told the resource is alive
+            # (v0.0.29 QA-D13-002). Mirrors the current-read path above.
+            raise ServeError(
+                410,
+                [
+                    Issue(
+                        code="deleted",
+                        diagnostics=(
+                            f"{resource_type}/{resource_id} version W/\"{seq}\" is a "
+                            f"delete: the resource did not exist at that version "
+                            f"(it was removed by that delete)"
+                        ),
+                    )
+                ],
+            )
         return row["resource"]
 
     # -- bundles ---------------------------------------------------------
