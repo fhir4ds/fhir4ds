@@ -11,6 +11,157 @@ entry follows the same format: **highlights**, **breaking changes** (always
 listed, even when there are none), topic sections, **conformance** (where
 recorded), **known issues**, and **upgrade** notes.
 
+## Version 0.0.29
+*December 2026*
+
+Version 0.0.29 is the **OMOP library + analytics feed** release: the FHIR → OMOP
+v5.5 mapping becomes a library of Views that extract and Queries that map, a
+coding resolves to exactly one concept in a deterministic reduction, and
+`$bulk-publish` serves a feed a scheduling client can actually consume.
+
+### Highlights
+
+- **The OMOP library stops being a mapping and becomes a library.** A View now
+  reshapes a FHIR resource and nothing else: it names no vocabulary, carries no
+  OMOP constant, and classifies no row. Everything that is a fact about the
+  *mapping* — the concept-map joins, the integer keys, the OMOP type concepts,
+  the vocabulary priority — moved into the SQLQueries under
+  `sqlqueries/<table>-omop`. A clinical event's codings are staged as visible
+  columns (`source_code`, `source_system`, `coding_index`) and the Query owns
+  the join. The manifest says this is the design and a contract test keeps the
+  two halves in step, so a View and a Query can no longer disagree about which
+  vocabulary wins.
+- **Codings explode, then reduce.** A resource with several codings now yields
+  one row per coding and then reduces back to exactly one row per event: the
+  highest-priority vocabulary **that actually resolves in the concept map**,
+  then the vocabulary priority table, then a stable tie-break (source system,
+  then the coding's own index). Because the answer never depends on row order,
+  the same input in any coding order produces the same concept id — and
+  `0` ("no matching concept") can never outrank a real target for the same
+  code. Counts, aggregates and de-duplication see events, not codings.
+- **A `medicationReference` resolves.** A drug exposure that points at a
+  Medication instead of carrying a code gets its code through the new
+  `medication` View, on the same path as an inline coding — so
+  `drug_exposure` covers both spellings of `medication[x]`.
+- **`$bulk-publish` serves per-type NDJSON, per the SMART Scheduling Links
+  spec.** The manifest carries one `output` entry **per resource type**, each
+  file at `/bulk-publish/<Type>.ndjson` serves only that type, the feed is
+  public and `Accept`-independent, responses carry `Cache-Control: max-age`,
+  tombstones are skipped and each id appears at its latest version. The
+  manifest is derived from the dataset on every request instead of being
+  stored, so a restart cannot serve a stale feed.
+- **Nine CQL translator cards and two review rounds land as one release**:
+  query-source shapes (an alias bound per element, a point promoted to a
+  degenerate interval only on positive evidence), list selectors and the
+  aggregate family, typed cyclic-define errors, ill-typed equivalence,
+  model-qualified retrieves (a qualified type resolves in its own model or
+  fails). The conformance row moves with them: **CQL 2036 → 2039** of 2,043 —
+  three cells that used to be attributed to the engine now pass.
+
+### Breaking changes
+
+- **`fhir4ds/serve`: `ServeConfig.publisher` is gone**, along with its
+  validation. `ServeConfig(..., publisher="x")` now raises `TypeError`.
+- **`fhir4ds/serve`: `publishers/<publisher>/$bulk-publish` is no longer
+  written into the dataset.** The feed is per-type NDJSON at the root path;
+  there is no per-publisher partition. A client that walked the old path gets
+  the manifest's `output[].url` instead.
+- **`fhir4ds/dqm`: `MeasureResult.measure_url` kept its name and CHANGED ITS
+  MEANING.** It is now the **Measure** canonical; the CQL Library canonical
+  moved to a new field, `cql_library_url`. A consumer that read `measure_url`
+  expecting the Library must switch to `cql_library_url`.
+- **`MeasureReport.measure` is the Measure canonical and is OMITTED when the
+  Measure declares no `url`.** It is a `0..1 canonical(Measure)`; publishing
+  the Library canonical there was a spec violation for every one of the 50
+  shipped measures.
+- **`MeasureReport` no longer fabricates `performanceRate: 0.0` for an empty
+  denominator.** An absent rate distinguishes "no eligible patients" from
+  "0 % performed"; a consumer that summed the rate must treat absence as
+  "not applicable" rather than zero.
+- **`fhir4ds/serve`: a `_history` vread of a DELETE version answers `410`**
+  (was `200` carrying the previous version's body, which told a client
+  following the delete's own ETag that the resource was alive). FHIR R4
+  §3.1.0.3.
+- **The OMOP views changed shape where the mapping left them.**
+  `concept_map`, `athena_concept_map` and `vocabulary` are no longer read by
+  event views: read them in the Queries. `omop.person` gained the NOT NULL
+  `race_concept_id` and `ethnicity_concept_id` (both `0`, "no matching
+  concept"), and its `birth_datetime` parts are integers (`year_of_birth`,
+  `month_of_birth`, `day_of_birth`); `drug_exposure_id` is keyed on the
+  resource type as well as the id, so **every drug-exposure surrogate id
+  changes value**. Regenerate derived tables after upgrading.
+- **`fhir4ds.cql.duckdb.register()` now returns `{'fhirpath_cpp', 'cql_cpp'}`
+  and logs a WARNING when it falls back to the Python UDFs.** Callers that
+  treated a `None` return as success can now read the flags; a fallback is no
+  longer silent.
+
+### Notable behaviour changes
+
+- **The `aggregate` accumulator is lexically bound.** With `define "Result":
+  99` in scope, `aggregate Result starting 0: Result + X` used to answer 102
+  (or bind-fail); it answers 6. A **quoted** identifier still names the define
+  — only unquoted names take the lexical binding.
+- **A cyclic define raises the typed cycle error from `evaluate_measure` and
+  the DQM runner too**, not only from `translate_library`; it used to surface
+  as `CatalogException: Table B does not exist`.
+- **`fhirpath_text` no longer returns the literal string `'null'`** for a
+  JSON-null array element (it skipped to the next element, while `fhirpath()`
+  and `fhirpath_json` were already correct).
+- **Same-unit quantity equivalence (`~`) rounds to the least precise
+  operand**, per CQL §6.1.2: `1 'cm' ~ 1.5 'cm'` is now false on both engines
+  (it was true natively).
+- **`ofType(String)` (= `System.String`) no longer re-types ordinary FHIR
+  string fields**: `identifier.value.ofType(String)` is empty, as
+  `ofType(System.String)` and `is(String)` already were.
+- **Ingestion attributes only R4-valid references**, identically in both
+  modes: `Patient/p1/` (trailing slash), `Group/g7` and a versioned
+  `…/_history/2` no longer produce a patient attribution.
+- **The OMOP reduction keeps every event that has a resolvable coding**, and
+  its date columns read the Period arm as well as the dateTime arm.
+
+### Conformance
+
+Official conformance **3,381/3,385** — ViewDefinition 144/144, FHIRPath
+1,038/1,038, CQL **2,039/2,043**, DQM QI-Core 2025 **47/47** measures
+(11,762 cells), DQM US-Core 2025 **74/74** measures (22,145 cells), OMOP
+**39/39**. The four remaining CQL cells are fixtures written against earlier
+CQL versions and run against a CQL 2.0 engine: this engine implements the
+current rules, and none of the four appears in any measure. All six bundled
+C++ extensions — cql and fhirpath for DuckDB 1.5.5, 1.5.6 and 2.0.0 — are
+stamped and verify; no C++ source changed in this release.
+
+### Website / demos
+
+- The Viewing Room, CQL Cleanroom, CQL Clinic, WASM playground, bulk publisher
+  and auto-coding demo all run on the 0.0.29 wheel, and both OMOP sample sets
+  are generated from this release's library (the committed copies were a
+  release behind).
+
+### Known issues
+
+- **The OMOP reduction's event key excludes the coding columns by
+  construction**, which is what groups one event's codings together. The
+  boundary that follows: two resources *without an `id`* that differ only in
+  their codings are indistinguishable to that key and reduce to one row
+  (the priority winner's concept survives). FHIR requires `id` (`1..1`), so
+  valid data cannot reach it; it is documented in the library manifest and
+  pinned by a test. This is accepted, not hidden.
+- `POST /{type}` honours a client-supplied `id` instead of ignoring it, so a
+  create with an `id` that already exists is a `400` rather than a
+  server-assigned duplicate. Documented server choice; `PUT` is the update
+  path.
+
+### Upgrade
+
+```bash
+pip install --upgrade fhir4ds-v2==0.0.29
+```
+
+**Regenerate OMOP-derived tables**, because `drug_exposure_id` is now keyed on
+the resource type as well as the id. **Reload any browser app you already have
+open** — a page loaded before an upgrade keeps running the build it loaded
+with.
+
 ## Version 0.0.28
 *December 2026*
 
