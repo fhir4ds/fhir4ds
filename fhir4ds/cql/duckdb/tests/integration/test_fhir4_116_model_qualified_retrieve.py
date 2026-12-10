@@ -349,7 +349,13 @@ def _corpus_retrieves(root: pathlib.Path) -> dict:
             continue
         usings = {(u.alias or u.model.rsplit(".", 1)[-1]) for u in library.using}
         walk(library.statements, usings)
-    assert skipped == _UNPARSEABLE_FIXTURES, f"parser skipped: {sorted(skipped)}"
+    # BOUND what it skips, do not require the full set: which fixtures are present depends on
+    # how much of the corpus is checked out (the two DQM suites are git submodules and CI's
+    # `python` job initialises neither, so `testE15Passing.cql` may simply not be on disk). An
+    # equality assertion here failed on every CI run with parser skipped: ['TestContext.cql',
+    # 'TestContext2.cql'] — a red job that said nothing about the translator. A file that
+    # newly fails to parse still fails this: it is not in the known set.
+    assert skipped <= _UNPARSEABLE_FIXTURES, f"parser skipped: {sorted(skipped)}"
     return found
 
 
