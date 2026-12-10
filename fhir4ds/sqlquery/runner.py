@@ -785,6 +785,13 @@ class SQLQueryRunner:
                 f"Expected SQLQuery or SQLView, got {type(library).__name__}"
             )
 
+        # The SQL body is a pure function of the DOCUMENT (content selection and
+        # the "no statement" refusal), so it is decided BEFORE the first CREATE:
+        # a document whose only content is an unsupported dialect must not leave
+        # the earlier dependency views behind, exactly like a label collision or
+        # a cycle (v0.0.29 QA-D11-003). `plan()` already refuses at this point.
+        sql_body = _require_statement(library)
+
         # Resolve the WHOLE dependency graph BEFORE the first CREATE. A
         # plan-wide refusal (label collision, cycle) is statically decidable
         # from the document, so it must not leave the earlier views created
@@ -805,15 +812,7 @@ class SQLQueryRunner:
                 raise SQLQueryMaterializationError.for_view(view.label, view.resource, exc) from exc
             self._check_view_rows(view)
 
-        # Select best-supported content. A body with no statement (`"   "`,
-        # `"-- note"`, `";"`, `"/* c */"`) is not executable: DuckDB accepts it
-        # and returns None, so the old unconditional `.fetchall()` raised
-        # `AttributeError: 'NoneType' object has no attribute 'fetchall'`. The
-        # parser refuses it; a directly-constructed SQLQuery bypasses the
-        # parser, so the runner refuses it too — through the ONE helper the
-        # planner surfaces use, so a plan is never a shape execution rejects
-        # (v0.0.28 QA-09-004, QA-10-002).
-        sql_body = _require_statement(library)
+        # `sql_body` was decided above, before the first CREATE (QA-D11-003).
 
         # Bind parameters (SQLQuery only; SQLView has parameter 0..0).
         if isinstance(library, SQLQuery):

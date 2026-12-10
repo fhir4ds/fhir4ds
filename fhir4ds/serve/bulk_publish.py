@@ -187,20 +187,29 @@ def utc_timestamp() -> str:
 
 
 def collect_parts(root: Path) -> list[str]:
-    """Every published part under ``root``, sorted (stable manifest order)."""
-    parts_root = Path(root) / PARTS_DIRECTORY
+    """Every published part under ``root``, as ABSOLUTE paths, sorted.
+
+    Absolute is load-bearing: the two functions that consume a parts list
+    (:func:`count_published_rows`, :func:`iter_type_ndjson`) hand it to
+    DuckDB's ``read_parquet``, which resolves a relative path against the
+    process CWD — so a relative list made the same call answer 1 from the
+    dataset root and 422 from anywhere else (v0.0.29 QA-D11-007). ``root`` is
+    resolved too, so a relative root yields the same paths from any CWD.
+    """
+    base = Path(root).resolve()
+    parts_root = base / PARTS_DIRECTORY
     if not parts_root.exists():
         return []
-    return sorted(
-        str(path.relative_to(root)).replace("\\", "/")
-        for path in parts_root.rglob("part-*.parquet")
-    )
+    return sorted(str(path.resolve()) for path in parts_root.rglob("part-*.parquet"))
 
 
 def part_paths(root: Path | str) -> list[str]:
-    """Absolute paths of every published part (what DuckDB is handed)."""
-    base = Path(root)
-    return [str((base / relative).resolve()) for relative in collect_parts(base)]
+    """Absolute paths of every published part (what DuckDB is handed).
+
+    Kept as the explicit name the write path uses; it answers exactly what
+    :func:`collect_parts` now answers.
+    """
+    return collect_parts(Path(root))
 
 
 def type_file_path(resource_type: str) -> str:

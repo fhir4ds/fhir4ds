@@ -8,6 +8,7 @@ Usage:
     result = evaluate(patient, "Patient.id")
 """
 
+from .engine.errors import FHIRPathError, FHIRPathSyntaxError
 from .engine.invocations.constants import Constants
 from .parser import parse
 from .engine import do_eval
@@ -164,4 +165,16 @@ def compile(path, model=None, options=None):
     return set_paths(apply_parsed_path, parsedPath=parse(path), model=model, options=options)
 
 
-__all__ = ["evaluate", "compile", "parse", "apply_parsed_path", "VERSION"]
+__all__ = [
+    "evaluate",
+    "compile",
+    "parse",
+    "apply_parsed_path",
+    "VERSION",
+    # v0.0.29 QA-D11-005: the API reference documents
+    # ``except FHIRPathSyntaxError`` against THIS package, so the class has to
+    # be importable from here (it lives in ``engine.errors`` alongside the rest
+    # of the typed family).
+    "FHIRPathError",
+    "FHIRPathSyntaxError",
+]

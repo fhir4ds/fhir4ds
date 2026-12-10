@@ -3067,6 +3067,26 @@ class SQLGenerator:
                 fhirpath_text(t.resource, 'gender') as gender
             FROM patients t
         """
+        if isinstance(view_definition, (dict, str)):
+            # v0.0.29 QA-D11-006: the sibling public entry point
+            # (``fhir4ds.generate_view_sql``) accepts all three shapes; reaching
+            # the generator with raw JSON used to die on
+            # ``AttributeError: 'dict' object has no attribute 'name'`` from deep
+            # inside the generator, which names neither the argument nor a
+            # remedy. Accept nothing here, but say what to do.
+            raise TypeError(
+                "SQLGenerator.generate() expects a parsed ViewDefinition for "
+                f"'view_definition', got {type(view_definition).__name__}. "
+                "Parse it first: "
+                "SQLGenerator(...).generate(parse_view_definition(json_text | "
+                "mapping)) — or use fhir4ds.generate_view_sql(), which accepts a "
+                "dict, a JSON string, or a ViewDefinition."
+            )
+        if not isinstance(view_definition, ViewDefinition):
+            raise TypeError(
+                "SQLGenerator.generate() expects a ViewDefinition for "
+                f"'view_definition', got {type(view_definition).__name__}"
+            )
         if view_definition.name is not None:
             try:
                 validate_sql_name(view_definition.name, "ViewDefinition.name")
