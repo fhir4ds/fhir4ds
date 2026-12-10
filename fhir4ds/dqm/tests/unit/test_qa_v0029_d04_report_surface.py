@@ -20,7 +20,6 @@ count used ``_audit_cell_is_true`` (element truthiness for LIST()-encoded Boolea
 count: a filtered frame can contain patients outside the initial population.
 """
 
-import json
 
 import numpy as np
 import pandas as pd
@@ -32,6 +31,7 @@ from fhir4ds.dqm import MeasureEvaluator
 from fhir4ds.dqm.errors import MeasureParseError
 from fhir4ds.dqm.parser import MeasureParser
 from fhir4ds.dqm.types import AuditPersona
+
 
 def _measure(*groups) -> dict:
     return {

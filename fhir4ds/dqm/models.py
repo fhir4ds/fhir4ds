@@ -27,7 +27,7 @@ class MeasureResult:
     # Internal: full population map for export methods
     pop_map: PopulationMap | None = field(default=None, repr=False)
 
-    def per_patient(self, dataframe: "pd.DataFrame") -> "MeasureResult":
+    def per_patient(self, dataframe: pd.DataFrame) -> MeasureResult:
         """A copy of this result restricted to one patient's rows.
 
         REV-010 (v0.0.29): the three writers that emit a per-patient report

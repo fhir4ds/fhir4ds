@@ -16,6 +16,7 @@ from typing import Any
 
 import duckdb
 import numpy as np
+
 try:
     import pandas as pd
 except ImportError as exc:  # actionable: name the missing extra, not the module
@@ -723,7 +724,7 @@ class MeasureEvaluator:
                 if col_name not in frame.columns:
                     summaries.append(base)
                     continue
-                values = frame[col_name].apply(self._stratifier_value)
+                values = self._stratifier_values(frame, col_name)
                 keys = self._ordered_unique(values)
                 if self._has_boolean_values(keys):
                     # QA-D09-004 (v0.0.29): a boolean-shaped stratifier describes
@@ -732,7 +733,8 @@ class MeasureEvaluator:
                     # [True, False] silently dropped that patient, so
                     # sum(stratum IPP) disagreed with the group IPP. The null
                     # value is its own (absent) stratum.
-                    keys = [True, False] + [key for key in keys if key is None]
+                    absent = any(_cell_is_absent(key) for key in keys)
+                    keys = [True, False] + ([None] if absent else [])
                 for key in keys:
                     mask = self._stratum_mask(values, key)
                     base["strata"].append(
@@ -772,21 +774,40 @@ class MeasureEvaluator:
         absent stratum used to be created and then match NO patient — its counts
         published as zeros while the group's own counts included those patients.
         A null key matches the null values explicitly.
+
+        The null test must be a null TEST, not ``is None``: under pandas 3 /
+        duckdb 2.0 a missing string cell arrives as ``float('nan')``, which
+        ``is None`` never matched — the absent stratum existed, matched nobody
+        again, and published ``nan``.
         """
-        if key is None:
-            return values.map(lambda value: value is None).astype(bool)
+        if _cell_is_absent(key):
+            return values.map(_cell_is_absent).astype(bool)
         return values == key
+
+    @staticmethod
+    def _stratifier_values(frame: pd.DataFrame, col_name: str) -> pd.Series:
+        """Normalize a stratifier column to an object-dtype Series of values.
+
+        ``Series.apply`` re-infers its result dtype, so a normalized ``None``
+        handed back for a ``str``-dtype column (pandas 3 / duckdb 2.0) is
+        coerced straight back to ``nan`` — the normalization would be undone
+        before the keys were derived. Building the Series explicitly with
+        ``dtype=object`` keeps the absent value the one thing every consumer
+        agrees on: ``None``.
+        """
+        return pd.Series(
+            [MeasureEvaluator._stratifier_value(value) for value in frame[col_name].tolist()],
+            index=frame.index,
+            dtype=object,
+        )
 
     @staticmethod
     def _stratifier_value(value: Any) -> Any:
         """Return the value part of a raw or audit-wrapped stratifier cell."""
         if isinstance(value, dict) and "result" in value:
             value = value.get("result")
-        try:
-            if pd.isna(value):
-                return None
-        except (TypeError, ValueError):
-            pass
+        if _cell_is_absent(value):
+            return None
         if isinstance(value, np.generic):
             return value.item()
         # QA-022 (iter 9): DuckDB LIST()-projected stratifier cells arrive as
@@ -828,7 +849,7 @@ class MeasureEvaluator:
         """Serialize a stratum value into MeasureReport text form."""
         if isinstance(value, (bool, np.bool_)):
             return "true" if bool(value) else "false"
-        if value is None:
+        if _cell_is_absent(value):
             return _ABSENT_STRATUM_TEXT
         return str(value)
 
@@ -1228,11 +1249,7 @@ class MeasureEvaluator:
         return value
 
     def _is_null_like(self, value: Any) -> bool:
-        if value is None:
-            return True
-        if isinstance(value, float) and np.isnan(value):
-            return True
-        return bool(pd.isna(value)) if not isinstance(value, (dict, list, tuple, np.ndarray)) else False
+        return _cell_is_absent(value)
 
     def _individual_report_text(
         self, report: dict[str, Any], patient_id: str | None,
@@ -1272,7 +1289,7 @@ class MeasureEvaluator:
                     entry: dict[str, Any] = {}
                     if component.get("code_text"):
                         entry["code"] = {"text": component["code_text"]}
-                    if component.get("value") is None:
+                    if _cell_is_absent(component.get("value")):
                         # QA-D09-004: an absent component value is not the string
                         # "null" — FHIR says so with `dataAbsentReason`, and the
                         # component's value[x] is 1..1 so a value must still carry
@@ -1283,7 +1300,7 @@ class MeasureEvaluator:
                         entry["value"] = {"text": component.get("text", _ABSENT_STRATUM_TEXT)}
                     components.append(entry)
                 stratum["component"] = components
-            elif stratum_summary.get("value") is None:
+            elif _cell_is_absent(stratum_summary.get("value")):
                 # QA-D09-004: a null-valued stratum is the ABSENT stratum. FHIR R4
                 # `stratum.value` is 0..1, so the element is omitted and the absence
                 # is stated with `dataAbsentReason` — never a fabricated
@@ -1954,6 +1971,32 @@ class MeasureEvaluator:
 
 
 # ── Module-level helpers ───────────────────────────────────────────────
+
+
+def _cell_is_absent(value: Any) -> bool:
+    """Whether a DataFrame cell holds no value at all.
+
+    Ask this instead of ``value is None``: a missing cell does not arrive as
+    ``None`` on every engine. Under pandas 3 / duckdb 2.0 a string-valued
+    column is inferred to the new ``str`` dtype, whose missing marker is
+    ``float('nan')``, so an identity test never matched and the absent stratum
+    both matched no patient and published a fabricated ``nan``/``'nan'`` value
+    (v0.0.29 QA-D09-004 regression). ``pd.NA`` and ``NaT`` are the same class
+    of answer. Absence is therefore a null TEST (``pd.isna``), never identity.
+
+    Structured cells (dict/list/ndarray) are values even when empty, so they
+    never answer absent — ``pd.isna`` on them is element-wise, not a scalar.
+    A genuine ``False``/``0``/``''`` is a value, not an absence.
+    """
+    if value is None:
+        return True
+    if isinstance(value, (dict, list, tuple, set, np.ndarray)):
+        return False
+    try:
+        missing = pd.isna(value)
+    except (TypeError, ValueError):
+        return False
+    return bool(missing)
 
 
 def _audit_cell_is_true(value: Any) -> bool:

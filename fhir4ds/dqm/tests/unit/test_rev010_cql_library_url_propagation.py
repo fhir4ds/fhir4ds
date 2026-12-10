@@ -19,21 +19,26 @@ and every writer goes through it, so a future identity field cannot be missed by
 from __future__ import annotations
 
 import pandas as pd
-import pytest
 
 from fhir4ds.dqm.batch import _write_measure_outputs
 from fhir4ds.dqm.config import DQMRunConfig, MeasureSpec, OutputSpec, SourceSpec
 from fhir4ds.dqm.hapi_materialization import (
     ClaimedPatient,
     HapiMaterializedMeasure,
+)
+from fhir4ds.dqm.hapi_materialization import (
     _persist_successful_measure as hapi_persist_successful_measure,
 )
+from fhir4ds.dqm.models import MeasureResult
 from fhir4ds.dqm.mongo_materialization import (
     ClaimedPatient as MongoClaimedPatient,
+)
+from fhir4ds.dqm.mongo_materialization import (
     MongoMaterializedMeasure,
+)
+from fhir4ds.dqm.mongo_materialization import (
     _persist_successful_measure as mongo_persist_successful_measure,
 )
-from fhir4ds.dqm.models import MeasureResult
 
 _MEASURE_URL = "http://example.org/Measure/Rev010"
 _LIBRARY_URL = "http://example.org/Library/Rev010"

@@ -46,9 +46,8 @@ import fhir4ds
 from fhir4ds.dqm import MeasureEvaluator
 from fhir4ds.dqm.audit import AuditEngine
 from fhir4ds.dqm.parser import MeasureParser
-from fhir4ds.dqm.types import AuditPersona
-
 from fhir4ds.dqm.tests.conformance.config import get_suite_paths
+from fhir4ds.dqm.types import AuditPersona
 
 _SUITE = get_suite_paths("qi-core-2025")
 _CQL_DIR = Path(_SUITE["cql_dir"])
@@ -214,6 +213,78 @@ class TestNullStratifierValue:
         assert stratum_total == group_total, strata
         absent = [s for s in strata if s["value"] is None]
         assert absent and absent[0]["population"]["initial-population"] == 1
+
+    @pytest.mark.parametrize(
+        "absent_cell", [float("nan"), pd.NA, pd.NaT, None],
+        ids=["nan", "pd_NA", "NaT", "None"],
+    )
+    def test_every_null_marker_pandas_hands_over_is_one_absence(self, absent_cell):
+        """The pinned arrival: a missing cell is a null TEST, not ``is None``.
+
+        A ``str``-dtype column (pandas 3 / duckdb 2.0) stores its missing
+        marker as ``float('nan')``, and ``Series.apply`` coerces a normalized
+        ``None`` straight back to ``nan`` — so an identity test matched nothing
+        and the absent stratum both matched no patient (sum invariant 2 != 3)
+        and published a fabricated ``'nan'`` value. ``pd.NA``/``NaT`` are the
+        same answer from a different pandas release, hence the parametrization:
+        no future null marker may reintroduce the bug.
+        """
+        measure = _measure(stratifiers=[
+            {"id": "s1", "criteria": {"expression": "Stratifier"}},
+        ])
+        df = _frame(stratifier_1=["female", absent_cell, "female"])
+        assert bool(pd.isna(df["stratifier_1"]).iloc[1]), "the cell must actually be null"
+
+        stratum_total, group_total, strata = self._stratifier_sum(measure, df)
+        assert group_total == 3
+        assert stratum_total == group_total, strata
+        absent = [s for s in strata if s["value"] is None]
+        assert absent and absent[0]["population"]["initial-population"] == 1
+        assert [s["text"] for s in strata if s["value"] is None] == ["unknown"]
+        assert "nan" not in str(strata), strata
+
+        report = _evaluator(measure, df).to_measure_report(df)
+        published = report["group"][0]["stratifier"][0]["stratum"]
+        absent = [s for s in published if "value" not in s]
+        assert absent, "the absent stratum must not fabricate a value"
+        assert absent[0]["extension"][0]["url"].endswith("dataAbsentReason")
+        assert "nan" not in str(absent[0]), "no fabricated 'nan' stratum value"
+        counts = {
+            entry["code"]["coding"][0]["code"]: entry["count"]
+            for entry in absent[0]["population"]
+        }
+        assert counts["initial-population"] == 1
+
+    @pytest.mark.parametrize("value", [False, 0, 0.0, ""], ids=["false", "zero", "zero_float", "empty"])
+    def test_a_falsy_stratum_value_is_a_value_not_an_absence(self, value):
+        """Absence is a null test — falsy values must not collapse into it."""
+        measure = _measure(stratifiers=[
+            {"id": "s1", "criteria": {"expression": "Stratifier"}},
+        ])
+        df = _frame(stratifier_1=[value, value, "other"])
+        _total, _group, strata = self._stratifier_sum(measure, df)
+        own = [s for s in strata if s["value"] is not None and s["value"] == value]
+        assert len(own) == 1, strata
+        assert own[0]["population"]["initial-population"] == 2
+
+        report = _evaluator(measure, df).to_measure_report(df)
+        published = report["group"][0]["stratifier"][0]["stratum"]
+        valued = [s for s in published if "value" in s]
+        assert len(valued) == 2, published
+        assert all("extension" not in s for s in valued), published
+
+    def test_a_nan_cell_is_the_same_absence_as_none(self):
+        """A ``nan`` and a ``None`` cell must not become TWO absent strata."""
+        measure = _measure(stratifiers=[
+            {"id": "s1", "criteria": {"expression": "Stratifier"}},
+        ])
+        df = _frame(stratifier_1=["female", float("nan"), None])
+        stratum_total, group_total, strata = self._stratifier_sum(measure, df)
+        assert group_total == 3
+        assert stratum_total == group_total, strata
+        absent = [s for s in strata if s["value"] is None]
+        assert len(absent) == 1, strata
+        assert absent[0]["population"]["initial-population"] == 2
 
     def test_a_null_boolean_stratifier_keeps_the_sum_invariant(self):
         measure = _measure(stratifiers=[
