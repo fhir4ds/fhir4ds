@@ -126,9 +126,16 @@ Official conformance **3,381/3,385** — ViewDefinition 144/144, FHIRPath
 (11,762 cells), DQM US-Core 2025 **74/74** measures (22,145 cells), OMOP
 **39/39**. The four remaining CQL cells are fixtures written against earlier
 CQL versions and run against a CQL 2.0 engine: this engine implements the
-current rules, and none of the four appears in any measure. All six bundled
-C++ extensions — cql and fhirpath for DuckDB 1.5.5, 1.5.6 and 2.0.0 — are
-stamped and verify; no C++ source changed in this release.
+current rules, and none of the four appears in any measure. Three FHIRPath
+defects were fixed in the C++ engine itself this release — `fhirpath_text`
+returning the literal string `'null'` for a JSON-null array element, the
+`extension()` accessor rejecting a repeating element encoded as a single
+object (which made an official R4 fixture fail natively only), and same-unit
+quantity equivalence not rounding to the least precise operand. All three
+DuckDB ABI slots for `fhirpath` and the browser bundle were rebuilt from that
+source; all six bundled extensions — cql and fhirpath for DuckDB 1.5.5, 1.5.6
+and 2.0.0 — are stamped and verify, and the wasm bundle is the one Tier B
+loads.
 
 ### Website / demos
 
