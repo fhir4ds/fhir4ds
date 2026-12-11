@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+from collections import Counter
 from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from ...parser.ast_nodes import (
@@ -498,7 +499,138 @@ def _remove_duplicate_sort_fields(tuple_expr, path_arg, reused_sort_keys):
     return dataclasses.replace(tuple_expr, args=args)
 
 
-def _listify_tuple_projection(node):
+def _fold_array_read(node: object, resource: SQLQualifiedIdentifier) -> str | None:
+    """Recognize the standard decoding of a direct resource navigation."""
+    if (
+        not isinstance(node, SQLFunctionCall)
+        or node.name != "from_json"
+        or node.distinct
+        or node.order_by
+        or len(node.args) != 2
+        or node.args[1] != SQLLiteral('["VARCHAR"]')
+    ):
+        return None
+    navigation = node.args[0]
+    if (
+        not isinstance(navigation, SQLFunctionCall)
+        or navigation.name != "fhirpath"
+        or navigation.distinct
+        or navigation.order_by
+        or len(navigation.args) != 2
+        or navigation.args[0] != resource
+    ):
+        return None
+    path = navigation.args[1]
+    if (
+        isinstance(path, SQLLiteral)
+        and path.raw_sql is None
+        and isinstance(path.value, str)
+        and all(part.isascii() and part.isalnum() and part[0].isalpha() for part in path.value.split("."))
+    ):
+        return path.value
+    return None
+
+
+def _project_repeated_fold_reads(select: SQLSelect) -> SQLSelect:
+    """Expose repeated array reads on the fold's existing resource rows."""
+    source = select.from_clause
+    if (
+        select.joins
+        or select.group_by
+        or select.having
+        or select.distinct
+        or select.distinct_on
+        or not isinstance(source, SQLAlias)
+        or not isinstance(source.expr, SQLSubquery)
+    ):
+        return select
+    rows = source.expr.query
+    if (
+        not isinstance(rows, SQLSelect)
+        or not isinstance(rows.from_clause, SQLIdentifier)
+        or rows.columns != [SQLIdentifier("patient_id"), SQLIdentifier("resource")]
+        or rows.joins
+        or rows.group_by
+        or rows.having
+        or rows.order_by
+        or rows.limit is not None
+        or rows.distinct
+        or rows.distinct_on
+    ):
+        return select
+
+    # Nested queries and lambda bodies have their own name resolution.
+    boundaries = (SQLSelect, SQLSubquery, SQLExists, SQLLambda, SQLLambda2)
+    resource = SQLQualifiedIdentifier([source.alias, "resource"])
+    counts = Counter()
+    reads = {}
+    samples = {}
+    pending = [select.columns]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(reversed(node))
+        elif isinstance(node, SQLExpression) and not isinstance(node, boundaries):
+            path = _fold_array_read(node, resource)
+            if path is None:
+                pending.extend(vars(node).values())
+            else:
+                counts[path] += 1
+                reads[id(node)] = path
+                samples.setdefault(path, node)
+    projected = {}
+    for path, count in counts.items():
+        if count < 4:
+            continue
+        read = samples[path]
+        navigation = dataclasses.replace(
+            read.args[0], args=[SQLIdentifier("resource"), read.args[0].args[1]]
+        )
+        projected[path] = SQLAlias(
+            dataclasses.replace(read, args=[navigation, read.args[1]]),
+            f"__fold_input_{len(projected)}",
+        )
+    if not projected:
+        return select
+
+    memo = {}
+
+    def substitute(node: Any) -> Any:
+        if not isinstance(node, (SQLExpression, list, tuple)) or isinstance(node, boundaries):
+            return node
+        key = id(node)
+        if key in memo:
+            return memo[key]
+        replacement = projected.get(reads.get(key))
+        result = node
+        if replacement is not None:
+            result = SQLQualifiedIdentifier([source.alias, replacement.alias])
+        elif isinstance(node, (list, tuple)):
+            children = [substitute(child) for child in node]
+            if any(child is not original for child, original in zip(children, node, strict=True)):
+                result = tuple(children) if isinstance(node, tuple) else children
+        else:
+            for field, child in vars(node).items():
+                rewritten = substitute(child)
+                if rewritten is not child:
+                    if result is node:
+                        result = copy.copy(node)
+                    setattr(result, field, rewritten)
+        memo[key] = result
+        return result
+
+    # Only the FHIRPath array read moves. Its consumers keep their original
+    # conditional scope, including singleton cardinality checks.
+    projected_rows = dataclasses.replace(rows, columns=[*rows.columns, *projected.values()])
+    projected_source = dataclasses.replace(
+        source, expr=dataclasses.replace(source.expr, query=projected_rows)
+    )
+    return dataclasses.replace(
+        select, from_clause=projected_source, columns=substitute(select.columns),
+    )
+
+
+def _listify_tuple_projection(node, *, share_array_reads: bool = True):
     """Turn a SCALAR tuple-field extraction into a LIST projection.
 
     ``(<tuple query>).field`` lowers to
@@ -602,6 +734,8 @@ def _listify_tuple_projection(node):
         distinct=sel.distinct,
     )
     if outer_columns:
+        if share_array_reads:
+            new_inner = _project_repeated_fold_reads(new_inner)
         new_inner = SQLSelect(
             columns=[
                 SQLQualifiedIdentifier(parts=[_LIST_PROJ, "v"]),
@@ -9152,7 +9286,9 @@ class QueryMixin:
                     # source_list is the array expression (SQLArray or SQLFunctionCall).
                     source_list = _fold_marker_swap(source_list)
                     from ...translator.ast_helpers import ASTHelpersMixin as _AHM
-                    source_list = _listify_tuple_projection(source_list)
+                    source_list = _listify_tuple_projection(
+                        source_list, share_array_reads=not self.context.audit_mode,
+                    )
                     source_list = _correlate_inlined_aggregate_source(
                         source_list,
                         _AHM._select_has_patient_id.__get__(self, type(self)),

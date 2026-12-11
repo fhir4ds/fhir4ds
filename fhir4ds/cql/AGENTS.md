@@ -10515,3 +10515,14 @@ alias branch, and the `lookup_symbol` alias-symbol guard) plus the FHIR4-63 aggr
   Audit, all-column, name-collision, and unresolved aggregate-fold paths retain
   the existing wrapping boundary. The CMS1017 regression exercises forward
   references and the independent risk-variable definitions.
+
+### Repeated array reads in sorted fold inputs
+
+Project repeated direct FHIRPath array decoding in the fold's existing
+resource-row query, before fold SQL is serialized. Keep singleton cardinality
+checks and other consumers inside their original conditions. The projection
+applies to plain row sources with a simple literal path and the existing
+interval sort projection. Nested queries and lambda bodies keep their own
+scope. CMS136 exercises the nine medication folds, and
+`test_sorted_tuple_fold_projection.py` pins both reached and skipped
+singleton errors.
