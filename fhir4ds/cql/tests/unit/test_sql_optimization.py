@@ -1973,3 +1973,21 @@ class TestExternalReviewB20QuoteHardening:
         # normalization preserved
         assert SQLParameterRef(name='Measurement Period').to_sql() == \
             "CAST(getvariable('measurement_period') AS VARCHAR)"
+
+
+def test_alias_discovery_preserves_last_binding_on_shared_subqueries():
+    from ...translator.retrieve_optimizer import _extract_alias_to_cte_mapping
+    from ...translator.types import SQLAlias, SQLIdentifier, SQLLiteral, SQLSelect, SQLSubquery
+
+    def query_from(table):
+        return SQLSubquery(SQLSelect(
+            columns=[SQLLiteral(1)],
+            from_clause=SQLAlias(SQLIdentifier(table), "item"),
+        ))
+
+    shared = query_from("Shared")
+    other = query_from("Other")
+    ast = SQLSelect(columns=[shared, other, shared])
+    assert _extract_alias_to_cte_mapping(ast) == {"item": "Shared"}
+    ast.columns.append(other)
+    assert _extract_alias_to_cte_mapping(ast) == {"item": "Other"}

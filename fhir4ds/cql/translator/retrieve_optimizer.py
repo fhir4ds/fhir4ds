@@ -303,28 +303,32 @@ def _extract_alias_to_cte_mapping(ast: SQLExpression) -> Dict[str, str]:
         Dict mapping alias -> CTE name (e.g., {"t1": "Condition: Essential Hypertension"})
     """
     alias_map: Dict[str, str] = {}
+    seen: set[int] = set()
+    pending: list[SQLExpression | dict[str, str] | None] = [ast]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            for alias, cte in node.items():
+                alias_map.setdefault(alias, cte)
+            continue
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
 
-    def extract_from_node(node):
-        """Extract alias mappings from a single node."""
-        if node is None:
-            return
-
-        # Handle SELECT statements - check FROM clause and JOINs
         if isinstance(node, SQLSelect):
-            # Extract from FROM clause
+            bindings: dict[str, str] = {}
             if node.from_clause:
-                _extract_alias_from_table_ref(node.from_clause, alias_map)
+                _extract_alias_from_table_ref(node.from_clause, bindings)
+            for join in node.joins or []:
+                if isinstance(join, SQLJoin):
+                    _extract_alias_from_table_ref(join.table, bindings, join.alias)
+            if bindings:
+                pending.append(bindings)
 
-            # Extract from JOINs
-            if node.joins:
-                for join in node.joins:
-                    if isinstance(join, SQLJoin):
-                        _extract_alias_from_table_ref(join.table, alias_map, join.alias)
+        # Children are consumed in reverse traversal order. The last
+        # original occurrence determines each alias, even on shared trees.
+        _walk_for_from_clauses(node, pending.append)
 
-        # Recurse into children
-        _walk_for_from_clauses(node, extract_from_node)
-
-    extract_from_node(ast)
     return alias_map
 
 
