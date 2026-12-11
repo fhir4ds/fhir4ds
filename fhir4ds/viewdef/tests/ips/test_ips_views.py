@@ -292,3 +292,112 @@ def test_a_bundle_with_no_composition_is_visible_not_silent():
     assert connection.execute(
         "SELECT count(*) FROM ips.ips_missing_required WHERE status = 'absent'"
     ).fetchone()[0] == 3
+
+
+# ---------------------------------------------------------------------------
+# harness for the malformed shapes the official corpus does not contain
+# ---------------------------------------------------------------------------
+
+
+def _lone_connection(*bundles):
+    connection = fhir4ds.create_connection()
+    connection.execute(
+        "CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON)"
+    )
+    for bundle in bundles:
+        connection.execute(
+            "INSERT INTO resources VALUES (?, 'Bundle', ?)",
+            [bundle["id"], json.dumps(bundle)],
+        )
+    create_ips_views(connection)
+    return connection
+
+
+def _loinc(code):
+    return {"coding": [{"system": "http://loinc.org", "code": code}]}
+
+
+def _document(doc_id, sections, extra_entries=()):
+    composition = {
+        "resourceType": "Composition",
+        "id": f"comp-{doc_id}",
+        "status": "final",
+        "type": _loinc("60591-5"),
+        "subject": {"reference": "urn:uuid:p"},
+        "date": "2024-01-01",
+        "author": [{"reference": "urn:uuid:p"}],
+        "title": "Synthetic",
+        "section": sections,
+    }
+    entries = [
+        {"fullUrl": f"urn:uuid:comp-{doc_id}", "resource": composition},
+        {"fullUrl": "urn:uuid:p", "resource": {"resourceType": "Patient", "id": "p"}},
+        *extra_entries,
+    ]
+    return {
+        "resourceType": "Bundle",
+        "id": doc_id,
+        "identifier": {"value": f"urn:uuid:{doc_id}"},
+        "type": "document",
+        "timestamp": "2024-01-01T00:00:00Z",
+        "entry": entries,
+    }
+
+
+def _section(code, references, **extra):
+    section = {
+        "title": code,
+        "code": _loinc(code),
+        "text": {"status": "generated", "div": "<div/>"},
+        "entry": [{"reference": reference} for reference in references],
+    }
+    section.update(extra)
+    return section
+
+
+def test_a_duplicated_entry_does_not_double_the_content():
+    """A document may carry the same entry twice; one entry is still one row.
+
+    Without the de-duplication, one section entry matched two identical content
+    rows and every count read from this query doubled.
+    """
+    condition = {"resourceType": "Condition", "id": "c1",
+                 "code": {"coding": [{"system": "http://snomed.info/sct", "code": "38341003"}]}}
+    bundle = _document(
+        "duplicated",
+        [_section("11450-4", ["urn:uuid:c1"]), _section("48765-2", []), _section("10160-0", [])],
+        [
+            {"fullUrl": "urn:uuid:c1", "resource": condition},
+            {"fullUrl": "urn:uuid:c1", "resource": condition},  # the duplicate
+        ],
+    )
+    connection = _lone_connection(bundle)
+    assert connection.execute(
+        "SELECT count(*) FROM ips.ips_section_content"
+    ).fetchone()[0] == 1
+
+
+def test_a_section_listing_unresolvable_entries_is_not_reported_as_populated():
+    """Entries that resolve to nothing are not data.
+
+    The section looks full and says nothing: reporting it as 'populated' is the
+    plausible-but-wrong answer this report exists to prevent.
+    """
+    bundle = _document(
+        "ghosts",
+        [
+            _section("11450-4", ["urn:uuid:ghost1", "urn:uuid:ghost2"]),
+            _section("48765-2", []),
+            _section("10160-0", []),
+        ],
+    )
+    connection = _lone_connection(bundle)
+    status, entry_count, resolved = connection.execute(
+        "SELECT status, entry_count, resolved_entries FROM ips.ips_missing_required "
+        "WHERE section_code = '11450-4'"
+    ).fetchone()
+    assert (status, entry_count, resolved) == ("unresolved", 2, 0)
+    # and it is still visible rather than dropped
+    assert connection.execute(
+        "SELECT count(*) FROM ips.ips_section_content"
+    ).fetchone()[0] == 2
