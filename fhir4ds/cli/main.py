@@ -48,12 +48,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     serve_cmd.configure_parser(serve_parser)
 
+    from . import bcda as bcda_cmd
     from . import dev as dev_cmd
 
     dev_parser = subparsers.add_parser(
         "dev", help="Start the CQL cleanroom dev server (single-user, 127.0.0.1)"
     )
     dev_cmd.configure_parser(dev_parser)
+
+    bcda_parser = subparsers.add_parser(
+        "bcda",
+        help="Sync Medicare claims from the CMS BCDA v3 API into DuckDB (FHIR4-138)",
+    )
+    bcda_cmd.configure_parser(bcda_parser)
+
 
     args = parser.parse_args(argv)
     if args.command == "dqm":
@@ -72,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
         return serve_cmd.run(args)
     if args.command == "dev":
         return dev_cmd.run(args)
+    if args.command == "bcda":
+        return bcda_cmd.run(args)
 
     parser.print_help()
     return 2

@@ -1,0 +1,323 @@
+"""``BCDASource`` against a real DuckDB and the local stub (FHIR4-138 §6).
+
+The referee for "the connector lands BCDA data correctly" is the SAME question
+the real sandbox answered (design §1.1): rows by type, a ``patient_ref`` on
+every row, and a re-run that does not duplicate.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import duckdb
+import pytest
+
+from fhir4ds.sources.bcda.errors import BCDAConfigError, BCDAPartialError
+from fhir4ds.sources.bcda.source import BCDASource
+from fhir4ds.sources.bcda.types import BCDACredentials
+
+from ._stub import (
+    COVERAGE_LINES,
+    EOB_LINES,
+    NOT_FOUND_ERROR_LINES,
+    PATIENT_LINES,
+    WARNING_LINES,
+    BCDAStubServer,
+    StubScript,
+)
+
+
+def _source(server: BCDAStubServer, **overrides) -> BCDASource:
+
+    clock_state = {}
+
+    def make_client(**kw):
+        client = server.make_client(**kw)
+        clock_state["client"] = client
+        return client
+
+    source = BCDASource(
+        credentials=BCDACredentials(client_id="stub-id", client_secret="stub-secret"),
+        client=None,
+        **overrides,
+    )
+    # the client must point at the stub
+    client = server.make_client()
+    object.__setattr__(source, "client", client)
+    return source
+
+
+def _counts(con) -> dict[str, int]:
+    return dict(
+        con.execute("SELECT resourceType, count(*) FROM resources GROUP BY 1 ORDER BY 1").fetchall()
+    )
+
+
+# ---------------------------------------------------------------------------
+# the happy path
+# ---------------------------------------------------------------------------
+
+
+def test_register_syncs_lands_every_type_and_mounts_a_valid_view():
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server)
+        source.register(con)
+
+        assert _counts(con) == {
+            "Coverage": len(COVERAGE_LINES),
+            "ExplanationOfBenefit": len(EOB_LINES),
+            "Patient": len(PATIENT_LINES),
+        }
+        report = source.last_report
+        assert report.total_rows == len(PATIENT_LINES) + len(COVERAGE_LINES) + len(EOB_LINES)
+        assert report.transaction_time == "2026-12-11T00:00:00Z"
+        assert report.environment == "sandbox"
+        assert report.error_report is not None and report.error_report.is_empty
+
+        # every row is attributed to a patient — Coverage through `beneficiary`
+        assert con.execute(
+            "SELECT count(*) FROM resources WHERE patient_ref IS NULL"
+        ).fetchone()[0] == 0
+        # the query the card's acceptance names
+        assert (
+            con.execute(
+                "SELECT count(*) FROM resources WHERE resourceType = 'ExplanationOfBenefit'"
+            ).fetchone()[0]
+            == len(EOB_LINES)
+        )
+
+
+def test_a_viewdefinition_runs_over_the_synced_data():
+    """The card's 'one existing ViewDefinition runs over the result'.
+
+    Uses the public generator exactly as the viewdef docs do: a ViewDefinition
+    over ``Patient``, generated with ``source_table='resources'`` — the view this
+    adapter mounts — with no connector-specific SQL anywhere.
+    """
+    import fhir4ds
+    from fhir4ds.viewdef import SQLGenerator, parse_view_definition
+
+    with BCDAStubServer() as server:
+        con = duckdb.connect(config={"allow_unsigned_extensions": True})
+        fhir4ds.register(con)  # the generated SQL uses the fhirpath UDFs, as always
+        _source(server).register(con)
+
+        view = parse_view_definition(
+            {
+                "resource": "Patient",
+                "select": [
+                    {"column": [{"path": "id", "name": "pid"}, {"path": "gender", "name": "gender"}]}
+                ],
+            }
+        )
+        sql = SQLGenerator(source_table="resources").generate(view)
+        rows = con.execute(sql).fetchall()
+        assert len(rows) == len(PATIENT_LINES)
+        assert {row[1] for row in rows} == {"female"}
+
+
+def test_re_running_the_same_window_does_not_duplicate():
+    """Card acceptance: `_since` re-sends full histories, so the load must upsert."""
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server, resource_types=["Patient"])
+        source.register(con)
+        first = _counts(con)
+        source.sync(con)
+        source.sync(con)
+        assert _counts(con) == first
+
+
+def test_since_and_type_are_sent_to_cms():
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        _source(server, resource_types=["Patient", "Coverage"], since="2026-12-01T00:00:00.000+00:00").register(con)
+        assert server.state.last_start_query["_type"] == ["Patient,Coverage"]
+        assert server.state.last_start_query["_since"] == ["2026-12-01T00:00:00.000+00:00"]
+
+
+def test_resume_skips_start_and_polls_the_known_job():
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server, resume_job_id="4242")
+        report = source.sync(con)
+        assert server.state.start_requests == 0, "resume must not start a new export"
+        assert report.resumed is True
+        assert report.job_id == "4242"
+
+
+def test_a_custom_table_name_is_quoted_and_the_view_still_validates():
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        _source(server, table_name="bcda_claims").register(con)
+        assert con.execute("SELECT count(*) FROM bcda_claims").fetchone()[0] > 0
+        assert con.execute("SELECT count(*) FROM resources").fetchone()[0] > 0
+
+
+def test_the_backing_table_cannot_be_named_resources():
+    """The adapter mounts a VIEW called 'resources' over the backing table."""
+    with BCDAStubServer() as server:
+        with pytest.raises(BCDAConfigError, match="must not be 'resources'"):
+            _source(server, table_name="resources")
+
+
+def test_unregister_drops_the_view_and_leaves_the_table():
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server)
+        source.register(con)
+        source.unregister(con)
+        with pytest.raises(duckdb.CatalogException):
+            con.execute("SELECT * FROM resources")
+        # the backing table is intact, so re-registering needs no new sync
+        assert con.execute("SELECT count(*) FROM bcda_resources").fetchone()[0] > 0
+        source.register(con)
+        assert con.execute("SELECT count(*) FROM resources").fetchone()[0] > 0
+
+
+def test_supports_incremental_is_true():
+    with BCDAStubServer() as server:
+        assert _source(server).supports_incremental() is True
+
+
+# ---------------------------------------------------------------------------
+# the partial-error policy  (design §3.3 / D-004 — severity decides)
+# ---------------------------------------------------------------------------
+
+
+def test_errors_with_severity_error_raise_by_default_and_load_nothing():
+    with BCDAStubServer(StubScript(error_files=[NOT_FOUND_ERROR_LINES])) as server:
+        con = duckdb.connect()
+        source = _source(server)
+        with pytest.raises(BCDAPartialError) as excinfo:
+            source.sync(con)
+        err = excinfo.value
+        # it NAMES the file(s) and the counts
+        assert "error-0.ndjson" in str(err)
+        assert "6 x error/not-found" in str(err)
+        assert "Nothing was loaded" in str(err)
+        assert err.report.has_blocking_errors
+        # and nothing was: no table was created, because the policy runs before any download
+        assert (
+            con.execute(
+                "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'bcda_resources'"
+            ).fetchone()[0]
+            == 0
+        )
+        assert server.state.download_requests == 0
+
+
+def test_warn_policy_loads_the_complete_files_and_reports_the_errors(caplog):
+    with BCDAStubServer(StubScript(error_files=[NOT_FOUND_ERROR_LINES])) as server:
+        con = duckdb.connect()
+        source = _source(server, on_partial_error="warn")
+        with caplog.at_level(logging.WARNING, logger="fhir4ds.sources.bcda.source"):
+            report = source.sync(con)
+        assert report.total_rows > 0
+        assert report.error_report.has_blocking_errors
+        assert any("error/not-found" in message for message in caplog.messages)
+
+
+def test_warning_only_error_files_load_with_the_report_attached():
+    """The sandbox's routine `warnings-and-info` file must not block a load."""
+    with BCDAStubServer(StubScript(error_files=[WARNING_LINES])) as server:
+        con = duckdb.connect()
+        source = _source(server)  # default policy: raise
+        report = source.sync(con)
+        assert report.total_rows > 0
+        assert report.error_report is not None
+        assert not report.error_report.has_blocking_errors
+        assert report.error_report.issue_counts == {("warning", "processing"): 1}
+
+
+def test_there_is_no_ignore_policy():
+    with BCDAStubServer() as server:
+        with pytest.raises(BCDAConfigError, match="no 'ignore'"):
+            _source(server, on_partial_error="ignore")
+
+
+def test_an_error_file_that_cannot_be_read_raises_under_both_policies():
+    """An unreadable error report is never a green light (design D-004)."""
+    script = StubScript(error_files=[NOT_FOUND_ERROR_LINES])
+    with BCDAStubServer(script) as server, BCDAStubServer() as other:
+        con = duckdb.connect()
+        source = _source(server, on_partial_error="warn")
+        # repoint the error URL at a server that 404s for it
+        manifest_urls = []
+
+        original = source.client.fetch_error_report
+
+        def sabotaged(manifest):
+            from dataclasses import replace
+
+            manifest_urls.append(manifest)
+            broken = replace(
+                manifest, error=({"type": "OperationOutcome", "url": f"{other.base}/nope"},)
+            )
+            return original(broken)
+
+        object.__setattr__(source.client, "fetch_error_report", sabotaged)
+        with pytest.raises(Exception, match="could not be fetched"):
+            source.sync(con)
+
+
+# ---------------------------------------------------------------------------
+# configuration
+# ---------------------------------------------------------------------------
+
+
+def test_a_bad_environment_a_bad_policy_and_a_bad_table_name_are_typed_errors():
+    creds = BCDACredentials(client_id="id", client_secret="secret")
+    with pytest.raises(BCDAConfigError, match="unknown BCDA environment"):
+        BCDASource(credentials=creds, environment="staging")
+    with pytest.raises(BCDAConfigError, match="on_partial_error"):
+        BCDASource(credentials=creds, on_partial_error="whatever")
+    with pytest.raises(BCDAConfigError, match="valid SQL identifier"):
+        BCDASource(credentials=creds, table_name="claims; DROP TABLE x")
+    with pytest.raises(BCDAConfigError, match="at least one resource type"):
+        BCDASource(credentials=creds, resource_types=())
+
+
+def test_production_logs_that_it_is_untested(caplog):
+    with BCDAStubServer() as server:
+        source = _source(server)
+        object.__setattr__(source, "environment", "production")
+        with caplog.at_level(logging.WARNING, logger="fhir4ds.sources.bcda.source"):
+            source._warn_production_once()
+            source._warn_production_once()
+    assert sum("UNTESTED" in message for message in caplog.messages) == 1
+
+
+def test_an_export_with_no_output_files_is_a_successful_no_op():
+    """*(measured)* `_since = <previous transactionTime>` answers `output: []`.
+
+    That is a complete export of zero resources — "nothing changed" — and must
+    leave the table exactly as it was rather than raising.
+    """
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server)
+        source.register(con)  # syncs, then mounts the view the counts are read from
+        first = source.last_report
+        before = _counts(con)
+
+        server.script.empty_output = True
+        server.script.polls_in_progress = 0
+        second = source.sync(con, since=first.transaction_time)
+
+        assert second.total_rows == 0
+        assert second.rows_by_type == {}
+        assert second.transaction_time == first.transaction_time
+        assert _counts(con) == before, "a no-op sync must not modify the table"
+        assert server.state.download_requests == len(first.files)
+
+
+def test_an_empty_export_still_runs_the_error_policy():
+    """An `output: []` manifest can carry error files; they still decide the outcome."""
+    with BCDAStubServer(StubScript(error_files=[NOT_FOUND_ERROR_LINES])) as server:
+        con = duckdb.connect()
+        source = _source(server)
+        server.script.empty_output = True
+        with pytest.raises(BCDAPartialError, match="Nothing was loaded"):
+            source.sync(con)
