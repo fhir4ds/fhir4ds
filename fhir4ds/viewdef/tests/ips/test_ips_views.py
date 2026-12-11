@@ -174,6 +174,28 @@ def test_absent_empty_empty_reason_and_no_known_are_four_different_things(con):
     assert [(code, flag) for code, flag in flagged] == [("716186003", True)]
 
 
+def test_the_igs_no_information_code_is_flagged():
+    """SNOMED 1287211007 "No information available" is a statement of absence, not a finding."""
+    statement = {"resourceType": "AllergyIntolerance", "id": "a-none",
+                 "code": {"coding": [{"system": "http://snomed.info/sct",
+                                      "code": "1287211007",
+                                      "display": "No information available"}]}}
+    bundle = _document(
+        "no-info-code",
+        [_section("11450-4", []), _section("48765-2", ["urn:uuid:a-none"]),
+         _section("10160-0", [], **{"emptyReason": {"coding": [{"code": "unavailable"}]}})],
+        [{"fullUrl": "urn:uuid:a-none", "resource": statement}],
+    )
+    connection = _lone_connection(bundle)
+    assert connection.execute(
+        "SELECT code, is_no_known FROM ips.ips_section_content WHERE section_code = '48765-2'"
+    ).fetchall() == [("1287211007", True)]
+    # and a section that says why it is empty is conformant on that count
+    assert connection.execute(
+        "SELECT count(*) FROM ips.ips_conformance WHERE finding = 'REQUIRED_SECTION_EMPTY_WITHOUT_REASON'"
+    ).fetchone()[0] == 1, "only the problem list is empty without a reason"
+
+
 def test_the_corpus_has_no_nested_sections(con):
     """IPS 2.0.1 closes section.section (0..0 in all sixteen slices).
 
@@ -249,7 +271,7 @@ def test_structural_defects_are_each_reported():
         "ENTRY_WITHOUT_FULL_URL": "entries with no fullUrl: 1",
         "SECTION_WITHOUT_TITLE": "sections with no title: 1",
         "ENTRY_TYPE_NOT_PERMITTED": "AllergyIntolerance is not permitted in this section",
-        # and a warning, not an error: the allergies section is empty and says nothing about why
+        # ips-comp-1: a required section with no entries SHALL say why (an error, not a warning)
         "REQUIRED_SECTION_EMPTY_WITHOUT_REASON": (
             "present and empty, with no emptyReason: the sender did not say "
             "whether there is none or none recorded"),
