@@ -133,5 +133,9 @@ test("S20-3: bottom-console evidence uses the DISPLAYED run's defines (no Has Na
   const allText = await page.locator('[data-testid="evidence-popover"]').first().textContent();
   expect(allText ?? "").not.toContain("Has Name");
   // Positive: a CMS125FHIR define IS present in the evidence output.
-  expect(allText ?? "").toMatch(/Initial Population|InAgeRange|PreventiveVisit|RecentMammogram|Numerator|Summary/);
+  // The library's defines: the names of the current CMS125FHIR library are listed
+  // alongside the older ones (InAgeRange, PreventiveVisit, …) the test began with.
+  expect(allText ?? "").toMatch(
+    /Initial Population|Denominator|Numerator|Stratification|Mastectomy|SDE |InAgeRange|PreventiveVisit|RecentMammogram|Summary/,
+  );
 });

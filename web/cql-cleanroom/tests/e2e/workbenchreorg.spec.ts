@@ -105,12 +105,13 @@ test.describe("console sub-tabs + col2 panes", () => {
     await page.locator("[data-testid^=editor-tab-library-]").first().click();
     await page.click("[data-testid=console-tab-results]");
     await page.waitForSelector(".app-main.dock-bottom");
-    // R30: the console is ONE output surface and it shows whichever ran LAST. Opening a CQL
-    // library tab is NOT a run, so the View/Query run that just landed is still what the console
-    // shows — the panel keeps that run's own status line. (The other direction — a CQL evaluation
-    // taking the console BACK from a node run — is a run and is pinned by journey 47
-    // (`journey-compose.spec.ts`); this case pins only that a tab OPEN is not one.)
-    await page.waitForSelector("[data-testid=compose-status]", { timeout: 60_000 });
+    // R30: the console is ONE output surface and it shows whichever ran LAST (journey 47,
+    // `journey-compose.spec.ts`). Opening a CQL library tab is not itself a run, but the
+    // library now open is evaluated automatically (REORG 6j: runs follow the active library
+    // tab), and that evaluation takes the console back. (This used to expect the View/Query
+    // run's status line to still be on show here.)
+    await page.waitForSelector("[data-testid=results-table]", { timeout: 120_000 });
+    await page.waitForSelector("[data-testid=console-panel-results]:not([hidden])", { timeout: 60000 });
     await resetWorkspace(page);
     await page.waitForSelector("[data-testid=results-table]", { timeout: 120_000 });
   });

@@ -176,10 +176,12 @@ test("S22d2-1: /api/measure/export builds the List-closure zip", async () => {
   expect(names.filter((n) => n.includes("NotInClosure"))).toEqual([]);
   // Referenced valueset ships.
   expect(names).toContain("resources/valueset-cvs.json");
-  // List-referenced patient c1 (bundle + expected MR); c2 excluded.
-  expect(names).toContain("testcase/patient-c1/c1.json");
-  expect(names).toContain("testcase/patient-c1/c1-expected.json");
-  expect(names.filter((n) => n.includes("patient-c2"))).toEqual([]);
+  // List-referenced patient c1 ships with its expected report; c2 (not referenced) is
+  // excluded. The layout is tests/<caseId>/ with the report as MeasureReport-<caseId>.json
+  // (the exporter's docstring; it used to be testcase/patient-c1/c1.json + c1-expected.json).
+  expect(names).toContain("tests/c1/Patient-c1.json");
+  expect(names).toContain("tests/c1/MeasureReport-c1.json");
+  expect(names.filter((n) => /(^|\/)c2(\/|\.|$)/.test(n))).toEqual([]);
 });
 
 test("S22d2-2: import collision rejects typed; tc- opt-in namespaces", async () => {

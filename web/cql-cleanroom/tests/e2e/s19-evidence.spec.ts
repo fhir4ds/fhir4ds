@@ -128,8 +128,26 @@ test("S19-2: bottom-console evidence never requests unknown defines (filtered ma
   await page.waitForTimeout(15000);
   const toggle = page.locator('[data-testid="cell-view-toggle"]');
   if ((await toggle.getAttribute("aria-checked")) === "true") { await toggle.click(); await page.waitForTimeout(1500); }
+  // A connected boot opens the showcase's library (and loads the showcase's test
+  // resources beside this workspace's two patients). This test is about CellLib, so
+  // open it first: the run target follows the open library tab.
+  await page.locator('[data-testid="nav-toggle-libraries"]').click();
+  const libPanel = page.locator('[data-testid="nav-panel"], .nav-panel').first();
+  await libPanel.locator(".nav-item", { hasText: /^CellLib(?![A-Za-z])/ }).first().click({ timeout: 15000 });
+  await expect(page.getByRole("tab", { name: /CellLib/i })).toBeVisible({ timeout: 30000 });
+  await page.waitForTimeout(2000);
   await page.getByRole("button", { name: /^Run$/ }).click();
-  await page.locator(".results-table tbody tr td", { hasText: "p1" }).first().waitFor({ state: "visible", timeout: 45000 });
+  // The results table pages (10 rows), and the showcase's patients sort before p1/p2 by
+  // id: read every page until p1's row is on screen.
+  for (let page_ = 0; page_ < 200; page_++) {
+    const hit = page.locator(".results-table tbody tr td", { hasText: /^p1$/ });
+    if ((await hit.count()) > 0) break;
+    const next = page.locator('[data-testid="results-table-next"]');
+    if ((await next.count()) === 0 || (await next.first().isDisabled())) break;
+    await next.first().click();
+    await page.waitForTimeout(300);
+  }
+  await page.locator(".results-table tbody tr td", { hasText: /^p1$/ }).first().waitFor({ state: "visible", timeout: 45000 });
   // The default measure maps numerator -> "Has Name" (not defined in
   // CellLib) — with the S19 filter the explain must NOT request it.
   await page.locator("td.cell-evidence").first().click();

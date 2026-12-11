@@ -137,7 +137,9 @@ test("S26d-3+4: cells view spans full height and shows the declarations card", a
   // (4) declarations card renders with the library statement inside.
   const headerCard = page.locator('[data-testid="cell-header-card"]');
   await expect(headerCard).toBeVisible({ timeout: 15000 });
-  await expect(headerCard).toContainText("declarations");
+  // The card's title is capitalised now ("Declarations"); the promise is that the
+  // card is there with the library statement inside.
+  await expect(headerCard).toContainText(/declarations/i);
   // (3) the editor column carries the full-height class and no console.
   const col = page.locator(".editor-col.cells-fullheight");
   await expect(col).toBeVisible();

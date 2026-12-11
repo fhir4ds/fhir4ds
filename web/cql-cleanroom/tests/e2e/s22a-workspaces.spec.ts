@@ -111,11 +111,31 @@ test("S22a-2: /api/mode names the workspace and the picker lists it", async ({ p
   const wsName = (mode.data ?? mode)?.workspace ?? "";
   expect(wsName).toBeTruthy();
 
-  // The header picker exists, opens, and lists the active workspace.
-  await page.locator('[data-testid="workspace-picker"]').click();
-  const menu = page.locator('[data-testid="workspace-menu"]');
-  await expect(menu).toBeVisible();
-  await expect(menu.locator('[data-testid="workspace-option"]').filter({ hasText: wsName })).toHaveCount(1);
+  // The server still lists the known workspaces, with the active one marked.
+  const known = (await (await request.get(`${BASE}/api/workspaces`)).json()) as {
+    data?: { workspaces?: Array<{ name: string; path?: string; active?: boolean }> };
+    workspaces?: Array<{ name: string; path?: string; active?: boolean }>;
+  };
+  const workspaces = (known.data ?? known)?.workspaces ?? [];
+  const active = workspaces.find((w) => w.active);
+  expect(active?.name).toBe(wsName);
+
+  // The header flyout is RETIRED (S26): the picker is File > Open Workspace…, a
+  // server-side folder browser (S32) that starts from a few locations — one of them
+  // the directory that holds the active workspace. Enter it: the workspace is listed.
+  const location = (active?.path ?? "").split("/").filter(Boolean).slice(-2, -1)[0] ?? "";
+  expect(location).toBeTruthy();
+  await page.locator('[data-testid="file-menu"]').click();
+  await page.locator('[data-testid="file-open-workspace"]').click();
+  const modal = page.locator('[data-testid="workspace-folder-modal"]');
+  await expect(modal).toBeVisible();
+  // A single click selects an entry; a double-click navigates into it.
+  await modal.locator(`[data-testid="workspace-folder-entry-${location}"]`).dblclick();
+  await expect(modal.locator(`[data-testid="workspace-folder-entry-${wsName}"]`)).toBeVisible({
+    timeout: 20000,
+  });
+  // The demo workspace is NOT among this location's entries (it lives elsewhere).
+  await expect(modal.locator('[data-testid="workspace-folder-entry-demo-workspace"]')).toHaveCount(0);
 });
 
 test("S22a-3: connected boot shows ONLY the selected workspace's files — no ghost demo", async ({ page }) => {
@@ -124,15 +144,15 @@ test("S22a-3: connected boot shows ONLY the selected workspace's files — no gh
   // replaces the CleanroomDemo scratch default) settle within 15s.
   await page.waitForTimeout(15000);
 
-  // The editor opens on the workspace's OWN library, never the in-browser
-  // CleanroomDemo default state (which would carry the demo dataset).
-  await expect(page.getByRole("tab", { name: /ProjLib/i })).toBeVisible({ timeout: 30_000 });
-
-  // The Libraries drawer lists the disk library (via nav).
+  // The Libraries drawer lists the workspace's OWN disk library (via nav). (It used
+  // to require the editor to OPEN on it: since S25 a boot also auto-loads the cms125
+  // showcase and opens that, on purpose.)
   await page.locator('[data-testid="nav-toggle-libraries"]').click();
   const panel = page.locator('[data-testid="nav-panel"], .nav-panel').first();
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("ProjLib");
+  // The ghost this test is about: the in-browser CleanroomDemo scratch library.
+  await expect(panel).not.toContainText("CleanroomDemo");
 
   // The demo dataset patients (p1 Ann / p2 Bob / p3 of the old in-browser
   // demo store) must NOT appear in the tests/dataset roster.
