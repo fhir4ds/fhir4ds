@@ -262,7 +262,25 @@ class LibrarySource:
 
     @property
     def library_type(self) -> str:
-        return str(self.resource.get("type") or "")
+        """The ``type`` code of a Library.
+
+        In R4 ``Library.type`` is a **CodeableConcept**, and ``hl7.fhir.uv.cql``
+        2.0.0 really does emit ``{"coding":[{"system":…,"code":
+        "model-definition"}]}`` (measured). Reading it with ``str()`` yielded a
+        dict repr that never equals a code, which made every ModelInfo look like
+        a logic library that had failed to parse. A bare string is tolerated for
+        hand-written fixtures.
+        """
+        raw = self.resource.get("type")
+        if isinstance(raw, str):
+            return raw
+        if isinstance(raw, Mapping):
+            for coding in raw.get("coding") or []:
+                if isinstance(coding, Mapping) and isinstance(coding.get("code"), str):
+                    return str(coding["code"])
+            if isinstance(raw.get("text"), str):
+                return str(raw["text"])
+        return ""
 
     def contents(self) -> list[LibraryContent]:
         """Return the base64-decoded ``content[]`` entries.

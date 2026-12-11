@@ -313,3 +313,91 @@ def test_an_elm_only_library_is_readable_and_contributes_edges():
     root = source(library_resource("Root", "1.0.0", elm=elm))
     graph = walk_closure(ROOT, manifests(ROOT, OTHER), [root, leaf])
     assert sorted(n.name for n in graph.nodes) == ["Leaf", "Root"]
+
+
+def test_library_type_is_read_from_a_codeable_concept_not_a_dict_repr():
+    """Measured on hl7.fhir.uv.cql 2.0.0: `type` is a CodeableConcept (E9).
+
+    Reading it with ``str()`` produced a dict repr that never equalled
+    ``model-definition``, so every ModelInfo looked like a logic library whose CQL
+    had failed to parse and was reported ``unresolved_opaque_required``.
+    """
+    model_info = library_resource("FHIR-ModelInfo", "4.0.1")
+    model_info["type"] = {
+        "coding": [
+            {"system": "http://terminology.hl7.org/CodeSystem/library-type", "code": "model-definition"}
+        ]
+    }
+    model_info.pop("content", None)  # a model definition ships only application/xml
+    model_info["content"] = [{"contentType": "application/xml", "data": "PFN0cnVjdHVyZURlZmluaXRpb24vPg=="}]
+    target = source(model_info, package=OTHER)
+    root = source(
+        library_resource(
+            "Root",
+            "1.0.0",
+            cql=cql_library("Root"),
+            depends_on=[f"{model_info['url']}|4.0.1"],
+        )
+    )
+    graph = walk_closure(ROOT, manifests(ROOT, OTHER), [root, target])
+
+    assert graph.unresolved_opaque_required == (), graph.unresolved_opaque_required
+    assert any(n.name == "FHIR-ModelInfo" for n in graph.nodes)
+    assert next(n for n in graph.nodes if n.name == "FHIR-ModelInfo").edge_kind == "model-info"
+
+
+def test_an_edge_with_no_version_resolves_to_the_single_available_version():
+    """A missing constraint is not a version fallback (measured: FHIRCommonTests)."""
+    declared = source(
+        library_resource("FHIRCommon", "2.0.0", cql=cql_library("FHIRCommon")), package=OTHER
+    )
+    root = source(
+        library_resource(
+            "Root",
+            "1.0.0",
+            cql=cql_library("Root"),
+            depends_on=[declared.resource["url"]],  # no "|version"
+        )
+    )
+    graph = walk_closure(ROOT, manifests(ROOT, OTHER), [root, declared])
+    assert graph.dangling_edges == ()
+    assert sorted(n.name for n in graph.nodes) == ["FHIRCommon", "Root"]
+
+
+def test_a_versionless_edge_with_two_available_versions_is_ambiguous():
+    one = source(library_resource("Dup", "1.0.0", cql=cql_library("Dup")), package=OTHER)
+    two = source(
+        library_resource("Dup", "2.0.0", cql=cql_library("Dup") + "\ndefine \"B\": 2\n"),
+        package=ROOT,
+    )
+    root = source(
+        library_resource("Root", "1.0.0", url=one.resource["url"], cql=cql_library("Root"),
+                         depends_on=[one.resource["url"]])
+    )
+    graph = walk_closure(ROOT, manifests(ROOT, OTHER), [root, one, two])
+    assert len(graph.ambiguities) == 1
+    assert "pins no version" in graph.ambiguities[0]["message"]
+
+
+def test_fhir_core_code_systems_are_classified_not_reported_as_unrecognised():
+    """Measured edges: `hl7.org/fhir/observation-status`, `…/fhir/sid/icd-10-cm`."""
+    root = source(
+        library_resource(
+            "Root",
+            "1.0.0",
+            cql=cql_library("Root"),
+            depends_on=[
+                "http://hl7.org/fhir/observation-status",
+                "http://hl7.org/fhir/sid/icd-10-cm",
+                "http://hl7.org/fhir/request-intent",
+            ],
+        )
+    )
+    graph = walk_closure(ROOT, manifests(ROOT), [root])
+    assert graph.unclassified_edges == ()
+    assert {t.url for t in graph.terminology} == {
+        "http://hl7.org/fhir/observation-status",
+        "http://hl7.org/fhir/sid/icd-10-cm",
+        "http://hl7.org/fhir/request-intent",
+    }
+    assert all(t.kind == "code-system" for t in graph.terminology)

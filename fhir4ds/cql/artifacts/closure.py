@@ -150,6 +150,12 @@ def _classify_edge(url: str, *, known_library_urls: Mapping[str, LibrarySource])
         return EdgeKind.VALUE_SET
     if resource_type in ("CodeSystem", "CodeSystemSupplement"):
         return EdgeKind.CODE_SYSTEM
+    # FHIR's own code systems are canonicals without a resource segment:
+    # ``http://hl7.org/fhir/observation-status``, ``…/request-intent``, and the
+    # external-code-system tree ``…/fhir/sid/icd-10-cm`` (all measured present in
+    # hl7.fhir.uv.cql 2.0.0's depends-on edges).
+    if resource_type == "fhir" or "/fhir/sid/" in url:
+        return EdgeKind.CODE_SYSTEM
     # Terminology canonicals are not all ``.../<Type>/<id>``: LOINC, SNOMED and
     # ICD-11 are bare hosts, and VSAC uses ``urn:oid:``/``urn:uuid:`` (E12).
     lowered = url.lower()
@@ -446,6 +452,27 @@ def walk_closure(
                                 "version": edge.version,
                                 "declared_in": source.name or source.path,
                                 "message": str(ambiguity),
+                            }
+                        )
+                        continue
+                if not candidates and edge.version is None:
+                    # An edge that pins NO version and whose url exists at exactly
+                    # one version resolves: there is no constraint to violate and
+                    # nothing to guess. Two versions makes it ambiguous (E4: the
+                    # version strings are not identity).
+                    unversioned = [s for s in libraries if s.url == edge.url]
+                    if len({s.sha256 for s in unversioned}) == 1:
+                        candidates = unversioned[:1]
+                    elif unversioned:
+                        ambiguities.append(
+                            {
+                                "url": edge.url,
+                                "version": None,
+                                "declared_in": source.name or source.path,
+                                "message": (
+                                    f"edge {edge.display} pins no version and the closure "
+                                    f"holds {sorted({s.version for s in unversioned}, key=str)}"
+                                ),
                             }
                         )
                         continue
