@@ -52,7 +52,7 @@ const sidebars: SidebarsConfig = {
         {
           type: 'category',
           label: 'Flattening & Modeling',
-          items: ['user-guide/modeling/viewdef', 'user-guide/modeling/omop-mapping'],
+          items: ['user-guide/modeling/viewdef', 'user-guide/modeling/omop-mapping', 'user-guide/modeling/ips-summary'],
         },
         {
           type: 'category',

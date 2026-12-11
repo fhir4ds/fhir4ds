@@ -1,0 +1,259 @@
+"""IPS ViewDefinitions and SQLQueries: the acceptance criteria of the design.
+
+The corpus is the official HL7 IPS 2.0.1 example bundles plus one synthesised
+document (see ``resources/ips/demo/README.md``). These tests pin what would
+otherwise rot silently: that all sixteen section codes are recognised, that the
+three reference forms real documents use all resolve, that "absent", "empty",
+"emptyReason" and "no known X" stay four different outcomes, and that no view
+grows a vocabulary constant.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import fhir4ds
+from fhir4ds.viewdef import parse_view_definition
+from fhir4ds.viewdef.generator import SQLGenerator
+from fhir4ds.viewdef.ips_runner import IPS_DIR, create_ips_views
+
+VIEW_FILES = sorted(IPS_DIR.glob("*-view.json"))
+DEMO = IPS_DIR / "demo"
+
+#: The sixteen section codes of the IPS 2.0.1 Composition, taken from the
+#: profile's own ``section:code`` patterns (three required, thirteen optional).
+SECTION_CODES = {
+    "11450-4": "Problems",
+    "48765-2": "Allergies",
+    "10160-0": "Medications",
+    "11369-6": "Immunizations",
+    "30954-2": "Results",
+    "47519-4": "Procedures",
+    "46264-8": "Medical Devices",
+    "42348-3": "Advance Directives",
+    "104605-1": "Alerts",
+    "47420-5": "Functional Status",
+    "11348-0": "Past Problems",
+    "10162-6": "Pregnancy",
+    "81338-6": "Patient Story",
+    "18776-5": "Plan of Care",
+    "29762-2": "Social History",
+    "8716-3": "Vital Signs",
+}
+REQUIRED = ("11450-4", "48765-2", "10160-0")
+
+
+def _load_corpus(con) -> int:
+    """Load the corpus with the loader's identity rule: (resourceType, id), last wins.
+
+    A ``urn:uuid`` fullUrl is unique only WITHIN a document, and two of the
+    official example bundles are variants that share uuids - loading them raw is
+    precisely the case that double-counts.
+    """
+    con.execute("CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON)")
+    documents: dict[tuple, str] = {}
+    for path in sorted(DEMO.glob("resources*.ndjson")):
+        for line in path.read_text().splitlines():
+            if line.strip():
+                bundle = json.loads(line)
+                documents[(bundle["resourceType"], bundle.get("id"))] = line
+    for (_, resource_id), line in documents.items():
+        bundle = json.loads(line)
+        con.execute(
+            "INSERT INTO resources VALUES (?, ?, ?)",
+            [resource_id, bundle["resourceType"], line],
+        )
+    return len(documents)
+
+
+@pytest.fixture(scope="module")
+def con():
+    connection = fhir4ds.create_connection()
+    expected = json.loads((DEMO / "expected-rows.json").read_text())
+    assert _load_corpus(connection) == expected["corpus_documents"]
+    create_ips_views(connection)
+    return connection
+
+
+def test_every_view_is_a_valid_viewdefinition():
+    """Each file parses and generates SQL-on-FHIR v2 SQL (the VD conformance path)."""
+    assert len(VIEW_FILES) == 21, f"expected 21 views, found {len(VIEW_FILES)}"
+    for path in VIEW_FILES:
+        view = json.loads(path.read_text())
+        generated = SQLGenerator(source_table="resources").generate(
+            parse_view_definition(view)
+        )
+        assert "SELECT" in generated.upper(), path.name
+
+
+def test_every_view_reads_the_document_bundle():
+    """An IPS document IS a Bundle; a view over any other resource sees no sections."""
+    for path in VIEW_FILES:
+        assert json.loads(path.read_text())["resource"] == "Bundle", path.name
+
+
+def test_all_sixteen_section_codes_are_recognised(con):
+    """The prior plan assumed six sections; the profile declares sixteen."""
+    found = {
+        row[0]
+        for row in con.execute("SELECT DISTINCT section_code FROM ips.section").fetchall()
+    }
+    assert set(SECTION_CODES) <= found, (
+        f"not recognised: {set(SECTION_CODES) - found}"
+    )
+    # A nested subsection carries its own code (26436-6 Laboratory on the
+    # synthesised document) and is expected to appear alongside them.
+    assert found - set(SECTION_CODES) == {"26436-6"}
+
+
+def test_the_three_required_sections_are_present_in_every_document(con):
+    """IPS makes Problems, Allergies and Medications 1..1."""
+    rows = con.execute(
+        "SELECT document_id, section_code FROM ips.section WHERE section_code IN "
+        "('11450-4','48765-2','10160-0')"
+    ).fetchall()
+    documents = {
+        row[0] for row in con.execute("SELECT document_id FROM ips.document").fetchall()
+    }
+    for document in documents:
+        present = {code for doc, code in rows if doc == document}
+        assert present == set(REQUIRED), f"{document} is missing {set(REQUIRED) - present}"
+
+
+def test_urn_uuid_relative_and_absolute_references_all_resolve(con):
+    """The three forms real documents use; resolve() is inert, so this is the join.
+
+    * ``bundle-minimal`` cites ``urn:uuid:`` fullUrls,
+    * ``bundle-ips-all-sections`` cites relative ``Type/id`` against absolute fullUrls,
+    * the synthesised document cites its own ``urn:uuid:`` values.
+    """
+    rows = con.execute(
+        "SELECT document_id, count(*) AS total, count(resource_key) AS matched "
+        "FROM ips.ips_section_content GROUP BY document_id"
+    ).fetchall()
+    assert rows
+    for document, total, matched in rows:
+        assert total > 0
+        assert matched == total, (
+            f"{document}: {total - matched} of {total} entries did not resolve"
+        )
+
+
+def test_absent_empty_empty_reason_and_no_known_are_four_different_things(con):
+    """"No allergies" is not "no data", and "no data" is not "section absent"."""
+    # emptyReason: the no-info bundle says why each required section is empty
+    reason = con.execute(
+        "SELECT section_code, empty_reason FROM ips.section "
+        "WHERE document_id = 'bundle-no-info-required-sections'"
+    ).fetchall()
+    assert {code for code, why in reason if why} >= set(REQUIRED)
+
+    # a populated section carries no emptyReason
+    populated_with_reason = con.execute(
+        "SELECT count(*) FROM ips.section WHERE entry_count > 0 AND empty_reason IS NOT NULL"
+    ).fetchone()[0]
+    assert populated_with_reason == 0
+
+    # absent: the minimal document has NO Results section, so it has no row at all
+    assert con.execute(
+        "SELECT count(*) FROM ips.section "
+        "WHERE document_id = 'bundle-minimal' AND section_code = '30954-2'"
+    ).fetchone()[0] == 0
+    # ... and its required sections are reported as present and populated
+    assert con.execute(
+        "SELECT status FROM ips.ips_missing_required "
+        "WHERE document_id = 'bundle-minimal' AND section_code = '11450-4'"
+    ).fetchone()[0] == "populated"
+
+    # no known X is flagged, so a consumer can exclude it from a count
+    flagged = con.execute(
+        "SELECT code, is_no_known FROM ips.ips_section_content "
+        "WHERE document_id = 'bundle-ips-synthetic-extended' AND section_code = '48765-2'"
+    ).fetchall()
+    assert [(code, flag) for code, flag in flagged] == [("716186003", True)]
+
+
+def test_nested_subsection_gets_its_own_row(con):
+    """Results -> Laboratory is a subsection; its entries belong to its own code."""
+    nested = con.execute(
+        "SELECT section_code, section_title, entry_count FROM ips.section "
+        "WHERE document_id = 'bundle-ips-synthetic-extended' AND section_code = '26436-6'"
+    ).fetchall()
+    assert nested == [("26436-6", "Laboratory", 1)]
+
+
+def test_a_document_without_a_required_section_is_reported(con):
+    """The report is per document and always covers the three required codes."""
+    rows = con.execute(
+        "SELECT document_id, count(*) FROM ips.ips_missing_required GROUP BY document_id"
+    ).fetchall()
+    documents = con.execute("SELECT count(*) FROM ips.document").fetchone()[0]
+    assert len(rows) == documents
+    assert {count for _, count in rows} == {3}
+
+
+def test_the_summary_is_one_row_per_document(con):
+    documents = con.execute("SELECT count(*) FROM ips.document").fetchone()[0]
+    summaries = con.execute(
+        "SELECT count(*) FROM ips.ips_document_summary"
+    ).fetchone()[0]
+    assert summaries == documents
+    assert con.execute(
+        "SELECT count(DISTINCT document_id) FROM ips.ips_document_summary"
+    ).fetchone()[0] == documents
+
+
+def test_expected_row_counts_hold(con):
+    """Drift detector: these numbers ARE the documented behaviour of the corpus."""
+    expected = json.loads((DEMO / "expected-rows.json").read_text())
+    for stem, spec in expected["views"].items():
+        short = stem[: -len("-view")].replace("-", "_")
+        actual = con.execute(f'SELECT count(*) FROM ips."{short}"').fetchone()[0]
+        assert actual == spec["rows"], f"{stem}: expected {spec['rows']}, got {actual}"
+    for query, count in expected["queries"].items():
+        actual = con.execute(f"SELECT count(*) FROM ips.{query}").fetchone()[0]
+        assert actual == count, f"{query}: expected {count}, got {actual}"
+
+
+def test_no_view_carries_a_vocabulary_or_clinical_constant():
+    """The extraction doctrine: views reshape, the Queries decide.
+
+    A code-system URL or a LOINC/SNOMED code in a view is how extraction quietly
+    becomes a mapping with opinions baked in, so the IPS section codes live in the
+    queries and this test keeps them there.
+    """
+    forbidden = ("loinc", "snomed", "terminology.hl7.org", "http://", "https://")
+    for path in VIEW_FILES:
+        view = json.loads(path.read_text())
+        # Only the EXPRESSIONS can carry a mapping; a description may say "LOINC"
+        # and that is just prose. Walk the select tree and check every path.
+        expressions: list[str] = []
+
+        def walk(node, out):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key in ("path", "forEach", "where") and isinstance(value, str):
+                        out.append(value)
+                    elif key == "repeat" and isinstance(value, list):
+                        out.extend(str(item) for item in value)
+                    else:
+                        walk(value, out)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item, out)
+
+        walk(view.get("select"), expressions)
+        for expression in expressions:
+            lowered = expression.lower()
+            for needle in forbidden:
+                assert needle not in lowered, (
+                    f"{path.name} has a constant in an expression: {expression!r}"
+                )
+
+
+def test_no_view_uses_resolve():
+    """resolve() is inert here; a view using it would silently return nothing."""
+    for path in VIEW_FILES:
+        assert "resolve(" not in path.read_text(), path.name

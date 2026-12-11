@@ -1,0 +1,126 @@
+---
+id: ips-summary
+title: IPS Patient Summary
+sidebar_label: IPS Patient Summary
+description: "Extract HL7 International Patient Summary (IPS) documents into SQL with the fhir4ds ViewDefinition and SQLQuery library: all sixteen coded sections, the Composition header, and the join that resolves section entries to their resources."
+---
+
+# IPS Patient Summary
+
+The [International Patient Summary](https://build.fhir.org/ig/HL7/fhir-ips/en/) (IPS)
+is HL7's minimal, non-exhaustive patient summary for unplanned cross-border care. A
+document is a FHIR `Bundle` of type `document` whose `Composition` carries the summary
+as **coded sections**, each listing `entry` references to resources in the same Bundle.
+
+fhir4ds ships a library that reads those documents: `fhir4ds/viewdef/resources/ips/`,
+the same shape as the [OMOP library](./omop-mapping.md). It is a set of ViewDefinitions
+that reshape a document into rows, plus SQLQuery resources that answer the questions a
+report actually asks.
+
+The library follows IPS **2.0.1** (package `hl7.fhir.uv.ips#2.0.1`, FHIR R4 4.0.1).
+
+## All sixteen sections, not six
+
+The Composition declares **sixteen** section slices — not the six that are most often
+quoted. Three are `1..1` (a conformant document must carry them) and thirteen are `0..1`:
+
+| section | LOINC | card | section | LOINC | card |
+|---|---|---|---|---|---|
+| Problems | `11450-4` | **1..1** | Alerts | `104605-1` | 0..1 |
+| Allergies | `48765-2` | **1..1** | Functional Status | `47420-5` | 0..1 |
+| Medications | `10160-0` | **1..1** | Past Problems | `11348-0` | 0..1 |
+| Immunizations | `11369-6` | 0..1 | Pregnancy | `10162-6` | 0..1 |
+| Results | `30954-2` | 0..1 | Patient Story | `81338-6` | 0..1 |
+| Procedures | `47519-4` | 0..1 | Plan of Care | `18776-5` | 0..1 |
+| Medical Devices | `46264-8` | 0..1 | Social History | `29762-2` | 0..1 |
+| Advance Directives | `42348-3` | 0..1 | Vital Signs | `8716-3` | 0..1 |
+
+Nested subsections are collected too, each with its own code — a Results section
+carrying a Laboratory subsection yields a row for both.
+
+## Using the library
+
+```python
+import fhir4ds
+from fhir4ds.viewdef.ips_runner import create_ips_views
+
+con = fhir4ds.create_connection()          # or your own connection with the UDFs
+# ...load IPS documents into a table with a `resource` JSON column named `resources`...
+create_ips_views(con, source_table="resources")
+
+# One row per document, with the entry count of every section
+con.execute("SELECT * FROM ips.ips_document_summary").fetchdf()
+
+# One row per section entry, with the referenced resource projected
+con.execute("SELECT * FROM ips.ips_section_content").fetchdf()
+
+# Which required sections are populated, empty, or absent
+con.execute("SELECT * FROM ips.ips_missing_required").fetchdf()
+```
+
+`create_ips_views` materialises every view as `ips.<name>` (`ips.document`,
+`ips.section`, `ips.problem`, `ips.observation`, …) and the three queries as
+`ips.ips_document_summary`, `ips.ips_section_content` and `ips.ips_missing_required`.
+
+From the shell, the conformance suite runs the whole library against the official IPS
+example bundles:
+
+```bash
+python3 conformance/scripts/run_ips.py
+```
+
+## Two things that decide the shape of the output
+
+**A reference is a string, and `resolve()` does not work inside a ViewDefinition.** In
+this engine the FHIRPath `resolve()` is accepted but resolves nothing inside a view (the
+DuckDB UDF never sets the data root), so `section.entry.reference` cannot be traversed.
+The views therefore emit reference strings and resource keys, and the
+`ips_section_content` query joins them. Real documents use three forms, and the join
+matches all of them:
+
+| form | example | matched against |
+|---|---|---|
+| `urn:uuid:` | `urn:uuid:d5f7…` | `entry.fullUrl` |
+| relative | `Patient/66033` | `getResourceKey()` |
+| absolute | `https://…/Patient/66033` | suffix match on `fullUrl` |
+
+**A `urn:uuid` is unique only within its document.** Two documents in one corpus — and
+two of the official example bundles are variants of one summary — routinely reuse the
+same uuids. Every content view therefore carries `document_id`, and the join is scoped to
+it. Skip that and every per-document count silently doubles.
+
+## Four things that are not the same
+
+"How much allergy data does this summary have?" has four different answers, and
+conflating them is how a report says "no allergies" when the truth is "nobody looked":
+
+| outcome | how it appears | what it means |
+|---|---|---|
+| **no known allergies** | an `AllergyIntolerance` coded `716186003` (SNOMED) | asked and answered: the patient has none |
+| **section present, empty, with `emptyReason`** | a row in `ips.section` with `entry_count = 0` and `empty_reason` | asked, no information recorded, and the sender says why |
+| **section present, empty, no `emptyReason`** | `entry_count = 0`, `empty_reason` NULL | the sender did not say which of the two above it is |
+| **section absent** | no row at all | not included in this document |
+
+`ips_section_content` reports the first as `is_no_known = true`; it is **flagged, never
+filtered**, so a consumer decides whether to count it. `ips_missing_required` reports the
+other three for the required sections.
+
+## What the views do not decide
+
+Following the same doctrine as the OMOP library: **the views extract and the queries
+decide.** No ViewDefinition carries a vocabulary constant, a code-system URL or a clinical
+threshold — a test enforces it. That is why the "no known" concepts above are flagged in
+the query rather than in the views.
+
+## Scope and limitations
+
+* **Extraction, not validation.** A document can extract cleanly and still violate the
+  profiles. Producing or validating a conformant IPS document (narrative `text`, section
+  ordering, the required profiles) is a separate gate, and a green extraction must not be
+  read as "this document is valid".
+* **Document Bundles.** The views read `Bundle` rows. A corpus of loose resources is not
+  a summary: there is no Composition, so there are no sections.
+* **The corpus is the referee.** The tests run against the official HL7 example bundles
+  plus one synthesised document that covers what they omit (`MedicationRequest`,
+  `DiagnosticReport`, a nested subsection, a "no known" entry). If a real sender uses a
+  shape none of those produce, that is a bug worth reporting against the library.

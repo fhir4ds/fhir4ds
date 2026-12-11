@@ -61,6 +61,7 @@ SCRIPTS = [
     ("DQM bind-only (QI-Core 2025)", "conformance/scripts/run_dqm_bind.py", None, ("--suite", "qi-core-2025"), "FHIR4DS_BIND_CHECK"),
     ("DQM bind-only (US-Core 2025)", "conformance/scripts/run_dqm_bind.py", None, ("--suite", "us-core-2025"), "FHIR4DS_BIND_CHECK"),
     ("OMOP Mapping", "conformance/scripts/run_omop.py", "conformance/reports/omop_report.json", ()),
+    ("IPS Patient Summary", "conformance/scripts/run_ips.py", "conformance/reports/ips_report.json", ()),
 ]
 
 def suite_entry(entry):
