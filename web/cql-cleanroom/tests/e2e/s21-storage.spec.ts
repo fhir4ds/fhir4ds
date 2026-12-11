@@ -134,7 +134,10 @@ test("S21-1: connected — disk-file open writes NO workspace content to Indexed
   const record = Array.isArray(persisted) ? persisted[0] : persisted;
   expect((record?.libraries ?? []) as unknown[]).toEqual([]);
   // The file IS on disk (server fs proves the local-workspace store).
-  const fs = await (await fetch(`${BASE}/api/fs/list?path=cql`)).json();
+  // The workspace is written in the legacy layout (cql/) and the server migrates it in
+  // place at startup to the type layout (Library/, S22d-1; the old folder goes to _attic/),
+  // so the file is listed under Library.
+  const fs = await (await fetch(`${BASE}/api/fs/list?path=Library`)).json();
   expect(JSON.stringify(fs)).toContain("S21Lib.cql");
 });
 
@@ -174,6 +177,9 @@ test("S21-3: mode switch — no cross-contamination (connected writes stay on di
   await libPanel.locator(".nav-item", { hasText: "S21Lib" }).first().click({ timeout: 15000 });
   await expect(page.getByRole("tab", { name: /S21Lib/i })).toBeVisible({ timeout: 30000 });
   // The server fs list still shows the file (disk is the store).
-  const fs = await (await fetch(`${BASE}/api/fs/list?path=cql`)).json();
+  // The workspace is written in the legacy layout (cql/) and the server migrates it in
+  // place at startup to the type layout (Library/, S22d-1; the old folder goes to _attic/),
+  // so the file is listed under Library.
+  const fs = await (await fetch(`${BASE}/api/fs/list?path=Library`)).json();
   expect(JSON.stringify(fs)).toContain("S21Lib.cql");
 });
