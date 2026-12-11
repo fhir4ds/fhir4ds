@@ -1754,6 +1754,11 @@ conformant document. The views stay lenient (a real document that nests still ex
 `ips.structure` measures it (`all_section_count - section_count`) and `ips.ips_conformance`
 reports `NESTED_SECTION`. Any composer must emit flat sections.
 
+**A required section with no entries SHALL carry an emptyReason** (invariant `ips-comp-1`,
+Empty Sections & Missing Data): that finding is an ERROR. The IG's codes for it are `unavailable`
+or `not-asked`; `unkw` is not what the guidance names. To state absence explicitly, a resource
+coded SNOMED `1287211007` "No information available" is the IG's recommendation.
+
 **`ips.ips_conformance` is structural, and it is not profile validation.** It reports the
 rules the profiles state about the document's shape (envelope counts, the fixed `60591-5`
 type, `fullUrl` on every entry, section code/title/narrative, permitted entry resource types
@@ -1774,8 +1779,8 @@ and subtract in SQL. And `div` is a reserved word: write ``text.`div` ``.
 *with* an `emptyReason`, one that is empty *without* it, and a section that is absent
 (no row). Collapsing them turns "nobody looked" into "no allergies".
 
-**Views carry no vocabulary constants** — the section codes and the six "no known"
-concepts live in the query SQL, and `test_ips_views.py::test_no_view_carries_a_vocabulary_or_clinical_constant`
+**Views carry no vocabulary constants** — the section codes and the seven "no known / no information"
+concepts (including SNOMED 1287211007) live in the query SQL, and `test_ips_views.py::test_no_view_carries_a_vocabulary_or_clinical_constant`
 enforces it by walking every `path`/`forEach`/`repeat` expression (not the descriptions,
 which legitimately say "LOINC").
 

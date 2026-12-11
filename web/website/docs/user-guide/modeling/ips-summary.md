@@ -98,6 +98,7 @@ conflating them is how a report says "no allergies" when the truth is "nobody lo
 | outcome | how it appears | what it means |
 |---|---|---|
 | **no known allergies** | an `AllergyIntolerance` coded `716186003` (SNOMED) | asked and answered: the patient has none |
+| **no information** | an entry coded `1287211007` "No information available" (SNOMED) | the source has nothing to say; both are flagged `is_no_known` |
 | **section present, empty, with `emptyReason`** | a row in `ips.section` with `entry_count = 0` and `empty_reason` | asked, no information recorded, and the sender says why |
 | **section present, empty, no `emptyReason`** | `entry_count = 0`, `empty_reason` NULL | the sender did not say which of the two above it is |
 | **section lists entries that resolve to nothing** | a section row with `entry_count > 0`, but `resolved_entries = 0` | the section looks full and says nothing |
@@ -134,7 +135,7 @@ profiles state about the document's own shape:
 | `UNRECOGNISED_SECTION_CODE` | error | the code is one of the sixteen |
 | `ENTRY_TYPE_NOT_PERMITTED` | error | the section permits that resource type |
 | `REQUIRED_SECTION_ABSENT`, `_UNRESOLVED` | error | the three `1..1` sections |
-| `REQUIRED_SECTION_EMPTY_WITHOUT_REASON` | warning | empty and no `emptyReason` |
+| `REQUIRED_SECTION_EMPTY_WITHOUT_REASON` | error | empty and no `emptyReason` (a SHALL: invariant `ips-comp-1`) |
 
 **This is not profile validation.** It checks the document's shape. Whether a Condition
 satisfies the IPS Condition profile needs the reference validator.
