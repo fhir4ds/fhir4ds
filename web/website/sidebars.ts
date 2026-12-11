@@ -57,7 +57,14 @@ const sidebars: SidebarsConfig = {
         {
           type: 'category',
           label: 'Clinical Logic',
-          items: ['user-guide/analytics/cql'],
+          items: [
+            'user-guide/analytics/cql',
+            {
+              type: 'doc',
+              id: 'user-guide/analytics/cql-artifacts',
+              label: 'CQL Artifacts',
+            },
+          ],
         },
         {
           type: 'category',
