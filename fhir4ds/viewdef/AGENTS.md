@@ -1741,13 +1741,33 @@ corpus are variants that reuse every uuid. Every content view therefore carries
 `document_id` and the join is scoped to it — without that, per-document counts double
 (measured: 88 section-content rows instead of 70, every medication row twice).
 
-**The section model is sixteen, not six.** `Composition.section` is `3..*` with sixteen
-slices: Problems `11450-4`, Allergies `48765-2`, Medications `10160-0` are `1..1`;
-Immunizations `11369-6`, Results `30954-2`, Procedures `47519-4`, Devices `46264-8`,
-Advance Directives `42348-3`, Alerts `104605-1`, Functional Status `47420-5`, Past
-Problems `11348-0`, Pregnancy `10162-6`, Patient Story `81338-6`, Plan of Care `18776-5`,
-Social History `29762-2`, Vital Signs `8716-3` are `0..1`. Each section also requires
-`title` 1..1 and `text` 1..1 (narrative); `emptyReason` is how "no information" is said.
+**The section model is sixteen, not six, and sections DO NOT NEST.** `Composition.section`
+is `3..*` with sixteen slices, and `section.section` is `0..0` in every one of them (base FHIR
+allows subsections; IPS 2.0.1 closes them). Problems `11450-4`, Allergies `48765-2`,
+Medications `10160-0` are `1..1`; Immunizations `11369-6`, Results `30954-2`, Procedures
+`47519-4`, Devices `46264-8`, Advance Directives `42348-3`, Alerts `104605-1`, Functional
+Status `47420-5`, Past Problems `11348-0`, Pregnancy `10162-6`, Patient Story `81338-6`,
+Plan of Care `18776-5`, Social History `29762-2`, Vital Signs `8716-3` are `0..1`. Each
+section also requires `code`, `title` and `text` 1..1. An earlier fixture here carried a
+nested Results → Laboratory subsection and a test pinned its row: that fixture was not a
+conformant document. The views stay lenient (a real document that nests still extracts),
+`ips.structure` measures it (`all_section_count - section_count`) and `ips.ips_conformance`
+reports `NESTED_SECTION`. Any composer must emit flat sections.
+
+**`ips.ips_conformance` is structural, and it is not profile validation.** It reports the
+rules the profiles state about the document's shape (envelope counts, the fixed `60591-5`
+type, `fullUrl` on every entry, section code/title/narrative, permitted entry resource types
+per section, the three required sections). Whether a Condition satisfies the IPS Condition
+profile needs the reference validator. The shipped corpus must have ZERO findings (the
+conformance suite asserts it), so a new finding is either a bad document or a bad rule.
+
+**Bundle entry slicing is OPEN** (discriminators type and profile), with named slices for
+particular profiles. Any resource type may appear in a document Bundle; do not treat the
+list of slices as an allow-list.
+
+**No arithmetic inside a FHIRPath column.** `a.count() - b.count()` as one ViewDefinition
+column did not evaluate reliably (it read as negative on every document). Expose both counts
+and subtract in SQL. And `div` is a reserved word: write ``text.`div` ``.
 
 **Four outcomes that must stay distinct** (see the docs page): a "no known X" resource
 (flagged `is_no_known` in the query, never filtered), a section that is present and empty

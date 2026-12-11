@@ -19,10 +19,13 @@ write them.
 artifact. It exists because the official corpus does not exercise the resource
 kinds or shapes that a real document may carry: `MedicationRequest`,
 `MedicationAdministration`, `MedicationDispense`, `DiagnosticReport`,
-`ImmunizationRecommendation`, `ClinicalImpression`, `DeviceUseStatement`, `Flag`,
-a **nested** subsection (Results → Laboratory), and an IPS "No known allergy"
-entry (`716186003`), which is a statement that the patient has no allergies and
-must never be counted as one.
+`ImmunizationRecommendation`, `ClinicalImpression`, `DeviceUseStatement`, `Flag`, and an
+IPS "No known allergy" entry (`716186003`), which is a statement that the patient has no
+allergies and must never be counted as one.
+
+It is structurally conformant: `ips.ips_conformance` reports no findings for it, or for any
+of the official examples. (An earlier version carried a nested Results → Laboratory
+subsection. IPS does not permit nested sections, so it was flattened.)
 
 ## Loading
 

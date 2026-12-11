@@ -84,12 +84,17 @@
     },
     "section-view": {
       "name": "ips_section_view",
-      "rows": 45
+      "rows": 44
+    },
+    "structure-view": {
+      "name": "ips_structure_view",
+      "rows": 6
     }
   },
   "queries": {
     "ips_document_summary": 6,
     "ips_section_content": 70,
-    "ips_missing_required": 18
+    "ips_missing_required": 18,
+    "ips_conformance": 0
   }
 }

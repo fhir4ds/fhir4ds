@@ -79,7 +79,7 @@ def con():
 
 def test_every_view_is_a_valid_viewdefinition():
     """Each file parses and generates SQL-on-FHIR v2 SQL (the VD conformance path)."""
-    assert len(VIEW_FILES) == 21, f"expected 21 views, found {len(VIEW_FILES)}"
+    assert len(VIEW_FILES) == 22, f"expected 22 views, found {len(VIEW_FILES)}"
     for path in VIEW_FILES:
         view = json.loads(path.read_text())
         generated = SQLGenerator(source_table="resources").generate(
@@ -103,9 +103,8 @@ def test_all_sixteen_section_codes_are_recognised(con):
     assert set(SECTION_CODES) <= found, (
         f"not recognised: {set(SECTION_CODES) - found}"
     )
-    # A nested subsection carries its own code (26436-6 Laboratory on the
-    # synthesised document) and is expected to appear alongside them.
-    assert found - set(SECTION_CODES) == {"26436-6"}
+    # every section in the corpus carries one of the sixteen codes
+    assert found - set(SECTION_CODES) == set(), f"unexpected codes: {sorted(found - set(SECTION_CODES))}"
 
 
 def test_the_three_required_sections_are_present_in_every_document(con):
@@ -175,13 +174,103 @@ def test_absent_empty_empty_reason_and_no_known_are_four_different_things(con):
     assert [(code, flag) for code, flag in flagged] == [("716186003", True)]
 
 
-def test_nested_subsection_gets_its_own_row(con):
-    """Results -> Laboratory is a subsection; its entries belong to its own code."""
-    nested = con.execute(
-        "SELECT section_code, section_title, entry_count FROM ips.section "
-        "WHERE document_id = 'bundle-ips-synthetic-extended' AND section_code = '26436-6'"
+def test_the_corpus_has_no_nested_sections(con):
+    """IPS 2.0.1 closes section.section (0..0 in all sixteen slices).
+
+    An earlier fixture carried a nested Results -> Laboratory subsection and a
+    test pinned its row as correct. That fixture was not a conformant IPS
+    document; it has been flattened.
+    """
+    assert con.execute(
+        "SELECT count(*) FROM ips.structure WHERE all_section_count <> section_count"
+    ).fetchone()[0] == 0
+
+
+def test_a_nested_section_is_still_extracted_and_reported(con):
+    """A document that breaks the rule must not lose data - and must not pass either."""
+    inner = _section("11450-4", ["urn:uuid:c1"])
+    inner["title"] = "Laboratory"
+    bundle = _document(
+        "nested",
+        [_section("30954-2", [], **{"section": [inner]}),
+         _section("48765-2", []), _section("10160-0", [])],
+        [{"fullUrl": "urn:uuid:c1", "resource": {
+            "resourceType": "Condition", "id": "c1",
+            "code": {"coding": [{"system": "http://snomed.info/sct", "code": "38341003"}]}}}],
+    )
+    connection = _lone_connection(bundle)
+    # extracted: the nested section and its entry are rows
+    assert connection.execute(
+        "SELECT section_code FROM ips.section WHERE section_code = '11450-4'"
+    ).fetchall() == [("11450-4",)]
+    assert connection.execute(
+        "SELECT count(*) FROM ips.ips_section_content WHERE resource_key = 'Condition/c1'"
+    ).fetchone()[0] == 1
+    # reported
+    findings = connection.execute(
+        "SELECT finding, detail FROM ips.ips_conformance ORDER BY finding"
     ).fetchall()
-    assert nested == [("26436-6", "Laboratory", 1)]
+    assert ("NESTED_SECTION", "IPS does not permit nested sections; found 1") in findings, findings
+
+
+def test_structural_defects_are_each_reported():
+    """Every rule the IPS profiles state about the document's shape has a finding."""
+    good_condition = {"resourceType": "Condition", "id": "c1",
+                      "code": {"coding": [{"system": "http://snomed.info/sct", "code": "38341003"}]}}
+    allergy = {"resourceType": "AllergyIntolerance", "id": "a1",
+               "code": {"coding": [{"system": "http://snomed.info/sct", "code": "764146007"}]}}
+    untitled = _section("10160-0", [])
+    del untitled["title"]
+    bundle = _document(
+        "broken",
+        [
+            # an AllergyIntolerance where only Conditions are permitted
+            _section("11450-4", ["urn:uuid:a1"]),
+            _section("48765-2", []),
+            untitled,
+        ],
+        [
+            {"fullUrl": "urn:uuid:a1", "resource": allergy},
+            # no fullUrl on this entry
+            {"resource": good_condition},
+        ],
+    )
+    bundle["entry"][0]["resource"]["type"] = _loinc("12345-6")        # not the IPS document type
+    bundle["entry"].append(dict(bundle["entry"][0]))                  # a second Composition
+    connection = _lone_connection(bundle)
+    findings = {
+        row[0]: row[1] for row in connection.execute(
+            "SELECT finding, detail FROM ips.ips_conformance"
+        ).fetchall()
+    }
+    assert findings == {
+        "COMPOSITION_COUNT": "IPS requires exactly one Composition entry; found 2",
+        "COMPOSITION_TYPE": "Composition.type must be LOINC 60591-5; found 12345-6",
+        "ENTRY_WITHOUT_FULL_URL": "entries with no fullUrl: 1",
+        "SECTION_WITHOUT_TITLE": "sections with no title: 1",
+        "ENTRY_TYPE_NOT_PERMITTED": "AllergyIntolerance is not permitted in this section",
+        # and a warning, not an error: the allergies section is empty and says nothing about why
+        "REQUIRED_SECTION_EMPTY_WITHOUT_REASON": (
+            "present and empty, with no emptyReason: the sender did not say "
+            "whether there is none or none recorded"),
+    }, findings
+
+
+def test_the_shipped_corpus_has_no_structural_findings(con):
+    """The official examples, and our own synthesised document, are structurally conformant."""
+    assert con.execute("SELECT count(*) FROM ips.ips_conformance").fetchone()[0] == 0
+
+
+def test_header_and_section_elements_the_profile_constrains_are_exposed(con):
+    """title, text, author, attester and the care-provisioning event are must-support in IPS."""
+    columns = {row[0] for row in con.execute("DESCRIBE ips.section").fetchall()}
+    assert {"narrative", "author_count", "focus_reference", "mode", "ordered_by"} <= columns
+    columns = {row[0] for row in con.execute("DESCRIBE ips.document").fetchall()}
+    assert {"attester_modes", "confidentiality", "category", "event_period_start",
+            "event_period_end", "event_codes", "encounter_reference"} <= columns
+    assert con.execute(
+        "SELECT count(*) FROM ips.section WHERE narrative IS NULL"
+    ).fetchone()[0] == 0, "every section of the corpus carries narrative text"
 
 
 def test_a_document_without_a_required_section_is_reported(con):

@@ -24,11 +24,13 @@
     "problem-view": "Condition entries: the Problem List, History of Past Problems and the Condition arm of Functional Status.",
     "procedure-view": "Procedure entries: code, status and when it was performed.",
     "section-entry-view": "One row per section.entry reference: which section of which document cites which resource.",
-    "section-view": "One row per Composition section (nested subsections included), keyed by its LOINC section code."
+    "section-view": "One row per Composition section, keyed by its LOINC section code. IPS 2.0.1 does not permit nested sections; if a document has them anyway they are still extracted, and ips.ips_conformance reports them.",
+    "structure-view": "One row per Bundle: the structural facts the IPS 2.0.1 profiles state as rules. ips.ips_conformance turns them into findings. It measures; it does not judge."
   },
   "sql_queries": {
     "ips_document_summary": "document-summary",
     "ips_section_content": "section-content",
-    "ips_missing_required": "missing-required"
+    "ips_missing_required": "missing-required",
+    "ips_conformance": "conformance"
   }
 }

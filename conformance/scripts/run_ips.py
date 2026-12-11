@@ -190,31 +190,36 @@ def run_checks(con, document_count: int) -> dict:
 
     check("semantics", "'no known allergy' is flagged, not counted as an allergy", _no_known)
 
-    def _nested():
-        row = con.execute(
-            "SELECT section_code, entry_count FROM ips.section "
-            "WHERE document_id = 'bundle-ips-synthetic-extended' AND section_code = '26436-6'"
+    def _no_nested_sections():
+        """IPS 2.0.1 closes section.section (0..0 in all sixteen slices)."""
+        assert scalar(
+            "SELECT count(*) FROM ips.structure WHERE all_section_count <> section_count"
+        ) == 0, "the corpus holds a nested section"
+
+    check("semantics", "no document in the corpus has a nested section (IPS forbids them)",
+          _no_nested_sections)
+
+    def _no_structural_findings():
+        """Every rule the profiles state about the document's shape, over the whole corpus.
+
+        The official examples are the referee: if this fires, either a document is not
+        what the profile says or the finding is wrong. Either way it must be looked at.
+        """
+        rows = con.execute(
+            "SELECT document_id, finding, detail FROM ips.ips_conformance"
         ).fetchall()
-        assert row == [("26436-6", 1)], row
+        assert rows == [], rows
 
-    check("semantics", "a nested subsection gets its own row", _nested)
+    check("conformance", "the corpus has no structural conformance findings", _no_structural_findings)
 
-    def _uncoded_section_is_counted():
-        """A section with no code is present, and its entries are data (independent review)."""
-        uncoded = con.execute(
-            "SELECT count(*) FROM ips.section WHERE section_code IS NULL"
-        ).fetchone()[0]
-        # the official and synthesised corpora code every section, so this holds at 0 there;
-        # the pytest suite exercises the non-zero case with a purpose-built document.
-        assert uncoded == 0, f"unexpected uncoded sections in the corpus: {uncoded}"
-        columns = {row[0] for row in con.execute("DESCRIBE ips.ips_document_summary").fetchall()}
-        assert {"sections_uncoded", "entries_in_uncoded_sections"} <= columns, columns
-        assert "uncoded_sections" in {
-            row[0] for row in con.execute("DESCRIBE ips.ips_missing_required").fetchall()
-        }
+    def _structure_measures_the_envelope():
+        row = con.execute(
+            "SELECT composition_entries, patient_entries, entries_without_full_url, type_code "
+            "FROM ips.structure WHERE document_id = 'bundle-minimal'"
+        ).fetchone()
+        assert row == (1, 1, 0, "60591-5"), row
 
-    check("semantics", "an uncoded section is counted and flagged, never folded into 'absent'",
-          _uncoded_section_is_counted)
+    check("conformance", "the structure view measures the document envelope", _structure_measures_the_envelope)
 
     # ------------------------------------------------------------------ queries
     def _summary_shape():

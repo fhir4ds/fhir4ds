@@ -1,7 +1,7 @@
 {
   "name": "ips_section_view",
   "status": "active",
-  "description": "One row per Composition section (nested subsections included), keyed by its LOINC section code.",
+  "description": "One row per Composition section, keyed by its LOINC section code. IPS 2.0.1 does not permit nested sections; if a document has them anyway they are still extracted, and ips.ips_conformance reports them.",
   "resource": "Bundle",
   "select": [
     {
@@ -41,6 +41,10 @@
                   "path": "code.coding.display.first()"
                 },
                 {
+                  "name": "narrative",
+                  "path": "text.`div`"
+                },
+                {
                   "name": "empty_reason",
                   "path": "emptyReason.coding.code.first()"
                 },
@@ -52,6 +56,23 @@
                   "name": "entry_count",
                   "path": "entry.count()",
                   "type": "integer"
+                },
+                {
+                  "name": "author_count",
+                  "path": "author.count()",
+                  "type": "integer"
+                },
+                {
+                  "name": "focus_reference",
+                  "path": "focus.reference"
+                },
+                {
+                  "name": "mode",
+                  "path": "mode"
+                },
+                {
+                  "name": "ordered_by",
+                  "path": "orderedBy.coding.code.first()"
                 }
               ]
             }

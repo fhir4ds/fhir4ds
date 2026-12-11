@@ -1,0 +1,76 @@
+{
+  "name": "ips_structure_view",
+  "status": "active",
+  "resource": "Bundle",
+  "description": "One row per Bundle: the structural facts the IPS 2.0.1 profiles state as rules. ips.ips_conformance turns them into findings. It measures; it does not judge.",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        },
+        {
+          "name": "composition_entries",
+          "path": "entry.where(resource.resourceType = 'Composition').count()",
+          "type": "integer"
+        },
+        {
+          "name": "patient_entries",
+          "path": "entry.where(resource.resourceType = 'Patient').count()",
+          "type": "integer"
+        },
+        {
+          "name": "entries_without_full_url",
+          "path": "entry.where(fullUrl.empty()).count()",
+          "type": "integer"
+        },
+        {
+          "name": "resource_types",
+          "path": "entry.resource.resourceType",
+          "collection": true
+        }
+      ],
+      "select": [
+        {
+          "forEachOrNull": "entry.where(resource.resourceType = 'Composition')",
+          "column": [
+            {
+              "name": "composition_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "section_count",
+              "path": "resource.section.count()",
+              "type": "integer"
+            },
+            {
+              "name": "all_section_count",
+              "path": "(resource.section | resource.section.repeat(section)).count()",
+              "type": "integer"
+            },
+            {
+              "name": "uncoded_section_count",
+              "path": "resource.section.where(code.empty()).count()",
+              "type": "integer"
+            },
+            {
+              "name": "sections_without_title",
+              "path": "resource.section.where(title.empty()).count()",
+              "type": "integer"
+            },
+            {
+              "name": "sections_without_narrative",
+              "path": "resource.section.where(text.empty()).count()",
+              "type": "integer"
+            },
+            {
+              "name": "type_code",
+              "path": "resource.type.coding.code.first()"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

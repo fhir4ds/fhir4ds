@@ -35,8 +35,9 @@ quoted. Three are `1..1` (a conformant document must carry them) and thirteen ar
 | Medical Devices | `46264-8` | 0..1 | Social History | `29762-2` | 0..1 |
 | Advance Directives | `42348-3` | 0..1 | Vital Signs | `8716-3` | 0..1 |
 
-Nested subsections are collected too, each with its own code — a Results section
-carrying a Laboratory subsection yields a row for both.
+**Sections do not nest.** IPS closes `section.section` (`0..0` in all sixteen slices), unlike base
+FHIR. A document that nests anyway is still extracted, so no data is lost, and it is reported as a
+finding (below).
 
 ## Using the library
 
@@ -118,6 +119,29 @@ attributed to any IPS section, so nothing calls it "the problem list". It is sti
   non-zero `uncoded_sections` means no section *carries that code*, not that the document is empty.
 - `ips_section_content` keeps its entries, with a null `section_code`.
 
+## Checking a document against the profile's structure
+
+`ips.ips_conformance` holds one row per finding per document. It covers the rules the IPS
+profiles state about the document's own shape:
+
+| finding | severity | rule |
+|---|---|---|
+| `COMPOSITION_COUNT`, `PATIENT_ENTRY_COUNT` | error | exactly one Composition and one Patient entry |
+| `COMPOSITION_TYPE` | error | `type` is LOINC `60591-5` |
+| `ENTRY_WITHOUT_FULL_URL` | error | every entry has a `fullUrl` |
+| `NESTED_SECTION` | error | sections do not nest |
+| `SECTION_WITHOUT_CODE`, `_TITLE`, `_NARRATIVE` | error | each is `1..1` |
+| `UNRECOGNISED_SECTION_CODE` | error | the code is one of the sixteen |
+| `ENTRY_TYPE_NOT_PERMITTED` | error | the section permits that resource type |
+| `REQUIRED_SECTION_ABSENT`, `_UNRESOLVED` | error | the three `1..1` sections |
+| `REQUIRED_SECTION_EMPTY_WITHOUT_REASON` | warning | empty and no `emptyReason` |
+
+**This is not profile validation.** It checks the document's shape. Whether a Condition
+satisfies the IPS Condition profile needs the reference validator.
+
+`ips.structure` holds the measurements behind it (entry counts, sections missing a code, title or
+narrative, and so on), and is useful on its own.
+
 ## What the views do not decide
 
 Following the same doctrine as the OMOP library: **the views extract and the queries
@@ -137,6 +161,8 @@ the query rather than in the views.
   resources that are not in the Bundle produces `unresolved` rows (the reference is
   kept, the content columns are null) rather than an error; the report exists so that
   shape is visible. A document that carries the same entry twice is de-duplicated.
+* **Sections may not nest.** IPS closes `section.section`. Nested sections are extracted and
+  reported, not treated as a feature.
 * **The corpus is the referee.** The tests run against the official HL7 example bundles
   plus one synthesised document that covers what they omit (`MedicationRequest`,
   `DiagnosticReport`, a nested subsection, a "no known" entry). If a real sender uses a

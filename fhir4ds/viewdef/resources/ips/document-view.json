@@ -67,6 +67,10 @@
               "path": "resource.subject.getReferenceKey(Patient)"
             },
             {
+              "name": "confidentiality",
+              "path": "resource.confidentiality"
+            },
+            {
               "name": "custodian_reference",
               "path": "resource.custodian.reference"
             },
@@ -76,6 +80,11 @@
               "type": "integer"
             },
             {
+              "name": "attester_modes",
+              "path": "resource.attester.mode",
+              "collection": true
+            },
+            {
               "name": "attester_count",
               "path": "resource.attester.count()",
               "type": "integer"
@@ -83,6 +92,28 @@
             {
               "name": "has_narrative",
               "path": "resource.text.status"
+            },
+            {
+              "name": "category",
+              "path": "resource.category.coding.code",
+              "collection": true
+            },
+            {
+              "name": "event_period_start",
+              "path": "resource.event.period.start"
+            },
+            {
+              "name": "event_period_end",
+              "path": "resource.event.period.end"
+            },
+            {
+              "name": "event_codes",
+              "path": "resource.event.code.coding.code",
+              "collection": true
+            },
+            {
+              "name": "encounter_reference",
+              "path": "resource.encounter.reference"
             }
           ],
           "forEachOrNull": "entry.where(resource.resourceType = 'Composition')"
