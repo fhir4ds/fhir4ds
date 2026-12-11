@@ -150,7 +150,54 @@ decide.** No ViewDefinition carries a vocabulary constant, a code-system URL or 
 threshold — a test enforces it. That is why the "no known" concepts above are flagged in
 the query rather than in the views.
 
-## Scope and limitations
+## Composing a summary from loose resources
+
+The other direction: given a patient's ordinary resources, build an IPS document.
+
+```python
+import fhir4ds
+from fhir4ds.cql import FHIRDataLoader
+from fhir4ds.viewdef.ips_summary import compose, ips_valueset_cache
+
+con = fhir4ds.create_connection(valueset_cache=ips_valueset_cache())
+FHIRDataLoader(con).load_resources(patient_resources)      # the patient's resources
+summary = compose(con, timestamp="2026-12-11T00:00:00Z")[0] # an IPSSummary
+summary.bundle                                            # the document, as a dict
+```
+
+Three standard artifacts do the work, and none of it is Python logic:
+
+| step | artifact | decides |
+|---|---|---|
+| grouping | CQL, `resources/ips/summary/grouping.cql` | which resource belongs in which section |
+| period | SQL | the date window, for the sections that describe an event |
+| assembly | a SQLQuery Library, `summary/composer.json` | the document: header, sixteen flat sections, narrative, references |
+
+The document is **deterministic**: the same resources and the same `timestamp` give a
+byte-identical Bundle, because every `fullUrl` is derived from a hash. Every resource an entry
+cites travels inside the Bundle, so no reference dangles.
+
+**The IG gives no rule for what is relevant in a summary.** It says so, and leaves it to the
+server or practitioner. So the grouping rules are this project's defaults, and they are written
+to be changed one define at a time:
+
+| section | default rule |
+|---|---|
+| Problems / Past Problems | by `clinicalStatus`: active, recurrence, relapse are current; inactive, resolved, remission are past |
+| Allergies | everything not refuted or entered in error |
+| Medications | statements and requests that are not inactive, withdrawn, draft or erroneous |
+| Results, Vital Signs, Social History | the `Observation.category` the IPS profiles require, plus observations a report groups |
+| Pregnancy | the IG's pregnancy-status value set, and LOINC `11779-6` |
+
+Scored against the official example documents (stripped to loose resources and composed again):
+**31 of 34**, **9 of 9** and **3 of 3** entries land in the section the official summary put
+them in. The three that differ all need a value set the IG does not publish.
+
+**A period is our extension.** The IG's `$summary` takes no period. Ours defaults to 999 years,
+which is to say "everything", and bounds only the event-dated sections. It never removes a
+current problem, an allergy or a medication, and never removes a resource with no date.
+
+
 
 * **Extraction, not validation.** A document can extract cleanly and still violate the
   profiles. Producing or validating a conformant IPS document (narrative `text`, section

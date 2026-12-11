@@ -221,6 +221,76 @@ def run_checks(con, document_count: int) -> dict:
 
     check("conformance", "the structure view measures the document envelope", _structure_measures_the_envelope)
 
+    # ------------------------------------------------------- composition ($summary)
+    from fhir4ds.cql import FHIRDataLoader
+    from fhir4ds.viewdef.ips_summary import compose, ips_valueset_cache
+
+    official = [
+        json.loads(line)
+        for line in (IPS_DIR / "demo" / "resources.ndjson").read_text().splitlines()
+        if line.strip()
+    ]
+    # Floors are measured, and are a floor: a rule change that drops an official entry or moves
+    # it to another section fails here.
+    floors = {
+        "bundle-minimal": 3,
+        "bundle-no-info-required-sections": 2,
+        "IPS-examples-Bundle-01": 9,
+        "bundle-ips-all-sections": 31,
+        # This fixture's Patient has id "...-with-immunization" while every other resource
+        # refers to it by its fullUrl, urn:uuid:2b90dd2b... . Stripped to loose resources the
+        # Patient and its data land under two different patient keys, so nothing composes for
+        # it. That is a loss of the demotion, not a composer rule; it is kept visible at 0.
+        "IPS-examples-Bundle-with-immunization": 0,
+    }
+
+    def _official_sections(document):
+        keys = {e.get("fullUrl", ""): f"{e['resource']['resourceType']}/{e['resource']['id']}"
+                for e in document["entry"]}
+        return {s["code"]["coding"][0]["code"]: {keys.get(r["reference"], r["reference"])
+                for r in s.get("entry", [])}
+                for s in document["entry"][0]["resource"].get("section", [])}
+
+    def _compose(document):
+        connection = fhir4ds.create_connection(valueset_cache=ips_valueset_cache())
+        FHIRDataLoader(connection).load_resources([e["resource"] for e in document["entry"]])
+        return compose(connection, timestamp="2026-12-11T00:00:00Z")
+
+    for document in official:
+        name = document["id"]
+
+        def _agrees(document=document, name=name):
+            """Every entry the official summary lists is composed into the same section."""
+            source = fhir4ds.create_connection(valueset_cache=ips_valueset_cache())
+            FHIRDataLoader(source).load_resources([e["resource"] for e in document["entry"]])
+            summary = compose(source, timestamp="2026-12-11T00:00:00Z")[0]
+            keys = {e["fullUrl"]: f"{e['resource']['resourceType']}/{e['resource']['id']}"
+                    for e in summary.bundle["entry"]}
+            mine = {s["code"]["coding"][0]["code"]: {keys[r["reference"]] for r in s.get("entry") or []}
+                    for s in summary.composition["section"]}
+            official_sections = _official_sections(document)
+            same = sum(len(official_sections[c] & mine.get(c, set())) for c in official_sections)
+            assert same >= floors[name], f"{name}: {same} agree, floor is {floors[name]}"
+
+        check("composition", f"{name}: composed sections agree with the official document", _agrees)
+
+    def _all_composed_documents_are_structurally_conformant():
+        check_con = fhir4ds.create_connection(valueset_cache=ips_valueset_cache())
+        check_con.execute("CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON)")
+        for document in official:
+            for summary in _compose(document):
+                check_con.execute("INSERT INTO resources VALUES (?, 'Bundle', ?)",
+                                  [summary.bundle["id"], json.dumps(summary.bundle)])
+        from fhir4ds.viewdef.ips_runner import create_ips_views
+
+        create_ips_views(check_con)
+        assert check_con.execute("SELECT finding FROM ips.ips_conformance").fetchall() == []
+        assert check_con.execute(
+            "SELECT count(*) FROM ips.ips_section_content WHERE resource_key IS NULL"
+        ).fetchone()[0] == 0
+
+    check("composition", "every composed document has no structural finding", _all_composed_documents_are_structurally_conformant)
+
     # ------------------------------------------------------------------ queries
     def _summary_shape():
         assert scalar("SELECT count(*) FROM ips.ips_document_summary") == document_count

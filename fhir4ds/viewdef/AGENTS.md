@@ -1789,3 +1789,41 @@ which legitimately say "LOINC").
 (`ips.ips_document_summary`). Query SQL must therefore reference `ips.problem`, not
 `ips.ips_problem_view`.
 
+## IPS composition, `$summary` (2026-12-11) — what the next person must not re-learn
+
+`fhir4ds/viewdef/ips_summary.py::compose(con, ...)` builds an IPS document from a patient's
+resources in `resources` (the `FHIRDataLoader` table, which carries `patient_ref`). CQL decides
+section membership (`resources/ips/summary/grouping.cql`), a SQLQuery Library assembles the
+document (`summary/composer.json`), and `ips.ips_conformance` read back through the views is
+the acceptance test: a composed document has ZERO findings.
+
+**A define without `return` keeps `patient_id`**; a define with `return Tuple {...}` selects the
+value alone and loses it (the single-column value-projection invariant), and two patients with
+identical content collapse into one row. Compose from whole-row defines.
+
+**Bind parameters by walking the SQL left to right** (`ips_summary._bind`). DuckDB binds `?`
+positionally; grouping values by parameter name silently filtered every event-dated section by
+an empty date window (14 placeholders, values in the wrong order, no error). And never name a
+parameter in a SQL comment: DuckDB counts `$name` there as a parameter and ignores a `?` there.
+
+**`ORDER BY` inside an aggregate is not honoured under `GROUP BY`.** Arrays in the composer are
+ordered by sorting strings that carry a sort key in front (CHR(1) marks where the key ends).
+Two runs of the same input differing is the symptom.
+
+**The translator lowers `define "X": "A" union "B"` to invalid SQL** (`SELECT (SELECT ...) UNION
+(SELECT ...)`: the stray leading SELECT makes the first side a scalar subquery). Write one
+query instead. `exists (list alias where ...)` and `X.status <> '...'` DO translate correctly,
+through precomputed retrieve columns - do not "fix" them.
+
+**Sections do not nest and the composer never nests them.** A section with no entries is
+omitted when optional and carries `emptyReason: unavailable` when required (ips-comp-1).
+
+**The official fixtures are the referee, with one trap.** `IPS-examples-Bundle-with-immunization`
+has a Patient whose `id` differs from the `urn:uuid` every other resource cites. Stripped to
+loose resources, the loader attributes the Patient under one key and its data under another, so
+nothing composes for it: its agreement floor is 0 by design, not by neglect.
+
+**The three known disagreements** with `bundle-ips-all-sections` all need an unpublished value
+set: a prenatal screening Observation under Pregnancy, a Condition under Functional Status, and
+the Patient Story (narrative-only here). See `fhir4ds-private`, "IPS terminology brief".
+
