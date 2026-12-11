@@ -22,6 +22,9 @@ The `cql` module is the "brain" of the FHIR4DS toolkit. It handles the complexit
 -   **Accuracy**: passes 2,226 of 2,230 official CQL conformance cells. The four remaining cells await upstream fixture corrections (cql-tests PRs #183 and #184) and are tracked by the conformance gate rather than hidden — not value mismatches the engine gets wrong (see the [release notes](/docs/getting-started/releases/)).
 -   **Speed**: Leveraging columnar execution provides a **~83× median execution speedup** over traditional sequential engines on shared successful benchmark measures (2025 QI-Core suite, DuckDB 2.0.0).
 -   **Transparency**: The resulting SQL is fully inspectable, allowing for auditability and debugging.
+-   **Portable**: measures that `include` other libraries can be resolved from
+    FHIR packages, pinned by content hash and replayed offline — see
+    [Distributing CQL Artifacts](/docs/user-guide/analytics/cql-artifacts/).
 
 ---
 

@@ -117,6 +117,12 @@ jobs:
           python -m pytest
           fhir4ds/dqm/tests/integration/test_strict_scalar_subqueries_fhir4_48.py
 
+      # FHIR4-139: the CQL artifact distribution layer (FDD §8 makes this its own gate).
+      # It is pure-Python with no DuckDB dependency, every fixture is synthesised in tmp_path
+      # and no test touches the network, so the whole directory is cheap and belongs in PR CI.
+      - name: CQL artifact distribution (FHIR4-139)
+        run: python -m pytest fhir4ds/cql/artifacts fhir4ds/cql/tests/unit/test_artifacts_import_isolation.py -q
+
       # The WASM parity gates live in fhir4ds/operations/tests (Step 0 + Tier A here; Tier B
       # and Tier C need the real engine and run in the cleanroom job), so the whole directory
       # runs. The optional serve extra is installed above because the public API surface
