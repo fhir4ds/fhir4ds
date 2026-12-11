@@ -25,6 +25,51 @@ def _translate(cql: str) -> tuple[str, CQLToSQLTranslator]:
     return sql, translator
 
 
+def test_relationship_reuses_interval_starts_for_each_patient_pair() -> None:
+    sql, _ = _translate(
+        """library Test version '1.0.0'
+using FHIR version '4.0.1'
+parameter Window Interval<Date> default Interval[@2025-01-01, @2025-12-31]
+context Patient
+
+define fluent function Span(O FHIR.Observation):
+  Interval[date from O.issued, date from O.issued]
+
+define A: exists (
+  [Observation] L with [Observation] R such that
+    L.status = 'amended'
+    or (L.status = 'final'
+      and date from start of L.Span() !~ date from start of R.Span()
+      and start of L.Span() during Window
+      and start of R.Span() during Window)
+)
+"""
+    )
+    assert "lambda _relationship_values:" in sql
+    with create_connection() as con:
+        con.execute("CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON, patient_ref VARCHAR)")
+        rows = []
+        for patient, observations in (
+            ("paired", [("final", "2025-01-15"), ("final", "2025-02-15")]),
+            ("same-day", [("final", "2025-01-15"), ("final", "2025-01-15")]),
+            ("outside", [("final", "2025-01-15"), ("final", "2026-01-15")]),
+            ("alternative", [("amended", None)]),
+            ("isolated", [("final", "2025-01-15")]),
+        ):
+            rows.append((patient, "Patient", json.dumps({"resourceType": "Patient", "id": patient}), patient))
+            for i, (status, day) in enumerate(observations):
+                identifier = f"{patient}-{i}"
+                observation = {"resourceType": "Observation", "id": identifier, "status": status}
+                if day is not None:
+                    observation["issued"] = f"{day}T12:00:00Z"
+                rows.append((identifier, "Observation", json.dumps(observation), patient))
+        con.executemany("INSERT INTO resources VALUES (?, ?, ?::JSON, ?)", rows)
+        assert sorted(con.execute(sql).fetchall()) == [
+            ("alternative", True), ("isolated", False), ("outside", False),
+            ("paired", True), ("same-day", False),
+        ]
+
+
 def test_promoted_function_cte_can_depend_on_another_definition() -> None:
     """A promoted function CTE may be emitted after the definition it reads."""
     sql, translator = _translate(

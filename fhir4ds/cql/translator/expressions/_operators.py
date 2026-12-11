@@ -12155,6 +12155,9 @@ class OperatorsMixin:
 
     def _translate_unary_expression(self, expr: UnaryExpression, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL unary expression to SQL."""
+        relationship_bounds = getattr(self, "_relationship_bound_starts", None)
+        if relationship_bounds and id(expr) in relationship_bounds:
+            return relationship_bounds[id(expr)]
         operator = expr.operator.lower() if isinstance(expr.operator, str) else expr.operator
         # FHIR4-105: a reference to a define whose navigation holds at most one element
         # is that navigation.

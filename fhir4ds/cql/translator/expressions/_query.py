@@ -344,6 +344,54 @@ _LIST_SORT_ID = "__sid"
 _LIST_PROJ = "__fhir4ds_proj"
 
 
+def _relationship_start_key(node, aliases):
+    """Identify the start of an argument-free fluent call on a relationship row."""
+    if isinstance(node, UnaryExpression) and node.operator == "start of":
+        call = node.operand
+        if (
+            isinstance(call, MethodInvocation) and not call.arguments
+            and isinstance(call.source, Identifier) and call.source.name in aliases
+        ):
+            return call.source.name, call.method
+    return None
+
+
+def _relationship_start_comparison(node, aliases):
+    """Find a comparison that already evaluates both projected bounds."""
+    if not isinstance(node, BinaryExpression) or node.operator not in ("~", "!~"):
+        return None
+    bounds = []
+    for argument in (node.left, node.right):
+        if (
+            not isinstance(argument, FunctionRef) or argument.name.lower() != "date"
+            or len(argument.arguments) != 1
+        ):
+            return None
+        bound = argument.arguments[0]
+        if _relationship_start_key(bound, aliases) is None:
+            return None
+        bounds.append(bound)
+    return bounds
+
+
+def _closed_relationship_lambda(body, parameter):
+    """Check that a lambda body has no table captures or subqueries."""
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(node)
+        elif isinstance(node, (SQLRaw, SQLQualifiedIdentifier, SQLSelect, SQLSubquery, SQLExists)):
+            return False
+        elif isinstance(node, SQLIdentifier) and node.name != parameter:
+            return False
+        elif isinstance(node, SQLLiteral) and node.raw_sql is not None:
+            return False
+        elif isinstance(node, SQLExpression):
+            pending.extend(vars(node).values())
+    return True
+
+
 def _sort_key_of_tuple_projection(select, name):
     """The SQL expression behind tuple element *name* in a ``return { ... }`` projection.
 
@@ -3079,6 +3127,99 @@ class QueryMixin:
         if _is_list:
             lookup.result_type = "List<Any>"
         return lookup
+
+    def _translate_relationship_condition(self, condition, aliases):
+        if condition is None:
+            return SQLLiteral(True)
+        if not self.context.audit_mode:
+            bound = self._bind_relationship_comparison(condition, aliases)
+            if bound is not None:
+                return bound
+        return self.translate(condition, usage=ExprUsage.BOOLEAN)
+
+    def _bind_relationship_comparison(self, condition, aliases):
+        """Reuse repeated interval starts inside the conjunction that tests them."""
+        if not isinstance(condition, BinaryExpression):
+            return None
+        if condition.operator == "or":
+            left = self._bind_relationship_comparison(condition.left, aliases)
+            right = self._bind_relationship_comparison(condition.right, aliases)
+            if left is None and right is None:
+                return None
+            self._validate_boolean_operand(condition.left, "or")
+            self._validate_boolean_operand(condition.right, "or")
+            return SQLBinaryOp(
+                "OR",
+                left if left is not None else self.translate(condition.left, usage=ExprUsage.BOOLEAN),
+                right if right is not None else self.translate(condition.right, usage=ExprUsage.BOOLEAN),
+            )
+
+        comparison = condition
+        checks = []
+        while isinstance(comparison, BinaryExpression) and comparison.operator == "and":
+            check = comparison.right
+            if (
+                not isinstance(check, BinaryExpression) or check.operator != "during"
+                or _relationship_start_key(check.left, aliases) is None
+                or not isinstance(check.right, Identifier)
+            ):
+                break
+            symbol = self.context.lookup_symbol(check.right.name)
+            if symbol is None or symbol.symbol_type != "parameter":
+                break
+            checks.append(check)
+            comparison = comparison.left
+        if not checks:
+            return None
+
+        prefix = None
+        if isinstance(comparison, BinaryExpression) and comparison.operator == "and":
+            prefix = comparison.left
+            comparison = comparison.right
+        bounds = _relationship_start_comparison(comparison, aliases)
+        if bounds is None:
+            return None
+        by_key = {_relationship_start_key(bound, aliases): bound for bound in bounds}
+        if len(by_key) != len(bounds) or any(
+            _relationship_start_key(check.left, aliases) not in by_key for check in checks
+        ):
+            return None
+
+        parameter = "_relationship_values"
+        positions = {key: i for i, key in enumerate(by_key, start=1)}
+        uses = [*bounds, *(check.left for check in checks)]
+        references = {
+            id(bound): SQLFunctionCall("struct_extract", [
+                SQLIdentifier(parameter),
+                SQLLiteral(positions[_relationship_start_key(bound, aliases)]),
+            ])
+            for bound in uses
+        }
+        suffix = comparison
+        for check in reversed(checks):
+            suffix = BinaryExpression(operator="and", left=suffix, right=check)
+        original = getattr(self, "_relationship_bound_starts", None)
+        self._relationship_bound_starts = references
+        try:
+            body = self.translate(suffix, usage=ExprUsage.BOOLEAN)
+        finally:
+            self._relationship_bound_starts = original
+        if not _closed_relationship_lambda(body, parameter):
+            return None
+
+        row = SQLFunctionCall("row", [
+            self.translate(bound, usage=ExprUsage.SCALAR) for bound in bounds
+        ])
+        binding = SQLFunctionCall("list_extract", [
+            SQLFunctionCall("list_transform", [
+                SQLFunctionCall("list_value", [row]), SQLLambda(parameter, body),
+            ]),
+            SQLLiteral(1),
+        ])
+        if prefix is None:
+            return binding
+        self._validate_boolean_operand(prefix, "and")
+        return SQLBinaryOp("AND", self.translate(prefix, usage=ExprUsage.BOOLEAN), binding)
 
     def _process_let_clauses(self, let_clauses: list, node=None) -> None:
         """Translate let clauses and register them in context.let_variables.
@@ -7791,7 +7932,9 @@ class QueryMixin:
                     old_resource_alias = self.context.resource_alias
                     self.context.resource_alias = wc_alias
                     try:
-                        condition_sql = self.translate(such_that, usage=ExprUsage.BOOLEAN) if such_that else SQLLiteral(value=True)
+                        condition_sql = self._translate_relationship_condition(
+                            such_that, {alias, wc_alias}
+                        )
                     finally:
                         self.context.resource_alias = old_resource_alias
 
