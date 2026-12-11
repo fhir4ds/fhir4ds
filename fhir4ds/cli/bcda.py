@@ -115,13 +115,13 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _sync(args: argparse.Namespace, credentials, fhir4ds) -> int:
-    import duckdb
-
     from fhir4ds.sources.bcda import BCDASource
 
     resource_types = tuple(t.strip() for t in args.resource_types.split(",")) if args.resource_types else None
-    con = duckdb.connect(args.db) if args.db else duckdb.connect()
-    fhir4ds.register(con)
+    # The public factory, not a bare duckdb.connect(): it enables the native
+    # C++ extensions (a bare connection silently falls back to Python UDFs and
+    # logs two warnings about it) and registers the UDFs the resources view needs.
+    con = fhir4ds.create_connection(args.db) if args.db else fhir4ds.create_connection()
 
     source = BCDASource(
         credentials=credentials,
@@ -150,7 +150,7 @@ def _sync(args: argparse.Namespace, credentials, fhir4ds) -> int:
         "files": list(report.files),
         "error_report": (
             {
-                "files": list(report.error_report.files),
+                "files": [_file_label(url) for url in report.error_report.files],
                 "issue_counts": {f"{s}/{c}": n for (s, c), n in report.error_report.issue_counts.items()},
             }
             if report.error_report and not report.error_report.is_empty
@@ -160,6 +160,18 @@ def _sync(args: argparse.Namespace, credentials, fhir4ds) -> int:
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return 0
+
+
+def _file_label(url: str) -> str:
+    """A file's name, without the job id in its path.
+
+    The manifest's URLs are ``/data/<job id>/<file>``. A report is something
+    people paste into tickets and commit, and a job id is all that is needed to
+    poll the job or re-download its files while they are valid — so the report
+    carries the file name, which is what identifies an error file, and not the
+    id-bearing URL.
+    """
+    return url.rstrip("/").rsplit("/", 1)[-1]
 
 
 def _list_jobs(args: argparse.Namespace) -> int:

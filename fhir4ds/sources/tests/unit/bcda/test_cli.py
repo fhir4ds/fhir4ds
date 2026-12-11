@@ -111,3 +111,71 @@ def test_cancel_and_jobs(monkeypatch, capsys):
         assert main(["bcda", "jobs"]) == 0
     assert server.state.delete_requests == 1
     assert '"job_id": "9"' in capsys.readouterr().out
+
+
+def test_the_json_report_names_error_files_without_the_job_bearing_url(monkeypatch, capsys, tmp_path):
+    """A report gets pasted into tickets and committed. A manifest URL carries
+    the job id (``/data/<job id>/<file>``), and a job id is enough to poll the
+    job and re-download its files while they are valid — so the report keeps the
+    file NAME, which is what identifies an error file, and drops the id."""
+    from ._stub import NOT_FOUND_ERROR_LINES
+
+    report = tmp_path / "report.json"
+    with BCDAStubServer(StubScript(error_files=[NOT_FOUND_ERROR_LINES])) as server:
+        _stub_environment(monkeypatch, server.base)
+        assert main(["bcda", "sync", "--on-partial-error", "warn", "--json", str(report)]) == 0
+        job_id = server.state.job_id
+    text = report.read_text()
+    payload = json.loads(text)
+    assert payload["error_report"]["files"] == ["error-0.ndjson"]
+    assert f"/data/{job_id}/" not in text, "no id-bearing download URL in the report"
+    # the job id itself is still reported where it is useful: as the job's identity
+    assert payload["job_id"] == job_id
+
+
+def test_sync_uses_the_public_connection_so_the_native_engines_load(tmp_path):
+    """A bare duckdb.connect() silently runs on Python UDFs and logs warnings.
+
+    The live CLI run showed four "Falling back to Python UDFs" warnings because
+    sync opened its own connection. It must ask ``fhir4ds.create_connection``,
+    which enables the native C++ extensions — the same path every other
+    entry point uses.
+    """
+    import fhir4ds.cli.bcda as cli
+
+    opened: list = []
+
+    def recording_factory(database=None, **kwargs):
+        opened.append((database, kwargs))
+        raise _Stop()
+
+    class _Stop(Exception):
+        pass
+
+    # everything after the connection is irrelevant; stop as soon as it is opened
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr("fhir4ds.sources.bcda.source.BCDASource.__init__", lambda self, **kw: None)
+    try:
+        cli._sync(
+            _args(tmp_path),
+            BCDACredentials(client_id="id", client_secret=CLIENT_SECRET),
+            type("Fhir4ds", (), {"create_connection": staticmethod(recording_factory)}),
+        )
+    except _Stop:
+        pass
+    finally:
+        monkey.undo()
+    assert opened == [(None, {})], "the connection came from fhir4ds.create_connection()"
+
+
+def _args(tmp_path):
+    import argparse
+
+    return argparse.Namespace(
+        bcda_command="sync", environment="sandbox", resource_types=None, since=None,
+        resume=None, on_partial_error="raise", out=None, table="bcda_resources",
+        db=None, json_out=str(tmp_path / "r.json"), max_workers=4,
+    )
+
+
+from fhir4ds.sources.bcda.types import BCDACredentials  # noqa: E402
