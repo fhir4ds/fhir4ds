@@ -10694,3 +10694,11 @@ interval sort projection. Nested queries and lambda bodies keep their own
 scope. CMS136 exercises the nine medication folds, and
 `test_sorted_tuple_fold_projection.py` pins both reached and skipped
 singleton errors.
+
+### Singleton cardinality for list values
+
+The list-value lowering emits one cardinality comparison for overflow and
+uses `LIST_EXTRACT(list, 1)` for the ordinary result. DuckDB returns NULL
+for null or empty lists and preserves the element type. The error stays
+inside the original expression's conditions. Query-produced row sets keep
+their separate patient-correlated path.

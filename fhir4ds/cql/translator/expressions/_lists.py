@@ -3488,34 +3488,20 @@ class ListsMixin:
         0 elements -> null, 1 element -> the element, >1 -> run-time error.
         See CQL-19 HISTORIAN QA-002.
         """
+        # LIST_EXTRACT returns NULL for null or empty lists and preserves the
+        # element type. Only the overflow branch needs a cardinality check.
         length_expr = SQLFunctionCall(name="array_length", args=[source, SQLLiteral(value=1)])
         return SQLCase(
             when_clauses=[
                 (
-                    SQLUnaryOp(operator="IS NULL", operand=source, prefix=False),
-                    SQLNull(),
-                ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=0),
+                    SQLBinaryOp(operator=">", left=length_expr, right=SQLLiteral(value=1)),
+                    SQLFunctionCall(
+                        name="error",
+                        args=[SQLLiteral("SingletonFrom: Expected a list with at most one element")],
                     ),
-                    SQLNull(),
                 ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=1),
-                    ),
-                    SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=1)]),
-                )
             ],
-            else_clause=SQLFunctionCall(
-                name="error",
-                args=[SQLLiteral("SingletonFrom: Expected a list with at most one element")],
-            ),
+            else_clause=SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=1)]),
         )
 
     def _apply_singleton_from(self, source: SQLExpression) -> SQLExpression:
@@ -3622,39 +3608,7 @@ class ListsMixin:
                 )
             return self._apply_singleton_from(promoted)
 
-        # For array/list expressions, use cardinality check with array_length.
-        # CQL §20.30: singleton from raises a runtime error if >1 elements.
-        # Keep the valid singleton path type-preserving by extracting directly
-        # instead of routing every value through the VARCHAR-returning public UDF.
-        length_expr = SQLFunctionCall(name="array_length", args=[source, SQLLiteral(value=1)])
-        return SQLCase(
-            when_clauses=[
-                (
-                    SQLUnaryOp(operator="IS NULL", operand=source, prefix=False),
-                    SQLNull(),
-                ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=0),
-                    ),
-                    SQLNull(),
-                ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=1),
-                    ),
-                    SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=1)]),
-                )
-            ],
-            else_clause=SQLFunctionCall(
-                name="error",
-                args=[SQLLiteral("SingletonFrom: Expected a list with at most one element")],
-            ),
-        )
+        return self._apply_singleton_from_list_value(source)
 
     def _translate_singleton_expression(self, node: SingletonExpression, boolean_context: bool = False) -> SQLExpression:
         """Get single element: list_extract(arr, 1) or scalar subquery with LIMIT 1.
