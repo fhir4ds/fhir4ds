@@ -89,9 +89,9 @@ two of the official example bundles are variants of one summary — routinely re
 same uuids. Every content view therefore carries `document_id`, and the join is scoped to
 it. Skip that and every per-document count silently doubles.
 
-## Four things that are not the same
+## Five things that are not the same
 
-"How much allergy data does this summary have?" has four different answers, and
+"How much allergy data does this summary have?" has five different answers, and
 conflating them is how a report says "no allergies" when the truth is "nobody looked":
 
 | outcome | how it appears | what it means |
@@ -99,11 +99,13 @@ conflating them is how a report says "no allergies" when the truth is "nobody lo
 | **no known allergies** | an `AllergyIntolerance` coded `716186003` (SNOMED) | asked and answered: the patient has none |
 | **section present, empty, with `emptyReason`** | a row in `ips.section` with `entry_count = 0` and `empty_reason` | asked, no information recorded, and the sender says why |
 | **section present, empty, no `emptyReason`** | `entry_count = 0`, `empty_reason` NULL | the sender did not say which of the two above it is |
+| **section lists entries that resolve to nothing** | a section row with `entry_count > 0`, but `resolved_entries = 0` | the section looks full and says nothing |
 | **section absent** | no row at all | not included in this document |
 
 `ips_section_content` reports the first as `is_no_known = true`; it is **flagged, never
 filtered**, so a consumer decides whether to count it. `ips_missing_required` reports the
-other three for the required sections.
+other four for the required sections, as `populated`, `unresolved`, `empty`,
+`empty-silent` or `absent`.
 
 ## What the views do not decide
 
@@ -120,6 +122,10 @@ the query rather than in the views.
   read as "this document is valid".
 * **Document Bundles.** The views read `Bundle` rows. A corpus of loose resources is not
   a summary: there is no Composition, so there are no sections.
+* **References are matched by string.** A document whose section entries cite
+  resources that are not in the Bundle produces `unresolved` rows (the reference is
+  kept, the content columns are null) rather than an error; the report exists so that
+  shape is visible. A document that carries the same entry twice is de-duplicated.
 * **The corpus is the referee.** The tests run against the official HL7 example bundles
   plus one synthesised document that covers what they omit (`MedicationRequest`,
   `DiagnosticReport`, a nested subsection, a "no known" entry). If a real sender uses a
