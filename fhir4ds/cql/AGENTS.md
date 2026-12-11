@@ -10716,3 +10716,11 @@ The retrieve optimizer's initial map uses the last declaration of each
 alias in traversal order. Reverse that order for discovery so the first
 binding found is definitive and shared AST nodes can be visited once.
 The subsequent SELECT-level mappings still handle local visibility.
+
+### Sharing expression copies during fold marker substitution
+
+The fold marker pass still walks every kind of SQL node and preserves marker
+registration order. Scope the copy cache to one input tree. Share copied
+subtrees that contain no SELECT, and copy each SELECT occurrence along with
+its ancestors because patient correlation can edit one occurrence later.
+The copied tree must preserve all clauses and leave the input tree intact.
