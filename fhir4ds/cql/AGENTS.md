@@ -10541,3 +10541,10 @@ Only scan a derived SELECT's scope for replacements when its alias appears
 on a potentially precomputed column. Include interval `_start` and `_end`
 references. Cache structural candidates for one repair pass, and keep
 shadowing and the actual rewrite in the existing scope-aware walker.
+
+### Alias discovery over shared SQL expressions
+
+The retrieve optimizer's initial map uses the last declaration of each
+alias in traversal order. Reverse that order for discovery so the first
+binding found is definitive and shared AST nodes can be visited once.
+The subsequent SELECT-level mappings still handle local visibility.
