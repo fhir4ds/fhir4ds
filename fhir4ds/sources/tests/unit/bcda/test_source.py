@@ -241,26 +241,27 @@ def test_there_is_no_ignore_policy():
 
 def test_an_error_file_that_cannot_be_read_raises_under_both_policies():
     """An unreadable error report is never a green light (design D-004)."""
+    from fhir4ds.sources.bcda.errors import BCDATransportError
+
     script = StubScript(error_files=[NOT_FOUND_ERROR_LINES])
-    with BCDAStubServer(script) as server, BCDAStubServer() as other:
+    with BCDAStubServer(script) as server:
         con = duckdb.connect()
         source = _source(server, on_partial_error="warn")
-        # repoint the error URL at a server that 404s for it
-        manifest_urls = []
-
+        # repoint the error URL at a path the server 404s. It must stay on the
+        # API host: an off-host URL is refused earlier, by the token guard, and
+        # this test is about an unreadable error report, not about that guard.
         original = source.client.fetch_error_report
 
         def sabotaged(manifest):
             from dataclasses import replace
 
-            manifest_urls.append(manifest)
             broken = replace(
-                manifest, error=({"type": "OperationOutcome", "url": f"{other.base}/nope"},)
+                manifest, error=({"type": "OperationOutcome", "url": f"{server.base}/nope"},)
             )
             return original(broken)
 
         object.__setattr__(source.client, "fetch_error_report", sabotaged)
-        with pytest.raises(Exception, match="could not be fetched"):
+        with pytest.raises(BCDATransportError, match="could not be fetched"):
             source.sync(con)
 
 
@@ -425,3 +426,86 @@ def test_an_already_loose_keep_directory_is_tightened(tmp_path):
         source.sync(con)
 
     assert stat.S_IMODE(keep.stat().st_mode) == 0o700, "the directory was tightened before PHI landed"
+
+
+# ---------------------------------------------------------------------------
+# review R-138-05 (independent review, HIGH): the export is ONE unit
+# ---------------------------------------------------------------------------
+
+
+def _rows(con) -> int:
+    return con.execute("SELECT count(*) FROM bcda_resources").fetchone()[0]
+
+
+def test_a_failing_file_rolls_back_the_whole_export():
+    """A multi-file export that fails on its LAST file must land nothing.
+
+    ``strict=True`` is all-or-nothing per FILE, which is not enough: one resource
+    type routinely spans several files, and the patients/Coverage precede the
+    claims. Before the batch transaction, the earlier files stayed committed, so
+    a measure scored a population that was missing part of its claims - plausible
+    and wrong, the worst failure class here.
+    """
+    script = StubScript(
+        outputs={
+            "Patient": [PATIENT_LINES],
+            "Coverage": [COVERAGE_LINES],
+            # the last file is truncated mid-JSON, as a corrupt download would be
+            "ExplanationOfBenefit": [EOB_LINES[:1], ['{"resourceType": "Explanat']],
+        }
+    )
+    with BCDAStubServer(script) as server:
+        con = duckdb.connect()
+        source = _source(server)
+        with pytest.raises(ValueError):
+            source.sync(con)
+    assert _rows(con) == 0, "a failed batch must not leave the earlier files loaded"
+
+
+def test_a_failed_batch_keeps_the_rows_that_were_already_there():
+    """Rollback restores the table's PREVIOUS contents, it does not empty it."""
+    good = StubScript()
+    broken = StubScript(
+        outputs={"ExplanationOfBenefit": [EOB_LINES[:1], ["not json at all"]]}
+    )
+    con = duckdb.connect()
+    with BCDAStubServer(good) as server:
+        _source(server).sync(con)
+    before = _rows(con)
+    assert before > 0
+
+    with BCDAStubServer(broken) as server:
+        with pytest.raises(ValueError):
+            _source(server).sync(con)
+    assert _rows(con) == before, "the failed batch neither added nor removed rows"
+
+
+def test_a_batch_can_join_a_transaction_the_caller_owns():
+    """DuckDB has no nested transactions, so ownership is passed in, not probed.
+
+    A FAILED ``BEGIN`` does not merely return an error - it ABORTS the caller's
+    transaction (measured), so ``transaction=False`` is the explicit way to land
+    an export inside someone else's unit of work.
+    """
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server)
+        con.execute("BEGIN TRANSACTION")
+        source.sync(con, transaction=False)
+        con.execute("ROLLBACK")
+    # Everything the sync did is gone, table creation included: the caller's
+    # ROLLBACK owns the unit of work and the export stayed inside it.
+    assert con.execute(
+        "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'bcda_resources'"
+    ).fetchone()[0] == 0
+
+
+def test_syncing_inside_a_callers_transaction_fails_with_guidance():
+    """The default must not silently abandon the all-or-nothing guarantee."""
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server)
+        con.execute("BEGIN TRANSACTION")
+        with pytest.raises(BCDAConfigError) as caught:
+            source.sync(con)
+    assert "transaction=False" in str(caught.value)

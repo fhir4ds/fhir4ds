@@ -98,7 +98,9 @@ Useful flags:
 | `--max-workers N` | concurrent downloads, default 4 |
 
 Exit codes: **0** success · **1** the export reported blocking errors · **2** a
-configuration, authentication, transport or rate-limit failure.
+configuration, authentication, transport or rate-limit failure · **130**
+interrupted with Ctrl-C (the export job keeps running on CMS's side, so
+`--resume` picks it up).
 
 ## Mounting is not downloading
 
@@ -205,7 +207,14 @@ The connector handles the parts of this protocol that are easy to get wrong:
   partial file writes nothing.
 - **Your claims are PHI.** Downloaded files are written `0600` inside a `0700`
   directory and deleted after loading unless you ask to keep them. The base URL
-  must be `https://`.
+  must be `https://`, and the bearer token is never sent to any host other than
+  the API's own — the manifest's file URLs and the job's poll URL are data, not
+  instructions.
+- **A half-loaded population.** An export spans many files, and a failure part
+  way through would leave a cohort with only some of its claims — which measures
+  happily score as if it were complete. The whole export lands in one
+  transaction: every file or none. (If you are managing a transaction yourself,
+  `sync(con, transaction=False)` joins it instead.)
 
 ## Running a measure over the result
 

@@ -243,6 +243,26 @@ overlap, so the old logic is red on every run (measured N+1: 3, 5, 9 for widths 
 WHAT THIS WAS NOT: downloads did not fail from it — an early note claiming "1 in 6 fail" was an
 artefact of a probe stub that rejected freshly issued tokens. CMS does not.
 
+**An export lands as ONE unit.** Per-file ``strict=True`` makes a file
+all-or-nothing, which is not enough: one resource type routinely spans several
+files and the Patients precede the claims, so a failure on the LAST file used to
+leave the earlier ones committed — a population missing part of its claims that
+measures score as if it were complete. ``_load_files`` opens a transaction
+around the whole batch (design D-009). DuckDB cannot nest transactions and a
+FAILED ``BEGIN`` also ABORTS the caller's transaction (measured, so it cannot be
+probed), which is why ``sync(con, transaction=False)`` exists: a caller who owns
+the transaction passes it explicitly.
+
+**The bearer token never leaves the API host.** ``Content-Location`` (the poll
+URL) and ``manifest.output[]``/``manifest.error[]`` (the file URLs) are
+server-supplied STRINGS, i.e. data. ``_require_trusted_url`` compares
+``(scheme, netloc)`` against the configured base before any authenticated
+request, in both ``_request`` and ``_download_once`` — redirects are refused for
+the same reason and following a manifest entry off-host would need no redirect
+at all. Measured: CMS serves export files from the API host (sandbox and
+production share the pattern), so the strict comparison costs nothing. A job id
+is validated with ``_validate_job_id`` because it becomes a URL PATH segment.
+
 **Protocol facts worth keeping** (all measured): `expires_in` is the JSON *string* `"1200"`;
 `X-Progress` reads `In Progress (25%)` with parentheses — treat it as opaque; one resource type
 can span several output files, so group by `type`; a bad token is a `400`, not `401` (a

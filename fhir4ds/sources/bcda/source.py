@@ -169,12 +169,20 @@ class BCDASource:
 
     # -- sync ----------------------------------------------------------------------
 
-    def sync(self, con: Any, *, since: str | None = None) -> BCDASyncReport:
+    def sync(
+        self, con: Any, *, since: str | None = None, transaction: bool = True
+    ) -> BCDASyncReport:
         """Run (or resume) an export and land its files. Returns the report.
 
         Re-running is idempotent: the loader upserts by ``(resourceType, id)``,
         which is what BCDA's ``_since`` requires — it re-sends full histories for
         newly attributed enrollees.
+
+        ``transaction`` groups the whole export: a failure on any file lands
+        nothing. Pass ``transaction=False`` only when you already own a
+        transaction on ``con`` — DuckDB has no nested transactions, and a failed
+        ``BEGIN`` aborts the caller's work (measured), so this is explicit rather
+        than guessed.
         """
         assert self.client is not None
         self._warn_production_once()
@@ -219,7 +227,7 @@ class BCDASource:
         temp_dir = Path(tempfile.mkdtemp(prefix="fhir4ds-bcda-"))
         try:
             files = self._download_all(manifest, temp_dir)
-            rows = self._load_files(con, files)
+            rows = self._load_files(con, files, transaction=transaction)
         finally:
             if self.keep_files_dir is None:
                 shutil.rmtree(temp_dir, ignore_errors=True)
@@ -258,8 +266,11 @@ class BCDASource:
     def _run_job(self, since: str | None) -> tuple[ExportManifest, bool]:
         assert self.client is not None
         if self.resume_job_id:
-            status_url = f"{self.client.base_url}/api/v3/jobs/{self.resume_job_id}"
-            job = BCDAJob(job_id=self.resume_job_id, status_url=status_url)
+            from .client import _validate_job_id
+
+            resume_job_id = _validate_job_id(self.resume_job_id)
+            status_url = f"{self.client.base_url}/api/v3/jobs/{resume_job_id}"
+            job = BCDAJob(job_id=resume_job_id, status_url=status_url)
             return self.client.wait_for_job(job), True
         job = self.client.start_export(resource_types=self.resource_types, since=since)
         _logger.info("BCDA export job %s started", job.job_id)
@@ -289,19 +300,53 @@ class BCDASource:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             return list(pool.map(fetch, enumerate(entries)))
 
-    def _load_files(self, con: Any, files: Sequence[DownloadedFile]) -> dict[str, int]:
-        """Land each file through the existing loader, on THIS thread only."""
+    def _load_files(
+        self, con: Any, files: Sequence[DownloadedFile], *, transaction: bool = True
+    ) -> dict[str, int]:
+        """Land the WHOLE export through the loader, atomically, on THIS thread.
+
+        Per-file ``strict=True`` makes one file all-or-nothing, which is not
+        enough: an export routinely spans several files (one resource type can
+        arrive as many), so a failure on the last one used to leave the earlier
+        files committed - a population missing part of its claims, which measures
+        happily score as if it were complete. The batch is therefore one
+        transaction (design D-009): every file lands or none does.
+
+        ``transaction=False`` is for a caller that already owns one (see
+        :meth:`sync`): DuckDB has no nested transactions, and *attempting* a nested
+        ``BEGIN`` aborts the caller's transaction rather than merely failing, so
+        the ownership cannot be probed — it is passed in.
+        """
         from ...cql import FHIRDataLoader
 
         loader = FHIRDataLoader(con, table_name=self.table_name)
         rows: dict[str, int] = {}
-        for downloaded in files:
-            resource_type = downloaded.resource_type or "Unknown"
-            # ``strict=True`` is all-or-nothing per file: a malformed line fails
-            # the whole file rather than loading a prefix of it.
-            rows[resource_type] = rows.get(resource_type, 0) + loader.load_ndjson(
-                downloaded.path, strict=True
-            )
+        if transaction:
+            try:
+                con.execute("BEGIN TRANSACTION")
+            except Exception as exc:
+                import duckdb
+
+                if isinstance(exc, duckdb.TransactionException):
+                    raise BCDAConfigError(
+                        "sync() could not open its own transaction: this connection "
+                        "already has one open, and DuckDB cannot nest them. Pass "
+                        "sync(con, transaction=False) to land the export inside the "
+                        "transaction you are managing."
+                    ) from None
+                raise
+        try:
+            for downloaded in files:
+                resource_type = downloaded.resource_type or "Unknown"
+                rows[resource_type] = rows.get(resource_type, 0) + loader.load_ndjson(
+                    downloaded.path, strict=True
+                )
+        except BaseException:
+            if transaction:
+                con.execute("ROLLBACK")
+            raise
+        if transaction:
+            con.execute("COMMIT")
         if self.keep_files_dir is not None:
             kept_dir = self.keep_files_dir
             kept_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -324,6 +369,7 @@ class BCDASource:
             f"CREATE OR REPLACE VIEW resources AS "
             f"SELECT id, resourceType, resource, patient_ref FROM {table}"
         )
+
 
 
 def _apply_partial_error_policy(

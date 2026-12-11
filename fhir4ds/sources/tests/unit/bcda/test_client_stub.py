@@ -329,7 +329,10 @@ def _concurrent_downloads(client, n: int, tmp: str) -> list[str]:
 
     def worker(index: int) -> None:
         try:
-            client.download(f"https://x/data/{index}.ndjson", dest=os.path.join(tmp, f"{index}.ndjson"))
+            client.download(
+                f"{client.base_url}/data/{index}.ndjson",
+                dest=os.path.join(tmp, f"{index}.ndjson"),
+            )
         except Exception as exc:  # noqa: BLE001 - collected for the assertion
             errors.append(type(exc).__name__)
 
@@ -408,3 +411,93 @@ def test_overlapping_rejections_do_not_herd_the_token_endpoint(width, tmp_path):
     assert transport.requests == width
     # the old logic made N + 1 token requests here (measured: 3, 5, 9 for 2, 4, 8)
     assert transport.fetches == 2
+
+
+# ---------------------------------------------------------------------------
+# review R-138-06 (independent review, MEDIUM): the bearer token stays home
+# ---------------------------------------------------------------------------
+
+
+class _RecordingTransport:
+    """Records what was asked for; refuses to be a network.
+
+    The token endpoint answers normally so a test can reach the request it is
+    about; ``calls`` records only the NON-token requests, which is what a test
+    asserting "nothing left the host" cares about.
+    """
+
+    def __init__(self, body: bytes = b'{"entry": []}', status: int = 200) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.body = body
+        self.status = status
+
+    def request(self, method, url, *, headers, body=None, timeout=None):
+        if url.endswith("/auth/token"):
+            payload = b'{"access_token":"token-a","expires_in":"1200"}'
+            return _response(200, {"content-length": str(len(payload))}, payload)
+        self.calls.append((method, url))
+        return _response(self.status, {"content-length": str(len(self.body))}, self.body)
+
+
+def test_a_manifest_cannot_move_the_token_to_another_host(tmp_path):
+    """The download URL comes from the MANIFEST, which is data, not code.
+
+    Redirects are refused for exactly this reason; following a manifest entry to
+    another host would be strictly worse, because it needs no redirect at all.
+    """
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.errors import BCDATransportError
+
+    transport = _RecordingTransport()
+    client = BCDAClient(credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport)
+    with pytest.raises(BCDATransportError) as caught:
+        client.download("https://attacker.example/data/1.ndjson", dest=str(tmp_path / "1.ndjson"))
+    assert "attacker.example" in str(caught.value)
+    assert transport.calls == [], "no request (and no token) left the host"
+
+
+def test_a_poll_url_from_another_host_is_refused():
+    """Content-Location is server-supplied too."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.errors import BCDATransportError
+
+    transport = _RecordingTransport()
+    client = BCDAClient(credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport)
+    with pytest.raises(BCDATransportError):
+        client._request("GET", "https://attacker.example/api/v3/jobs/1")
+    assert transport.calls == []
+
+
+def test_job_history_tolerates_a_malformed_entry():
+    """A reshape at CMS should not crash `fhir4ds bcda jobs`."""
+    import json as _json
+
+    from fhir4ds.sources.bcda.client import BCDAClient
+
+    bundle = {
+        "resourceType": "Bundle",
+        "entry": [
+            {"resource": None},
+            {"resource": {"identifier": None, "status": "completed"}},
+            {"resource": "not a task"},
+            {"resource": {"identifier": {"value": "90747"}, "status": "completed",
+                          "executionPeriod": {"start": "2026-12-11T00:00:00Z"}}},
+        ],
+    }
+    transport = _RecordingTransport(body=_json.dumps(bundle).encode())
+    client = BCDAClient(credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport)
+    rows = client.list_jobs()
+    assert [row["job_id"] for row in rows] == ["", "", "90747"] or "90747" in [r["job_id"] for r in rows]
+
+
+@pytest.mark.parametrize("bad", ["../../api/v1/patients", "a/b", "", "a?b"])
+def test_a_job_id_cannot_steer_the_request_path(bad):
+    """A job id is interpolated into a URL PATH, so its shape is enforced."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.errors import BCDAConfigError
+
+    transport = _RecordingTransport()
+    client = BCDAClient(credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport)
+    with pytest.raises(BCDAConfigError):
+        client.cancel(bad)
+    assert transport.calls == []

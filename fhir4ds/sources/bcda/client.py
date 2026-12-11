@@ -30,6 +30,7 @@ import base64
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -42,6 +43,7 @@ from typing import Any, Protocol
 
 from .errors import (
     BCDAAuthError,
+    BCDAConfigError,
     BCDAJobError,
     BCDARateLimited,
     BCDATransportError,
@@ -221,6 +223,28 @@ def write_private(dest: str, data: bytes) -> None:
     finally:
         os.close(fd)
 
+
+
+#: What a BCDA job id may look like. Measured ids are numeric (the sandbox issues
+#: ``90747``) and CMS also issues UUIDs. The point of the shape check is that the
+#: id is interpolated into a URL PATH, so a value containing ``/`` or ``..`` would
+#: address a different endpoint than the one intended.
+_JOB_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _validate_job_id(job_id: str) -> str:
+    """Return ``job_id`` if it can safely be a path segment, else raise.
+
+    Raises ``BCDAConfigError``: a bad job id is a caller/argument mistake, not a
+    transport failure, and the CLI maps it to exit 2 with a configuration message.
+    """
+    value = str(job_id)
+    if not _JOB_ID.match(value):
+        raise BCDAConfigError(
+            f"{value!r} is not a valid BCDA job id (expected letters, digits, '-' or "
+            "'_'; a job id is used as a URL path segment)"
+        )
+    return value
 
 class _AuthRejected(Exception):
     """Internal: an authenticated request answered 400/401.
@@ -444,6 +468,27 @@ class BCDAClient:
             raise _RateLimited(response.header("retry-after"))
         return response
 
+    def _require_trusted_url(self, url: str) -> None:
+        """Refuse to send the bearer token anywhere but our own API host.
+
+        The endpoints come from the server: ``Content-Location`` for the job and
+        ``manifest.output[]``/``manifest.error[]`` for the files. A manifest is
+        data, and data from a compromised or impersonated endpoint must not be
+        able to move this client's credential to another host (design D-002: the
+        token never leaves the environment it was issued for). The measured
+        behaviour is that CMS serves both the API and its data files from one
+        host, which is also what the scheme below enforces.
+        """
+        trusted = urllib.parse.urlsplit(self.base_url)
+        candidate = urllib.parse.urlsplit(url)
+        if (candidate.scheme, candidate.netloc) != (trusted.scheme, trusted.netloc):
+            raise BCDATransportError(
+                "refusing to send the BCDA bearer token to a host it was not "
+                f"issued for: {redact_url(url)} (the API is {trusted.scheme}://"
+                f"{trusted.netloc}). CMS serves export files from the API host; a "
+                "manifest naming another host is not one this client will follow."
+            )
+
     def _request(
         self,
         method: str,
@@ -458,6 +503,13 @@ class BCDAClient:
         before the next attempt, and raises ``BCDARateLimited`` once
         ``max_attempts`` is exhausted.
         """
+        # Every authenticated request goes through here, which is the only place
+        # that can guarantee the bearer token is not sent to a host we do not
+        # trust: the poll URL comes from a Content-Location header and the
+        # download/error URLs come from the manifest, so both are server-supplied
+        # strings. Redirects are already refused for the same reason; following a
+        # manifest entry off-host would be strictly worse than a redirect.
+        self._require_trusted_url(url)
         extra = dict(headers or {})
         attempts = 0
         auth_retried = False
@@ -570,6 +622,7 @@ class BCDAClient:
 
     def cancel(self, job_id: str) -> int:
         """``DELETE /api/v3/jobs/{id}``; returns the status CMS answered with."""
+        _validate_job_id(job_id)
         response = self._request("DELETE", f"{self.base_url}/api/v3/jobs/{job_id}")
         return response.status
 
@@ -594,12 +647,22 @@ class BCDAClient:
             raise BCDAJobError(f"BCDA job history is not valid JSON: {exc}") from None
         rows: list[dict[str, Any]] = []
         for entry in bundle.get("entry") or ():
-            task = (entry or {}).get("resource") or {}
-            period = task.get("executionPeriod") or {}
+            # Job history is a convenience view, and CMS is entitled to add or
+            # reshape elements. A malformed entry yields a blank row rather than
+            # an AttributeError that would take down `fhir4ds bcda jobs`.
+            task = entry.get("resource") if isinstance(entry, dict) else None
+            if not isinstance(task, dict):
+                continue
+            period = task.get("executionPeriod")
+            if not isinstance(period, dict):
+                period = {}
+            identifier = task.get("identifier")
+            identifier_value = (
+                identifier.get("value") if isinstance(identifier, dict) else None
+            )
             rows.append(
                 {
-                    "job_id": str(task.get("identifier", {}).get("value") or "")
-                    or str(period.get("start") or ""),
+                    "job_id": str(identifier_value or "") or str(period.get("start") or ""),
                     "status": task.get("status"),
                     "started": period.get("start"),
                     "finished": period.get("end"),
@@ -654,6 +717,7 @@ class BCDAClient:
 
     def _download_once(self, url: str, dest: str) -> DownloadedFile:
         assert self.transport is not None
+        self._require_trusted_url(url)
         token, generation = self._token_with_generation()
         merged = {
             "User-Agent": self.user_agent,
