@@ -257,3 +257,38 @@ def test_no_view_uses_resolve():
     """resolve() is inert here; a view using it would silently return nothing."""
     for path in VIEW_FILES:
         assert "resolve(" not in path.read_text(), path.name
+
+
+def test_a_bundle_with_no_composition_is_visible_not_silent():
+    """A Bundle that is not an IPS document must be reported as such.
+
+    An inner join on the Composition dropped it entirely: the corpus then reads
+    as if the document did not exist, which is the one outcome a report must
+    never produce by accident.
+    """
+    connection = fhir4ds.create_connection()
+    connection.execute("CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON)")
+    bundle = {
+        "resourceType": "Bundle",
+        "id": "not-a-summary",
+        "type": "document",
+        "identifier": {"value": "urn:uuid:not-a-summary"},
+        "timestamp": "2024-01-01T00:00:00Z",
+        "entry": [
+            {"fullUrl": "urn:uuid:p", "resource": {"resourceType": "Patient", "id": "p"}},
+        ],
+    }
+    connection.execute(
+        "INSERT INTO resources VALUES ('not-a-summary', 'Bundle', ?)", [json.dumps(bundle)]
+    )
+    create_ips_views(connection)
+
+    assert connection.execute("SELECT count(*) FROM ips.document").fetchone()[0] == 1
+    assert connection.execute(
+        "SELECT composition_id FROM ips.document"
+    ).fetchone()[0] is None, "the header is absent, and that is what is reported"
+    assert connection.execute("SELECT count(*) FROM ips.section").fetchone()[0] == 0
+    # and the required sections are reported as absent rather than omitted
+    assert connection.execute(
+        "SELECT count(*) FROM ips.ips_missing_required WHERE status = 'absent'"
+    ).fetchone()[0] == 3

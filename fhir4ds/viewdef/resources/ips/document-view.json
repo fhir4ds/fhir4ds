@@ -25,7 +25,6 @@
       ],
       "select": [
         {
-          "forEach": "entry.where(resource.resourceType = 'Composition')",
           "column": [
             {
               "name": "composition_id",
@@ -76,7 +75,8 @@
               "name": "has_narrative",
               "path": "resource.text.status"
             }
-          ]
+          ],
+          "forEachOrNull": "entry.where(resource.resourceType = 'Composition')"
         }
       ]
     }
