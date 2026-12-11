@@ -229,6 +229,94 @@ def test_corpus_manifest_is_the_single_source_of_truth():
         f"manifest pins {manifest['xml_file_count']} XML files, corpus has {len(files)}; "
         "refresh the manifest with the pin"
     )
+    # The case count is what the rate is measured over, so a stale count makes
+    # the gate's denominator a fiction. Count the way the gate counts (parsed
+    # elements only - a `<test>` inside an XML comment is not a test).
+    collected = sum(1 for _ in run_cql.iter_corpus_tests(corpus))
+    assert collected == manifest["test_count"], (
+        f"manifest pins {manifest['test_count']} tests, the gate collects {collected}; "
+        "refresh the manifest and CQL_TESTS_README.md with the pin"
+    )
+
+
+# ---------------------------------------------------------------------------
+# run_cql: version gating (FHIR4-135 - the versionTo pairing trap)
+# ---------------------------------------------------------------------------
+
+_VERSIONED_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<tests xmlns="http://hl7.org/fhirpath/tests" name="Synthetic" version="1.0">
+    <group name="G">
+{cases}
+    </group>
+</tests>
+"""
+
+
+def _test_cell(name: str, expression: str, output: str, **attrs) -> str:
+    rendered = " ".join(f'{k}="{v}"' for k, v in attrs.items())
+    prefix = f" {rendered}" if rendered else ""
+    return (
+        f'        <test name="{name}"{prefix}>\n'
+        f"            <expression>{expression}</expression>\n"
+        f"            <output>{output}</output>\n"
+        f"        </test>"
+    )
+
+
+def _superseded(tmp_path: Path, cells: list[str]) -> dict[str, bool]:
+    corpus = tmp_path / "versioned"
+    corpus.mkdir()
+    (corpus / "Synthetic.xml").write_text(
+        _VERSIONED_XML.format(cases="\n".join(cells)), encoding="utf-8"
+    )
+    return {test.name: test.superseded for test in run_cql.iter_file_tests(corpus / "Synthetic.xml")}
+
+
+def test_version_to_cap_is_superseded_by_any_later_pin(tmp_path):
+    """A cap is superseded by the corpus's replacement, whatever its version.
+
+    FHIR4-135. The corpus declares "this pin is replaced" in TWO spellings:
+    ``versionTo="1.5.3"`` + ``version="2.0"`` (upstream #187) and
+    ``versionTo="1.5.2"`` + ``version="1.5.3"`` (upstream #184). The gate used
+    to accept only a ``2.0`` sibling, so the second pairing left the capped
+    cell RUNNING and FAILING forever - a correction upstream shipped reading as
+    a permanent red cell here.
+    """
+    cells = [
+        _test_cell("CappedBy2_0", "1 + 1", "2", version="1.0", versionTo="1.5.3"),
+        _test_cell("CappedBy2_0Precision", "1 + 1", "2", version="2.0"),
+        _test_cell("CappedBy1_5_3", "null !~ null", "false", version="1.0", versionTo="1.5.2"),
+        _test_cell("CappedBy1_5_3Now", "null !~ null", "false", version="1.5.3"),
+        # A cap whose replacement asserts a DIFFERENT expression is NOT a
+        # replacement: the capped cell must keep running.
+        _test_cell("UnrelatedCap", "2 + 2", "4", version="1.0", versionTo="1.5.2"),
+        _test_cell("SomethingElse", "3 + 3", "6", version="1.5.3"),
+        # A cap with no sibling at all keeps running (nothing replaced it).
+        _test_cell("LonelyCap", "4 + 4", "8", versionTo="1.3"),
+    ]
+    superseded = _superseded(tmp_path, cells)
+
+    assert superseded["CappedBy2_0"] is True, "a 2.0 sibling still supersedes (unchanged)"
+    assert superseded["CappedBy1_5_3"] is True, (
+        "a 1.5.3 sibling supersedes a 1.5.2 cap (upstream #184 pairing)"
+    )
+    assert superseded["CappedBy2_0Precision"] is False, "the replacement itself always runs"
+    assert superseded["CappedBy1_5_3Now"] is False
+    assert superseded["UnrelatedCap"] is False, (
+        "only a BYTE-IDENTICAL expression counts as a replacement"
+    )
+    assert superseded["LonelyCap"] is False, "a cap with no sibling has not been replaced"
+
+
+def test_a_cap_at_or_above_2_0_is_never_superseded_by_a_later_pin(tmp_path):
+    """Capping at 2.0+ is "still current", not "replaced"."""
+    cells = [
+        _test_cell("CappedAt2_0", "1 + 1", "2", version="2.0", versionTo="2.0"),
+        _test_cell("CappedAt2_0Future", "1 + 1", "2", version="2.1"),
+    ]
+    superseded = _superseded(tmp_path, cells)
+    assert superseded["CappedAt2_0"] is False
+    assert superseded["CappedAt2_0Future"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -397,3 +485,154 @@ def test_the_shipped_corpus_has_no_unexplained_failing_cell():
         assert result["failure_class"] != run_cql.FAILURE_ORACLE_MISMATCH, (
             f"{filename}::{name} is an unexplained failure: {result.get('error')}"
         )
+
+
+# ---------------------------------------------------------------------------
+# run_cql: the upstream-pending ledger (FHIR4-135)
+# ---------------------------------------------------------------------------
+
+_FAILING_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<tests xmlns="http://hl7.org/fhirpath/tests" name="Synthetic" version="1.0">
+    <group name="G">
+        <test name="AwaitingUpstream" version="1.0">
+            <expression>1 + 1</expression>
+            <output>999</output>
+        </test>
+    </group>
+</tests>
+"""
+
+
+def _write_failing_corpus(corpus_dir: Path) -> Path:
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    (corpus_dir / "SyntheticPending.xml").write_text(_FAILING_XML, encoding="utf-8")
+    return corpus_dir
+
+
+def test_a_cell_awaiting_an_upstream_fix_is_not_counted_as_an_engine_failure(
+    cql_env, monkeypatch, capsys
+):
+    """The ledger moves a cell out of the rate and says which PR owes the fix.
+
+    The engine answers the CORRECTED value, so the cell cannot pass until the
+    fixture is corrected upstream. It is reported, attributed and counted
+    separately - the engine's own compliance rate is then over the cells the
+    engine owes.
+    """
+    corpus, report, manifest = cql_env
+    _write_failing_corpus(corpus)
+    _write_manifest(manifest, xml_files=1, tests=1)
+    monkeypatch.setattr(
+        run_cql, "UPSTREAM_PENDING_FIXTURES", {("SyntheticPending.xml", "AwaitingUpstream"): "999"}
+    )
+
+    assert run_cql.main([]) == 0
+
+    data = json.loads(report.read_text(encoding="utf-8"))
+    cell = data["SyntheticPending.xml"]["tests"][0]["result"]
+    assert cell["passed"] is False, "the cell still did not pass - the ledger does not fake it"
+    assert cell["pending_upstream"] == "999"
+    assert "failure_class" in cell, "still attributed, so the report says why"
+
+    out = capsys.readouterr().out
+    assert "pending an upstream fixture correction" in out
+    assert "#999" in out
+    assert "every cell in this run is pending upstream" in out, out
+
+
+def test_a_ledgered_cell_that_now_passes_fails_the_gate(cql_env, monkeypatch, capsys):
+    """ANTI-ROT: the entry must not outlive the fix it waits for.
+
+    If upstream lands the correction (or the entry was wrong), the cell passes and
+    the ledger becomes a lie. The gate fails and names the entry to delete, which
+    is what makes removing the skip automatic instead of remembered.
+    """
+    corpus, report, manifest = cql_env
+    _write_corpus(corpus, files=1)  # ONE_TEST_XML: 1 + 1 with the RIGHT answer
+    _write_manifest(manifest, xml_files=1, tests=1)
+    monkeypatch.setattr(
+        run_cql, "UPSTREAM_PENDING_FIXTURES", {("Synthetic0.xml", "OnePlusOne"): "999"}
+    )
+
+    assert run_cql.main([]) == run_cql.EXIT_LEDGER_STALE
+    out = capsys.readouterr().out
+    assert "now PASS" in out and "Synthetic0.xml::OnePlusOne" in out, out
+
+
+def test_a_ledgered_cell_missing_from_the_corpus_fails_the_gate(cql_env, monkeypatch, capsys):
+    """A renamed/removed fixture must not stay on the ledger silently."""
+    corpus, report, manifest = cql_env
+    _write_corpus(corpus, files=1)
+    _write_manifest(manifest, xml_files=1, tests=1)
+    monkeypatch.setattr(
+        run_cql, "UPSTREAM_PENDING_FIXTURES", {("Synthetic0.xml", "RenamedAway"): "999"}
+    )
+
+    assert run_cql.main([]) == run_cql.EXIT_LEDGER_STALE
+    assert "not failing in this corpus" in capsys.readouterr().out
+
+
+def test_an_expired_ledger_fails_the_gate(cql_env, monkeypatch, capsys):
+    """The claim "upstream still owes this" needs re-verification."""
+    corpus, report, manifest = cql_env
+    _write_failing_corpus(corpus)
+    _write_manifest(manifest, xml_files=1, tests=1)
+    monkeypatch.setattr(
+        run_cql, "UPSTREAM_PENDING_FIXTURES", {("SyntheticPending.xml", "AwaitingUpstream"): "999"}
+    )
+    monkeypatch.setattr(run_cql, "UPSTREAM_PENDING_EXPIRY", "2000-01-01")
+
+    assert run_cql.main([]) == run_cql.EXIT_LEDGER_STALE
+    assert "expired" in capsys.readouterr().out
+
+
+def test_the_shipped_ledger_names_only_cells_the_corpus_still_asserts():
+    """Every shipped entry must be a real, pre-2.0 cell in the vendored corpus.
+
+    Cheap and connection-free: it is what makes the ledger auditable without
+    running the whole gate, and it fails if a refresh renames or drops a cell.
+    """
+    import xml.etree.ElementTree as ET
+
+    corpus = run_cql.default_corpus_dir()
+    ns = {"ns": "http://hl7.org/fhirpath/tests"}
+    assert run_cql.UPSTREAM_PENDING_FIXTURES, "the ledger exists to be checked"
+    for (filename, test_name), pr in run_cql.UPSTREAM_PENDING_FIXTURES.items():
+        path = corpus / filename
+        assert path.is_file(), f"{filename} is gone (#{pr})"
+        tests = {
+            t.get("name"): t for t in ET.parse(path).getroot().findall(".//ns:test", ns)
+        }
+        assert test_name in tests, f"{test_name} is gone from {filename} (#{pr})"
+        version = tests[test_name].get("version")
+        assert version and run_cql._version_tuple(version) < run_cql._CQL_VERSION_2_0, (
+            f"{filename}::{test_name} (#{pr}) is not a pre-2.0 pin, so it is OUR claim "
+            "about CQL 2.0 semantics rather than a fixture awaiting a correction: "
+            f"version={version!r}. Do not put an engine disagreement on this ledger."
+        )
+
+
+def test_run_all_excludes_upstream_pending_cells_from_the_master_total():
+    """The master tally must not report a pending cell as a compliance gap."""
+    import tempfile
+
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+        json.dump(
+            {
+                "f.xml": {
+                    "tests": [
+                        {"name": "A", "result": {"passed": True}},
+                        {"name": "B", "result": {"passed": False}},
+                        {"name": "Pending", "result": {"passed": False, "pending_upstream": "183"}},
+                    ]
+                }
+            },
+            handle,
+        )
+        path = handle.name
+    try:
+        passed, total, rate = run_all.get_summary(path)
+    finally:
+        Path(path).unlink()
+    assert (passed, total) == (1, 2), "the pending cell leaves BOTH sides of the ratio"
+    assert rate == 50.0

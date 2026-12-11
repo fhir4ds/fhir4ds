@@ -2485,6 +2485,16 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 _uexpr.name or ""
             ).lower() in ("expand", "collapse"):
                 _definition_is_navigation_list = True
+            # FHIR4-135: `define C: ToChars('aab')` is the same shape — ONE row
+            # per patient whose value column IS the character list. Without the
+            # marker the define was filed as rows and every consumer referenced
+            # a CTE that does not exist (`Catalog Error: Table with name "C"
+            # does not exist` for Count/First/=, while the literal-list
+            # spelling answered 3 / 'a' / true).
+            if isinstance(_uexpr, _DefFunctionRef) and (
+                _uexpr.name or ""
+            ).lower() == "tochars":
+                _definition_is_navigation_list = True
 
             # Engine-backlog (QA-107 debt): a QUERY define over a list
             # source (`({1,2,3,4,5}) N where N > 3`) lowers to a multi-row

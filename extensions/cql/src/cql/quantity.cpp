@@ -680,6 +680,20 @@ Optional<bool> quantity_compare(const std::string &q1_json, const std::string &q
 	return apply_quantity_compare(*q1, v1, *q2, v2, op);
 }
 
+// FHIR4-135: a Quantity value is a CQL Decimal (§Quantity: "value Decimal"),
+// whose implementation scale is 8 (DECIMAL(38,8); see cql/AGENTS.md CQL-01).
+// Summing the binary64 pair leaves 0.1 + 0.2 at 0.30000000000000004, so a
+// sum/difference is quantized to that scale - the Python authority sums the
+// same two magnitudes exactly in `decimal.Decimal` and quantizes identically.
+// Values at or beyond 1e18 are returned untouched: a scale-8 grid has no
+// meaning there and the multiplication would only lose precision.
+static double at_cql_decimal_scale(double value) {
+	if (!std::isfinite(value) || std::fabs(value) >= 1e18) {
+		return value;
+	}
+	return std::round(value * 1e8) / 1e8;
+}
+
 Optional<std::string> quantity_add(const std::string &q1_json, const std::string &q2_json) {
 	auto q1 = parse_quantity_json(q1_json);
 	auto q2 = parse_quantity_json(q2_json);
@@ -694,7 +708,8 @@ Optional<std::string> quantity_add(const std::string &q1_json, const std::string
 		return NullOpt<std::string>();
 	}
 	if (code1 == code2) {
-		return format_quantity_json({q1->value + q2->value, result_code.value(), q1->system});
+		return format_quantity_json(
+		    {at_cql_decimal_scale(q1->value + q2->value), result_code.value(), q1->system});
 	}
 
 	auto b1 = to_base(q1->value, code1);
@@ -705,7 +720,8 @@ Optional<std::string> quantity_add(const std::string &q1_json, const std::string
 		return NullOpt<std::string>();
 	}
 
-	return format_quantity_json({v1.value() + v2.value(), result_code.value(), q1->system});
+	return format_quantity_json(
+	    {at_cql_decimal_scale(v1.value() + v2.value()), result_code.value(), q1->system});
 }
 
 Optional<std::string> quantity_subtract(const std::string &q1_json, const std::string &q2_json) {
@@ -719,7 +735,8 @@ Optional<std::string> quantity_subtract(const std::string &q1_json, const std::s
 	std::string code1 = q1->code.empty() ? "1" : q1->code;
 	std::string code2 = q2->code.empty() ? "1" : q2->code;
 	if (code1 == code2) {
-		return format_quantity_json({q1->value - q2->value, code1, q1->system});
+		return format_quantity_json(
+		    {at_cql_decimal_scale(q1->value - q2->value), code1, q1->system});
 	}
 
 	// Convert q2 to q1's units
@@ -732,7 +749,8 @@ Optional<std::string> quantity_subtract(const std::string &q1_json, const std::s
 		return NullOpt<std::string>();
 	}
 
-	return format_quantity_json({q1->value - converted.value(), q1->code, q1->system});
+	return format_quantity_json(
+	    {at_cql_decimal_scale(q1->value - converted.value()), q1->code, q1->system});
 }
 
 Optional<std::string> quantity_convert(const std::string &q_json, const std::string &target_unit) {

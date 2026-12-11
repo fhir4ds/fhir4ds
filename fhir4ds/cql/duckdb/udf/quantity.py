@@ -1164,6 +1164,37 @@ def quantityCompare(q1_json: str | None, q2_json: str | None, op: str) -> bool |
         return None
 
 
+#: The CQL Decimal implementation scale (DECIMAL(38,8); CQL-01 doctrine). Quantity
+#: arithmetic results are quantized to it, matching the C++ `at_cql_decimal_scale`.
+_QUANTITY_DECIMAL_SCALE = Decimal("1e-8")
+
+
+def _exact_decimal_sum(first: float, second: float) -> Decimal | None:
+    """Exact Decimal sum of two already-converted magnitudes (FHIR4-135).
+
+    Subtraction calls this with a NEGATED second magnitude, so one helper covers
+    both operators.
+
+    ``Decimal(str(x))`` is the shortest round-trip text of the binary64 value,
+    i.e. the decimal the author wrote (``0.1``, not its 17-digit expansion), so
+    the sum is exact: ``0.1 'mg' + 0.2 'mg'`` is ``0.3 'mg'``, not
+    ``0.30000000000000004 'mg'``. The result is quantized to the CQL Decimal
+    scale so the Python authority and the C++ extension answer the same value
+    (the C++ implementation has no decimal text to add and quantizes the
+    binary64 sum instead).
+    """
+    try:
+        exact = Decimal(str(first)) + Decimal(str(second))
+    except (InvalidOperation, ValueError, TypeError) as e:  # pragma: no cover - defensive
+        _logger.warning("quantity exact decimal sum failed: %s", e)
+        return None
+    try:
+        return exact.quantize(_QUANTITY_DECIMAL_SCALE, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        # Magnitude beyond DECIMAL(38,8); the exact sum is still the best answer.
+        return exact
+
+
 def quantityAdd(q1_json: str | None, q2_json: str | None) -> str | None:
     """Add two quantities with unit conversion.
 
@@ -1193,10 +1224,21 @@ def quantityAdd(q1_json: str | None, q2_json: str | None) -> str | None:
         if result_code is None:
             return None
         result_unit = _ucum_to_pint_unit(result_code)
-        result = pint_q1.to(result_unit) + pint_q2.to(result_unit)
+        # FHIR4-135: sum the CONVERTED magnitudes as Decimals, not as the
+        # binary64 pair pint returns. A Quantity's value is a CQL Decimal
+        # (§Quantity: "value Decimal"), and 0.1 + 0.2 in binary64 is
+        # 0.30000000000000004, so `0.1 'mg' + 0.2 'mg' = 0.3 'mg'` was FALSE.
+        # pint still performs the unit conversion (including the affine
+        # temperature units, which a plain factor cannot express); only the
+        # ADDITION moves to Decimal, where an 8-digit-scale sum is exact.
+        exact = _exact_decimal_sum(
+            pint_q1.to(result_unit).magnitude, pint_q2.to(result_unit).magnitude
+        )
+        if exact is None:
+            return None
         # Preserve the original result unit code (CQL §09-b Sum preserves
         # LHS or most-granular unit; pint round-trip would normalize case).
-        return _format_quantity_with_code(result, result_code)
+        return _format_quantity_value_with_code(float(exact), result_code)
     except (DimensionalityError, UndefinedUnitError, ValueError) as e:
         _logger.warning("UDF quantityAdd failed: %s", e)
         return None
@@ -1227,11 +1269,16 @@ def quantitySubtract(q1_json: str | None, q2_json: str | None) -> str | None:
     try:
         # Convert q2 to q1's units and subtract
         pint_q2_converted = pint_q2.to(pint_q1.units)
-        result = pint_q1 - pint_q2_converted
+        # FHIR4-135: exact Decimal difference, mirroring quantityAdd (a
+        # Quantity value is a CQL Decimal, so `0.3 'mg' - 0.2 'mg'` must be
+        # exactly 0.1 'mg' rather than 0.09999999999999998).
+        exact = _exact_decimal_sum(pint_q1.magnitude, -pint_q2_converted.magnitude)
+        if exact is None:
+            return None
         # Preserve the original LHS unit code (CQL §09-b Subtract preserves
         # LHS unit; pint round-trip would normalize case).
         lhs_code = q1_dict.get("code") or "1"
-        return _format_quantity_with_code(result, lhs_code)
+        return _format_quantity_value_with_code(float(exact), lhs_code)
     except (DimensionalityError, UndefinedUnitError, ValueError) as e:
         _logger.warning("UDF quantitySubtract failed: %s", e)
         return None

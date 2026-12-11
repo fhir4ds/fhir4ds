@@ -644,6 +644,11 @@ def _is_list_returning_sql(node) -> bool:
                          # value or alias consumers nest the whole list
                          # (d3-EXPLORER QA-D3E-002: Length(HeadAlias) was 1).
                          "Head", "TailN", "Slice",
+                         # FHIR4-135: ToChars(String) is a VARCHAR[] macro
+                         # (characters in order, duplicates kept), so list
+                         # consumers (Count/First/Last/indexer) must see a LIST =
+                         # not a row aggregate over the whole value.
+                         "ToChars",
                          "CQLListDistinctEq", "CQLListExceptEq",
                          "CQLListIntersectEq", "jsonConcat",
                          "cqlChildren", "cqlDescendants", "ExpandValueSet",

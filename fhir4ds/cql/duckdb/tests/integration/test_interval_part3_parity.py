@@ -87,15 +87,16 @@ def test_cql_interval_part3_translated_sql_matches_cpp_registration() -> None:
         "PointRightOpen": ("4",),
         "ProperIncludes": (True,),
         "ProperIncludesUncertain": (None,),
-        "ProperIncludesStartPoint": (False,),
-        "ProperIncludesEndPoint": (False,),
+        # FHIR4-135: a closed boundary point IS properly included (upstream #159).
+        "ProperIncludesStartPoint": (True,),
+        "ProperIncludesEndPoint": (True,),
         "ProperIncludesUnitPoint": (False,),
         "ProperIncludedIn": (True,),
         "ProperIncludedInUncertain": (None,),
         "ProperIncludedInTypedNull": (None,),
         "ProperIncludedInNullBounds": (True,),
-        "ProperIncludedStartPoint": (False,),
-        "ProperIncludedEndPoint": (False,),
+        "ProperIncludedStartPoint": (True,),
+        "ProperIncludedEndPoint": (True,),
         "ProperIncludedUnitPoint": (False,),
         "SameAs": (True,),
         "SameAsDifferentEnd": (False,),
@@ -249,15 +250,18 @@ def test_cql_interval_part3_direct_udf_surface_matches_cpp_registration() -> Non
             ("4",),
         ),
         ("SELECT interval_size(?)", [numeric], ("5",)),
+        # FHIR4-135: a CLOSED boundary point IS properly included (cql-tests
+        # PR #159, merged); only the unit interval fails to properly include
+        # the point it contains.
         (
             "SELECT intervalProperlyContains(intervalFromBounds('1', '5', true, true), '1')",
             [],
-            (False,),
+            (True,),
         ),
         (
             "SELECT intervalProperlyContains(intervalFromBounds('1', '5', true, true), '5')",
             [],
-            (False,),
+            (True,),
         ),
         (
             "SELECT intervalProperlyContains(intervalFromBounds('1', '1', true, true), '1')",
@@ -874,15 +878,17 @@ def test_cql_interval_point_properly_includes_authored_bound_amux168() -> None:
     effective bound -- ``start of Interval(@T12:00:00.000, ...)`` returned
     ``'43200001'`` instead of ``'T12:00:00.001'``.
 
-    The pinned CLOSED-boundary strictness is unchanged (and is asserted here
-    so a future "fix" cannot silently flip it): cql-tests ``version="1.0"``
-    fixtures ``TimeProperContainsFalse`` / ``TimeProperInFalse`` (in
-    ``fhir4ds/cql/tests/official/cql-tests/tests/cql/CqlIntervalOperatorsTest.xml``)
-    require FALSE for a point equal to a CLOSED start boundary, and the
-    conformance referee depends on it.  cql-tests PR #159 flips those two
-    fixtures to true with no CQL-version distinction (the prose is identical
-    in 1.5.3 and 2.0.0), so that adjudication is deliberately NOT applied
-    here -- see the NOT A BUG registry entry in extensions/cql/AGENTS.md.
+    FHIR4-135 SUPERSEDED the CLOSED-boundary half of this adjudication. It was
+    pinned to cql-tests fixtures ``TimeProperContainsFalse`` /
+    ``TimeProperInFalse``, which required FALSE for a point equal to a CLOSED
+    start. Upstream MERGED PR #159, which renames them ``...Start`` and pins
+    them TRUE (spec: "contains the point, and the interval is not a unit
+    interval"), so the ground under the strictness is gone and the engine now
+    agrees: a CLOSED boundary point IS properly included, a unit interval is
+    not. The OPEN-bound half of AMUX-168 still holds and is still asserted
+    below: an authored-open bound's successor/effective bound is INSIDE the
+    interval, so a point on it is properly included while the authored boundary
+    point is not.
     """
     lib = """library IntervalPointProperlyIncludes168 version '1.0.0'
 using FHIR version '4.0.1'
@@ -927,11 +933,12 @@ define TimeOpenStartSecondPrecision: start of Interval(@T12:00:00, @T18:00:00)
 define TimeOpenEndSecondPrecision: end of Interval(@T12:00:00, @T18:00:00)
 """
     expected = {
-        # fixture-pinned closed-boundary strictness (unchanged)
-        "ClosedStartPoint": False,
-        "ClosedStartInPoint": False,
-        "IntClosedStart": False,
-        "IntClosedEnd": False,
+        # FHIR4-135: a CLOSED boundary point IS properly included (upstream #159);
+        # only a UNIT interval fails to properly include its own point.
+        "ClosedStartPoint": True,
+        "ClosedStartInPoint": True,
+        "IntClosedStart": True,
+        "IntClosedEnd": True,
         "IntUnitPoint": False,
         "IntInterior": True,
         # open bounds compare strictly against the authored bound
@@ -950,7 +957,7 @@ define TimeOpenEndSecondPrecision: end of Interval(@T12:00:00, @T18:00:00)
         "DateTimeOpenLowEffectiveStart": True,
         "QuantityOpenLowEffectiveStart": True,
         "MirrorOpenLowEffectiveStart": True,
-        "MirrorClosedStart": False,
+        "MirrorClosedStart": True,
         "MirrorOpenLowAuthoredBoundary": False,
         # open null bound -> uncertain
         "OpenNullLowUncertain": None,
@@ -1298,7 +1305,7 @@ define MirrorDuring: Interval[2, 3] properly during Interval[1, 10]
 """
     expected = {
         "IntPoint": True,
-        "IntEndPoint": False,  # equal to the closed high bound
+        "IntEndPoint": True,  # FHIR4-135: closed high bound IS properly included
         "IntUnit": False,  # unit interval containing only the point
         "IntOpenLow": True,  # effective start of Interval(1, 10] is 2
         "DecimalPoint": True,

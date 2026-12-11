@@ -5,10 +5,29 @@ This directory contains the official CQL (Clinical Quality Language) test suite 
 ## Provenance / Pin
 
 - **Repository**: https://github.com/cqframework/cql-tests
-- **Pinned commit**: `0a8f7d32809cd1b8f595b89e415bcfc855913b28`
-- **Commit date**: 2026-11-21
-- **Subject**: `Merge pull request #186 from bryantaustin13/truncate-integer-range-tests`
-- **Previous pin**: `316c4939be3a513fa775d78a97c31c6eae018b7a` (2026-11-16)
+- **Pinned commit**: `79139fcc69e16dc4e8a4546e608889f4fee61961`
+- **Commit date**: 2026-12-09
+- **Subject**: `Merge pull request #166 from bryantaustin13/fractional-second-literal-tests`
+- **Previous pin**: `0a8f7d32809cd1b8f595b89e415bcfc855913b28` (2026-11-21,
+  `#186 … truncate-integer-range-tests`)
+
+### What the FHIR4-135 refresh brought (2026-12-10)
+
+The pin moved **12 merged PRs** forward — #159, #166, #187, #189, #191, #195,
+#196, #197, #198, #201, #204, #205 — from 2,043 to **2,230** gate cells. It was
+not a rubber stamp: eight cells failed in ways #183/#184 do not explain, and each
+was a real defect (an operator missing entirely, a binary64 sum where the spec
+says Decimal, a fixture answer our own WP-53 static check had started rejecting,
+and a boundary rule adopted from a fixture that upstream then corrected). They
+are fixed; the ledger below records what is left and why.
+
+The refresh also exposed a **gate** defect rather than an engine one: a
+`versionTo` cap was only honoured when its replacement was spelled
+`version="2.0"`, while the corpus also pairs a cap with a `version="1.5.3"`
+sibling (PR #184's shape). That pairing left the capped cell running and failing
+forever, so a correction upstream shipped would have read as a permanent red
+cell here. `run_cql.py` now compares versions (`_version_tuple`) instead of
+string-matching `2.0`, and pins both spellings.
 
 How this directory is vendored: **as plain files committed to this repository**
 (vendored snapshot). There is no submodule and no `.gitmodules` entry for it.
@@ -41,7 +60,7 @@ Submodule was rejected because it would not have fixed the observed failure:
   `tests/data/ecqm-content-qicore-2025`), so CI would still have been empty.
 
 Vendoring makes the corpus present in every checkout by construction, which is
-the property a gate needs. It is affordable: the snapshot is ~536 KB across
+the property a gate needs. It is affordable: the snapshot is ~524 KB across
 16 XML files. The upstream commit pin is recorded in
 [`corpus_manifest.json`](corpus_manifest.json) and in this note.
 
@@ -121,17 +140,16 @@ fail until the PRs merge and the pin moves past them:
 Do **not** hand-edit the vendored XML to silence them — the pin is upstream's
 content, and the failures are the honest inventory.
 
-### The seven failing cells, attributed (2026-12-01)
+### The four failing cells, attributed (2026-12-10, FHIR4-135)
 
 `run_cql.py` attributes every failing cell to the FIXTURE that asserts it and prints
-the composition under the summary, because a rate on its own ("2036/2043") invites
+the composition under the summary, because a rate on its own ("2,226/2,230") invites
 exactly the wrong reading:
 
 ```
-Summary: 2036/2043 tests passed (99.7%)
-  7 failing cell(s), attributed to the fixture that asserts them (the engine runs CQL 2.0 semantics):
-       3  fixture asserts a static error the engine evaluates
-       4  pre-2.0 fixture run against a CQL 2.0 engine
+Summary: 2226/2230 tests passed (99.8%)
+  4 failing cell(s), attributed to the fixture that asserts them (the engine runs CQL 2.0 semantics):
+      4  pre-2.0 fixture run against a CQL 2.0 engine
 ```
 
 Attribution is derived from the corpus XML — the `<test version="...">` declaration
@@ -142,64 +160,97 @@ so a genuine regression cannot hide inside the rate. The same fields are recorde
 cell in `conformance/reports/cql_report.json` (`failure_class`, `fixture_version`,
 `invalid`).
 
+All four remaining cells are fixtures whose oracle **only changes in an upstream PR
+that is still open**, so nothing here is a value this engine gets wrong:
+
 | cell | fixture `version` | fixture says | engine says | why |
 |---|---|---|---|---|
-| `CqlComparisonOperatorsTest::EquivTupleJohnJohnFalse` | 1.5 | `invalid="true"`: reject the call | **rejected (WP-53)** | different tuple TYPES; §Equivalent's rule ("same type, all elements equivalent by name") makes `false` a legitimate evaluation, so the fixture demands a static-typing check this engine does not implement |
-| `::EquivTupleJohnJohnFalse2` | 1.5 | `invalid="true"` | **rejected (WP-53)** | same |
-| `::NotEquivalentNullNull` | 1.0 | `invalid="semantic"`: reject `null !~ null` | **rejected (WP-53)** | §Equivalent: both-null are equivalent, so `!~` is false |
-| `CqlDateTimeOperatorsTest::DateTimeDurationBetweenUncertainInterval` | 1.4 | `Interval[17, 44]` | `[16, 44]` | upstream #183: the uncertain low bound starts from the first comparand's MAXIMUM possible value (AMUX-169) |
-| `::TimeDurationBetweenHourDiffPrecision2` | 1.4 | `1` | `[0, 1]` | upstream #183: an operand whose precision IS the requested unit still has unknown finer components |
-| `CqlIntervalOperatorsTest::TimeProperContainsNull` | 1.0 | `null` | `false` | upstream #184: §Time combines seconds and milliseconds into ONE decimal, so `.001` is a real boundary (AMUX-171) |
+| `CqlDateTimeOperatorsTest::DateTimeDurationBetweenUncertainInterval` | 1.4 | `Interval[17, 44]` | `[16, 44]` | upstream **#183** (open): the uncertain low bound starts from the first comparand's MAXIMUM possible value (AMUX-169) |
+| `::TimeDurationBetweenHourDiffPrecision2` | 1.4 | `1` | `[0, 1]` | upstream **#183** (open): an operand whose precision IS the requested unit still has unknown finer components |
+| `CqlIntervalOperatorsTest::TimeProperContainsNull` | 1.0 | `null` | `false` | upstream **#184** (open): §Time combines seconds and milliseconds into ONE decimal, so `.001` is a real boundary (AMUX-171) |
 | `::TimeProperInNull` | 1.0 | `null` | `false` | same |
 
-Since WP-53 (2026-12-05) the three static-error cells pass: the gate is **2039/2043** and the
-`fixture asserts a static error` class is EMPTY; the three rows above record what moved. Only the
-four pre-2.0 cells remain. Before WP-53 it read as two facts, and the rest of this section
-describes that earlier state: **four cells encode pre-2.0 semantics** and **three
-assert a static error instead of a value**. The engine runs `DEFAULT_CQL_VERSION`
-(2.0), and the gate only *skips* a pre-2.0 pin when a byte-identical 2.0 sibling
-exists in the corpus — these have none in this snapshot, so they run and fail
-honestly. None of the seven is a value the engine gets wrong.
+Those four are also on the gate's **upstream-pending ledger**
+(`run_cql.py::UPSTREAM_PENDING_FIXTURES`), which is why they do not drag the
+compliance rate down while they wait:
 
-Both groups are owned for the next release:
+```
+Summary: 2226/2230 tests passed (99.8%)
+  4 cell(s) pending an upstream fixture correction - NOT counted as engine failures:
+       2  #183  DateTimeDurationBetweenUncertainInterval, TimeDurationBetweenHourDiffPrecision2
+       2  #184  TimeProperContainsNull, TimeProperInNull
+  compliance rate over the 2226 cell(s) the engine owes: 2226/2226 (100.0%)
+  ledger expires 2027-03-10; a listed cell that starts passing fails this gate ...
+```
 
-| cells | card | what it does |
+The ledger is NOT a skip list, and it is checked in four directions — any one of
+them fails the gate:
+
+| condition | why it fails |
+|---|---|
+| a listed cell starts **passing** | the fix landed (or the entry was wrong): delete the entry and its row above |
+| a listed cell is **missing** from its corpus file | the fixture was renamed or dropped; a stale entry must not linger |
+| the ledger is **expired** (`UPSTREAM_PENDING_EXPIRY`) | "upstream still owes this" is a claim that needs re-verification |
+| an entry names a cell that is **not pre-2.0** | that would be our own 2.0 disagreement wearing an upstream excuse |
+
+A cell on the ledger still records `"passed": false` plus `"pending_upstream":
+"<PR>"` in `conformance/reports/cql_report.json`, so the report never claims it
+passed; `run_all.py` excludes the marked cells from BOTH sides of its total so
+the master gate is not shown a fake gap. The ledger is scoped to the corpus files
+a run actually reads, so a slice run (tests, `--corpus-dir`) is unaffected.
+
+When #183/#184 merge: refresh the pin, and the first run fails on the now-passing
+cells, which is the reminder to delete the entries.
+
+The engine runs `DEFAULT_CQL_VERSION` (2.0), and the gate only *skips* a
+`versionTo`-capped pin when a SIBLING asserts the same expression at a LATER
+version (see the `versionTo` note above) — these four are not capped at all in
+this pin, so they run and fail honestly. When #183/#184 merge, ordinary refresh
+drops them with no code change.
+
+**What the refresh CLOSED, for the record** (do not re-open any of these):
+
+| cells | why it failed | how it was fixed |
 |---|---|---|
-| the 3 `invalid=` fixtures | **FHIR4-134** | static type check on operator resolution — ill-typed `~`/`!~` rejected at translate time instead of evaluated (2036 → 2039) |
-| the 4 pre-2.0 fixtures | **FHIR4-135** | refresh the pin past upstream #183/#184 — the corrected oracles / superseded pins (→ ~2039, with the `versionTo` pairing trap called out) |
+| `CqlComparisonOperatorsTest::EquivUntypedNullNull`, `::NotEquivalentNullNull` | merged **#189** replaced `invalid="semantic"` with the spec answers; WP-53's static rejection then rejected a CORRECT call | the untyped-null half of `_validate_equivalence_signature` removed; the tuple half (still `invalid="true"`) stays |
+| `CqlArithmeticFunctionsTest::AddQuantityDecimalExact` | `0.1 'mg' + 0.2 'mg'` summed binary64 -> `0.30000000000000004` | exact Decimal in the Python authority, scale-8 quantization in C++ |
+| `CqlTypeOperatorsTest::StringToChars`, `::EmptyStringToChars`, `::NullToChars` | `ToChars` did not exist (Catalog Error); added by merged **#201** from the reference engine's own copy of the suite | implemented as a VARCHAR[] macro (order- and duplicate-preserving) |
+| `CqlIntervalOperatorsTest::TimeProperContainsStart`, `::TimeProperInStart` | merged **#159** renamed `...False` -> `...Start` and pinned `true`; the engine had adopted the old `false` from the fixture | interval-point `properly includes` = contains && not a unit interval (AMUX-168 superseded on its closed-bound half) |
 
-Do not move either one's expectation by editing the XML.
+The two earlier owners are closed: **FHIR4-134** (the three `invalid=` fixtures —
+WP-53) and **FHIR4-135** (this refresh). Do not move a failing cell's expectation
+by editing the XML; the pin is upstream's content.
 
 ## Overview
 
 Counted at the pinned commit (the CQL gate runs every `<test>` element; the
 `versionTo`-superseded cells are counted too, as skips/superseded passes):
 
-- **Total Test Cases**: 2,043
+- **Total Test Cases**: 2,230
 - **Test Files**: 16 XML files
-- **Groups**: 210
-- **Total Lines**: 11,082
+- **Groups**: 211
+- **Total Lines**: 12,078
 
 ## Test Categories
 
 | Category | File | Test Cases | Groups | Lines |
 |----------|------|------------|--------|-------|
-| **Interval Operators** | CqlIntervalOperatorsTest.xml | 429 | 35 | 2,282 |
-| **Date/Time Operators** | CqlDateTimeOperatorsTest.xml | 322 | 17 | 1,825 |
-| **Comparison Operators** | CqlComparisonOperatorsTest.xml | 281 | 10 | 1,221 |
-| **List Operators** | CqlListOperatorsTest.xml | 268 | 32 | 1,470 |
-| **Arithmetic Functions** | CqlArithmeticFunctionsTest.xml | 261 | 23 | 1,231 |
-| **String Operators** | CqlStringOperatorsTest.xml | 98 | 17 | 569 |
+| **Interval Operators** | CqlIntervalOperatorsTest.xml | 431 | 35 | 2,298 |
+| **Date/Time Operators** | CqlDateTimeOperatorsTest.xml | 355 | 17 | 2,007 |
+| **Comparison Operators** | CqlComparisonOperatorsTest.xml | 341 | 10 | 1,497 |
+| **List Operators** | CqlListOperatorsTest.xml | 321 | 32 | 1,761 |
+| **Arithmetic Functions** | CqlArithmeticFunctionsTest.xml | 265 | 23 | 1,253 |
+| **String Operators** | CqlStringOperatorsTest.xml | 106 | 17 | 617 |
 | **Aggregate Functions** | CqlAggregateFunctionsTest.xml | 84 | 15 | 473 |
 | **Value Literals & Selectors** | ValueLiteralsAndSelectors.xml | 78 | 14 | 491 |
-| **Type Operators** | CqlTypeOperatorsTest.xml | 59 | 14 | 362 |
+| **Type Operators** | CqlTypeOperatorsTest.xml | 77 | 15 | 458 |
+| **Types** | CqlTypesTest.xml | 41 | 11 | 326 |
 | **Logical Operators** | CqlLogicalOperatorsTest.xml | 39 | 5 | 216 |
-| **Types** | CqlTypesTest.xml | 36 | 11 | 283 |
-| **Nullological Operators** | CqlNullologicalOperatorsTest.xml | 35 | 4 | 204 |
+| **Nullological Operators** | CqlNullologicalOperatorsTest.xml | 38 | 4 | 220 |
 | **Query Tests** | CqlQueryTests.xml | 20 | 8 | 137 |
 | **Conditional Operators** | CqlConditionalOperatorsTest.xml | 14 | 3 | 145 |
 | **Aggregate Test** | CqlAggregateTest.xml | 12 | 1 | 127 |
-| **Errors & Messaging** | CqlErrorsAndMessagingOperatorsTest.xml | 7 | 1 | 46 |
+| **Errors & Messaging** | CqlErrorsAndMessagingOperatorsTest.xml | 8 | 1 | 52 |
 
 ## Test Structure
 

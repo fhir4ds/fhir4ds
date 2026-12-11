@@ -1365,45 +1365,41 @@ def intervalProperlyContains(interval: str | None, point: str | None) -> bool | 
         return None
 
     low, high = iv["low"], iv["high"]
-    point_for_compare = point if _is_temporal_string(point) else pt
 
-    # Official CQL conformance treats interval-point "properly includes" as
-    # strict containment: boundary points are not properly contained.
+    # CQL 1.5.3 Appendix B §Properly Includes (Interval<T>, T) is TWO clauses:
+    # "returns true if the interval contains the point, and the interval is not
+    # a unit interval [point, point]". Containment is therefore the referee -
+    # a CLOSED boundary point is properly included, an OPEN one is not - which
+    # is exactly intervalContains' brackets, so this delegates instead of
+    # re-deriving them.
     #
-    # AMUX-168: strictness applies to the AUTHORED bound, not the
-    # successor-normalized effective bound.  _parse_interval rewrites an open
-    # bound into the closed effective bound (low +1 step / high -1 step), so
-    # for a bound that WAS open the effective bound itself is INSIDE the
-    # interval: Interval(1, 5] properly includes 2.  The reference engine
-    # (cqframework ProperContainsEvaluator) evaluates After(point, start) &&
-    # Before(point, end) against the authored bounds, which is exactly
-    # "inclusive on an authored-open effective bound, strict on an
-    # authored-closed one".
-    low_was_open_normalized = bool(iv.get("low_closed")) and bool(iv.get("low_was_open"))
-    high_was_open_normalized = bool(iv.get("high_closed")) and bool(iv.get("high_was_open"))
-    low_ok = True
-    if low is not None:
-        low_for_compare = _interval_bound(iv, "low", "low_raw")
-        cmp = (
-            _precision_aware_compare(low_for_compare, point_for_compare)
-            if _is_temporal_string(low_for_compare) and _is_temporal_string(point_for_compare)
-            else _compare_interval_values(low, pt)
+    # FHIR4-135 SUPERSEDED the AMUX-168 rule here. That rule compared the point
+    # STRICTLY against an authored-closed bound (cmp < 0), so a point equal to a
+    # closed start or end was "not properly included"; it was pinned to the
+    # then-current fixtures TimeProperContainsFalse / TimeProperInFalse.
+    # cql-tests PR #159 (MERGED upstream 2026-12-08) renamed them ...Start and
+    # flipped the oracle to true. Delegating also keeps
+    # AMUX-168's real bug fixed: _parse_interval rewrites an open bound into its
+    # closed effective successor, and intervalContains honours that, so
+    # Interval(1, 5] properly includes 2 stays TRUE.
+    contained = intervalContains(interval, point)
+    if not contained:  # False, or None (unknown) - both are not "properly"
+        return contained
+
+    # "and the interval is not a unit interval [point, point]": a degenerate
+    # interval is exactly the point it contains, so it does not PROPERLY
+    # include it.
+    if low is not None and high is not None:
+        low_raw = _interval_bound(iv, "low", "low_raw")
+        high_raw = _interval_bound(iv, "high", "high_raw")
+        span = (
+            _precision_aware_compare(low_raw, high_raw)
+            if _is_temporal_string(low_raw) and _is_temporal_string(high_raw)
+            else _compare_interval_values(low, high)
         )
-        if cmp is None:
-            return None
-        low_ok = cmp <= 0 if low_was_open_normalized else cmp < 0
-    high_ok = True
-    if high is not None:
-        high_for_compare = _interval_bound(iv, "high", "high_raw")
-        cmp = (
-            _precision_aware_compare(point_for_compare, high_for_compare)
-            if _is_temporal_string(point_for_compare) and _is_temporal_string(high_for_compare)
-            else _compare_interval_values(pt, high)
-        )
-        if cmp is None:
-            return None
-        high_ok = cmp <= 0 if high_was_open_normalized else cmp < 0
-    return low_ok and high_ok
+        if span == 0:
+            return False
+    return True
 
 
 def _normalize_datetime_str(s: str) -> str:

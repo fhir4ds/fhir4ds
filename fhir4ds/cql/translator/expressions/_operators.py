@@ -9511,18 +9511,18 @@ class OperatorsMixin:
         comparison._synthetic_element_comparison = True
         return self.translate(comparison, usage=ExprUsage.BOOLEAN)
 
-    def _untyped_null_literal(self, node: object) -> bool:
-        """True for the ``null`` literal with no declared or cast type."""
-        return isinstance(node, Literal) and node.value is None and not getattr(node, "type", None)
-
     def _raise_unresolved_equivalence(self, expr: BinaryExpression, left_sig: str, right_sig: str) -> None:
         """Reject an equivalence call that matches no declared signature.
 
         CQL 1.5.3 Appendix B declares ``Equivalent<T>(left T, right T) Boolean`` and
         ``NotEquivalent<T>`` likewise. When both operand types are statically known and
         no ``T`` satisfies the signature the call does not resolve; the reference
-        engine (and the official fixtures, ``invalid="true"`` / ``"semantic"``) report
-        that at translation time. The message is the reference engine's own.
+        engine (and the official fixtures, ``invalid="true"``) report that at
+        translation time. The message is the reference engine's own.
+
+        NOTE (FHIR4-135): only the TUPLE element-set case reaches this now. An
+        authored untyped ``null ~ null`` is a defined invocation under §9.6 ("or if
+        they are both null; and false otherwise"), so it evaluates instead.
         """
         operator_name = "NotEquivalent" if expr.operator == "!~" else "Equivalent"
         raise TranslationError(
@@ -9544,14 +9544,16 @@ class OperatorsMixin:
     def _validate_equivalence_signature(self, expr: BinaryExpression) -> None:
         """Static signature check for ``~`` / ``!~``; no-op unless BOTH types are known
         and the call is definitely unresolvable (WP-53)."""
-        synthetic = bool(getattr(expr, "_synthetic_element_comparison", False))
-        if (
-            not synthetic
-            and self._untyped_null_literal(expr.left)
-            and self._untyped_null_literal(expr.right)
-        ):
-            # Nothing to infer T from -> the reference engine's semantic error.
-            self._raise_unresolved_equivalence(expr, "null", "null")
+        # FHIR4-135 NARROWED this: an AUTHORED untyped ``null ~ null`` is NOT
+        # rejected any more. CQL 1.5.3 §9.6 Equivalent — "returns true if the
+        # arguments are equivalent in value, or if they are both null; and false
+        # otherwise" — gives the call a defined answer with no type argument
+        # needed, and upstream cql-tests #189 replaced both fixtures
+        # (EquivUntypedNullNull -> true, NotEquivalentNullNull -> false) from
+        # `invalid=` static-error assertions with exactly those spec answers.
+        # The TUPLE cells below keep the static rejection: their fixtures still
+        # carry invalid="true", and differing ELEMENT SETS are a typing error
+        # under §9.6 ("tuples are equivalent iff they are of the same type").
         left_tuple, _ = self._resolve_tuple_equivalence_operand(expr.left)
         right_tuple, _ = self._resolve_tuple_equivalence_operand(expr.right)
         if left_tuple is None or right_tuple is None:

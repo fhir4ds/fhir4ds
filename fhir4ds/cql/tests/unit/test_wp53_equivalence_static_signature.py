@@ -10,11 +10,14 @@ signature and does not resolve; the reference engine reports
         (tuple{Id:System.Integer,Name:System.String,Position:System.String},
          tuple{Id:System.Integer,Name:System.String})
 
-and the official fixture marks the expression ``invalid="true"``. ``null !~ null`` is
-the same failure with nothing to infer ``T`` from (``invalid="semantic"``).
+and the official fixture marks the expression ``invalid="true"``.
 
-The translator used to fold the first to ``false`` (and so ``!~`` to ``true``) and to
-evaluate the second. Both now raise ``TranslationError`` at translate time.
+FHIR4-135 NARROWED the guard: an authored untyped ``null ~ null`` is NOT rejected. §9.6
+gives it a defined answer ("or if they are both null; and false otherwise") with no ``T``
+to infer, and upstream cql-tests #189 replaced the ``invalid="semantic"`` marker with
+those spec answers (``EquivUntypedNullNull`` -> true, ``NotEquivalentNullNull`` -> false).
+Rejecting it kept two correct cells red forever. Only the tuple element-set case below -
+which the corpus still marks ``invalid="true"`` - is a static-typing error.
 
 The guard is deliberately narrow: it rejects only when BOTH operand types are
 statically known and the call is definitely unresolvable. Unknown / ``Any`` / dynamic
@@ -23,8 +26,10 @@ operands keep evaluating exactly as before (negative controls below).
 
 from __future__ import annotations
 
+import duckdb
 import pytest
 
+import fhir4ds
 from ...errors import TranslationError
 from ...translator import translate_cql
 
@@ -82,11 +87,36 @@ def test_alias_of_a_tuple_literal_is_typed_like_the_literal():
 
 # ---------------------------------------------------------------- untyped null
 
-@pytest.mark.parametrize("operator", ["~", "!~"])
-def test_untyped_null_against_untyped_null_has_no_type_to_resolve(operator):
-    # CqlComparisonOperatorsTest.xml::NotEquivalentNullNull (invalid="semantic")
-    with pytest.raises(TranslationError, match="Could not resolve call to operator"):
-        _translate(f'define "R": null {operator} null')
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("null ~ null", True),
+        ("null !~ null", False),
+        ("(null as Any) ~ (null as Any)", True),
+        # §9.6: equivalent "if they are both null", false otherwise - a null
+        # against a VALUE is false, never null.
+        ("null ~ 5", False),
+        ("5 !~ null", True),
+    ],
+)
+def test_untyped_null_equivalence_evaluates_per_spec(expression, expected):
+    """FHIR4-135 SUPERSEDED the WP-53 rejection of an authored ``null ~ null``.
+
+    CQL 1.5.3 §9.6 Equivalent: "returns true if the arguments are equivalent in
+    value, **or if they are both null**; and false otherwise" - the call has a
+    defined answer with no ``T`` needed. Upstream cql-tests #189 replaced the
+    ``invalid="semantic"`` assertion with exactly these answers
+    (``EquivUntypedNullNull`` -> true, ``NotEquivalentNullNull`` -> false), so
+    rejecting it made two correct cells permanently red. The tuple guard below
+    is what WP-53 was really about and is unchanged.
+    """
+    sql = _translate(f'define "R": {expression}')["R"].to_sql()
+    con = duckdb.connect(config={"allow_unsigned_extensions": True})
+    try:
+        fhir4ds.register(con)
+        assert con.execute(f"SELECT {sql}").fetchone()[0] is expected
+    finally:
+        con.close()
 
 
 # ---------------------------------------------------------------- negative controls

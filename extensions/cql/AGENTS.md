@@ -439,9 +439,11 @@ See `docs/architecture/AUDIT_REPORT.md` §8 for full details.
   no-Python/browser-style C++, native sqllogictest, interval pytest cluster,
   and official conformance. Deep research also documented a
   prose-vs-official-conformance conflict for interval-point `properly includes`;
-  preserve strict boundary behavior because `TimeProperContainsFalse` and
-  `TimeProperInFalse` in the official CQL XML expect endpoint points to return
-  false.
+  the strict reading was kept because `TimeProperContainsFalse` and
+  `TimeProperInFalse` in the official CQL XML expected endpoint points to return
+  false. SUPERSEDED 2026-12-10 (FHIR4-135): upstream merged cql-tests PR #159,
+  renaming those fixtures `...Start` and pinning them TRUE - see the NOT A BUG
+  entry for the current rule and for why the reference engine still disagrees.
   Fresh CQL-17 HISTORIAN rerun on 2026-05-31 fixed typed null Start/End
   extrema. `start of Interval[null as Integer, 5]` and direct
   `intervalStart(intervalFromBounds('__null__', '5', true, true))` must return
@@ -765,33 +767,37 @@ See `docs/architecture/AUDIT_REPORT.md` §8 for full details.
 ### NOT A BUG Registry
 *Behaviors that look like bugs but are spec-compliant or intentional design decisions.*
 
-- **Interval-point `properly includes` at a CLOSED endpoint: strict, and it
-  stays strict** (adjudicated AMUX-168, 2026-11-24). CQL prose says "the
-  interval contains (i.e. includes) the point, and the interval is not a unit
-  interval containing only the point", which reads as endpoint-INCLUSIVE, but
-  the bundled official XML cases `TimeProperContainsFalse` (ProperContains
-  group) and `TimeProperInFalse` (ProperIn group) in
-  `fhir4ds/cql/tests/official/cql-tests/tests/cql/CqlIntervalOperatorsTest.xml`
-  require `false` for a point equal to a CLOSED start boundary. cql-tests PR
-  #159 (`fix-152-proper-contains-boundary`, open since 2026-10-01) flips those
-  two fixtures to `true`. Full adjudication recorded because it will come up
-  again:
-  - **No version distinction exists.** The sentence above is verbatim
-    identical in CQL 1.5.3 (`HL7/cql@v1.5.3
-    input/pages/09-b-cqlreference.md`, §Properly Includes) and CQL 2.0.0
-    (cql.hl7.org/09-b-cqlreference.html). Both fixtures carry
-    `version="1.0"`, so the runner's `versionSkipReason` gate applies them to
-    every engine version, and EVERY cql-tests branch (including
-    `br-2-0-0-slice-tests`) carries `false`.
-  - **The reference implementation agrees with the fixtures**, not the prose:
-    `cqframework/clinical_quality_language`
-    `engine/.../elm/executing/ProperContainsEvaluator.kt`
-    `properContains(Interval, BaseTemporal)` = `After(point, start) &&
-    Before(point, end)` — strict on BOTH authored bounds. (`ProperInEvaluator`
-    delegates to it; `ProperIncludesEvaluator` has no interval-point overload.)
-  - Consequence: "fixtures + reference outrank prose" applies. Flipping this
-    costs exactly the two refereed cases (2029/2037 -> 2027/2037) and matches
-    neither the reference engine nor the shipped fixtures.
+- **Interval-point `properly includes` at a CLOSED endpoint: INCLUSIVE -
+  superseded 2026-12-10 (FHIR4-135).** The engine used to compare the point
+  strictly against an authored-closed bound, so a point equal to a closed start
+  or end was not "properly" included. That was adjudicated AMUX-168 as
+  "fixtures outrank prose" because the bundled fixtures `TimeProperContainsFalse`
+  / `TimeProperInFalse` required `false`. Upstream then MERGED cql-tests PR #159
+  (2026-12-08), which renames them `TimeProperContainsStart` / `TimeProperInStart`
+  and pins `true`, reading Appendix B §Properly Includes literally: "returns true
+  if the interval contains (i.e. includes) the point, and the interval is not a
+  unit interval containing only the point." The adjudication's premise is gone,
+  so the engine follows the merged fixtures and the prose.
+  - **The reference ENGINE is behind the fixtures, not ahead of them.**
+    `cqframework/clinical_quality_language#1854` (opened by the PR author) tracks
+    the cqframework engine returning `false` for both corrected expressions and
+    for the end boundary and the other point types (Integer, Decimal, Date,
+    DateTime). So "our answer differs from the current reference implementation"
+    is EXPECTED here and must not be "fixed" back: the spec and the merged
+    corpus are the authority, and the reference will move to match.
+  - Implementation: `intervalProperlyContains`
+    (`fhir4ds/cql/duckdb/udf/interval.py`, the desktop authority - it is in
+    `_PYTHON_PREFERRED_CPP_CONFLICTS`) now DELEGATES to `intervalContains` and
+    then rejects the unit interval `[point, point]`. Containment already owns
+    the bracket rules, so the earlier authored-vs-effective-bound reasoning
+    collapses into one mechanism. `Interval::properly_contains_point[_nullable]`
+    (`extensions/cql/src/cql/interval.cpp`) mirrors it for the no-Python/browser
+    surface.
+  - Still asserted, unchanged: the open-bound half of AMUX-168 (a point on an
+    authored-OPEN bound's effective successor is INSIDE, so
+    `Interval(1, 5] properly includes 2` is true while the authored boundary
+    point `1` is not), and the open-null-bound uncertainty guard.
+
 - **Open-bound `properly includes` endpoints ARE inclusive (fixed AMUX-168)**:
   strictness belongs to the AUTHORED bound, so the effective boundary point of
   an OPEN bound is inside: `Interval(1, 5] properly includes 2` is TRUE

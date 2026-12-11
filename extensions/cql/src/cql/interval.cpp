@@ -1161,16 +1161,21 @@ return !effective_interval_empty(other);
 }
 
 bool Interval::properly_contains_point(const BoundValue &point) const {
-if (!contains_point(point)) {
-return false;
-}
-if (low && low->compare(point) == 0) {
-return false;
-}
-if (high && high->compare(point) == 0) {
-return false;
-}
-return true;
+	// FHIR4-135: CQL 1.5.3 Appendix B §Properly Includes (Interval<T>, T) is
+	// "the interval contains the point, and the interval is not a unit interval
+	// [point, point]" - containment alone decides the boundary brackets (closed
+	// inclusive, open exclusive), which `contains_point` already implements.
+	// The previous form additionally REJECTED a point equal to either bound,
+	// which was pinned to the pre-#159 fixtures TimeProperContainsFalse /
+	// TimeProperInFalse; upstream merged #159 and flipped them to true.
+	// Mirrors fhir4ds/cql/duckdb/udf/interval.py::intervalProperlyContains.
+	if (!contains_point(point)) {
+		return false;
+	}
+	if (low && high && low->compare(*high) == 0) {
+		return false; // the unit interval [point, point]
+	}
+	return true;
 }
 
 bool Interval::properly_contains_interval(const Interval &other) const {
@@ -1292,12 +1297,14 @@ return other.meets_before(*this);
 }
 
 Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &point) const {
+	// FHIR4-135: contains (with the authored bracket) && not the unit interval.
+	// Same rule as properly_contains_point above; see the Python authority.
 	if (low) {
 		auto cmp = compare_bounds_nullable(*low, point);
 		if (!cmp) {
 			return NullOpt<bool>();
 		}
-		if (*cmp >= 0) {
+		if (low_closed ? (*cmp > 0) : (*cmp >= 0)) {
 			return Optional<bool>(false);
 		}
 	}
@@ -1306,8 +1313,14 @@ Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &poin
 		if (!cmp) {
 			return NullOpt<bool>();
 		}
-		if (*cmp >= 0) {
+		if (high_closed ? (*cmp > 0) : (*cmp >= 0)) {
 			return Optional<bool>(false);
+		}
+	}
+	if (low && high) {
+		auto span = compare_bounds_nullable(*low, *high);
+		if (span && *span == 0) {
+			return Optional<bool>(false); // the unit interval [point, point]
 		}
 	}
 	return Optional<bool>(true);

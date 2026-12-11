@@ -32,6 +32,7 @@ from contextlib import contextmanager
 import duckdb
 import pytest
 
+from .cell_absence import cell_is_absent
 from .wasm_runtime_helpers import no_python_connection
 
 _HEADER = "library WP24 version '1.0.0'\nusing FHIR version '4.0.1'\ncontext Patient\n\n"
@@ -141,8 +142,15 @@ def test_the_answers_are_the_patients_own():
             ["D", "D is-bool", "D is-null", "D exists", "D count"],
         )
     # p1 absent, p2 Boolean true, p3 DateTime, p4 Boolean false. The plain value is text
-    # on the Python engine and a Boolean on the C++-only one, so compare as text.
-    assert [str(v).lower() for v in rows["D"]] == ["none", "true", "2020-05-01t10:00:00z", "false"]
+    # on the Python engine and a Boolean on the C++-only one, so compare as text — and
+    # p1's cell holds NO VALUE, which is `None` on duckdb 1.5.x + pandas 2 and `nan` on
+    # duckdb 2.0 + pandas 3 (see `cell_absence`).
+    assert [None if cell_is_absent(v) else str(v).lower() for v in rows["D"]] == [
+        None,
+        "true",
+        "2020-05-01t10:00:00z",
+        "false",
+    ]
     assert [bool(v) for v in rows["D is-bool"]] == [False, True, False, True]
     assert [bool(v) for v in rows["D is-null"]] == [True, False, False, False]
     assert [bool(v) for v in rows["D exists"]] == [False, True, True, True]

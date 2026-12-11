@@ -191,4 +191,34 @@ def registerConversionMacros(con: "duckdb.DuckDBPyConnection") -> None:
     )
 
 
+    # FHIR4-135: CQL ToChars(String) List<String> - every character of the
+    # string, IN ORDER and with duplicates ('aab' -> {'a','a','b'}). It is not
+    # in any published CQL reference (checked 1.5.3/2019May, the current
+    # 2.0 R2 and build.fhir.org), but upstream cql-tests #201 added three
+    # fixtures for it (version="1.5") from the cqframework engine's own copy of
+    # the suite, so the reference engine has it and the corpus asserts it.
+    #
+    # The characters must NOT come from a set: `|`/union would de-duplicate and
+    # a sort would reorder, which is the whole content of the operator. The
+    # string is bound ONCE into a derived table (a macro may not assume its
+    # argument re-evaluates to the same value - FHIR4-123 doctrine) and the
+    # builtins are `system.`-qualified because this connection registers CQL
+    # macros named `Length`/`Substring` that shadow them.
+    # NO LAMBDA, deliberately. DuckDB 2.0 rejects the arrow form by default
+    # ("Deprecated lambda arrow (->) ... transition to the new lambda syntax"),
+    # and the 1.5.x line does not accept the replacement, so any lambda here is
+    # a dual-line trap: `ToChars('aab')` bound fine on 1.5.6 and raised a
+    # BinderException on 2.0.0. An ordered aggregate over an unnest does the
+    # same job on both, and COALESCE turns the empty-string case (range(1, 1)
+    # yields no rows, so list() is NULL) into the empty list the operator owes.
+    con.execute(
+        "CREATE OR REPLACE MACRO ToChars(s) AS "
+        "CASE WHEN s IS NULL THEN NULL ELSE COALESCE("
+        "(SELECT list(system.substr(_tc.v, _i.i, 1) ORDER BY _i.i) "
+        "FROM (SELECT s AS v) AS _tc, "
+        "unnest(range(1, system.length(_tc.v) + 1)) AS _i(i)), "
+        "CAST([] AS VARCHAR[])) END"
+    )
+
+
 __all__ = ["registerConversionMacros"]

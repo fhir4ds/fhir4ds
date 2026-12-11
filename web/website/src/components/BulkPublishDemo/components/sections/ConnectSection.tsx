@@ -15,6 +15,13 @@ export interface Preset {
 
 const PRESETS: Preset[] = [
   {
+    id: "fhir4ds-demo",
+    label: "FHIR4DS Demo",
+    url: "https://fhir4ds-bulk-publish-demo-server.hf.space/$bulk-publish",
+    proxy: false,
+    hint: "Our own demo server — a $bulk-publish feed served by this release, one NDJSON file per resource type, built from a published dataset. CORS-friendly for fhir4ds.com and localhost.",
+  },
+  {
     id: "smart-ref",
     label: "SMART Reference",
     url: "https://raw.githubusercontent.com/culby/smart-scheduling-links/master/examples/$bulk-publish",

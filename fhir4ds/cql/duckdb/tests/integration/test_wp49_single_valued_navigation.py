@@ -23,6 +23,7 @@ import pytest
 
 from ....parser import parse_cql
 from ....translator.translator import CQLToSQLTranslator
+from .cell_absence import cell_is_absent
 
 _PATIENTS = [
     # id, extra fields
@@ -190,7 +191,9 @@ def test_a_missing_element_is_null_for_both_spellings():
 def test_values_differ_per_patient_so_the_fixture_can_see_a_projection_defect():
     con = _connection()
     _, rows, _ = _run(con, _library("gender", "'male'", "'female'"))
-    assert [str(v) for v in rows["D"]] == ["male", "female", "None"]
+    # p3 has no gender element: that cell holds NO VALUE, which is `None` on duckdb
+    # 1.5.x + pandas 2 and `nan` on duckdb 2.0 + pandas 3 (see `cell_absence`).
+    assert [None if cell_is_absent(v) else str(v) for v in rows["D"]] == ["male", "female", None]
     assert [str(v) for v in rows["I If"]] == ["male", "none", "none"]
 
 

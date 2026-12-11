@@ -527,6 +527,10 @@ class FunctionsMixin:
                 "toquantity": "Quantity",
                 "toconcept": "Concept",
                 "tostring": "String",
+                # FHIR4-135: ToChars(String) List<String> - characters in order,
+                # duplicates kept (reference-engine operator; see the macro body
+                # in duckdb/macros/conversion.py).
+                "tochars": "List<String>",
                 "quantitytostring": "String",
                 "ratiotostring": "String",
                 "date": "Date",
