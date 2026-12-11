@@ -204,10 +204,13 @@ test("S24-3: data section = patient list with chips; click -> right-side type-gr
   await encRow.click();
   const builder = page.locator('[data-testid="builder-pane"]');
   await expect(builder).toBeVisible({ timeout: 30000 });
-  // Prefilled from the SERVER resource: the id field holds je1.
+  // Prefilled from the SERVER resource: the id field holds je1. In connected mode
+  // the in-browser engine starts lazily, on the first action that needs it (S31), and
+  // this schema request is usually that first action: measured 10.2 s, so a 10 s bound
+  // passed or failed by a few hundred ms. One engine start fits in 60 s.
   await expect(
     builder.locator('[data-testid="builder-field-id"]'),
-  ).toHaveValue("je1", { timeout: 10000 });
+  ).toHaveValue("je1", { timeout: 60000 });
   // OPENING a resource must NOT touch the disk — no data-hint banner
   // appears even past the builder's debounce (explicit-commit doctrine).
   await page.waitForTimeout(4000);
