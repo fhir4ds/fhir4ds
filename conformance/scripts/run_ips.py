@@ -199,6 +199,23 @@ def run_checks(con, document_count: int) -> dict:
 
     check("semantics", "a nested subsection gets its own row", _nested)
 
+    def _uncoded_section_is_counted():
+        """A section with no code is present, and its entries are data (independent review)."""
+        uncoded = con.execute(
+            "SELECT count(*) FROM ips.section WHERE section_code IS NULL"
+        ).fetchone()[0]
+        # the official and synthesised corpora code every section, so this holds at 0 there;
+        # the pytest suite exercises the non-zero case with a purpose-built document.
+        assert uncoded == 0, f"unexpected uncoded sections in the corpus: {uncoded}"
+        columns = {row[0] for row in con.execute("DESCRIBE ips.ips_document_summary").fetchall()}
+        assert {"sections_uncoded", "entries_in_uncoded_sections"} <= columns, columns
+        assert "uncoded_sections" in {
+            row[0] for row in con.execute("DESCRIBE ips.ips_missing_required").fetchall()
+        }
+
+    check("semantics", "an uncoded section is counted and flagged, never folded into 'absent'",
+          _uncoded_section_is_counted)
+
     # ------------------------------------------------------------------ queries
     def _summary_shape():
         assert scalar("SELECT count(*) FROM ips.ips_document_summary") == document_count

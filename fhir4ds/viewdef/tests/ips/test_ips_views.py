@@ -401,3 +401,49 @@ def test_a_section_listing_unresolvable_entries_is_not_reported_as_populated():
     assert connection.execute(
         "SELECT count(*) FROM ips.ips_section_content"
     ).fetchone()[0] == 2
+
+
+def _section_without_code(title, references):
+    section = _section("11450-4", references)   # any code: it is removed below
+    section["title"] = title
+    del section["code"]
+    return section
+
+
+def test_a_present_section_with_no_code_is_counted_and_flagged():
+    """A section the sender did not code cannot be attributed to an IPS section.
+
+    It used to be reported as if it were not there: the required report said
+    'absent' and the summary counted two sections and no problems, for a document
+    holding a populated one (found by an independent review of this library).
+
+    It still cannot be called "the Problems section" - nothing says it is - so the
+    status stays 'absent' for that code, but the document no longer reads as empty:
+    the summary counts the section and its entries, and the required report says
+    how many uncoded sections the document holds.
+    """
+    condition = {"resourceType": "Condition", "id": "c1",
+                 "code": {"coding": [{"system": "http://snomed.info/sct", "code": "38341003"}]}}
+    bundle = _document(
+        "uncoded",
+        [
+            _section_without_code("Problems", ["urn:uuid:c1"]),
+            _section("48765-2", []),
+            _section("10160-0", []),
+        ],
+        [{"fullUrl": "urn:uuid:c1", "resource": condition}],
+    )
+    connection = _lone_connection(bundle)
+
+    assert connection.execute(
+        "SELECT sections_present, sections_uncoded, entries_in_uncoded_sections, problems "
+        "FROM ips.ips_document_summary"
+    ).fetchone() == (3, 1, 1, 0)
+    # the entries themselves stay visible, with the section code they do not have
+    assert connection.execute(
+        "SELECT section_code, resource_key FROM ips.ips_section_content"
+    ).fetchall() == [(None, "Condition/c1")]
+    # and no row of the required report can be read as "this document is empty"
+    assert connection.execute(
+        "SELECT count(*) FROM ips.ips_missing_required WHERE uncoded_sections <> 1"
+    ).fetchone()[0] == 0

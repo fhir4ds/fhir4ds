@@ -107,6 +107,17 @@ filtered**, so a consumer decides whether to count it. `ips_missing_required` re
 other four for the required sections, as `populated`, `unresolved`, `empty`,
 `empty-silent` or `absent`.
 
+## Sections that carry no code
+
+IPS codes every section, but a real document can hold one that isn't. Such a section can't be
+attributed to any IPS section, so nothing calls it "the problem list". It is still counted:
+
+- `ips_document_summary` includes it in `sections_present`, and reports `sections_uncoded` and
+  `entries_in_uncoded_sections`.
+- `ips_missing_required` reports `uncoded_sections` on every row. An `absent` status with a
+  non-zero `uncoded_sections` means no section *carries that code*, not that the document is empty.
+- `ips_section_content` keeps its entries, with a null `section_code`.
+
 ## What the views do not decide
 
 Following the same doctrine as the OMOP library: **the views extract and the queries
