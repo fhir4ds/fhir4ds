@@ -1,0 +1,77 @@
+{
+  "name": "ips_procedure_view",
+  "status": "active",
+  "description": "Procedure entries: code, status and when it was performed.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'Procedure')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "code",
+              "path": "resource.code.coding.code.first()"
+            },
+            {
+              "name": "code_system",
+              "path": "resource.code.coding.system.first()"
+            },
+            {
+              "name": "code_display",
+              "path": "resource.code.coding.display.first()"
+            },
+            {
+              "name": "code_text",
+              "path": "resource.code.text"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "performed_date",
+              "path": "resource.performed.ofType(dateTime)"
+            },
+            {
+              "name": "performed_start",
+              "path": "resource.performed.ofType(Period).start"
+            },
+            {
+              "name": "performed_end",
+              "path": "resource.performed.ofType(Period).end"
+            },
+            {
+              "name": "body_site",
+              "path": "resource.bodySite.coding.code",
+              "collection": true
+            },
+            {
+              "name": "performer",
+              "path": "resource.performer.actor.reference",
+              "collection": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

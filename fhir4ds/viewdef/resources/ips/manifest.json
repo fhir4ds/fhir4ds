@@ -1,0 +1,34 @@
+{
+  "name": "ips",
+  "description": "HL7 International Patient Summary (IPS) 2.0.1 extraction: the views reshape an IPS document Bundle into rows, and the queries answer the questions a report asks. THE VIEWS EXTRACT AND THE QUERIES DECIDE - no vocabulary or clinical constant lives in a view.",
+  "spec": "hl7.fhir.uv.ips#2.0.1",
+  "view_schema": "ips",
+  "views": {
+    "advance-directive-view": "Consent entries in the Advance Directives section.",
+    "alert-view": "Flag entries in the Alerts section.",
+    "allergy-view": "AllergyIntolerance entries: substance, clinical status, criticality and the recorded reactions.",
+    "care-plan-view": "CarePlan entries in the Plan of Care section.",
+    "device-view": "DeviceUseStatement entries: the device a patient uses or has implanted.",
+    "diagnostic-report-view": "DiagnosticReport entries in the Results section.",
+    "document-view": "One row per IPS document Bundle: the Composition header and the patient it summarises.",
+    "functional-status-view": "ClinicalImpression entries in the Functional Status section (its Condition arm is ips_problem_view).",
+    "immunization-recommendation-view": "ImmunizationRecommendation entries in the Plan of Care section.",
+    "immunization-view": "Immunization entries: vaccine, occurrence, status and lot.",
+    "medication-administration-view": "MedicationAdministration entries: medications given.",
+    "medication-dispense-view": "MedicationDispense entries: medications supplied.",
+    "medication-request-view": "MedicationRequest entries: medications prescribed.",
+    "medication-statement-view": "MedicationStatement entries: the medications a patient is taking.",
+    "observation-view": "Observation entries: Results (laboratory/pathology, radiology), Vital Signs, Social History and Pregnancy.",
+    "patient-story-view": "DocumentReference entries in the Patient Story section.",
+    "patient-view": "The IPS Patient entry: the subject the summary is about.",
+    "problem-view": "Condition entries: the Problem List, History of Past Problems and the Condition arm of Functional Status.",
+    "procedure-view": "Procedure entries: code, status and when it was performed.",
+    "section-entry-view": "One row per section.entry reference: which section of which document cites which resource.",
+    "section-view": "One row per Composition section (nested subsections included), keyed by its LOINC section code."
+  },
+  "sql_queries": {
+    "ips_document_summary": "document-summary",
+    "ips_section_content": "section-content",
+    "ips_missing_required": "missing-required"
+  }
+}

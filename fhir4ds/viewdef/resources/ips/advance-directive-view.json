@@ -1,0 +1,56 @@
+{
+  "name": "ips_advance_directive_view",
+  "status": "active",
+  "description": "Consent entries in the Advance Directives section.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'Consent')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "scope",
+              "path": "resource.scope.coding.code.first()"
+            },
+            {
+              "name": "category",
+              "path": "resource.category.coding.code",
+              "collection": true
+            },
+            {
+              "name": "date_time",
+              "path": "resource.dateTime"
+            },
+            {
+              "name": "provision_type",
+              "path": "resource.provision.type"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

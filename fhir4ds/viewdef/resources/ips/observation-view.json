@@ -1,0 +1,105 @@
+{
+  "name": "ips_observation_view",
+  "status": "active",
+  "description": "Observation entries: Results (laboratory/pathology, radiology), Vital Signs, Social History and Pregnancy.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'Observation')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "category",
+              "path": "resource.category.coding.code",
+              "collection": true
+            },
+            {
+              "name": "code",
+              "path": "resource.code.coding.code.first()"
+            },
+            {
+              "name": "code_system",
+              "path": "resource.code.coding.system.first()"
+            },
+            {
+              "name": "code_display",
+              "path": "resource.code.coding.display.first()"
+            },
+            {
+              "name": "code_text",
+              "path": "resource.code.text"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "effective_date",
+              "path": "resource.effective.ofType(dateTime)"
+            },
+            {
+              "name": "effective_start",
+              "path": "resource.effective.ofType(Period).start"
+            },
+            {
+              "name": "value_quantity",
+              "path": "resource.value.ofType(Quantity).value",
+              "type": "decimal"
+            },
+            {
+              "name": "value_unit",
+              "path": "resource.value.ofType(Quantity).unit"
+            },
+            {
+              "name": "value_code",
+              "path": "resource.value.ofType(CodeableConcept).coding.code.first()"
+            },
+            {
+              "name": "value_string",
+              "path": "resource.value.ofType(string)"
+            },
+            {
+              "name": "interpretation",
+              "path": "resource.interpretation.coding.code",
+              "collection": true
+            },
+            {
+              "name": "performer",
+              "path": "resource.performer.reference",
+              "collection": true
+            },
+            {
+              "name": "component_code",
+              "path": "resource.component.code.coding.code",
+              "collection": true
+            },
+            {
+              "name": "has_member",
+              "path": "resource.hasMember.reference",
+              "collection": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

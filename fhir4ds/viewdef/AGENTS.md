@@ -1721,3 +1721,46 @@ filters — by design (generator.py `_process_selects`), keep wrapped.
   rejected (official unionAll form = sibling selects with matching
   branch column names — distinct from enclosing+branch names).
 - Domain 5 CLOSED (iters 13-15: three consecutive CLEAN personalities).
+
+## IPS library (2026-12-11) — what the next person must not re-learn
+
+`fhir4ds/viewdef/resources/ips/` is package data alongside `resources/omop/`: a manifest,
+21 ViewDefinition bodies, three SQLQuery `Library` resources (base64 SQL), and a demo
+corpus in `demo/` (the official `hl7.fhir.uv.ips#2.0.1` example bundles plus ONE
+synthesised document). `fhir4ds/viewdef/ips_runner.py::create_ips_views` composes it
+through the shared `runner.run_composition`; `conformance/scripts/run_ips.py` (38 checks)
+is wired into the master gate as "IPS Patient Summary".
+
+**`resolve()` is INERT inside a ViewDefinition.** The DuckDB FHIRPath UDF never sets the
+data root, so `section.entry.reference.resolve()` silently yields nothing. Do not model
+any Bundle-document traversal on `resolve()`. The IPS library emits reference strings and
+`getResourceKey()`, and the `section-content` query joins them.
+
+**A `urn:uuid` fullUrl is unique only WITHIN a document.** Two example bundles in the
+corpus are variants that reuse every uuid. Every content view therefore carries
+`document_id` and the join is scoped to it — without that, per-document counts double
+(measured: 88 section-content rows instead of 70, every medication row twice).
+
+**The section model is sixteen, not six.** `Composition.section` is `3..*` with sixteen
+slices: Problems `11450-4`, Allergies `48765-2`, Medications `10160-0` are `1..1`;
+Immunizations `11369-6`, Results `30954-2`, Procedures `47519-4`, Devices `46264-8`,
+Advance Directives `42348-3`, Alerts `104605-1`, Functional Status `47420-5`, Past
+Problems `11348-0`, Pregnancy `10162-6`, Patient Story `81338-6`, Plan of Care `18776-5`,
+Social History `29762-2`, Vital Signs `8716-3` are `0..1`. Each section also requires
+`title` 1..1 and `text` 1..1 (narrative); `emptyReason` is how "no information" is said.
+
+**Four outcomes that must stay distinct** (see the docs page): a "no known X" resource
+(flagged `is_no_known` in the query, never filtered), a section that is present and empty
+*with* an `emptyReason`, one that is empty *without* it, and a section that is absent
+(no row). Collapsing them turns "nobody looked" into "no allergies".
+
+**Views carry no vocabulary constants** — the section codes and the six "no known"
+concepts live in the query SQL, and `test_ips_views.py::test_no_view_carries_a_vocabulary_or_clinical_constant`
+enforces it by walking every `path`/`forEach`/`repeat` expression (not the descriptions,
+which legitimately say "LOINC").
+
+**Naming:** the composition runner materialises a view under its FILE STEM minus `-view`
+(`problem-view.json` → `ips.problem`), while an SQLQuery keeps its manifest key
+(`ips.ips_document_summary`). Query SQL must therefore reference `ips.problem`, not
+`ips.ips_problem_view`.
+

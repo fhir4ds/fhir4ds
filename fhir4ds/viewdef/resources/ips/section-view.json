@@ -1,0 +1,63 @@
+{
+  "name": "ips_section_view",
+  "status": "active",
+  "description": "One row per Composition section (nested subsections included), keyed by its LOINC section code.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'Composition')",
+          "column": [
+            {
+              "name": "composition_id",
+              "path": "resource.id"
+            }
+          ],
+          "select": [
+            {
+              "forEach": "resource.section | resource.section.repeat(section)",
+              "column": [
+                {
+                  "name": "section_title",
+                  "path": "title"
+                },
+                {
+                  "name": "section_code",
+                  "path": "code.coding.code.first()"
+                },
+                {
+                  "name": "section_system",
+                  "path": "code.coding.system.first()"
+                },
+                {
+                  "name": "section_display",
+                  "path": "code.coding.display.first()"
+                },
+                {
+                  "name": "empty_reason",
+                  "path": "emptyReason.coding.code.first()"
+                },
+                {
+                  "name": "narrative_status",
+                  "path": "text.status"
+                },
+                {
+                  "name": "entry_count",
+                  "path": "entry.count()",
+                  "type": "integer"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

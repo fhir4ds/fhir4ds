@@ -1,0 +1,27 @@
+{
+  "resourceType": "Library",
+  "id": "missing-required",
+  "name": "missing_required",
+  "title": "IPS required sections",
+  "status": "active",
+  "type": {
+    "coding": [
+      {
+        "system": "http://hl7.org/fhir/uv/sql-on-fhir/CodeSystem/LibraryTypesCodes",
+        "code": "sql-query"
+      }
+    ]
+  },
+  "meta": {
+    "profile": [
+      "http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"
+    ]
+  },
+  "description": "Per document, whether each 1..1 IPS section is populated, empty, or absent.",
+  "content": [
+    {
+      "contentType": "application/sql",
+      "data": "LS0gUmVxdWlyZWQtc2VjdGlvbiByZXBvcnQ6IElQUyBtYWtlcyBQcm9ibGVtcyAoMTE0NTAtNCksIEFsbGVyZ2llcyAoNDg3NjUtMikgYW5kCi0tIE1lZGljYXRpb25zICgxMDE2MC0wKSAxLi4xLCBzbyBldmVyeSBkb2N1bWVudCBtdXN0IGNhcnJ5IHRoZW0uIFRoaXMgaXMgdGhlCi0tIGNvbmZvcm1hbmNlLXNoYXBlZCBxdWVzdGlvbiAiaXMgdGhpcyBzdW1tYXJ5IGV2ZW4gc3RydWN0dXJhbGx5IGNvbXBsZXRlIiwKLS0gc2VwYXJhdGUgZnJvbSAiZG9lcyBpdCBleHRyYWN0IiAtIGEgZ3JlZW4gZXh0cmFjdGlvbiBtdXN0IG5ldmVyIGJlIHJlYWQgYXMgYQotLSB2YWxpZCBkb2N1bWVudC4KLS0KLS0gJ2Fic2VudCcgICAgICB0aGUgc2VjdGlvbiBpcyBub3QgaW4gdGhlIGRvY3VtZW50IGF0IGFsbAotLSAnZW1wdHknICAgICAgIHRoZSBzZWN0aW9uIGlzIHByZXNlbnQsIGhhcyBubyBlbnRyaWVzLCBhbmQgc2F5cyB3aHkgKGVtcHR5UmVhc29uKQotLSAnZW1wdHktc2lsZW50JyBwcmVzZW50LCBubyBlbnRyaWVzLCBhbmQgTk8gZW1wdHlSZWFzb246IHRoZSBzZW5kZXIgZGlkIG5vdCBzYXkKLS0gICAgICAgICAgICAgICB3aGV0aGVyIHRoZSBwYXRpZW50IGhhcyBub25lIG9yIHRoZSBkYXRhIGlzIG1pc3NpbmcKV0lUSCByZXF1aXJlZF9zZWN0aW9uKGNvZGUsIGxhYmVsKSBBUyAoCiAgICBWQUxVRVMgKCcxMTQ1MC00JywgJ1Byb2JsZW1zJyksICgnNDg3NjUtMicsICdBbGxlcmdpZXMnKSwgKCcxMDE2MC0wJywgJ01lZGljYXRpb25zJykKKQpTRUxFQ1QKICAgIGQuZG9jdW1lbnRfaWQsCiAgICByLmNvZGUgICAgQVMgc2VjdGlvbl9jb2RlLAogICAgci5sYWJlbCAgIEFTIHNlY3Rpb25fbGFiZWwsCiAgICBDQVNFCiAgICAgICAgV0hFTiBzLnNlY3Rpb25fY29kZSBJUyBOVUxMIFRIRU4gJ2Fic2VudCcKICAgICAgICBXSEVOIHMuZW50cnlfY291bnQgPiAwIFRIRU4gJ3BvcHVsYXRlZCcKICAgICAgICBXSEVOIHMuZW1wdHlfcmVhc29uIElTIE5PVCBOVUxMIFRIRU4gJ2VtcHR5JwogICAgICAgIEVMU0UgJ2VtcHR5LXNpbGVudCcKICAgIEVORCAgICAgICBBUyBzdGF0dXMsCiAgICBzLmVudHJ5X2NvdW50LAogICAgcy5lbXB0eV9yZWFzb24KRlJPTSBpcHMuZG9jdW1lbnQgQVMgZApDUk9TUyBKT0lOIHJlcXVpcmVkX3NlY3Rpb24gQVMgcgpMRUZUIEpPSU4gaXBzLnNlY3Rpb24gQVMgcwogICAgICAgT04gcy5kb2N1bWVudF9pZCA9IGQuZG9jdW1lbnRfaWQKICAgICAgQU5EIHMuc2VjdGlvbl9jb2RlID0gci5jb2RlCg=="
+    }
+  ]
+}

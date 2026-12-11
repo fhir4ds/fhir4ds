@@ -1,0 +1,95 @@
+{
+  "_comment": "Row counts the corpus must produce. A change here is a change in WHAT the views extract; explain it in the commit.",
+  "corpus_documents": 6,
+  "views": {
+    "advance-directive-view": {
+      "name": "ips_advance_directive_view",
+      "rows": 1
+    },
+    "alert-view": {
+      "name": "ips_alert_view",
+      "rows": 2
+    },
+    "allergy-view": {
+      "name": "ips_allergy_view",
+      "rows": 7
+    },
+    "care-plan-view": {
+      "name": "ips_care_plan_view",
+      "rows": 1
+    },
+    "device-view": {
+      "name": "ips_device_view",
+      "rows": 2
+    },
+    "diagnostic-report-view": {
+      "name": "ips_diagnostic_report_view",
+      "rows": 1
+    },
+    "document-view": {
+      "name": "ips_document_view",
+      "rows": 6
+    },
+    "functional-status-view": {
+      "name": "ips_functional_status_view",
+      "rows": 1
+    },
+    "immunization-recommendation-view": {
+      "name": "ips_immunization_recommendation_view",
+      "rows": 1
+    },
+    "immunization-view": {
+      "name": "ips_immunization_view",
+      "rows": 11
+    },
+    "medication-administration-view": {
+      "name": "ips_medication_administration_view",
+      "rows": 1
+    },
+    "medication-dispense-view": {
+      "name": "ips_medication_dispense_view",
+      "rows": 1
+    },
+    "medication-request-view": {
+      "name": "ips_medication_request_view",
+      "rows": 1
+    },
+    "medication-statement-view": {
+      "name": "ips_medication_statement_view",
+      "rows": 9
+    },
+    "observation-view": {
+      "name": "ips_observation_view",
+      "rows": 27
+    },
+    "patient-story-view": {
+      "name": "ips_patient_story_view",
+      "rows": 1
+    },
+    "patient-view": {
+      "name": "ips_patient_view",
+      "rows": 6
+    },
+    "problem-view": {
+      "name": "ips_problem_view",
+      "rows": 10
+    },
+    "procedure-view": {
+      "name": "ips_procedure_view",
+      "rows": 1
+    },
+    "section-entry-view": {
+      "name": "ips_section_entry_view",
+      "rows": 70
+    },
+    "section-view": {
+      "name": "ips_section_view",
+      "rows": 45
+    }
+  },
+  "queries": {
+    "ips_document_summary": 6,
+    "ips_section_content": 70,
+    "ips_missing_required": 18
+  }
+}
