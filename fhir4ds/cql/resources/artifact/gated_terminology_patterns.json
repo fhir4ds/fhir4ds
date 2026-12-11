@@ -1,0 +1,72 @@
+{
+  "$comment": "Terminology prefixes whose content is redistribution-gated. DATA, not code: which terminologies carry a licence is a licensing fact that changes independently of fhir4ds, so the readiness report matches against this file instead of an `if`. Loaded lazily by fhir4ds/cql/artifacts/resources.py (FDD F-5) and never at import time. A match means 'this reference needs the consumer's licence'; it never means 'broken'.",
+  "version": 1,
+  "patterns": [
+    {
+      "name": "VSAC / NLM value sets",
+      "prefix": "http://cts.nlm.nih.gov/fhir/ValueSet/",
+      "reason": "VSAC value sets require an NLM UMLS licence to download; eCQM content references them by canonical",
+      "requires_license": true
+    },
+    {
+      "name": "VSAC / NLM value sets (https)",
+      "prefix": "https://cts.nlm.nih.gov/fhir/ValueSet/",
+      "reason": "VSAC value sets require an NLM UMLS licence to download",
+      "requires_license": true
+    },
+    {
+      "name": "Value sets by OID (VSAC-era canonicals)",
+      "prefix": "urn:oid:2.16.840.1.113883.3.",
+      "reason": "CMS/VSAC value sets authored as OIDs still resolve only through a licensed terminology service",
+      "requires_license": true
+    },
+    {
+      "name": "SNOMED CT",
+      "prefix": "http://snomed.info/sct",
+      "reason": "SNOMED CT is licensed per country; a package may carry references but not the content",
+      "requires_license": true
+    },
+    {
+      "name": "ICD-10-CM",
+      "prefix": "http://hl7.org/fhir/sid/icd-10-cm",
+      "reason": "ICD-10-CM code system content is distributed by CMS/NCHS under its own terms",
+      "requires_license": true
+    },
+    {
+      "name": "ICD-10",
+      "prefix": "http://hl7.org/fhir/sid/icd-10",
+      "reason": "ICD-10 code system content is distributed by WHO under its own terms",
+      "requires_license": true
+    },
+    {
+      "name": "ICD-10-PCS",
+      "prefix": "http://hl7.org/fhir/sid/icd-10-pcs",
+      "reason": "ICD-10-PCS procedure system content is distributed by CMS under its own terms",
+      "requires_license": true
+    },
+    {
+      "name": "ICD-11 MMS",
+      "prefix": "http://id.who.int/icd/release/11/mms",
+      "reason": "ICD-11 content is served by WHO under its licence and is not redistributable in a package",
+      "requires_license": true
+    },
+    {
+      "name": "CPT",
+      "prefix": "http://www.ama-assn.org/go/cpt",
+      "reason": "CPT is an AMA-licensed code system; references are publishable, content is not",
+      "requires_license": true
+    },
+    {
+      "name": "UMLS",
+      "prefix": "urn:oid:2.16.840.1.113883.6.86",
+      "reason": "UMLS content requires a Metathesaurus licence",
+      "requires_license": true
+    },
+    {
+      "name": "MedDRA",
+      "prefix": "http://terminology.hl7.org/CodeSystem/mdr",
+      "reason": "MedDRA is licensed through the MSSO subscription",
+      "requires_license": true
+    }
+  ]
+}
