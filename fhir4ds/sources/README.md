@@ -162,6 +162,65 @@ source = ExistingTableSource()
 fhir4ds.attach(con, source)
 ```
 
+### CMS BCDA (Medicare Claims, Bulk FHIR v3)
+
+`BCDASource` runs a [CMS Beneficiary Claims Data API](https://bcda.cms.gov) (BCDA) **v3** export
+end to end — bearer token, async job, polling, download — and lands the FHIR R4 NDJSON
+(`ExplanationOfBenefit`, `Patient`, `Coverage`) through the existing `FHIRDataLoader`, so measures
+and views run over it unchanged.
+
+```python
+import fhir4ds
+from fhir4ds.sources import BCDACredentials, BCDASource
+
+source = BCDASource(BCDACredentials.from_env())   # reads BCDA_CLIENT_ID / BCDA_CLIENT_SECRET
+con = fhir4ds.create_connection(source=source)     # mounts an EMPTY 'resources' view - no network
+report = source.sync(con)                          # runs the export; upserts into DuckDB
+print(report)                                      # rows per type, transactionTime, errors
+```
+
+```text
+BCDA sync job=90747 env=sandbox
+  transactionTime: 2026-12-11T00:00:00Z
+  rows: Coverage=175, ExplanationOfBenefit=438, Patient=94 (total 707)
+  errors: 5 error file(s): 18 x error/not-found; 1 x warning/processing
+```
+
+From the shell:
+
+```bash
+export BCDA_CLIENT_ID=… BCDA_CLIENT_SECRET=…          # never pass these as arguments
+fhir4ds bcda sync --on-partial-error warn             # sandbox, all resource types
+fhir4ds bcda sync --since 2026-12-11T00:00:00Z        # incremental
+fhir4ds bcda sync --resume 90747                      # finish a job started earlier
+fhir4ds bcda cancel 90747
+```
+
+**Mounting is not downloading.** `create_connection(source=BCDASource(...))` only mounts the view.
+An export runs when you call `sync()` (or opt in with `sync_on_register=True`).
+
+**Partial errors are decided by severity, and the default is to stop.** A BCDA manifest carries an
+`error` array of `OperationOutcome` files. If any issue is `error` or `fatal`, `sync()` raises
+`BCDAPartialError` *before loading anything* — a fraction of a population makes a plausible, wrong
+measure. Warning-only files load with the report attached. `--on-partial-error warn` loads the
+complete files and reports the errors. There is no "ignore".
+
+:::note[The sandbox always reports errors]
+The public sandbox cannot resolve a few of its 100 synthetic beneficiaries, so **every** export
+carries `error/not-found` issues. That is why the sample run above uses `--on-partial-error warn`.
+A production export missing part of its population is exactly the case the default protects.
+:::
+
+`_since` takes a FHIR instant and **upserts**: `/Group` re-sends full histories for newly
+attributed enrollees, so re-running never duplicates. An export with no newer data is a successful
+no-op (CMS answers an empty `output`), not an error.
+
+Credentials come from the environment by name only. The connector follows no redirects (urllib
+would forward `Authorization` to any host), refuses a truncated download, and writes downloaded
+claims as `0600`. Production is the same workflow on `api.bcda.cms.gov` and is **untested** here:
+it requires CMS model-entity onboarding. See the
+[BCDA integration guide](https://fhir4ds.com/docs/integrations/cms-bcda/) for the protocol details.
+
 ## Detaching a Source
 
 ```python
