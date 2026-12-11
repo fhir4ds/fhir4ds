@@ -6,11 +6,14 @@ import duckdb
 import pytest
 
 from fhir4ds import create_connection
-from fhir4ds.cql.translator.expressions._query import _listify_tuple_projection
+from fhir4ds.cql.translator.context import SQLTranslationContext
+from fhir4ds.cql.translator.expressions._query import _fold_marker_swap, _listify_tuple_projection
+from fhir4ds.cql.translator.placeholder import RetrievePlaceholder
 from fhir4ds.cql.translator.types import (
     SQLAlias,
     SQLBinaryOp,
     SQLCase,
+    SQLExists,
     SQLFunctionCall,
     SQLIdentifier,
     SQLLiteral,
@@ -144,3 +147,40 @@ def test_fold_shares_array_reads_without_eager_singleton_validation():
         for sql in (before, after):
             with pytest.raises(duckdb.InvalidInputException, match="singleton overflow"):
                 con.execute(f"SELECT {sql}").fetchall()
+
+
+def test_fold_markers_reuse_scalar_copies_and_keep_select_occurrences_independent():
+    context = SQLTranslationContext()
+    observation = RetrievePlaceholder("Observation", "active")
+    condition = RetrievePlaceholder("Condition", "active")
+    duplicate = RetrievePlaceholder("Condition", "active", code_property="clinicalStatus")
+    scalar = SQLCase(
+        when_clauses=[(SQLLiteral(True), condition)],
+        else_clause=duplicate,
+    )
+    query = SQLSelect(
+        columns=[scalar],
+        from_clause=SQLAlias(observation, "obs"),
+        where=SQLLiteral(True),
+        order_by=[(SQLLiteral(1), "DESC")],
+        limit=2,
+    )
+    exists = SQLExists(SQLSubquery(query))
+    original = SQLFunctionCall("coalesce", [exists, exists, scalar])
+
+    result = _fold_marker_swap(original, context)
+    first, second = (argument.subquery.query for argument in result.args[:2])
+    shared = result.args[2]
+    assert first is not second and first is not query
+    assert shared is first.columns[0] is second.columns[0]
+    assert shared.when_clauses[0][1].name == shared.else_clause.name == "__f4ds_ph_0__"
+    assert first.from_clause.expr.name == "__f4ds_ph_1__"
+    assert context._fold_marker_placeholders[0] is condition
+    assert context._fold_marker_placeholders[1] is observation
+    assert first.to_sql() == second.to_sql()
+    assert first.order_by == query.order_by
+    assert first.limit == query.limit
+
+    first.where = SQLLiteral(False)
+    assert second.where == query.where == SQLLiteral(True)
+    assert query.columns[0].when_clauses[0][1] is condition

@@ -854,6 +854,62 @@ def _patient_correlated_where(existing_where, row_alias: str, outer_pid: str):
     return SQLBinaryOp(operator="AND", left=existing_where, right=correlation)
 
 
+def _fold_marker_swap(node: SQLExpression, context: SQLTranslationContext) -> SQLExpression:
+    """Copy a fold source and replace its retrieve placeholders before rendering.
+
+    Traverse containers and dataclass fields so retrieves inside nested
+    predicates and projections register their markers too.
+    """
+    memo: dict[int, Any] = {}
+
+    def swap(value: Any) -> tuple[Any, bool]:
+        key = id(value)
+        if key in memo:
+            return memo[key], True
+
+        shareable = True
+        if isinstance(value, RetrievePlaceholder):
+            if not hasattr(context, "_fold_marker_placeholders"):
+                context._fold_marker_placeholders = []
+            placeholders = context._fold_marker_placeholders
+            for index, existing in enumerate(placeholders):
+                if existing.key == value.key:
+                    break
+            else:
+                index = len(placeholders)
+                placeholders.append(value)
+            result = SQLIdentifier(name=f"__f4ds_ph_{index}__")
+        elif isinstance(value, (list, tuple)):
+            children = [swap(child) for child in value]
+            result = [child for child, _ in children]
+            if isinstance(value, tuple):
+                result = tuple(result)
+            shareable = all(reusable for _, reusable in children)
+        elif isinstance(value, dict):
+            result = {}
+            for name, child in value.items():
+                rewritten, reusable = swap(child)
+                result[name] = rewritten
+                shareable &= reusable
+        elif dataclasses.is_dataclass(value):
+            # Correlating the fold can modify a SELECT after this pass. Keep
+            # each occurrence of that SELECT and its ancestors independent.
+            shareable = not isinstance(value, SQLSelect)
+            result = copy.copy(value)
+            for name, child in vars(value).items():
+                rewritten, reusable = swap(child)
+                setattr(result, name, rewritten)
+                shareable &= reusable
+        else:
+            return value, True
+
+        if shareable:
+            memo[key] = result
+        return result, shareable
+
+    return swap(node)[0]
+
+
 def _fold_sql(
     *, start_sql: str, items_sql: str, body_sql: str, current: list[tuple[str, str]]
 ) -> str:
@@ -8726,39 +8782,6 @@ class QueryMixin:
             # struct — see _translate_property's _lt_ handling).
             _agg_element_is_json = False
 
-            def _fold_marker_swap(node):
-                """Replace every RetrievePlaceholder below ``node`` with a text marker.
-
-                The fold branches below serialize source expressions to raw SQL strings,
-                which cannot carry unresolved placeholders. The walk is generic (every field
-                of every node below the source): the first version enumerated node types by
-                hand and left a placeholder untouched whenever it sat under one it did not
-                know, such as the ``EXISTS`` of a ``with ... such that`` clause.
-                """
-                if isinstance(node, RetrievePlaceholder):
-                    if not hasattr(self.context, "_fold_marker_placeholders"):
-                        self.context._fold_marker_placeholders = []
-                    reg = self.context._fold_marker_placeholders
-                    for _i, _ph in enumerate(reg):
-                        if _ph.key == node.key:
-                            return SQLIdentifier(name=f"__f4ds_ph_{_i}__")
-                    reg.append(node)
-                    return SQLIdentifier(name=f"__f4ds_ph_{len(reg) - 1}__")
-                if isinstance(node, list):
-                    return [_fold_marker_swap(item) for item in node]
-                if isinstance(node, tuple):
-                    return tuple(_fold_marker_swap(item) for item in node)
-                if isinstance(node, dict):
-                    return {key: _fold_marker_swap(value) for key, value in node.items()}
-                if not dataclasses.is_dataclass(node):
-                    return node
-                # A shallow copy keeps every field (and every clause of a select); only the
-                # children that hold a placeholder are replaced.
-                swapped = copy.copy(node)
-                for field, value in vars(swapped).items():
-                    setattr(swapped, field, _fold_marker_swap(value))
-                return swapped
-
             def _fold_rows_source_table(node):
                 """The FROM text of a rows-shaped fold source, else None (FHIR4-78).
 
@@ -8800,7 +8823,8 @@ class QueryMixin:
                                 _name, ast_expr=SQLQualifiedIdentifier(parts=[_level, _name])
                             )
                         _expr = _fold_marker_swap(
-                            self.translate(_let.expression, usage=ExprUsage.SCALAR)
+                            self.translate(_let.expression, usage=ExprUsage.SCALAR),
+                            self.context,
                         )
                     finally:
                         self.context.pop_scope()
@@ -9059,7 +9083,7 @@ class QueryMixin:
                 # Build cross-join FROM clause for all sources
                 _all_from_parts = []
                 for idx, (_ms_alias, _ms_from) in enumerate(_multi_source_info):
-                    _ms_from = _fold_marker_swap(_ms_from)
+                    _ms_from = _fold_marker_swap(_ms_from, self.context)
                     # A definition source contributes the elements its metadata declares
                     # (FHIR4-86/87): a stored list / value rows are LIST-shaped, so every
                     # ELEMENT joins; only resource rows are a table. Deciding from the SQL
@@ -9284,7 +9308,7 @@ class QueryMixin:
                 ) and alias:
                     # ── Single-source fold over typed elements: recursive CTE ──
                     # source_list is the array expression (SQLArray or SQLFunctionCall).
-                    source_list = _fold_marker_swap(source_list)
+                    source_list = _fold_marker_swap(source_list, self.context)
                     from ...translator.ast_helpers import ASTHelpersMixin as _AHM
                     source_list = _listify_tuple_projection(
                         source_list, share_array_reads=not self.context.audit_mode,
