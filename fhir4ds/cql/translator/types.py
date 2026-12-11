@@ -2007,20 +2007,21 @@ class SQLFragment:
     def _dedup_cte(self, cte_def: 'CTEDefinition', min_occ: int) -> None:
         """Apply lateral alias deduplication to a single CTE definition."""
         query = cte_def.query
+        scope_free: dict[int, object] = {}
 
         # Handle set operations: apply dedup to each operand individually
         if isinstance(query, (SQLUnion, SQLIntersect, SQLExcept)):
             for i, operand in enumerate(query.operands):
                 inner = operand
                 if isinstance(inner, SQLSubquery) and isinstance(inner.query, SQLSelect):
-                    self._dedup_select(inner.query, min_occ)
+                    self._dedup_select(inner.query, min_occ, scope_free)
                 elif isinstance(inner, SQLSelect):
-                    self._dedup_select(inner, min_occ)
+                    self._dedup_select(inner, min_occ, scope_free)
             return
 
         # Handle plain SELECT CTE
         if isinstance(query, SQLSelect):
-            self._dedup_select(query, min_occ)
+            self._dedup_select(query, min_occ, scope_free)
 
     @staticmethod
     def _select_local_aliases(select: 'SQLSelect') -> set:
@@ -2042,6 +2043,7 @@ class SQLFragment:
         self,
         select: 'SQLSelect',
         min_occ: int,
+        scope_free: dict[int, object],
         outer_visible: frozenset = frozenset(),
     ) -> None:
         """Deduplicate repeated expressions in a SELECT's projection and WHERE.
@@ -2063,18 +2065,18 @@ class SQLFragment:
         # visibility per position: a FROM-subquery or a non-lateral JOIN table
         # may NOT correlate to this select's aliases, while projection/WHERE
         # subqueries (and LATERAL tables) may.
-        self._dedup_nested_scopes(select.columns, min_occ, visible)
-        self._dedup_nested_scopes(select.from_clause, min_occ, frozenset(outer_visible))
+        self._dedup_nested_scopes(select.columns, min_occ, scope_free, visible)
+        self._dedup_nested_scopes(select.from_clause, min_occ, scope_free, outer_visible)
         for join in list(select.joins or []):
             if isinstance(join, SQLJoin):
                 is_lateral = "LATERAL" in (join.join_type or "").upper()
                 self._dedup_nested_scopes(
-                    join.table, min_occ, visible if is_lateral else frozenset(outer_visible)
+                    join.table, min_occ, scope_free, visible if is_lateral else outer_visible,
                 )
-                self._dedup_nested_scopes(join.on_condition, min_occ, visible)
+                self._dedup_nested_scopes(join.on_condition, min_occ, scope_free, visible)
             else:
-                self._dedup_nested_scopes(join, min_occ, frozenset(outer_visible))
-        self._dedup_nested_scopes(select.where, min_occ, visible)
+                self._dedup_nested_scopes(join, min_occ, scope_free, outer_visible)
+        self._dedup_nested_scopes(select.where, min_occ, scope_free, visible)
 
         if select.from_clause is None:
             return
@@ -2200,56 +2202,51 @@ class SQLFragment:
         select.joins = list(select.joins or []) + lateral_joins
 
     def _dedup_nested_scopes(
-        self, value: Any, min_occ: int, visible: frozenset = frozenset()
-    ) -> None:
-        """Apply deduplication inside nested SELECT scopes without hoisting out.
-
-        ``visible`` is the enclosing alias chain passed to nested selects.
-        """
-        if value is None:
-            return
+        self,
+        value: Any,
+        min_occ: int,
+        scope_free: dict[int, object],
+        visible: frozenset = frozenset(),
+    ) -> bool:
+        """Visit nested SELECTs and remember subtrees that contain no scope."""
+        if value is None or id(value) in scope_free:
+            return False
 
         if isinstance(value, SQLSubquery):
             if isinstance(value.query, SQLSelect):
-                self._dedup_select(value.query, min_occ, visible)
+                self._dedup_select(value.query, min_occ, scope_free, visible)
             elif isinstance(value.query, (SQLUnion, SQLIntersect, SQLExcept)):
                 for operand in value.query.operands:
-                    self._dedup_nested_scopes(operand, min_occ, visible)
-            return
+                    self._dedup_nested_scopes(operand, min_occ, scope_free, visible)
+            return True
+        if isinstance(value, SQLSelect):
+            self._dedup_select(value, min_occ, scope_free, visible)
+            return True
 
         if isinstance(value, SQLExists):
-            self._dedup_nested_scopes(value.subquery, min_occ, visible)
-            return
+            found = self._dedup_nested_scopes(value.subquery, min_occ, scope_free, visible)
+        elif isinstance(value, SQLJoin):
+            found = self._dedup_nested_scopes(value.table, min_occ, scope_free, visible)
+            found |= self._dedup_nested_scopes(value.on_condition, min_occ, scope_free, visible)
+        else:
+            if isinstance(value, (SQLUnion, SQLIntersect, SQLExcept)):
+                children = value.operands
+            elif isinstance(value, (list, tuple)):
+                children = value
+            elif is_dataclass(value):
+                children = (getattr(value, field_info.name) for field_info in fields(value))
+            else:
+                return False
 
-        if isinstance(value, SQLSelect):
-            self._dedup_select(value, min_occ, visible)
-            return
+            found = False
+            for child in children:
+                found |= self._dedup_nested_scopes(child, min_occ, scope_free)
 
-        if isinstance(value, SQLJoin):
-            self._dedup_nested_scopes(value.table, min_occ, visible)
-            self._dedup_nested_scopes(value.on_condition, min_occ, visible)
-            return
-
-        if isinstance(value, (SQLUnion, SQLIntersect, SQLExcept)):
-            for operand in value.operands:
-                self._dedup_nested_scopes(operand, min_occ)
-            return
-
-        if isinstance(value, list):
-            for item in value:
-                self._dedup_nested_scopes(item, min_occ)
-            return
-
-        if isinstance(value, tuple):
-            for item in value:
-                self._dedup_nested_scopes(item, min_occ)
-            return
-
-        if not is_dataclass(value):
-            return
-
-        for field_info in fields(value):
-            self._dedup_nested_scopes(getattr(value, field_info.name), min_occ)
+        if not found:
+            # Keep objects alive while keyed by identity. A rewrite adds
+            # lateral joins only inside a SELECT that was already present.
+            scope_free[id(value)] = value
+        return found
 
     def _collect_candidates(
         self, node: Any, candidates: dict, candidate_keys: dict[int, str | None]

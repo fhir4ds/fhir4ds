@@ -10556,3 +10556,11 @@ registration order. Scope the copy cache to one input tree. Share copied
 subtrees that contain no SELECT, and copy each SELECT occurrence along with
 its ancestors because patient correlation can edit one occurrence later.
 The copied tree must preserve all clauses and leave the input tree intact.
+
+### Shared scalar trees in lateral scope traversal
+
+The lateral deduplication walk records subtrees in which it found no nested
+query scope. Keep this cache local to one CTE and record absence during the
+same walk that visits nested SELECTs. Use the established alias visibility
+and visit order for every subtree that can contain a scope. The later
+scope-repair pass can modify the tree, so start fresh for the next CTE.
