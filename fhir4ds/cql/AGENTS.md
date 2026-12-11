@@ -10534,3 +10534,10 @@ uses `LIST_EXTRACT(list, 1)` for the ordinary result. DuckDB returns NULL
 for null or empty lists and preserves the element type. The error stays
 inside the original expression's conditions. Query-produced row sets keep
 their separate patient-correlated path.
+
+### Derived alias repair eligibility
+
+Only scan a derived SELECT's scope for replacements when its alias appears
+on a potentially precomputed column. Include interval `_start` and `_end`
+references. Cache structural candidates for one repair pass, and keep
+shadowing and the actual rewrite in the existing scope-aware walker.
