@@ -424,6 +424,32 @@ def _sort_key_of_projected_field(sort_expr, field_text, path_arg):
     return None
 
 
+def _remove_duplicate_sort_fields(tuple_expr, path_arg, reused_sort_keys):
+    """Drop tuple fields already evaluated as sort keys over the projected field."""
+    if (
+        not reused_sort_keys
+        or tuple_expr.name != "json_object"
+        or len(tuple_expr.args) % 2
+        or not isinstance(path_arg, SQLLiteral)
+        or not isinstance(path_arg.value, str)
+    ):
+        return tuple_expr
+    pairs = list(zip(tuple_expr.args[::2], tuple_expr.args[1::2], strict=True))
+    if not all(isinstance(key, SQLLiteral) and isinstance(key.value, str) for key, _ in pairs):
+        return tuple_expr
+    names = {key.value for key, _ in pairs}
+    field = path_arg.value[2:]
+    if not field.isidentifier() or field not in names or len(names) != len(pairs):
+        return tuple_expr
+    args = [
+        entry
+        for key, value in pairs
+        if key.value == field or value not in reused_sort_keys
+        for entry in (key, value)
+    ]
+    return dataclasses.replace(tuple_expr, args=args)
+
+
 def _listify_tuple_projection(node):
     """Turn a SCALAR tuple-field extraction into a LIST projection.
 
@@ -484,6 +510,7 @@ def _listify_tuple_projection(node):
         # between DuckDB builds (CMS136: two requests with one authored date
         # produced different medication periods on duckdb-wasm).
         field_text = _tuple_field_text(col_expr, path_arg)
+        reused_sort_keys = []
         for index, (sort_expr, direction) in enumerate(sort_items):
             name = f"__s{index}"
             bound_of_field = _sort_key_of_projected_field(sort_expr, field_text, path_arg)
@@ -491,9 +518,11 @@ def _listify_tuple_projection(node):
                 inner_columns.append(SQLAlias(expr=sort_expr, alias=name))
             else:
                 outer_columns.append(SQLAlias(expr=bound_of_field, alias=name))
+                reused_sort_keys.append(sort_expr)
             aggregate_order.append(
                 (SQLQualifiedIdentifier(parts=["t", name]), direction)
             )
+        aliased.expr = _remove_duplicate_sort_fields(col_expr, path_arg, reused_sort_keys)
         from_alias = (
             sel.from_clause.alias if isinstance(sel.from_clause, SQLAlias) else None
         )
