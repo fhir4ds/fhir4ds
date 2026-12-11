@@ -35,6 +35,10 @@
               "path": "resource.getResourceKey()"
             },
             {
+              "name": "composition_identifier",
+              "path": "resource.identifier.value.first()"
+            },
+            {
               "name": "status",
               "path": "resource.status"
             },
@@ -69,6 +73,11 @@
             {
               "name": "author_count",
               "path": "resource.author.count()",
+              "type": "integer"
+            },
+            {
+              "name": "attester_count",
+              "path": "resource.attester.count()",
               "type": "integer"
             },
             {
