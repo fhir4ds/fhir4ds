@@ -35,7 +35,7 @@ _ADMIN_PATH_MARKERS = (
 _WRITE_METHODS = ("POST", "PUT", "DELETE")
 
 #: Paths that are writes-in-disguise but POST-only operation routes.
-_OPEN_POST_SUFFIXES = ("/$run", "/$sqlquery-run")
+_OPEN_POST_SUFFIXES = ("/$run", "/$sqlquery-run", "/$summary")
 
 
 def _outcome(status: int, code: str, message: str) -> bytes:
