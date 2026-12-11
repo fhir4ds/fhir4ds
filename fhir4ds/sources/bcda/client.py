@@ -35,7 +35,6 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -65,7 +64,7 @@ from .types import (
 __all__ = [
     "BCDAClient",
     "HttpResponse",
-    "NoRedirect",
+    "redirect_refusing_handler",
     "Transport",
     "UrllibTransport",
 ]
@@ -115,26 +114,43 @@ class HttpResponse:
         return self.headers.get(name.lower())
 
 
-class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
-    """Raise instead of following a redirect (design D-001)."""
+def redirect_refusing_handler() -> Any:
+    """The handler class that refuses redirects, built on demand.
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
-        raise BCDATransportError(
-            f"refused a {code} redirect to {redact_url(newurl)}: following it would "
-            "forward the Authorization header to another host. BCDA's documented "
-            "flow has no redirect; check the environment base URL."
-        )
+    ``urllib.request`` is imported HERE and not at the top of the module, and that is
+    load-bearing: this package is imported by ``import fhir4ds`` (``fhir4ds.sources`` loads
+    every adapter), which must not load the network stack (FHIR4-139 pins that). Nothing in
+    this module needs it until a connection is opened.
+    """
+    import urllib.request
 
+    class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+        """Raise instead of following a redirect (design D-001)."""
 
-class NoRedirect(_RefuseRedirect):
-    """Public alias for the refusing handler, for callers building their own opener."""
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+            raise BCDATransportError(
+                f"refused a {code} redirect to {redact_url(newurl)}: following it would "
+                "forward the Authorization header to another host. BCDA's documented "
+                "flow has no redirect; check the environment base URL."
+            )
+
+    return RefuseRedirect
 
 
 class UrllibTransport:
     """Stdlib-only transport. TLS verification is urllib's default (on)."""
 
     def __init__(self, *, opener: Any | None = None) -> None:
-        self._opener = opener or urllib.request.build_opener(_RefuseRedirect())
+        # The default opener is built on first use, not here: constructing a transport
+        # must not import the network stack either.
+        self._opener = opener
+
+    def opener(self) -> Any:
+        if self._opener is None:
+            import urllib.request
+
+            self._opener = urllib.request.build_opener(redirect_refusing_handler())
+        return self._opener
 
     def request(
         self,
@@ -145,9 +161,11 @@ class UrllibTransport:
         body: bytes | None = None,
         timeout: float | None = None,
     ) -> HttpResponse:
+        import urllib.request
+
         req = urllib.request.Request(url, data=body, method=method, headers=dict(headers))
         try:
-            with self._opener.open(req, timeout=timeout or DEFAULT_TIMEOUT_SECONDS) as resp:
+            with self.opener().open(req, timeout=timeout or DEFAULT_TIMEOUT_SECONDS) as resp:
                 return HttpResponse(
                     status=int(resp.status),
                     headers={k.lower(): v for k, v in resp.headers.items()},

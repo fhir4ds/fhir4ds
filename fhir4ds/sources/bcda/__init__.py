@@ -21,9 +21,9 @@ Design: ``fhir4ds-private/docs/architecture/plans/FEATURE_CMS_BCDA_CONNECTOR.md`
 from fhir4ds.sources.bcda.client import (
     BCDAClient,
     HttpResponse,
-    NoRedirect,
     Transport,
     UrllibTransport,
+    redirect_refusing_handler,
 )
 from fhir4ds.sources.bcda.errors import (
     BCDAAuthError,
@@ -61,7 +61,7 @@ __all__ = [
     "ErrorReport",
     "ExportManifest",
     "HttpResponse",
-    "NoRedirect",
+    "redirect_refusing_handler",
     "Transport",
     "UrllibTransport",
 ]

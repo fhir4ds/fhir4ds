@@ -213,6 +213,14 @@ Pinned by a test whose transport raises on ANY request.
 `resources` over the backing table (default `bcda_resources`); DuckDB refuses to replace a table
 with a view. Rejected at construction with a message saying so.
 
+**An adapter must not import the network stack at module level.** `fhir4ds.sources` imports every
+adapter and `import fhir4ds` imports `fhir4ds.sources`, so a top-level `import urllib.request`
+in a connector puts it on the import path of the whole library. FHIR4-139 pins that
+`import fhir4ds` loads neither `urllib.request` nor the artifact layer; the BCDA client builds
+its transport on first use (`UrllibTransport.opener()`, `redirect_refusing_handler()`) and
+`tests/unit/bcda/test_import_isolation.py` pins that here too. `urllib.parse` and
+`urllib.error` do not pull it in; `urllib.request` does.
+
 **No redirect is ever followed.** stdlib `urllib` re-sends every header except `content-*` on a
 `301/302/303/307` — *including* `Authorization` — to any host. The transport installs a handler
 that raises. The base URL must be `https://`; the only exception is loopback, which exists for the

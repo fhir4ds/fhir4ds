@@ -105,3 +105,25 @@ def test_the_source_module_is_the_duckdb_half_by_design():
             for line in text.splitlines()
             if line.strip().startswith(("from .source", "import source", "from . import"))
         ]
+
+
+def test_the_connector_loads_the_network_stack_only_when_it_connects():
+    """``import fhir4ds`` loads this package, so this package must stay light.
+
+    ``fhir4ds.sources`` imports every adapter and ``import fhir4ds`` imports
+    ``fhir4ds.sources``, so an ``import urllib.request`` at the top of the client put the
+    network stack on the import path of the whole library (FHIR4-139 pins that it is not).
+    The transport imports it when a connection is opened, not before.
+    """
+    out = _run_isolated(
+        "import sys\n"
+        "import fhir4ds.sources.bcda as bcda\n"
+        "bcda.UrllibTransport()\n"
+        "print('urllib.request' in sys.modules)\n"
+        "bcda.UrllibTransport().opener()\n"
+        "print('urllib.request' in sys.modules)\n"
+    )
+    before_connect, after_connect = out.splitlines()
+    assert before_connect == "False", "importing the connector loaded urllib.request"
+    assert after_connect == "True", "opening a connection must load it"
+
