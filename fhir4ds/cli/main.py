@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from . import bcda as bcda_cmd
     from . import dev as dev_cmd
+    from . import package as package_cmd
 
     dev_parser = subparsers.add_parser(
         "dev", help="Start the CQL cleanroom dev server (single-user, 127.0.0.1)"
@@ -62,6 +63,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     bcda_cmd.configure_parser(bcda_parser)
 
+    package_parser = subparsers.add_parser(
+        "package",
+        help="Resolve, lock, verify and publish CQL artifacts (FHIR packages)",
+    )
+    package_cmd.configure_parser(package_parser)
 
     args = parser.parse_args(argv)
     if args.command == "dqm":
@@ -82,6 +88,9 @@ def main(argv: list[str] | None = None) -> int:
         return dev_cmd.run(args)
     if args.command == "bcda":
         return bcda_cmd.run(args)
+
+    if args.command == "package":
+        return package_cmd.run(args)
 
     parser.print_help()
     return 2
