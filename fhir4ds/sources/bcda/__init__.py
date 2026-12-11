@@ -7,9 +7,13 @@ fhir4ds works over the result unchanged.
 
     from fhir4ds.sources import BCDACredentials, BCDASource
 
-    source = BCDASource(BCDACredentials.from_env())          # BCDA_CLIENT_ID / _SECRET
-    con = fhir4ds.create_connection(source=source)           # sync + mount 'resources'
-    print(source.last_report)                                # rows per type, transactionTime
+    source = BCDASource(BCDACredentials.from_env())      # BCDA_CLIENT_ID / _SECRET
+    con = fhir4ds.create_connection(source=source)       # mounts an EMPTY 'resources' view
+    report = source.sync(con)                            # runs the export; lands the claims
+    print(report)                                        # rows per type, transactionTime
+
+Mounting never touches the network. An export runs only when you call ``sync``
+(or opt in with ``sync_on_register=True``).
 
 Design: ``fhir4ds-private/docs/architecture/plans/FEATURE_CMS_BCDA_CONNECTOR.md``.
 """

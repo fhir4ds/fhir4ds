@@ -28,6 +28,7 @@ from ._stub import (
 
 
 def _source(server: BCDAStubServer, **overrides) -> BCDASource:
+    """A source pointed at the stub. Syncs on register unless told otherwise."""
 
     clock_state = {}
 
@@ -36,6 +37,7 @@ def _source(server: BCDAStubServer, **overrides) -> BCDASource:
         clock_state["client"] = client
         return client
 
+    overrides.setdefault("sync_on_register", True)
     source = BCDASource(
         credentials=BCDACredentials(client_id="stub-id", client_secret="stub-secret"),
         client=None,
@@ -321,3 +323,63 @@ def test_an_empty_export_still_runs_the_error_policy():
         server.script.empty_output = True
         with pytest.raises(BCDAPartialError, match="Nothing was loaded"):
             source.sync(con)
+
+
+# ---------------------------------------------------------------------------
+# register() is a mount, not a download  (review R-138-02)
+# ---------------------------------------------------------------------------
+
+
+def test_register_does_no_network_by_default():
+    """``create_connection(source=...)`` is a local mount for every adapter.
+
+    For BCDA that cannot be taken for granted — mounting could hide an export —
+    so the default is explicit: no request leaves the machine.
+    """
+    from fhir4ds.sources.bcda.client import BCDAClient
+
+    calls: list[tuple] = []
+
+    class NoNetwork:
+        def request(self, method, url, **kwargs):
+            calls.append((method, url))
+            raise AssertionError(f"register() made a network call: {method} {url}")
+
+    source = BCDASource(
+        credentials=BCDACredentials(client_id="id", client_secret="s"),
+        client=BCDAClient(credentials=BCDACredentials(client_id="id", client_secret="s"), transport=NoNetwork()),
+    )
+    con = duckdb.connect()
+    source.register(con)
+    assert calls == []
+    # an empty view with the contract's columns, not an error
+    assert con.execute("SELECT count(*) FROM resources").fetchone()[0] == 0
+    assert [row[0] for row in con.execute("DESCRIBE resources").fetchall()] == [
+        "id",
+        "resourceType",
+        "resource",
+        "patient_ref",
+    ]
+
+
+def test_register_does_not_resync_because_a_table_is_empty():
+    """An empty table is a real outcome (an export can return nothing), not 'never synced'."""
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server, sync_on_register=True)
+        source.register(con)
+        assert server.state.start_requests == 1
+        # empty the backing table, as an export with no matching data would leave it
+        con.execute("DELETE FROM bcda_resources")
+        source.register(con)
+        assert server.state.start_requests == 1, "an empty table must not trigger a re-download"
+
+
+def test_sync_on_register_is_opt_in_and_syncs_once():
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server, sync_on_register=True)
+        source.register(con)
+        assert server.state.start_requests == 1
+        source.register(con)  # the table exists: no second export
+        assert server.state.start_requests == 1

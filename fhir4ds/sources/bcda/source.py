@@ -90,7 +90,11 @@ class BCDASource:
     max_workers: int = DEFAULT_MAX_WORKERS
     keep_files_dir: Path | None = None
     client: BCDAClient | None = None
-    sync_on_register: bool = True
+    #: Whether ``register()`` may run an export. OFF by default (review R-138-02):
+    #: ``fhir4ds.create_connection(source=...)`` is a local mount for every other
+    #: adapter, and silently downloading Medicare claims inside it would surprise
+    #: a caller who only wanted a view. Call ``sync(con)`` yourself, or opt in.
+    sync_on_register: bool = False
     last_report: BCDASyncReport | None = field(default=None, repr=False)
     _production_warned: bool = field(default=False, repr=False)
 
@@ -128,16 +132,26 @@ class BCDASource:
     # -- SourceAdapter contract --------------------------------------------------
 
     def register(self, con: Any) -> None:
-        """Mount ``resources`` over the synced table (syncing first when needed)."""
-        table = quote_identifier(self.table_name)
+        """Mount the ``resources`` view over the backing table. No network by default.
+
+        This is the operation ``fhir4ds.create_connection(source=...)`` calls.
+        It creates the backing table if it is missing, then mounts and validates
+        the view. It runs an export ONLY when ``sync_on_register=True`` is set
+        explicitly — and then only when the table has never been synced into.
+
+        An EMPTY table is not treated as "never synced": an export can
+        legitimately return nothing (design §3.3), and re-downloading on every
+        reconnect because of it would be a surprise network call. To refresh,
+        call :meth:`sync`.
+        """
         exists = con.execute(
             "SELECT count(*) FROM duckdb_tables() WHERE table_name = ?",
             [self.table_name],
-        ).fetchone()[0]
-        if not exists or con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0:
+        ).fetchone()[0] == 1
+        if not exists:
             if self.sync_on_register:
                 self.sync(con)
-            elif not exists:
+            else:
                 # An empty table with the contract's columns, so the view still
                 # validates and a later sync() can fill it.
                 from ...cql import FHIRDataLoader
