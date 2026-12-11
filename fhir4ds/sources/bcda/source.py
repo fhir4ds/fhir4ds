@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -302,11 +303,19 @@ class BCDASource:
                 downloaded.path, strict=True
             )
         if self.keep_files_dir is not None:
-            self.keep_files_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            kept_dir = self.keep_files_dir
+            kept_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # ``mkdir(mode=...)`` only applies when we create the directory and is
+            # subject to the umask, so an existing looser directory would stay
+            # loose around PHI. Tighten it explicitly (the owner of a directory we
+            # are about to put claims in is us, not whoever made it).
+            os.chmod(kept_dir, 0o700)
             for downloaded in files:
-                shutil.copy(
-                    downloaded.path, self.keep_files_dir / Path(downloaded.path).name
-                )
+                destination = kept_dir / Path(downloaded.path).name
+                # copyfile + an explicit chmod, NOT shutil.copy: inherited mode is
+                # an implementation detail and these are Medicare claims.
+                shutil.copyfile(downloaded.path, destination)
+                os.chmod(destination, 0o600)
         return rows
 
     def _create_view(self, con: Any) -> None:

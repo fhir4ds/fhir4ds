@@ -383,3 +383,45 @@ def test_sync_on_register_is_opt_in_and_syncs_once():
         assert server.state.start_requests == 1
         source.register(con)  # the table exists: no second export
         assert server.state.start_requests == 1
+
+
+# ---------------------------------------------------------------------------
+# kept download files are PHI: the mode is a guarantee, not an inheritance
+# ---------------------------------------------------------------------------
+
+
+def test_kept_files_are_0600_in_a_0700_directory(tmp_path):
+    """Production downloads are real Medicare claims, so the mode is enforced.
+
+    ``mkdir(mode=0o700)`` only applies at creation and is subject to the umask,
+    and ``shutil.copy`` preserves whatever mode the source happened to have.
+    Both are implementation details; the chmod calls make the promise explicit.
+    """
+    import stat
+
+    keep = tmp_path / "kept"
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server, keep_files_dir=keep)
+        source.sync(con)
+
+    kept = sorted(keep.iterdir())
+    assert kept, "the files were kept"
+    assert stat.S_IMODE(keep.stat().st_mode) == 0o700
+    assert {stat.S_IMODE(p.stat().st_mode) for p in kept} == {0o600}
+
+
+def test_an_already_loose_keep_directory_is_tightened(tmp_path):
+    """A directory the caller pre-created as world-readable must not stay that way."""
+    import os
+    import stat
+
+    keep = tmp_path / "loose"
+    keep.mkdir(mode=0o755)
+    os.chmod(keep, 0o755)
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server, keep_files_dir=keep)
+        source.sync(con)
+
+    assert stat.S_IMODE(keep.stat().st_mode) == 0o700, "the directory was tightened before PHI landed"
