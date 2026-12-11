@@ -1,0 +1,124 @@
+{
+  "name": "ips_document_view",
+  "status": "active",
+  "description": "One row per IPS document Bundle: the Composition header and the patient it summarises.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        },
+        {
+          "name": "document_identifier",
+          "path": "identifier.value.first()"
+        },
+        {
+          "name": "bundle_type",
+          "path": "type"
+        },
+        {
+          "name": "bundle_timestamp",
+          "path": "timestamp"
+        }
+      ],
+      "select": [
+        {
+          "column": [
+            {
+              "name": "composition_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "composition_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "composition_identifier",
+              "path": "resource.identifier.value.first()"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "document_type_code",
+              "path": "resource.type.coding.code.first()"
+            },
+            {
+              "name": "document_type_system",
+              "path": "resource.type.coding.system.first()"
+            },
+            {
+              "name": "title",
+              "path": "resource.title"
+            },
+            {
+              "name": "date",
+              "path": "resource.date"
+            },
+            {
+              "name": "subject_reference",
+              "path": "resource.subject.reference"
+            },
+            {
+              "name": "patient_reference",
+              "path": "resource.subject.getReferenceKey(Patient)"
+            },
+            {
+              "name": "confidentiality",
+              "path": "resource.confidentiality"
+            },
+            {
+              "name": "custodian_reference",
+              "path": "resource.custodian.reference"
+            },
+            {
+              "name": "author_count",
+              "path": "resource.author.count()",
+              "type": "integer"
+            },
+            {
+              "name": "attester_modes",
+              "path": "resource.attester.mode",
+              "collection": true
+            },
+            {
+              "name": "attester_count",
+              "path": "resource.attester.count()",
+              "type": "integer"
+            },
+            {
+              "name": "has_narrative",
+              "path": "resource.text.status"
+            },
+            {
+              "name": "category",
+              "path": "resource.category.coding.code",
+              "collection": true
+            },
+            {
+              "name": "event_period_start",
+              "path": "resource.event.period.start"
+            },
+            {
+              "name": "event_period_end",
+              "path": "resource.event.period.end"
+            },
+            {
+              "name": "event_codes",
+              "path": "resource.event.code.coding.code",
+              "collection": true
+            },
+            {
+              "name": "encounter_reference",
+              "path": "resource.encounter.reference"
+            }
+          ],
+          "forEachOrNull": "entry.where(resource.resourceType = 'Composition')"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "name": "ips_medication_statement_view",
+  "status": "active",
+  "description": "MedicationStatement entries: the medications a patient is taking.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'MedicationStatement')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "medication_code",
+              "path": "resource.medication.ofType(CodeableConcept).coding.code.first()"
+            },
+            {
+              "name": "medication_system",
+              "path": "resource.medication.ofType(CodeableConcept).coding.system.first()"
+            },
+            {
+              "name": "medication_display",
+              "path": "resource.medication.ofType(CodeableConcept).coding.display.first()"
+            },
+            {
+              "name": "medication_text",
+              "path": "resource.medication.ofType(CodeableConcept).text"
+            },
+            {
+              "name": "medication_reference",
+              "path": "resource.medication.ofType(Reference).reference"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "intent",
+              "path": "resource.intent"
+            },
+            {
+              "name": "effective_date",
+              "path": "resource.effective.ofType(dateTime)"
+            },
+            {
+              "name": "effective_start",
+              "path": "resource.effective.ofType(Period).start"
+            },
+            {
+              "name": "effective_end",
+              "path": "resource.effective.ofType(Period).end"
+            },
+            {
+              "name": "authored_on",
+              "path": "resource.authoredOn"
+            },
+            {
+              "name": "dosage_text",
+              "path": "resource.dosage.text",
+              "collection": true
+            },
+            {
+              "name": "dosage_instruction",
+              "path": "resource.dosageInstruction.text",
+              "collection": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
