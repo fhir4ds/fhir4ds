@@ -38,6 +38,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     resolve.add_argument(
         "--feed", action="append", default=[], help="Package feed URL to consult first"
     )
+    resolve.add_argument(
+        "--compile-check",
+        action="store_true",
+        help="Compile every library in the closure and record the verdict in the lock",
+    )
 
     lock = sub.add_parser("lock", help="Resolve and write a content-addressed lock")
     lock.add_argument("package", help="Package reference as <id>#<version>")
@@ -45,6 +50,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     lock.add_argument("--offline", action="store_true")
     lock.add_argument("--store", help="Content-addressed store directory")
     lock.add_argument("--feed", action="append", default=[])
+    lock.add_argument(
+        "--compile-check",
+        action="store_true",
+        help="Compile every library in the closure and record the verdict in the lock",
+    )
 
     verify = sub.add_parser("verify", help="Verify a resolved closure against a lock")
     verify.add_argument("lock", help="Lock file to verify against")
@@ -119,6 +129,7 @@ def run(args: argparse.Namespace) -> int:
                 offline=args.offline,
                 lock=read_lock(args.lock) if getattr(args, "lock", None) else None,
                 feeds=tuple(args.feed or ()),
+                compile_check=args.compile_check,
             )
             digest = write_lock(closure, args.out)
             graph = closure.graph
@@ -202,6 +213,7 @@ def _resolve(args, resolve_closure, read_lock, package_ref_cls, open_store) -> i
         lock=lock,
         feeds=tuple(args.feed or ()),
         out_dir=args.out,
+        compile_check=args.compile_check,
     )
     graph = closure.graph
     print(

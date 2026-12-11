@@ -93,6 +93,7 @@ def resolve_closure(
     out_dir: str | Path | None = None,
     generated_at: str | None = None,
     producer_version: str | None = None,
+    compile_check: bool = False,
 ) -> MaterializedClosure:
     """Resolve ``root``'s package + include closure into the store.
 
@@ -169,6 +170,7 @@ def resolve_closure(
         accumulator.origins,
         generated_at=generated_at,
         producer_version=producer_version,
+        translate_verdicts=_translate_verdicts(graph) if compile_check else None,
     )
 
     if out_dir is not None:
@@ -348,6 +350,7 @@ def build_lock(
     *,
     generated_at: str | None = None,
     producer_version: str | None = None,
+    translate_verdicts: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> LockFile:
     """Build a lock: identity (digested) + provenance (explicitly not).
 
@@ -373,12 +376,23 @@ def build_lock(
                 "kind": origin.get("kind"),
             }
         )
+    # FDD §4.4/§4.6: the compile verdict travels with the artifact. The three keys
+    # are ALWAYS present so the schema is stable across locks; ``None`` means "this
+    # producer did not compile anything" (a consuming resolve) as opposed to a
+    # verdict of ``False``, which is a failed compile.
+    verdicts = translate_verdicts or {}
     library_provenance = [
         {
             "name": node.name,
             "version": node.version,
             "package": node.package.id,
-            "translate": {"ok": True},
+            "translate": {
+                "ok": (verdicts.get(node.name) or {}).get("ok"),
+                "sql_sha256": (verdicts.get(node.name) or {}).get("sql_sha256"),
+                "fhir4ds_version": (
+                    producer_version if verdicts.get(node.name) is not None else None
+                ),
+            },
         }
         for node in graph.nodes
     ]
@@ -425,6 +439,27 @@ def _materialise(
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return str(out_dir)
+
+
+def _translate_verdicts(graph: ClosureGraph) -> Mapping[str, Mapping[str, Any]]:
+    """Compile every library in the closure and return the verdicts (FDD §4.6).
+
+    This is the ONE place a consumer can carry the publisher's claim without
+    trusting it: it compiles the CQL that actually arrived. Any failure raises
+    (``publisher.compile_verdicts`` -> ``ArtifactResolutionError``), because a
+    closure that does not compile for fhir4ds is exactly what the flag is for.
+    """
+    from .publisher import compile_verdicts
+
+    sources: dict[str, str] = {}
+    for node in graph.nodes:
+        for entry in node.source.contents():
+            if entry.content_type == "text/cql":
+                sources[node.name] = entry.data.decode("utf-8", errors="replace")
+                break
+    if not sources:
+        return {}
+    return compile_verdicts(sources)
 
 
 def verify_closure(

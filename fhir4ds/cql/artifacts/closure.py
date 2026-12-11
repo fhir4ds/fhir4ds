@@ -524,7 +524,13 @@ def walk_closure(
                     )
                 )
             else:
-                by_version = by_name.get(edge.url, {})
+                # `_load_required_library` tries the declared path and then its
+                # SHORT name (include_handler.py:45-48), so the closure walker must
+                # accept both spellings or a qualified include (`HL7.FHIRHelpers`)
+                # is reported dangling while the translator would load it happily.
+                by_version = by_name.get(edge.url) or by_name.get(
+                    edge.url.rsplit(".", 1)[-1], {}
+                )
                 if not by_version:
                     fail_edge(
                         edge,

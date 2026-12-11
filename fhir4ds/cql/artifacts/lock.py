@@ -18,6 +18,24 @@ Three properties are the whole design and each is refereed by a test:
   SAME digest, and two ``PYTHONHASHSEED`` values produce the same bytes.
 * **No terminology content** (§4.4.3, INV-7). ``identity.valuesets`` is a sorted
   list of canonical urls: no ``code``, no ``expansion``, no ``contains``.
+
+## The trust model, stated where the lock is described (§4.4.5 / F-6)
+
+A lock proves **"these are the bytes I resolved"**, NOT **"these are the bytes
+the author published"**. Verification is integrity, not authenticity:
+
+* the first resolution is trust-on-first-use; a digest change on a later
+  resolution is the DETECTION signal, and it is reported as ``changed`` (upstream
+  republished) rather than as ``mismatch`` (this file is not what it claims);
+* feeds advertise optional signing keys (``package-feeds.json`` carries
+  ``signing.keys`` with ``required: false`` for the HL7.org feeds). v0 records the
+  feed url and ``pubDate`` so a later signing implementation has the material, and
+  verifies nothing;
+* preferring ``packages.fhir.org`` is a TRUST choice as well as a convenience:
+  it mirrors bytes, so it is also a point of control.
+
+Nothing in this module may be read as an authenticity claim, and no field in the
+lock records who published what.
 """
 
 from __future__ import annotations
@@ -112,7 +130,12 @@ def identity_from_closure(
         "root": {"id": graph.root.id, "version": graph.root.version},
         "packages": package_rows,
         "libraries": library_rows,
-        "valuesets": list(unique_sorted(t.url for t in graph.terminology)),
+        # Value-set canonicals only. Code systems are carried in the graph for the
+        # readiness report, but the FDD §4.4.3 identity row is named `valuesets`
+        # and a code system in it would misdescribe what the lock pins.
+        "valuesets": list(
+            unique_sorted(t.url for t in graph.terminology if t.kind == "value-set")
+        ),
     }
 
 

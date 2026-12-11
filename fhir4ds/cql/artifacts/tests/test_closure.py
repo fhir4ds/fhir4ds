@@ -401,3 +401,53 @@ def test_fhir_core_code_systems_are_classified_not_reported_as_unrecognised():
         "http://hl7.org/fhir/request-intent",
     }
     assert all(t.kind == "code-system" for t in graph.terminology)
+
+
+def test_identical_bytes_in_two_packages_are_not_an_ambiguity():
+    """No "same-package preference" exists, and none is needed.
+
+    FDD §3.2/§4.5 step 5 forbid resolving by package id or name, so when two
+    packages carry the SAME canonical at the same version the resolution key
+    cannot (and must not) prefer either — the bytes are identical, so either is
+    the same answer. Differing bytes are an error instead (pinned by
+    ``test_an_ambiguous_identity_is_an_error_not_a_guess``). This test exists so a
+    future "prefer the declaring package" change has to argue with the doctrine.
+    """
+    url = "http://example.org/test.pkg/Library/Shared"
+    in_root = source(library_resource("Shared", "1.0.0", url=url, cql=cql_library("Shared")))
+    # Same resource, same bytes, filed in the dependency package.
+    in_dep = source(
+        library_resource("Shared", "1.0.0", url=url, cql=cql_library("Shared")),
+        package=OTHER,
+    )
+    assert in_root.sha256 == in_dep.sha256
+
+    root = source(
+        library_resource("Root", "1.0.0", cql=cql_library("Root"), depends_on=[f"{url}|1.0.0"])
+    )
+    graph = walk_closure(ROOT, manifests(ROOT, OTHER), [root, in_root, in_dep])
+    assert graph.ambiguities == ()
+    assert graph.dangling_edges == ()
+    assert [n.name for n in graph.nodes].count("Shared") == 1
+
+
+def test_a_qualified_include_resolves_by_its_short_name_too():
+    """`include_handler` tries path then short name, so the walker must as well.
+
+    Without this, `include HL7.FHIRHelpers version '4.0.1'` (a qualified path) was
+    reported dangling although `_load_required_library` loads it fine — the
+    closure would have refused content the translator accepts.
+    """
+    helpers = source(
+        library_resource("FHIRHelpers", "4.0.1", cql=cql_library("FHIRHelpers")), package=OTHER
+    )
+    root = source(
+        library_resource(
+            "Root",
+            "1.0.0",
+            cql=cql_library("Root", includes=[("HL7.FHIRHelpers", "4.0.1")]),
+        )
+    )
+    graph = walk_closure(ROOT, manifests(ROOT, OTHER), [root, helpers])
+    assert graph.dangling_edges == ()
+    assert sorted(n.name for n in graph.nodes) == ["FHIRHelpers", "Root"]

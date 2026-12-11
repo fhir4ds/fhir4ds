@@ -155,3 +155,72 @@ def test_write_lock_returns_the_digest_and_writes_the_schema(tmp_path):
     assert payload["schema"] == LOCK_SCHEMA
     assert payload["provenance"]["producer"]["name"] == "fhir4ds"
     assert payload["provenance"]["generated_at"] is None
+
+
+def test_identity_valuesets_excludes_code_systems(tmp_path):
+    """FDD §4.4.3: the identity row is named valuesets and holds value sets."""
+    from ..types import ClosureGraph, TerminologyRef
+
+    graph = ClosureGraph(
+        root=ROOT_REF,
+        terminology=(
+            TerminologyRef(url="http://x/ValueSet/v", kind="value-set"),
+            TerminologyRef(url="http://loinc.org", kind="code-system"),
+        ),
+    )
+    from ..lock import identity_from_closure
+
+    assert identity_from_closure(graph)["valuesets"] == ["http://x/ValueSet/v"]
+
+
+def test_the_compile_verdict_records_all_three_fdd_fields(tmp_path):
+    """FDD §4.4/§4.6: {ok, sql_sha256, fhir4ds_version} travels with the lock."""
+    transport, _, _ = two_package_closure(tmp_path)
+    closure = resolve_closure(
+        ROOT_REF,
+        store=Store.open(tmp_path / "store"),
+        transport=transport,
+        registry_base=transport.registry_base,
+        producer_version="9.9.9",
+        compile_check=True,
+    )
+    rows = {row["name"]: row["translate"] for row in closure.lock.provenance.libraries}
+    demo = rows["Demo"]
+    assert demo["ok"] is True
+    assert isinstance(demo["sql_sha256"], str) and len(demo["sql_sha256"]) == 64
+    assert demo["fhir4ds_version"] == "9.9.9"
+
+
+def test_a_consuming_resolve_records_none_because_it_compiled_nothing(tmp_path):
+    transport, _, _ = two_package_closure(tmp_path)
+    closure = _resolve(transport, tmp_path)
+    for row in closure.lock.provenance.libraries:
+        assert row["translate"] == {
+            "ok": None,
+            "sql_sha256": None,
+            "fhir4ds_version": None,
+        }
+
+
+def test_a_closure_that_does_not_compile_blocks_the_compile_check(tmp_path):
+    from ..errors import ArtifactResolutionError
+
+    transport, _, _ = two_package_closure(tmp_path)
+    # Publish a root whose CQL is broken, then ask for a compile check.
+    from .fixtures import DEP_REF, library_resource, write_package
+
+    broken = library_resource("Broken", "1.0.0", package=ROOT_REF.id, cql="library Broken\nnot CQL\n")
+    tarball = write_package(
+        tmp_path / "broken", ROOT_REF, [broken], dependencies={DEP_REF.id: DEP_REF.version}
+    )
+    url = f"{transport.registry_base}/{ROOT_REF.id}/{ROOT_REF.version}"
+    transport.pages[url] = tarball.read_bytes()
+
+    with pytest.raises(ArtifactResolutionError, match="publish blocked|does not"):
+        resolve_closure(
+            ROOT_REF,
+            store=Store.open(tmp_path / "store2"),
+            transport=transport,
+            registry_base=transport.registry_base,
+            compile_check=True,
+        )

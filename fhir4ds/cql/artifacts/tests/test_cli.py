@@ -219,3 +219,72 @@ def test_build_cli_and_feed_cli_work_end_to_end(tmp_path, capsys):
         ["package", "feed", str(dist), "--base-url", "https://feed.example.org", "--out", str(tmp_path / "feed.xml")]
     ) == 0
     assert (tmp_path / "feed.xml").exists()
+
+
+def test_lock_and_verify_end_to_end_over_a_fixture_feed(tmp_path, capsys):
+    """FDD §6: resolve/lock end-to-end on a fixture FEED.
+
+    Served over real HTTP on 127.0.0.1 so the production `UrllibTransport` — the
+    one path that had no test at all — actually runs: redirect handling, status
+    codes and body reading included. No external network, no committed fixture.
+    """
+    import functools
+    import http.server
+    import threading
+
+    from .fixtures import DEP_REF, feed_xml
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    # Two real package tarballs in feed layout: <id>/<version>/package.tgz
+    transport, root_tarball, tarballs = two_package_closure(tmp_path / "build")
+    items = []
+    for ref, tarball in ((ROOT_REF, tarballs[0]), (DEP_REF, tarballs[1])):
+        target = dist / ref.id / ref.version
+        target.mkdir(parents=True)
+        (target / "package.tgz").write_bytes(tarball.read_bytes())
+        items.append(
+            {
+                "title": f"{ref.id}#{ref.version}",
+                "link": f"http://127.0.0.1:PORT/{ref.id}/{ref.version}/package.tgz",
+                "kind": "IG",
+                "fhir_version": "4.0.1",
+            }
+        )
+
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for item in items:
+            item["link"] = item["link"].replace("PORT", str(port))
+        (dist / "feed.xml").write_bytes(feed_xml(items))
+        lock_path = tmp_path / "lock.json"
+        store_dir = tmp_path / "store"
+
+        # 1. lock, straight off the HTTP feed (no registry fallback needed)
+        code = main(
+            [
+                "package", "lock", f"{ROOT_REF.id}#{ROOT_REF.version}",
+                "--out", str(lock_path), "--store", str(store_dir),
+                "--feed", f"http://127.0.0.1:{port}/feed.xml",
+            ]
+        )
+        capsys.readouterr()
+        assert code == 0
+        payload = json.loads(lock_path.read_text())
+        assert payload["schema"] == "fhir4ds-artifact-lock/1"
+        # provenance records the feed as the origin — the point of E4's bookkeeping
+        assert {row["source"] for row in payload["provenance"]["packages"]} == {"feed"}
+        assert all(row["feed"].endswith("feed.xml") for row in payload["provenance"]["packages"])
+
+        # 2. verify that lock from the warm store, offline
+        code = main(["package", "verify", str(lock_path), "--store", str(store_dir)])
+        verdict = json.loads(capsys.readouterr().out)
+        assert code == 0
+        assert verdict["outcome"] == "match"
+    finally:
+        server.shutdown()
+        server.server_close()
