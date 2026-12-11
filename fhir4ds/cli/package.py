@@ -133,11 +133,16 @@ def run(args: argparse.Namespace) -> int:
             )
             digest = write_lock(closure, args.out)
             graph = closure.graph
+            # Terminology REFERENCES include code systems; the value-set count is
+            # the readiness surface and the identity row, so report both rather
+            # than labelling one as the other.
+            value_sets = {t.url for t in graph.terminology if t.kind == "value-set"}
             print(
                 f"wrote {args.out}\n"
-                f"  digest:    {digest}\n"
-                f"  libraries: {len(graph.nodes)}\n"
-                f"  valuesets: {len(graph.terminology)}"
+                f"  digest:          {digest}\n"
+                f"  libraries:       {len(graph.nodes)}\n"
+                f"  terminology refs: {len(graph.terminology)}\n"
+                f"  value sets:      {len(value_sets)}"
             )
             if graph.has_problems:
                 _print_problems(graph)
@@ -223,7 +228,8 @@ def _resolve(args, resolve_closure, read_lock, package_ref_cls, open_store) -> i
                 "digest": closure.lock.digest if closure.lock else None,
                 "root_dir": closure.root_dir,
                 "libraries": len(graph.nodes),
-                "valuesets": len(graph.terminology),
+                "terminology_refs": len(graph.terminology),
+                "value_sets": len({t.url for t in graph.terminology if t.kind == "value-set"}),
                 "dangling_edges": len(graph.dangling_edges),
                 "ambiguities": len(graph.ambiguities),
                 "unclassified_edges": len(graph.unclassified_edges),
