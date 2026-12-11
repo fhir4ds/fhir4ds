@@ -19,6 +19,7 @@ from fhir4ds.sources.bcda.errors import (
     BCDARateLimited,
     BCDATransportError,
 )
+from fhir4ds.sources.bcda.types import BCDACredentials
 
 from . import _stub
 from ._stub import BCDAStubServer, StubScript
@@ -283,3 +284,127 @@ def test_job_history_is_listed_newest_first_and_an_empty_history_is_not_an_error
 
     with BCDAStubServer() as server:  # no history -> CMS answers 404
         assert server.make_client().list_jobs() == []
+
+
+# ---------------------------------------------------------------------------
+# concurrent downloads vs. a token that expires mid-flight  (review R-138-01)
+# ---------------------------------------------------------------------------
+
+
+class _ExpiryTransport:
+    """A token endpoint whose FIRST token dies while a batch is in flight.
+
+    This is the realistic expiry model: token ``t1`` is refused, every token
+    issued afterwards is good. ``fetches`` counts token requests, so the test
+    can assert the refresh happened exactly ONCE for the whole batch.
+    """
+
+    def __init__(self, *, everything_dead: bool = False) -> None:
+        import threading
+
+        self._lock = threading.Lock()
+        self.fetches = 0
+        self.everything_dead = everything_dead
+        self.requests = 0
+
+    def request(self, method, url, *, headers, body=None, timeout=None):
+        if url.endswith("/auth/token"):
+            with self._lock:
+                self.fetches += 1
+                token = f"t{self.fetches}"
+            return _response(200, {}, f'{{"access_token":"{token}","expires_in":"1200"}}'.encode())
+        token = headers["Authorization"].removeprefix("Bearer ")
+        dead = self.everything_dead or token == "t1"
+        if dead:
+            return _response(401, {}, b"expired")
+        self.requests += 1
+        return _response(200, {"content-length": "2"}, b"{}")
+
+
+def _concurrent_downloads(client, n: int, tmp: str) -> list[str]:
+    import threading
+
+    errors: list[str] = []
+    threads = []
+
+    def worker(index: int) -> None:
+        try:
+            client.download(f"https://x/data/{index}.ndjson", dest=os.path.join(tmp, f"{index}.ndjson"))
+        except Exception as exc:  # noqa: BLE001 - collected for the assertion
+            errors.append(type(exc).__name__)
+
+    for index in range(n):
+        threads.append(threading.Thread(target=worker, args=(index,)))
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return errors
+
+
+@pytest.mark.parametrize("width", [2, 6, 12, 24])
+def test_a_token_expiring_mid_flight_costs_one_refresh_whatever_the_concurrency(width, tmp_path):
+    """One expiry, however many threads in flight, costs exactly ONE token refresh.
+
+    Before the fix every thread rejected on the dead token forced a refresh of
+    its own, so N parallel downloads cost N+1 token requests — a thundering herd
+    against the very endpoint CMS rate-limits (a 429 there delays the whole
+    batch). A refresh is now allowed once per token GENERATION.
+
+    What this defect was NOT: downloads did not fail because of it. Each thread
+    retried with a token that worked. The herd was the whole bug.
+    """
+    from fhir4ds.sources.bcda.client import BCDAClient
+
+    transport = _ExpiryTransport()
+    client = BCDAClient(credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport)
+    client._current_token()  # t1 — the token that will die
+
+    errors = _concurrent_downloads(client, width, str(tmp_path))
+
+    assert errors == [], f"{len(errors)} of {width} downloads failed: {sorted(set(errors))}"
+    assert transport.requests == width, "every file was downloaded"
+    assert transport.fetches == 2, "exactly one refresh for the whole batch, however many threads"
+
+
+class _HerdTransport(_ExpiryTransport):
+    """``_ExpiryTransport`` with the interleaving forced.
+
+    A slow token endpoint plus a barrier that withholds every ``401`` until all
+    threads are in flight on the dead token. The herd is timing-dependent, and a
+    race test that passes by winning the race proves nothing — here the old
+    logic is red on EVERY run.
+    """
+
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        import threading
+
+        self._barrier = threading.Barrier(width)
+
+    def request(self, method, url, *, headers, body=None, timeout=None):
+        import time
+
+        if url.endswith("/auth/token"):
+            response = super().request(method, url, headers=headers, body=body, timeout=timeout)
+            time.sleep(0.01)  # a slow token endpoint: room for the herd to form
+            return response
+        if headers["Authorization"] == "Bearer t1":
+            self._barrier.wait(timeout=10)
+        return super().request(method, url, headers=headers, body=body, timeout=timeout)
+
+
+@pytest.mark.parametrize("width", [2, 4, 8])
+def test_overlapping_rejections_do_not_herd_the_token_endpoint(width, tmp_path):
+    from fhir4ds.sources.bcda.client import BCDAClient
+
+    transport = _HerdTransport(width)
+    client = BCDAClient(credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport)
+    client._current_token()  # t1
+
+    errors = _concurrent_downloads(client, width, str(tmp_path))
+
+    assert errors == []
+    assert transport.requests == width
+    # the old logic made N + 1 token requests here (measured: 3, 5, 9 for 2, 4, 8)
+    assert transport.fetches == 2

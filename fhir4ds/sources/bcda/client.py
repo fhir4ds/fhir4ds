@@ -223,12 +223,21 @@ def write_private(dest: str, data: bytes) -> None:
 
 
 class _AuthRejected(Exception):
-    """Internal: an authenticated request answered 400/401."""
+    """Internal: an authenticated request answered 400/401.
 
-    def __init__(self, response: HttpResponse) -> None:
+    ``token`` is the bearer token that was rejected. Under concurrent downloads
+    several threads can be rejected on the SAME superseded token; remembering
+    which one lets exactly one refresh happen per token generation
+    (``_refresh_after_rejection``).
+    """
+
+    def __init__(self, response: HttpResponse, token: str, generation: int) -> None:
         super().__init__(f"HTTP {response.status}")
         self.status = response.status
         self.body = response.body
+        self.token = token
+        #: the token generation that was refused
+        self.generation = generation
 
 
 class _RateLimited(Exception):
@@ -243,6 +252,8 @@ class _RateLimited(Exception):
 class _TokenState:
     access_token: str = field(repr=False)
     expires_at: float
+    #: the client's ``_token_generation`` when this token was issued
+    generation: int = 0
 
 
 @dataclass
@@ -275,6 +286,10 @@ class BCDAClient:
     _token: _TokenState | None = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _token_fetches: int = field(default=0, repr=False)
+    #: how many tokens have been issued; each thread records the generation of
+    #: the token it used, so "has anyone refreshed since I was rejected?" is one
+    #: integer compare (review R-138-01)
+    _token_generation: int = field(default=0, repr=False)
 
     def __post_init__(self) -> None:
         if self.environment not in ENVIRONMENTS:
@@ -347,7 +362,12 @@ class BCDAClient:
             raise BCDAAuthError("BCDA token response carries no access_token")
 
         lifetime = parse_expires_in(payload.get("expires_in"))
-        state = _TokenState(access_token=token, expires_at=self.clock() + lifetime)
+        self._token_generation += 1
+        state = _TokenState(
+            access_token=token,
+            expires_at=self.clock() + lifetime,
+            generation=self._token_generation,
+        )
         self._token = state
         self._token_fetches += 1
         return state
@@ -363,6 +383,37 @@ class BCDAClient:
                 state = self._fetch_token()
             return state.access_token
 
+    def _token_with_generation(self) -> tuple[str, int]:
+        """The current token and the generation it was issued in, atomically."""
+        with self._lock:
+            state = self._token
+            expired = state is None or (
+                self.clock() >= state.expires_at - TOKEN_REFRESH_MARGIN_SECONDS
+            )
+            if expired:
+                state = self._fetch_token()
+            return state.access_token, state.generation
+
+    def _refresh_after_rejection(self, rejected: _AuthRejected) -> str:
+        """Refresh once because ``rejected`` was refused — once PER GENERATION.
+
+        The concurrent-download rule (review R-138-01). Threads racing on a token
+        that expired mid-flight are all rejected on the SAME token. If each forced
+        its own refresh, each refresh would supersede the last and every thread
+        still holding a superseded token would be rejected again and raise — so a
+        routine expiry failed part of the batch.
+
+        So: refresh only if nobody has refreshed since the rejected token was
+        ISSUED. The generation is captured when the request is built, so this is
+        true regardless of how many threads are interleaved. One expiry, however
+        many threads, costs exactly one refresh; and a token endpoint that refuses
+        every token costs one refresh per rejected generation, never a herd.
+        """
+        with self._lock:
+            if self._token_generation > rejected.generation:
+                return self._token.access_token  # a sibling already refreshed
+            return self._fetch_token().access_token
+
     # -- HTTP core ----------------------------------------------------------------
 
     def _raw(
@@ -375,11 +426,12 @@ class BCDAClient:
     ) -> HttpResponse:
         """One authenticated request+response; raises only transport-level errors."""
         assert self.transport is not None
+        token, generation = self._token_with_generation()
         merged = {
             "User-Agent": self.user_agent,
             "Accept": "application/fhir+json",
             **headers,
-            "Authorization": f"Bearer {self._current_token()}",
+            "Authorization": f"Bearer {token}",
         }
         response = self.transport.request(
             method, url, headers=merged, body=body, timeout=self.timeout
@@ -387,7 +439,7 @@ class BCDAClient:
         if response.status in (400, 401):
             # CMS answers a bad or expired bearer token with 400 (measured) and a
             # spec-conformant server with 401. Both mean "this token is no good".
-            raise _AuthRejected(response)
+            raise _AuthRejected(response, token, generation)
         if response.status == 429:
             raise _RateLimited(response.header("retry-after"))
         return response
@@ -421,7 +473,7 @@ class BCDAClient:
                         f"(HTTP {rejected.status}): {body_excerpt(rejected.body)}"
                     ) from None
                 auth_retried = True
-                self._current_token(force_refresh=True)
+                self._refresh_after_rejection(rejected)
             except _RateLimited as limited:
                 if attempts >= self.max_attempts:
                     raise BCDARateLimited(
@@ -580,14 +632,14 @@ class BCDAClient:
             attempts += 1
             try:
                 return self._download_once(url, dest)
-            except _AuthRejected:
+            except _AuthRejected as rejected:
                 if auth_retried:
                     raise BCDAAuthError(
                         "BCDA rejected a refreshed token for a file download "
                         f"({redact_url(url)})"
                     ) from None
                 auth_retried = True
-                self._current_token(force_refresh=True)
+                self._refresh_after_rejection(rejected)
             except _RateLimited as limited:
                 if attempts >= self.max_attempts:
                     raise BCDARateLimited(
@@ -602,17 +654,18 @@ class BCDAClient:
 
     def _download_once(self, url: str, dest: str) -> DownloadedFile:
         assert self.transport is not None
+        token, generation = self._token_with_generation()
         merged = {
             "User-Agent": self.user_agent,
             "Accept": "application/fhir+json",
             "Accept-Encoding": "gzip",
-            "Authorization": f"Bearer {self._current_token()}",
+            "Authorization": f"Bearer {token}",
         }
         response = self.transport.request(
             "GET", url, headers=merged, body=None, timeout=self.timeout
         )
         if response.status in (400, 401):
-            raise _AuthRejected(response)
+            raise _AuthRejected(response, token, generation)
         if response.status == 429:
             raise _RateLimited(response.header("retry-after"))
         if response.status == 404:
