@@ -51,6 +51,7 @@ failures surface immediately, not during measure evaluation.
 | `HapiPostgresSource` | `hapi_postgres.py` | HAPI FHIR JPA Server on PostgreSQL |
 | `MongoFhirServerSource` | `mongo_fhir.py` | Mongo-backed FHIR servers via DuckDB `mongo_scan` |
 | `CSVSource` | `csv.py` | CSV files with user-defined SQL projection |
+| `BCDASource` | `bcda/source.py` | CMS BCDA v3 bulk FHIR export (Medicare claims); **materializes**, the others mount
 
 ## Schema Contract
 
@@ -75,6 +76,7 @@ fhir4ds/sources/
 ├── hapi_postgres.py  # HapiPostgresSource, HapiPostgresSchema
 ├── mongo_fhir.py     # MongoFhirServerSource, MongoFhirServerSchema
 ├── csv.py            # CSVSource
+├── bcda/            # BCDASource — CMS BCDA v3 connector (protocol/ vs source/ split)
 └── tests/
     ├── unit/         # Unit tests per adapter
     └── integration/  # End-to-end API tests
@@ -187,3 +189,68 @@ raise typed ValueError with guidance. When bumping DuckDB, re-probe the
 option surface (`SHOW SECRET OPTIONS`-equivalent via trial CREATE SECRET)
 and keep values quote_sql_literal'd; injection tests in
 tests/unit/test_filesystem.py pin the quoting.
+
+## CMS BCDA Connector (FHIR4-138) — doctrine
+
+Design: `fhir4ds-private/docs/architecture/plans/FEATURE_CMS_BCDA_CONNECTOR.md`.
+Protocol facts below are **measured** against `sandbox.bcda.cms.gov` (2026-12-11), not taken
+from the card. Where the card and the live API disagreed, the live API won.
+
+**Layering.** `bcda/{client,types,errors}.py` speak BCDA and import no `duckdb`, no `fhir4ds.cql`
+(AST-scanned by `tests/unit/bcda/test_import_isolation.py`). Only `bcda/source.py` touches
+DuckDB, and it lands through the EXISTING `FHIRDataLoader.load_ndjson(strict=True)` — proven on
+the real export (707 resources, zero rejections, every row attributed, re-run does not duplicate).
+Do not add a second loader.
+
+**Mounting is not downloading.** `register()` — what `fhir4ds.create_connection(source=...)`
+calls — never touches the network. For every other adapter that call is a local mount, and an
+unasked Medicare claims download inside it is a surprise. `sync()` runs the export;
+`sync_on_register=True` is opt-in and fires only when the table has never been created — NOT
+merely when it is empty, because an empty table is a real outcome (see "no-op" below).
+Pinned by a test whose transport raises on ANY request.
+
+**The backing table must not be named `resources`.** The adapter mounts a VIEW named
+`resources` over the backing table (default `bcda_resources`); DuckDB refuses to replace a table
+with a view. Rejected at construction with a message saying so.
+
+**No redirect is ever followed.** stdlib `urllib` re-sends every header except `content-*` on a
+`301/302/303/307` — *including* `Authorization` — to any host. The transport installs a handler
+that raises. The base URL must be `https://`; the only exception is loopback, which exists for the
+test stub and adds no insecure knob to the production client.
+
+**A short read is never a complete file.** `read()` can return short without raising and a gzip
+stream cut at a member boundary decompresses cleanly. `decode_body` requires the gzip stream's
+`.eof`, compares `Content-Length` on identity bodies, and writes NOTHING on failure. A silently
+short claims file is a plausible, wrong measure — the worst failure class this project has.
+
+**Partial errors key on SEVERITY, not presence.** Every routine sandbox export returns a
+non-empty `error` array (a `warnings-and-info` file plus one `-error.ndjson` per output file;
+6 beneficiaries of 100 cannot be resolved). A flat "any error entry raises" rule makes the only
+verifiable environment permanently unloadable. So: any `error`/`fatal` issue raises
+`BCDAPartialError` BEFORE anything is loaded (default); warning-only content loads with the
+report attached; an error file that cannot be fetched or parsed raises under BOTH policies. There
+is no "ignore".
+
+**An empty `output` is a successful no-op.** CMS answers `output: []` to
+`_since = <the previous transactionTime>` when nothing changed. It was being raised as an error.
+The error policy still runs first (that manifest can carry error files).
+
+**One token refresh per expiry, however many threads.** Downloads run in a thread pool on a
+shared token cache. Threads rejected on the same dead token each forced their own refresh: N
+downloads made N+1 token requests, and CMS rate-limits that endpoint. A refresh is now allowed
+once per token GENERATION (`_refresh_after_rejection`). The test uses a barrier to force the
+overlap, so the old logic is red on every run (measured N+1: 3, 5, 9 for widths 2, 4, 8).
+WHAT THIS WAS NOT: downloads did not fail from it — an early note claiming "1 in 6 fail" was an
+artefact of a probe stub that rejected freshly issued tokens. CMS does not.
+
+**Protocol facts worth keeping** (all measured): `expires_in` is the JSON *string* `"1200"`;
+`X-Progress` reads `In Progress (25%)` with parentheses — treat it as opaque; one resource type
+can span several output files, so group by `type`; a bad token is a `400`, not `401` (a
+nonexistent job is `401`); `DELETE` on a completed job answers `202` and does not undo it; ids
+are negative integers and `Coverage` references its patient via `beneficiary` (already in the
+loader's `_extract_patient_ref` order). A `_since` instant must be URL-encoded — a literal `+`
+in a URL is a space, which is why the card's hand-typed examples get `400`.
+
+**Known limit (left as is):** if the token endpoint refuses every token, each worker discovers
+its own dead generation (~one refresh per worker). Bounded, every failure typed, no evidence CMS
+behaves that way.
