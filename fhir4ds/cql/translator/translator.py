@@ -1277,6 +1277,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Included-library and retrieve-backed sources are already emitted before
         # main definitions, so their promoted function CTEs must be available to
         # the first main definition that references them.
+        if (
+            output_columns is not None
+            and not self._context.audit_mode
+            and not getattr(self._context, "_fold_marker_placeholders", None)
+        ):
+            ordered_names = self._needed_population_definitions(
+                ordered_names, resolved_asts, cte_defs, output_definition_names
+            )
         _emit_ready_function_promotion_ctes()
 
         for name in ordered_names:
@@ -1622,6 +1630,61 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         )
         fragment = SQLFragment(main_query=final, ctes=[cte])
         return self._substitute_fold_placeholders(fragment.to_sql())
+
+    def _needed_population_definitions(
+        self,
+        ordered_names: list[str],
+        resolved_asts: dict[str, SQLExpression],
+        cte_defs: list[CTEDefinition],
+        output_definitions: list[str],
+    ) -> list[str]:
+        """Find requested CTE dependencies after translation, before wrapping definitions."""
+        let_ctes = self._context._let_variable_ctes
+        function_ctes = self._context._function_promotion_ctes
+        auxiliary = []
+        for owner, group in let_ctes.items():
+            for name, query in group.items():
+                # Let CTEs are emitted with their owning definition.
+                auxiliary.append(CTEDefinition(
+                    name=f'"{name}"',
+                    query=SQLArray(elements=[query, SQLIdentifier(owner, quoted=True)]),
+                ))
+        for key, group in function_ctes.items():
+            dependencies = self._context._function_cte_deps.get(key, ())
+            refs = [SQLIdentifier(name, quoted=True) for name in (key[1], *dependencies)]
+            auxiliary.extend(
+                CTEDefinition(name=f'"{name}"', query=SQLArray(elements=[query, *refs]))
+                for name, query in group.items()
+            )
+
+        local_names = {f'"{name}"'.lower() for name in ordered_names}
+        if len(local_names) != len(ordered_names) or any(
+            cte.name.lower() in local_names for cte in (*cte_defs, *auxiliary)
+        ):
+            # Preserve name allocation when local definitions share a spelling.
+            return ordered_names
+
+        definitions = {}
+        for name in ordered_names:
+            meta = self._context.definition_meta.get(name)
+            keys = (meta.tracked_refs or {}) if meta is not None else ()
+            refs = [
+                SQLIdentifier(key[0] if isinstance(key, tuple) else key, quoted=True)
+                for key in keys
+            ]
+            definitions[name] = CTEDefinition(
+                name=f'"{name}"',
+                query=SQLArray(elements=[resolved_asts[name], *refs]),
+            )
+        # Use the same reachability walk as final pruning, including identifiers
+        # embedded in raw SQL. The synthetic graph is never rendered.
+        dependencies = SQLFragment(
+            main_query=SQLSelect(columns=[SQLIdentifier(name, quoted=True) for name in output_definitions]),
+            ctes=[*cte_defs, *auxiliary, *definitions.values()],
+        )
+        dependencies.prune_unreferenced_ctes()
+        reachable = {id(cte) for cte in dependencies.ctes}
+        return [name for name in ordered_names if id(definitions[name]) in reachable]
 
     def _has_unresolved_refs(self, expr: "SQLExpression") -> bool:
         """Check if AST has obvious unresolved references (single-letter identifiers).

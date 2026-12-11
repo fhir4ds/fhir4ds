@@ -10500,3 +10500,18 @@ alias branch, and the `lookup_symbol` alias-symbol guard) plus the FHIR4-63 aggr
 `_functions.py`. A quoted identifier falls through to the library-definition lowering instead of
 `symbol = None`, so any NEW "is this a lexical alias?" test must use the predicate rather than
 `context.is_alias(name)`. Pinned by `tests/unit/test_rev009_quoted_definition_reference.py`.
+
+### Population relationship bindings and requested definitions
+
+- A relationship predicate may share interval starts in the conjunction that
+  already evaluates both starts. Keep the binding inside that predicate and
+  leave surrounding alternatives in place. Use a positional row for DuckDB
+  lambda bindings, and keep table captures and subqueries out of the lambda
+  body. CMS156 exposed binding and scope errors on DuckDB 1.5.6 when the
+  binding covered the entire branch.
+- For explicit population outputs, run early reachability after translating
+  and validating the definitions. Include tracked references, included CTEs,
+  generated lets and their owners, and function-promotion prerequisites.
+  Audit, all-column, name-collision, and unresolved aggregate-fold paths retain
+  the existing wrapping boundary. The CMS1017 regression exercises forward
+  references and the independent risk-variable definitions.
