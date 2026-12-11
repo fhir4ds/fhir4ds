@@ -1,8 +1,10 @@
 """Repeated ordered lookups preserve encounter scope and scalar null rules."""
 
+from copy import deepcopy
+
 import duckdb
 
-from ...translator.ordered_lookups import rank_repeated_lookups
+from ...translator.ordered_lookups import rank_repeated_lookups, share_ordered_let_lookups
 from ...translator.types import (
     CTEDefinition,
     SQLAlias,
@@ -16,6 +18,7 @@ from ...translator.types import (
     SQLQualifiedIdentifier,
     SQLSelect,
     SQLSubquery,
+    SQLUnion,
 )
 
 
@@ -88,3 +91,78 @@ def test_ranked_lookup_keeps_last_order_patient_scope_and_missing_rows():
         assert sorted(con.execute(ranked).fetchall()) == expected
     finally:
         con.close()
+
+
+def test_share_ordered_lets_preserves_patient_scope_ties_and_different_bounds():
+    def ref(alias, name):
+        return SQLQualifiedIdentifier(parts=[alias, name])
+
+    def table(name, alias):
+        return SQLAlias(SQLIdentifier(name, quoted=True), alias)
+
+    def binding(name, bound):
+        order_id = SQLFunctionCall("json_extract_string", [ref("O", "resource"), SQLLiteral("$.id")])
+        lookup = SQLSelect(
+            columns=[SQLIdentifier("resource")],
+            from_clause=table("Readings", "O"),
+            where=SQLBinaryOp(
+                "AND",
+                SQLBinaryOp("=", ref("O", "patient_id"), ref("E", "patient_id")),
+                SQLBinaryOp(bound, ref("O", "day"), ref("E", "day")),
+            ),
+            order_by=[(ref("O", "day"), "DESC NULLS FIRST"), (order_id, "ASC NULLS LAST")],
+            limit=1,
+        )
+        return CTEDefinition(f'"{name}"', SQLSelect(
+            columns=[
+                ref("E", "patient_id"),
+                SQLAlias(ref("E", "day"), "_row_key"),
+                SQLAlias(SQLSubquery(lookup), "value"),
+            ],
+            from_clause=table("Visits", "E"),
+        ))
+
+    ctes = [
+        CTEDefinition(f'"{name}"', SQLSelect(
+            columns=[SQLIdentifier("*")], from_clause=SQLIdentifier(source)
+        ))
+        for name, source in (("Visits", "visits_input"), ("Readings", "readings_input"))
+    ]
+    bindings = [binding("First", "<="), binding("Second", "<="), binding("Prior", "<")]
+    ctes.extend(bindings)
+    # A consumer sees every row from each let, including the null lookup.
+    select = SQLUnion([
+        SQLSelect(columns=[SQLLiteral(label), SQLIdentifier("*")], from_clause=table(name, "L"))
+        for label, name in enumerate(("First", "Second", "Prior"))
+    ], distinct=False)
+    fragment = SQLFragment(main_query=select, ctes=ctes)
+    let_names = {cte.name for cte in bindings}
+    volatile = deepcopy(fragment)
+    for cte in volatile.ctes[-3:-1]:
+        lookup = cte.query.columns[-1].expr.query
+        lookup.where = SQLBinaryOp(
+            "AND", lookup.where, SQLBinaryOp(">", SQLFunctionCall("random", []), SQLLiteral(0.5))
+        )
+    share_ordered_let_lookups(volatile, let_names, {"readings"})
+    assert volatile.to_sql().count("LIMIT 1") == 3
+
+    before = deepcopy(fragment).to_sql()
+    share_ordered_let_lookups(fragment, let_names, {"readings"})
+    after = fragment.to_sql()
+
+    assert after.count("LIMIT 1") == 2
+    assert '"Second"' not in after
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE visits_input AS SELECT * FROM (VALUES "
+                    "('p1', 10), ('p2', 10), ('p3', 10)) V(patient_id, day)")
+        con.execute("CREATE TABLE readings_input AS SELECT * FROM (VALUES "
+                    "('p1', 10, '{\"id\":\"b\"}'), ('p1', 10, '{\"id\":\"a\"}'), "
+                    "('p1', 8, '{\"id\":\"old\"}'), ('p2', 10, '{\"id\":\"c\"}')) "
+                    "R(patient_id, day, resource)")
+        expected = [
+            (0, "p1", 10, '{"id":"a"}'), (0, "p2", 10, '{"id":"c"}'), (0, "p3", 10, None),
+            (1, "p1", 10, '{"id":"a"}'), (1, "p2", 10, '{"id":"c"}'), (1, "p3", 10, None),
+            (2, "p1", 10, '{"id":"old"}'), (2, "p2", 10, None), (2, "p3", 10, None),
+        ]
+        assert sorted(con.execute(before).fetchall()) == expected
+        assert sorted(con.execute(after).fetchall()) == expected

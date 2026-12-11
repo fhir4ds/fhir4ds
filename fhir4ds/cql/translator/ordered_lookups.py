@@ -1,4 +1,4 @@
-"""Rank repeated scalar lookups over a closed, resource-row intersection."""
+"""Reuse ordered resource lookups in population queries."""
 
 from copy import copy
 from dataclasses import dataclass, field, replace
@@ -8,6 +8,7 @@ from .types import (
     SQLAlias,
     SQLBinaryOp,
     SQLExpression,
+    SQLFragment,
     SQLFunctionCall,
     SQLIdentifier,
     SQLIntersect,
@@ -31,6 +32,7 @@ _LOOKUP_FUNCTIONS = frozenset({
     "intervalcontains", "intervalend", "intervalfrombounds", "intervalstart",
     "json_extract_string", "lower", "ltrim", "starts_with",
 })
+_LET_LOOKUP_FUNCTIONS = _LOOKUP_FUNCTIONS | {"left", "replace"}
 
 
 def _ref(alias, name):
@@ -101,14 +103,14 @@ def _patient_correlation(condition, anchor, source):
     )
 
 
-def _safe_expression(node, scope, available, memo):
+def _safe_expression(node, scope, available, memo, functions=_LOOKUP_FUNCTIONS):
     if not isinstance(node, (SQLExpression, list, tuple)):
         return True
     key = (id(node), scope)
     if key in memo:
         return memo[key][1]
     if isinstance(node, (list, tuple)):
-        safe = all(_safe_expression(child, scope, available, memo) for child in node)
+        safe = all(_safe_expression(child, scope, available, memo, functions) for child in node)
     elif isinstance(node, SQLLiteral):
         safe = node.raw_sql is None
     elif isinstance(node, SQLQualifiedIdentifier):
@@ -124,20 +126,126 @@ def _safe_expression(node, scope, available, memo):
             and _safe_expression(
                 (query.columns, query.where, query.order_by),
                 scope | {query.from_clause.alias.casefold()},
-                available, memo,
+                available, memo, functions,
             )
         )
     elif isinstance(node, (SQLIdentifier, SQLRaw, SQLSelect, SQLLambda, SQLLambda2, SQLWindowFunction)):
         safe = False
-    elif isinstance(node, SQLFunctionCall) and node.name.lower() not in _LOOKUP_FUNCTIONS:
+    elif isinstance(node, SQLFunctionCall) and node.name.lower() not in functions:
         safe = False
     else:
         safe = all(
-            _safe_expression(getattr(node, field_name), scope, available, memo)
+            _safe_expression(getattr(node, field_name), scope, available, memo, functions)
             for field_name in getattr(node, "__dataclass_fields__", {})
         )
     memo[key] = (node, safe)
     return safe
+
+
+def _ordered_let_sources(query, available, retrieves):
+    if not (
+        _plain_select(query) and _named_source(query.from_clause, available)
+        and query.where is None and query.limit is None and not query.order_by
+        and len(query.columns) == 3
+    ):
+        return None
+    patient, row_key, value = query.columns
+    anchor = query.from_clause.alias
+    if not (
+        patient == _ref(anchor, "patient_id")
+        and isinstance(row_key, SQLAlias) and row_key.alias == "_row_key"
+        and isinstance(value, SQLAlias) and value.alias == "value"
+        and isinstance(value.expr, SQLSubquery)
+    ):
+        return None
+    lookup = value.expr.query
+    if not (
+        _plain_select(lookup) and _named_source(lookup.from_clause, retrieves)
+        and lookup.limit == 1 and lookup.order_by
+    ):
+        return None
+    source = lookup.from_clause.alias
+    resource_id = SQLFunctionCall(
+        "json_extract_string", [_ref(source, "resource"), SQLLiteral("$.id")]
+    )
+    if not (
+        lookup.columns in ([SQLIdentifier("resource")], [_ref(source, "resource")])
+        and lookup.order_by[-1] == (resource_id, "ASC NULLS LAST")
+        and source.casefold() != anchor.casefold()
+        and _patient_correlation(lookup.where, anchor, source)
+    ):
+        return None
+
+    # The row key may read the outer row. The predicate and order may also
+    # read the lookup source. An empty set of available nested sources
+    # rejects any additional scalar subquery inside these expressions.
+    memo = {}
+    anchor_scope = frozenset({anchor.casefold()})
+    if not (
+        _safe_expression(row_key.expr, anchor_scope, set(), memo, _LET_LOOKUP_FUNCTIONS)
+        and _safe_expression(
+            (lookup.where, lookup.order_by), anchor_scope | {source.casefold()},
+            set(), memo, _LET_LOOKUP_FUNCTIONS,
+        )
+    ):
+        return None
+    return query.from_clause.expr.name, lookup.from_clause.expr.name
+
+
+def share_ordered_let_lookups(
+    fragment: SQLFragment, let_names: set[str], retrieve_names: set[str]
+) -> None:
+    """Share identical patient-correlated resource picks across promoted lets."""
+    if not let_names:
+        return
+
+    available = set()
+    available_retrieves = set()
+    previous = {}
+    replacements = {}
+    output_columns = [SQLIdentifier(name) for name in ("patient_id", "_row_key", "value")]
+    for i, cte in enumerate(fragment.ctes):
+        name = cte.name
+        if name.startswith('"') and name.endswith('"'):
+            name = name[1:-1].replace('""', '"')
+        if cte.name in let_names and cte.materialized is None and not cte.columns:
+            key = _ordered_let_sources(cte.query, available, available_retrieves)
+            if key is not None:
+                candidates = previous.setdefault(key, [])
+                target = next((first for first, body in candidates if body == cte.query), None)
+                if target is None:
+                    candidates.append((SQLIdentifier(name, quoted=True), cte.query))
+                else:
+                    replacements[name] = target
+                    # Keep a forwarding declaration if opaque SQL still uses
+                    # the original let name.
+                    fragment.ctes[i] = replace(cte, materialized=False, query=SQLSelect(
+                        columns=output_columns, from_clause=target
+                    ))
+        source_name = name.casefold()
+        available.add(source_name)
+        if source_name in retrieve_names:
+            available_retrieves.add(source_name)
+
+    if not replacements:
+        return
+
+    pending = [fragment.main_query, *(cte.query for cte in fragment.ctes)]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if isinstance(node, SQLExpression) and id(node) not in seen:
+            seen.add(id(node))
+            if isinstance(node, SQLSelect) and isinstance(node.from_clause, SQLAlias):
+                source = node.from_clause
+                if isinstance(source.expr, SQLIdentifier) and source.expr.quoted:
+                    target = replacements.get(source.expr.name)
+                    if target is not None:
+                        node.from_clause = replace(source, expr=target)
+            pending.extend(vars(node).values())
+        elif isinstance(node, (list, tuple)):
+            pending.extend(node)
+    fragment.prune_unreferenced_ctes()
 
 
 @dataclass

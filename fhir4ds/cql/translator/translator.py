@@ -1395,8 +1395,18 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 fragment.main_query, self._context.column_registry
             )
         if not self._context.audit_mode:
-            from .ordered_lookups import rank_repeated_lookups
+            from .ordered_lookups import rank_repeated_lookups, share_ordered_let_lookups
 
+            if output_columns is not None and not getattr(self._context, "_fold_marker_placeholders", None):
+                share_ordered_let_lookups(
+                    fragment,
+                    {
+                        f'"{name}"'
+                        for group in self._context._let_variable_ctes.values()
+                        for name in group
+                    },
+                    {name.casefold() for name in _retrieve_names},
+                )
             fragment.ctes = rank_repeated_lookups(fragment.ctes)
         import os
 
