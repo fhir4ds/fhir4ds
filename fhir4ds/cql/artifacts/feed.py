@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from typing import Iterable
 
 from .errors import FeedParseError
 from .types import FeedItem
@@ -133,13 +132,3 @@ def _parse_item(item: ET.Element, *, feed_url: str | None) -> FeedItem:
         details=_find_text(item, "details"),
         guid=_find_text(item, "guid"),
     )
-
-
-def feed_items_for(data: bytes, package_id: str, *, feed_url: str | None = None) -> tuple[FeedItem, ...]:
-    """Convenience filter: every item of a feed that names ``package_id``."""
-    return tuple(i for i in parse_feed(data, feed_url=feed_url) if i.id == package_id)
-
-
-def iter_versions(items: Iterable[FeedItem]) -> tuple[str, ...]:
-    """Sorted versions advertised by ``items`` (None entries dropped)."""
-    return tuple(sorted({i.version for i in items if i.version}))

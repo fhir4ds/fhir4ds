@@ -14,8 +14,9 @@ import hashlib
 import io
 import json
 import tarfile
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 
 from ..transport import BinaryResponse
 from ..types import PackageRef

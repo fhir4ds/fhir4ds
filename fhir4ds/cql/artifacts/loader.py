@@ -26,7 +26,7 @@ on include order.
 
 from __future__ import annotations
 
-from typing import Mapping
+from collections.abc import Mapping
 
 from .errors import ArtifactAmbiguityError, ArtifactResolutionError
 from .types import ClosureGraph, LibraryNode, MaterializedClosure

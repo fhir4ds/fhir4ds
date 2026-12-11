@@ -8,7 +8,6 @@ work entirely from a warm store (an air-gapped user's whole workflow).
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 

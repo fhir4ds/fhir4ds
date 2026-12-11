@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from ..errors import ArtifactOfflineError, ArtifactResolutionError
+from ..errors import ArtifactOfflineError
 from ..resolve import resolve_closure, write_lock
 from ..store import Store
 from ..transport import BinaryResponse, TransportError

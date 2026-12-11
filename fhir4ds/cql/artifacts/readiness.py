@@ -17,7 +17,8 @@ blocks rather than warns.
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from .types import (
     ClosureGraph,
@@ -206,13 +207,3 @@ def readiness_to_csv(report: ReadinessReport) -> str:
 def readiness_json(report: ReadinessReport) -> str:
     """Pretty, key-sorted JSON text."""
     return json.dumps(readiness_to_dict(report), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-
-
-def all_statuses() -> Iterable[str]:
-    """The four verdicts, for callers that build a gate over them."""
-    return (
-        ReadinessStatus.RESOLVED,
-        ReadinessStatus.ACCESS_GATED,
-        ReadinessStatus.MISSING,
-        ReadinessStatus.DRIFTED,
-    )

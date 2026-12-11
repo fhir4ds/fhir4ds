@@ -25,9 +25,10 @@ import os
 import shutil
 import tarfile
 import tempfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from .errors import ArtifactIntegrityError
 from .types import PackageRef
@@ -42,6 +43,21 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _extract_all(archive: tarfile.TarFile, target: Path) -> None:
+    """Extract with the ``data`` filter when the interpreter has it.
+
+    ``extractall(filter=...)`` arrived in 3.10.12/3.11.4 (the CVE-2007-4559
+    backport). The declared floor is 3.10, so an older patch release would raise
+    ``TypeError`` here. Member validation in :meth:`Store.extract` already
+    rejects absolute paths, ``..`` traversal and links, so the fallback is the
+    same guard set, not a weaker one.
+    """
+    try:
+        archive.extractall(target, filter="data")
+    except TypeError:  # pragma: no cover - only on pre-backport 3.10/3.11
+        archive.extractall(target)
+
+
 def default_store_root() -> Path:
     """``~/.cache/fhir4ds/packages`` (FDD §5 task 3)."""
     return Path.home() / ".cache" / "fhir4ds" / "packages"
@@ -54,7 +70,7 @@ class Store:
     root: Path
 
     @classmethod
-    def open(cls, root: Path | str | None = None) -> "Store":
+    def open(cls, root: Path | str | None = None) -> Store:
         path = Path(root) if root is not None else default_store_root()
         path.mkdir(parents=True, exist_ok=True)
         return cls(root=path)
@@ -203,10 +219,13 @@ class Store:
                             f"tarball member {member.name!r} is a link; refused",
                             location=str(tarball),
                         )
-                archive.extractall(scratch, filter="data")
-            os.replace(scratch / "package", target) if (scratch / "package").exists() else (
+                _extract_all(archive, scratch)
+            extracted = scratch / "package"
+            if extracted.exists():
+                os.replace(extracted, target)
+                shutil.rmtree(scratch, ignore_errors=True)
+            else:
                 os.replace(scratch, target)
-            )
             marker.touch()
             return target
         except ArtifactIntegrityError:

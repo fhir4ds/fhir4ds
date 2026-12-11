@@ -24,13 +24,13 @@ import json
 import os
 import shutil
 import tempfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from .closure import walk_closure
 from .errors import (
-    ArtifactIntegrityError,
     ArtifactLockSchemaError,
     ArtifactOfflineError,
     ArtifactResolutionError,
@@ -56,7 +56,6 @@ from .types import (
     PackageManifest,
     PackageRef,
     ValueSetSource,
-    VerificationOutcome,
 )
 
 __all__ = [
@@ -78,7 +77,6 @@ class _Accumulator:
     manifests: dict[PackageRef, PackageManifest] = field(default_factory=dict)
     libraries: list[LibrarySource] = field(default_factory=list)
     valuesets: list[ValueSetSource] = field(default_factory=list)
-    digests: dict[PackageRef, str] = field(default_factory=dict)
     extracted: dict[PackageRef, Path] = field(default_factory=dict)
     origins: dict[PackageRef, Mapping[str, Any]] = field(default_factory=dict)
 
@@ -143,7 +141,6 @@ def resolve_closure(
             locked_digests=locked_digests,
             accumulator=accumulator,
         )
-        accumulator.digests[ref] = digest
         package_dir = target_store.extract(digest)
         accumulator.extracted[ref] = package_dir
         # Carry the digest on the manifest: ``verify_closure`` recomputes the
@@ -444,7 +441,6 @@ def verify_closure(
     correct does a digest difference mean "upstream republished".
     """
     target_store = store or Store.open(closure.store_dir)
-    stored: dict[str, str] = {}
     missing: list[str] = []
     mismatched: list[dict[str, Any]] = []
 
@@ -457,7 +453,6 @@ def verify_closure(
             missing.append(digest)
             continue
         actual = sha256_bytes(target_store.tarball_path(digest).read_bytes())
-        stored[digest] = actual
         if actual != digest:
             mismatched.append({"library": label, "was": digest, "now": actual})
 
@@ -466,7 +461,6 @@ def verify_closure(
         current=current,
         locked=lock.identity,
         locked_digest=lock.digest,
-        stored=stored,
         missing_digests=missing,
         mismatched=mismatched,
     )

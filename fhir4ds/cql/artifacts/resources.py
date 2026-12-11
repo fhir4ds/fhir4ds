@@ -17,8 +17,9 @@ modules the import-isolation AST scan covers.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 __all__ = ["DATA_DIR", "gated_terminology_patterns", "reset_cache"]
 

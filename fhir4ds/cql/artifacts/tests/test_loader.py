@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import pytest
 
+from ...errors import TranslationError
 from ...parser import parse_cql
 from ...tests.integration.helpers import make_cql_library_loader
 from ...translator import CQLToSQLTranslator
-from ...errors import TranslationError
 from ..errors import ArtifactResolutionError
 from ..loader import PackageLibraryLoader
 from ..resolve import resolve_closure

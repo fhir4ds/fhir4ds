@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
 from .errors import ArtifactLockSchemaError
 from .types import (
@@ -33,7 +34,6 @@ from .types import (
     LockFile,
     LockProvenance,
     LockVerification,
-    MaterializedClosure,
     PackageRef,
     VerificationOutcome,
     unique_sorted,
@@ -48,7 +48,6 @@ __all__ = [
     "lock_from_text",
     "lock_to_mapping",
     "lock_to_text",
-    "read_lock_text",
     "verify_identity",
 ]
 
@@ -255,11 +254,6 @@ def _normalise_identity(identity: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def read_lock_text(text: str) -> LockFile:
-    """Alias kept for symmetry with :func:`lock_to_text` (pure, no disk)."""
-    return lock_from_text(text)
-
-
 def change_summary(
     current: Mapping[str, Any], locked: Mapping[str, Any]
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -347,7 +341,6 @@ def verification_with_store(
     current: Mapping[str, Any],
     locked: Mapping[str, Any],
     locked_digest: str,
-    stored: Mapping[str, str],
     missing_digests: Iterable[str] = (),
     mismatched: Sequence[Mapping[str, Any]] = (),
 ) -> LockVerification:

@@ -44,9 +44,8 @@ from .feed import MAX_FEED_BYTES, parse_feed
 from .loader import PackageLibraryLoader
 from .lock import lock_from_text, lock_to_text, verify_identity
 from .publisher import BuildResult, build_feed, build_package
-from .readiness import build_readiness_report, readiness_to_csv, readiness_to_dict, readiness_json
-from .resolve import resolve_closure, verify_closure, write_lock
-from .resolve import read_lock
+from .readiness import build_readiness_report, readiness_json, readiness_to_csv, readiness_to_dict
+from .resolve import read_lock, resolve_closure, verify_closure, write_lock
 from .resources import gated_terminology_patterns
 from .store import Store, default_store_root
 from .transport import BinaryResponse, Transport, TransportError, UrllibTransport

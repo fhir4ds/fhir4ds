@@ -18,8 +18,9 @@ Two measured facts shape it (FDD §3):
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from .errors import ArtifactOfflineError, ArtifactResolutionError
 from .feed import parse_feed
@@ -66,6 +67,8 @@ class RegistryClient:
     offline: bool = False
     _feed_cache: dict[str, tuple[FeedItem, ...]] = field(default_factory=dict)
     _metadata_cache: dict[str, Mapping[str, Any]] = field(default_factory=dict)
+    #: Feed failures seen while locating, as ``(feed_url, message)``.
+    feed_errors: list[tuple[str, str]] = field(default_factory=list)
 
     # -- feeds ---------------------------------------------------------------
 
@@ -89,7 +92,7 @@ class RegistryClient:
         for feed_url in self.feeds:
             try:
                 items = self.feed_items(feed_url)
-            except (TransportError, ArtifactResolutionError, Exception) as exc:  # noqa: BLE001
+            except (TransportError, ArtifactResolutionError) as exc:
                 self.feed_errors.append((feed_url, str(exc)))
                 continue
             for item in items:
@@ -106,9 +109,6 @@ class RegistryClient:
                     served_version=item.link_version,
                 )
         return None
-
-    #: Feed failures seen while locating, as ``(feed_url, message)``.
-    feed_errors: list[tuple[str, str]] = field(default_factory=list)
 
     # -- registry ------------------------------------------------------------
 

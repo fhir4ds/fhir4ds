@@ -15,8 +15,11 @@ an AST scan, so keep this module importable in a bare interpreter.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
+
+from .errors import ArtifactResolutionError
 
 __all__ = [
     "LOCK_SCHEMA",
@@ -68,7 +71,7 @@ class PackageRef:
     version: str
 
     @classmethod
-    def parse(cls, spec: str) -> "PackageRef":
+    def parse(cls, spec: str) -> PackageRef:
         """Parse the ``<id>#<version>`` spelling used on the CLI.
 
         The separator is ``#`` because a package id contains dots and never a
@@ -76,8 +79,6 @@ class PackageRef:
         ``#`` is a typed error rather than a guess at "latest" — run-time
         ``latest`` resolution is non-reproducible by construction (FDD E3/§9.10).
         """
-        from .errors import ArtifactResolutionError
-
         if not isinstance(spec, str) or not spec.strip():
             raise ArtifactResolutionError(
                 f"package reference must be a non-empty '<id>#<version>' string, got {spec!r}"
@@ -131,7 +132,7 @@ class FeedItem:
     guid: str | None = None
 
     @property
-    def ref(self) -> "PackageRef | None":
+    def ref(self) -> PackageRef | None:
         """``PackageRef`` for the item, or None when the title carried no version."""
         if not self.id or not self.version:
             return None
@@ -367,7 +368,7 @@ class MaterializedClosure:
     root_dir: str
     store_dir: str
     packages: Mapping[PackageRef, PackageManifest] = field(default_factory=dict)
-    lock: "LockFile | None" = None
+    lock: LockFile | None = None
 
 
 # ---------------------------------------------------------------------------

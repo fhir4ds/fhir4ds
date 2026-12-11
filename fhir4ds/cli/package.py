@@ -77,6 +77,8 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    # Imported here, not at module import: ``fhir4ds dqm`` must not pay for the
+    # artifact layer (INV-1 / import isolation).
     from fhir4ds.cql.artifacts import (
         PackageRef,
         Store,
@@ -85,7 +87,6 @@ def run(args: argparse.Namespace) -> int:
         build_readiness_report,
         gated_terminology_patterns,
         read_lock,
-        read_lock as read_lock_fn,
         readiness_json,
         readiness_to_csv,
         readiness_to_dict,
@@ -95,16 +96,28 @@ def run(args: argparse.Namespace) -> int:
     )
     from fhir4ds.cql.artifacts.errors import ArtifactError
 
+    def open_store() -> Store:
+        return Store.open(getattr(args, "store", None))
+
+    def resolve_offline(lock_path: str):
+        """Resolve the locked closure from the store, with no network at all."""
+        lock = read_lock(lock_path)
+        root = PackageRef(
+            id=str(lock.identity.get("root", {}).get("id")),
+            version=str(lock.identity.get("root", {}).get("version")),
+        )
+        return resolve_closure(root, store=open_store(), offline=True, lock=lock), lock
+
     command = args.package_command
     try:
         if command == "resolve":
-            return _resolve(args, resolve_closure, read_lock_fn, PackageRef, Store)
+            return _resolve(args, resolve_closure, read_lock, PackageRef, open_store)
         if command == "lock":
             closure = resolve_closure(
                 PackageRef.parse(args.package),
-                store=_store(args, Store),
+                store=open_store(),
                 offline=args.offline,
-                lock=read_lock_fn(args.lock) if getattr(args, "lock", None) else None,
+                lock=read_lock(args.lock) if getattr(args, "lock", None) else None,
                 feeds=tuple(args.feed or ()),
             )
             digest = write_lock(closure, args.out)
@@ -120,16 +133,8 @@ def run(args: argparse.Namespace) -> int:
                 return 3
             return 0
         if command == "verify":
-            from fhir4ds.cql.artifacts import MaterializedClosure
-
-            lock = read_lock(args.lock)
-            store = _store(args, Store)
-            root = PackageRef(
-                id=str(lock.identity.get("root", {}).get("id")),
-                version=str(lock.identity.get("root", {}).get("version")),
-            )
-            closure = resolve_closure(root, store=store, offline=True, lock=lock)
-            verification = verify_closure(closure, lock, store=store)
+            closure, lock = resolve_offline(args.lock)
+            verification = verify_closure(closure, lock, store=open_store())
             print(
                 json.dumps(
                     {
@@ -143,13 +148,7 @@ def run(args: argparse.Namespace) -> int:
             )
             return 0 if verification.outcome == "match" else 1
         if command == "readiness":
-            lock = read_lock(args.lock)
-            store = _store(args, Store)
-            root = PackageRef(
-                id=str(lock.identity.get("root", {}).get("id")),
-                version=str(lock.identity.get("root", {}).get("version")),
-            )
-            closure = resolve_closure(root, store=store, offline=True, lock=lock)
+            closure, _ = resolve_offline(args.lock)
             report = build_readiness_report(
                 closure.graph, gated_patterns=gated_terminology_patterns()
             )
@@ -194,15 +193,11 @@ def run(args: argparse.Namespace) -> int:
     return 2
 
 
-def _store(args: argparse.Namespace, store_cls) -> object:
-    return store_cls.open(getattr(args, "store", None))
-
-
-def _resolve(args, resolve_closure, read_lock_fn, package_ref_cls, store_cls) -> int:
-    lock = read_lock_fn(args.lock) if getattr(args, "lock", None) else None
+def _resolve(args, resolve_closure, read_lock, package_ref_cls, open_store) -> int:
+    lock = read_lock(args.lock) if getattr(args, "lock", None) else None
     closure = resolve_closure(
         package_ref_cls.parse(args.package),
-        store=_store(args, store_cls),
+        store=open_store(),
         offline=args.offline,
         lock=lock,
         feeds=tuple(args.feed or ()),

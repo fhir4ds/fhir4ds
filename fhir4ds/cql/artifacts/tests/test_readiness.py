@@ -15,6 +15,7 @@ from ..readiness import (
     readiness_to_dict,
     status_for_reference,
 )
+from ..resources import gated_terminology_patterns
 from ..types import (
     ClosureGraph,
     PackageRef,
@@ -22,7 +23,6 @@ from ..types import (
     TerminologyRef,
     ValueSetSource,
 )
-from ..resources import gated_terminology_patterns
 
 ROOT = PackageRef("org.fhir4ds.demo", "1.0.0")
 A = PackageRef("a.pkg", "1.0.0")

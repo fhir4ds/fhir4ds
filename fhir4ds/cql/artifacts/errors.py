@@ -15,7 +15,7 @@ carry. Design rules, from the engineering standards (§2 Error Integrity):
 
 from __future__ import annotations
 
-from typing import Iterable, Sequence
+from collections.abc import Iterable, Sequence
 
 __all__ = [
     "ArtifactAmbiguityError",

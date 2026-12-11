@@ -267,3 +267,49 @@ def test_includes_resolve_by_name_within_the_closure_with_their_version():
     graph = walk_closure(ROOT, manifests(ROOT, OTHER), [root, helpers_4, helpers_2])
     assert sorted(n.version for n in graph.nodes if n.name == "FHIRHelpers") == ["4.0.1"]
     assert graph.dangling_edges == ()
+
+
+def test_a_library_whose_cql_does_not_parse_is_opaque_not_a_silent_leaf():
+    """REV-139-001: a typo'd library must not look resolvable.
+
+    Before the fix, content classification keyed on the content TYPE, so a
+    library carrying broken ``text/cql`` was called ``readable`` while its edges
+    silently vanished — an edge targeting it then looked resolved. Folding the
+    parse into classification makes it ``opaque``, which routes it to the
+    existing ``unresolved_opaque_required`` diagnostic.
+    """
+    # In a DEPENDENCY package, where the shape is a real edge to a broken library
+    # (a root-package library is a seed and legitimately a node).
+    broken = source(
+        library_resource(
+            "Broken",
+            "1.0.0",
+            package=OTHER.id,
+            url="http://example.org/dep.pkg/Library/Broken",
+            cql="library Broken\ninclude FHIRHelpers version '4.0.1'\nthis is not CQL\n",
+        ),
+        package=OTHER,
+    )
+    root = source(
+        library_resource(
+            "Root",
+            "1.0.0",
+            cql=cql_library("Root"),
+            depends_on=["http://example.org/dep.pkg/Library/Broken|1.0.0"],
+        )
+    )
+    graph = walk_closure(ROOT, manifests(ROOT, OTHER), [root, broken])
+
+    assert [row["url"] for row in graph.unresolved_opaque_required] == [
+        "http://example.org/dep.pkg/Library/Broken"
+    ]
+    # and the broken library contributed no silently-dropped edge
+    assert all(n.name != "Broken" for n in graph.nodes)
+
+
+def test_an_elm_only_library_is_readable_and_contributes_edges():
+    elm = {"library": {"includes": [{"path": "Leaf", "version": "1.0.0"}]}}
+    leaf = source(library_resource("Leaf", "1.0.0", cql=cql_library("Leaf")), package=OTHER)
+    root = source(library_resource("Root", "1.0.0", elm=elm))
+    graph = walk_closure(ROOT, manifests(ROOT, OTHER), [root, leaf])
+    assert sorted(n.name for n in graph.nodes) == ["Leaf", "Root"]

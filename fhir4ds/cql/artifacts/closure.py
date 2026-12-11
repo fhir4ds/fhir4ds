@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 
 from .errors import ArtifactAmbiguityError, ArtifactResolutionError
 from .types import (
@@ -76,12 +77,65 @@ def _sha(text: bytes) -> str:
     return hashlib.sha256(text).hexdigest()
 
 
-def _classify_content(source: LibrarySource) -> str:
-    """FDD §4.5.1 three-way content classification (``readable``/``opaque``)."""
+@dataclass(frozen=True)
+class _Reading:
+    """One pass over a Library's content: what it IS and what it declares.
+
+    Parsing once matters for more than speed. A library whose ``text/cql`` does
+    not parse used to be classified ``readable`` from its content TYPE while its
+    edges silently vanished, so a typo'd library looked like a leaf and an edge
+    targeting it looked resolved. Folding the parse into classification makes such
+    a library ``opaque``, which routes it to the existing
+    ``unresolved_opaque_required`` diagnostic instead of a silent success.
+    """
+
+    classification: str
+    includes: tuple[tuple[str, str | None, str | None], ...] = ()
+    valuesets: tuple[str, ...] = ()
+
+
+def _read_source(source: LibrarySource) -> _Reading:
+    """Classify a Library by CONTENT and extract its derived edges (FDD §4.5.1)."""
     for entry in source.contents():
-        if entry.content_type in _READABLE_TYPES:
-            return ArtifactKind.READABLE
-    return ArtifactKind.OPAQUE
+        if entry.content_type != "text/cql":
+            continue
+        try:
+            from ..parser import parse_cql
+
+            library = parse_cql(entry.data.decode("utf-8", errors="replace"))
+        except Exception:  # noqa: BLE001 - unparseable CQL makes the node opaque
+            return _Reading(classification=ArtifactKind.OPAQUE)
+        return _Reading(
+            classification=ArtifactKind.READABLE,
+            includes=tuple(
+                (i.path, i.version, i.alias) for i in getattr(library, "includes", []) or []
+            ),
+            valuesets=tuple(str(v.id) for v in getattr(library, "valuesets", []) or []),
+        )
+    for entry in source.contents():
+        if entry.content_type != "application/elm+json":
+            continue
+        try:
+            payload = json.loads(entry.data.decode("utf-8", errors="replace"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        library = payload.get("library") if isinstance(payload, Mapping) else None
+        if not isinstance(library, Mapping):
+            continue
+        includes: list[tuple[str, str | None, str | None]] = []
+        for include in library.get("includes") or []:
+            if not isinstance(include, Mapping):
+                continue
+            path = include.get("path")
+            if not isinstance(path, str):
+                continue
+            version = include.get("version")
+            alias = include.get("localIdentifier")
+            includes.append(
+                (path, str(version) if version else None, str(alias) if alias else None)
+            )
+        return _Reading(classification=ArtifactKind.READABLE, includes=tuple(includes))
+    return _Reading(classification=ArtifactKind.OPAQUE)
 
 
 def _classify_edge(url: str, *, known_library_urls: Mapping[str, LibrarySource]) -> str:
@@ -276,8 +330,8 @@ def walk_closure(
     opaque_required: list[Mapping[str, Any]] = []
 
     # queue entries: (source, edge_kind, declared_in, path_within_walk)
-    queue: list[tuple[LibrarySource, str, tuple[str, ...], tuple[str, ...]]] = [
-        (seed, EdgeKind.LIBRARY, (), ()) for seed in seeds
+    queue: list[tuple[LibrarySource, str, tuple[str, ...]]] = [
+        (seed, EdgeKind.LIBRARY, ()) for seed in seeds
     ]
     visited: set[str] = set()
     #: (from_url, to_url) for every edge that RESOLVED, used for cycle detection.
@@ -308,7 +362,7 @@ def walk_closure(
         )
 
     while queue:
-        source, edge_kind, declared_in, walk_path = queue.pop(0)
+        source, edge_kind, declared_in = queue.pop(0)
         node_key = (source.url or source.name, source.version)
         if node_key in nodes:
             continue
@@ -316,8 +370,9 @@ def walk_closure(
             continue
         visited.add(source.sha256)
 
-        kind = _classify_content(source)
-        derived = _derived_includes(source)
+        reading = _read_source(source)
+        kind = reading.classification
+        derived = reading.includes
         declared_edges = _declared_edges(source)
 
         library_edges: list[Edge] = []
@@ -363,7 +418,7 @@ def walk_closure(
             version=source.version,
             edge_kind=edge_kind,
             declared_in=declared_in,
-            includes=tuple(derived or ()),
+            includes=reading.includes,
         )
         nodes[node_key] = node
 
@@ -374,7 +429,7 @@ def walk_closure(
         # keep their version; the AST can only add, never overwrite.
         for url, ref_kind, version in _declared_terminology(source):
             record_terminology(url, ref_kind, version, source)
-        for url in _ast_valuesets(source):
+        for url in reading.valuesets:
             record_terminology(url, EdgeKind.VALUE_SET, None, source)
 
         for edge in library_edges:
@@ -418,7 +473,7 @@ def walk_closure(
                         )
                     continue
                 target = candidates[0]
-                if _classify_content(target) == ArtifactKind.OPAQUE and (
+                if _read_source(target).classification == ArtifactKind.OPAQUE and (
                     target.library_type != _MODEL_DEFINITION
                 ):
                     opaque_required.append(
@@ -439,7 +494,6 @@ def walk_closure(
                         target,
                         edge.kind,
                         declared_in + ((source.name or source.path),),
-                        walk_path + (edge.display,),
                     )
                 )
             else:
@@ -487,7 +541,6 @@ def walk_closure(
                         matches[0],
                         EdgeKind.LIBRARY,
                         declared_in + ((source.name or source.path),),
-                        walk_path + (edge.display,),
                     )
                 )
 
@@ -530,7 +583,7 @@ def _find_cycle(adjacency: Mapping[str, Sequence[str]]) -> list[str] | None:
     package graph is attacker-influenced input in exactly the same way a feed is.
     """
     WHITE, GREY, BLACK = 0, 1, 2
-    colour = {node: WHITE for node in adjacency}
+    colour = dict.fromkeys(adjacency, WHITE)
     for start in adjacency:
         if colour.get(start) != WHITE:
             continue

@@ -19,14 +19,14 @@ import hashlib
 import io
 import json
 import tarfile
-import tempfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 from xml.sax.saxutils import escape
 
-from .errors import ArtifactError, ArtifactResolutionError
+from .errors import ArtifactResolutionError
 
 __all__ = [
     "BuildResult",
@@ -68,8 +68,6 @@ def compile_verdicts(sources: Mapping[str, str]) -> dict[str, dict[str, Any]]:
     from ..parser import parse_cql
     from ..translator import CQLToSQLTranslator
 
-    cache: dict[str, Any] = {}
-
     def loader(name: str):
         text = sources.get(name)
         return parse_cql(text) if text is not None else None
@@ -96,7 +94,6 @@ def compile_verdicts(sources: Mapping[str, str]) -> dict[str, dict[str, Any]]:
             "sql_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
             "definitions": len(sql),
         }
-        cache[name] = library
     return verdicts
 
 
@@ -104,7 +101,6 @@ def _library_resource(
     name: str,
     cql_text: str,
     *,
-    package_id: str,
     version: str,
     canonical_prefix: str,
     elm: Sequence[tuple[str, bytes]] = (),
@@ -186,7 +182,6 @@ def build_package(
         resource = _library_resource(
             name,
             sources[name],
-            package_id=resolved_id,
             version=resolved_version,
             canonical_prefix=prefix,
             elm=elm,
@@ -318,7 +313,7 @@ def build_feed(
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<rss version="2.0" xmlns:fhir="http://hl7.org/fhir">',
         "  <channel>",
-        f"    <title>fhir4ds CQL packages</title>",
+        "    <title>fhir4ds CQL packages</title>",
         f"    <link>{escape(base_url.rstrip('/'))}</link>",
         "    <description>CQL artifact distribution feed</description>",
     ]

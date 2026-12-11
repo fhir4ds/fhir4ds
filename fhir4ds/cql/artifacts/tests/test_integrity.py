@@ -7,7 +7,6 @@ republished these bytes", the other "this file is not what it claims".
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -15,7 +14,7 @@ from ..errors import ArtifactIntegrityError
 from ..resolve import resolve_closure, verify_closure, write_lock
 from ..store import Store, sha256_bytes
 from ..types import VerificationOutcome
-from .fixtures import ROOT_REF, DictTransport, two_package_closure
+from .fixtures import ROOT_REF, two_package_closure
 
 
 def test_a_corrupted_tarball_fails_and_materialises_nothing(tmp_path):
