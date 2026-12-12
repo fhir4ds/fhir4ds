@@ -1755,7 +1755,10 @@ conformant document. The views stay lenient (a real document that nests still ex
 reports `NESTED_SECTION`. Any composer must emit flat sections.
 
 **A required section with no entries SHALL carry an emptyReason** (invariant `ips-comp-1`,
-Empty Sections & Missing Data): that finding is an ERROR. The IG's codes for it are `unavailable`
+Empty Sections & Missing Data): that finding is an ERROR. Not every finding is: the
+IG slices `Composition.section` OPEN on `code` and each section's `entry` OPEN as well (Design
+Conventions), so an unrecognised or absent section code and an entry of an unlisted type are
+CONFORMANT and are reported as warnings. I had those three as errors. The IG's codes for it are `unavailable`
 or `not-asked`; `unkw` is not what the guidance names. To state absence explicitly, a resource
 coded SNOMED `1287211007` "No information available" is the IG's recommendation.
 
@@ -1788,4 +1791,65 @@ which legitimately say "LOINC").
 (`problem-view.json` → `ips.problem`), while an SQLQuery keeps its manifest key
 (`ips.ips_document_summary`). Query SQL must therefore reference `ips.problem`, not
 `ips.ips_problem_view`.
+
+## IPS composition, `$summary` (2026-12-11) — what the next person must not re-learn
+
+`fhir4ds/viewdef/ips_summary.py::compose(con, ...)` builds an IPS document from a patient's
+resources in `resources` (the `FHIRDataLoader` table, which carries `patient_ref`). CQL decides
+section membership (`resources/ips/summary/grouping.cql`), a SQLQuery Library assembles the
+document (`summary/composer.json`), and `ips.ips_conformance` read back through the views is
+the acceptance test: a composed document has ZERO findings.
+
+**A define without `return` keeps `patient_id`**; a define with `return Tuple {...}` selects the
+value alone and loses it (the single-column value-projection invariant), and two patients with
+identical content collapse into one row. Compose from whole-row defines.
+
+**Bind parameters by walking the SQL left to right** (`ips_summary._bind`). DuckDB binds `?`
+positionally; grouping values by parameter name silently filtered every event-dated section by
+an empty date window (14 placeholders, values in the wrong order, no error). And never name a
+parameter in a SQL comment: DuckDB counts `$name` there as a parameter and ignores a `?` there.
+
+**`ORDER BY` inside an aggregate is not honoured under `GROUP BY`.** Arrays in the composer are
+ordered by sorting structs carrying the sort keys alongside the JSON value (`list_sort(list({'ord': ..., 'v': ...}))`),
+and the final query ends with `ORDER BY c.patient_id`. Two runs of the same input differing is the symptom.
+
+**Do NOT use `exists (X.<multi>.coding.code V where V = ...)` in `grouping.cql`:** precomputed
+retrieve columns lower that pattern to scalar `fhirpath_text(...)`, which inspects only index 0 and
+silently misses non-first codings/categories. Use `'code' in X.<multi>.coding.code` or
+`exists (X.<multi>.coding.code intersect { ... })`, both of which lower to the full
+`from_json(fhirpath(...), '["VARCHAR"]')` list. And in `composer.json`, DuckDB's `json_tree`
+returns `j.value` as JSON-quoted text — always unquote with `json_extract_string(j.value, '$')`
+when `j.type = 'VARCHAR'` and scope joins by `patient_ref IS NULL OR patient_ref = patient_id`.
+
+**Sections do not nest and the composer never nests them.** A section with no entries is
+omitted when optional and carries `emptyReason: unavailable` when required (ips-comp-1).
+
+**The real-engine check is a REPLAY, and four things are easy to get wrong in it**
+(`operations/tests/test_wasm_parity_ips_summary.py`; use `wasm_real`, which skips without a
+browser and fails in CI). (1) `RealWasmEngine.job()` installs NO macros unless you call
+`use_reference(...)`: without it `CQLListContainsEq` is "missing" and it looks like a product
+gap. (2) `prepare()` creates the `ips_summary` schema; a replay that skips that statement fails
+on the first assignment. (3) A browser job takes text, not parameters: inline bound values as
+literals on the desktop side. (4) A result's rows are `{column: [typeof, text]}`. In a worktree
+set `FHIR4DS_WASM_NODE_MODULES` to a checkout that ran `npm install`, and run it uncapped.
+
+**The official fixtures are the referee, with one trap.** `IPS-examples-Bundle-with-immunization`
+has a Patient whose `id` differs from the `urn:uuid` every other resource cites. Stripped to
+loose resources, the loader attributes the Patient under one key and its data under another, so
+nothing composes for it: its agreement floor is 0 by design, not by neglect.
+
+**The two known disagreements** with `bundle-ips-all-sections` both need a rule the IG does not
+state: which `Condition` is a functional-status one, and a `Consent` the official summary also
+lists under Patient Story. See `fhir4ds-private`, "IPS terminology brief".
+
+**Read the StructureDefinition before calling something a terminology gap.** The Pregnancy
+entry was the third "known disagreement", explained for a week as needing an unpublished value
+set. `Composition-uv-ips` names the two profiles the section permits and each fixes or binds
+its LOINC code to a set the IG enumerates (status `82810-3`; `edd-method-uv-ips`;
+`pregnancies-summary-uv-ips`). The rule existed; a category predicate was looking in the wrong
+place, because those observations carry no `Observation.category`. An enumerated IG value set
+needs no terminology service: copy the published resource and add `compose.include[].concept`
+as the expansion. The same reading corrected the conformance report: `section.code` is `1..1`
+on the base element, so an uncoded section is an ERROR, and open slicing only forgives a code
+IPS does not define.
 

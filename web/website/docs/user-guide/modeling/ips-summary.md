@@ -131,11 +131,19 @@ profiles state about the document's own shape:
 | `COMPOSITION_TYPE` | error | `type` is LOINC `60591-5` |
 | `ENTRY_WITHOUT_FULL_URL` | error | every entry has a `fullUrl` |
 | `NESTED_SECTION` | error | sections do not nest |
-| `SECTION_WITHOUT_CODE`, `_TITLE`, `_NARRATIVE` | error | each is `1..1` |
-| `UNRECOGNISED_SECTION_CODE` | error | the code is one of the sixteen |
-| `ENTRY_TYPE_NOT_PERMITTED` | error | the section permits that resource type |
+| `SECTION_WITHOUT_TITLE`, `_NARRATIVE` | error | each is `1..1` |
+| `SECTION_WITHOUT_CODE` | error | IPS requires `section.code` `1..1`: an automated processor cannot identify the section |
+| `UNRECOGNISED_SECTION_CODE` | warning | conformant: a code IPS does not define (section slicing is open) |
+| `ENTRY_TYPE_NOT_PERMITTED` | warning | conformant, but not a type IPS defines for that section |
 | `REQUIRED_SECTION_ABSENT`, `_UNRESOLVED` | error | the three `1..1` sections |
 | `REQUIRED_SECTION_EMPTY_WITHOUT_REASON` | error | empty and no `emptyReason` (a SHALL: invariant `ips-comp-1`) |
+
+**Warnings are conformant documents.** The IG slices sections *open* on code and slices each
+section's entries *open* too (its "Design Conventions" page says so). A section with another
+code and an entry of an unlisted type are valid; they are reported because an IPS consumer may
+not know what to do with them. A section with **no** code is different: the profile constrains
+`section.code` to `1..1` on the element itself, outside any slice, so open slicing does not
+reach it.
 
 **This is not profile validation.** It checks the document's shape. Whether a Condition
 satisfies the IPS Condition profile needs the reference validator.
@@ -149,6 +157,59 @@ Following the same doctrine as the OMOP library: **the views extract and the que
 decide.** No ViewDefinition carries a vocabulary constant, a code-system URL or a clinical
 threshold — a test enforces it. That is why the "no known" concepts above are flagged in
 the query rather than in the views.
+
+## Composing a summary from loose resources
+
+The other direction: given a patient's ordinary resources, build an IPS document.
+
+```python
+import fhir4ds
+from fhir4ds.cql import FHIRDataLoader
+from fhir4ds.viewdef.ips_summary import compose, ips_valueset_cache
+
+con = fhir4ds.create_connection(valueset_cache=ips_valueset_cache())
+FHIRDataLoader(con).load_resources(patient_resources)      # the patient's resources
+summary = compose(con, timestamp="2026-12-11T00:00:00Z")[0] # an IPSSummary
+summary.bundle                                            # the document, as a dict
+```
+
+Three standard artifacts do the work, and none of it is Python logic:
+
+| step | artifact | decides |
+|---|---|---|
+| grouping | CQL, `resources/ips/summary/grouping.cql` | which resource belongs in which section |
+| period | SQL | the date window, for the sections that describe an event |
+| assembly | a SQLQuery Library, `summary/composer.json` | the document: header, sixteen flat sections, narrative, references |
+
+The document is **deterministic**: the same resources and the same `timestamp` give a
+byte-identical Bundle, because every `fullUrl` is derived from a hash. Every resource an entry
+cites travels inside the Bundle, so no reference dangles.
+
+**The IG gives no rule for what is relevant in a summary.** It says so, and leaves it to the
+server or practitioner. So the grouping rules are this project's defaults, and they are written
+to be changed one define at a time:
+
+| section | default rule |
+|---|---|
+| Problems / Past Problems | by `clinicalStatus`: active, recurrence, relapse are current; inactive, resolved, remission are past. A **refuted** condition is neither |
+| Allergies | everything not refuted or entered in error |
+| Medications | statements that are not inactive or erroneous; requests that are active, completed or on hold and not `doNotPerform` (a negated order is not a medication the patient takes) |
+| Results, Vital Signs, Social History | the `Observation.category` the IPS profiles require, plus observations a report groups |
+| Pregnancy | the three Observation profiles the section permits, by the codes the IG fixes or enumerates: `82810-3` (status), the EDD set, the outcome set |
+
+Where a rule exists in the IG, the composer uses the IG's rule. Where it does not, the default
+is the simplest structural reading and is written to be replaced one define at a time.
+
+Scored against the official example documents (stripped to loose resources and composed again):
+**32 of 34**, **9 of 9** and **3 of 3** entries land in the section the official summary put
+them in. The two that differ are both places the IG states no rule: which `Condition` is a
+functional-status one, and a `Consent` the official summary also lists under Patient Story.
+
+**A period is our extension.** The IG's `$summary` takes no period. Ours defaults to 999 years,
+which is to say "everything", and bounds only the event-dated sections. It never removes a
+current problem, an allergy or a medication, and never removes a resource with no date.
+
+
 
 ## Scope and limitations
 
@@ -168,3 +229,18 @@ the query rather than in the views.
   plus one synthesised document that covers what they omit (`MedicationRequest`,
   `DiagnosticReport`, a nested subsection, a "no known" entry). If a real sender uses a
   shape none of those produce, that is a bug worth reporting against the library.
+
+## Calling it over HTTP
+
+The serve layer exposes the IG's own operation. It is a read that happens to be a POST, so it needs no write key, and it persists nothing:
+
+```bash
+curl -X POST https://your-server/Patient/p1/$summary
+curl -X POST 'https://your-server/Patient/p1/$summary?periodStart=2020-01-01'
+```
+
+The response is the document Bundle. Parameters may also be sent as a FHIR `Parameters` resource in the body: `periodStart`, `periodEnd`, `language` and `title`. An unknown patient is a `404` `OperationOutcome`; a malformed parameter is a `400`.
+
+## It runs in the browser too
+
+Everything above is CQL and SQL, so it behaves the same on desktop and on duckdb-wasm. That is checked against the real engine, not assumed: a gate in CI boots headless Chromium with the shipped wasm bundles, replays the composer's statements and all 22 views for every official example document, and requires the browser's document to be identical to the desktop's.

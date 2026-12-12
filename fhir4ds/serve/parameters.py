@@ -19,8 +19,10 @@ Design rules:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from .errors import bad_request, missing, unsupported
@@ -35,12 +37,44 @@ VALUE_FIELDS_BY_TYPE: dict[str, tuple[str, ...]] = {
     "integer": ("valueInteger",),
     "string": ("valueString",),
     "instant": ("valueInstant",),
+    "date": ("valueDate",),
     "reference": ("valueReference", "valueCanonical", "valueUri", "valueString"),
     "resource": (),
     "parameters": (),
 }
 
 RESOURCE_VALUED_TYPES = frozenset({"resource", "parameters"})
+
+
+#: Types whose value is one text field. DERIVED from ``VALUE_FIELDS_BY_TYPE``: a second,
+#: hand-kept list of types meant that a type added to the table was still rejected here.
+TEXT_VALUED_TYPES = frozenset(
+    t for t, fields in VALUE_FIELDS_BY_TYPE.items()
+    if fields and t not in ("boolean", "integer", "reference")
+)
+
+
+def _check_date_text(name: str, text: str) -> None:
+    """Reject anything that is not a FHIR date: YYYY, YYYY-MM or a real YYYY-MM-DD."""
+    parts = text.split("-")
+    if not re.fullmatch(r"\d{4}(-\d{2}){0,2}", text, re.ASCII) or not _is_calendar_day(
+        parts[0],
+        parts[1] if len(parts) >= 2 else "01",
+        parts[2] if len(parts) == 3 else "01",
+    ):
+        raise bad_request(
+            f"parameter {name!r} must be a FHIR date (YYYY, YYYY-MM or YYYY-MM-DD); "
+            f"got {text!r}",
+            expression=[name],
+        )
+
+
+def _is_calendar_day(year: str, month: str, day: str) -> bool:
+    try:
+        date(int(year), int(month), int(day))
+    except ValueError:
+        return False
+    return True
 
 
 def _coerce_query_value(raw: Any, spec: ParameterSpec) -> Any:
@@ -54,6 +88,8 @@ def _coerce_query_value(raw: Any, spec: ParameterSpec) -> Any:
                 f"query parameter {spec.name!r} must be an integer; got {text!r}",
                 expression=[spec.name],
             ) from None
+    if spec.value_type == "date":
+        _check_date_text(spec.name, text)
     if spec.value_type == "boolean":
         lowered = text.lower()
         if lowered in ("true", "false"):
@@ -359,9 +395,11 @@ def _coerce_value(spec: ParameterSpec, field: str, raw: Any) -> Any:
         if isinstance(raw, bool) or not isinstance(raw, int):
             raise _type_error(name, spec, field, raw, "a JSON integer")
         return raw
-    if spec.value_type in ("code", "string", "instant"):
+    if spec.value_type in TEXT_VALUED_TYPES:
         if not isinstance(raw, str):
             raise _type_error(name, spec, field, raw, "a JSON string")
+        if spec.value_type == "date":
+            _check_date_text(name, raw)
         return raw
     if spec.value_type == "reference":
         if field == "valueReference":

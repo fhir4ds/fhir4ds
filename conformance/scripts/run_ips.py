@@ -221,6 +221,115 @@ def run_checks(con, document_count: int) -> dict:
 
     check("conformance", "the structure view measures the document envelope", _structure_measures_the_envelope)
 
+    def _uncoded_section_is_an_error():
+        """Composition-uv-ips sets section.code to 1..1 on the base element (FHIR-51231).
+
+        Open slicing forgives a code IPS does not define; it does not forgive none. This
+        report called it a conformant warning until the profiles were read in full.
+        """
+        lone = fhir4ds.create_connection()
+        lone.execute("CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON)")
+        composition = {
+            "resourceType": "Composition", "id": "c", "status": "final",
+            "type": {"coding": [{"system": "http://loinc.org", "code": "60591-5"}]},
+            "subject": {"reference": "urn:uuid:p"}, "date": "2024-01-01",
+            "author": [{"reference": "urn:uuid:p"}], "title": "t",
+            "section": [
+                {"title": "a", "code": {"coding": [{"code": "11450-4"}]}, "text": {"status": "generated", "div": "<div/>"}},
+                {"title": "b", "code": {"coding": [{"code": "48765-2"}]}, "text": {"status": "generated", "div": "<div/>"}},
+                {"title": "c", "code": {"coding": [{"code": "10160-0"}]}, "text": {"status": "generated", "div": "<div/>"}},
+                {"title": "uncoded", "text": {"status": "generated", "div": "<div/>"}},
+            ],
+        }
+        bundle = {
+            "resourceType": "Bundle", "id": "uncoded-section", "type": "document",
+            "identifier": {"value": "urn:uuid:uncoded-section"}, "timestamp": "2024-01-01T00:00:00Z",
+            "entry": [{"fullUrl": "urn:uuid:c", "resource": composition},
+                      {"fullUrl": "urn:uuid:p", "resource": {"resourceType": "Patient", "id": "p"}}],
+        }
+        lone.execute("INSERT INTO resources VALUES (?, 'Bundle', ?)",
+                     [bundle["id"], json.dumps(bundle)])
+        create_ips_views(lone)
+        severity = lone.execute(
+            "SELECT severity FROM ips.ips_conformance WHERE finding = 'SECTION_WITHOUT_CODE'"
+        ).fetchall()
+        assert severity == [("error",)], severity
+
+    check("conformance", "a section with no code is a profile violation, not open slicing",
+          _uncoded_section_is_an_error)
+
+    # ------------------------------------------------------- composition ($summary)
+    from fhir4ds.cql import FHIRDataLoader
+    from fhir4ds.viewdef.ips_summary import compose, ips_valueset_cache
+
+    official = [
+        json.loads(line)
+        for line in (IPS_DIR / "demo" / "resources.ndjson").read_text().splitlines()
+        if line.strip()
+    ]
+    # Floors are measured, and are a floor: a rule change that drops an official entry or moves
+    # it to another section fails here.
+    floors = {
+        "bundle-minimal": 3,
+        "bundle-no-info-required-sections": 2,
+        "IPS-examples-Bundle-01": 9,
+        # 32 = every official entry except a functional-status Condition (no IG rule says
+        # which Condition that is) and a Consent also listed under Patient Story.
+        "bundle-ips-all-sections": 32,
+        # This fixture's Patient has id "...-with-immunization" while every other resource
+        # refers to it by its fullUrl, urn:uuid:2b90dd2b... . Stripped to loose resources the
+        # Patient and its data land under two different patient keys, so nothing composes for
+        # it. That is a loss of the demotion, not a composer rule; it is kept visible at 0.
+        "IPS-examples-Bundle-with-immunization": 0,
+    }
+
+    def _official_sections(document):
+        keys = {e.get("fullUrl", ""): f"{e['resource']['resourceType']}/{e['resource']['id']}"
+                for e in document["entry"]}
+        return {s["code"]["coding"][0]["code"]: {keys.get(r["reference"], r["reference"])
+                for r in s.get("entry", [])}
+                for s in document["entry"][0]["resource"].get("section", [])}
+
+    def _compose(document):
+        connection = fhir4ds.create_connection(valueset_cache=ips_valueset_cache())
+        FHIRDataLoader(connection).load_resources([e["resource"] for e in document["entry"]])
+        return compose(connection, timestamp="2026-12-11T00:00:00Z")
+
+    for document in official:
+        name = document["id"]
+
+        def _agrees(document=document, name=name):
+            """Every entry the official summary lists is composed into the same section."""
+            source = fhir4ds.create_connection(valueset_cache=ips_valueset_cache())
+            FHIRDataLoader(source).load_resources([e["resource"] for e in document["entry"]])
+            summary = compose(source, timestamp="2026-12-11T00:00:00Z")[0]
+            keys = {e["fullUrl"]: f"{e['resource']['resourceType']}/{e['resource']['id']}"
+                    for e in summary.bundle["entry"]}
+            mine = {s["code"]["coding"][0]["code"]: {keys[r["reference"]] for r in s.get("entry") or []}
+                    for s in summary.composition["section"]}
+            official_sections = _official_sections(document)
+            same = sum(len(official_sections[c] & mine.get(c, set())) for c in official_sections)
+            assert same >= floors[name], f"{name}: {same} agree, floor is {floors[name]}"
+
+        check("composition", f"{name}: composed sections agree with the official document", _agrees)
+
+    def _all_composed_documents_are_structurally_conformant():
+        check_con = fhir4ds.create_connection(valueset_cache=ips_valueset_cache())
+        check_con.execute("CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON)")
+        for document in official:
+            for summary in _compose(document):
+                check_con.execute("INSERT INTO resources VALUES (?, 'Bundle', ?)",
+                                  [summary.bundle["id"], json.dumps(summary.bundle)])
+        from fhir4ds.viewdef.ips_runner import create_ips_views
+
+        create_ips_views(check_con)
+        assert check_con.execute("SELECT finding FROM ips.ips_conformance").fetchall() == []
+        assert check_con.execute(
+            "SELECT count(*) FROM ips.ips_section_content WHERE resource_key IS NULL"
+        ).fetchone()[0] == 0
+
+    check("composition", "every composed document has no structural finding", _all_composed_documents_are_structurally_conformant)
+
     # ------------------------------------------------------------------ queries
     def _summary_shape():
         assert scalar("SELECT count(*) FROM ips.ips_document_summary") == document_count

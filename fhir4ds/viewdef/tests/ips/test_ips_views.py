@@ -270,7 +270,8 @@ def test_structural_defects_are_each_reported():
         "COMPOSITION_TYPE": "Composition.type must be LOINC 60591-5; found 12345-6",
         "ENTRY_WITHOUT_FULL_URL": "entries with no fullUrl: 1",
         "SECTION_WITHOUT_TITLE": "sections with no title: 1",
-        "ENTRY_TYPE_NOT_PERMITTED": "AllergyIntolerance is not permitted in this section",
+        "ENTRY_TYPE_NOT_PERMITTED": "AllergyIntolerance is not among the types IPS defines for this "
+                                "section (conformant: entry slicing is open)",
         # ips-comp-1: a required section with no entries SHALL say why (an error, not a warning)
         "REQUIRED_SECTION_EMPTY_WITHOUT_REASON": (
             "present and empty, with no emptyReason: the sender did not say "
@@ -532,6 +533,10 @@ def test_a_present_section_with_no_code_is_counted_and_flagged():
     status stays 'absent' for that code, but the document no longer reads as empty:
     the summary counts the section and its entries, and the required report says
     how many uncoded sections the document holds.
+
+    It IS a profile violation (Composition-uv-ips: section.code 1..1), so the
+    conformance report says so as an error; the report is where that belongs, not
+    the required-section status.
     """
     condition = {"resourceType": "Condition", "id": "c1",
                  "code": {"coding": [{"system": "http://snomed.info/sct", "code": "38341003"}]}}
@@ -558,3 +563,51 @@ def test_a_present_section_with_no_code_is_counted_and_flagged():
     assert connection.execute(
         "SELECT count(*) FROM ips.ips_missing_required WHERE uncoded_sections <> 1"
     ).fetchone()[0] == 0
+    assert connection.execute(
+        "SELECT severity FROM ips.ips_conformance WHERE finding = 'SECTION_WITHOUT_CODE'"
+    ).fetchall() == [("error",)]
+
+
+def test_what_open_slicing_makes_conformant_is_a_warning_not_an_error():
+    """The IG slices sections OPEN on code and each section's entries OPEN too.
+
+    So a section carrying a code IPS does not define, and an entry of an unlisted
+    type, are conformant documents. They are reported, because a consumer may not
+    handle them, but as warnings. An earlier version of this report called them errors.
+    A section with NO code is the opposite case and moved the other way: it is an
+    error (section.code 1..1), asserted at the end.
+    """
+    allergy = {"resourceType": "AllergyIntolerance", "id": "a1",
+               "code": {"coding": [{"system": "http://snomed.info/sct", "code": "764146007"}]}}
+    uncoded = _section("10160-0", [])          # any code: it is removed below
+    del uncoded["code"]
+    other = _section("99999-9", [])            # a code IPS does not define
+    nested = _section("47420-5", [], **{"section": [_section("18776-5", [])]})
+    untitled = _section("48765-2", [])
+    del untitled["title"]
+    bundle = _document(
+        "open-slicing",
+        [
+            _section("11450-4", ["urn:uuid:a1"]),   # an allergy where IPS lists conditions
+            other, nested, uncoded, untitled,
+            _section("10160-0", []),                # the required medications section, present
+        ],
+        [{"fullUrl": "urn:uuid:a1", "resource": allergy}],
+    )
+    severity = {
+        row[0]: row[1]
+        for row in _lone_connection(bundle).execute(
+            "SELECT finding, severity FROM ips.ips_conformance"
+        ).fetchall()
+    }
+    assert severity["UNRECOGNISED_SECTION_CODE"] == "warning"
+    assert severity["ENTRY_TYPE_NOT_PERMITTED"] == "warning"
+    # what really does violate the profile stays an error
+    assert severity["NESTED_SECTION"] == "error"
+    assert severity["SECTION_WITHOUT_TITLE"] == "error"
+    assert severity["REQUIRED_SECTION_EMPTY_WITHOUT_REASON"] == "error"
+    # ... and so is a section with NO code. Composition-uv-ips sets section.code to
+    # 1..1 on the base element (FHIR-51231, 2.0.0 final), outside any slice, so open
+    # slicing does not reach it: it forgives a code IPS does not define, not none.
+    # (An earlier version of this test pinned it as a conformant warning. That was wrong.)
+    assert severity["SECTION_WITHOUT_CODE"] == "error"

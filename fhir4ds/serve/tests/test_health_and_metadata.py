@@ -32,7 +32,7 @@ def test_metadata_declares_both_operations_on_both_resources(client):
     document = client.get("/metadata").json()
     resources = {entry["type"]: entry for entry in document["rest"][0]["resource"]}
 
-    assert set(resources) == {"Library", "ViewDefinition"}
+    assert set(resources) == {"Library", "ViewDefinition", "Patient"}
 
     library_operations = {entry["name"]: entry["definition"] for entry in resources["Library"]["operation"]}
     assert library_operations["sqlquery-run"] == (
@@ -45,6 +45,14 @@ def test_metadata_declares_both_operations_on_both_resources(client):
     assert view_operations["run"] == (
         "http://sql-on-fhir.org/OperationDefinition/$viewdefinition-run"
     )
+
+    # Patient carries one operation of its own: the IPS $summary
+    patient_operations = {
+        entry["name"]: entry["definition"] for entry in resources["Patient"]["operation"]
+    }
+    assert patient_operations == {
+        "summary": "http://hl7.org/fhir/uv/ips/OperationDefinition/summary"
+    }
 
 
 def test_metadata_declares_system_level_sqlquery_run(client):
