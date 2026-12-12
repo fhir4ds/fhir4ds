@@ -131,11 +131,17 @@ profiles state about the document's own shape:
 | `COMPOSITION_TYPE` | error | `type` is LOINC `60591-5` |
 | `ENTRY_WITHOUT_FULL_URL` | error | every entry has a `fullUrl` |
 | `NESTED_SECTION` | error | sections do not nest |
-| `SECTION_WITHOUT_CODE`, `_TITLE`, `_NARRATIVE` | error | each is `1..1` |
-| `UNRECOGNISED_SECTION_CODE` | error | the code is one of the sixteen |
-| `ENTRY_TYPE_NOT_PERMITTED` | error | the section permits that resource type |
+| `SECTION_WITHOUT_TITLE`, `_NARRATIVE` | error | each is `1..1` |
+| `SECTION_WITHOUT_CODE` | warning | conformant, but no IPS section is identified |
+| `UNRECOGNISED_SECTION_CODE` | warning | conformant, but not one of the sixteen IPS sections |
+| `ENTRY_TYPE_NOT_PERMITTED` | warning | conformant, but not a type IPS defines for that section |
 | `REQUIRED_SECTION_ABSENT`, `_UNRESOLVED` | error | the three `1..1` sections |
 | `REQUIRED_SECTION_EMPTY_WITHOUT_REASON` | error | empty and no `emptyReason` (a SHALL: invariant `ips-comp-1`) |
+
+**Warnings are conformant documents.** The IG slices sections *open* on code and slices each
+section's entries *open* too (its "Design Conventions" page says so). A section with another
+code, a section with none, and an entry of an unlisted type are all valid; they are reported
+because an IPS consumer may not know what to do with them.
 
 **This is not profile validation.** It checks the document's shape. Whether a Condition
 satisfies the IPS Condition profile needs the reference validator.
