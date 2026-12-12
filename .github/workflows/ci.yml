@@ -27,7 +27,11 @@ jobs:
     runs-on: ubuntu-latest
     # The curated suite alone measures ~25 min on a GitHub runner; 30 left no room for the
     # tripwire step that follows it (three runs in Dec 2026 were cancelled at the cap).
-    timeout-minutes: 45
+    # 2026-12-11: 45 is no longer enough either. The suite reached 97% when the cap killed
+    # it, on three consecutive PRs (#73, #75, #76), with no failure and no stall: it has
+    # grown past its budget (FHIR4-139, the BCDA connector and the IPS library all add to
+    # it). The right long-term fix is to run it in parallel; until then the cap is 60.
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
