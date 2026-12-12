@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 from ..duckdb.udf.system_resolver import SystemResolver
 
 if TYPE_CHECKING:
-    from ...parser.ast_nodes import Library
+    from ..parser.ast_nodes import Library
 
 # Lazily imported inside the function to avoid parser-import cycles at module
 # load time. The closure builder only calls this on demand for each AST node

@@ -11,7 +11,7 @@ Extracted from ``translator/queries.py`` (the deprecated legacy
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
 from ..translator.context import ExprUsage, RowShape
 from ..translator.types import (

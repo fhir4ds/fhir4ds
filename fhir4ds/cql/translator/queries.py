@@ -15,7 +15,6 @@ Reference: https://cql.hl7.org/05-languagesource.html#query
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union
 
 from ..parser.ast_nodes import (
@@ -34,6 +33,7 @@ from ..parser.ast_nodes import (
     WhereClause,
     WithClause,
 )
+from ..translator.context import ExprUsage
 from ..translator.types import (
     CTEDefinition,
     PRECEDENCE,
@@ -43,7 +43,6 @@ from ..translator.types import (
     SQLExpression,
     SQLFunctionCall,
     SQLIdentifier,
-    SQLJoin,
     SQLLiteral,
     SQLQualifiedIdentifier,
     SQLSelect,
@@ -51,7 +50,6 @@ from ..translator.types import (
     SQLExists,
     SQLUnaryOp,
 )
-from ..translator.context import ExprUsage, RowShape
 from ..translator.query_builder import CTEReference, SQLQueryBuilder  # noqa: F401
 
 if TYPE_CHECKING:
