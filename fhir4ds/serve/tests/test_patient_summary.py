@@ -199,6 +199,7 @@ def test_language_and_title_reach_the_composition(populated):
     "?periodEnd=2024-00",
     "?periodStart=2024-13",
     "?periodStart=0000",
+    "?periodStart=\u0662\u0660\u0662\u0664-\u0660\u0661",
 ])
 def test_invalid_partial_dates_in_query_string_return_400(populated, query):
     response = _summary(populated, query=query)

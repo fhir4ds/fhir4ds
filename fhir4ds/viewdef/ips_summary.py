@@ -350,29 +350,25 @@ def load_ips_valuesets(con: Any) -> int:
         ).fetchall()
         existing_urls = {row[0] for row in rows}
 
+    with _WARMED_VALUESET_LOCK:
+        try:
+            warmed = _WARMED_VALUESET_CONNECTIONS.get(con, frozenset())
+        except TypeError:
+            warmed = frozenset()
+
     missing = [vs for vs in resolved if vs.url not in existing_urls]
-    if missing:
-        loaded = loader.load_valuesets(missing)
-        with _WARMED_VALUESET_LOCK:
-            try:
-                _WARMED_VALUESET_CONNECTIONS[con] = shipped_urls
-            except TypeError:
-                pass
-        return loaded
+    loaded = loader.load_valuesets(missing) if missing else 0
+    newly_loaded_urls = {vs.url for vs in missing}
+    to_warm = sorted((shipped_urls - warmed) - newly_loaded_urls)
+    if to_warm:
+        loader._refresh_in_valueset_udf("valueset_codes", urls=to_warm)
 
     with _WARMED_VALUESET_LOCK:
         try:
-            already_warmed = _WARMED_VALUESET_CONNECTIONS.get(con) == shipped_urls
+            _WARMED_VALUESET_CONNECTIONS[con] = warmed | shipped_urls
         except TypeError:
-            already_warmed = False
-    if not already_warmed:
-        loader._refresh_in_valueset_udf("valueset_codes", urls=sorted(shipped_urls))
-        with _WARMED_VALUESET_LOCK:
-            try:
-                _WARMED_VALUESET_CONNECTIONS[con] = shipped_urls
-            except TypeError:
-                pass
-    return 0
+            pass
+    return loaded
 
 
 def ips_valueset_cache() -> dict[str, set[tuple[str, str]]]:
@@ -389,7 +385,7 @@ def ips_valueset_cache() -> dict[str, set[tuple[str, str]]]:
 
 def _normalize_period_bound(name: str, value: str, *, end: bool) -> str:
     """Validate a FHIR date (YYYY, YYYY-MM or YYYY-MM-DD) and expand to an ISO day bound."""
-    if not isinstance(value, str) or not re.fullmatch(r"\d{4}(-\d{2}){0,2}", value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}(-\d{2}){0,2}", value, re.ASCII):
         raise IPSSummaryError(
             f"{name} must be a FHIR date (YYYY, YYYY-MM or YYYY-MM-DD); got {value!r}"
         )
@@ -421,8 +417,10 @@ def prepare(con: Any, *, period_start: str | None = None, period_end: str | None
     if period_start is None or period_end is None:
         end = datetime.now(timezone.utc)
         start = end - timedelta(days=DEFAULT_PERIOD_YEARS * 365.25)
-        period_end = period_end or end.date().isoformat()
-        period_start = period_start or start.date().isoformat()
+        if period_end is None:
+            period_end = end.date().isoformat()
+        if period_start is None:
+            period_start = start.date().isoformat()
     norm_start = _normalize_period_bound("period_start", period_start, end=False)
     norm_end = _normalize_period_bound("period_end", period_end, end=True)
     con.execute(f"CREATE SCHEMA IF NOT EXISTS {ASSIGNMENT_SCHEMA}")

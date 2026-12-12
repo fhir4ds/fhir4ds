@@ -431,9 +431,13 @@ def test_partial_fhir_dates_in_period_and_resources(shared_connection):
     by_days = _sections(_compose_on(shared_connection, resources, period_start="2024-01-01", period_end="2024-12-31")[0])
     assert by_days["11369-6"] == {"Immunization/imm-day", "Immunization/imm-year"}
 
-    for bad in ("2024-99", "2024-00", "2023-02-29", "0000"):
+    for bad in ("2024-99", "2024-00", "2023-02-29", "0000", "", "\u0662\u0660\u0662\u0664-\u0660\u0661"):
         with pytest.raises(IPSSummaryError):
             compose(shared_connection, period_start=bad, period_end="2024-12-31", timestamp=TIMESTAMP)
+    with pytest.raises(IPSSummaryError):
+        compose(shared_connection, period_start="", period_end=None, timestamp=TIMESTAMP)
+    with pytest.raises(IPSSummaryError):
+        compose(shared_connection, period_start=None, period_end="", timestamp=TIMESTAMP)
 
 
 def test_cross_patient_isolation_colliding_ids_and_cross_references(shared_connection):
@@ -591,6 +595,47 @@ def test_load_ips_valuesets_is_idempotent():
     for _ in range(3):
         assert ips_summary.load_ips_valuesets(con) == 0
     assert con.execute("SELECT count(*) FROM valueset_codes").fetchone()[0] == count_after_first
+
+
+def test_load_ips_valuesets_warms_preexisting_urls_on_partially_populated_persisted_db(tmp_path):
+    """Reopening a DB with only some shipped ValueSets must warm the pre-existing URLs too."""
+    db_path = str(tmp_path / "partial_ips.duckdb")
+    preg_url = "http://hl7.org/fhir/uv/ips/ValueSet/pregnancy-status-uv-ips"
+    shipped = ips_summary._shipped_valuesets()
+    preg_vs = [vs for vs in shipped if vs.url == preg_url]
+    assert len(preg_vs) == 1
+
+    con1 = fhir4ds.create_connection(db_path)
+    try:
+        FHIRDataLoader(con1).load_valuesets(preg_vs)
+        FHIRDataLoader(con1).load_resources([
+            {"resourceType": "Patient", "id": "p-preg"},
+            {
+                "resourceType": "Observation",
+                "id": "obs-preg",
+                "status": "final",
+                "subject": {"reference": "Patient/p-preg"},
+                "code": {"coding": [{"system": "http://snomed.info/sct", "code": "77386006"}]},
+            },
+        ])
+    finally:
+        con1.close()
+
+    con2 = fhir4ds.create_connection(db_path)
+    try:
+        newly_loaded = ips_summary.load_ips_valuesets(con2)
+        expected_total = sum(len(vs.codes) for vs in shipped)
+        assert newly_loaded == expected_total - len(preg_vs[0].codes)
+        assert con2.execute("SELECT count(*) FROM valueset_codes").fetchone()[0] == expected_total
+        # Pre-existing ValueSet URL must be warmed in membership cache on this fresh connection
+        sections = _sections(compose(con2, timestamp=TIMESTAMP)[0])
+        assert sections["10162-6"] == {"Observation/obs-preg"}
+        # Second call stays idempotent and keeps membership working
+        assert ips_summary.load_ips_valuesets(con2) == 0
+        assert con2.execute("SELECT count(*) FROM valueset_codes").fetchone()[0] == expected_total
+        assert _sections(compose(con2, timestamp=TIMESTAMP)[0])["10162-6"] == {"Observation/obs-preg"}
+    finally:
+        con2.close()
 
 
 # -------------------------------------------------------------------------------- cross-runtime
