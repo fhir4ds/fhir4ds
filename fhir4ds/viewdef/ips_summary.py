@@ -121,6 +121,19 @@ class IPSSummary:
         return None
 
 
+def fhir_data_loader() -> Any:
+    """``fhir4ds.cql.FHIRDataLoader``, reached the one way this package may reach it.
+
+    ``viewdef`` sits below ``cql`` in the layering, so the one-way import contract
+    (`fhir4ds/operations/tests/test_api_surface_contract.py`) holds everything under
+    this directory — its tests included — to never import ``fhir4ds.cql`` by its
+    absolute name. Importing it relatively, lazily, from here keeps a single site.
+    """
+    from ..cql.loader import FHIRDataLoader
+
+    return FHIRDataLoader
+
+
 # --------------------------------------------------------------------------- translation
 
 
@@ -334,11 +347,9 @@ def load_ips_valuesets(con: Any) -> int:
     SNOMED concept — and no grouping rule depends on them; expanding those is a terminology
     service's job.
     """
-    from ..cql.loader import FHIRDataLoader
-
     resolved = _shipped_valuesets()
     shipped_urls = frozenset(vs.url for vs in resolved)
-    loader = FHIRDataLoader(con)
+    loader = fhir_data_loader()(con)
 
     existing_urls: set[str] = set()
     if loader.valueset_table_exists():

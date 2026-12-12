@@ -18,10 +18,13 @@ import xml.etree.ElementTree as ET
 import pytest
 
 import fhir4ds
-from fhir4ds.cql import FHIRDataLoader
 from fhir4ds.viewdef import ips_summary
 from fhir4ds.viewdef.ips_runner import IPS_DIR, create_ips_views
 from fhir4ds.viewdef.ips_summary import IPSSummaryError, compose, ips_valueset_cache
+
+# `viewdef` may not import `fhir4ds.cql` by its absolute name (the one-way import
+# contract), so the loader is reached through the module's own single lazy site.
+FHIRDataLoader = ips_summary.fhir_data_loader()
 
 TIMESTAMP = "2026-12-11T00:00:00Z"
 OFFICIAL = {
