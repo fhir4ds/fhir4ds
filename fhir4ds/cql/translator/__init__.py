@@ -259,7 +259,10 @@ def translate_library_to_sql(
 # Legacy translator classes. The live translator (``translator/expressions``)
 # does not use them; they are re-exported for one release so existing imports
 # keep working, are loaded lazily (importing ``fhir4ds`` no longer loads the
-# legacy modules) and warn. Scheduled for removal (AMUX-123).
+# legacy modules) and warn. They are deliberately NOT in ``__all__``: a
+# star-import must neither load legacy modules nor warn, and the API-surface
+# contract requires every ``__all__`` name to import cleanly. Scheduled for
+# removal (AMUX-123).
 _DEPRECATED_LEGACY = {
     "OperatorTranslator": ("..translator.operators", "OperatorTranslator"),
     "FunctionTranslator": ("..translator.functions", "FunctionTranslator"),
@@ -314,12 +317,6 @@ __all__ = [
     "PatientContext",
     "MeasurementPeriod",
     "ParameterBinding",
-    # Operators
-    "OperatorTranslator",
-    # Functions
-    "FunctionTranslator",
-    # Queries
-    "QueryTranslator",
     # Terminology
     "TerminologyTranslator",
     "CodeLiteral",
@@ -334,11 +331,6 @@ __all__ = [
     "FunctionDefinition",
     "FunctionParameter",
     "RawSQLExpression",
-    # Library resolver
-    "LibraryResolver",
-    "ResolvedFunction",
-    "ResolvedExpressionDef",
-    "ResolverLibraryInfo",
     # Types
     "PRECEDENCE",
     "SQLExpression",

@@ -259,8 +259,30 @@ def test_legacy_modules_keep_their_compatibility_aliases():
     assert retrieve._TERMINOLOGY_PROPERTY_DEFAULTS is not None
 
 
-@pytest.mark.parametrize("name", sorted(LEGACY_REEXPORTS))
-def test_every_legacy_reexport_is_listed_for_one_release(name):
+def test_legacy_reexports_are_not_star_imported():
+    """Star-import stays clean (no legacy load, no warning); explicit access still works."""
+    proc = _run(
+        f"""
+        import sys, warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            ns = {{}}
+            exec("from fhir4ds.cql.translator import *", ns)
+        print(sorted(set(ns) & set({sorted(LEGACY_REEXPORTS)!r})))
+        print(sorted(m for m in sys.modules if m.split(".")[-1] in {{"queries", "operators", "functions", "library_resolver", "patterns"}} and "translator" in m))
+        print("CQLToSQLTranslator" in ns, len(ns))
+        """
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.strip().splitlines()
+    assert lines[0] == "[]"
+    assert lines[1] == "[]"
+    assert lines[2] == "True " + lines[2].split()[1]
+    assert int(lines[2].split()[1]) > 30
+
+
+def test_every_legacy_reexport_is_deliberately_out_of_all():
     import fhir4ds.cql.translator as translator
 
-    assert name in translator.__all__
+    assert not LEGACY_REEXPORTS & set(translator.__all__)
+    assert LEGACY_REEXPORTS <= set(dir(translator))
