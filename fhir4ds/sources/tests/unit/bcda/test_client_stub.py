@@ -501,3 +501,56 @@ def test_a_job_id_cannot_steer_the_request_path(bad):
     with pytest.raises(BCDAConfigError):
         client.cancel(bad)
     assert transport.calls == []
+
+
+def test_client_config_errors_use_bcda_config_error():
+    """Construction and argument mistakes are BCDAConfigError, never BCDATransportError or bare ValueError."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.errors import BCDAConfigError
+
+    creds = BCDACredentials(client_id="id", client_secret="s")
+    with pytest.raises(BCDAConfigError, match="unknown BCDA environment"):
+        BCDAClient(credentials=creds, environment="staging")
+    with pytest.raises(BCDAConfigError, match="max_attempts"):
+        BCDAClient(credentials=creds, max_attempts=0)
+
+    transport = _RecordingTransport()
+    client = BCDAClient(credentials=creds, transport=transport)
+    with pytest.raises(BCDAConfigError, match="group"):
+        client.start_export(group="bogus")
+    assert transport.calls == []
+
+
+@pytest.mark.parametrize(
+    "bad_types",
+    ["Patient", (), ("",), ("Patient", ""), ("   ",), ("patient",), ("Patient&x=1",)],
+)
+def test_start_export_rejects_malformed_resource_types_before_network(bad_types):
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.errors import BCDAConfigError
+
+    transport = _RecordingTransport()
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport
+    )
+    with pytest.raises(BCDAConfigError):
+        client.start_export(resource_types=bad_types)
+    assert transport.calls == []
+
+
+def test_poll_wraps_non_object_json_manifest_as_job_error():
+    """A JSON array or scalar from CMS is a malformed manifest, not an uncaught ValueError."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.types import BCDAJob
+
+    transport = _RecordingTransport(body=b"[]")
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport
+    )
+    job = BCDAJob(
+        job_id="1",
+        status_url=f"{client.base_url}/api/v3/jobs/1",
+        request=f"{client.base_url}/api/v3/Group/all/$export",
+    )
+    with pytest.raises(BCDAJobError, match="not a valid manifest|JSON object"):
+        client.poll(job)

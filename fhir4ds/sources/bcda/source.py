@@ -43,7 +43,9 @@ from ..base import quote_identifier, validate_schema
 from .client import BCDAClient
 from .errors import BCDAConfigError, BCDAPartialError
 from .types import (
+    DEFAULT_RESOURCE_TYPES,
     ENVIRONMENTS,
+    KNOWN_RESOURCE_TYPES,
     ON_PARTIAL_ERROR_POLICIES,
     BCDACredentials,
     BCDAJob,
@@ -51,15 +53,13 @@ from .types import (
     DownloadedFile,
     ErrorReport,
     ExportManifest,
+    validate_resource_types,
 )
 
-__all__ = ["BCDASource"]
+__all__ = ["BCDASource", "DEFAULT_RESOURCE_TYPES", "KNOWN_RESOURCE_TYPES"]
 
 _logger = logging.getLogger(__name__)
 
-#: BCDA v3 resource types (CMS "Access Claims Data").
-KNOWN_RESOURCE_TYPES = ("ExplanationOfBenefit", "Patient", "Coverage")
-DEFAULT_RESOURCE_TYPES = KNOWN_RESOURCE_TYPES
 DEFAULT_MAX_WORKERS = 4
 
 
@@ -121,8 +121,7 @@ class BCDASource:
                 "mounts over the backing table (DuckDB cannot replace a table with a "
                 "view). Use any other identifier; queries always read 'resources'."
             )
-        if not self.resource_types:
-            raise BCDAConfigError("resource_types must name at least one resource type")
+        self.resource_types = validate_resource_types(self.resource_types)
         if self.max_workers < 1:
             raise BCDAConfigError("max_workers must be >= 1")
         if self.client is None:
@@ -146,9 +145,11 @@ class BCDASource:
         call :meth:`sync`.
         """
         exists = con.execute(
-            "SELECT count(*) FROM duckdb_tables() WHERE table_name = ?",
+            "SELECT count(*) FROM duckdb_tables() "
+            "WHERE database_name = current_database() "
+            "AND schema_name = current_schema() AND table_name = ?",
             [self.table_name],
-        ).fetchone()[0] == 1
+        ).fetchone()[0] > 0
         if not exists:
             if self.sync_on_register:
                 self.sync(con)

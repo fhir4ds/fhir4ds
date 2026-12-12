@@ -509,3 +509,35 @@ def test_syncing_inside_a_callers_transaction_fails_with_guidance():
         with pytest.raises(BCDAConfigError) as caught:
             source.sync(con)
     assert "transaction=False" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "bad_types",
+    ["Patient", (), ("",), ("Patient", ""), ("Patient", "   "), ("patient",), ("Patient;DROP",)],
+)
+def test_source_rejects_malformed_resource_types(bad_types):
+    creds = BCDACredentials(client_id="id", client_secret="secret")
+    with pytest.raises(BCDAConfigError):
+        BCDASource(credentials=creds, resource_types=bad_types)
+
+
+def test_source_normalizes_whitespace_around_valid_resource_types():
+    creds = BCDACredentials(client_id="id", client_secret="secret")
+    source = BCDASource(credentials=creds, resource_types=[" Patient ", "Coverage"])
+    assert source.resource_types == ("Patient", "Coverage")
+
+
+def test_register_checks_table_existence_in_current_schema_only():
+    """A same-named table in another schema must not hide a missing table in the current schema."""
+    creds = BCDACredentials(client_id="id", client_secret="secret")
+    con = duckdb.connect()
+    con.execute("CREATE SCHEMA other")
+    con.execute("CREATE TABLE other.bcda_resources (x INT)")
+    source = BCDASource(credentials=creds, sync_on_register=False)
+    source.register(con)
+    assert con.execute(
+        "SELECT count(*) FROM duckdb_tables() "
+        "WHERE database_name = current_database() "
+        "AND schema_name = current_schema() AND table_name = 'bcda_resources'"
+    ).fetchone()[0] == 1
+    assert con.execute("SELECT count(*) FROM resources").fetchone()[0] == 0

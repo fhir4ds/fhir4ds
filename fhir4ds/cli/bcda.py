@@ -116,24 +116,28 @@ def run(args: argparse.Namespace) -> int:
 
 def _sync(args: argparse.Namespace, credentials, fhir4ds) -> int:
     from fhir4ds.sources.bcda import BCDASource
+    from fhir4ds.sources.bcda.types import DEFAULT_RESOURCE_TYPES
 
-    resource_types = tuple(t.strip() for t in args.resource_types.split(",")) if args.resource_types else None
-    # The public factory, not a bare duckdb.connect(): it enables the native
-    # C++ extensions (a bare connection silently falls back to Python UDFs and
-    # logs two warnings about it) and registers the UDFs the resources view needs.
-    con = fhir4ds.create_connection(args.db) if args.db else fhir4ds.create_connection()
-
+    resource_types = (
+        tuple(t.strip() for t in args.resource_types.split(","))
+        if args.resource_types is not None
+        else DEFAULT_RESOURCE_TYPES
+    )
     source = BCDASource(
         credentials=credentials,
         environment=args.environment,
         table_name=args.table,
-        resource_types=resource_types or ("ExplanationOfBenefit", "Patient", "Coverage"),
+        resource_types=resource_types,
         since=args.since,
         resume_job_id=args.resume,
         on_partial_error=args.on_partial_error,
         max_workers=args.max_workers,
         keep_files_dir=Path(args.out) if args.out else None,
     )
+    # The public factory, not a bare duckdb.connect(): it enables the native
+    # C++ extensions (a bare connection silently falls back to Python UDFs and
+    # logs two warnings about it) and registers the UDFs the resources view needs.
+    con = fhir4ds.create_connection(args.db) if args.db else fhir4ds.create_connection()
     report = source.sync(con)
     source.register(con)  # mount the view over what was just loaded
     print(report)

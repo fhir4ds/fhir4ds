@@ -12,6 +12,7 @@ Two of them carry a protection rather than a behaviour:
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -23,13 +24,16 @@ __all__ = [
     "BCDAEnvironment",
     "BCDAJob",
     "BCDASyncReport",
+    "DEFAULT_RESOURCE_TYPES",
     "DownloadedFile",
     "ErrorIssue",
     "ErrorReport",
     "ExportManifest",
     "ISSUE_SEVERITIES_THAT_RAISE",
+    "KNOWN_RESOURCE_TYPES",
     "ON_PARTIAL_ERROR_POLICIES",
     "ENVIRONMENTS",
+    "validate_resource_types",
 ]
 
 #: Environment name -> API base URL. ``sandbox`` holds synthetic data and is open
@@ -59,6 +63,45 @@ ON_PARTIAL_ERROR_POLICIES = ("raise", "warn")
 
 #: ``OperationOutcome.issue[].severity`` values that mean "resources are missing".
 ISSUE_SEVERITIES_THAT_RAISE = frozenset({"error", "fatal"})
+
+#: BCDA v3 resource types (CMS "Access Claims Data").
+KNOWN_RESOURCE_TYPES: tuple[str, ...] = ("ExplanationOfBenefit", "Patient", "Coverage")
+DEFAULT_RESOURCE_TYPES: tuple[str, ...] = KNOWN_RESOURCE_TYPES
+
+#: FHIR ``ResourceType`` lexical space (e.g. ``Patient``, ``ExplanationOfBenefit``).
+_RESOURCE_TYPE_RE = re.compile(r"^[A-Z][A-Za-z0-9]+$")
+
+
+def validate_resource_types(resource_types: Sequence[str]) -> tuple[str, ...]:
+    """Validate and normalize a sequence of FHIR resource type names for ``_type``.
+
+    Rejects bare strings (which are ``Sequence[str]`` in Python and would otherwise
+    iterate character-by-character), empty sequences, blank entries, and malformed
+    names before any request is built. Any valid FHIR ``ResourceType`` lexical token
+    is permitted so endpoints adding resource types beyond ``KNOWN_RESOURCE_TYPES``
+    keep working.
+    """
+    if isinstance(resource_types, (str, bytes)) or not isinstance(resource_types, Sequence):
+        raise BCDAConfigError(
+            "resource_types must be a sequence of FHIR resource type names, "
+            f"got {type(resource_types).__name__}"
+        )
+    if not resource_types:
+        raise BCDAConfigError("resource_types must name at least one resource type")
+    normalized: list[str] = []
+    for item in resource_types:
+        if not isinstance(item, str):
+            raise BCDAConfigError(
+                f"resource_types entries must be strings, got {type(item).__name__}"
+            )
+        name = item.strip()
+        if not name or not _RESOURCE_TYPE_RE.match(name):
+            raise BCDAConfigError(
+                f"invalid FHIR resource type {item!r}; expected names like "
+                f"{', '.join(KNOWN_RESOURCE_TYPES)}"
+            )
+        normalized.append(name)
+    return tuple(normalized)
 
 
 @dataclass(frozen=True)

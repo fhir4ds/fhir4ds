@@ -59,6 +59,7 @@ from .types import (
     ErrorIssue,
     ErrorReport,
     ExportManifest,
+    validate_resource_types,
 )
 
 __all__ = [
@@ -335,14 +336,14 @@ class BCDAClient:
 
     def __post_init__(self) -> None:
         if self.environment not in ENVIRONMENTS:
-            raise BCDATransportError(
+            raise BCDAConfigError(
                 f"unknown BCDA environment {self.environment!r}; expected one of "
                 f"{sorted(ENVIRONMENTS)}"
             )
         if self.transport is None:
             self.transport = UrllibTransport()
         if self.max_attempts < 1:
-            raise ValueError("max_attempts must be >= 1")
+            raise BCDAConfigError("max_attempts must be >= 1")
         if self.base_url_override is not None:
             self.base_url_override = self.base_url_override.rstrip("/")
             _require_secure_base_url(self.base_url_override)
@@ -567,10 +568,11 @@ class BCDAClient:
     ) -> BCDAJob:
         """``GET /api/v3/Group/{group}/$export`` → a job (``202`` + ``Content-Location``)."""
         if group not in ("all", "runout"):
-            raise ValueError("group must be 'all' or 'runout'")
+            raise BCDAConfigError("group must be 'all' or 'runout'")
         params: list[tuple[str, str]] = []
-        if resource_types:
-            params.append(("_type", ",".join(resource_types)))
+        if resource_types is not None:
+            validated = validate_resource_types(resource_types)
+            params.append(("_type", ",".join(validated)))
         if since:
             params.append(("_since", since))
         query = f"?{urllib.parse.urlencode(params)}" if params else ""
@@ -605,11 +607,12 @@ class BCDAClient:
         if response.status == 200:
             try:
                 payload = json.loads(decode_body(response, url=job.status_url))
+                manifest = ExportManifest.from_response(payload)
             except ValueError as exc:
                 raise BCDAJobError(
                     f"BCDA job {job.job_id} manifest is not valid JSON: {exc}"
                 ) from None
-            return 200, ExportManifest.from_response(payload), None
+            return 200, manifest, None
         if response.status == 202:
             return 202, None, progress
         raise BCDAJobError(
