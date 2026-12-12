@@ -138,6 +138,11 @@ def test_a_composed_document_is_a_flat_ordered_ips_document():
     assert summary.bundle["type"] == "document"
     assert summary.bundle["entry"][0]["resource"] is composition
     assert composition["type"]["coding"][0]["code"] == "60591-5"
+    # Composition.identifier is SHALL:populate-if-known for a Creator, and the composer
+    # knows it: the document's own identity
+    bundle = summary.bundle
+    assert composition["identifier"]["system"] == "urn:ietf:rfc:3986"
+    assert composition["identifier"]["value"] == bundle["identifier"]["value"]
     codes = [s["code"]["coding"][0]["code"] for s in composition["section"]]
     # in the IG's order, never repeated, never nested
     order = list(ips_summary.SECTION_DEFINES)
