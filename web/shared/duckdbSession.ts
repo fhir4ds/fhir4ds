@@ -7,7 +7,7 @@
  *   - division by zero raises (`error_on_division_by_zero`), while CQL defines
  *     `x / 0` and `x mod 0` as null (official fixture `Modulo0By0`).
  *
- * duckdb-wasm 1.33.1-dev128.0 runs a DuckDB 2.0.1 core, so EVERY browser
+ * duckdb-wasm 1.33.1-dev129.0 runs a DuckDB 2.0.1 core, so EVERY browser
  * connection must restore the old behaviour right after `connect()`. Without
  * it `0 mod 0` raises, and so does any `->` lambda: the translator itself is
  * pinned to emit `lambda x:` only (`fhir4ds/tests/test_duckdb2_dual_support.py`),

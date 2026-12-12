@@ -145,7 +145,7 @@ The browser apps run translated SQL on duckdb-wasm with **C++ wasm extension bun
 Code: `fhir4ds/operations/tests/wasm_parity/`. Plan:
 `FEATURE_WASM_PARITY_TEST_INFRA.md`. Reports: `tests/output/wasm-parity/*.{json,md}` (gitignored).
 
-- **The browser engine is DuckDB 2.0.1** (2026-12-04, duckdb-wasm `1.33.1-dev128.0`). On
+- **The browser engine is DuckDB 2.0.1** (2026-12-04, duckdb-wasm `1.33.1-dev129.0`). On
   Python >= 3.11 with Python duckdb 2.0.1 the desktop side is the SAME release (the
   `.duckdb201_extension` slot, added 2026-12-05) and every gate is strict: whole CQL corpus
   1,965 GREEN / 0 parity gaps on the real engine, Tier C all green. The gates' CI jobs run

@@ -224,16 +224,16 @@ def test_t11_every_pin_is_the_manifest_core(wasm_ledger):
 
 
 def test_t11_a_lockfile_on_another_core_is_a_violation(tmp_path: Path) -> None:
-    manifest = {"duckdb_wasm_version": "1.33.1-dev128.0", "bundles": []}
+    manifest = {"duckdb_wasm_version": "1.33.1-dev129.0", "bundles": []}
     (tmp_path / "web/site").mkdir(parents=True)
     (tmp_path / "fhir4ds/operations/tests/wasm_parity").mkdir(parents=True)
-    lock = {"packages": {"": {"dependencies": {"@duckdb/duckdb-wasm": "1.33.1-dev128.0"}},
-                         "node_modules/@duckdb/duckdb-wasm": {"version": "1.33.1-dev128.0"}}}
+    lock = {"packages": {"": {"dependencies": {"@duckdb/duckdb-wasm": "1.33.1-dev129.0"}},
+                         "node_modules/@duckdb/duckdb-wasm": {"version": "1.33.1-dev129.0"}}}
     (tmp_path / "web/site/package-lock.json").write_text(json.dumps(lock))
     (tmp_path / "fhir4ds/operations/tests/wasm_parity/browser_catalog.json").write_text(
-        json.dumps({"duckdb_wasm_version": "1.33.1-dev128.0"})
+        json.dumps({"duckdb_wasm_version": "1.33.1-dev129.0"})
     )
-    (tmp_path / "web/site/package.json").write_text(json.dumps({"dependencies": {"@duckdb/duckdb-wasm": "1.33.1-dev128.0"}}))
+    (tmp_path / "web/site/package.json").write_text(json.dumps({"dependencies": {"@duckdb/duckdb-wasm": "1.33.1-dev129.0"}}))
     assert snapshots.observe_pins(manifest, tmp_path) == {"DUCKDB_WASM_PIN_DRIFT": []}
     # An app that does not use duckdb-wasm is not judged.
     (tmp_path / "web/other").mkdir()
