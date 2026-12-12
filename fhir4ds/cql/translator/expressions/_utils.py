@@ -331,6 +331,7 @@ def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
       the registry does not load, which is what answers ``given`` / ``family`` /
       ``Extension.url``.
     """
+    from ...parser.ast_nodes import BinaryExpression as _TailBinary
     from ...parser.ast_nodes import Identifier as _TailIdentifier
     from ...parser.ast_nodes import Property as _TailProperty
     from ...parser.ast_nodes import Query as _TailQuery
@@ -359,32 +360,61 @@ def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
     #     the define's honest `List<Any>` metadata);
     #   * a FILTERED NAVIGATION (`Patient.extension.where(url = '…')`) -> the source chain
     #     of the query (`…where(…).first().url` is `Extension.url`, a 0..1 element).
-    chain_source = collection
     definitions = getattr(context, "expression_definitions", None) or {}
-    for _ in range(5):
-        if isinstance(chain_source, _TailIdentifier):
-            body = definitions.get(chain_source.name)
-            if body is None or body is chain_source:
-                break
-            chain_source = body
-            continue
-        if isinstance(chain_source, _TailRetrieve):
-            # A resource DEFINE (`define Rows: [Condition]`): the elements are resources.
-            retrieve_type = getattr(chain_source, "type", None)
-            if retrieve_type:
-                owner_types.append(str(retrieve_type))
-            break
-        if isinstance(chain_source, _TailQuery):
-            sources = getattr(chain_source, "source", None)
-            if isinstance(sources, list):
-                sources = sources[0] if len(sources) == 1 else None
-            chain_source = (
-                getattr(sources, "expression", None)
-                if isinstance(sources, _TailQuerySource)
-                else None
-            )
-            continue
-        break
+    chain_source = collection
+
+    def _walk(node: Any, budget: int) -> Any:
+        """Follow a define reference / a single-source query to what NAMES the element.
+
+        Returns the node that names the element type, or ``None`` when the walk cannot
+        get there (no body, a multi-source query, or out of budget).
+        """
+        while budget > 0 and node is not None:
+            budget -= 1
+            if isinstance(node, _TailIdentifier):
+                body = definitions.get(node.name)
+                if body is None or body is node:
+                    return None
+                node = body
+                continue
+            if isinstance(node, _TailQuery):
+                sources = getattr(node, "source", None)
+                if isinstance(sources, list):
+                    sources = sources[0] if len(sources) == 1 else None
+                node = (
+                    getattr(sources, "expression", None)
+                    if isinstance(sources, _TailQuerySource)
+                    else None
+                )
+                continue
+            return node
+        return None
+
+    named = _walk(chain_source, 5)
+    if isinstance(named, _TailRetrieve):
+        # A resource DEFINE (`define Rows: [Condition]`): the elements are resources.
+        retrieve_type = getattr(named, "type", None)
+        if retrieve_type:
+            owner_types.append(str(retrieve_type))
+    elif isinstance(named, _TailBinary) and str(
+        getattr(named, "operator", "") or ""
+    ).lower() in _SET_OPERATOR_SPELLINGS:
+        # A define that is a SET OPERATION (`define U: "A" union "B"`) names the same
+        # elements as its operands. Each operand is walked on its own, and this answers
+        # only when they AGREE on one element type: a union of different types keeps
+        # "unknown", exactly as before this branch existed (the walk used to stop at the
+        # set operation and find nothing).
+        operand_owners: list[str] = []
+        for side in (getattr(named, "left", None), getattr(named, "right", None)):
+            side_named = _walk(side, 5)
+            if isinstance(side_named, _TailRetrieve) and getattr(side_named, "type", None):
+                operand_owners.append(str(side_named.type))
+        if (
+            len(operand_owners) == 2
+            and operand_owners[0] == operand_owners[1]
+            and operand_owners[0] not in owner_types
+        ):
+            owner_types.append(operand_owners[0])
     root_name, segments = _chain_parts(chain_source)
     root = None if root_name is None else _TailIdentifier(name=root_name)
     if isinstance(root, _TailIdentifier) and segments and schema is not None:

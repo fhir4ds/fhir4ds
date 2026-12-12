@@ -174,6 +174,52 @@ class ParameterBinding:
 # Use SQLTranslationContext from context.py - the canonical source
 SQLTranslationContext = ContextSQLTranslationContext
 
+
+def _uncorrelated_set_operation(set_op):
+    """A set operation whose operands no longer correlate to the patient row.
+
+    ``intersect`` / ``except`` build each operand as a subquery correlated to the patient
+    row::
+
+        (SELECT patient_id, resource FROM "A" AS sub WHERE sub.patient_id = _pt.patient_id)
+
+    That is right where a consumer evaluates it per patient, and wrong as the body of a
+    define CTE: a CTE cannot be correlated, and ``_patients`` is defined after it. It does
+    not need to be. A define CTE yields every patient's rows and each consumer adds the
+    correlation when it reads the CTE, exactly as it does for a retrieve CTE.
+
+    Only a WHERE that is PURELY the correlation is removed (the same predicate
+    ``_is_patient_id_correlation`` that ``_translate_union_op`` applies to a set operand
+    inside a subquery). An operand with any other predicate keeps its correlation, and
+    still fails loudly as a CTE body.
+    """
+    from dataclasses import replace
+
+    from .expressions._operators import _is_patient_id_correlation
+
+    set_types = (SQLUnion, SQLIntersect, SQLExcept)
+
+    def _one(operand):
+        if isinstance(operand, SQLSubquery) and isinstance(operand.query, SQLSelect):
+            inner = operand.query
+            if inner.where is not None and _is_patient_id_correlation(inner.where):
+                from_clause = inner.from_clause
+                if isinstance(from_clause, SQLAlias) and isinstance(from_clause.expr, SQLIdentifier):
+                    source = from_clause.expr
+                elif isinstance(from_clause, SQLIdentifier):
+                    source = from_clause
+                else:
+                    return operand
+                return SQLSubquery(
+                    query=SQLSelect(columns=[SQLIdentifier(name="*")], from_clause=source)
+                )
+        if isinstance(operand, set_types):
+            return replace(operand, operands=[_one(nested) for nested in operand.operands])
+        return operand
+
+    return replace(set_op, operands=[_one(operand) for operand in set_op.operands])
+
+
 class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin, InferenceMixin, ASTHelpersMixin):
     """
     Main translator for converting CQL to DuckDB SQL.
@@ -704,6 +750,22 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 # SELECT "Observation" binder-errors; the definition's value
                 # is the CTE's rows: SELECT * FROM "Observation".
                 expr = SQLSelect(from_clause=expr)
+            elif isinstance(expr, (SQLUnion, SQLIntersect, SQLExcept)):
+                # A set operation is a set of ROWS, not a value. It fell through to the
+                # branch below and became a single column:
+                #   SELECT (SELECT patient_id, resource FROM "A") UNION (SELECT ...)
+                # The stray leading SELECT makes the first operand a scalar subquery, so
+                # every consumer that read the define through its CTE - exists, is not null,
+                # First, a query over it, distinct, in - failed with "Subquery returns 2
+                # columns". Only Count worked, because it inlines the operands instead of
+                # reading the CTE. It is the CTE's source table instead.
+                # Operands of intersect / except are built correlated to the patient row, and a
+                # define CTE covers every patient: it cannot be correlated and need not be.
+                expr = _uncorrelated_set_operation(expr)
+                expr = SQLSelect(
+                    columns=[SQLIdentifier(name="*")],
+                    from_clause=SQLAlias(expr=SQLSubquery(query=expr), alias="_set"),
+                )
             elif not isinstance(expr, (SQLSelect, SQLSubquery)):
                 expr = SQLSelect(columns=[expr])
             elif isinstance(expr, SQLSubquery):
