@@ -16,6 +16,7 @@ from .config import (
     normalize_suite,
 )
 from .content_digest import measure_content, suite_content, write_digest_file
+from .error_reporting import format_measure_error, safe_unscope_resources
 
 
 def _normalize_suite_arg(value: str) -> str:
@@ -29,10 +30,17 @@ def _normalize_suite_arg(value: str) -> str:
 def main():
     # Deeply-nested CQL libraries (e.g. with many included fluent functions)
     # can exceed Python's default recursion limit during AST translation.
-    # Scoped to execution: a module-level call here leaks a raised limit
-    # into every importer's process (unit tests import helpers from this
-    # module and downstream tests then see the inflated limit).
-    sys.setrecursionlimit(8000)
+    # Scoped to execution and restored on exit so in-process callers/tests
+    # never inherit an inflated recursion limit.
+    saved_recursion_limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(saved_recursion_limit, 8000))
+    try:
+        _run_main()
+    finally:
+        sys.setrecursionlimit(saved_recursion_limit)
+
+
+def _run_main():
     parser = argparse.ArgumentParser(
         description="Run CQL measure benchmarks"
     )
@@ -236,19 +244,19 @@ def main():
         print(f"Measure: {config.id} - {config.name}")
         print(f"{'='*60}")
 
-        # Clear module-level state from previous measure to prevent contamination
-        try:
-            from fhir4ds.cql.duckdb.udf.variable import clear_variables
-            clear_variables(db.conn)
-        except ImportError:
-            pass
-
         # Free memory from previous measure's translator/SQL to avoid OOM
         # on memory-intensive measures like CMS1056
         import gc
         gc.collect()
 
+        summary_entry: dict | None = None
         try:
+            # Clear module-level state from previous measure to prevent contamination
+            try:
+                from fhir4ds.cql.duckdb.udf.variable import clear_variables
+                clear_variables(db.conn)
+            except ImportError:
+                pass
             # Scope data to this measure to prevent cross-contamination
             # when multiple measures share patient IDs
             if len(configs) > 1:
@@ -315,7 +323,7 @@ def main():
                 print(f"  {name}: {path}")
 
             # Track for summary
-            results_summary.append({
+            summary_entry = {
                 "id": config.id,
                 "name": config.name,
                 "status": "success",
@@ -325,34 +333,47 @@ def main():
                 "audit_fallback": getattr(result, 'audit_fallback', False),
                 "audit_tier": getattr(result, 'audit_tier', None),
                 "content": content,
-            })
+            }
+            results_summary.append(summary_entry)
             successful += 1
 
         except Exception as e:
-            error_msg = str(e)
-            results_summary.append({
+            err_info = format_measure_error(e)
+            summary_entry = {
                 "id": config.id,
                 "name": config.name,
                 "status": "error",
-                "error": error_msg,
-            })
+                "error": err_info["error"],
+                "error_type": err_info["error_type"],
+                "traceback": err_info["traceback"],
+            }
+            if err_info["error_chain"]:
+                summary_entry["error_chain"] = err_info["error_chain"]
+            results_summary.append(summary_entry)
 
             if config.id in SKIP_ON_FAILURE or args.skip_errors:
-                print(f"  WARNING: {config.id} failed, skipping: {e}")
+                print(f"  WARNING: {config.id} failed, skipping: {err_info['error']}")
+                print(err_info["traceback"], file=sys.stderr, end="")
                 failed += 1
                 continue
             else:
-                print(f"  ERROR: {config.id} failed: {e}")
+                print(f"  ERROR: {config.id} failed: {err_info['error']}")
+                print(err_info["traceback"], file=sys.stderr, end="")
                 failed += 1
-                if args.verbose:
-                    import traceback
-                    traceback.print_exc()
                 if not args.skip_errors:
                     print("\nStopping due to error. Use --skip-errors to continue.")
                     sys.exit(1)
         finally:
             if len(configs) > 1:
-                db.unscope_resources()
+                cleanup_warning = safe_unscope_resources(db)
+                if cleanup_warning is not None:
+                    print(
+                        f"  WARNING: {config.id} cleanup (unscope_resources) failed: "
+                        f"{cleanup_warning}",
+                        file=sys.stderr,
+                    )
+                    if summary_entry is not None:
+                        summary_entry["cleanup_warning"] = cleanup_warning
 
     # FHIR4-110: the run's content digest. Two runs of one tree share ``digest_normalised``.
     suite_digest = suite_content(content_by_measure)

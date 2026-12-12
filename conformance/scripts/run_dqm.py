@@ -31,11 +31,12 @@ from fhir4ds.dqm.tests.conformance.content_digest import (  # noqa: E402
     suite_content,
 )
 from fhir4ds.dqm.tests.conformance.database import BenchmarkDatabase  # noqa: E402
+from fhir4ds.dqm.tests.conformance.error_reporting import (  # noqa: E402
+    format_measure_error,
+    safe_unscope_resources,
+)
 from fhir4ds.dqm.tests.conformance.loader import load_test_suite  # noqa: E402
 from fhir4ds.dqm.tests.conformance.runner import run_measure  # noqa: E402
-
-# Suppress UserWarnings (like unresolved CQL definition fallbacks) to prevent I/O spam
-warnings.simplefilter("ignore", UserWarning)
 
 # One report per content suite. The qi-core-2025 path is unchanged so existing
 # CI artifacts and docs keep resolving; us-core-2025 gets its own file.
@@ -81,8 +82,21 @@ def _print_slowest(report: dict, timing_key: str, label: str, limit: int = 8) ->
 
 def main():
     # Deeply-nested CQL libraries can exceed Python's default recursion
-    # limit during AST translation. Scoped to execution, not import time.
-    sys.setrecursionlimit(8000)
+    # limit during AST translation. Scoped to execution and restored on exit
+    # so in-process callers/tests never inherit an inflated recursion limit.
+    saved_recursion_limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(saved_recursion_limit, 8000))
+    try:
+        with warnings.catch_warnings():
+            # Suppress UserWarnings (like unresolved CQL definition fallbacks)
+            # during CLI execution without leaking filter state to importers.
+            warnings.simplefilter("ignore", UserWarning)
+            _run_main()
+    finally:
+        sys.setrecursionlimit(saved_recursion_limit)
+
+
+def _run_main():
     parser = argparse.ArgumentParser(
         description="Run DQM (Data Quality Measures) conformance tests."
     )
@@ -248,21 +262,36 @@ def main():
             }
 
         except Exception as e:
-            print(f"ERROR: {e}")
+            err_info = format_measure_error(e)
+            print(f"ERROR: {err_info['error']}")
+            print(err_info["traceback"], file=sys.stderr, end="")
+            result_entry = {
+                "passed": False,
+                "error": err_info["error"],
+                "error_type": err_info["error_type"],
+                "traceback": err_info["traceback"],
+            }
+            if err_info["error_chain"]:
+                result_entry["error_chain"] = err_info["error_chain"]
             report[config.id] = {
                 "tests": [{
                     "name": "Full Logic Accuracy",
-                    "result": {
-                        "passed": False,
-                        "error": str(e),
-                    }
+                    "result": result_entry,
                 }],
                 "timings_ms": {
                     "measure_wall_ms": _elapsed_ms(measure_wall_start),
                 },
             }
         finally:
-            db.unscope_resources()
+            cleanup_warning = safe_unscope_resources(db)
+            if cleanup_warning is not None:
+                print(
+                    f"  WARNING: {config.id} cleanup (unscope_resources) failed: {cleanup_warning}",
+                    file=sys.stderr,
+                )
+                measure_entry = report.get(config.id)
+                if isinstance(measure_entry, dict) and measure_entry.get("tests"):
+                    measure_entry["tests"][0]["result"]["cleanup_warning"] = cleanup_warning
 
     suite_timings["measure_run_ms"] = sum(
         measure.get("timings_ms", {}).get("measure_wall_ms", 0)

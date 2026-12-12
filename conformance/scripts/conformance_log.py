@@ -65,7 +65,8 @@ def log_run(suite_name: str, report_path: str | Path) -> None:
         for name, error in failures:
             lines.append(f"    - {name}")
             if error and error != "no detail":
-                lines.append(f"      {error}")
+                for line in str(error).splitlines():
+                    lines.append(f"      {line}")
     else:
         lines.append("  Failures: none")
 
