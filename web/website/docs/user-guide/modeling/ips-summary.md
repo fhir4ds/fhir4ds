@@ -132,16 +132,18 @@ profiles state about the document's own shape:
 | `ENTRY_WITHOUT_FULL_URL` | error | every entry has a `fullUrl` |
 | `NESTED_SECTION` | error | sections do not nest |
 | `SECTION_WITHOUT_TITLE`, `_NARRATIVE` | error | each is `1..1` |
-| `SECTION_WITHOUT_CODE` | warning | conformant, but no IPS section is identified |
-| `UNRECOGNISED_SECTION_CODE` | warning | conformant, but not one of the sixteen IPS sections |
+| `SECTION_WITHOUT_CODE` | error | IPS requires `section.code` `1..1`: an automated processor cannot identify the section |
+| `UNRECOGNISED_SECTION_CODE` | warning | conformant: a code IPS does not define (section slicing is open) |
 | `ENTRY_TYPE_NOT_PERMITTED` | warning | conformant, but not a type IPS defines for that section |
 | `REQUIRED_SECTION_ABSENT`, `_UNRESOLVED` | error | the three `1..1` sections |
 | `REQUIRED_SECTION_EMPTY_WITHOUT_REASON` | error | empty and no `emptyReason` (a SHALL: invariant `ips-comp-1`) |
 
 **Warnings are conformant documents.** The IG slices sections *open* on code and slices each
 section's entries *open* too (its "Design Conventions" page says so). A section with another
-code, a section with none, and an entry of an unlisted type are all valid; they are reported
-because an IPS consumer may not know what to do with them.
+code and an entry of an unlisted type are valid; they are reported because an IPS consumer may
+not know what to do with them. A section with **no** code is different: the profile constrains
+`section.code` to `1..1` on the element itself, outside any slice, so open slicing does not
+reach it.
 
 **This is not profile validation.** It checks the document's shape. Whether a Condition
 satisfies the IPS Condition profile needs the reference validator.
@@ -189,15 +191,19 @@ to be changed one define at a time:
 
 | section | default rule |
 |---|---|
-| Problems / Past Problems | by `clinicalStatus`: active, recurrence, relapse are current; inactive, resolved, remission are past |
+| Problems / Past Problems | by `clinicalStatus`: active, recurrence, relapse are current; inactive, resolved, remission are past. A **refuted** condition is neither |
 | Allergies | everything not refuted or entered in error |
-| Medications | statements and requests that are not inactive, withdrawn, draft or erroneous |
+| Medications | statements that are not inactive or erroneous; requests that are active, completed or on hold and not `doNotPerform` (a negated order is not a medication the patient takes) |
 | Results, Vital Signs, Social History | the `Observation.category` the IPS profiles require, plus observations a report groups |
-| Pregnancy | the IG's pregnancy-status value set, and LOINC `11779-6` |
+| Pregnancy | the three Observation profiles the section permits, by the codes the IG fixes or enumerates: `82810-3` (status), the EDD set, the outcome set |
+
+Where a rule exists in the IG, the composer uses the IG's rule. Where it does not, the default
+is the simplest structural reading and is written to be replaced one define at a time.
 
 Scored against the official example documents (stripped to loose resources and composed again):
-**31 of 34**, **9 of 9** and **3 of 3** entries land in the section the official summary put
-them in. The three that differ all need a value set the IG does not publish.
+**32 of 34**, **9 of 9** and **3 of 3** entries land in the section the official summary put
+them in. The two that differ are both places the IG states no rule: which `Condition` is a
+functional-status one, and a `Consent` the official summary also lists under Patient Story.
 
 **A period is our extension.** The IG's `$summary` takes no period. Ours defaults to 999 years,
 which is to say "everything", and bounds only the event-dated sections. It never removes a

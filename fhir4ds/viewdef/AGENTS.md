@@ -1838,7 +1838,18 @@ has a Patient whose `id` differs from the `urn:uuid` every other resource cites.
 loose resources, the loader attributes the Patient under one key and its data under another, so
 nothing composes for it: its agreement floor is 0 by design, not by neglect.
 
-**The three known disagreements** with `bundle-ips-all-sections` all need an unpublished value
-set: a prenatal screening Observation under Pregnancy, a Condition under Functional Status, and
-the Patient Story (narrative-only here). See `fhir4ds-private`, "IPS terminology brief".
+**The two known disagreements** with `bundle-ips-all-sections` both need a rule the IG does not
+state: which `Condition` is a functional-status one, and a `Consent` the official summary also
+lists under Patient Story. See `fhir4ds-private`, "IPS terminology brief".
+
+**Read the StructureDefinition before calling something a terminology gap.** The Pregnancy
+entry was the third "known disagreement", explained for a week as needing an unpublished value
+set. `Composition-uv-ips` names the two profiles the section permits and each fixes or binds
+its LOINC code to a set the IG enumerates (status `82810-3`; `edd-method-uv-ips`;
+`pregnancies-summary-uv-ips`). The rule existed; a category predicate was looking in the wrong
+place, because those observations carry no `Observation.category`. An enumerated IG value set
+needs no terminology service: copy the published resource and add `compose.include[].concept`
+as the expansion. The same reading corrected the conformance report: `section.code` is `1..1`
+on the base element, so an uncoded section is an ERROR, and open slicing only forgives a code
+IPS does not define.
 
