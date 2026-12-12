@@ -148,8 +148,8 @@ class BenchmarkDatabase:
         """
         try:
             self.conn.execute("SELECT source_measure FROM _resources_all LIMIT 0")
-        except Exception:
-            return  # no source_measure column – nothing to scope
+        except (duckdb.CatalogException, duckdb.BinderException):
+            return  # no _resources_all / source_measure column – nothing to scope
         # Sanitize measure_id (alphanumeric + limited punctuation only)
         safe_id = "".join(c for c in measure_id if c.isalnum() or c in "-_")
         self.conn.execute("DROP VIEW IF EXISTS resources")
@@ -164,7 +164,7 @@ class BenchmarkDatabase:
         """Remove measure scoping — expose all loaded resources."""
         try:
             self.conn.execute("SELECT 1 FROM _resources_all LIMIT 0")
-        except Exception:
+        except (duckdb.CatalogException, duckdb.BinderException):
             return
         self.conn.execute("DROP VIEW IF EXISTS resources")
         self.conn.execute(
