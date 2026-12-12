@@ -78,11 +78,12 @@ def run_sql(con, artifact, *, parameters=None, resolver=None,
             source_table="resources", lint=True):
     """Execute any SQL-on-FHIR analytics artifact against a connection.
 
-    Single-dispatch entry point (AMUX-35): routes SQLQuery / SQLView
-    Libraries (instance, dict, or JSON path), ViewDefinitions (instance,
-    dict, or JSON path), and composition manifests (path, e.g. the OMOP
-    mapping) to the right runner. See
-    :func:`fhir4ds.sqlquery.run_sql` for the full routing table.
+    Single-dispatch entry point (AMUX-35 / FHIR4-136): routes SQLQuery /
+    SQLView Libraries (instance, dict, JSON string, or JSON path), exported
+    SQLQuery / ViewDefinition FHIR Bundles (dict, JSON string, or JSON path),
+    ViewDefinitions (instance, dict, JSON string, or JSON path), and
+    composition manifests (path, e.g. the OMOP mapping) to the right runner.
+    See :func:`fhir4ds.sqlquery.run_sql` for the full routing table.
 
     Returns:
         Result rows (Library / ViewDefinition) or a table -> view-name
