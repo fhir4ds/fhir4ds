@@ -23,7 +23,9 @@ using FHIR
   A clinical team replaces a rule by editing one define. Nothing else changes.
 */
 
-valueset "Pregnancy Status": 'http://hl7.org/fhir/uv/ips/ValueSet/pregnancy-status-uv-ips'
+// "Pregnancy Status" (the four SNOMED status *value* codes) is intentionally NOT declared
+// here: it belongs to Observation.value, and testing Observation.code against it was the
+// original defect. The composer does not classify by value.
 valueset "EDD Method": 'http://hl7.org/fhir/uv/ips/ValueSet/edd-method-uv-ips'
 valueset "Pregnancy Outcome": 'http://hl7.org/fhir/uv/ips/ValueSet/pregnancies-summary-uv-ips'
 
@@ -33,16 +35,19 @@ context Patient
  * REQUIRED sections (Composition.section 1..1)
  * --------------------------------------------------------------------------------------- */
 
-/* Problems: "clinical problems or conditions currently being monitored for the patient".
-
-   A REFUTED condition is not a problem: the IPS Condition profile marks
-   verificationStatus a modifier precisely because "refuted" and "entered-in-error"
-   mean the condition is not valid, and General Principles names it a patient-safety
-   case for a consumer that ignores it. */
-define "Problems":
+/* Problems / Past Problems: both sections target the SAME profile, Condition-uv-ips, whose
+   verificationStatus is a modifier because "refuted" and "entered-in-error" mark the
+   condition as not valid. General Principles names ignoring it a patient-safety case, so a
+   refuted condition is neither a current problem nor a past one. One define, used by both
+   sections' rules, so the two can never drift apart again. */
+define "Valid Conditions":
   [Condition] C
+    where not exists (C.verificationStatus.coding.code intersect { 'refuted', 'entered-in-error' })
+
+/* Problems: "clinical problems or conditions currently being monitored for the patient". */
+define "Problems":
+  "Valid Conditions" C
     where exists (C.clinicalStatus.coding.code intersect { 'active', 'recurrence', 'relapse' })
-      and not exists (C.verificationStatus.coding.code intersect { 'refuted', 'entered-in-error' })
 
 /* Allergies: "currently active and any relevant historical allergies and adverse reactions".
    Refuted and erroneous records are not allergies. */
@@ -61,8 +66,9 @@ define "Medication Requests":
   [MedicationRequest] M
     where not exists (M.status S
       where S in { 'stopped', 'cancelled', 'draft', 'entered-in-error' })
-      // MedicationRequest-uv-ips: doNotPerform is fixed false - a negated order says
-      // "medication the patient should NOT take", which is not a medication summary entry.
+      // MedicationRequest-uv-ips: doNotPerform carries patternBoolean false (0..1) - a
+      // negated order says "medication the patient should NOT take", which is not a
+      // medication summary entry.
       and Coalesce(M.doNotPerform, false) = false
 
 /* --------------------------------------------------------------------------------------- *
@@ -121,25 +127,41 @@ define "Functional Status":
    in the Problem List". The boundary with "Problems" is clinicalStatus. Remission belongs
    here: the official examples file a cancer in remission under Past Problems. */
 define "Past Problems":
-  [Condition] C
+  "Valid Conditions" C
     where exists (C.clinicalStatus.coding.code intersect { 'inactive', 'resolved', 'remission' })
 
 /* Pregnancy: the IG defines exactly three Observation profiles for this section, each
-   with an enumerated LOINC code, so no value set is left to invent (Composition-uv-ips,
-   sectionPregnancyHx.entry: pregnancyStatus | pregnancyOutcome):
-     * status   Observation-pregnancy-status-uv-ips  - code FIXED to LOINC 82810-3
+   with a LOINC code it constrains by pattern or required binding, so no value set is left
+   to invent (Composition-uv-ips, sectionPregnancyHx.entry: pregnancyStatus | pregnancyOutcome):
+     * status   Observation-pregnancy-status-uv-ips  - patternCodeableConcept: LOINC 82810-3
      * EDD      Observation-pregnancy-edd-uv-ips     - code in "EDD Method" (required)
      * outcome  Observation-pregnancy-outcome-uv-ips - code in "Pregnancy Outcome" (required)
-   These Observations carry NO Observation.category, which is why a category rule
-   never found them. "Pregnancy Status" (the four SNOMED *value* codes) is kept only as
-   a fallback for a status observation coded some other way. */
-define "Pregnancy":
+   These Observations carry NO Observation.category, which is why a category rule never
+   found them. The status code is matched with its SYSTEM because the profile constrains
+   both: "82810-3" is only this concept when it is LOINC's. */
+define "Pregnancy Observations":
   [Observation] O
-    where ('82810-3' in O.code.coding.code
+    where (exists (O.code.coding C
+            where C.system = 'http://loinc.org' and C.code = '82810-3')
         or O.code in "EDD Method"
-        or O.code in "Pregnancy Outcome"
-        or O.code in "Pregnancy Status")
+        or O.code in "Pregnancy Outcome")
       and O.status <> 'entered-in-error'
+
+/* The section's own entries are the status and outcome observations. An EDD observation
+   reaches the section as a MEMBER of its status observation (hasMember), and the composer
+   already carries a member inside the Bundle; listing it again as a section entry would
+   duplicate it. A standalone EDD that no valid status observation cites is still an entry -
+   otherwise it would be dropped from the summary.
+   (Parentheses around `in` are required in CQL 1.5: unary `not` binds tighter than `in`.) */
+define "Pregnancy":
+  "Pregnancy Observations" O
+    where not (O.code in "EDD Method")
+      or not exists (
+        { 'Observation/' + O.id, 'urn:uuid:' + O.id } intersect flatten(
+          [Observation] S
+            where S.status <> 'entered-in-error'
+              and exists (S.code.coding C where C.system = 'http://loinc.org' and C.code = '82810-3')
+            return S.hasMember.reference))
 
 /* Patient Story: "narrative text along with optional resources ... Any resource type may be
    used". There is no structural rule that could find one, so this section is narrative-only

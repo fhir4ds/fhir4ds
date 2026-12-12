@@ -102,8 +102,8 @@ def test_the_two_differences_from_the_official_document_are_the_known_ones():
     * the same DNR Consent is also listed under Patient Story, which is narrative-only here.
 
     The pregnancy Observation (LOINC 82810-3) used to be the third. It is not a gap:
-    82810-3 is the code Observation-pregnancy-status-uv-ips FIXES, and those observations
-    carry no category, which is why a category rule never found it. See
+    82810-3 is the code Observation-pregnancy-status-uv-ips constrains by pattern, and those
+    observations carry no category, which is why a category rule never found it. See
     test_pregnancy_is_decided_by_the_profiles_code_families.
     """
     official = _official_sections(OFFICIAL["bundle-ips-all-sections"])
@@ -628,7 +628,7 @@ def _observation(oid: str, code: str, **extra) -> dict:
 
 
 @pytest.mark.parametrize("code, why", [
-    ("82810-3", "Observation-pregnancy-status-uv-ips fixes the code to 82810-3"),
+    ("82810-3", "Observation-pregnancy-status-uv-ips constrains code by patternCodeableConcept"),
     ("11778-8", "Observation-pregnancy-edd-uv-ips: code in edd-method-uv-ips (required)"),
     ("11779-6", "edd-method-uv-ips"),
     ("11780-4", "edd-method-uv-ips"),
@@ -636,8 +636,8 @@ def _observation(oid: str, code: str, **extra) -> dict:
     ("11612-9", "pregnancies-summary-uv-ips"),
 ])
 def test_pregnancy_is_decided_by_the_profiles_code_families(shared_connection, code, why):
-    """Composition-uv-ips `sectionPregnancyHx.entry` names exactly two profiles, and each
-    fixes or binds its LOINC code to a set the IG enumerates.
+    """Composition-uv-ips `sectionPregnancyHx.entry` names two profiles, and each
+    constrains its LOINC code by pattern or required binding to a set the IG enumerates.
 
     None of these observations carries `Observation.category`, which is why the earlier
     category/11779-6 rule missed the official example's status observation (82810-3).
@@ -661,31 +661,119 @@ def test_an_ordinary_observation_is_not_pregnancy(shared_connection):
     assert "10162-6" not in sections
 
 
-def test_a_refuted_condition_is_not_a_current_problem(shared_connection):
+def test_the_pregnancy_status_code_counts_only_when_it_is_loinc(shared_connection):
+    """Observation-pregnancy-status-uv-ips requires system AND code on the same coding
+    (patternCodeableConcept).
+
+    '82810-3' from a local code system is a different concept that happens to share a
+    spelling; a second LOINC coding with another code must not combine across codings;
+    a second coding that IS LOINC 82810-3 must still match. (Found by review.)
+    """
+    local = _observation("local", "82810-3", valueString="some local meaning")
+    local["code"]["coding"][0]["system"] = "http://example.org/local"
+    split_codings = {
+        "resourceType": "Observation", "id": "split", "status": "final",
+        "subject": {"reference": "Patient/p"},
+        "code": {"coding": [
+            {"system": "http://example.org/local", "code": "82810-3"},
+            {"system": "http://loinc.org", "code": "8480-6"},
+        ]},
+        "valueString": "wrong system paired with another loinc code",
+    }
+    second_coding = {
+        "resourceType": "Observation", "id": "second", "status": "final",
+        "subject": {"reference": "Patient/p"},
+        "code": {"coding": [
+            {"system": "http://example.org/local", "code": "PREG"},
+            {"system": "http://loinc.org", "code": "82810-3"},
+        ]},
+        "valueString": "not pregnant",
+    }
+    resources = [
+        {"resourceType": "Patient", "id": "p"},
+        local,
+        split_codings,
+        second_coding,
+        _observation("loinc", "82810-3", valueString="not pregnant"),
+    ]
+    sections = _sections(_compose_on(shared_connection, resources)[0])
+    assert sections["10162-6"] == {"Observation/loinc", "Observation/second"}
+
+
+def test_an_edd_cited_by_its_status_observation_is_not_repeated_as_a_section_entry(shared_connection):
+    """The section's own entries are status and outcome observations; an EDD reaches it as
+    a MEMBER of the status observation (hasMember), and the composer already carries that
+    member inside the Bundle. A standalone EDD that no valid status observation cites is
+    still an entry, because otherwise it would vanish from the summary.
+    """
+    uuid_edd_id = "11111111-2222-3333-4444-555555555555"
+    status = _observation("status", "82810-3", hasMember=[
+        {"reference": "Observation/cited-edd"},
+        {"reference": f"urn:uuid:{uuid_edd_id}"},
+    ])
+    erroneous_status = _observation(
+        "err-status", "82810-3", status="entered-in-error",
+        hasMember=[{"reference": "Observation/edd-under-erroneous-status"}],
+    )
+    resources = [
+        {"resourceType": "Patient", "id": "p"},
+        status,
+        erroneous_status,
+        _observation("cited-edd", "11779-6", valueDateTime="2027-01-01"),
+        _observation(uuid_edd_id, "11780-4", valueDateTime="2027-01-15"),
+        _observation("edd-under-erroneous-status", "11778-8", valueDateTime="2027-01-20"),
+        _observation("standalone-edd", "11778-8", valueDateTime="2027-02-01"),
+    ]
+    summary = _compose_on(shared_connection, resources)[0]
+    assert _sections(summary)["10162-6"] == {
+        "Observation/status",
+        "Observation/edd-under-erroneous-status",
+        "Observation/standalone-edd",
+    }
+    # ... and the cited EDDs are still inside the document, so the status observation's
+    # hasMember references resolve
+    carried = {e["resource"]["id"] for e in summary.bundle["entry"]}
+    assert {"cited-edd", uuid_edd_id} <= carried
+
+
+def test_a_refuted_condition_is_neither_a_current_nor_a_past_problem(shared_connection):
     """Condition-uv-ips: verificationStatus is a modifier because "refuted" and
     "entered-in-error" mark the condition as not valid. General Principles names ignoring
     it a patient-safety case, so a refuted condition is left out of the Problem List.
+
+    Past Problems (11348-0) targets the SAME Condition-uv-ips profile, so the filter
+    belongs there too: a condition the patient never validly had is not history either.
+    (Found by review: the first version filtered only Problems.)
     """
-    def condition(cid: str, verification: str) -> dict:
-        return {
+    def condition(cid: str, clinical: str, verification: str | None = None) -> dict:
+        resource = {
             "resourceType": "Condition", "id": cid, "subject": {"reference": "Patient/p"},
-            "clinicalStatus": {"coding": [{"code": "active"}]},
-            "verificationStatus": {"coding": [{"code": verification}]},
+            "clinicalStatus": {"coding": [{"code": clinical}]},
             "code": {"text": cid},
         }
+        if verification is not None:
+            resource["verificationStatus"] = {"coding": [{"code": verification}]}
+        return resource
     resources = [
         {"resourceType": "Patient", "id": "p"},
-        condition("confirmed", "confirmed"),
-        condition("refuted", "refuted"),
-        condition("erroneous", "entered-in-error"),
+        condition("confirmed", "active", "confirmed"),
+        condition("refuted", "active", "refuted"),
+        condition("erroneous", "active", "entered-in-error"),
+        condition("resolved", "resolved", "confirmed"),
+        condition("refuted-past", "resolved", "refuted"),
+        condition("erroneous-past", "inactive", "entered-in-error"),
+        # no verificationStatus at all: the common case, and not evidence of anything
+        condition("unverified", "resolved"),
     ]
     sections = _sections(_compose_on(shared_connection, resources)[0])
     assert sections["11450-4"] == {"Condition/confirmed"}
+    assert sections["11348-0"] == {"Condition/resolved", "Condition/unverified"}
 
 
 def test_a_negated_medication_request_is_not_a_medication_entry(shared_connection):
-    """MedicationRequest-uv-ips: doNotPerform is fixed false. A negated order says the
-    patient should NOT take the medication - it must not read as a medication they do.
+    """MedicationRequest-uv-ips: doNotPerform carries patternBoolean false (0..1). A negated
+    order says the patient should NOT take the medication - it must not read as a medication
+    they do. Absent, false and null all mean "a real order"; only true is negated.
     """
     def request(mid: str, **extra) -> dict:
         request_ = {
@@ -698,10 +786,14 @@ def test_a_negated_medication_request_is_not_a_medication_entry(shared_connectio
     resources = [
         {"resourceType": "Patient", "id": "p"},
         request("ordered"),
+        request("explicit-yes", doNotPerform=False),
+        request("null", doNotPerform=None),
         request("negated", doNotPerform=True),
     ]
     sections = _sections(_compose_on(shared_connection, resources)[0])
-    assert sections["10160-0"] == {"MedicationRequest/ordered"}
+    assert sections["10160-0"] == {
+        "MedicationRequest/ordered", "MedicationRequest/explicit-yes", "MedicationRequest/null",
+    }
 
 
 def test_load_ips_valuesets_is_idempotent():
@@ -718,14 +810,14 @@ def test_load_ips_valuesets_is_idempotent():
 def test_load_ips_valuesets_warms_preexisting_urls_on_partially_populated_persisted_db(tmp_path):
     """Reopening a DB with only some shipped ValueSets must warm the pre-existing URLs too."""
     db_path = str(tmp_path / "partial_ips.duckdb")
-    preg_url = "http://hl7.org/fhir/uv/ips/ValueSet/pregnancy-status-uv-ips"
+    edd_url = "http://hl7.org/fhir/uv/ips/ValueSet/edd-method-uv-ips"
     shipped = ips_summary._shipped_valuesets()
-    preg_vs = [vs for vs in shipped if vs.url == preg_url]
-    assert len(preg_vs) == 1
+    edd_vs = [vs for vs in shipped if vs.url == edd_url]
+    assert len(edd_vs) == 1
 
     con1 = fhir4ds.create_connection(db_path)
     try:
-        FHIRDataLoader(con1).load_valuesets(preg_vs)
+        FHIRDataLoader(con1).load_valuesets(edd_vs)
         FHIRDataLoader(con1).load_resources([
             {"resourceType": "Patient", "id": "p-preg"},
             {
@@ -733,7 +825,7 @@ def test_load_ips_valuesets_warms_preexisting_urls_on_partially_populated_persis
                 "id": "obs-preg",
                 "status": "final",
                 "subject": {"reference": "Patient/p-preg"},
-                "code": {"coding": [{"system": "http://snomed.info/sct", "code": "77386006"}]},
+                "code": {"coding": [{"system": "http://loinc.org", "code": "11778-8"}]},
             },
         ])
     finally:
@@ -750,7 +842,7 @@ def test_load_ips_valuesets_warms_preexisting_urls_on_partially_populated_persis
             con2.execute("SELECT cql_valueset_cache_clear()").fetchone()
         newly_loaded = ips_summary.load_ips_valuesets(con2)
         expected_total = sum(len(vs.codes) for vs in shipped)
-        assert newly_loaded == expected_total - len(preg_vs[0].codes)
+        assert newly_loaded == expected_total - len(edd_vs[0].codes)
         assert con2.execute("SELECT count(*) FROM valueset_codes").fetchone()[0] == expected_total
         # Pre-existing ValueSet URL must be warmed in membership cache on this fresh connection
         sections = _sections(compose(con2, timestamp=TIMESTAMP)[0])
