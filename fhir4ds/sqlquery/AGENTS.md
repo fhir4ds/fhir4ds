@@ -213,8 +213,19 @@ where joins appear as raw SQL `JOIN` keywords inside `content[].data`.
 
 - `fhir4ds.sqlquery.run_sql(con, artifact, ...)` (also exported top-level
   as `fhir4ds.run_sql`) is the ONE analytics-layer entry point: routes
-  SQLQuery/SQLView (instance/dict/JSON path) → SQLQueryRunner, ViewDefinition
-  (instance/dict/path) → generate+execute, composition manifest PATH →
+  SQLQuery/SQLView (instance/dict/JSON string/JSON path) → SQLQueryRunner,
+  exported FHIR Bundles (`resourceType == "Bundle"`, dict/JSON string/JSON
+  path — FHIR4-136 / plan P8 37) → unique entry `SQLQuery` Library resolved
+  over all Bundle entries (`url` / `url|version`, then `id`, then `fullUrl`,
+  falling back to caller `resolver`; indexing the entry itself preserves
+  self/root cycle detection and catches duplicate entry canonicals) or a
+  single-ViewDefinition Bundle → `_run_view_definition` (accepts both flat
+  browser exports from `composeNodeBundle` and standard FHIR R4
+  `entry[].resource` wrappers; 0/2+ candidate entries or malformed entries /
+  `fullUrl` raise `SQLDispatchError` naming the offending `entry[i]`,
+  missing/ambiguous dependency canonicals raise `SQLQueryMaterializationError`;
+  JSON decoding uses `parse_float=Decimal` and translates `RecursionError` to
+  `SQLDispatchError`), ViewDefinition (instance/dict/JSON string/path) → generate+execute, composition manifest PATH →
   `viewdef.runner.run_composition`. Manifest dicts are rejected typed
   (stems resolve relative to the manifest dir — a path is required).
 - `lint.py::lint_sql_body` statically flags common non-DuckDB dialect
