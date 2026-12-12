@@ -24,6 +24,8 @@ using FHIR
 */
 
 valueset "Pregnancy Status": 'http://hl7.org/fhir/uv/ips/ValueSet/pregnancy-status-uv-ips'
+valueset "EDD Method": 'http://hl7.org/fhir/uv/ips/ValueSet/edd-method-uv-ips'
+valueset "Pregnancy Outcome": 'http://hl7.org/fhir/uv/ips/ValueSet/pregnancies-summary-uv-ips'
 
 context Patient
 
@@ -31,10 +33,16 @@ context Patient
  * REQUIRED sections (Composition.section 1..1)
  * --------------------------------------------------------------------------------------- */
 
-/* Problems: "clinical problems or conditions currently being monitored for the patient". */
+/* Problems: "clinical problems or conditions currently being monitored for the patient".
+
+   A REFUTED condition is not a problem: the IPS Condition profile marks
+   verificationStatus a modifier precisely because "refuted" and "entered-in-error"
+   mean the condition is not valid, and General Principles names it a patient-safety
+   case for a consumer that ignores it. */
 define "Problems":
   [Condition] C
     where exists (C.clinicalStatus.coding.code intersect { 'active', 'recurrence', 'relapse' })
+      and not exists (C.verificationStatus.coding.code intersect { 'refuted', 'entered-in-error' })
 
 /* Allergies: "currently active and any relevant historical allergies and adverse reactions".
    Refuted and erroneous records are not allergies. */
@@ -53,6 +61,9 @@ define "Medication Requests":
   [MedicationRequest] M
     where not exists (M.status S
       where S in { 'stopped', 'cancelled', 'draft', 'entered-in-error' })
+      // MedicationRequest-uv-ips: doNotPerform is fixed false - a negated order says
+      // "medication the patient should NOT take", which is not a medication summary entry.
+      and Coalesce(M.doNotPerform, false) = false
 
 /* --------------------------------------------------------------------------------------- *
  * RECOMMENDED sections
@@ -113,11 +124,21 @@ define "Past Problems":
   [Condition] C
     where exists (C.clinicalStatus.coding.code intersect { 'inactive', 'resolved', 'remission' })
 
-/* Pregnancy: the status observation and the expected delivery date (LOINC 11779-6). */
+/* Pregnancy: the IG defines exactly three Observation profiles for this section, each
+   with an enumerated LOINC code, so no value set is left to invent (Composition-uv-ips,
+   sectionPregnancyHx.entry: pregnancyStatus | pregnancyOutcome):
+     * status   Observation-pregnancy-status-uv-ips  - code FIXED to LOINC 82810-3
+     * EDD      Observation-pregnancy-edd-uv-ips     - code in "EDD Method" (required)
+     * outcome  Observation-pregnancy-outcome-uv-ips - code in "Pregnancy Outcome" (required)
+   These Observations carry NO Observation.category, which is why a category rule
+   never found them. "Pregnancy Status" (the four SNOMED *value* codes) is kept only as
+   a fallback for a status observation coded some other way. */
 define "Pregnancy":
   [Observation] O
-    where (O.code in "Pregnancy Status"
-        or '11779-6' in O.code.coding.code)
+    where ('82810-3' in O.code.coding.code
+        or O.code in "EDD Method"
+        or O.code in "Pregnancy Outcome"
+        or O.code in "Pregnancy Status")
       and O.status <> 'entered-in-error'
 
 /* Patient Story: "narrative text along with optional resources ... Any resource type may be

@@ -533,6 +533,10 @@ def test_a_present_section_with_no_code_is_counted_and_flagged():
     status stays 'absent' for that code, but the document no longer reads as empty:
     the summary counts the section and its entries, and the required report says
     how many uncoded sections the document holds.
+
+    It IS a profile violation (Composition-uv-ips: section.code 1..1), so the
+    conformance report says so as an error; the report is where that belongs, not
+    the required-section status.
     """
     condition = {"resourceType": "Condition", "id": "c1",
                  "code": {"coding": [{"system": "http://snomed.info/sct", "code": "38341003"}]}}
@@ -559,14 +563,19 @@ def test_a_present_section_with_no_code_is_counted_and_flagged():
     assert connection.execute(
         "SELECT count(*) FROM ips.ips_missing_required WHERE uncoded_sections <> 1"
     ).fetchone()[0] == 0
+    assert connection.execute(
+        "SELECT severity FROM ips.ips_conformance WHERE finding = 'SECTION_WITHOUT_CODE'"
+    ).fetchall() == [("error",)]
 
 
 def test_what_open_slicing_makes_conformant_is_a_warning_not_an_error():
     """The IG slices sections OPEN on code and each section's entries OPEN too.
 
-    So a section with another code, a section with none, and an entry of an unlisted type
-    are all conformant documents. They are reported, because a consumer may not handle
-    them, but as warnings. An earlier version of this report called them errors.
+    So a section carrying a code IPS does not define, and an entry of an unlisted
+    type, are conformant documents. They are reported, because a consumer may not
+    handle them, but as warnings. An earlier version of this report called them errors.
+    A section with NO code is the opposite case and moved the other way: it is an
+    error (section.code 1..1), asserted at the end.
     """
     allergy = {"resourceType": "AllergyIntolerance", "id": "a1",
                "code": {"coding": [{"system": "http://snomed.info/sct", "code": "764146007"}]}}
@@ -591,10 +600,14 @@ def test_what_open_slicing_makes_conformant_is_a_warning_not_an_error():
             "SELECT finding, severity FROM ips.ips_conformance"
         ).fetchall()
     }
-    assert severity["SECTION_WITHOUT_CODE"] == "warning"
     assert severity["UNRECOGNISED_SECTION_CODE"] == "warning"
     assert severity["ENTRY_TYPE_NOT_PERMITTED"] == "warning"
     # what really does violate the profile stays an error
     assert severity["NESTED_SECTION"] == "error"
     assert severity["SECTION_WITHOUT_TITLE"] == "error"
     assert severity["REQUIRED_SECTION_EMPTY_WITHOUT_REASON"] == "error"
+    # ... and so is a section with NO code. Composition-uv-ips sets section.code to
+    # 1..1 on the base element (FHIR-51231, 2.0.0 final), outside any slice, so open
+    # slicing does not reach it: it forgives a code IPS does not define, not none.
+    # (An earlier version of this test pinned it as a conformant warning. That was wrong.)
+    assert severity["SECTION_WITHOUT_CODE"] == "error"

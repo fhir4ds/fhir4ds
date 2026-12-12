@@ -221,6 +221,43 @@ def run_checks(con, document_count: int) -> dict:
 
     check("conformance", "the structure view measures the document envelope", _structure_measures_the_envelope)
 
+    def _uncoded_section_is_an_error():
+        """Composition-uv-ips sets section.code to 1..1 on the base element (FHIR-51231).
+
+        Open slicing forgives a code IPS does not define; it does not forgive none. This
+        report called it a conformant warning until the profiles were read in full.
+        """
+        lone = fhir4ds.create_connection()
+        lone.execute("CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON)")
+        composition = {
+            "resourceType": "Composition", "id": "c", "status": "final",
+            "type": {"coding": [{"system": "http://loinc.org", "code": "60591-5"}]},
+            "subject": {"reference": "urn:uuid:p"}, "date": "2024-01-01",
+            "author": [{"reference": "urn:uuid:p"}], "title": "t",
+            "section": [
+                {"title": "a", "code": {"coding": [{"code": "11450-4"}]}, "text": {"status": "generated", "div": "<div/>"}},
+                {"title": "b", "code": {"coding": [{"code": "48765-2"}]}, "text": {"status": "generated", "div": "<div/>"}},
+                {"title": "c", "code": {"coding": [{"code": "10160-0"}]}, "text": {"status": "generated", "div": "<div/>"}},
+                {"title": "uncoded", "text": {"status": "generated", "div": "<div/>"}},
+            ],
+        }
+        bundle = {
+            "resourceType": "Bundle", "id": "uncoded-section", "type": "document",
+            "identifier": {"value": "urn:uuid:uncoded-section"}, "timestamp": "2024-01-01T00:00:00Z",
+            "entry": [{"fullUrl": "urn:uuid:c", "resource": composition},
+                      {"fullUrl": "urn:uuid:p", "resource": {"resourceType": "Patient", "id": "p"}}],
+        }
+        lone.execute("INSERT INTO resources VALUES (?, 'Bundle', ?)",
+                     [bundle["id"], json.dumps(bundle)])
+        create_ips_views(lone)
+        severity = lone.execute(
+            "SELECT severity FROM ips.ips_conformance WHERE finding = 'SECTION_WITHOUT_CODE'"
+        ).fetchall()
+        assert severity == [("error",)], severity
+
+    check("conformance", "a section with no code is a profile violation, not open slicing",
+          _uncoded_section_is_an_error)
+
     # ------------------------------------------------------- composition ($summary)
     from fhir4ds.cql import FHIRDataLoader
     from fhir4ds.viewdef.ips_summary import compose, ips_valueset_cache
@@ -236,7 +273,9 @@ def run_checks(con, document_count: int) -> dict:
         "bundle-minimal": 3,
         "bundle-no-info-required-sections": 2,
         "IPS-examples-Bundle-01": 9,
-        "bundle-ips-all-sections": 31,
+        # 32 = every official entry except a functional-status Condition (no IG rule says
+        # which Condition that is) and a Consent also listed under Patient Story.
+        "bundle-ips-all-sections": 32,
         # This fixture's Patient has id "...-with-immunization" while every other resource
         # refers to it by its fullUrl, urn:uuid:2b90dd2b... . Stripped to loose resources the
         # Patient and its data land under two different patient keys, so nothing composes for

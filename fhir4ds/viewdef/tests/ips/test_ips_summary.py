@@ -76,7 +76,7 @@ def _official_sections(document: dict) -> dict[str, set[str]]:
 @pytest.mark.parametrize("name, expected_same, expected_official", [
     ("bundle-minimal", 3, 3),
     ("IPS-examples-Bundle-01", 9, 9),
-    ("bundle-ips-all-sections", 31, 34),
+    ("bundle-ips-all-sections", 32, 34),
 ])
 def test_composed_sections_agree_with_the_official_document(name, expected_same, expected_official):
     """Every entry the official summary lists, in the section it lists it in.
@@ -93,14 +93,18 @@ def test_composed_sections_agree_with_the_official_document(name, expected_same,
     assert sum(len(v) for v in official.values()) == expected_official
 
 
-def test_the_three_differences_from_the_official_document_are_the_known_ones():
+def test_the_two_differences_from_the_official_document_are_the_known_ones():
     """The remaining disagreements are terminology, and they are named.
 
-    * a prenatal screening Observation (LOINC 82810-3) that the official summary files under
-      Pregnancy: deciding that needs a pregnancy value set the IG does not publish;
     * a Condition the official summary files under Functional Status rather than Problems:
-      the same, for functional status;
+      the section permits any Condition-uv-ips and states no rule for which one, and the
+      official example's carries no category to decide it by;
     * the same DNR Consent is also listed under Patient Story, which is narrative-only here.
+
+    The pregnancy Observation (LOINC 82810-3) used to be the third. It is not a gap:
+    82810-3 is the code Observation-pregnancy-status-uv-ips FIXES, and those observations
+    carry no category, which is why a category rule never found it. See
+    test_pregnancy_is_decided_by_the_profiles_code_families.
     """
     official = _official_sections(OFFICIAL["bundle-ips-all-sections"])
     mine = _sections(_compose(_resources(OFFICIAL["bundle-ips-all-sections"]))[0])
@@ -111,10 +115,11 @@ def test_the_three_differences_from_the_official_document_are_the_known_ones():
         if official.get(code, set()) != mine.get(code, set())
     }
     assert {code: (missing, extra) for code, (missing, extra) in disagreements.items() if missing} == {
-        "10162-6": (["Observation/f241ac65-5eab-49a0-8b92-7fb263274110"], []),
         "47420-5": (["Condition/4f3d8f79-2f96-48c5-b346-d47f0c66c981"], []),
         "81338-6": (["Consent/080d85fa-c807-42d1-a3af-b3ee70858a54"], []),
     }
+    # and the pregnancy entry is now placed where the official summary places it
+    assert "Observation/f241ac65-5eab-49a0-8b92-7fb263274110" in mine["10162-6"]
 
 
 # ------------------------------------------------------------------- the document's structure
@@ -607,6 +612,96 @@ def test_raw_resources_special_characters_in_ids_produce_valid_json(shared_conne
     summary = compose(shared_connection, timestamp=TIMESTAMP)[0]
     assert summary.bundle["id"] == 'ips-p"1'
     assert _sections(summary)["11450-4"] == {"Condition/c\x011"}
+
+
+# ------------------------------------------- the profiles' own rules (IG 2.0.1 pages)
+
+
+def _observation(oid: str, code: str, **extra) -> dict:
+    observation = {
+        "resourceType": "Observation", "id": oid, "status": "final",
+        "subject": {"reference": "Patient/p"},
+        "code": {"coding": [{"system": "http://loinc.org", "code": code}]},
+    }
+    observation.update(extra)
+    return observation
+
+
+@pytest.mark.parametrize("code, why", [
+    ("82810-3", "Observation-pregnancy-status-uv-ips fixes the code to 82810-3"),
+    ("11778-8", "Observation-pregnancy-edd-uv-ips: code in edd-method-uv-ips (required)"),
+    ("11779-6", "edd-method-uv-ips"),
+    ("11780-4", "edd-method-uv-ips"),
+    ("11640-0", "Observation-pregnancy-outcome-uv-ips: code in pregnancies-summary-uv-ips"),
+    ("11612-9", "pregnancies-summary-uv-ips"),
+])
+def test_pregnancy_is_decided_by_the_profiles_code_families(shared_connection, code, why):
+    """Composition-uv-ips `sectionPregnancyHx.entry` names exactly two profiles, and each
+    fixes or binds its LOINC code to a set the IG enumerates.
+
+    None of these observations carries `Observation.category`, which is why the earlier
+    category/11779-6 rule missed the official example's status observation (82810-3).
+    The shipped expansions are the IG's own, so no terminology service is needed.
+    """
+    resources = [
+        {"resourceType": "Patient", "id": "p"},
+        _observation("preg", code, **{"valueCodeableConcept": {"text": "x"}}),
+    ]
+    sections = _sections(_compose_on(shared_connection, resources)[0])
+    assert sections.get("10162-6") == {"Observation/preg"}, (code, why)
+
+
+def test_an_ordinary_observation_is_not_pregnancy(shared_connection):
+    """The rule is the profiles' codes, not "any Observation with no category"."""
+    resources = [
+        {"resourceType": "Patient", "id": "p"},
+        _observation("obs", "8480-6", **{"valueQuantity": {"value": 120, "unit": "mmHg"}}),
+    ]
+    sections = _sections(_compose_on(shared_connection, resources)[0])
+    assert "10162-6" not in sections
+
+
+def test_a_refuted_condition_is_not_a_current_problem(shared_connection):
+    """Condition-uv-ips: verificationStatus is a modifier because "refuted" and
+    "entered-in-error" mark the condition as not valid. General Principles names ignoring
+    it a patient-safety case, so a refuted condition is left out of the Problem List.
+    """
+    def condition(cid: str, verification: str) -> dict:
+        return {
+            "resourceType": "Condition", "id": cid, "subject": {"reference": "Patient/p"},
+            "clinicalStatus": {"coding": [{"code": "active"}]},
+            "verificationStatus": {"coding": [{"code": verification}]},
+            "code": {"text": cid},
+        }
+    resources = [
+        {"resourceType": "Patient", "id": "p"},
+        condition("confirmed", "confirmed"),
+        condition("refuted", "refuted"),
+        condition("erroneous", "entered-in-error"),
+    ]
+    sections = _sections(_compose_on(shared_connection, resources)[0])
+    assert sections["11450-4"] == {"Condition/confirmed"}
+
+
+def test_a_negated_medication_request_is_not_a_medication_entry(shared_connection):
+    """MedicationRequest-uv-ips: doNotPerform is fixed false. A negated order says the
+    patient should NOT take the medication - it must not read as a medication they do.
+    """
+    def request(mid: str, **extra) -> dict:
+        request_ = {
+            "resourceType": "MedicationRequest", "id": mid, "status": "active",
+            "intent": "order", "subject": {"reference": "Patient/p"},
+            "medicationCodeableConcept": {"text": mid},
+        }
+        request_.update(extra)
+        return request_
+    resources = [
+        {"resourceType": "Patient", "id": "p"},
+        request("ordered"),
+        request("negated", doNotPerform=True),
+    ]
+    sections = _sections(_compose_on(shared_connection, resources)[0])
+    assert sections["10160-0"] == {"MedicationRequest/ordered"}
 
 
 def test_load_ips_valuesets_is_idempotent():
