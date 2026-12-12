@@ -23,6 +23,7 @@ import { Worker as NodeWorker } from "worker_threads";
 import { readFileSync, existsSync } from "fs";
 import { fileURLToPath } from "url";
 import path from "path";
+import { CQL_SESSION_SETTINGS_SQL } from "../shared/duckdbSessionPlain.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -164,7 +165,7 @@ async function testDuckDBLoad() {
   section("DuckDB-WASM LOAD test");
 
   const { AsyncDuckDB, VoidLogger } = require("./node_modules/@duckdb/duckdb-wasm/dist/duckdb-node.cjs");
-  const wasmPath = path.join(__dirname, "node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm");
+  const wasmPath = path.join(__dirname, "node_modules/@duckdb/duckdb-wasm/dist/duckdb-base.wasm");
   const wrapperPath = path.join(__dirname, "duckdb-node-worker-wrapper.cjs");
 
   if (!existsSync(wasmPath)) fail(`DuckDB WASM not found at ${wasmPath}`);
@@ -181,8 +182,13 @@ async function testDuckDBLoad() {
   });
 
   const conn = await db.connect();
+  // DuckDB 2.0 rejects the `->` lambda and raises on division by zero.
+  await conn.query(CQL_SESSION_SETTINGS_SQL);
   const version = (await conn.query("SELECT version() AS v")).getChild("v").get(0);
   ok(`DuckDB ${version} initialized`);
+  if (!String(version).startsWith("v2.0.1")) {
+    fail(`expected the DuckDB 2.0.1 core, got ${version}`);
+  }
 
   // Collect DuckDB-WASM runtime exports for ABI check
   const runtimeWasm = readFileSync(wasmPath);
@@ -304,9 +310,12 @@ async function main() {
     process.exit(0);
   } else {
     console.log(`\n${YELLOW}Static validation passed but LOAD failed in Node.js.${RESET}`);
-    console.log(`${YELLOW}Extensions should still work correctly in the browser.${RESET}`);
-    console.log(`${DIM}Use --skip-load to run only static validation without the LOAD timeout.${RESET}`);
-    process.exit(0);
+    console.log(`${YELLOW}LOAD under Node is not supported by duckdb-wasm's Node worker: measured as a${RESET}`);
+    console.log(`${YELLOW}10 s timeout on the 1.5.5 core and "could not be fetched" on the 2.0.1 core.${RESET}`);
+    console.log(`${YELLOW}The browser is the referee for LOAD (the wasm parity Tier B gate).${RESET}`);
+    console.log(`${DIM}Use --skip-load to run only static validation without the LOAD attempt.${RESET}`);
+    // A failure is a failure: this used to exit 0, so "failed" never reached a shell.
+    process.exit(1);
   }
 }
 

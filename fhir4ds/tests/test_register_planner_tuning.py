@@ -67,3 +67,41 @@ def test_parse_time_rejects_date_shaped_strings():
         assert _parse_time(good) is not None, good
     q = '{"value": 1, "unit": "year", "system": "http://unitsofmeasure.org"}'
     assert dateAddQuantity("2014-06", q) == "2015-06"
+
+
+def _setting(con: str, name: str):
+    return str(con.execute(f"SELECT current_setting('{name}')").fetchone()[0]).strip().lower()
+
+
+def test_register_udfs_on_an_already_registered_connection_still_applies_tuning():
+    """``fhir4ds.cql.register_udfs`` returns early when the CQL UDFs already exist.
+
+    That early return used to come BEFORE any tuning, so a connection whose CQL
+    extension was loaded directly (or by an older fhir4ds) never received the 2.x
+    settings that translated CQL relies on (PR #57 review, PR57A-REV-004). The
+    settings are connection-wide, so re-applying them to a connection that already
+    has the UDFs must restore them.
+    """
+    import pytest
+
+    from fhir4ds.cql import register_udfs
+
+    if int(duckdb.__version__.split(".")[0]) < 2:
+        pytest.skip("the 2.x settings do not exist on DuckDB 1.x")
+    con = duckdb.connect(config={"allow_unsigned_extensions": True})
+    try:
+        fhir4ds.register(con)
+        assert _setting(con, "delim_join_as_cte") == "false"
+        assert _setting(con, "error_on_division_by_zero") == "false"
+
+        # A caller puts the connection back to the 2.x defaults.
+        con.execute("SET delim_join_as_cte=true; SET error_on_division_by_zero=true")
+        con.execute("SET lambda_syntax='DEFAULT'")
+
+        register_udfs(con)  # UDFs already registered: takes the early return
+
+        assert _setting(con, "delim_join_as_cte") == "false"
+        assert _setting(con, "error_on_division_by_zero") == "false"
+        assert con.execute("SELECT 0 % 0").fetchone()[0] is None
+    finally:
+        con.close()

@@ -7,8 +7,9 @@
  */
 
 import * as duckdb from "@duckdb/duckdb-wasm";
-import duckdbWorkerUrl from "@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url";
-import duckdbWasmUrl from "@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url";
+import duckdbWorkerUrl from "@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url";
+import duckdbWasmUrl from "@duckdb/duckdb-wasm/dist/duckdb-base.wasm?url";
+import { applyCqlSessionSettings } from "../../shared/duckdbSession";
 
 const logEl = document.getElementById("log")!;
 const log = (msg: string, cls = "info") => {
@@ -77,6 +78,10 @@ async function main() {
       allowUnsignedExtensions: true,
     });
     const conn = await db.connect();
+    // DuckDB 2.0 rejects the `->` lambda and raises on division by zero; CQL
+    // defines x / 0 and x mod 0 as null. One shared module sets both (it also
+    // documents that the setting is connection-wide, i.e. applies to user SQL).
+    await applyCqlSessionSettings(conn);
     const ver = (await conn.query("SELECT version() AS v")).getChild("v")!.get(0);
     log(`DuckDB ${ver} ready`, "ok");
 
