@@ -216,17 +216,19 @@ def run_measure(
                     _write_sql(sql, measure_config, verbose, suffix="_audit")
                     timings["sql_write_ms"] = timings.get("sql_write_ms", 0) + _elapsed_ms(start)
                 except Exception as full_err:
+                    from .error_reporting import format_measure_error
+
+                    full_info = format_measure_error(full_err)
                     if verbose:
                         print(
                             f"  Full audit failed for {measure_config.id} "
-                            f"({type(full_err).__name__}: "
-                            f"{str(full_err)[:200]})"
+                            f"({full_info['error'][:300]})"
                         )
                     else:
                         print(
                             f"  Full audit → population-only for "
                             f"{measure_config.id}: "
-                            f"{type(full_err).__name__}"
+                            f"{full_info['error'][:300]}"
                         )
 
             # Tier 2: Try population-only audit (if full didn't succeed and size ok)
@@ -287,18 +289,20 @@ def run_measure(
                             f"{measure_config.id}"
                         )
                 except Exception as pop_err:
+                    from .error_reporting import format_measure_error
+
+                    pop_info = format_measure_error(pop_err)
                     if verbose:
                         print(
                             f"  Population-only audit failed for "
                             f"{measure_config.id} "
-                            f"({type(pop_err).__name__}: "
-                            f"{str(pop_err)[:200]})"
+                            f"({pop_info['error'][:300]})"
                         )
                     else:
                         print(
                             f"  Audit fallback (non-audit) for "
                             f"{measure_config.id}: "
-                            f"{type(pop_err).__name__}"
+                            f"{pop_info['error'][:300]}"
                         )
 
             if audit_tier is None and len(noaudit_sql) >= _NOAUDIT_POP_THRESHOLD:
