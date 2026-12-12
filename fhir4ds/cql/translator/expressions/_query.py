@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+from collections import Counter
 from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from ...parser.ast_nodes import (
@@ -56,6 +57,7 @@ from ...translator.types import (
     SQLNull,
     SQLQualifiedIdentifier,
     SQLRaw,
+    SQLRecursiveFold,
     SQLSelect,
     SQLStructFieldAccess,
     SQLSubquery,
@@ -343,6 +345,54 @@ _LIST_SORT_ID = "__sid"
 _LIST_PROJ = "__fhir4ds_proj"
 
 
+def _relationship_start_key(node, aliases):
+    """Identify the start of an argument-free fluent call on a relationship row."""
+    if isinstance(node, UnaryExpression) and node.operator == "start of":
+        call = node.operand
+        if (
+            isinstance(call, MethodInvocation) and not call.arguments
+            and isinstance(call.source, Identifier) and call.source.name in aliases
+        ):
+            return call.source.name, call.method
+    return None
+
+
+def _relationship_start_comparison(node, aliases):
+    """Find a comparison that already evaluates both projected bounds."""
+    if not isinstance(node, BinaryExpression) or node.operator not in ("~", "!~"):
+        return None
+    bounds = []
+    for argument in (node.left, node.right):
+        if (
+            not isinstance(argument, FunctionRef) or argument.name.lower() != "date"
+            or len(argument.arguments) != 1
+        ):
+            return None
+        bound = argument.arguments[0]
+        if _relationship_start_key(bound, aliases) is None:
+            return None
+        bounds.append(bound)
+    return bounds
+
+
+def _closed_relationship_lambda(body, parameter):
+    """Check that a lambda body has no table captures or subqueries."""
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(node)
+        elif isinstance(node, (SQLRaw, SQLQualifiedIdentifier, SQLSelect, SQLSubquery, SQLExists)):
+            return False
+        elif isinstance(node, SQLIdentifier) and node.name != parameter:
+            return False
+        elif isinstance(node, SQLLiteral) and node.raw_sql is not None:
+            return False
+        elif isinstance(node, SQLExpression):
+            pending.extend(vars(node).values())
+    return True
+
+
 def _sort_key_of_tuple_projection(select, name):
     """The SQL expression behind tuple element *name* in a ``return { ... }`` projection.
 
@@ -423,7 +473,164 @@ def _sort_key_of_projected_field(sort_expr, field_text, path_arg):
     return None
 
 
-def _listify_tuple_projection(node):
+def _remove_duplicate_sort_fields(tuple_expr, path_arg, reused_sort_keys):
+    """Drop tuple fields already evaluated as sort keys over the projected field."""
+    if (
+        not reused_sort_keys
+        or tuple_expr.name != "json_object"
+        or len(tuple_expr.args) % 2
+        or not isinstance(path_arg, SQLLiteral)
+        or not isinstance(path_arg.value, str)
+    ):
+        return tuple_expr
+    pairs = list(zip(tuple_expr.args[::2], tuple_expr.args[1::2], strict=True))
+    if not all(isinstance(key, SQLLiteral) and isinstance(key.value, str) for key, _ in pairs):
+        return tuple_expr
+    names = {key.value for key, _ in pairs}
+    field = path_arg.value[2:]
+    if not field.isidentifier() or field not in names or len(names) != len(pairs):
+        return tuple_expr
+    args = [
+        entry
+        for key, value in pairs
+        if key.value == field or value not in reused_sort_keys
+        for entry in (key, value)
+    ]
+    return dataclasses.replace(tuple_expr, args=args)
+
+
+def _fold_array_read(node: object, resource: SQLQualifiedIdentifier) -> str | None:
+    """Recognize the standard decoding of a direct resource navigation."""
+    if (
+        not isinstance(node, SQLFunctionCall)
+        or node.name != "from_json"
+        or node.distinct
+        or node.order_by
+        or len(node.args) != 2
+        or node.args[1] != SQLLiteral('["VARCHAR"]')
+    ):
+        return None
+    navigation = node.args[0]
+    if (
+        not isinstance(navigation, SQLFunctionCall)
+        or navigation.name != "fhirpath"
+        or navigation.distinct
+        or navigation.order_by
+        or len(navigation.args) != 2
+        or navigation.args[0] != resource
+    ):
+        return None
+    path = navigation.args[1]
+    if (
+        isinstance(path, SQLLiteral)
+        and path.raw_sql is None
+        and isinstance(path.value, str)
+        and all(part.isascii() and part.isalnum() and part[0].isalpha() for part in path.value.split("."))
+    ):
+        return path.value
+    return None
+
+
+def _project_repeated_fold_reads(select: SQLSelect) -> SQLSelect:
+    """Expose repeated array reads on the fold's existing resource rows."""
+    source = select.from_clause
+    if (
+        select.joins
+        or select.group_by
+        or select.having
+        or select.distinct
+        or select.distinct_on
+        or not isinstance(source, SQLAlias)
+        or not isinstance(source.expr, SQLSubquery)
+    ):
+        return select
+    rows = source.expr.query
+    if (
+        not isinstance(rows, SQLSelect)
+        or not isinstance(rows.from_clause, SQLIdentifier)
+        or rows.columns != [SQLIdentifier("patient_id"), SQLIdentifier("resource")]
+        or rows.joins
+        or rows.group_by
+        or rows.having
+        or rows.order_by
+        or rows.limit is not None
+        or rows.distinct
+        or rows.distinct_on
+    ):
+        return select
+
+    # Nested queries and lambda bodies have their own name resolution.
+    boundaries = (SQLSelect, SQLSubquery, SQLExists, SQLLambda, SQLLambda2)
+    resource = SQLQualifiedIdentifier([source.alias, "resource"])
+    counts = Counter()
+    reads = {}
+    samples = {}
+    pending = [select.columns]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(reversed(node))
+        elif isinstance(node, SQLExpression) and not isinstance(node, boundaries):
+            path = _fold_array_read(node, resource)
+            if path is None:
+                pending.extend(vars(node).values())
+            else:
+                counts[path] += 1
+                reads[id(node)] = path
+                samples.setdefault(path, node)
+    projected = {}
+    for path, count in counts.items():
+        if count < 4:
+            continue
+        read = samples[path]
+        navigation = dataclasses.replace(
+            read.args[0], args=[SQLIdentifier("resource"), read.args[0].args[1]]
+        )
+        projected[path] = SQLAlias(
+            dataclasses.replace(read, args=[navigation, read.args[1]]),
+            f"__fold_input_{len(projected)}",
+        )
+    if not projected:
+        return select
+
+    memo = {}
+
+    def substitute(node: Any) -> Any:
+        if not isinstance(node, (SQLExpression, list, tuple)) or isinstance(node, boundaries):
+            return node
+        key = id(node)
+        if key in memo:
+            return memo[key]
+        replacement = projected.get(reads.get(key))
+        result = node
+        if replacement is not None:
+            result = SQLQualifiedIdentifier([source.alias, replacement.alias])
+        elif isinstance(node, (list, tuple)):
+            children = [substitute(child) for child in node]
+            if any(child is not original for child, original in zip(children, node, strict=True)):
+                result = tuple(children) if isinstance(node, tuple) else children
+        else:
+            for field, child in vars(node).items():
+                rewritten = substitute(child)
+                if rewritten is not child:
+                    if result is node:
+                        result = copy.copy(node)
+                    setattr(result, field, rewritten)
+        memo[key] = result
+        return result
+
+    # Only the FHIRPath array read moves. Its consumers keep their original
+    # conditional scope, including singleton cardinality checks.
+    projected_rows = dataclasses.replace(rows, columns=[*rows.columns, *projected.values()])
+    projected_source = dataclasses.replace(
+        source, expr=dataclasses.replace(source.expr, query=projected_rows)
+    )
+    return dataclasses.replace(
+        select, from_clause=projected_source, columns=substitute(select.columns),
+    )
+
+
+def _listify_tuple_projection(node, *, share_array_reads: bool = True):
     """Turn a SCALAR tuple-field extraction into a LIST projection.
 
     ``(<tuple query>).field`` lowers to
@@ -483,6 +690,7 @@ def _listify_tuple_projection(node):
         # between DuckDB builds (CMS136: two requests with one authored date
         # produced different medication periods on duckdb-wasm).
         field_text = _tuple_field_text(col_expr, path_arg)
+        reused_sort_keys = []
         for index, (sort_expr, direction) in enumerate(sort_items):
             name = f"__s{index}"
             bound_of_field = _sort_key_of_projected_field(sort_expr, field_text, path_arg)
@@ -490,9 +698,11 @@ def _listify_tuple_projection(node):
                 inner_columns.append(SQLAlias(expr=sort_expr, alias=name))
             else:
                 outer_columns.append(SQLAlias(expr=bound_of_field, alias=name))
+                reused_sort_keys.append(sort_expr)
             aggregate_order.append(
                 (SQLQualifiedIdentifier(parts=["t", name]), direction)
             )
+        aliased.expr = _remove_duplicate_sort_fields(col_expr, path_arg, reused_sort_keys)
         from_alias = (
             sel.from_clause.alias if isinstance(sel.from_clause, SQLAlias) else None
         )
@@ -524,6 +734,8 @@ def _listify_tuple_projection(node):
         distinct=sel.distinct,
     )
     if outer_columns:
+        if share_array_reads:
+            new_inner = _project_repeated_fold_reads(new_inner)
         new_inner = SQLSelect(
             columns=[
                 SQLQualifiedIdentifier(parts=[_LIST_PROJ, "v"]),
@@ -640,6 +852,62 @@ def _patient_correlated_where(existing_where, row_alias: str, outer_pid: str):
     if existing_where is None:
         return correlation
     return SQLBinaryOp(operator="AND", left=existing_where, right=correlation)
+
+
+def _fold_marker_swap(node: SQLExpression, context: SQLTranslationContext) -> SQLExpression:
+    """Copy a fold source and replace its retrieve placeholders before rendering.
+
+    Traverse containers and dataclass fields so retrieves inside nested
+    predicates and projections register their markers too.
+    """
+    memo: dict[int, Any] = {}
+
+    def swap(value: Any) -> tuple[Any, bool]:
+        key = id(value)
+        if key in memo:
+            return memo[key], True
+
+        shareable = True
+        if isinstance(value, RetrievePlaceholder):
+            if not hasattr(context, "_fold_marker_placeholders"):
+                context._fold_marker_placeholders = []
+            placeholders = context._fold_marker_placeholders
+            for index, existing in enumerate(placeholders):
+                if existing.key == value.key:
+                    break
+            else:
+                index = len(placeholders)
+                placeholders.append(value)
+            result = SQLIdentifier(name=f"__f4ds_ph_{index}__")
+        elif isinstance(value, (list, tuple)):
+            children = [swap(child) for child in value]
+            result = [child for child, _ in children]
+            if isinstance(value, tuple):
+                result = tuple(result)
+            shareable = all(reusable for _, reusable in children)
+        elif isinstance(value, dict):
+            result = {}
+            for name, child in value.items():
+                rewritten, reusable = swap(child)
+                result[name] = rewritten
+                shareable &= reusable
+        elif dataclasses.is_dataclass(value):
+            # Correlating the fold can modify a SELECT after this pass. Keep
+            # each occurrence of that SELECT and its ancestors independent.
+            shareable = not isinstance(value, SQLSelect)
+            result = copy.copy(value)
+            for name, child in vars(value).items():
+                rewritten, reusable = swap(child)
+                setattr(result, name, rewritten)
+                shareable &= reusable
+        else:
+            return value, True
+
+        if shareable:
+            memo[key] = result
+        return result, shareable
+
+    return swap(node)[0]
 
 
 def _fold_sql(
@@ -2969,25 +3237,28 @@ class QueryMixin:
         ))
 
     def _make_function_cte_lookup(self, cte_name: str, source_alias: str,
-                                   func_name: Optional[str] = None) -> SQLExpression:
-        """Build (SELECT value FROM fn_cte WHERE patient_id AND _row_key = fhirpath_text(resource, 'id'))."""
+                                   func_name: Optional[str] = None,
+                                   *, match_resource: bool = False) -> SQLExpression:
+        """Look up a promoted function output within the current patient."""
+        resource = SQLQualifiedIdentifier(parts=[source_alias, "resource"])
+        key_column = "_resource_key" if match_resource else "_row_key"
+        key = (
+            SQLCast(expression=resource, target_type="VARCHAR")
+            if match_resource
+            else SQLFunctionCall(name="fhirpath_text", args=[resource, SQLLiteral("id")])
+        )
+        comparison = "IS NOT DISTINCT FROM" if match_resource else "="
         where_cond = SQLBinaryOp(
             left=SQLBinaryOp(
                 left=SQLQualifiedIdentifier(parts=["_fv", "patient_id"]),
-                operator="=",
+                operator=comparison,
                 right=SQLQualifiedIdentifier(parts=[source_alias, "patient_id"]),
             ),
             operator="AND",
             right=SQLBinaryOp(
-                left=SQLQualifiedIdentifier(parts=["_fv", "_row_key"]),
-                operator="=",
-                right=SQLFunctionCall(
-                    name="fhirpath_text",
-                    args=[
-                        SQLQualifiedIdentifier(parts=[source_alias, "resource"]),
-                        SQLLiteral(value="id"),
-                    ],
-                ),
+                left=SQLQualifiedIdentifier(parts=["_fv", key_column]),
+                operator=comparison,
+                right=key,
             ),
         )
         lookup = SQLSubquery(query=SQLSelect(
@@ -2997,6 +3268,9 @@ class QueryMixin:
                 alias="_fv",
             ),
             where=where_cond,
+            # Exact duplicates of the same patient and payload produce
+            # the same value, so collapse them at the scalar lookup.
+            distinct=match_resource,
         ))
         # List-valued promoted functions (e.g. encounterDiagnosis()) store a
         # LIST in the CTE value column. Consumers (in_valueset's list guard,
@@ -3043,6 +3317,99 @@ class QueryMixin:
         if _is_list:
             lookup.result_type = "List<Any>"
         return lookup
+
+    def _translate_relationship_condition(self, condition, aliases):
+        if condition is None:
+            return SQLLiteral(True)
+        if not self.context.audit_mode:
+            bound = self._bind_relationship_comparison(condition, aliases)
+            if bound is not None:
+                return bound
+        return self.translate(condition, usage=ExprUsage.BOOLEAN)
+
+    def _bind_relationship_comparison(self, condition, aliases):
+        """Reuse repeated interval starts inside the conjunction that tests them."""
+        if not isinstance(condition, BinaryExpression):
+            return None
+        if condition.operator == "or":
+            left = self._bind_relationship_comparison(condition.left, aliases)
+            right = self._bind_relationship_comparison(condition.right, aliases)
+            if left is None and right is None:
+                return None
+            self._validate_boolean_operand(condition.left, "or")
+            self._validate_boolean_operand(condition.right, "or")
+            return SQLBinaryOp(
+                "OR",
+                left if left is not None else self.translate(condition.left, usage=ExprUsage.BOOLEAN),
+                right if right is not None else self.translate(condition.right, usage=ExprUsage.BOOLEAN),
+            )
+
+        comparison = condition
+        checks = []
+        while isinstance(comparison, BinaryExpression) and comparison.operator == "and":
+            check = comparison.right
+            if (
+                not isinstance(check, BinaryExpression) or check.operator != "during"
+                or _relationship_start_key(check.left, aliases) is None
+                or not isinstance(check.right, Identifier)
+            ):
+                break
+            symbol = self.context.lookup_symbol(check.right.name)
+            if symbol is None or symbol.symbol_type != "parameter":
+                break
+            checks.append(check)
+            comparison = comparison.left
+        if not checks:
+            return None
+
+        prefix = None
+        if isinstance(comparison, BinaryExpression) and comparison.operator == "and":
+            prefix = comparison.left
+            comparison = comparison.right
+        bounds = _relationship_start_comparison(comparison, aliases)
+        if bounds is None:
+            return None
+        by_key = {_relationship_start_key(bound, aliases): bound for bound in bounds}
+        if len(by_key) != len(bounds) or any(
+            _relationship_start_key(check.left, aliases) not in by_key for check in checks
+        ):
+            return None
+
+        parameter = "_relationship_values"
+        positions = {key: i for i, key in enumerate(by_key, start=1)}
+        uses = [*bounds, *(check.left for check in checks)]
+        references = {
+            id(bound): SQLFunctionCall("struct_extract", [
+                SQLIdentifier(parameter),
+                SQLLiteral(positions[_relationship_start_key(bound, aliases)]),
+            ])
+            for bound in uses
+        }
+        suffix = comparison
+        for check in reversed(checks):
+            suffix = BinaryExpression(operator="and", left=suffix, right=check)
+        original = getattr(self, "_relationship_bound_starts", None)
+        self._relationship_bound_starts = references
+        try:
+            body = self.translate(suffix, usage=ExprUsage.BOOLEAN)
+        finally:
+            self._relationship_bound_starts = original
+        if not _closed_relationship_lambda(body, parameter):
+            return None
+
+        row = SQLFunctionCall("row", [
+            self.translate(bound, usage=ExprUsage.SCALAR) for bound in bounds
+        ])
+        binding = SQLFunctionCall("list_extract", [
+            SQLFunctionCall("list_transform", [
+                SQLFunctionCall("list_value", [row]), SQLLambda(parameter, body),
+            ]),
+            SQLLiteral(1),
+        ])
+        if prefix is None:
+            return binding
+        self._validate_boolean_operand(prefix, "and")
+        return SQLBinaryOp("AND", self.translate(prefix, usage=ExprUsage.BOOLEAN), binding)
 
     def _process_let_clauses(self, let_clauses: list, node=None) -> None:
         """Translate let clauses and register them in context.let_variables.
@@ -7755,7 +8122,9 @@ class QueryMixin:
                     old_resource_alias = self.context.resource_alias
                     self.context.resource_alias = wc_alias
                     try:
-                        condition_sql = self.translate(such_that, usage=ExprUsage.BOOLEAN) if such_that else SQLLiteral(value=True)
+                        condition_sql = self._translate_relationship_condition(
+                            such_that, {alias, wc_alias}
+                        )
                     finally:
                         self.context.resource_alias = old_resource_alias
 
@@ -8413,39 +8782,6 @@ class QueryMixin:
             # struct — see _translate_property's _lt_ handling).
             _agg_element_is_json = False
 
-            def _fold_marker_swap(node):
-                """Replace every RetrievePlaceholder below ``node`` with a text marker.
-
-                The fold branches below serialize source expressions to raw SQL strings,
-                which cannot carry unresolved placeholders. The walk is generic (every field
-                of every node below the source): the first version enumerated node types by
-                hand and left a placeholder untouched whenever it sat under one it did not
-                know, such as the ``EXISTS`` of a ``with ... such that`` clause.
-                """
-                if isinstance(node, RetrievePlaceholder):
-                    if not hasattr(self.context, "_fold_marker_placeholders"):
-                        self.context._fold_marker_placeholders = []
-                    reg = self.context._fold_marker_placeholders
-                    for _i, _ph in enumerate(reg):
-                        if _ph.key == node.key:
-                            return SQLIdentifier(name=f"__f4ds_ph_{_i}__")
-                    reg.append(node)
-                    return SQLIdentifier(name=f"__f4ds_ph_{len(reg) - 1}__")
-                if isinstance(node, list):
-                    return [_fold_marker_swap(item) for item in node]
-                if isinstance(node, tuple):
-                    return tuple(_fold_marker_swap(item) for item in node)
-                if isinstance(node, dict):
-                    return {key: _fold_marker_swap(value) for key, value in node.items()}
-                if not dataclasses.is_dataclass(node):
-                    return node
-                # A shallow copy keeps every field (and every clause of a select); only the
-                # children that hold a placeholder are replaced.
-                swapped = copy.copy(node)
-                for field, value in vars(swapped).items():
-                    setattr(swapped, field, _fold_marker_swap(value))
-                return swapped
-
             def _fold_rows_source_table(node):
                 """The FROM text of a rows-shaped fold source, else None (FHIR4-78).
 
@@ -8487,7 +8823,8 @@ class QueryMixin:
                                 _name, ast_expr=SQLQualifiedIdentifier(parts=[_level, _name])
                             )
                         _expr = _fold_marker_swap(
-                            self.translate(_let.expression, usage=ExprUsage.SCALAR)
+                            self.translate(_let.expression, usage=ExprUsage.SCALAR),
+                            self.context,
                         )
                     finally:
                         self.context.pop_scope()
@@ -8746,7 +9083,7 @@ class QueryMixin:
                 # Build cross-join FROM clause for all sources
                 _all_from_parts = []
                 for idx, (_ms_alias, _ms_from) in enumerate(_multi_source_info):
-                    _ms_from = _fold_marker_swap(_ms_from)
+                    _ms_from = _fold_marker_swap(_ms_from, self.context)
                     # A definition source contributes the elements its metadata declares
                     # (FHIR4-86/87): a stored list / value rows are LIST-shaped, so every
                     # ELEMENT joins; only resource rows are a table. Deciding from the SQL
@@ -8902,7 +9239,7 @@ class QueryMixin:
                         if _ms_anchor_type is not None
                         else f"CAST({_start_sql} AS BIGINT)"
                     )
-                result = SQLRaw(
+                result = SQLRecursiveFold(
                     _fold_sql(
                         start_sql=_anchor_sql,
                         items_sql=_items_sql,
@@ -8971,9 +9308,11 @@ class QueryMixin:
                 ) and alias:
                     # ── Single-source fold over typed elements: recursive CTE ──
                     # source_list is the array expression (SQLArray or SQLFunctionCall).
-                    source_list = _fold_marker_swap(source_list)
+                    source_list = _fold_marker_swap(source_list, self.context)
                     from ...translator.ast_helpers import ASTHelpersMixin as _AHM
-                    source_list = _listify_tuple_projection(source_list)
+                    source_list = _listify_tuple_projection(
+                        source_list, share_array_reads=not self.context.audit_mode,
+                    )
                     source_list = _correlate_inlined_aggregate_source(
                         source_list,
                         _AHM._select_has_patient_id.__get__(self, type(self)),
@@ -9106,7 +9445,7 @@ class QueryMixin:
                             f"{_plan_where_suffix})"
                         )
                         _current = [("__cur", _FOLD_CUR_SINGLE)]
-                    result = SQLRaw(
+                    result = SQLRecursiveFold(
                         _fold_sql(
                             start_sql=_start_sql,
                             items_sql=_items_sql,

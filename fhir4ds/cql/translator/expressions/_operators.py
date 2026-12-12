@@ -173,7 +173,9 @@ from ...translator.types import (
     SQLParameterRef,
     SQLQualifiedIdentifier,
     SQLRaw,
+    SQLRecursiveFold,
     SQLSelect,
+    SQLStructFieldAccess,
     SQLSubquery,
     SQLUnaryOp,
     SQLUnion,
@@ -7101,6 +7103,20 @@ class OperatorsMixin:
             # sharing and re-exponentiates (CMS136: 201 -> 327,775 nodes).
             left = self._hoist_list_union_operand(left)
             right = self._hoist_list_union_operand(right)
+            projected_lists = None
+            if isinstance(left, SQLRecursiveFold) or isinstance(right, SQLRecursiveFold):
+                # The fold is opaque to the value-CTE hoister and can depend
+                # on the current row. Bind each input once in the same scope
+                # before the null checks and Distinct macro expand it.
+                alias = "__union_lists"
+                projected_lists = SQLAlias(
+                    expr=SQLSubquery(SQLSelect(columns=[
+                        SQLAlias(left, "lhs"), SQLAlias(right, "rhs"),
+                    ])),
+                    alias=alias,
+                )
+                left = SQLQualifiedIdentifier([alias, "lhs"])
+                right = SQLQualifiedIdentifier([alias, "rhs"])
             left_null = SQLUnaryOp(operator="IS NULL", operand=left, prefix=False)
             right_null = SQLUnaryOp(operator="IS NULL", operand=right, prefix=False)
             result = SQLFunctionCall(
@@ -7114,6 +7130,9 @@ class OperatorsMixin:
                     else_clause=SQLFunctionCall(name="list_concat", args=[left, right]),
                 )],
             )
+            if projected_lists is not None:
+                result = SQLSubquery(SQLSelect(columns=[result], from_clause=projected_lists))
+                result.stores_patient_list = True
             # Mark the define as a single list value so the population wrap
             # does not LIST()-aggregate it into a nested list.
             result.result_type = "List<Any>"
@@ -7781,6 +7800,8 @@ class OperatorsMixin:
         self,
         precision: str,
         bounds: list[SQLExpression | tuple[SQLExpression | None, SQLExpression | None] | None],
+        *,
+        bind_bounds: bool = False,
     ) -> SQLExpression | None:
         required_digits = self._precision_digit_count(precision)
         if required_digits is None:
@@ -7795,7 +7816,9 @@ class OperatorsMixin:
                 bound = item
             if bound is None or isinstance(bound, (SQLNull, SQLLiteral)):
                 continue
-            text = SQLCast(expression=bound, target_type="VARCHAR")
+            bound_text = SQLCast(expression=bound, target_type="VARCHAR")
+            parameter = "_precision_bound"
+            text = SQLIdentifier(parameter) if bind_bounds else bound_text
             without_offset = SQLFunctionCall(
                 name="regexp_replace",
                 args=[text, SQLLiteral(value=r"(Z|[+-]\d{2}:\d{2})$"), SQLLiteral(value="")],
@@ -7818,6 +7841,8 @@ class OperatorsMixin:
                     right=SQLLiteral(value=required_digits),
                 ),
             )
+            if bind_bounds:
+                condition = self._evaluate_overlap_binding(bound_text, parameter, condition)
             if peer is not None and not isinstance(peer, SQLLiteral):
                 condition = SQLBinaryOp(
                     operator="AND",
@@ -7876,6 +7901,8 @@ class OperatorsMixin:
         left_end: SQLExpression,
         right_start: SQLExpression,
         right_end: SQLExpression,
+        *,
+        bind_bounds: bool = False,
     ) -> SQLExpression | None:
         left_low_peer, left_high_peer = self._interval_from_bounds_low_high(left_interval)
         right_low_peer, right_high_peer = self._interval_from_bounds_low_high(right_interval)
@@ -7887,6 +7914,7 @@ class OperatorsMixin:
                 (right_start, right_high_peer or right_end),
                 (right_end, right_low_peer or right_start),
             ],
+            bind_bounds=bind_bounds,
         )
 
     def _temporal_literal_digit_count(self, node: object) -> int | None:
@@ -8172,6 +8200,19 @@ class OperatorsMixin:
             return SQLBinaryOp(operator="AND", left=meets_result, right=extra_sql)
         return meets_result
 
+    @staticmethod
+    def _evaluate_overlap_binding(
+        value: SQLExpression, parameter: str, body: SQLExpression
+    ) -> SQLExpression:
+        """Reuse a scalar value in the expression that needs it."""
+        return SQLFunctionCall(name="list_extract", args=[
+            SQLFunctionCall(name="list_transform", args=[
+                SQLFunctionCall(name="list_value", args=[value]),
+                SQLLambda(parameter, body),
+            ]),
+            SQLLiteral(1),
+        ])
+
     def _translate_overlaps_after_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""
         # Convert bare resource aliases to their primary date intervals
@@ -8216,8 +8257,23 @@ class OperatorsMixin:
             # into definitely-unbounded (CMS133: prevalenceInterval
             # [recordedDate, null) overlaps before surgery excluded patients
             # the reference leaves in).
-            left_end = left_end_raw
-            right_end = right_end_raw
+            # Inlined interval constructors can be large. Bind the bounds
+            # inside the comparison branch, after the precision guard.
+            bind_bounds = (
+                not self.context.audit_mode
+                and isinstance(left, SQLCase)
+                and isinstance(expr.left, (MethodInvocation, FunctionRef))
+            )
+            bounds = (left_start, left_end_raw, right_start, right_end_raw)
+            binding = "_overlap_bounds"
+            fields = ("left_start", "left_end", "right_start", "right_end")
+            if bind_bounds:
+                left_start, left_end, right_start, right_end = (
+                    SQLStructFieldAccess(SQLIdentifier(binding), field) for field in fields
+                )
+            else:
+                left_end = left_end_raw
+                right_end = right_end_raw
             overlap_check = SQLBinaryOp(
                 operator="AND",
                 left=SQLBinaryOp(operator="<=", left=left_start, right=right_end),
@@ -8225,14 +8281,18 @@ class OperatorsMixin:
             )
             ends_after = SQLBinaryOp(operator=">", left=left_end, right=right_end)
             result = SQLBinaryOp(operator="AND", left=overlap_check, right=ends_after)
+            if bind_bounds:
+                row = SQLFunctionCall(
+                    name="struct_pack",
+                    args=[SQLNamedArg(field, value) for field, value in zip(fields, bounds, strict=True)],
+                )
+                result = self._evaluate_overlap_binding(row, binding, result)
             precision_guard = self._temporal_precision_guard_for_intervals(
                 precision,
                 left,
                 interval_expr,
-                left_start,
-                left_end_raw,
-                right_start,
-                right_end_raw,
+                *bounds,
+                bind_bounds=bind_bounds,
             )
             if precision_guard is not None:
                 result = SQLCase(when_clauses=[(precision_guard, SQLNull())], else_clause=result)
@@ -12097,6 +12157,9 @@ class OperatorsMixin:
 
     def _translate_unary_expression(self, expr: UnaryExpression, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL unary expression to SQL."""
+        relationship_bounds = getattr(self, "_relationship_bound_starts", None)
+        if relationship_bounds and id(expr) in relationship_bounds:
+            return relationship_bounds[id(expr)]
         operator = expr.operator.lower() if isinstance(expr.operator, str) else expr.operator
         # FHIR4-105: a reference to a define whose navigation holds at most one element
         # is that navigation.

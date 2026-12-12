@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 import tempfile
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import duckdb
 import pytest
@@ -255,25 +255,26 @@ class TestReactiveEvaluatorUpdate:
         assert ev.last_sync is not None
         assert ev.last_sync >= before
 
-    def test_calls_evaluate_with_only_changed_patient_ids(self):
+    def test_reuses_evaluator_for_changed_patient_batches(self):
         changed_ids = ["pat-1", "pat-2"]
         adapter = self._make_incremental_adapter(changed=changed_ids)
 
-        mock_evaluator_instance = MagicMock()
-        mock_evaluator_instance.evaluate.return_value = {"groups": []}
-
-        with patch("fhir4ds.dqm.MeasureEvaluator") as MockEvaluator:
-            MockEvaluator.return_value = mock_evaluator_instance
+        with patch("fhir4ds.dqm.MeasureEvaluator") as evaluator_class:
+            evaluator = evaluator_class.return_value
+            evaluator.execute_compiled_measure.return_value = {"groups": []}
             ev = ReactiveEvaluator(_make_con(), "CBP", "/dummy/lib.cql", adapter)
-            result = ev.update()
+            assert ev.update() == {"groups": []}
+            changed_ids[:] = ["pat-3"]
+            assert ev.update() == {"groups": []}
 
-        MockEvaluator.assert_called_once()
-        mock_evaluator_instance.evaluate.assert_called_once_with(
-            "CBP", "/dummy/lib.cql",
-            patient_ids=changed_ids,
-            audit_mode="none",
+        evaluator_class.assert_called_once()
+        assert evaluator.compile_measure.call_count == 2
+        evaluator.compile_measure.assert_called_with(
+            "CBP", "/dummy/lib.cql", patient_scope="target_table", audit_mode="none",
         )
-        assert result == {"groups": []}
+        evaluator.execute_compiled_measure.assert_called_with(
+            evaluator.compile_measure.return_value, patient_ids=["pat-3"],
+        )
 
     def test_update_uses_last_sync_as_since_on_second_call(self):
         since_values: list[datetime] = []

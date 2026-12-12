@@ -190,13 +190,29 @@ def _visible_aliases(sel: SQLSelect) -> Set[str]:
     return vis
 
 
-def _walk(node, visible: Set[str], changed: list) -> None:
+def _contains_count_star(node, candidates: dict[int, bool]) -> bool:
+    """Test a shared subtree once, independently of its enclosing aliases."""
+    if node is None or isinstance(node, (str, int, float, bool)):
+        return False
+    key = id(node)
+    if key not in candidates:
+        if isinstance(node, (list, tuple)) or hasattr(node, "__dataclass_fields__"):
+            children = _iter_child_values(node)
+        else:
+            children = (getattr(node, attr, None) for attr in _CHILd_ATTRS)
+        candidates[key] = _is_count_star_subquery(node) or any(
+            _contains_count_star(child, candidates) for child in children
+        )
+    return candidates[key]
+
+
+def _walk(node, visible: Set[str], changed: list, candidates: dict[int, bool]) -> None:
     """Recursively rewrite count subqueries under an enclosing scope."""
-    if node is None or isinstance(node, str):
+    if not _contains_count_star(node, candidates):
         return
     if isinstance(node, (list, tuple)):
         for e in node:
-            _walk(e, visible, changed)
+            _walk(e, visible, changed, candidates)
         return
     if isinstance(node, SQLSelect):
         # Entering a new scope: recompute visible aliases for THIS select
@@ -210,16 +226,16 @@ def _walk(node, visible: Set[str], changed: list) -> None:
                 if _correlate_one(v, vis):
                     changed.append(1)
             elif isinstance(v, (SQLBinaryOp, SQLFunctionCall, SQLCase)):
-                _rewrite_nested(v, vis, changed)
-            _walk(v, vis, changed)
+                _rewrite_nested(v, vis, changed, candidates)
+            _walk(v, vis, changed, candidates)
         for c in node.columns or []:
-            _walk(c, vis, changed)
-        _walk(node.from_clause, vis, changed)
+            _walk(c, vis, changed, candidates)
+        _walk(node.from_clause, vis, changed, candidates)
         for j in node.joins or []:
-            _walk(j, vis, changed)
+            _walk(j, vis, changed, candidates)
         return
     if isinstance(node, SQLSubquery):
-        _walk(node.query, visible, changed)
+        _walk(node.query, visible, changed, candidates)
         return
     if _is_count_star_subquery(node):
         if _correlate_one(node, visible):
@@ -228,26 +244,26 @@ def _walk(node, visible: Set[str], changed: list) -> None:
     # Generic recursion over dataclass fields
     if hasattr(node, "__dataclass_fields__"):
         for f in node.__dataclass_fields__:
-            _walk(getattr(node, f, None), visible, changed)
+            _walk(getattr(node, f, None), visible, changed, candidates)
         return
     for attr in _CHILd_ATTRS:
-        _walk(getattr(node, attr, None), visible, changed)
+        _walk(getattr(node, attr, None), visible, changed, candidates)
 
 
-def _rewrite_nested(expr, visible: Set[str], changed: list) -> None:
+def _rewrite_nested(expr, visible: Set[str], changed: list, candidates: dict[int, bool]) -> None:
     """Rewrite count subqueries nested inside scalar expressions."""
-    if expr is None or isinstance(expr, str):
+    if not _contains_count_star(expr, candidates):
         return
     if isinstance(expr, (list, tuple)):
         for e in expr:
-            _rewrite_nested(e, visible, changed)
+            _rewrite_nested(e, visible, changed, candidates)
         return
     if isinstance(expr, SQLSubquery):
         if _is_count_star_subquery(expr):
             if _correlate_one(expr, visible):
                 changed.append(1)
         else:
-            _rewrite_nested(expr.query, visible, changed)
+            _rewrite_nested(expr.query, visible, changed, candidates)
         return
     if isinstance(expr, SQLSelect):
         return  # handled by _walk scope logic
@@ -258,10 +274,10 @@ def _rewrite_nested(expr, visible: Set[str], changed: list) -> None:
                 if _correlate_one(v, visible):
                     changed.append(1)
             else:
-                _rewrite_nested(v, visible, changed)
+                _rewrite_nested(v, visible, changed, candidates)
         return
     for attr in _CHILd_ATTRS:
-        _rewrite_nested(getattr(expr, attr, None), visible, changed)
+        _rewrite_nested(getattr(expr, attr, None), visible, changed, candidates)
 
 
 from .types import SQLCase  # noqa: E402  (used in _walk isinstance check)
@@ -275,5 +291,8 @@ def correlate_count_subqueries(ast: SQLExpression) -> SQLExpression:
     miscorrelated ``Count`` shipped as a wrong measure result with no signal
     (review REV-010). A failure here is a translator bug and must surface.
     """
-    _walk(ast, set(), [])
+    # Adding a correlation predicate preserves the subquery and its earlier
+    # children. Cache eligibility only, and keep evaluating alias visibility
+    # each time a qualifying subtree is reached.
+    _walk(ast, set(), [], {})
     return ast

@@ -263,6 +263,15 @@ API TRAP: `fhir4ds.dqm.tests.conformance.runner.run_measure()` returns its own
 — that attribute belongs to `fhir4ds.dqm`'s `MeasureResult`. Probes must use
 `.results`.
 
+### Prepared incremental evaluation
+
+Reactive updates keep one `MeasureEvaluator` per adapter/connection and use
+`patient_scope="target_table"`, so a new list of changed patients can reuse the
+SQL and its prepared plan. Each update still resolves the artifacts through
+`compile_measure()` so edited measure or library content can invalidate the
+cached compilation. Advance the synchronization timestamp only after
+successful execution.
+
 ## MeasureReport completeness — populations, and per-group score (v0.0.29 D4)
 
 Three defects the v0.0.29 QA sweep found, all in the report/monitor surface. The

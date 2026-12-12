@@ -317,6 +317,28 @@
 
 ## Known Fragile Areas
 
+- **Repeated ordered lookups over an intersection preserve resource rows.**
+  Keep the patient and complete resource as the lookup key, the caller's
+  original rank ordering, and a left join for an empty scalar lookup.
+  Only move lookup predicates whose SQL expression and alias scopes are known.
+
+- **Count correlation caches candidate presence.** A shared SQL subtree can
+  occur in more than one scope. Keep alias visibility and correlation
+  decisions in the scoped walk.
+
+- **Retrieve properties are grouped across profile variants.** Keep authored
+  key order for emission and fallback terminology paths. A profile-specific
+  code path takes precedence over its group's fallback.
+
+- **Shared ValueSet filters are local to one SQL statement.** Only matching
+  top-level conjuncts on the same resource base can move to one materialized
+  relation. The comparator, terminology path, and URL form the match key.
+  Preserve each retrieve's other filters and keep OR branches in place.
+
+- **Included-library parse trees are read-only during translation.** Qualifying
+  a local code in a function copies the affected nodes. The translated include
+  cache must distinguish aliases whenever qualification changes the tree.
+
 - **`distinct` over a list PARAMETER reads the parameter's value (WP-32, 2026-11-29)**:
   `_translate_distinct_expression` (`expressions/_lists.py`) takes its CTE path (`FROM
   "<name>" AS _dq`) only for a DEFINE (`name in context.definition_meta`). A parameter is
@@ -10423,6 +10445,39 @@ every emitted grade and never presents an alias as emitted). When the emitted
 vocabulary changes upstream, update `MATCH_GRADE_RANK` and the doc together;
 the test fails otherwise.
 
+### Patient cohort filters on shared retrieves
+
+A shared resource-type CTE can apply the explicit cohort before terminology
+evaluation when the main and included libraries use Patient-context
+retrieves. Mixed contexts and related-context retrieves keep the original
+scan scope. Keep subjectless resources available and leave direct reference
+lookups on the original source. Recheck both fixture suites when expanding
+this eligibility.
+
+### Forward definition shapes in population SQL
+
+First and Last preserve the selected query element's physical column,
+including the implicit return of a retrieved resource. Promoted function
+bodies need the CQL definition AST index before retrieve lowering. Preserve
+authored lowering order. Dependency-order lowering changed CMS136 results
+even after a metadata pass. The conformance runner's preliminary pass
+collects definition metadata without building or rewriting retrieve SQL.
+
+### Single-pass CTE rendering and lateral candidate keys
+
+Materialization analysis and SQL emission share one rendering of each
+CTE body. The lateral pass caches candidate identity only during
+collection in one SELECT. Keep scope validation and the SQL equality
+check used by substitution, since nested scopes and shared AST nodes
+can be rewritten between passes.
+
+### CTE reachability for explicit projections
+
+Prune after definition and output validation, before final SQL property and
+lateral passes. Follow transitive SQL references including identifiers carried
+in raw fragments. Audit output and unresolved aggregate-fold markers keep
+the complete CTE list because they can add dependencies during emission.
+
 ## Ingestion parity — one reference grammar, one patient (v0.0.29 D6)
 
 `_extract_patient_ref` and `FileSystemSource._raw_fhir_patient_ref_sql` implement the same
@@ -10614,7 +10669,6 @@ delegated to a FHIRPath predicate, and pins both languages' answers so the
 FHIRPath change has one place to land. When FHIRPath aligns with CQL, edit the
 FHIRPath half of that file and leave the CQL half alone.
 
-
 ## CQL Artifact Distribution (FHIR4-139) — doctrine
 
 FDD: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_ARTIFACT_DISTRIBUTION.md`.
@@ -10687,3 +10741,67 @@ translator seam, and reports terminology readiness. fhir4ds is NOT a registry.
   THREE (both `ELMExample` and `module-example` declare the stale
   `FHIRHelpers|2.0.0`, and `module-example` also reaches a QICore ModelInfo owned by
   another package). Reporting three is correct; do not tune the walker to the doc.
+
+### Population relationship bindings and requested definitions
+
+- A relationship predicate may share interval starts in the conjunction that
+  already evaluates both starts. Keep the binding inside that predicate and
+  leave surrounding alternatives in place. Use a positional row for DuckDB
+  lambda bindings, and keep table captures and subqueries out of the lambda
+  body. CMS156 exposed binding and scope errors on DuckDB 1.5.6 when the
+  binding covered the entire branch.
+- For explicit population outputs, run early reachability after translating
+  and validating the definitions. Include tracked references, included CTEs,
+  generated lets and their owners, and function-promotion prerequisites.
+  Audit, all-column, name-collision, and unresolved aggregate-fold paths retain
+  the existing wrapping boundary. The CMS1017 regression exercises forward
+  references and the independent risk-variable definitions.
+
+### Repeated array reads in sorted fold inputs
+
+Project repeated direct FHIRPath array decoding in the fold's existing
+resource-row query, before fold SQL is serialized. Keep singleton cardinality
+checks and other consumers inside their original conditions. The projection
+applies to plain row sources with a simple literal path and the existing
+interval sort projection. Nested queries and lambda bodies keep their own
+scope. CMS136 exercises the nine medication folds, and
+`test_sorted_tuple_fold_projection.py` pins both reached and skipped
+singleton errors.
+
+### Singleton cardinality for list values
+
+The list-value lowering emits one cardinality comparison for overflow and
+uses `LIST_EXTRACT(list, 1)` for the ordinary result. DuckDB returns NULL
+for null or empty lists and preserves the element type. The error stays
+inside the original expression's conditions. Query-produced row sets keep
+their separate patient-correlated path.
+
+### Derived alias repair eligibility
+
+Only scan a derived SELECT's scope for replacements when its alias appears
+on a potentially precomputed column. Include interval `_start` and `_end`
+references. Cache structural candidates for one repair pass, and keep
+shadowing and the actual rewrite in the existing scope-aware walker.
+
+### Alias discovery over shared SQL expressions
+
+The retrieve optimizer's initial map uses the last declaration of each
+alias in traversal order. Reverse that order for discovery so the first
+binding found is definitive and shared AST nodes can be visited once.
+The subsequent SELECT-level mappings still handle local visibility.
+
+### Sharing expression copies during fold marker substitution
+
+The fold marker pass still walks every kind of SQL node and preserves marker
+registration order. Scope the copy cache to one input tree. Share copied
+subtrees that contain no SELECT, and copy each SELECT occurrence along with
+its ancestors because patient correlation can edit one occurrence later.
+The copied tree must preserve all clauses and leave the input tree intact.
+
+### Shared scalar trees in lateral scope traversal
+
+The lateral deduplication walk records subtrees in which it found no nested
+query scope. Keep this cache local to one CTE and record absence during the
+same walk that visits nested SELECTs. Use the established alias visibility
+and visit order for every subtree that can contain a scope. The later
+scope-repair pass can modify the tree, so start fresh for the next CTE.

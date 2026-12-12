@@ -98,6 +98,7 @@ from ..translator.types import (
 from ..translator.queries import SQLQueryBuilder, CTEReference
 from ..translator.cql_version import DEFAULT_CQL_VERSION, validate_cql_version
 from ..translator.context import (
+    CQL_PATIENT_CONTEXT,
     MeasurementPeriod,
     RowShape as _ContextRowShape,
     SQLTranslationContext as ContextSQLTranslationContext,
@@ -534,24 +535,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         return cte.name
 
-    def translate_library(self, library: Library) -> Dict[str, SQLExpression]:
-        """
-        Translate an entire CQL library to SQL.
-
-        This method uses the three-phase retrieve optimization:
-        1. Translate definitions with retrieve placeholders
-        2. Build retrieve CTEs with precomputed columns
-        3. Resolve placeholders in definition ASTs
-
-        Args:
-            library: The parsed CQL library AST.
-
-        Returns:
-            Dictionary mapping definition names to their SQL expressions.
-
-        Raises:
-            TranslationError: If translation fails for any definition.
-        """
+    def _prepare_library_translation(self, library: Library) -> None:
+        """Register declarations and initialize named-definition lowering."""
         # Reset context for new library
         self._context.clear()
 
@@ -609,6 +594,33 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         for stmt in library.statements:
             if isinstance(stmt, Definition) and not isinstance(stmt, FunctionDefinition):
                 self._context.expression_definitions[stmt.name] = getattr(stmt, 'expression', stmt)
+
+    def prepare_population_metadata(self, library: Library) -> None:
+        """Populate definition metadata without optimizing disposable SQL."""
+        self._prepare_library_translation(library)
+        run_optimization_phases(library, self._context, self, metadata_only=True)
+        from .type_map import TypeMapBuilder
+        TypeMapBuilder(self._context).attach()
+
+    def translate_library(self, library: Library) -> Dict[str, SQLExpression]:
+        """
+        Translate an entire CQL library to SQL.
+
+        This method uses the three-phase retrieve optimization:
+        1. Translate definitions with retrieve placeholders
+        2. Build retrieve CTEs with precomputed columns
+        3. Resolve placeholders in definition ASTs
+
+        Args:
+            library: The parsed CQL library AST.
+
+        Returns:
+            Dictionary mapping definition names to their SQL expressions.
+
+        Raises:
+            TranslationError: If translation fails for any definition.
+        """
+        self._prepare_library_translation(library)
 
         # Use three-phase optimization to translate and resolve placeholders
         resolved_asts, phase1_result, phase2_result, opt_stats = run_optimization_phases(
@@ -1057,6 +1069,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if isinstance(stmt, Definition) and not isinstance(stmt, FunctionDefinition):
                 self._context.expression_definitions[stmt.name] = getattr(stmt, 'expression', stmt)
 
+        # Promoted function bodies can navigate tuples from named query
+        # definitions before retrieve optimization populates the AST index.
+        self._context._definition_cql_asts = self._context.expression_definitions.copy()
+        self._check_definition_cycles(library)
+
         # Function promotion pre-scan
         self._scan_for_promoted_definitions(library)
         self._scan_for_promoted_functions(library)
@@ -1214,6 +1231,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         _retrieve_names.update(
             name for name in self._included_retrieve_ctes
         )
+        shared_retrieve_bases: set[str] = set()
         if _retrieve_names:
             from .cte_builder import (
                 build_resource_type_base_cte,
@@ -1231,6 +1249,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 _by_type.setdefault(_t, []).append(_i)
             _shared_types = {t for t, idxs in _by_type.items() if len(idxs) >= 2}
             if _shared_types:
+                restrict_retrieves = self._patient_only_retrieves and (
+                    patient_ids is not None or patient_scope == "target_table"
+                )
                 # Collision guard (second-opinion risk 5): a definition CTE
                 # legitimately named e.g. "Encounter" would collide with the
                 # _rt_ prefix only if a library defined exactly "_rt_X" —
@@ -1261,9 +1282,12 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                             columns=_cdef.columns,
                         )
                 for _t in sorted(_shared_types):
+                    shared_retrieve_bases.add(f"_rt_{_t}")
                     _base_defs.append(CTEDefinition(
                         name=f'"_rt_{_t}"',
-                        query=build_resource_type_base_cte(_t),
+                        query=build_resource_type_base_cte(
+                            _t, restrict_to_patients=restrict_retrieves
+                        ),
                         materialized=True,
                     ))
                     seen_cte_names.add(f'"_rt_{_t}"')
@@ -1363,6 +1387,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Included-library and retrieve-backed sources are already emitted before
         # main definitions, so their promoted function CTEs must be available to
         # the first main definition that references them.
+        if (
+            output_columns is not None
+            and not self._context.audit_mode
+            and not getattr(self._context, "_fold_marker_placeholders", None)
+        ):
+            ordered_names = self._needed_population_definitions(
+                ordered_names, resolved_asts, cte_defs, output_definition_names
+            )
         _emit_ready_function_promotion_ctes()
 
         for name in ordered_names:
@@ -1441,6 +1473,18 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         # Assemble the complete SQL using AST - call to_sql() only here at final assembly
         fragment = SQLFragment(main_query=final_select_ast, ctes=cte_defs)
+        if (
+            output_columns is not None
+            and not self._context.audit_mode
+            and not getattr(self._context, "_fold_marker_placeholders", None)
+        ):
+            # Fold markers name dependencies only after SQL serialization.
+            fragment.prune_unreferenced_ctes()
+        if shared_retrieve_bases:
+            from .cte_builder import share_retrieve_valueset_filters
+            fragment.ctes = share_retrieve_valueset_filters(
+                fragment.ctes, _retrieve_names, shared_retrieve_bases
+            )
         # A few high-level constructs synthesize FHIRPath calls after retrieve
         # optimization has resolved placeholders. Run the property-column pass
         # over the final AST as a last chance to reuse precomputed retrieve
@@ -1468,6 +1512,20 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             fragment.main_query = optimize_property_access(
                 fragment.main_query, self._context.column_registry
             )
+        if not self._context.audit_mode:
+            from .ordered_lookups import rank_repeated_lookups, share_ordered_let_lookups
+
+            if output_columns is not None and not getattr(self._context, "_fold_marker_placeholders", None):
+                share_ordered_let_lookups(
+                    fragment,
+                    {
+                        f'"{name}"'
+                        for group in self._context._let_variable_ctes.values()
+                        for name in group
+                    },
+                    {name.casefold() for name in _retrieve_names},
+                )
+            fragment.ctes = rank_repeated_lookups(fragment.ctes)
         import os
 
         if os.environ.get("FHIR4DS_CQL_LATERAL_DEDUP", "1") != "0":
@@ -1478,7 +1536,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Gated for A/B validation; defaults ON once validated.
         if os.environ.get("FHIR4DS_CQL_PROMOTION_JOINS", "0") == "1":
             fragment.rewrite_promotion_lookups_as_joins()
-        sql_text = self._substitute_fold_placeholders(fragment.to_sql())
+        sql_text = self._substitute_fold_placeholders(fragment.to_sql(
+            retrieve_names=_retrieve_names if not self._context.audit_mode else None,
+        ))
         if self._context.column_registry:
             sql_text = optimize_rendered_property_access(
                 sql_text, self._context.column_registry
@@ -1680,6 +1740,61 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         )
         fragment = SQLFragment(main_query=final, ctes=[cte])
         return self._substitute_fold_placeholders(fragment.to_sql())
+
+    def _needed_population_definitions(
+        self,
+        ordered_names: list[str],
+        resolved_asts: dict[str, SQLExpression],
+        cte_defs: list[CTEDefinition],
+        output_definitions: list[str],
+    ) -> list[str]:
+        """Find requested CTE dependencies after translation, before wrapping definitions."""
+        let_ctes = self._context._let_variable_ctes
+        function_ctes = self._context._function_promotion_ctes
+        auxiliary = []
+        for owner, group in let_ctes.items():
+            for name, query in group.items():
+                # Let CTEs are emitted with their owning definition.
+                auxiliary.append(CTEDefinition(
+                    name=f'"{name}"',
+                    query=SQLArray(elements=[query, SQLIdentifier(owner, quoted=True)]),
+                ))
+        for key, group in function_ctes.items():
+            dependencies = self._context._function_cte_deps.get(key, ())
+            refs = [SQLIdentifier(name, quoted=True) for name in (key[1], *dependencies)]
+            auxiliary.extend(
+                CTEDefinition(name=f'"{name}"', query=SQLArray(elements=[query, *refs]))
+                for name, query in group.items()
+            )
+
+        local_names = {f'"{name}"'.lower() for name in ordered_names}
+        if len(local_names) != len(ordered_names) or any(
+            cte.name.lower() in local_names for cte in (*cte_defs, *auxiliary)
+        ):
+            # Preserve name allocation when local definitions share a spelling.
+            return ordered_names
+
+        definitions = {}
+        for name in ordered_names:
+            meta = self._context.definition_meta.get(name)
+            keys = (meta.tracked_refs or {}) if meta is not None else ()
+            refs = [
+                SQLIdentifier(key[0] if isinstance(key, tuple) else key, quoted=True)
+                for key in keys
+            ]
+            definitions[name] = CTEDefinition(
+                name=f'"{name}"',
+                query=SQLArray(elements=[resolved_asts[name], *refs]),
+            )
+        # Use the same reachability walk as final pruning, including identifiers
+        # embedded in raw SQL. The synthetic graph is never rendered.
+        dependencies = SQLFragment(
+            main_query=SQLSelect(columns=[SQLIdentifier(name, quoted=True) for name in output_definitions]),
+            ctes=[*cte_defs, *auxiliary, *definitions.values()],
+        )
+        dependencies.prune_unreferenced_ctes()
+        reachable = {id(cte) for cte in dependencies.ctes}
+        return [name for name in ordered_names if id(definitions[name]) in reachable]
 
     def _has_unresolved_refs(self, expr: "SQLExpression") -> bool:
         """Check if AST has obvious unresolved references (single-letter identifiers).
@@ -2857,9 +2972,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         expr_translator = ExpressionTranslator(context)
         return expr_translator.translate(expr)
 
-    def _check_definition_cycles(self, library) -> None:
-        """Raise ``TranslationError`` when a definition references itself through other
-        definitions, naming the path (``"A" → "B" → "A"``).
+    def _check_definition_cycles(self, library: Library) -> None:
+        """Reject a definition cycle and report the dependency path.
 
         An edge is an ``Identifier`` that names a definition of this library. A query
         alias shadows a definition of the same name inside its query (``({1}) X return X``
@@ -3835,6 +3949,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     alias="_row_key",
                 ),
                 SQLAlias(expr=result_sql, alias="value"),
+                SQLAlias(
+                    expr=SQLCast(
+                        expression=SQLQualifiedIdentifier(parts=[synthetic_alias, "resource"]),
+                        target_type="VARCHAR",
+                    ),
+                    alias="_resource_key",
+                ),
             ],
             from_clause=SQLAlias(
                 expr=SQLIdentifier(name=source_cte_name, quoted=True),
@@ -4252,6 +4373,29 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     "access_level": stmt.access_level,
                 })
 
+    def _has_patient_only_retrieves(self, library: Library) -> bool:
+        """Check whether shared retrieve scans may be restricted to the cohort."""
+        default_context = library.context.name if library.context else None
+        if any(
+            isinstance(stmt, Definition)
+            and (stmt.context or default_context) != CQL_PATIENT_CONTEXT
+            for stmt in library.statements
+        ):
+            # An unfiltered definition can consume a Patient define across patients.
+            return False
+
+        safe = True
+
+        def visit(node):
+            nonlocal safe
+            if isinstance(node, Retrieve) and (
+                node.navigation_path is not None or default_context != CQL_PATIENT_CONTEXT
+            ):
+                safe = False
+
+        self._walk_ast(library, visit)
+        return safe
+
     def _setup_context(self, library: Library) -> None:
         """
         Initialize translation context from library declarations.
@@ -4259,6 +4403,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         Args:
             library: The parsed CQL library.
         """
+        self._patient_only_retrieves = self._has_patient_only_retrieves(library)
         # STRICT PROFILE MODE: every context this translator creates (main
         # library and included libraries) inherits the flag; the retrieve
         # builder reads it to decide whether a profile-qualified retrieve

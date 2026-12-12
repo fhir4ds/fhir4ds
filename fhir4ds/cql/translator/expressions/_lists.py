@@ -1319,7 +1319,9 @@ class ListsMixin:
 
         # If the pre-scan built a function CTE for this source/function pair,
         # use it before the fluent SQL inliner expands the full body.
-        if self.context.promoted_functions:
+        if self.context.promoted_functions and (
+            not expr.arguments or isinstance(expr.source, Identifier)
+        ):
             _promoted = self._try_promoted_function_lookup(method, expr.source)
             if _promoted is not None:
                 return _promoted
@@ -1423,10 +1425,23 @@ class ListsMixin:
         if not self.context.promoted_functions:
             return None
 
-        # Source must be a simple identifier (the query alias)
-        if not isinstance(source_ast, Identifier):
+        bound_row = isinstance(source_ast, ParameterPlaceholder)
+        if bound_row:
+            # Inlining substitutes a passed resource with its SQL expression.
+            # A direct row column still carries the same lookup key as its
+            # query alias. Computed values and projected elements do not.
+            source = source_ast.sql_expr
+            if (
+                not isinstance(source, SQLQualifiedIdentifier)
+                or len(source.parts) != 2
+                or source.parts[1] != "resource"
+            ):
+                return None
+            alias_name = source.parts[0]
+        elif isinstance(source_ast, Identifier):
+            alias_name = source_ast.name
+        else:
             return None
-        alias_name = source_ast.name
 
         # Let-bound and lambda variables are NOT table-backed rows — they
         # have no patient_id/resource columns, so a correlated CTE lookup
@@ -1444,7 +1459,14 @@ class ListsMixin:
         sym = self.context.lookup_symbol(alias_name)
         if sym is None:
             return None
-
+        if bound_row and (
+            sym.symbol_type != "alias"
+            or sym.table_alias != alias_name
+            or not sym.cte_name
+            or sym.is_value_projection
+            or sym.patient_row_alias
+        ):
+            return None
 
         # Get the CQL definition name from the symbol's cte_name or table_alias
         cql_def_name = sym.cte_name or sym.table_alias
@@ -1460,6 +1482,20 @@ class ListsMixin:
         key = (func_name, cql_def_name)
         if key not in self.context._promoted_cte_keys:
             return None
+        if bound_row:
+            # Promotion keys have no overload or library identity. Keep
+            # normal resolution for ambiguous or included fluent calls.
+            overloads = self.context._function_overloads.get(func_name, ())
+            inliner = self.context.function_inliner
+            if (
+                self.context.audit_mode
+                or getattr(self.context, "_current_inlining_library", None) is not None
+                or len(overloads) != 1
+                or not overloads[0].is_fluent
+                or inliner is None
+                or any(name.endswith(f".{func_name}") for name in inliner._functions)
+            ):
+                return None
 
         from ...translator.cte_manager import generate_function_cte_name
         fn_cte_name = generate_function_cte_name(func_name, cql_def_name)
@@ -1468,7 +1504,9 @@ class ListsMixin:
         # SQL alias (sym.table_alias='_fns'); emitting the CQL alias produces
         # invalid SQL (CMS156 `Order.patient_id`).
         source_alias = getattr(sym, "table_alias", None) or alias_name
-        return self._make_function_cte_lookup(fn_cte_name, source_alias, func_name=func_name)
+        return self._make_function_cte_lookup(
+            fn_cte_name, source_alias, func_name=func_name, match_resource=bound_row
+        )
 
     def _translate_alias_ref(self, ref: AliasRef, boolean_context: bool = False) -> SQLExpression:
         """Translate an alias reference to SQL."""
@@ -3450,34 +3488,20 @@ class ListsMixin:
         0 elements -> null, 1 element -> the element, >1 -> run-time error.
         See CQL-19 HISTORIAN QA-002.
         """
+        # LIST_EXTRACT returns NULL for null or empty lists and preserves the
+        # element type. Only the overflow branch needs a cardinality check.
         length_expr = SQLFunctionCall(name="array_length", args=[source, SQLLiteral(value=1)])
         return SQLCase(
             when_clauses=[
                 (
-                    SQLUnaryOp(operator="IS NULL", operand=source, prefix=False),
-                    SQLNull(),
-                ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=0),
+                    SQLBinaryOp(operator=">", left=length_expr, right=SQLLiteral(value=1)),
+                    SQLFunctionCall(
+                        name="error",
+                        args=[SQLLiteral("SingletonFrom: Expected a list with at most one element")],
                     ),
-                    SQLNull(),
                 ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=1),
-                    ),
-                    SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=1)]),
-                )
             ],
-            else_clause=SQLFunctionCall(
-                name="error",
-                args=[SQLLiteral("SingletonFrom: Expected a list with at most one element")],
-            ),
+            else_clause=SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=1)]),
         )
 
     def _apply_singleton_from(self, source: SQLExpression) -> SQLExpression:
@@ -3584,39 +3608,7 @@ class ListsMixin:
                 )
             return self._apply_singleton_from(promoted)
 
-        # For array/list expressions, use cardinality check with array_length.
-        # CQL §20.30: singleton from raises a runtime error if >1 elements.
-        # Keep the valid singleton path type-preserving by extracting directly
-        # instead of routing every value through the VARCHAR-returning public UDF.
-        length_expr = SQLFunctionCall(name="array_length", args=[source, SQLLiteral(value=1)])
-        return SQLCase(
-            when_clauses=[
-                (
-                    SQLUnaryOp(operator="IS NULL", operand=source, prefix=False),
-                    SQLNull(),
-                ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=0),
-                    ),
-                    SQLNull(),
-                ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=1),
-                    ),
-                    SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=1)]),
-                )
-            ],
-            else_clause=SQLFunctionCall(
-                name="error",
-                args=[SQLLiteral("SingletonFrom: Expected a list with at most one element")],
-            ),
-        )
+        return self._apply_singleton_from_list_value(source)
 
     def _translate_singleton_expression(self, node: SingletonExpression, boolean_context: bool = False) -> SQLExpression:
         """Get single element: list_extract(arr, 1) or scalar subquery with LIMIT 1.

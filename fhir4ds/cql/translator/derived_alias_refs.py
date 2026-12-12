@@ -196,11 +196,43 @@ def _reverse_column_ref(alias: str, col: str, reverse_cols: Dict[str, str]) -> O
     return None
 
 
+def _candidate_aliases(
+    value: object,
+    columns: set[str],
+    memo: dict[int, tuple[object, frozenset[str]]],
+) -> frozenset[str]:
+    """Find qualifiers that may need repair, without resolving their scopes."""
+    if isinstance(value, SQLQualifiedIdentifier):
+        if len(value.parts) == 2 and value.parts[1] in columns:
+            return frozenset((value.parts[0],))
+        return frozenset()
+    if not isinstance(value, (list, tuple, SQLExpression)):
+        return frozenset()
+    key = id(value)
+    if key not in memo:
+        children = value if isinstance(value, (list, tuple)) else vars(value).values()
+        aliases = frozenset().union(
+            *(_candidate_aliases(child, columns, memo) for child in children)
+        )
+        # Keep the keyed object alive during repair. Replacements can only
+        # remove candidates: every rebuilt qualifier points to "resource".
+        memo[key] = (value, aliases)
+    return memo[key][1]
+
+
 def fix_derived_alias_column_refs(ast: SQLExpression, registry) -> SQLExpression:
     """Top-level entry: fix all derived-table alias column references."""
     if ast is None:
         return ast
     reverse_cols = _build_reverse_column_map(registry)
+    if not reverse_cols:
+        return ast
+    candidate_columns = set(reverse_cols)
+    candidate_columns.update(
+        f"{column}{suffix}" for column in reverse_cols for suffix in ("_start", "_end")
+    )
+    candidate_columns.difference_update(_EXPOSED_COLS)
+    refs: dict[int, tuple[object, frozenset[str]]] = {}
 
     stack = [ast]
     seen = set()
@@ -215,7 +247,8 @@ def fix_derived_alias_column_refs(ast: SQLExpression, registry) -> SQLExpression
                 # Rewrite this select's scope (columns/where/order/having and
                 # nested scopes that do not rebind the alias). The root's
                 # own FROM alias stays rewritable.
-                _rewrite_scope(node, alias, reverse_cols, set(), is_root=True)
+                if alias in _candidate_aliases(node, candidate_columns, refs):
+                    _rewrite_scope(node, alias, reverse_cols, set(), is_root=True)
             # continue walking to find nested derived selects
         if hasattr(node, "__dict__"):
             for value in vars(node).values():

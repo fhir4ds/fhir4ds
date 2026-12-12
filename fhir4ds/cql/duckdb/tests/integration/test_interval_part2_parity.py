@@ -5,6 +5,8 @@ from __future__ import annotations
 import duckdb
 import json
 
+import pytest
+
 from fhir4ds.cql.duckdb import register
 from fhir4ds.cql.duckdb.extension import _register_python_supplements
 from fhir4ds.cql.parser import parse_cql, parse_expression
@@ -1423,6 +1425,54 @@ def test_cql_interval_equivalent_is_two_valued_for_open_null_bounds_rev004() -> 
                 )
         finally:
             con.close()
+
+
+def test_local_overlap_binding_preserves_conditional_evaluation_and_boundaries():
+    cql = """library LocalOverlap version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+
+define function Period(Safe Boolean):
+  if Safe then Interval[@2025-04-02, @2025-04-09]
+  else Interval[Message(@2025-04-02, true, 'Overlap', 'Error', 'evaluated endpoint'), @2025-04-09]
+
+define A: if Patient.active = true then
+  Period(Patient.active = true) overlaps after day of Interval[@2025-04-01, @2025-04-05]
+  else false
+define B: { Period(true) overlaps after day of Interval[@2025-04, @2025-04-05] }
+define C: { Period(true) overlaps after day of Interval[@2025-04-01, null) }
+define D: { Period(true) overlaps after day of Interval[@2025-04-01, @2025-04-02) }
+"""
+    columns = {name: name for name in "ABCD"}
+    sql = CQLToSQLTranslator().translate_library_to_population_sql(
+        parse_cql(cql), output_columns=columns
+    )
+    assert "lambda _overlap_bounds:" in sql
+    assert "lambda _precision_bound:" in sql
+
+    for connection_factory in (_cpp_connection, _python_only_connection):
+        with connection_factory() as con:
+            con.execute(
+                "CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON, patient_ref VARCHAR)"
+            )
+            con.executemany(
+                "INSERT INTO resources VALUES (?, 'Patient', ?::JSON, ?)",
+                [
+                    (patient, json.dumps({"resourceType": "Patient", "id": patient, "active": active}), patient)
+                    for patient, active in (("yes", True), ("no", False))
+                ],
+            )
+            assert sorted(con.execute(sql).fetchall()) == [
+                ("no", False, [None], [None], [False]),
+                ("yes", True, [None], [None], [False]),
+            ]
+
+            unguarded = cql.replace("if Patient.active = true then", "if true then", 1)
+            unguarded_sql = CQLToSQLTranslator().translate_library_to_population_sql(
+                parse_cql(unguarded), output_columns=columns
+            )
+            with pytest.raises(duckdb.InvalidInputException, match="evaluated endpoint"):
+                con.execute(unguarded_sql).fetchall()
 
 
 class TestExternalReviewB5IntervalSemantics:
