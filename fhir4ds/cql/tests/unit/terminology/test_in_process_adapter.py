@@ -1086,3 +1086,41 @@ def test_expand_intensional_fallback_feeds_the_cumulative_counter(
     assert other.expand("http://example.org/ValueSet/Foo") == []
     assert other.swallowed_failure_count == 1
     assert other._consecutive_failures == 1
+
+
+@pytest.mark.parametrize("helper_available", [True, False])
+def test_amux115_in_process_fhir_vs_refusal_is_specific(monkeypatch, helper_available):
+    """Both expand branches name the implicit fhir_vs URL, not a stored-URL lookup."""
+    from fhir4ds.cql.terminology.errors import TerminologyCapabilityError
+    from fhir4ds.cql.terminology.in_process_adapter import InProcessTerminologyEndpoint
+
+    if helper_available:
+        _install_medterm4ds_stub(monkeypatch)
+        import medterm4ds.apps.fhir_api as fhir_api_mod
+
+        fhir_api_mod.expand_url_pattern = MagicMock(
+            side_effect=ValueError("Unknown concept '999999999999'")
+        )
+    else:
+        engine = _install_medterm4ds_stub(monkeypatch)
+        monkeypatch.delitem(sys.modules, "medterm4ds.apps.fhir_api")
+        monkeypatch.delitem(sys.modules, "medterm4ds.apps")
+        engine.terminology.expand_url = MagicMock(
+            side_effect=ValueError("Unknown concept '999999999999'")
+        )
+
+    adapter = InProcessTerminologyEndpoint()
+    with pytest.raises(TerminologyCapabilityError) as exc:
+        adapter.expand("http://snomed.info/sct/999999999999?fhir_vs=isa")
+    msg = str(exc.value)
+    assert "implicit fhir_vs" in msg
+    assert "999999999999" in msg
+    assert "has no registry of stored ValueSets" not in msg
+    assert adapter._consecutive_failures == 0
+
+
+def test_amux115_in_process_stored_url_refusal_names_the_registry():
+    from fhir4ds.cql.terminology.in_process_adapter import _build_expand_capability_error
+
+    err = _build_expand_capability_error("http://cts.nlm.nih.gov/fhir/ValueSet/1.2.3", ValueError("x"))
+    assert "has no registry of stored ValueSets" in str(err)

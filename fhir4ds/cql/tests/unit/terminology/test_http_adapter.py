@@ -224,6 +224,38 @@ def test_expand_refused_by_backend_raises_actionable_typed_error():
     assert failures == 0
 
 
+def test_expand_fhir_vs_url_passes_through_and_refusal_message_is_specific():
+    """AMUX-115 (b): fhir_vs implicit URLs pass through verbatim and refusal names fhir_vs."""
+    url = "http://snomed.info/sct/404684003?fhir_vs=isa"
+    records: list[tuple[str, str, dict]] = []
+    ok_response = _MockResponse(
+        _expand_payload(
+            [{"system": "http://snomed.info/sct", "code": "404684003", "display": "Clinical finding"}]
+        )
+    )
+    adapter = HTTPTerminologyEndpoint("http://localhost:8001/fhir", timeout_seconds=5.0)
+    with patch.object(adapter, "_client", return_value=_MockClient(ok_response, records)):
+        refs = adapter.expand(url)
+    assert len(refs) == 1 and refs[0].code == "404684003"
+    assert records[0][2]["url"] == url
+
+    err_payload = {
+        "resourceType": "OperationOutcome",
+        "issue": [{"severity": "error", "diagnostics": "Unknown SNOMED concept '999999999999'"}],
+    }
+    err_response = _MockResponse(err_payload, status_code=400)
+    with patch.object(adapter, "_client", return_value=_MockClient(err_response, [])):
+        with pytest.raises(TerminologyCapabilityError) as excinfo:
+            adapter.expand("http://snomed.info/sct/999999999999?fhir_vs=isa")
+
+    msg = str(excinfo.value)
+    assert "HTTP 400" in msg
+    assert "Unknown SNOMED concept" in msg
+    assert "implicit fhir_vs" in msg
+    # Must NOT misleadingly claim the caller passed a stored canonical URL.
+    assert "has no registry of stored ValueSets" not in msg
+
+
 def test_expand_normalizes_snomed_module_url():
     """INV-5 regression: SNOMED module URLs reduce to base."""
     payload = _expand_payload(

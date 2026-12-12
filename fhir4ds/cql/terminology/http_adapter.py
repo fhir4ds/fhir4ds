@@ -474,7 +474,7 @@ class HTTPTerminologyEndpoint:
 
         Short-circuits to ``[]`` when the circuit breaker is open.
         """
-        from .endpoint import require_str_arg
+        from .endpoint import is_fhir_vs_url, require_str_arg
 
         require_str_arg(valueset_url, "valueset_url")  # QA-D8H-002
         now = time.monotonic()
@@ -510,6 +510,15 @@ class HTTPTerminologyEndpoint:
                 # unexplained 400 into silently-empty membership — a message
                 # naming the cause is what makes that degradation diagnosable.
                 if response.status_code in (400, 422):
+                    if is_fhir_vs_url(valueset_url):
+                        raise TerminologyCapabilityError(
+                            f"endpoint refused implicit fhir_vs ValueSet expansion "
+                            f"for {valueset_url!r} (HTTP {response.status_code})"
+                            f"{self._diagnostics_suffix(response)}. "
+                            "Check the code system, concept code, and fhir_vs "
+                            "qualifier supported by this backend, or POST a "
+                            "ValueSet body via expand_intensional()."
+                        )
                     raise TerminologyCapabilityError(
                         f"endpoint refused ValueSet expansion for "
                         f"{valueset_url!r} (HTTP {response.status_code})"
