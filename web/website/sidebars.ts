@@ -123,6 +123,11 @@ const sidebars: SidebarsConfig = {
         },
         {
           type: 'doc',
+          id: 'integrations/cms-bcda',
+          label: 'CMS BCDA',
+        },
+        {
+          type: 'doc',
           id: 'integrations/wasm-engine',
           label: 'WASM Engine',
         },
