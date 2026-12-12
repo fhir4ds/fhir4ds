@@ -1818,6 +1818,15 @@ through precomputed retrieve columns - do not "fix" them.
 **Sections do not nest and the composer never nests them.** A section with no entries is
 omitted when optional and carries `emptyReason: unavailable` when required (ips-comp-1).
 
+**The real-engine check is a REPLAY, and four things are easy to get wrong in it**
+(`operations/tests/test_wasm_parity_ips_summary.py`; use `wasm_real`, which skips without a
+browser and fails in CI). (1) `RealWasmEngine.job()` installs NO macros unless you call
+`use_reference(...)`: without it `CQLListContainsEq` is "missing" and it looks like a product
+gap. (2) `prepare()` creates the `ips_summary` schema; a replay that skips that statement fails
+on the first assignment. (3) A browser job takes text, not parameters: inline bound values as
+literals on the desktop side. (4) A result's rows are `{column: [typeof, text]}`. In a worktree
+set `FHIR4DS_WASM_NODE_MODULES` to a checkout that ran `npm install`, and run it uncapped.
+
 **The official fixtures are the referee, with one trap.** `IPS-examples-Bundle-with-immunization`
 has a Patient whose `id` differs from the `urn:uuid` every other resource cites. Stripped to
 loose resources, the loader attributes the Patient under one key and its data under another, so

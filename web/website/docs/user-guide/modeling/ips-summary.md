@@ -199,6 +199,8 @@ current problem, an allergy or a medication, and never removes a resource with n
 
 
 
+## Scope and limitations
+
 * **Extraction, not validation.** A document can extract cleanly and still violate the
   profiles. Producing or validating a conformant IPS document (narrative `text`, section
   ordering, the required profiles) is a separate gate, and a green extraction must not be
@@ -215,3 +217,18 @@ current problem, an allergy or a medication, and never removes a resource with n
   plus one synthesised document that covers what they omit (`MedicationRequest`,
   `DiagnosticReport`, a nested subsection, a "no known" entry). If a real sender uses a
   shape none of those produce, that is a bug worth reporting against the library.
+
+## Calling it over HTTP
+
+The serve layer exposes the IG's own operation. It is a read that happens to be a POST, so it needs no write key, and it persists nothing:
+
+```bash
+curl -X POST https://your-server/Patient/p1/$summary
+curl -X POST 'https://your-server/Patient/p1/$summary?periodStart=2020-01-01'
+```
+
+The response is the document Bundle. Parameters may also be sent as a FHIR `Parameters` resource in the body: `periodStart`, `periodEnd`, `language` and `title`. An unknown patient is a `404` `OperationOutcome`; a malformed parameter is a `400`.
+
+## It runs in the browser too
+
+Everything above is CQL and SQL, so it behaves the same on desktop and on duckdb-wasm. That is checked against the real engine, not assumed: a gate in CI boots headless Chromium with the shipped wasm bundles, replays the composer's statements and all 22 views for every official example document, and requires the browser's document to be identical to the desktop's.
