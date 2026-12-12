@@ -45,6 +45,7 @@ __all__ = [
     "excluded_members",
     "extract_codes_from_valueset_resource",
     "iter_expansion_codes",
+    "is_locally_enumerable_exclude_filter",
 ]
 
 

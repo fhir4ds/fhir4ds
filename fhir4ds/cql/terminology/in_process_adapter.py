@@ -545,15 +545,6 @@ class InProcessTerminologyEndpoint:
                 # loudly). Capability refusals are not faults: they do NOT
                 # count toward the circuit breaker.
                 raise _build_expand_capability_error(valueset_url, e) from e
-                raise TerminologyCapabilityError(
-                    f"in-process medterm4ds refused ValueSet expansion "
-                    f"for {valueset_url!r}: {e}. The medterm4ds engine "
-                    "resolves only SNOMED CT fhir_vs implicit URLs — it "
-                    "has no registry of stored ValueSets by canonical "
-                    "URL. Load the ValueSet locally, POST its definition "
-                    "via expand_intensional(), or point the endpoint at "
-                    "a full terminology server."
-                ) from e
             except Exception as e:  # pragma: no cover - medterm4ds drift guard
                 _logger.warning(
                     "in_process expand failed for %s: %s", valueset_url, e

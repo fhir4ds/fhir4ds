@@ -64,6 +64,10 @@ def _is_intensional_valueset(data: dict[str, Any]) -> bool:
                 needs_server = True
                 continue
             filters = entry.get("filter")
+            if not isinstance(filters, list):
+                # A malformed filter list is the enumerator's TypeError to
+                # report (recorded in valueset_index_errors), not a crash here.
+                filters = []
             if filters:
                 if clause_key == "include":
                     needs_server = True
@@ -125,6 +129,10 @@ class DependencyResolver:
         # refuses canonical url= expansion (AMUX-115). Presence means the local
         # enumeration is empty or a strict SUBSET of the true membership.
         self._intensional_valuesets: dict[str, tuple[Path, dict[str, Any]]] = {}
+        # Local files that carry neither ``expansion`` nor ``compose``: a bare
+        # metadata stub whose (empty) code list is not an answer, so an
+        # endpoint is still consulted for them (AMUX-115).
+        self._unexpanded_stub_urls: set[str] = set()
         self._codesystems: Dict[str, ResolvedCodeSystem] = {}
         # ValueSet URLs that failed to index (malformed/unenumerable files).
         # Populated instead of aborting the corpus; surface it in diagnostics.
@@ -229,6 +237,7 @@ class DependencyResolver:
         # authoritative expansion, which would re-expand an authoritative set).
         self._valuesets.pop(url, None)
         self._intensional_valuesets.pop(url, None)
+        self._unexpanded_stub_urls.discard(url)
         self.valueset_index_errors.pop(url, None)
         needs_server = _is_intensional_valueset(data)
 
@@ -269,6 +278,8 @@ class DependencyResolver:
         )
         if needs_server:
             self._intensional_valuesets[url] = (file_path, data)
+        elif not codes and "expansion" not in data and not isinstance(data.get("compose"), dict):
+            self._unexpanded_stub_urls.add(url)
 
     def _index_codesystem(self, file_path: Path, data: Dict) -> None:
         """Index a FHIR CodeSystem resource."""
@@ -463,8 +474,11 @@ class DependencyResolver:
 
         vs = self._valuesets.get(url)
         intensional_entry = self._intensional_valuesets.get(url)
-        # The local file is NOT authoritative when a rule was left unenumerated.
-        is_unexpanded_local = intensional_entry is not None
+        # The local file is NOT authoritative when a rule was left unenumerated,
+        # or when it is only a metadata stub with nothing to enumerate.
+        is_unexpanded_local = (
+            intensional_entry is not None or url in self._unexpanded_stub_urls
+        )
 
         # Authoritative local hit: complete codes or an explicit expansion block.
         if vs is not None and not is_unexpanded_local:
@@ -472,6 +486,11 @@ class DependencyResolver:
 
         if self._terminology_endpoint is None:
             return vs
+
+        # When the endpoint cannot answer, degrade to the pre-existing contract
+        # (``None`` + WARNING) if the caller supplied the definition of record;
+        # a local file that was shadowed by ``value_set=`` is not a fallback.
+        degraded = None if value_set is not None else vs
 
         # An explicit ``value_set=`` body is the caller's definition of record;
         # otherwise use the indexed local body. Metadata (version/name/source)
@@ -513,15 +532,15 @@ class DependencyResolver:
                     url,
                     intensional_err,
                 )
-                return vs
+                return degraded
         except Exception as e:  # INV-8: transient -> degrade to None + WARNING.
             _logger.warning(
                 "terminology endpoint expand failed for %s: %s", url, e
             )
-            return vs
+            return degraded
 
         if not codes:
-            return vs
+            return degraded
 
 
         return ResolvedValueSet(

@@ -596,7 +596,11 @@ def test_amux115_review_metadata_and_source_follow_the_serving_body(
         )
     )
     resolver = DependencyResolver(paths=[tmp_path], terminology_endpoint=endpoint)
+    calls_before = len(endpoint.expand_calls)
     vs = resolver.resolve_valueset("http://example.org/ValueSet/Stub")
+    assert len(endpoint.expand_calls) == calls_before + 1
+    assert vs.provenance == "terminology_endpoint"
+    assert [c["code"] for c in vs.codes] == ["1"]
     assert (vs.version, vs.name, vs.source_path) == ("3.0.0", "Stub", stub)
 
 
@@ -618,3 +622,114 @@ def test_amux115_review_explicit_body_wins_over_a_different_local_file(
     vs = resolver.resolve_valueset(url, value_set=explicit)
     assert endpoint.intensional_calls == [explicit]
     assert (vs.version, vs.source_path) == ("9.9.9", None)
+
+
+def test_amux115_review_bare_stub_without_endpoint_keeps_local_behaviour(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "Stub.json").write_text(
+        json.dumps({"resourceType": "ValueSet", "url": "http://example.org/Stub", "status": "active"})
+    )
+    vs = DependencyResolver(paths=[tmp_path]).resolve_valueset("http://example.org/Stub")
+    assert vs is not None and vs.provenance == "local_file" and vs.codes == []
+
+
+def test_amux115_review_malformed_filter_does_not_abort_indexing(tmp_path: Path) -> None:
+    from fhir4ds.cql.valueset_codes import is_locally_enumerable_exclude_filter
+
+    assert "is_locally_enumerable_exclude_filter" in __import__(
+        "fhir4ds.cql.valueset_codes", fromlist=["__all__"]
+    ).__all__
+    url = "http://example.org/ValueSet/BadFilter"
+    (tmp_path / "BadFilter.json").write_text(
+        json.dumps(
+            {
+                "resourceType": "ValueSet",
+                "url": url,
+                "status": "active",
+                "compose": {
+                    "include": [{"system": "s", "concept": [{"code": "1"}]}],
+                    "exclude": [{"system": "s", "filter": 42}],
+                },
+            }
+        )
+    )
+    (tmp_path / "BadFilter2.json").write_text(
+        json.dumps(
+            {
+                "resourceType": "ValueSet",
+                "url": "http://example.org/ValueSet/BadFilter2",
+                "status": "active",
+                "compose": {"include": [{"system": "s", "filter": True}]},
+            }
+        )
+    )
+    endpoint = _StubEndpoint(expand_result=[CodeRef("s", "9", None)])
+    resolver = DependencyResolver(paths=[tmp_path], terminology_endpoint=endpoint)
+    # The malformed file is recorded, not a crash; it has no local entry, so the
+    # pre-existing behaviour for an unindexed URL applies (endpoint lookup).
+    assert url in resolver.valueset_index_errors
+    assert url not in resolver._unexpanded_stub_urls
+    assert [c["code"] for c in resolver.resolve_valueset(url).codes] == ["9"]
+    assert endpoint.expand_calls == [url]
+
+
+@pytest.mark.parametrize(
+    ("intensional_exception", "intensional_result"),
+    [(RuntimeError("timeout"), None), (None, [])],
+)
+def test_amux115_review_explicit_body_failure_does_not_fall_back_to_local_file(
+    tmp_path: Path, intensional_exception, intensional_result
+) -> None:
+    from fhir4ds.cql.terminology.errors import TerminologyCapabilityError
+
+    url = "http://example.org/ValueSet/Shadowed"
+    (tmp_path / "Shadowed.json").write_text(json.dumps(_intensional_body(url)))
+    endpoint = _StubEndpoint(
+        expand_exception=TerminologyCapabilityError("HTTP 400"),
+        intensional_exception=intensional_exception,
+        intensional_result=intensional_result,
+    )
+    resolver = DependencyResolver(paths=[tmp_path], terminology_endpoint=endpoint)
+    vs = resolver.resolve_valueset(url, value_set=_intensional_body(url))
+    assert vs is None
+
+
+def test_amux115_review_local_intensional_empty_expansion_degrades_to_local(
+    tmp_path: Path,
+) -> None:
+    from fhir4ds.cql.terminology.errors import TerminologyCapabilityError
+
+    url = "http://example.org/ValueSet/EmptyIntensional"
+    (tmp_path / "E.json").write_text(json.dumps(_intensional_body(url)))
+    endpoint = _StubEndpoint(
+        expand_exception=TerminologyCapabilityError("HTTP 400"), intensional_result=[]
+    )
+    resolver = DependencyResolver(paths=[tmp_path], terminology_endpoint=endpoint)
+    vs = resolver.resolve_valueset(url)
+    assert vs is not None and vs.provenance == "local_file" and vs.codes == []
+
+
+def test_amux115_review_fhir_vs_with_body_escalates_without_intensional_call(
+    tmp_path: Path,
+) -> None:
+    from fhir4ds.cql.terminology.errors import TerminologyCapabilityError
+
+    endpoint = _StubEndpoint(
+        expand_exception=TerminologyCapabilityError("HTTP 400"),
+        intensional_result=[CodeRef("s", "1", None)],
+    )
+    resolver = DependencyResolver(paths=[tmp_path], terminology_endpoint=endpoint)
+    with pytest.raises(TerminologyCapabilityError):
+        resolver.resolve_valueset(
+            "http://snomed.info/sct/999999999999?fhir_vs=isa", value_set=_intensional_body("x")
+        )
+    assert endpoint.intensional_calls == []
+
+
+def test_amux115_review_expand_transient_with_explicit_body_returns_none(
+    tmp_path: Path,
+) -> None:
+    endpoint = _StubEndpoint(expand_exception=RuntimeError("timeout"))
+    resolver = DependencyResolver(paths=[tmp_path], terminology_endpoint=endpoint)
+    assert resolver.resolve_valueset("http://example.org/ValueSet/T", value_set=_intensional_body("http://example.org/ValueSet/T")) is None
