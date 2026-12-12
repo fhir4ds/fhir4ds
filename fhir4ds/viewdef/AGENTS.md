@@ -1755,7 +1755,10 @@ conformant document. The views stay lenient (a real document that nests still ex
 reports `NESTED_SECTION`. Any composer must emit flat sections.
 
 **A required section with no entries SHALL carry an emptyReason** (invariant `ips-comp-1`,
-Empty Sections & Missing Data): that finding is an ERROR. The IG's codes for it are `unavailable`
+Empty Sections & Missing Data): that finding is an ERROR. Not every finding is: the
+IG slices `Composition.section` OPEN on `code` and each section's `entry` OPEN as well (Design
+Conventions), so an unrecognised or absent section code and an entry of an unlisted type are
+CONFORMANT and are reported as warnings. I had those three as errors. The IG's codes for it are `unavailable`
 or `not-asked`; `unkw` is not what the guidance names. To state absence explicitly, a resource
 coded SNOMED `1287211007` "No information available" is the IG's recommendation.
 
