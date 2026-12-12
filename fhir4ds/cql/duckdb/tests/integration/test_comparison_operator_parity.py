@@ -795,6 +795,47 @@ define QuantityEqualIncompatibleUnchanged: 1 'm' = 1 'g'
         cpp.close()
 
 
+@pytest.mark.parametrize(
+    "con_factory",
+    [
+        pytest.param(_cpp_connection, id="native"),
+        pytest.param(_python_only_connection, id="forced_python"),
+        pytest.param(_no_python_connection, id="no_python"),
+    ],
+)
+def test_conditional_quantity_arithmetic_compares_without_repeating_operand(con_factory):
+    cql = """library ConditionalQuantity version '1.0.0'
+using FHIR version '4.0.1'
+parameter Flag Boolean
+parameter Raw String
+context Patient
+define Ordered: (if Flag then (1 'm' / 2 '1') else null) > 40 'cm'
+define Reversed: 40 'cm' < (if Flag then (1 'm' / 2 '1') else null)
+define Incompatible: (if Flag then (1 'g' * 2 '1') else null) > 100 'cm'
+define ZeroDivisor: (if Flag then (1 'g' / 0 '1') else null) > 1 'g'
+define Mixed: (if Flag then (1 'g' * 2 '1') else Raw) = 4 'g'
+"""
+    translated = translate_cql(cql)
+    names = ["Ordered", "Reversed", "Incompatible", "ZeroDivisor", "Mixed"]
+    sql = [translated[name].to_sql() for name in names]
+    assert sql[0].count("quantityDivide(") == sql[1].count("quantityDivide(") == 1
+    assert sql[2].count("quantityMultiply(") == sql[3].count("quantityDivide(") == 1
+    assert "starts_with" in sql[4]
+
+    select = "SELECT " + ", ".join(sql)
+    with con_factory() as con:
+        for flag, expected in [
+            (True, (True, True, None, None, False)),
+            (False, (None, None, None, None, True)),
+        ]:
+            if con_factory == _no_python_connection:
+                con.execute("SET VARIABLE flag = ?", [flag])
+                con.execute("SET VARIABLE raw = '4'")
+            else:
+                con.execute("SELECT setvariable('flag', ?), setvariable('raw', '4')", [str(flag)])
+            assert con.execute(select).fetchone() == expected
+
+
 def test_cql_duration_quantity_compare_exact_rational_parity() -> None:
     """Duration-quantity comparisons must be exact, not context-rounded.
 

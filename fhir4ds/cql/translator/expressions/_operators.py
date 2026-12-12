@@ -1136,6 +1136,19 @@ def _ensure_parse_quantity(expr: SQLExpression) -> SQLExpression:
     return SQLFunctionCall(name="parse_quantity", args=[expr])
 
 
+def _only_returns_quantity_json_or_null(expr: SQLExpression | None) -> bool:
+    """Recognize arithmetic UDF results and CASEs that only return those results or NULL."""
+    if expr is None or isinstance(expr, SQLNull):
+        return True
+    if isinstance(expr, SQLFunctionCall):
+        return expr.name in {"quantityMultiply", "quantityDivide"}
+    if isinstance(expr, SQLCase):
+        return _only_returns_quantity_json_or_null(expr.else_clause) and all(
+            _only_returns_quantity_json_or_null(value) for _, value in expr.when_clauses
+        )
+    return False
+
+
 def _quantity_operand_for_arithmetic(expr: SQLExpression, is_quantity: bool) -> SQLExpression:
     """Return a Quantity JSON expression, converting scalar numeric operands to unit '1'."""
     if is_quantity:
@@ -11444,14 +11457,25 @@ class OperatorsMixin:
                     right_qty_val = self._extract_quantity_numeric_value(right) if isinstance(right, SQLFunctionCall) and right.name == "parse_quantity" else None
                     left_qty_val = self._extract_quantity_numeric_value(left) if isinstance(left, SQLFunctionCall) and left.name == "parse_quantity" else None
                     dynamic_side = None
-                    if right_qty_val is not None and left_qty_val is None:
+                    # The numeric fallback cannot match an arithmetic result
+                    # that is always a Quantity object or NULL. Avoid emitting
+                    # the same operand in the object check and fallback.
+                    if (
+                        right_qty_val is not None
+                        and left_qty_val is None
+                        and not _only_returns_quantity_json_or_null(left)
+                    ):
                         dynamic_side = left
                         fallback = SQLBinaryOp(
                             operator=sql_op,
                             left=self._quantity_numeric_projection(left),
                             right=right_qty_val,
                         )
-                    elif left_qty_val is not None and right_qty_val is None:
+                    elif (
+                        left_qty_val is not None
+                        and right_qty_val is None
+                        and not _only_returns_quantity_json_or_null(right)
+                    ):
                         dynamic_side = right
                         fallback = SQLBinaryOp(
                             operator=sql_op,
