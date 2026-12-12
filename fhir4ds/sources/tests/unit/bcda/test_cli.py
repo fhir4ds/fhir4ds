@@ -168,6 +168,27 @@ def test_sync_uses_the_public_connection_so_the_native_engines_load(tmp_path):
     assert opened == [(None, {})], "the connection came from fhir4ds.create_connection()"
 
 
+@pytest.mark.parametrize("bad_type", ["", ",,", "   ", "Patient,,Coverage", "Patient, bad type"])
+def test_sync_rejects_malformed_type_flag_with_exit_2(monkeypatch, capsys, bad_type):
+    """Malformed --type values fail locally with exit 2 and never send a request to CMS."""
+    with BCDAStubServer() as server:
+        _stub_environment(monkeypatch, server.base)
+        code = main(["bcda", "sync", "--type", bad_type])
+        assert code == 2
+        assert server.state.token_requests == 0
+    err = capsys.readouterr().err
+    assert "CONFIGURATION ERROR" in err
+    assert "Traceback" not in err
+
+
+def test_sync_trims_valid_comma_separated_types(monkeypatch):
+    with BCDAStubServer() as server:
+        _stub_environment(monkeypatch, server.base)
+        code = main(["bcda", "sync", "--type", "Patient, Coverage", "--on-partial-error", "warn"])
+        assert code == 0
+        assert server.state.last_start_query["_type"] == ["Patient,Coverage"]
+
+
 def _args(tmp_path):
     import argparse
 
