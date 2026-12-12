@@ -42,6 +42,10 @@ interface Props {
   onAddResource: (resource: Record<string, unknown>) => void;
   /** Edit mode: replace dataset row at index instead of appending. */
   onReplaceResource?: (index: number, resource: Record<string, unknown>) => void;
+  /** Edit mode for a SERVER-backed resource (`prefill.serverBacked`):
+   *  commit replaces that resource where it lives on disk. Falls back to
+   *  onAddResource when absent. */
+  onReplaceServerResource?: (resource: Record<string, unknown>) => void;
   /**
    * S25: EXPLICIT-commit mode (connected mode saves to disk). When true,
    * the 2s auto-commit does NOT fire onAddResource/onReplaceResource —
@@ -55,6 +59,9 @@ interface Props {
     nonce: number;
     /** Dataset row index this edit REPLACES (edit mode). */
     sourceIndex?: number;
+    /** An existing SERVER resource (roster drill-in): a commit replaces it
+     *  on disk rather than adding a copy beside it. */
+    serverBacked?: boolean;
   } | null;
   /** §3.2 per-patient `+` context: subject-class references default to
    *  Patient/<id>. Consumed on schema fetch; user-changeable. */
@@ -66,6 +73,7 @@ interface Props {
 export function ResourceBuilderPane({
   onAddResource,
   onReplaceResource,
+  onReplaceServerResource,
   explicitCommitOnly = false,
   prefill,
   context,
@@ -260,7 +268,13 @@ export function ResourceBuilderPane({
 
   const addToDataset = () => {
     if (!draft || !validation?.ok || !staleOk) return;
-    onAddResource(draft);
+    // A server-backed row is an existing workspace resource: commit as a
+    // replacement, not as a new resource beside it.
+    if (prefill?.serverBacked && onReplaceServerResource) {
+      onReplaceServerResource(draft);
+    } else {
+      onAddResource(draft);
+    }
     setForm(emptyForm(resourceType));
     setRawText("");
     setValidation(null);

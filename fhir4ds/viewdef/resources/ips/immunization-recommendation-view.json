@@ -1,0 +1,55 @@
+{
+  "name": "ips_immunization_recommendation_view",
+  "status": "active",
+  "description": "ImmunizationRecommendation entries in the Plan of Care section.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'ImmunizationRecommendation')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "status",
+              "path": "resource.recommendation.forecastStatus.coding.code.first()"
+            },
+            {
+              "name": "date",
+              "path": "resource.date"
+            },
+            {
+              "name": "vaccine_code",
+              "path": "resource.recommendation.vaccineCode.coding.code.first()"
+            },
+            {
+              "name": "vaccine_display",
+              "path": "resource.recommendation.vaccineCode.coding.display.first()"
+            },
+            {
+              "name": "dose_number",
+              "path": "resource.recommendation.doseNumberPositiveInt"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

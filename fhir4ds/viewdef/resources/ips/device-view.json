@@ -1,0 +1,55 @@
+{
+  "name": "ips_device_view",
+  "status": "active",
+  "description": "DeviceUseStatement entries: the device a patient uses or has implanted.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'DeviceUseStatement')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "device_reference",
+              "path": "resource.device.reference"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "timing_date",
+              "path": "resource.timing.ofType(dateTime)"
+            },
+            {
+              "name": "timing_start",
+              "path": "resource.timing.ofType(Period).start"
+            },
+            {
+              "name": "subject_reference",
+              "path": "resource.subject.reference"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

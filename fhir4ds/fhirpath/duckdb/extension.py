@@ -82,6 +82,10 @@ def _bundled_extension_filename() -> str | None:
     patch = int(m.group(3)) if m.group(3) else None
     if key == (1, 5) and patch == 6:
         return "fhirpath.duckdb156_extension"
+    # The 2.0 line is patch-locked the same way: a v2.0.0 binary is
+    # refused by a 2.0.1 client.
+    if key == (2, 0) and patch == 1:
+        return "fhirpath.duckdb201_extension"
     return {
         (1, 5): "fhirpath.duckdb_extension",
         (2, 0): "fhirpath.duckdb2_extension",

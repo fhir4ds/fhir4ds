@@ -1,0 +1,64 @@
+{
+  "name": "ips_care_plan_view",
+  "status": "active",
+  "description": "CarePlan entries in the Plan of Care section.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'CarePlan')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "intent",
+              "path": "resource.intent"
+            },
+            {
+              "name": "title",
+              "path": "resource.title"
+            },
+            {
+              "name": "description",
+              "path": "resource.description"
+            },
+            {
+              "name": "period_start",
+              "path": "resource.period.start"
+            },
+            {
+              "name": "period_end",
+              "path": "resource.period.end"
+            },
+            {
+              "name": "activity_reference",
+              "path": "resource.activity.detail.scheduled.ofType(dateTime)",
+              "collection": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

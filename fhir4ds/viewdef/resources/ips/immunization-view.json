@@ -1,0 +1,67 @@
+{
+  "name": "ips_immunization_view",
+  "status": "active",
+  "description": "Immunization entries: vaccine, occurrence, status and lot.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'Immunization')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "vaccine_code",
+              "path": "resource.vaccineCode.coding.code.first()"
+            },
+            {
+              "name": "vaccine_system",
+              "path": "resource.vaccineCode.coding.system.first()"
+            },
+            {
+              "name": "vaccine_display",
+              "path": "resource.vaccineCode.coding.display.first()"
+            },
+            {
+              "name": "vaccine_text",
+              "path": "resource.vaccineCode.text"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "occurrence_date",
+              "path": "resource.occurrence.ofType(dateTime)"
+            },
+            {
+              "name": "lot_number",
+              "path": "resource.lotNumber"
+            },
+            {
+              "name": "dose_number",
+              "path": "resource.protocolApplied.doseNumberPositiveInt"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

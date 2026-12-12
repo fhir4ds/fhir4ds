@@ -11,9 +11,14 @@
  * Keyboard: the buttons are real buttons (Tab, Enter and Space work); the group also answers Home/End
  * (first/last page) and ArrowLeft/ArrowRight (previous/next) while focus is inside it, so a 500-page
  * result is navigable without tabbing through controls.
+ *
+ * Focus stays inside: a browser drops focus from a button once it becomes disabled, so without
+ * help `End` (pressed with `next` focused) leaves the last page with focus on the page and the
+ * next key press goes nowhere. When the control holding focus becomes disabled, focus moves to
+ * the control that leads back (`prev` at the last page, `next` at the first).
  */
 
-import type { KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 import { pageRangeText, type PageView } from "../../shared/compose/paging";
 
 interface Props {
@@ -28,6 +33,21 @@ export function PagingBar({ testId, view, rowCount, onPage }: Props) {
   const atFirst = view.page <= 0;
   const atLast = view.page >= view.pageCount - 1;
   const go = (page: number) => onPage(Math.min(Math.max(0, page), view.pageCount - 1));
+  const group = useRef<HTMLDivElement>(null);
+  // The control inside the group that holds (or last held) focus.
+  const focusedControl = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const held = focusedControl.current;
+    if (!held || !held.disabled) return;
+    // Not when focus went somewhere else on purpose: a disabled button reports having lost
+    // focus, which lands on the page.
+    const active = document.activeElement;
+    if (active !== document.body && !group.current?.contains(active)) return;
+    const lead = group.current?.querySelector<HTMLButtonElement>(
+      `[data-testid="${testId}-${atLast ? "prev" : "next"}"]`,
+    );
+    if (lead && !lead.disabled) lead.focus();
+  }, [atFirst, atLast, testId]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const keys: Record<string, () => void> = {
@@ -40,12 +60,15 @@ export function PagingBar({ testId, view, rowCount, onPage }: Props) {
     };
     const action = keys[event.key];
     if (!action) return;
+    // Keys only arrive here while a control inside the group has focus.
+    focusedControl.current = event.target instanceof HTMLButtonElement ? event.target : null;
     event.preventDefault();
     action();
   };
 
   return (
     <div
+      ref={group}
       className="compose-pager table-pager"
       data-testid={`${testId}-pager`}
       role="group"
@@ -53,6 +76,13 @@ export function PagingBar({ testId, view, rowCount, onPage }: Props) {
       data-page={view.page + 1}
       data-page-count={view.pageCount}
       onKeyDown={onKeyDown}
+      onFocus={() => {
+        focusedControl.current =
+          document.activeElement instanceof HTMLButtonElement &&
+          group.current?.contains(document.activeElement)
+            ? document.activeElement
+            : null;
+      }}
     >
       <button type="button" data-testid={`${testId}-first`} disabled={atFirst} onClick={() => go(0)} aria-label="First page">
         « first

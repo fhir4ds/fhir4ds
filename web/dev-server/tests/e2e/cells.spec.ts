@@ -10,6 +10,7 @@ import { spawn, ChildProcess } from "child_process";
 import path from "path";
 import fs from "fs";
 import os from "os";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const PORT = 18901;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -52,10 +53,10 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", workdir, "--port", String(PORT), "--no-open"],
 <<<<<<< HEAD
-    { env: { PATH: process.env.PATH, PYTHONPATH: "/mnt/d/fhir4ds-hotfix-qa002" }, stdio: "ignore", cwd: workdir },
-    { env: { PATH: process.env.PATH, PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012c" }, stdio: "ignore", cwd: workdir },
+    { env: { PATH: process.env.PATH, PYTHONPATH: REPO_DIR }, stdio: "ignore", cwd: workdir },
+    { env: { PATH: process.env.PATH, PYTHONPATH: REPO_DIR }, stdio: "ignore", cwd: workdir },
 =======
-    { env: { PATH: process.env.PATH, PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012" }, stdio: "ignore", cwd: workdir },
+    { env: { PATH: process.env.PATH, PYTHONPATH: REPO_DIR }, stdio: "ignore", cwd: workdir },
 >>>>>>> maint/spec-comp-20261012
   );
   // Wait for /health.

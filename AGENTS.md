@@ -6795,9 +6795,9 @@ this clone (and `git rev-parse --git-path hooks` reports that path, not `.git/ho
 ships no `.githooks/` of its own, so nothing is being skipped today — but a hook added under
 `.git/hooks` here would silently never fire.
 
-## Bundled extension ABI slots — one source tree, three ABIs (2026-11-12)
+## Bundled extension ABI slots — one source tree, four ABIs (2026-11-12)
 
-The three bundled filenames are ABI-specific and DuckDB selects one purely by
+The four bundled filenames are ABI-specific and DuckDB selects one purely by
 suffix. ALL of them build from HEAD sources; there is no per-ABI source pin:
 
 | file | DuckDB ABI |
@@ -6805,6 +6805,7 @@ suffix. ALL of them build from HEAD sources; there is no per-ABI source pin:
 | `*.duckdb_extension` | 1.5.5 |
 | `*.duckdb156_extension` | 1.5.6 |
 | `*.duckdb2_extension` | 2.0.0 |
+| `*.duckdb201_extension` | 2.0.1 |
 
 `extensions/common/duckdb_compat.hpp` bridges the 1.5.x ↔ 2.0 API split
 (`validity()`, `data<T>()`, `bind_info()`, `const_value()`, `FHIR4DS_BIND_FN`,
@@ -7278,7 +7279,9 @@ bypasses the tripwire to pin the pre-fix false-clean shape as a regression.
 
 ## WASM parity gates — the browser surface is gated like the desktop (2026-11-24, AMUX-175)
 
-The web apps do not run desktop DuckDB: translated SQL runs on duckdb-wasm (core `v1.5.5`)
+The web apps do not run desktop DuckDB: translated SQL runs on duckdb-wasm (core `v2.0.1` since 2026-12-05; every app applies the
+2.x session settings from `web/shared/duckdbSession.ts` right after `connect()`, because
+DuckDB 2.0 rejects the `->` lambda and raises on division by zero)
 with C++ **wasm** extension bundles plus `web/*/src/lib/cql-macros.ts`. Earlier parity work
 lived in `fhir4ds/operations/tests`, which no CI job ran, and it checked names, not behaviour.
 The gates below are now the contract; details, commands and the fragile areas are in

@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 let server = null;
 let dir = "";
@@ -80,10 +81,10 @@ test.beforeAll(async () => {
   server = spawn("/usr/bin/python3", ["-m", "fhir4ds.cli", "dev", dir, "--port", "18971", "--no-open"], {
     env: {
 <<<<<<< HEAD
-      PYTHONPATH: "/mnt/d/fhir4ds-hotfix-qa002",
-      PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012c",
+      PYTHONPATH: REPO_DIR,
+      PYTHONPATH: REPO_DIR,
 =======
-      PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012",
+      PYTHONPATH: REPO_DIR,
 >>>>>>> maint/spec-comp-20261012
       PATH: process.env.PATH ?? "",
     },

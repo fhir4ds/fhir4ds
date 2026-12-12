@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const BASE = "http://127.0.0.1:19051";
 let dir: string | null = null;
@@ -70,10 +71,10 @@ function spawnServer(cwd: string): ChildProcess {
     env: {
       ...process.env,
 <<<<<<< HEAD
-      PYTHONPATH: "/mnt/d/fhir4ds-hotfix-qa002",
-      PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012c",
+      PYTHONPATH: REPO_DIR,
+      PYTHONPATH: REPO_DIR,
 =======
-      PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012",
+      PYTHONPATH: REPO_DIR,
 >>>>>>> maint/spec-comp-20261012
       PATH: process.env.PATH ?? "",
     },

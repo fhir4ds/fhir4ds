@@ -263,7 +263,9 @@ def register_cql(
 
 
 def _apply_engine_2x_planner_tuning(con: "duckdb.DuckDBPyConnection") -> None:
-    """Apply the DuckDB 2.x planner tuning validated by the scaling matrix.
+    """Apply the DuckDB 2.x session tuning: one planner setting (validated by the scaling
+    matrix) and two settings that restore the 1.5.x semantics translated CQL was written
+    against (``error_on_division_by_zero``, ``lambda_syntax``; see below).
 
     ``SET delim_join_as_cte=false`` — on DuckDB 2.x the delimiter-to-CTE
     planner conversion is pure overhead for fhir4ds population SQL (our SQL
@@ -296,6 +298,13 @@ def _apply_engine_2x_planner_tuning(con: "duckdb.DuckDBPyConnection") -> None:
         con.execute("SET error_on_division_by_zero=false")
     except _duckdb_mod.Error as exc:
         _warn_tuning("error_on_division_by_zero", exc)
+    # lambda_syntax: DuckDB 2.0 rejects the `->` lambda ("Deprecated lambda arrow
+    # detected"). 1.5.x accepted it, and every browser connection re-enables it
+    # (web/*/src/lib/duckdb-wasm.ts), so desktop and browser accept the same SQL.
+    try:
+        con.execute("SET lambda_syntax='ENABLE_SINGLE_ARROW'")
+    except _duckdb_mod.Error as exc:
+        _warn_tuning("lambda_syntax", exc)
 
 
 def _warn_tuning(name: str, exc: Exception) -> None:

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { allResultRows } from "../../shared/e2eRepo";
 
 // S7 website integration: the /docs/examples/viewing-room page embeds the
 // <sqlonfhir-viewing-room> web component from static/viewing-room-app/
@@ -31,9 +32,11 @@ test("viewing-room example page embeds and boots the component", async ({ page }
   await expect(badge).toContainText(/fhir4ds \d+\.\d+\.\d+/, { timeout: 120_000 });
 
   // Default sample auto-ran inside the Docusaurus embed (reference set: 35).
-  await expect(
-    wc.locator('[data-testid="output-table"] tbody tr'),
-  ).toHaveCount(35, { timeout: 60_000 });
+  // The table pages (RESULT_PAGE_SIZE rows at a time), so the rows are read page by page.
+  await expect(wc.locator('[data-testid="output-table"] tbody tr').first()).toBeVisible({ timeout: 60_000 });
+  const sample = await allResultRows(wc, "output-table");
+  expect(sample.total).toBe(35);
+  expect(sample.rows).toHaveLength(35);
 });
 
 test("FHIR to OMOP page teaches the three artifacts", async ({ page }) => {
@@ -101,7 +104,9 @@ test("FHIR to OMOP page boots the embedded OMOP suite", async ({ page, request }
   });
   // suite="omop": OMOP-only gallery + the 25-patient cohort as default.
   await expect(wc.locator("header select option")).toHaveCount(5, { timeout: 60_000 });
-  await expect(wc.locator('[data-testid="output-table"] tbody tr')).toHaveCount(25, {
-    timeout: 180_000,
-  });
+  // The table pages (RESULT_PAGE_SIZE rows at a time), so the rows are read page by page.
+  await expect(wc.locator('[data-testid="output-table"] tbody tr').first()).toBeVisible({ timeout: 180_000 });
+  const cohort = await allResultRows(wc, "output-table");
+  expect(cohort.total).toBe(25);
+  expect(cohort.rows).toHaveLength(25);
 });

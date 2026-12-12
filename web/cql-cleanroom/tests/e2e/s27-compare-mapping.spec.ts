@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
 
 // S27 fix-specific journey: the Expected Results COMPARE tab resolves each
 // population through the measure's own define mapping. Repro (before the
@@ -18,14 +19,14 @@ test.beforeAll(async () => {
       "-m",
       "fhir4ds.cli",
       "dev",
-      "/mnt/d/fhir4ds/examples/cms125-workspace",
+      `${EXAMPLES_DIR}/cms125-workspace`,
       "--port",
       "19233",
       "--no-open",
     ],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );

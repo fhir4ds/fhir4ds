@@ -52,12 +52,19 @@ const sidebars: SidebarsConfig = {
         {
           type: 'category',
           label: 'Flattening & Modeling',
-          items: ['user-guide/modeling/viewdef', 'user-guide/modeling/omop-mapping'],
+          items: ['user-guide/modeling/viewdef', 'user-guide/modeling/omop-mapping', 'user-guide/modeling/ips-summary'],
         },
         {
           type: 'category',
           label: 'Clinical Logic',
-          items: ['user-guide/analytics/cql'],
+          items: [
+            'user-guide/analytics/cql',
+            {
+              type: 'doc',
+              id: 'user-guide/analytics/cql-artifacts',
+              label: 'CQL Artifacts',
+            },
+          ],
         },
         {
           type: 'category',
@@ -113,6 +120,11 @@ const sidebars: SidebarsConfig = {
           type: 'doc',
           id: 'integrations/mongo-fhir-server',
           label: 'Mongo FHIR Server',
+        },
+        {
+          type: 'doc',
+          id: 'integrations/cms-bcda',
+          label: 'CMS BCDA',
         },
         {
           type: 'doc',

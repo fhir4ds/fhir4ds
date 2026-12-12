@@ -27,7 +27,11 @@ jobs:
     runs-on: ubuntu-latest
     # The curated suite alone measures ~25 min on a GitHub runner; 30 left no room for the
     # tripwire step that follows it (three runs in Dec 2026 were cancelled at the cap).
-    timeout-minutes: 45
+    # 2026-12-11: 45 is no longer enough either. The suite reached 97% when the cap killed
+    # it, on three consecutive PRs (#73, #75, #76), with no failure and no stall: it has
+    # grown past its budget (FHIR4-139, the BCDA connector and the IPS library all add to
+    # it). The right long-term fix is to run it in parallel; until then the cap is 60.
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -116,6 +120,12 @@ jobs:
         run: >
           python -m pytest
           fhir4ds/dqm/tests/integration/test_strict_scalar_subqueries_fhir4_48.py
+
+      # FHIR4-139: the CQL artifact distribution layer (FDD §8 makes this its own gate).
+      # It is pure-Python with no DuckDB dependency, every fixture is synthesised in tmp_path
+      # and no test touches the network, so the whole directory is cheap and belongs in PR CI.
+      - name: CQL artifact distribution (FHIR4-139)
+        run: python -m pytest fhir4ds/cql/artifacts fhir4ds/cql/tests/unit/test_artifacts_import_isolation.py -q
 
       # The WASM parity gates live in fhir4ds/operations/tests (Step 0 + Tier A here; Tier B
       # and Tier C need the real engine and run in the cleanroom job), so the whole directory
@@ -215,6 +225,14 @@ jobs:
           FHIR4DS_REQUIRE_WASM_PARITY: "1"
           FHIR4DS_REQUIRE_WASM_REAL: "1"
         run: python -m pytest fhir4ds/operations/tests/test_wasm_parity_tier_b.py -q -p no:cacheprovider
+
+      # IPS $summary and the IPS views on real duckdb-wasm: the composed documents must be
+      # identical to desktop's, and the views must read them back with no finding.
+      - name: "WASM parity: IPS summary + views (real duckdb-wasm)"
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
+          FHIR4DS_REQUIRE_WASM_REAL: "1"
+        run: python -m pytest fhir4ds/operations/tests/test_wasm_parity_ips_summary.py -q -p no:cacheprovider
 
       # WASM parity Tier C: real measure population SQL on real duckdb-wasm, curated measures
       # (the whole suite runs in the scheduled job, conformance.yml).

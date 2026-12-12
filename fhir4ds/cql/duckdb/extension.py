@@ -177,6 +177,10 @@ def _bundled_extension_filename() -> str | None:
     patch = int(m.group(3)) if m.group(3) else None
     if key == (1, 5) and patch == 6:
         return "cql.duckdb156_extension"
+    # The 2.0 line is patch-locked the same way: a v2.0.0 binary is
+    # refused by a 2.0.1 client.
+    if key == (2, 0) and patch == 1:
+        return "cql.duckdb201_extension"
     return {
         (1, 5): "cql.duckdb_extension",
         (2, 0): "cql.duckdb2_extension",
@@ -570,6 +574,10 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
     After calling this, all CQL functions are available in SQL:
         SELECT Abs(value), AgeInYears(resource) FROM table
 
+    Like ``fhir4ds.register``, this applies the DuckDB 2.x session tuning: on 2.x,
+    division and modulo by zero RAISE, while CQL defines ``x / 0`` and ``x mod 0``
+    as null (official fixture Modulo0By0). No-op on 1.5.x, idempotent.
+
     Args:
         con: A DuckDB connection object.
         include_fhirpath: If True (default), also register FHIRPath UDFs.
@@ -587,6 +595,15 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
         duckdb.ConnectionException: If the connection is closed (wrapped with
             an actionable message, mirroring ``fhir4ds.register``).
     """
+    _register(con, include_fhirpath)
+    # Same tail as fhir4ds.core.register_cql, so this path behaves like fhir4ds.register.
+    from fhir4ds.core import _apply_engine_2x_planner_tuning
+
+    _apply_engine_2x_planner_tuning(con)
+
+
+def _register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> None:
+    """Registration without the engine tuning (see :func:`register`)."""
     if con is None:
         raise TypeError("Expected a DuckDB connection for 'con', got None")
     if not isinstance(con, duckdb.DuckDBPyConnection):

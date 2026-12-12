@@ -37,6 +37,9 @@ test("embed File > Recent Workspaces example items are clickable", async ({ brow
   await page.goto("/docs/examples/cql-cleanroom/");
   const wc = await bootReady(page);
   await page.waitForTimeout(1_000);
+  // The dev server this suite runs on overlays an iframe for its error display,
+  // which intercepts pointer events. It is not part of the page.
+  await page.addStyleTag({ content: "#webpack-dev-server-client-overlay { display: none !important; }" });
 
   await wc.locator("[data-testid=file-menu]").click();
   await wc.locator("[data-testid=file-open]").hover();

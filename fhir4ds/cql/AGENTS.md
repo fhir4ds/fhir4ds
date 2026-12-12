@@ -10669,6 +10669,79 @@ delegated to a FHIRPath predicate, and pins both languages' answers so the
 FHIRPath change has one place to land. When FHIRPath aligns with CQL, edit the
 FHIRPath half of that file and leave the CQL half alone.
 
+## CQL Artifact Distribution (FHIR4-139) — doctrine
+
+FDD: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_ARTIFACT_DISTRIBUTION.md`.
+`fhir4ds/cql/artifacts/` resolves a FHIR package's dependency closure **and** the
+CQL `include` graph inside it, pins it content-addressed, plugs into the
+translator seam, and reports terminology readiness. fhir4ds is NOT a registry.
+
+- **Layering is enforced, not documented.** `types`, `errors`, `feed`, `closure`,
+  `lock`, `readiness` are PURE (no network, no disk, no clock);
+  `transport`/`store`/`registry`/`resolve`/`loader`/`publisher`/`resources` do the
+  I/O. `fhir4ds/cql/tests/unit/test_artifacts_import_isolation.py` AST-scans the six
+  domain modules for forbidden imports and for `open`/write/clock calls, and pins
+  the module split. Adding a domain module means asserting it is pure.
+- **Resolution key is `(canonical url, version)` across the WHOLE closure** — never
+  package id, never name, never "nearest version". E13 is why: `hl7.fhir.uv.cql`
+  ships `FHIRHelpers` at 4.0.1 while `ELMExample` declares `|2.0.0`, which is the
+  exact shape where a name-based fallback silently SUCCEEDS and is wrong.
+- **Identical bytes in two packages are not an ambiguity**; differing bytes at the
+  same `(url, version)` are `ArtifactAmbiguityError`. There is deliberately NO
+  "prefer the declaring package" rule — the key cannot see package ids.
+- **A versionless edge resolves iff its url is unambiguous** and is reported as an
+  ambiguity when two versions exist. An absent constraint is not a version
+  fallback. (Measured: `FHIRCommonTests` declares `…/Library/FHIRCommon` with no
+  version.)
+- **Declared `relatedArtifact[type=depends-on]` edges are PRIMARY; the CQL/ELM
+  `include` graph is the FALLBACK** for a library that declares nothing (the F-9
+  correction — the graph IS declared). Derived includes resolve by path **and by
+  short name**, mirroring `_load_required_library` (`include_handler.py:45-48`).
+- **An unparseable `text/cql` makes the node OPAQUE, not a leaf.** Classification
+  and edge extraction are one pass (`_read_source`); a library whose payload does
+  not parse routes to the existing `unresolved_opaque_required` diagnostic. Keying
+  on the content TYPE instead let its edges vanish silently and made an edge
+  targeting it look resolved (REV-139-001).
+- **`Library.type` is a CodeableConcept in R4** — read the coding's `code`.
+  `hl7.fhir.uv.cql` 2.0.0 emits `{"coding":[{"code":"model-definition"}]}`; `str()`
+  on it made every ModelInfo look like a broken logic library (found by running
+  real content, not fixtures).
+- **FHIR's own code systems have no resource segment**: `hl7.org/fhir/<code>`
+  (`observation-status`, `request-intent`) and the `…/fhir/sid/` tree
+  (`icd-10-cm`) are CodeSystems, not unclassified edges.
+- **The digest covers the IDENTITY projection only.** `provenance` (tarball_url,
+  source, feed, generated_at, compile verdicts) is outside it by construction, so
+  two origins and two `PYTHONHASHSEED` values produce the same digest.
+  `identity.valuesets` holds VALUE-SET canonicals only; code systems stay in the
+  graph for readiness. No codes, no expansions (INV-7).
+- **`changed` is not `mismatch`.** `changed` = upstream republished these bytes
+  (E4's double-published `-snapshot`); `mismatch` = this file is not what it
+  claims; `missing` = absent from the store. Verification is integrity, NOT
+  authenticity: the lock says "these are the bytes I resolved", first resolution is
+  trust-on-first-use, and feed signing keys are recorded but never verified.
+- **Offline is a sequencing guarantee.** The pre-flight diffs the lock's digests
+  against the store BEFORE any fetch, lists every missing one, and asserts a
+  transport call count of zero; `offline=True` never constructs a network
+  transport. Materialisation is atomic (`os.replace`), so a failed resolve leaves
+  nothing that a later command could read as complete.
+- **A publish must be byte-reproducible.** `tarfile`'s `w:gz` stamps the gzip
+  header with the current time, so `publisher.write_tarball` builds a normalised
+  tar (uid/gid/mtime zeroed, members sorted) and compresses with `mtime=0`. Without
+  it, publish-then-pin is meaningless because every rebuild changes the digest.
+- **`extractall(filter=...)` only exists from 3.10.12/3.11.4.** `store._extract_all`
+  tries the filtered call and falls back to the unfiltered one over the same
+  member validation (absolute paths, `..`, links rejected before extraction).
+- **Readiness precedence**: a value set the package SHIPS is `resolved` even when
+  its canonical is licensed (the consumer has the content); a gated canonical no
+  package ships is `access_gated` (a fact, not a failure — `gated_terminology_patterns.json`
+  is DATA and is loaded lazily); `example.org` value sets a package genuinely does
+  not ship are `missing`, which is the report doing its job.
+- **CORRECTION to FDD §10.4 (measured, not matched):** the criterion predicts
+  "exactly one" dangling edge in `hl7.fhir.uv.cql#2.0.0`. The published package has
+  THREE (both `ELMExample` and `module-example` declare the stale
+  `FHIRHelpers|2.0.0`, and `module-example` also reaches a QICore ModelInfo owned by
+  another package). Reporting three is correct; do not tune the walker to the doc.
+
 ### Population relationship bindings and requested definitions
 
 - A relationship predicate may share interval starts in the conjunction that

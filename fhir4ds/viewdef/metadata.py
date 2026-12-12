@@ -48,7 +48,10 @@ KNOWN_FHIR_RESOURCE_TYPES = frozenset({
     "Condition", "ConditionDefinition", "Consent", "Contract", "Coverage",
     "CoverageEligibilityRequest", "CoverageEligibilityResponse", "DetectedIssue",
     "Device", "DeviceAlert", "DeviceAssociation", "DeviceDefinition", "DeviceDispense",
-    "DeviceMetric", "DeviceRequest", "DeviceUsage", "DiagnosticReport",
+    "DeviceMetric", "DeviceRequest", "DeviceUsage",
+    # Not in the current spec value set (deprecated in later FHIR versions) but a valid R4
+    # resource and the required type of the IPS Medical Devices section.
+    "DeviceUseStatement", "DiagnosticReport",
     "DocumentReference", "Encounter", "EncounterHistory", "Endpoint",
     "EnrollmentRequest", "EnrollmentResponse", "EpisodeOfCare",
     "EventDefinition", "Evidence", "EvidenceReport", "EvidenceVariable",
