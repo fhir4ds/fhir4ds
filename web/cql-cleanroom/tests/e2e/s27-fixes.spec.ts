@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { test, expect, type Page } from "@playwright/test";
+import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
 
 // S27 fix-specific journey (Joel review round 2):
 //   1. Views nav lists ViewDefinitions ONLY (Parameters file gone).
@@ -15,8 +16,8 @@ let server: ChildProcess | null = null;
 test.beforeAll(async () => {
   server = spawn(
     "/usr/bin/python3",
-    ["-m", "fhir4ds.cli", "dev", "/mnt/d/fhir4ds-playground/examples/cms125-workspace", "--port", "19237", "--no-open"],
-    { cwd: "/mnt/d/fhir4ds-playground", env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds-playground", PATH: process.env.PATH ?? "" }, stdio: "ignore" },
+    ["-m", "fhir4ds.cli", "dev", `${EXAMPLES_DIR}/cms125-workspace`, "--port", "19237", "--no-open"],
+    { cwd: REPO_DIR, env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" }, stdio: "ignore" },
   );
   for (let i = 0; i < 90; i++) {
     try {

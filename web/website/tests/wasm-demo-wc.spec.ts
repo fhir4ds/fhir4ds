@@ -88,6 +88,20 @@ test.describe("WasmDemoWC Docusaurus integration", () => {
       })
       .toBe(true);
 
+    // This is a property of the SERVICE WORKER: it isolates the pages that need
+    // it and must leave the SMART callback un-isolated so window.opener survives.
+    // A server that puts the headers on every response (the dev server this
+    // suite starts, see playwright.config.ts) makes that unobservable: there
+    // the callback is isolated by the SERVER, whatever the worker does.
+    const serverIsolatesEverything = await page.evaluate(async () =>
+      (await fetch("/robots.txt")).headers.get("Cross-Origin-Embedder-Policy"),
+    );
+    test.skip(
+      serverIsolatesEverything !== null,
+      "the server itself sends COOP/COEP on every response; the service worker's " +
+        "scope can only be judged on a production-shaped server (none, as on GH Pages)",
+    );
+
     const headers = await page.evaluate(async () => {
       const normal = await fetch("/docs/examples/cql-playground");
       const callback = await fetch(

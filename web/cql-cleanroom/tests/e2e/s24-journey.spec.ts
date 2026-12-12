@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // S24 journey tests (from Joel's checkpoint words + the published docs):
 // (1) "editing cells STILL shows e2e results in the bottom console" —
@@ -56,8 +57,8 @@ test.beforeAll(async () => {
       "/usr/bin/python3",
       ["-m", "fhir4ds.cli", "dev", dir, "--port", "19220", "--no-open"],
       {
-        cwd: "/mnt/d/fhir4ds",
-        env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+        cwd: REPO_DIR,
+        env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
         stdio: "ignore",
       },
     );
@@ -203,10 +204,13 @@ test("S24-3: data section = patient list with chips; click -> right-side type-gr
   await encRow.click();
   const builder = page.locator('[data-testid="builder-pane"]');
   await expect(builder).toBeVisible({ timeout: 30000 });
-  // Prefilled from the SERVER resource: the id field holds je1.
+  // Prefilled from the SERVER resource: the id field holds je1. In connected mode
+  // the in-browser engine starts lazily, on the first action that needs it (S31), and
+  // this schema request is usually that first action: measured 10.2 s, so a 10 s bound
+  // passed or failed by a few hundred ms. One engine start fits in 60 s.
   await expect(
     builder.locator('[data-testid="builder-field-id"]'),
-  ).toHaveValue("je1", { timeout: 10000 });
+  ).toHaveValue("je1", { timeout: 60000 });
   // OPENING a resource must NOT touch the disk — no data-hint banner
   // appears even past the builder's debounce (explicit-commit doctrine).
   await page.waitForTimeout(4000);

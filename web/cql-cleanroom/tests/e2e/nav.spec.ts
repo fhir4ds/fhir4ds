@@ -60,10 +60,14 @@ test.describe("nav rail + panel", () => {
     // Valuesets: the fresh workspace shows the empty state; ONE panel at
     // a time — opening it closed Parameters.
     await page.click("[data-testid=nav-toggle-valuesets]");
-    await expect(
-      page.locator("[data-testid=nav-sec-valuesets] .nav-empty"),
-    ).toBeVisible();
-    await expect(page.locator("[data-testid=nav-sec-config]")).toHaveCount(0);
+    // A standalone boot now auto-loads the featured example (32 value sets), so
+    // this is no longer the empty state it was when the test was written: the
+    // section is open when its filter is there (the next lines type into it).
+    await expect(page.locator("[data-testid=nav-filter-valuesets]")).toBeVisible();
+    // The panel is ONE element refilled per section (the per-section `nav-sec-*`
+    // wrapper went away with the navigation redesign), so "Parameters closed"
+    // is its filter having left.
+    await expect(page.locator("[data-testid=nav-filter-config]")).toHaveCount(0);
     await page.fill("[data-testid=nav-filter-valuesets]", "zzz-none");
     await expect(page.locator("[data-testid=nav-filter-valuesets]")).toHaveValue(
       "zzz-none",

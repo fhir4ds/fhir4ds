@@ -61,10 +61,11 @@ test.describe("SMART on FHIR Tab", () => {
     await expect(page.locator(".smart-info-box")).toContainText("Cerner");
   });
 
-  test("all four tabs are accessible", async ({ page }) => {
-    // Verify all 4 tab buttons exist
+  test("all five tabs are accessible", async ({ page }) => {
+    // Verify all 5 tab buttons exist. (It was four; the app gained a Builder tab,
+    // shown when config.visibleTabs includes "builder", which the default does.)
     const tabBtns = page.locator("button.tab-btn");
-    await expect(tabBtns).toHaveCount(4);
+    await expect(tabBtns).toHaveCount(5);
 
     // Navigate through all tabs
     await page.click("button.tab-btn:has-text('CMS Measures')");
@@ -78,5 +79,8 @@ test.describe("SMART on FHIR Tab", () => {
 
     await page.click("button.tab-btn:has-text('CQL Playground')");
     await expect(page.locator(".workspace")).toBeVisible({ timeout: 5_000 });
+
+    await page.click("button.tab-btn:has-text('Builder')");
+    await expect(page.locator(".builder-tab")).toBeVisible({ timeout: 5_000 });
   });
 });

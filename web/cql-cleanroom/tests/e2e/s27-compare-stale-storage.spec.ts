@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
 
 // S27-3 REPRO: Joel's browser carries an IndexedDB workspace from an
 // earlier session (expectedReports authored for the OLD 6 MADiE cases,
@@ -14,10 +15,10 @@ let server: ChildProcess | null = null;
 test.beforeAll(async () => {
   server = spawn(
     "/usr/bin/python3",
-    ["-m", "fhir4ds.cli", "dev", "/mnt/d/fhir4ds/examples/cms125-workspace", "--port", "19235", "--no-open"],
+    ["-m", "fhir4ds.cli", "dev", `${EXAMPLES_DIR}/cms125-workspace`, "--port", "19235", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );

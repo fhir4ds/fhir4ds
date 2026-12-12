@@ -19,10 +19,11 @@ const RUNNER = path.join(HERE, "..", "fixtures", "desktop_parity_runner.py");
 
 // FHIRHelpers text loaded lazily to keep the file readable
 import { readFileSync as _rf } from "node:fs";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 const FHIRHELPERS_TEXT = (() => {
   try {
     return _rf(
-      "/home/jmontavon/src/fhir4ds/tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql",
+      `${REPO_DIR}/tests/data/ecqm-content-qicore-2025/input/cql/FHIRHelpers.cql`,
       "utf8",
     );
   } catch {
@@ -80,7 +81,7 @@ define "Val": Coalesce(Patient.birthDate, 'unknown')`,
     const desktopRaw = execFileSync("python3", [RUNNER], {
       input: JSON.stringify(payload),
       encoding: "utf8",
-      env: { ...process.env, PYTHONPATH: "/home/jmontavon/src/fhir4ds" },
+      env: { ...process.env, PYTHONPATH: REPO_DIR },
     });
     const desktopEnv = JSON.parse(desktopRaw);
 

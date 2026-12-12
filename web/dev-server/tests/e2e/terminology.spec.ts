@@ -3,14 +3,15 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const PORT = 19021;
 const BASE = `http://127.0.0.1:${PORT}`;
 <<<<<<< HEAD
-const WORKTREE = "/mnt/d/fhir4ds-hotfix-qa002";
-const WORKTREE = "/mnt/d/fhir4ds-maint-spec-comp-20261012c";
+const WORKTREE = REPO_DIR;
+const WORKTREE = REPO_DIR;
 =======
-const WORKTREE = "/mnt/d/fhir4ds-maint-spec-comp-20261012";
+const WORKTREE = REPO_DIR;
 >>>>>>> maint/spec-comp-20261012
 
 let server: ChildProcess | null = null;

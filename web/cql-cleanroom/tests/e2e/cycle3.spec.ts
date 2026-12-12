@@ -1,5 +1,5 @@
 import { test } from "@playwright/test";
-import { bootTextReady } from "./bootText";
+import { bootTextReady, bootDemoReady } from "./bootText";
 
 /**
  * C2-U3 e2e: EvidencePane Compare mode + share-link round-trip.
@@ -23,11 +23,12 @@ async function setMaleLibrary(page: import("@playwright/test").Page) {
 
 test.describe("cleanroom cycle-3 capabilities", () => {
   test("run diff highlights changed cells in the output table", async ({ page }) => {
-    await bootReady(page);
-    // NO reset here: each test gets a fresh IndexedDB context, and a
-    // reset landing between the boot auto-eval's history append and the
-    // edit wipes the diff baseline (photo-finish race — the male run
-    // would diff against nothing). Boot state == reset state.
+    // This contracts on the scratch demo (3 patients, IPP in column 2). A fresh boot
+    // auto-loads the cms125 showcase instead (S25), so it boots through bootDemoReady:
+    // wait out the example load, reset to the demo, back to the text editor.
+    await bootDemoReady(page);
+    // No further reset: a reset landing between the boot auto-eval's history append
+    // and the edit wipes the diff baseline (the male run would diff against nothing).
 
     // 1. first evaluation (auto) — female logic; p1 IPP true
     await page.waitForSelector('[data-testid=results-table]', { timeout: 90_000 });

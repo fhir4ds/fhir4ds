@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
 
 // S29 design round: persistent footer, Config-grouped nav, library-first
 // default section, watcher-driven disk mirror (no refresh button), and the
@@ -10,10 +11,10 @@ let server: ChildProcess | null = null;
 test.beforeAll(async () => {
   server = spawn(
     "/usr/bin/python3",
-    ["-m", "fhir4ds.cli", "dev", "/mnt/d/fhir4ds-playground/examples/cms125-workspace", "--port", "19239", "--no-open"],
+    ["-m", "fhir4ds.cli", "dev", `${EXAMPLES_DIR}/cms125-workspace`, "--port", "19239", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds-playground",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds-playground", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );

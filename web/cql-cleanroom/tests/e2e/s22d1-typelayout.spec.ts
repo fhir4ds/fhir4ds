@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // S22d-1 (AM5–AM8): the FHIR-type workspace. A LEGACY workspace boots
 // the devserver, auto-migrates one-time to the type layout (originals
@@ -51,8 +52,8 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", "19195", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );
@@ -110,8 +111,13 @@ test("S22d1-2: UI boots on the type layout (library tab + roster)", async ({ pag
   await page.goto(`${BASE}/cleanroom/`, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForTimeout(18000);
 
-  // Boot purity opens the type-layout library.
-  await expect(page.getByRole("tab", { name: /TypeLib/i })).toBeVisible({ timeout: 30000 });
+  // The type-layout library is the workspace's own (listed in the Libraries drawer). (It
+  // used to require the editor to OPEN on it: since S25 a boot also auto-loads the cms125
+  // showcase and opens that, on purpose.)
+  await page.locator('[data-testid="nav-toggle-libraries"]').click();
+  const libPanel = page.locator('[data-testid="nav-panel"], .nav-panel').first();
+  await expect(libPanel).toContainText("TypeLib");
+  await expect(libPanel).not.toContainText("CleanroomDemo");
 
   // The roster lists the two patients (kernel data from Patient/ folders).
   await page.locator('[data-testid="nav-toggle-tests"]').click();
@@ -121,7 +127,11 @@ test("S22d1-2: UI boots on the type layout (library tab + roster)", async ({ pag
     await page.waitForTimeout(800);
   }
   await expect(rosterRow).toBeVisible({ timeout: 15000 });
-  const ids = await page.locator('[data-testid="ds-roster-row"]').allTextContents();
+  // Each row carries its patient id in data-pid; its TEXT is the id followed by a
+  // count pill ("t1" + "2"), so the ids are read from the attribute.
+  const ids = await page
+    .locator('[data-testid="ds-roster-row"]')
+    .evaluateAll((els) => els.map((e) => e.getAttribute("data-pid")));
   expect(ids).toContain("t1");
   expect(ids).toContain("t2");
 });

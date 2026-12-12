@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
 
 // S20: three-surface dataset consistency + evidence independence +
 // run-derived output_columns, all on the CMS125 example workspace
@@ -13,12 +14,12 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     [
       "-m", "fhir4ds.cli", "dev",
-      "/mnt/d/fhir4ds/examples/cms125-workspace",
+      `${EXAMPLES_DIR}/cms125-workspace`,
       "--port", "19160", "--no-open",
     ],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );
@@ -132,5 +133,9 @@ test("S20-3: bottom-console evidence uses the DISPLAYED run's defines (no Has Na
   const allText = await page.locator('[data-testid="evidence-popover"]').first().textContent();
   expect(allText ?? "").not.toContain("Has Name");
   // Positive: a CMS125FHIR define IS present in the evidence output.
-  expect(allText ?? "").toMatch(/Initial Population|InAgeRange|PreventiveVisit|RecentMammogram|Numerator|Summary/);
+  // The library's defines: the names of the current CMS125FHIR library are listed
+  // alongside the older ones (InAgeRange, PreventiveVisit, …) the test began with.
+  expect(allText ?? "").toMatch(
+    /Initial Population|Denominator|Numerator|Stratification|Mastectomy|SDE |InAgeRange|PreventiveVisit|RecentMammogram|Summary/,
+  );
 });

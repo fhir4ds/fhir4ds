@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // S23 journey tests (derived from PLAN §8's own words, not slice
 // mechanics): "text editor mode -> results at the bottom console (as
@@ -76,8 +77,8 @@ test.beforeAll(async () => {
       "/usr/bin/python3",
       ["-m", "fhir4ds.cli", "dev", dir, "--port", "19215", "--no-open"],
       {
-        cwd: "/mnt/d/fhir4ds",
-        env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+        cwd: REPO_DIR,
+        env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
         stdio: "ignore",
       },
     );

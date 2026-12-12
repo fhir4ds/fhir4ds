@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // S22d-2 (§5): closure-driven MADiE export/import over the FHIR-type
 // workspace + the patient-ID collision policy.
@@ -114,8 +115,8 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", "19200", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );
@@ -175,10 +176,12 @@ test("S22d2-1: /api/measure/export builds the List-closure zip", async () => {
   expect(names.filter((n) => n.includes("NotInClosure"))).toEqual([]);
   // Referenced valueset ships.
   expect(names).toContain("resources/valueset-cvs.json");
-  // List-referenced patient c1 (bundle + expected MR); c2 excluded.
-  expect(names).toContain("testcase/patient-c1/c1.json");
-  expect(names).toContain("testcase/patient-c1/c1-expected.json");
-  expect(names.filter((n) => n.includes("patient-c2"))).toEqual([]);
+  // List-referenced patient c1 ships with its expected report; c2 (not referenced) is
+  // excluded. The layout is tests/<caseId>/ with the report as MeasureReport-<caseId>.json
+  // (the exporter's docstring; it used to be testcase/patient-c1/c1.json + c1-expected.json).
+  expect(names).toContain("tests/c1/Patient-c1.json");
+  expect(names).toContain("tests/c1/MeasureReport-c1.json");
+  expect(names.filter((n) => /(^|\/)c2(\/|\.|$)/.test(n))).toEqual([]);
 });
 
 test("S22d2-2: import collision rejects typed; tc- opt-in namespaces", async () => {

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR, EXAMPLES_DIR } from "../../../shared/e2eRepo";
 
 // S26d REVIEW FIXBACK journeys — Joel's checkpoint words (2026-10-22):
 // (1) "the measure lists one library and it's not the primary
@@ -27,12 +28,12 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     [
       "-m", "fhir4ds.cli", "dev",
-      "/mnt/d/fhir4ds/examples/cms125-workspace",
+      `${EXAMPLES_DIR}/cms125-workspace`,
       "--port", "19235", "--no-open",
     ],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );
@@ -136,7 +137,9 @@ test("S26d-3+4: cells view spans full height and shows the declarations card", a
   // (4) declarations card renders with the library statement inside.
   const headerCard = page.locator('[data-testid="cell-header-card"]');
   await expect(headerCard).toBeVisible({ timeout: 15000 });
-  await expect(headerCard).toContainText("declarations");
+  // The card's title is capitalised now ("Declarations"); the promise is that the
+  // card is there with the library statement inside.
+  await expect(headerCard).toContainText(/declarations/i);
   // (3) the editor column carries the full-height class and no console.
   const col = page.locator(".editor-col.cells-fullheight");
   await expect(col).toBeVisible();
