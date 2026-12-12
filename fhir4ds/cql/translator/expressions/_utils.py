@@ -331,6 +331,7 @@ def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
       the registry does not load, which is what answers ``given`` / ``family`` /
       ``Extension.url``.
     """
+    from ...parser.ast_nodes import BinaryExpression as _TailBinary
     from ...parser.ast_nodes import Identifier as _TailIdentifier
     from ...parser.ast_nodes import Property as _TailProperty
     from ...parser.ast_nodes import Query as _TailQuery
@@ -359,32 +360,83 @@ def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
     #     the define's honest `List<Any>` metadata);
     #   * a FILTERED NAVIGATION (`Patient.extension.where(url = '…')`) -> the source chain
     #     of the query (`…where(…).first().url` is `Extension.url`, a 0..1 element).
-    chain_source = collection
     definitions = getattr(context, "expression_definitions", None) or {}
-    for _ in range(5):
-        if isinstance(chain_source, _TailIdentifier):
-            body = definitions.get(chain_source.name)
-            if body is None or body is chain_source:
-                break
-            chain_source = body
-            continue
-        if isinstance(chain_source, _TailRetrieve):
-            # A resource DEFINE (`define Rows: [Condition]`): the elements are resources.
-            retrieve_type = getattr(chain_source, "type", None)
-            if retrieve_type:
-                owner_types.append(str(retrieve_type))
-            break
-        if isinstance(chain_source, _TailQuery):
-            sources = getattr(chain_source, "source", None)
-            if isinstance(sources, list):
-                sources = sources[0] if len(sources) == 1 else None
-            chain_source = (
-                getattr(sources, "expression", None)
-                if isinstance(sources, _TailQuerySource)
-                else None
-            )
-            continue
-        break
+
+    def _walk(node: Any, budget: int) -> Any:
+        """Follow a define reference / a non-projecting single-source query to what NAMES
+        the element.
+
+        Returns the node the walk stopped at (including when the budget runs out), or
+        ``None`` when a query has multiple sources or changes element shape (an
+        ``aggregate`` or a ``return`` clause projecting anything other than the bare
+        source alias).
+        """
+        while budget > 0 and node is not None:
+            budget -= 1
+            if isinstance(node, _TailIdentifier):
+                body = definitions.get(node.name)
+                if body is None or body is node:
+                    return node
+                node = body
+                continue
+            if isinstance(node, _TailQuery):
+                if getattr(node, "aggregate", None) is not None:
+                    return None
+                sources = getattr(node, "source", None)
+                if isinstance(sources, list):
+                    sources = sources[0] if len(sources) == 1 else None
+                if not isinstance(sources, _TailQuerySource):
+                    return None
+                ret = getattr(node, "return_clause", None)
+                if ret is not None:
+                    ret_expr = getattr(ret, "expression", None)
+                    source_alias = getattr(sources, "alias", None)
+                    if not (
+                        isinstance(ret_expr, _TailIdentifier)
+                        and source_alias
+                        and ret_expr.name == source_alias
+                    ):
+                        return None
+                node = getattr(sources, "expression", None)
+                continue
+            return node
+        return node
+
+    def _set_operation_owner_type(node: Any, depth: int) -> Optional[str]:
+        """Resource type named by a set operation when every leaf names the SAME type."""
+        walked = _walk(node, 5)
+        if isinstance(walked, _TailRetrieve):
+            retrieve_type = getattr(walked, "type", None)
+            return str(retrieve_type) if retrieve_type else None
+        if (
+            depth > 0
+            and isinstance(walked, _TailBinary)
+            and str(getattr(walked, "operator", "") or "").lower()
+            in _SET_OPERATOR_SPELLINGS
+        ):
+            left_owner = _set_operation_owner_type(getattr(walked, "left", None), depth - 1)
+            right_owner = _set_operation_owner_type(getattr(walked, "right", None), depth - 1)
+            if left_owner is not None and left_owner == right_owner:
+                return left_owner
+        return None
+
+    chain_source = _walk(collection, 5)
+    if isinstance(chain_source, _TailRetrieve):
+        # A resource DEFINE (`define Rows: [Condition]`): the elements are resources.
+        retrieve_type = getattr(chain_source, "type", None)
+        if retrieve_type:
+            owner_types.append(str(retrieve_type))
+    elif isinstance(chain_source, _TailBinary) and str(
+        getattr(chain_source, "operator", "") or ""
+    ).lower() in _SET_OPERATOR_SPELLINGS:
+        # A define that is a SET OPERATION (`define U: "A" union "B"`, or nested
+        # `"A" union "B" union "C"`) names the same elements as its operands. Each
+        # operand is walked recursively, and this answers only when every leaf AGREES on
+        # one element type: a union of different types or of projected queries keeps
+        # "unknown", exactly as before this branch existed.
+        set_owner = _set_operation_owner_type(chain_source, 5)
+        if set_owner and set_owner not in owner_types:
+            owner_types.append(set_owner)
     root_name, segments = _chain_parts(chain_source)
     root = None if root_name is None else _TailIdentifier(name=root_name)
     if isinstance(root, _TailIdentifier) and segments and schema is not None:
