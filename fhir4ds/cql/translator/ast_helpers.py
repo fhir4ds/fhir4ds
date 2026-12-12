@@ -31,7 +31,7 @@ if TYPE_CHECKING:
         SQLSubquery,
         SQLUnion,
     )
-    from ..translator.queries import CTEReference
+    from ..translator.query_builder import CTEReference
     from ..translator.context import DefinitionMeta
 
 

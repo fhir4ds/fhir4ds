@@ -174,11 +174,11 @@ def resolve_additional_retrieve_filter(mf, context) -> tuple:
         else:
             # Unknown name: mirror the primary-filter fallback — treat
             # as a ValueSet reference (URL or prefixed name).
-            from ..patterns.retrieve import _VALUESET_PREFIX_CONFIG
+            from ..retrieve_config import VALUESET_PREFIX_CONFIG
             if name.startswith("http") or name.startswith("urn:"):
                 valueset_target = name
             else:
-                default_prefix = _VALUESET_PREFIX_CONFIG.get(
+                default_prefix = VALUESET_PREFIX_CONFIG.get(
                     "default_prefix", "http://cts.nlm.nih.gov/fhir/ValueSet/"
                 )
                 valueset_target = f"{default_prefix}{name}"
@@ -2936,8 +2936,8 @@ class QueryMixin:
 
             # If it's not already a URL, try common prefixes
             if valueset and not valueset.startswith('http') and not valueset.startswith('urn:'):
-                from ..patterns.retrieve import _VALUESET_PREFIX_CONFIG
-                default_prefix = _VALUESET_PREFIX_CONFIG.get("default_prefix", "http://cts.nlm.nih.gov/fhir/ValueSet/")
+                from ..retrieve_config import VALUESET_PREFIX_CONFIG
+                default_prefix = VALUESET_PREFIX_CONFIG.get("default_prefix", "http://cts.nlm.nih.gov/fhir/ValueSet/")
                 valueset = f"{default_prefix}{valueset}"
 
         # Return placeholder. CQL 2.0 equivalent-terminology retrieves

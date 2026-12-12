@@ -48,12 +48,6 @@ from ..translator.context import (
     Scope,
     SymbolInfo,
 )
-from ..translator.library_resolver import (
-    LibraryResolver,
-    ResolvedFunction,
-    ResolvedExpressionDef,
-    LibraryInfo as ResolverLibraryInfo,
-)
 from ..translator.expressions import (
     BINARY_OPERATOR_MAP,
     ExpressionTranslator,
@@ -95,9 +89,6 @@ from ..translator.types import (
     SQLSubquery,
     SQLUnaryOp,
 )
-from ..translator.operators import OperatorTranslator
-from ..translator.functions import FunctionTranslator
-from ..translator.queries import QueryTranslator
 from ..translator.terminology import TerminologyTranslator, CodeLiteral
 from ..translator.fluent_functions import (
     FluentFunctionTranslator,
@@ -112,6 +103,7 @@ CQLTranslator = CQLToSQLTranslator
 TranslationContext = SQLTranslationContext
 
 # TranslationResult is a simple dataclass for backward compatibility
+import warnings
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Set, TYPE_CHECKING
 
@@ -262,6 +254,43 @@ def translate_library_to_sql(
         connection=connection, strict_profiles=strict_profiles, cql_version=cql_version
     )
     return translator.translate_library_to_sql(library, final_definition)
+
+
+# Legacy translator classes. The live translator (``translator/expressions``)
+# does not use them; they are re-exported for one release so existing imports
+# keep working, are loaded lazily (importing ``fhir4ds`` no longer loads the
+# legacy modules) and warn. Scheduled for removal (AMUX-123).
+_DEPRECATED_LEGACY = {
+    "OperatorTranslator": ("..translator.operators", "OperatorTranslator"),
+    "FunctionTranslator": ("..translator.functions", "FunctionTranslator"),
+    "QueryTranslator": ("..translator.queries", "QueryTranslator"),
+    "LibraryResolver": ("..translator.library_resolver", "LibraryResolver"),
+    "ResolvedFunction": ("..translator.library_resolver", "ResolvedFunction"),
+    "ResolvedExpressionDef": ("..translator.library_resolver", "ResolvedExpressionDef"),
+    "ResolverLibraryInfo": ("..translator.library_resolver", "LibraryInfo"),
+}
+
+
+def __getattr__(name: str):
+    target = _DEPRECATED_LEGACY.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    warnings.warn(
+        f"fhir4ds.cql.translator.{name} is a legacy class that the translator no "
+        "longer uses and will be removed in a future release",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    module, attr = target
+    value = getattr(import_module(module, __package__), attr)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_DEPRECATED_LEGACY))
 
 
 __all__ = [

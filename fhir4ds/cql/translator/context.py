@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Set, Tuple
 
 if TYPE_CHECKING:
-    from ..translator.queries import SQLQueryBuilder
+    from ..translator.query_builder import SQLQueryBuilder
     from ..translator.profile_registry import ProfileRegistry
 
 from ..translator.column_registry import ColumnRegistry

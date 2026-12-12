@@ -24,7 +24,7 @@ import pytest
 
 from ...parser import parse_cql
 from ...translator import CQLToSQLTranslator
-from ...translator.patterns.retrieve import _TERMINOLOGY_PROPERTY_DEFAULTS
+from ...translator.retrieve_config import TERMINOLOGY_PROPERTY_DEFAULTS as _TERMINOLOGY_PROPERTY_DEFAULTS
 from fhir4ds.cql import FHIRDataLoader, evaluate_measure
 from fhir4ds.cql.duckdb import register
 

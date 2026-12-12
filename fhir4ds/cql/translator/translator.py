@@ -38,7 +38,7 @@ _DEFAULT_FINAL_DEFINITION = "Initial Population"
 
 if TYPE_CHECKING:
     import duckdb
-    from ..translator.queries import SQLQueryBuilder
+    from ..translator.query_builder import SQLQueryBuilder
 
 from ..errors import TranslationError
 from ..parser.ast_nodes import (
@@ -95,7 +95,7 @@ from ..translator.types import (
     SQLWindowFunction,
     deduplicate_retrieve_ctes,
 )
-from ..translator.queries import SQLQueryBuilder, CTEReference
+from ..translator.query_builder import SQLQueryBuilder, CTEReference
 from ..translator.cql_version import DEFAULT_CQL_VERSION, validate_cql_version
 from ..translator.context import (
     CQL_PATIENT_CONTEXT,
@@ -3466,9 +3466,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 and not valueset.startswith("http")
                 and not valueset.startswith("urn:")
             ):
-                from ..translator.patterns.retrieve import _VALUESET_PREFIX_CONFIG
+                from ..translator.retrieve_config import VALUESET_PREFIX_CONFIG
 
-                default_prefix = _VALUESET_PREFIX_CONFIG.get(
+                default_prefix = VALUESET_PREFIX_CONFIG.get(
                     "default_prefix",
                     "http://cts.nlm.nih.gov/fhir/ValueSet/",
                 )
