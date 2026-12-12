@@ -1655,17 +1655,24 @@ def test_cql_interval_time_ms_null_combined_precision_cql_153_amux171() -> None:
             "'T12:00:00')",
             (False,),
         ),
+        # FHIR4-135 (cql-tests PR #159, merged): a CLOSED boundary point IS
+        # properly included whenever the interval is not a unit interval
+        # containing only that point (supersedes AMUX-168's pre-#159 False pin).
         "properly includes (point == closed high)": (
             "SELECT intervalProperlyContains("
             "intervalFromBounds('T10:00:00.000', 'T12:00:00.000', true, true), "
             "'T12:00:00')",
-            (False,),
+            (True,),
         ),
-        # Point equal to the CLOSED authored start is not *properly* contained
-        # (official fixtures TimeProperContainsFalse / TimeProperInFalse).
         "properly includes (point == closed start)": (
             "SELECT intervalProperlyContains("
             "intervalFromBounds('T12:00:00.000', 'T21:59:59.999', true, true), "
+            "'T12:00:00')",
+            (True,),
+        ),
+        "properly includes (unit interval at closed point)": (
+            "SELECT intervalProperlyContains("
+            "intervalFromBounds('T12:00:00.000', 'T12:00:00.000', true, true), "
             "'T12:00:00')",
             (False,),
         ),

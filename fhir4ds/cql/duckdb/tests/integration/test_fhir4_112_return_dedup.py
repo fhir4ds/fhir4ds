@@ -298,14 +298,19 @@ class TestWhereTheDistinctIsEmitted:
 
 
 class TestTheSuppressionStaysForNestedQueries:
-    """NOT weakened: a query that is not a definition body keeps its suppression."""
+    """NOT weakened: a query that is not a definition body keeps its suppression.
+
+    Each test requests its target define in ``output_columns`` (``["R"]`` /
+    ``["Hip"]``): population-SQL CTE pruning (PR #74, ``prune_unreferenced_ctes``)
+    intentionally drops defines that no requested output projection reaches.
+    """
 
     def test_a_wrapper_with_a_clause_of_its_own_is_not_transparent(self):
         con = next(iter(_engines()))
         sql, _t = _translate(
             con,
             'define "R": ([Observation] O return O.status) X where X is not null\n',
-            [],
+            ["R"],
         )
         body = _cte_body(sql, "R")
         assert not body.lstrip().upper().startswith("SELECT DISTINCT"), body
@@ -320,7 +325,7 @@ class TestTheSuppressionStaysForNestedQueries:
             '  ([Observation] O return O.status) TotalHip\n'
             '    where TotalHip is not null\n'
             ')\n',
-            [],
+            ["Hip"],
         )
         body = _cte_body(sql, "Hip")
         assert "DISTINCT" not in body.upper(), body

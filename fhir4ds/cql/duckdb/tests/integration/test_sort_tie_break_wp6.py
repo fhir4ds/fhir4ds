@@ -14,7 +14,7 @@ pins that a row-producing ``sort by`` over resource rows gets the same key:
 - the sort expression, then the resource id, then the resource text (so the
   rule is total even when two rows share an id);
 - never together with ``DISTINCT`` (DuckDB rejects an ORDER BY on a column that
-  is not projected) and never for a literal-list source (``list_sort``).
+  is not projected) and never for a literal-list source (no resource id exists).
 """
 
 from __future__ import annotations
@@ -175,7 +175,12 @@ def test_distinct_and_literal_list_sources_get_no_tie_break():
     assert "json_extract_string" not in distinct_sql, distinct_sql
 
     list_sql = _expression_sql(_CQL_LIST_SOURCE, "Sorted")
-    assert list_sql == "list_sort([3, 1, 2], 'ASC', 'NULLS LAST')", list_sql
+    # PR #60 / WP-51 replaced text-ordering `list_sort` with an unnest + ORDER BY
+    # subquery so literal-list sorts keep native element order; it still carries
+    # no resource-id tie-break.
+    assert "ORDER BY C ASC NULLS LAST" in list_sql, list_sql
+    assert "json_extract_string" not in list_sql, list_sql
+    assert ".resource" not in list_sql, list_sql
 
 
 @pytest.mark.parametrize("insertion_order", [_SAME_DAY_IDS, tuple(reversed(_SAME_DAY_IDS))])
