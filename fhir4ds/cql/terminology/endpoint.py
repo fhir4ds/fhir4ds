@@ -18,6 +18,7 @@ Design rationale:
 from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
+from urllib.parse import parse_qs, urlparse
 
 from .types import CodeRef, SearchResult
 
@@ -195,3 +196,24 @@ def expansion_shape_error(payload: object) -> str | None:
     if contains is not None and not isinstance(contains, list):
         return f"expand body's 'expansion.contains' is {type(contains).__name__}, not an array"
     return None
+
+
+def is_fhir_vs_url(url: str) -> bool:
+    """Return True when *url* carries a FHIR implicit ValueSet ``fhir_vs`` query parameter.
+
+    Recognises all standard FHIR R4 / medterm4ds SNOMED CT implicit forms
+    (e.g. ``http://snomed.info/sct/404684003?fhir_vs=isa``,
+    ``http://snomed.info/sct?fhir_vs=isa/404684003``,
+    ``http://snomed.info/sct/404684003?fhir_vs``) via stdlib URL parsing.
+    """
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        # Malformed URL (e.g. an invalid IPv6 bracket): not an implicit URL.
+        return False
+    if not parsed.query:
+        return False
+    params = parse_qs(parsed.query, keep_blank_values=True)
+    return "fhir_vs" in params

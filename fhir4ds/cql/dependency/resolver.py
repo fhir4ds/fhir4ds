@@ -12,9 +12,9 @@ import re
 _logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    # Structural Protocol — only needed for type annotations. Never
-    # imported at runtime (avoids a circular import through the
-    # terminology subpackage, and keeps `import fhir4ds` cheap).
+    # Structural Protocol — only needed for type annotations. The module is
+    # imported at runtime below for the pure helpers `is_fhir_vs_url` (it pulls
+    # in neither HTTP client nor medterm4ds; the adapter modules are separate).
     from ..terminology.endpoint import TerminologyEndpoint
 
 from .types import (
@@ -27,7 +27,56 @@ from .types import (
 )
 from .errors import ResolutionError
 from .cache import DependencyCache
+from ..terminology.endpoint import is_fhir_vs_url
 from ..terminology.errors import TerminologyCapabilityError
+
+
+def _is_intensional_valueset(data: dict[str, Any]) -> bool:
+    """Classify an unexpanded ValueSet's compose rules.
+
+    Returns True when some rule cannot be evaluated without a terminology
+    endpoint, so the local code list is not an authoritative answer: it is
+    empty, or a strict subset (enumerated concepts beside an ``include``
+    filter, or an exclusion the local enumerator cannot evaluate).
+
+    ``compose.exclude`` filters count only when they are NOT the exact-match
+    form the local enumerator can evaluate (shared predicate).
+
+    Per FHIR R4, a present ``expansion`` object is authoritative (even when
+    empty), so ValueSets that already carry ``expansion`` are never intensional.
+    """
+    from ..valueset_codes import is_locally_enumerable_exclude_filter
+
+    if isinstance(data.get("expansion"), dict):
+        return False
+    compose = data.get("compose")
+    if not isinstance(compose, dict):
+        return False
+    needs_server = False
+    for clause_key in ("include", "exclude"):
+        entries = compose.get(clause_key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("valueSet"):
+                needs_server = True
+                continue
+            filters = entry.get("filter")
+            if filters:
+                if clause_key == "include":
+                    needs_server = True
+                elif any(
+                    not isinstance(flt, dict)
+                    or not is_locally_enumerable_exclude_filter(flt)
+                    for flt in filters
+                ):
+                    needs_server = True
+            # System-only include (no explicit concept enumeration) requires a server.
+            if clause_key == "include" and entry.get("system") and not entry.get("concept"):
+                needs_server = True
+    return needs_server
 
 
 class DependencyResolver:
@@ -70,6 +119,12 @@ class DependencyResolver:
         # Indexes
         self._libraries: Dict[str, ResolvedLibrary] = {}
         self._valuesets: Dict[str, ResolvedValueSet] = {}
+        # Raw local ValueSet bodies that could not be enumerated locally
+        # (intensional compose filters/excludes) so resolve_valueset() can
+        # fall back to endpoint.expand_intensional(body) when a backend
+        # refuses canonical url= expansion (AMUX-115). Presence means the local
+        # enumeration is empty or a strict SUBSET of the true membership.
+        self._intensional_valuesets: dict[str, tuple[Path, dict[str, Any]]] = {}
         self._codesystems: Dict[str, ResolvedCodeSystem] = {}
         # ValueSet URLs that failed to index (malformed/unenumerable files).
         # Populated instead of aborting the corpus; surface it in diagnostics.
@@ -169,10 +224,18 @@ class DependencyResolver:
         if not url:
             return
 
+        # A later file overrides an earlier one for the same URL: no map may
+        # keep a stale view of it (e.g. an intensional body surviving a later
+        # authoritative expansion, which would re-expand an authoritative set).
+        self._valuesets.pop(url, None)
+        self._intensional_valuesets.pop(url, None)
+        self.valueset_index_errors.pop(url, None)
+        needs_server = _is_intensional_valueset(data)
+
         # Shared FHIR R4 extraction (expansion is authoritative and recursive;
         # compose.exclude removes codes). Do not re-implement this here — the
         # duplication previously drifted from the loader's copy.
-        from ..valueset_codes import extract_codes_from_valueset_resource
+        from ..valueset_codes import ValueSetExpansionError, extract_codes_from_valueset_resource
 
         try:
             codes = extract_codes_from_valueset_resource(data)
@@ -189,6 +252,12 @@ class DependencyResolver:
                 e,
             )
             self.valueset_index_errors[url] = f"{file_path}: {e}"
+            # If the failure is specifically an unenumerable intensional
+            # compose rule (e.g. compose.exclude filter), keep the raw resource
+            # so a configured TerminologyEndpoint can still expand it via
+            # expand_intensional() at resolve time (AMUX-115).
+            if isinstance(e, ValueSetExpansionError) and needs_server:
+                self._intensional_valuesets[url] = (file_path, data)
             return
 
         self._valuesets[url] = ResolvedValueSet(
@@ -198,6 +267,8 @@ class DependencyResolver:
             source_path=file_path,
             codes=codes,
         )
+        if needs_server:
+            self._intensional_valuesets[url] = (file_path, data)
 
     def _index_codesystem(self, file_path: Path, data: Dict) -> None:
         """Index a FHIR CodeSystem resource."""
@@ -347,57 +418,117 @@ class DependencyResolver:
 
         return None
 
-    def resolve_valueset(self, url: str) -> Optional[ResolvedValueSet]:
-        """Resolve a valueset by URL.
+    def resolve_valueset(
+        self,
+        url: str,
+        *,
+        value_set: dict[str, Any] | None = None,
+    ) -> ResolvedValueSet | None:
+        """Resolve a valueset by URL (or SNOMED ``fhir_vs`` implicit URL).
 
         Strategy:
             1. Local index lookup (existing behavior, unchanged when
-               ``terminology_endpoint is None`` — INV-2).
-            2. On miss, if a :class:`TerminologyEndpoint` is configured,
-               call ``endpoint.expand(url)``. On success synthesize a
-               :class:`ResolvedValueSet` with
-               ``provenance="terminology_endpoint"`` and
-               ``source_path=None``.
+               ``terminology_endpoint is None`` — INV-2). A local ValueSet whose
+               compose rules were fully enumerated, or that carries an
+               authoritative ``expansion`` block, always wins without contacting
+               the endpoint. One whose rules were left unenumerated (no codes, or
+               a strict subset) is treated as unexpanded.
+            2. On local miss — or when the local file is an unexpanded
+               intensional ValueSet (unenumerated compose rules and no
+               ``expansion``) and
+               a :class:`TerminologyEndpoint` is configured — call
+               ``endpoint.expand(url)`` (passing canonical URLs and ``fhir_vs``
+               implicit URLs verbatim).
+            3. If ``endpoint.expand(url)`` raises
+               :class:`TerminologyCapabilityError` (e.g. medterm4ds refusing
+               stored canonical ``url=`` lookup) and an intensional ValueSet
+               body is available (explicit ``value_set=`` or indexed local
+               intensional file), fall back to
+               ``endpoint.expand_intensional(body)`` (AMUX-115).
 
         Failure-mode scoping (INV-8):
             TRANSIENT endpoint failures (timeouts, 5xx, connection errors) are
-            caught and degraded to a WARNING log + ``None`` return. This
-            graceful-degradation contract applies ONLY to this fallback path;
-            direct callers of ``endpoint.expand()`` should let exceptions
-            propagate.
+            caught and degraded to a WARNING log + ``None`` (or the unexpanded
+            local entry) return.
 
             CAPABILITY mismatches (:class:`TerminologyCapabilityError`) are
-            deliberately NOT degraded — owner ruling 2026-11-12 (AMUX-115 item
-            3): a backend that cannot serve the request at all must fail loudly
-            to the measure author. Degrading it silently turns a
-            misconfiguration into criteria that quietly under-match.
+            deliberately NOT degraded when no fallback body can serve the
+            request — owner ruling 2026-11-12 (AMUX-115): a backend that cannot
+            serve the request at all must fail loudly to the measure author.
         """
+        if value_set is not None and not isinstance(value_set, dict):
+            raise TypeError(
+                f"value_set must be a dict or None, got {type(value_set).__name__}"
+            )
+
         vs = self._valuesets.get(url)
-        if vs is not None:
+        intensional_entry = self._intensional_valuesets.get(url)
+        # The local file is NOT authoritative when a rule was left unenumerated.
+        is_unexpanded_local = intensional_entry is not None
+
+        # Authoritative local hit: complete codes or an explicit expansion block.
+        if vs is not None and not is_unexpanded_local:
             return vs
 
         if self._terminology_endpoint is None:
-            return None
+            return vs
+
+        # An explicit ``value_set=`` body is the caller's definition of record;
+        # otherwise use the indexed local body. Metadata (version/name/source)
+        # is attributed to whichever body actually served the expansion.
+        if value_set is not None:
+            fallback_body: dict[str, Any] | None = value_set
+            fallback_source_path: Path | None = None
+        elif intensional_entry is not None:
+            fallback_source_path, fallback_body = intensional_entry
+        else:
+            fallback_body = None
+            fallback_source_path = vs.source_path if vs is not None else None
+        # A local entry without a usable body (bare metadata stub) lends its
+        # identity to a direct expand(url) result.
+        if vs is not None and fallback_body is None:
+            version, name = vs.version, vs.name
+        elif fallback_body is not None:
+            version = fallback_body.get("version")
+            name = fallback_body.get("name")
+        else:
+            version = name = None
 
         try:
             codes = self._terminology_endpoint.expand(url)
         except TerminologyCapabilityError:
-            # Capability mismatch, not a fault: propagate (AMUX-115 ruling).
-            raise
+            # AMUX-115: when a backend refuses canonical url= expansion and we
+            # have an intensional ValueSet body, POST it via expand_intensional.
+            # Implicit fhir_vs URLs carry their own definition and do not fall
+            # back to a body.
+            if fallback_body is None or is_fhir_vs_url(url):
+                raise
+            try:
+                codes = self._terminology_endpoint.expand_intensional(fallback_body)
+            except TerminologyCapabilityError:
+                raise
+            except Exception as intensional_err:  # INV-8: transient -> degrade + WARN
+                _logger.warning(
+                    "terminology endpoint expand_intensional fallback failed for %s: %s",
+                    url,
+                    intensional_err,
+                )
+                return vs
         except Exception as e:  # INV-8: transient -> degrade to None + WARNING.
             _logger.warning(
                 "terminology endpoint expand failed for %s: %s", url, e
             )
-            return None
+            return vs
 
         if not codes:
-            return None
+            return vs
+
 
         return ResolvedValueSet(
             url=url,
-            version=None,
-            name=None,
-            source_path=None,
+            version=version,
+            name=name,
+            source_path=fallback_source_path,
             codes=[
                 {"system": c.system, "code": c.code, "display": c.display}
                 for c in codes

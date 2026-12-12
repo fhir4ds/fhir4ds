@@ -99,8 +99,8 @@ All three modes (`disabled` returns `None`) expose the same protocol (`fhir4ds.c
 
 | Method | Returns | Description |
 |---|---|---|
-| `expand(valueset_url)` | `list[CodeRef]` | Expand a ValueSet canonical URL (supports `fhir_vs` shorthand and filter forms). |
-| `expand_intensional(value_set)` | `list[CodeRef]` | Expand an intensional ValueSet (compose-walk). HTTP-only on published medterm4ds. |
+| `expand(valueset_url)` | `list[CodeRef]` | Expand a ValueSet canonical URL (passes SNOMED `fhir_vs` implicit URLs through verbatim). |
+| `expand_intensional(value_set)` | `list[CodeRef]` | Expand an intensional ValueSet (compose-walk). Supported in both HTTP and in-process modes (`medterm4ds >= 0.0.6`). |
 | `search_text(query, category, *, mode)` | `list[SearchResult]` | Lexical/semantic/hybrid search over concept names. |
 | `search_batch(queries, *, mode)` | `list[list[SearchResult]]` | Batched `search_text`. |
 | `is_healthy()` | `bool` | Probe the underlying engine / server without raising. Never raises. |
@@ -113,16 +113,30 @@ verified against HL7's `tx.fhir.org` — but **medterm4ds does not implement
 stored-ValueSet lookup by canonical URL**. It resolves three forms only:
 
 - a POSTed ValueSet **body** — use `expand_intensional()`
-- a SNOMED **`fhir_vs`** implicit ValueSet URL, e.g.
-  `http://snomed.info/sct/404684003?fhir_vs=isa`
+- a SNOMED **`fhir_vs`** implicit ValueSet URL, passed through verbatim in either
+  form (`http://snomed.info/sct/404684003?fhir_vs=isa` or the FHIR R4 canonical
+  `http://snomed.info/sct?fhir_vs=isa/404684003`)
 - a text **`filter`**
 
-So asking a medterm4ds backend to expand a canonical URL answers HTTP 400. Since
-0.0.24 that surfaces as a `TerminologyCapabilityError` naming the cause and the
-remedies, and **it is not swallowed**: `DependencyResolver.resolve_valueset()`
-escalates capability mismatches so the failure reaches whoever is running the
-measure. Load the ValueSet locally, POST its definition via
-`expand_intensional()`, or point the endpoint at a full terminology server.
+So asking a medterm4ds backend to expand a stored canonical URL is refused —
+HTTP 400 over the HTTP adapter, or a `ValueError` from medterm4ds over the
+in-process adapter. Both surfaces map that refusal to one
+`TerminologyCapabilityError` naming the URL kind: for an implicit `fhir_vs`
+URL it says the backend refused that URL (check the code system, concept code
+and qualifier); for a stored canonical URL it says the backend has no registry
+of stored ValueSets. Since 0.0.24 that error is surfaced and **it is not
+swallowed**:
+
+- When `DependencyResolver.resolve_valueset()` has an intensional ValueSet
+  definition available — either an unexpanded local ValueSet JSON file carrying
+  `compose` rules or an explicit `value_set={...}` body passed by the caller —
+  a `TerminologyCapabilityError` on `expand(url)` automatically falls back to
+  `expand_intensional(body)`.
+- When no ValueSet body is available (or the backend refuses both forms),
+  `DependencyResolver.resolve_valueset()` escalates `TerminologyCapabilityError`
+  so the failure reaches whoever is running the measure. Load the ValueSet
+  locally, pass/POST its definition via `expand_intensional()`, or point the
+  endpoint at a full terminology server.
 
 Transient faults — timeouts, 5xx, connection errors — keep the older
 graceful-degradation contract (INV-8): one WARNING, then no codes. The split is

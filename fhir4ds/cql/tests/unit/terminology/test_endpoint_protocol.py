@@ -72,3 +72,11 @@ def test_protocol_has_four_methods():
         attr for attr in expected if hasattr(TerminologyEndpoint, attr)
     }
     assert actual == expected
+
+
+def test_amux115_is_fhir_vs_url_rejects_malformed_urls():
+    from fhir4ds.cql.terminology.endpoint import is_fhir_vs_url
+
+    assert is_fhir_vs_url("http://[::1?fhir_vs=isa") is False
+    assert is_fhir_vs_url("") is False
+    assert is_fhir_vs_url("http://snomed.info/sct?fhir_vs=refersTo&other=1") is True

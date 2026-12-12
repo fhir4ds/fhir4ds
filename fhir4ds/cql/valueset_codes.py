@@ -130,6 +130,21 @@ def iter_expansion_codes(
         yield row["system"], row["code"], row["display"]
 
 
+def is_locally_enumerable_exclude_filter(flt: dict[str, Any]) -> bool:
+    """Return True when one ``compose.exclude.filter`` can be evaluated locally.
+
+    Only the exact-match form is enumerable without a terminology server:
+    ``op "="`` on ``concept`` (or no property) with a single string value.
+    Shared by the local enumerator and the resolver's intensional check so the
+    two cannot disagree about what "needs a server" means.
+    """
+    return (
+        flt.get("op") == "="
+        and flt.get("property") in (None, "concept")
+        and isinstance(flt.get("value"), str)
+    )
+
+
 def excluded_members(
     compose: dict[str, Any], *, has_included_codes: bool
 ) -> tuple[set[tuple[Any, Any]], set[Any]]:
@@ -186,7 +201,7 @@ def excluded_members(
                 prop = flt.get("property")
                 op = flt.get("op")
                 value = flt.get("value")
-                if op == "=" and prop in (None, "concept") and isinstance(value, str):
+                if is_locally_enumerable_exclude_filter(flt):
                     pairs.add((system, value))
                     continue
                 if not has_included_codes:
