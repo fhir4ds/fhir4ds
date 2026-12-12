@@ -175,44 +175,85 @@ class ParameterBinding:
 SQLTranslationContext = ContextSQLTranslationContext
 
 
+def _is_pt_patient_id_correlation(where: Any, from_alias: str) -> bool:
+    """Return True iff *where* is purely ``<from_alias>.patient_id = _pt.patient_id``."""
+    if not isinstance(where, SQLBinaryOp) or where.operator != "=":
+        return False
+    expected_from = [from_alias, "patient_id"]
+    expected_pt = ["_pt", "patient_id"]
+    for side_a, side_b in ((where.left, where.right), (where.right, where.left)):
+        if (
+            isinstance(side_a, SQLQualifiedIdentifier)
+            and side_a.parts == expected_from
+            and isinstance(side_b, SQLQualifiedIdentifier)
+            and side_b.parts == expected_pt
+        ):
+            return True
+    return False
+
+
 def _uncorrelated_set_operation(set_op):
     """A set operation whose operands no longer correlate to the patient row.
 
     ``intersect`` / ``except`` build each operand as a subquery correlated to the patient
     row::
 
-        (SELECT patient_id, resource FROM "A" AS sub WHERE sub.patient_id = _pt.patient_id)
+        (SELECT sub.resource FROM "A" AS sub WHERE sub.patient_id = _pt.patient_id LIMIT 1)
 
     That is right where a consumer evaluates it per patient, and wrong as the body of a
     define CTE: a CTE cannot be correlated, and ``_patients`` is defined after it. It does
     not need to be. A define CTE yields every patient's rows and each consumer adds the
     correlation when it reads the CTE, exactly as it does for a retrieve CTE.
 
-    Only a WHERE that is PURELY the correlation is removed (the same predicate
-    ``_is_patient_id_correlation`` that ``_translate_union_op`` applies to a set operand
-    inside a subquery). An operand with any other predicate keeps its correlation, and
-    still fails loudly as a CTE body.
+    Only a simple CTE-reference operand whose WHERE is PURELY ``<alias>.patient_id =
+    _pt.patient_id`` — with no JOINs, no grouping/ordering/distinct, plain column refs,
+    and no limit beyond scalar demotion's ``LIMIT 1`` — is uncorrelated. An operand with
+    a JOIN (e.g. a multi-source query correlated by ``O.patient_id = A.patient_id``) or
+    any extra predicate is left untouched so joins are never dropped and unsupported
+    correlated operands still fail loudly.
     """
     from dataclasses import replace
 
-    from .expressions._operators import _is_patient_id_correlation
-
     set_types = (SQLUnion, SQLIntersect, SQLExcept)
+
+    def _is_plain_col_ref(col: Any) -> bool:
+        if isinstance(col, SQLAlias):
+            col = col.expr
+        return isinstance(col, (SQLIdentifier, SQLQualifiedIdentifier))
 
     def _one(operand):
         if isinstance(operand, SQLSubquery) and isinstance(operand.query, SQLSelect):
             inner = operand.query
-            if inner.where is not None and _is_patient_id_correlation(inner.where):
-                from_clause = inner.from_clause
-                if isinstance(from_clause, SQLAlias) and isinstance(from_clause.expr, SQLIdentifier):
-                    source = from_clause.expr
-                elif isinstance(from_clause, SQLIdentifier):
-                    source = from_clause
-                else:
-                    return operand
+            from_clause = inner.from_clause
+            if isinstance(from_clause, SQLAlias) and isinstance(from_clause.expr, SQLIdentifier):
+                source = from_clause.expr
+                from_alias = from_clause.alias
+            elif isinstance(from_clause, SQLIdentifier):
+                source = from_clause
+                from_alias = from_clause.name
+            else:
+                return operand
+            cols = inner.columns or []
+            if (
+                source.quoted
+                and inner.where is not None
+                and _is_pt_patient_id_correlation(inner.where, from_alias)
+                and not inner.joins
+                and not inner.group_by
+                and not inner.having
+                and not inner.order_by
+                and not inner.distinct
+                and not inner.distinct_on
+                and inner.limit in (None, 1)
+                and 1 <= len(cols) <= 2
+                and all(_is_plain_col_ref(c) for c in cols)
+            ):
                 return SQLSubquery(
                     query=SQLSelect(columns=[SQLIdentifier(name="*")], from_clause=source)
                 )
+            return operand
+        if isinstance(operand, SQLSubquery) and isinstance(operand.query, set_types):
+            return replace(operand, query=_one(operand.query))
         if isinstance(operand, set_types):
             return replace(operand, operands=[_one(nested) for nested in operand.operands])
         return operand
@@ -795,7 +836,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # CTE. Non-final definitions referencing _pt are not supported by
         # this definition-only path (use translate_library_to_population_sql).
         final_expr = definitions[final_name]
-        final_inline = "_pt." in final_expr.to_sql()
+        if isinstance(final_expr, (SQLUnion, SQLIntersect, SQLExcept)):
+            # Set-operation definitions were uncorrelated into their CTE above;
+            # wrapping a bare SQLUnion/SQLIntersect/SQLExcept in
+            # `SELECT <expr> FROM _patients` is invalid SQL syntax. Select from
+            # the CTE instead.
+            final_inline = False
+        else:
+            final_inline = "_pt." in final_expr.to_sql()
         if final_inline:
             _ensure_patients_cte()
             final_select_ast = SQLSelect(
