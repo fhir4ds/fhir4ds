@@ -57,8 +57,10 @@ TEXT_VALUED_TYPES = frozenset(
 def _check_date_text(name: str, text: str) -> None:
     """Reject anything that is not a FHIR date: YYYY, YYYY-MM or a real YYYY-MM-DD."""
     parts = text.split("-")
-    if not re.fullmatch(r"\d{4}(-\d{2}){0,2}", text) or (
-        len(parts) == 3 and not _is_calendar_day(*parts)
+    if not re.fullmatch(r"\d{4}(-\d{2}){0,2}", text) or not _is_calendar_day(
+        parts[0],
+        parts[1] if len(parts) >= 2 else "01",
+        parts[2] if len(parts) == 3 else "01",
     ):
         raise bad_request(
             f"parameter {name!r} must be a FHIR date (YYYY, YYYY-MM or YYYY-MM-DD); "

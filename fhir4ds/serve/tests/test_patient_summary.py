@@ -192,3 +192,88 @@ def test_language_and_title_reach_the_composition(populated):
     composition = _summary(populated, body=body).json()["entry"][0]["resource"]
     assert composition["language"] == "de-DE"
     assert composition["title"] == "Patientenzusammenfassung"
+
+
+@pytest.mark.parametrize("query", [
+    "?periodStart=2024-99",
+    "?periodEnd=2024-00",
+    "?periodStart=2024-13",
+    "?periodStart=0000",
+])
+def test_invalid_partial_dates_in_query_string_return_400(populated, query):
+    response = _summary(populated, query=query)
+    assert response.status_code == 400
+    assert response.json()["resourceType"] == "OperationOutcome"
+
+
+def test_invalid_partial_date_in_body_returns_400(client):
+    body = {"resourceType": "Parameters", "parameter": [
+        {"name": "periodStart", "valueDate": "2024-13"}]}
+    response = client.post("/Patient/nobody/$summary", json=body)
+    assert response.status_code == 400
+    assert response.json()["resourceType"] == "OperationOutcome"
+
+
+def test_partial_year_and_month_period_bounds_include_day_events(populated):
+    year_resp = _summary(populated, query="?periodStart=2024&periodEnd=2024")
+    assert year_resp.status_code == 200, year_resp.text
+    year_sections = _entries(year_resp.json())
+    assert year_sections["11369-6"] == ["Immunization"]
+    assert year_sections["8716-3"] == ["Observation"]
+
+    month_resp = _summary(populated, query="?periodStart=2024-06&periodEnd=2024-06")
+    assert month_resp.status_code == 200, month_resp.text
+    month_sections = _entries(month_resp.json())
+    assert month_sections["8716-3"] == ["Observation"]
+    assert "11369-6" not in month_sections
+
+
+def test_repeated_summary_calls_do_not_grow_valueset_codes(populated, app):
+    assert _summary(populated).status_code == 200
+    con = app.state.serve.connection
+    after_first = con.execute("SELECT count(*) FROM valueset_codes").fetchone()[0]
+    assert after_first > 0
+    for _ in range(3):
+        assert _summary(populated).status_code == 200
+    after_four = con.execute("SELECT count(*) FROM valueset_codes").fetchone()[0]
+    assert after_four == after_first
+
+
+def test_legacy_patient_with_null_patient_ref_composes_200(tmp_path):
+    import fhir4ds
+    from fhir4ds.serve.app import create_app
+    from fhir4ds.serve.config import ServeConfig
+
+    con = fhir4ds.create_connection(":memory:")
+    try:
+        con.execute(
+            "CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON, patient_ref VARCHAR)"
+        )
+        con.execute(
+            "INSERT INTO resources VALUES ('legacy-p1', 'Patient', ?, NULL)",
+            [json.dumps({"resourceType": "Patient", "id": "legacy-p1"})],
+        )
+        app = create_app(
+            ServeConfig(publish_dir=str(tmp_path), flush_autostart=False),
+            connection=con,
+        )
+        with TestClient(app) as client:
+            resp = client.post("/Patient/legacy-p1/$summary")
+            assert resp.status_code == 200, resp.text
+            bundle = resp.json()
+            assert bundle["resourceType"] == "Bundle" and bundle["type"] == "document"
+            patients = [e for e in bundle["entry"] if e["resource"]["resourceType"] == "Patient"]
+            assert len(patients) == 1
+    finally:
+        con.close()
+
+
+def test_non_post_and_non_instance_summary_routes_require_auth(populated, app):
+    _, patient_id = populated
+    with TestClient(app) as anonymous:
+        assert anonymous.put("/Patient/$summary").status_code == 401
+        assert anonymous.delete("/Patient/$summary").status_code == 401
+        assert anonymous.post("/$summary").status_code == 401
+        assert anonymous.post("/Patient/$summary").status_code == 401
+        assert anonymous.put(f"/Patient/{patient_id}/$summary").status_code == 401
+        assert anonymous.delete(f"/Patient/{patient_id}/$summary").status_code == 401

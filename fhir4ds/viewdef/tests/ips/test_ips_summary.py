@@ -13,6 +13,7 @@ Three referees, none of which is the composer's own idea of correctness:
 from __future__ import annotations
 
 import json
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -48,7 +49,7 @@ def _sections(summary) -> dict[str, set[str]]:
     keys = {e["fullUrl"]: _key(e["resource"]) for e in summary.bundle["entry"]}
     return {
         section["code"]["coding"][0]["code"]: {
-            # an empty section carries "entry": null, not an empty list
+            # an empty required section omits "entry" rather than carrying null
             keys[entry["reference"]] for entry in section.get("entry") or []
         }
         for section in summary.composition["section"]
@@ -173,20 +174,61 @@ def test_the_narrative_lists_the_entries():
     assert immunizations["text"]["div"].count("<li>") == len(immunizations["entry"])
 
 
-def test_every_reference_resolves_inside_the_bundle_including_supporting_resources():
-    """An entry may cite its performer, device or organization: those are carried too."""
-    summary = _compose(_resources(OFFICIAL["bundle-ips-all-sections"]))[0]
-    full_urls = {e["fullUrl"] for e in summary.bundle["entry"]}
-    assert len(full_urls) == len(summary.bundle["entry"]), "fullUrls are unique"
-    types = {e["resource"]["resourceType"] for e in summary.bundle["entry"]}
-    assert {"Composition", "Patient", "Device", "Organization", "Condition"} <= types
-    assert "DeviceUseStatement" in types
-    # every urn:uuid any carried resource cites is inside the Bundle, so the device a
-    # DeviceUseStatement points at, or a practitioner a result cites, travels with it
-    references = [ref for entry in summary.bundle["entry"]
-                  for ref in _all_references(entry["resource"])]
-    cited = [ref for ref in references if ref.startswith("urn:uuid:")]
-    assert cited and all(ref in full_urls for ref in cited)
+def _null_paths(node, path: str = "$") -> list[str]:
+    found: list[str] = []
+    if node is None:
+        found.append(path)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            found.extend(_null_paths(value, f"{path}.{key}"))
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            found.extend(_null_paths(item, f"{path}[{idx}]"))
+    return found
+
+
+@pytest.mark.parametrize("name, required_supporting", [
+    ("bundle-ips-all-sections", {
+        "Device/eumfh-70-275-2",
+        "DocumentReference/advance-directive-123",
+        "Organization/7a17027f-acc0-4d77-bf84-c0dad8f7c881",
+        "Organization/8f8635dc-694e-408f-8ffe-1610d50f9823",
+        "Practitioner/816cf057-b736-4e08-baed-cc21e081b784",
+        "PractitionerRole/75ed6f24-9a7e-4568-9c05-91b6d4786743",
+        "PractitionerRole/94d12c8d-a3df-47a7-a0bb-0f29d64bafe2",
+    }),
+    ("IPS-examples-Bundle-01", {
+        "Medication/8adc0999-9468-4ac9-9557-680fa133d626",
+        "Medication/976d0804-cae0-45ae-afe3-a19f3ceba6bc",
+        "Organization/45a5c5b1-4ec1-4d60-b4b2-ff5a84a41fd7",
+    }),
+    ("bundle-minimal", {"Medication/95db7c92-566a-4ded-896b-2220ab244a9e"}),
+    ("bundle-no-info-required-sections", {"Organization/70a756e3-20b3-4637-8601-a222983e295a"}),
+])
+def test_every_reference_resolves_inside_the_bundle_including_supporting_resources(
+    name, required_supporting
+):
+    """Every urn:uuid and relative reference resolves to an entry; supporting resources travel."""
+    summary = _compose(_resources(OFFICIAL[name]))[0]
+    entries = summary.bundle["entry"]
+    full_urls = [e["fullUrl"] for e in entries]
+    assert len(full_urls) == len(set(full_urls)), "fullUrls are unique"
+    patient_entries = [e for e in entries if e["resource"]["resourceType"] == "Patient"]
+    assert len(patient_entries) == 1, "exactly one Patient entry per document"
+    assert _null_paths(summary.bundle) == [], "FHIR JSON forbids null-valued properties"
+
+    full_url_set = set(full_urls)
+    keys = {_key(e["resource"]) for e in entries}
+    assert required_supporting <= keys, f"missing supporting resources: {required_supporting - keys}"
+
+    references = [
+        ref for entry in entries
+        for ref in _all_references(entry["resource"])
+        if not ref.startswith("#")
+    ]
+    assert references
+    unresolved = [ref for ref in references if ref not in full_url_set and ref not in keys]
+    assert unresolved == [], f"{name}: unresolved references: {unresolved}"
 
 
 def _all_references(node) -> list[str]:
@@ -262,6 +304,293 @@ def test_a_parameter_named_in_a_comment_is_refused():
 
     with pytest.raises(IPSSummaryError, match="comment"):
         module._bind("-- uses $period_start\nSELECT 1 WHERE 1 = $period_start", period_start="x")
+    with pytest.raises(IPSSummaryError, match="comment"):
+        module._bind("SELECT 1, $a -- uses $b\n", a="1", b="2")
+    with pytest.raises(IPSSummaryError, match="comment"):
+        module._bind("SELECT $a /* uses $b */", a="1", b="2")
+
+
+def test_bind_leaves_string_literals_and_quoted_identifiers_untouched():
+    from fhir4ds.viewdef import ips_summary as module
+
+    sql, vals = module._bind(
+        """SELECT '$a', 'it''s $b', "col$c", $real_param -- plain comment\n""",
+        real_param="ok",
+    )
+    assert sql == """SELECT '$a', 'it''s $b', "col$c", ? -- plain comment\n"""
+    assert vals == ["ok"]
+    with pytest.raises(IPSSummaryError, match="does not use"):
+        module._bind("SELECT '$a', $b", a="1", b="2")
+
+
+# ------------------------------------------------------------ review regressions & edge cases
+
+
+@pytest.fixture(scope="module")
+def shared_connection():
+    con = fhir4ds.create_connection(valueset_cache=ips_valueset_cache())
+    yield con
+    con.close()
+
+
+def _compose_on(con, resources: list[dict], **kwargs):
+    con.execute("DROP TABLE IF EXISTS resources")
+    FHIRDataLoader(con).load_resources(resources)
+    return compose(con, timestamp=TIMESTAMP, **kwargs)
+
+
+def test_empty_and_populated_sections_omit_null_fhir_properties(shared_connection):
+    patient = {"resourceType": "Patient", "id": "null-prop-p"}
+    problem = {
+        "resourceType": "Condition", "id": "null-prop-c",
+        "subject": {"reference": "Patient/null-prop-p"},
+        "clinicalStatus": {"coding": [{"code": "active"}]},
+        "code": {"text": "Asthma"},
+    }
+    summary = _compose_on(shared_connection, [patient, problem])[0]
+    assert _null_paths(summary.bundle) == []
+    problems = summary.section("11450-4")
+    allergies = summary.section("48765-2")
+    assert "entry" in problems and "emptyReason" not in problems
+    assert "emptyReason" in allergies and "entry" not in allergies
+
+
+def test_multi_coding_and_multi_category_grouping_rules(shared_connection):
+    """Non-first codings/categories match; entered-in-error DiagnosticReports are excluded."""
+    p = {"resourceType": "Patient", "id": "mc-p"}
+    resources = [
+        p,
+        # Condition with 'active' at coding index 1 -> Problems
+        {"resourceType": "Condition", "id": "c-active", "subject": {"reference": "Patient/mc-p"},
+         "clinicalStatus": {"coding": [{"code": "local"}, {"code": "active"}]},
+         "code": {"text": "Active condition"}},
+        # Condition with 'resolved' at coding index 1 -> Past Problems
+        {"resourceType": "Condition", "id": "c-resolved", "subject": {"reference": "Patient/mc-p"},
+         "clinicalStatus": {"coding": [{"code": "local"}, {"code": "resolved"}]},
+         "code": {"text": "Past condition"}},
+        # Allergy with 'refuted' at coding index 1 -> EXCLUDED from Allergies
+        {"resourceType": "AllergyIntolerance", "id": "a-refuted", "patient": {"reference": "Patient/mc-p"},
+         "verificationStatus": {"coding": [{"code": "local"}, {"code": "refuted"}]}},
+        # Allergy with no verificationStatus -> INCLUDED
+        {"resourceType": "AllergyIntolerance", "id": "a-kept", "patient": {"reference": "Patient/mc-p"}},
+        # Vital sign at category index 1 -> Vital Signs
+        {"resourceType": "Observation", "id": "o-vital", "status": "final",
+         "subject": {"reference": "Patient/mc-p"},
+         "category": [{"coding": [{"code": "exam"}]}, {"coding": [{"code": "vital-signs"}]}]},
+        # Imaging at coding index 1 -> Results
+        {"resourceType": "Observation", "id": "o-img", "status": "final",
+         "subject": {"reference": "Patient/mc-p"},
+         "category": [{"coding": [{"code": "other"}, {"code": "imaging"}]}]},
+        # Social history at category index 1 -> Social History
+        {"resourceType": "Observation", "id": "o-soc", "status": "final",
+         "subject": {"reference": "Patient/mc-p"},
+         "category": [{"coding": [{"code": "other"}]}, {"coding": [{"code": "social-history"}]}]},
+        # Pregnancy EDD (11779-6) at coding index 1 -> Pregnancy
+        {"resourceType": "Observation", "id": "o-preg", "status": "final",
+         "subject": {"reference": "Patient/mc-p"},
+         "code": {"coding": [{"code": "other"}, {"code": "11779-6"}]}},
+        # Consent with 'dnr' at category index 1 -> Advance Directives
+        {"resourceType": "Consent", "id": "con-dnr", "status": "active",
+         "patient": {"reference": "Patient/mc-p"},
+         "scope": {"coding": [{"code": "treatment"}]},
+         "category": [{"coding": [{"code": "other"}]}, {"coding": [{"code": "dnr"}]}]},
+        # Entered-in-error DiagnosticReport citing an uncategorized Observation -> NEITHER in Results
+        {"resourceType": "Observation", "id": "o-err-child", "status": "final",
+         "subject": {"reference": "Patient/mc-p"}},
+        {"resourceType": "DiagnosticReport", "id": "dr-err", "status": "entered-in-error",
+         "subject": {"reference": "Patient/mc-p"},
+         "result": [{"reference": "Observation/o-err-child"}]},
+    ]
+    sections = _sections(_compose_on(shared_connection, resources)[0])
+    assert sections["11450-4"] == {"Condition/c-active"}
+    assert sections["11348-0"] == {"Condition/c-resolved"}
+    assert sections["48765-2"] == {"AllergyIntolerance/a-kept"}
+    assert sections["8716-3"] == {"Observation/o-vital"}
+    assert sections["30954-2"] == {"Observation/o-img"}
+    assert sections["29762-2"] == {"Observation/o-soc"}
+    assert sections["10162-6"] == {"Observation/o-preg"}
+    assert sections["42348-3"] == {"Consent/con-dnr"}
+
+
+def test_partial_fhir_dates_in_period_and_resources(shared_connection):
+    resources = [
+        {"resourceType": "Patient", "id": "pd-p"},
+        {"resourceType": "Immunization", "id": "imm-day", "status": "completed",
+         "patient": {"reference": "Patient/pd-p"}, "occurrenceDateTime": "2024-06-15"},
+        {"resourceType": "Immunization", "id": "imm-year", "status": "completed",
+         "patient": {"reference": "Patient/pd-p"}, "occurrenceDateTime": "2024"},
+        {"resourceType": "Immunization", "id": "imm-old", "status": "completed",
+         "patient": {"reference": "Patient/pd-p"}, "occurrenceDateTime": "2023-12-31"},
+    ]
+    by_year = _sections(_compose_on(shared_connection, resources, period_start="2024", period_end="2024")[0])
+    assert by_year["11369-6"] == {"Immunization/imm-day", "Immunization/imm-year"}
+
+    by_month = _sections(_compose_on(shared_connection, resources, period_start="2024-06", period_end="2024-06")[0])
+    assert by_month["11369-6"] == {"Immunization/imm-day", "Immunization/imm-year"}
+
+    by_days = _sections(_compose_on(shared_connection, resources, period_start="2024-01-01", period_end="2024-12-31")[0])
+    assert by_days["11369-6"] == {"Immunization/imm-day", "Immunization/imm-year"}
+
+    for bad in ("2024-99", "2024-00", "2023-02-29", "0000"):
+        with pytest.raises(IPSSummaryError):
+            compose(shared_connection, period_start=bad, period_end="2024-12-31", timestamp=TIMESTAMP)
+
+
+def test_cross_patient_isolation_colliding_ids_and_cross_references(shared_connection):
+    """Colliding (resourceType, id) and cross-patient references never leak PHI across Bundles."""
+    shared_connection.execute("DROP TABLE IF EXISTS resources")
+    shared_connection.execute(
+        "CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON, patient_ref VARCHAR)"
+    )
+    rows = [
+        ("p1", "Patient", {"resourceType": "Patient", "id": "p1"}, "p1"),
+        ("p2", "Patient", {"resourceType": "Patient", "id": "p2"}, "p2"),
+        ("c1", "Condition", {
+            "resourceType": "Condition", "id": "c1",
+            "subject": {"reference": "Patient/p1"},
+            "clinicalStatus": {"coding": [{"code": "active"}]},
+            "code": {"coding": [{"display": "P1-ONLY-DIAGNOSIS"}]},
+            "evidence": [{"detail": [
+                {"reference": "Observation/p2-secret"},
+                {"reference": "Patient/p2"},
+            ]}],
+        }, "p1"),
+        ("c1", "Condition", {
+            "resourceType": "Condition", "id": "c1",
+            "subject": {"reference": "Patient/p2"},
+            "clinicalStatus": {"coding": [{"code": "active"}]},
+            "code": {"coding": [{"display": "P2-SECRET-DIAGNOSIS"}]},
+        }, "p2"),
+        ("p2-secret", "Observation", {
+            "resourceType": "Observation", "id": "p2-secret", "status": "final",
+            "subject": {"reference": "Patient/p2"},
+            "code": {"text": "P2-SECRET-OBS"},
+        }, "p2"),
+    ]
+    for rid, rtype, body, pref in rows:
+        shared_connection.execute(
+            "INSERT INTO resources VALUES (?, ?, ?, ?)", [rid, rtype, json.dumps(body), pref]
+        )
+
+    summaries = {s.patient_id: s for s in compose(shared_connection, timestamp=TIMESTAMP)}
+    p1_json = json.dumps(summaries["p1"].bundle)
+    p2_json = json.dumps(summaries["p2"].bundle)
+    assert "P2-SECRET" not in p1_json
+    assert "P1-ONLY" not in p2_json
+    assert summaries["p1"].section("11450-4")["text"]["div"].count("<li>") == 1
+    assert summaries["p2"].section("11450-4")["text"]["div"].count("<li>") == 1
+    assert sum(1 for e in summaries["p1"].bundle["entry"] if e["resource"]["resourceType"] == "Patient") == 1
+
+
+def test_actor_id_collision_with_referenced_device_and_organization(shared_connection):
+    resources = [
+        {"resourceType": "Patient", "id": "ac-p"},
+        {"resourceType": "Device", "id": "fhir4ds", "status": "active"},
+        {"resourceType": "Organization", "id": "fhir4ds", "active": True, "name": "Clinic"},
+        {"resourceType": "DeviceUseStatement", "id": "dus1", "status": "active",
+         "subject": {"reference": "Patient/ac-p"},
+         "device": {"reference": "Device/fhir4ds"}},
+        {"resourceType": "Immunization", "id": "imm1", "status": "completed",
+         "patient": {"reference": "Patient/ac-p"},
+         "performer": [{"actor": {"reference": "Organization/fhir4ds"}}]},
+    ]
+    summary = _compose_on(shared_connection, resources)[0]
+    full_urls = [e["fullUrl"] for e in summary.bundle["entry"]]
+    assert len(full_urls) == len(set(full_urls))
+    keys = [_key(e["resource"]) for e in summary.bundle["entry"]]
+    assert keys.count("Device/fhir4ds") == 1
+    assert keys.count("Organization/fhir4ds") == 1
+
+
+def test_duplicate_patient_rows_patient_ref_mismatch_and_null_patient_ref(shared_connection):
+    shared_connection.execute("DROP TABLE IF EXISTS resources")
+    shared_connection.execute(
+        "CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON, patient_ref VARCHAR)"
+    )
+    rows = [
+        ("dup-p", "Patient", {"resourceType": "Patient", "id": "dup-p"}, "dup-p"),
+        ("dup-p", "Patient", {"resourceType": "Patient", "id": "dup-p"}, "dup-p"),
+        ("p-id", "Patient", {"resourceType": "Patient", "id": "p-id"}, "p-ref"),
+        ("p-null", "Patient", {"resourceType": "Patient", "id": "p-null"}, None),
+    ]
+    for rid, rtype, body, pref in rows:
+        shared_connection.execute(
+            "INSERT INTO resources VALUES (?, ?, ?, ?)", [rid, rtype, json.dumps(body), pref]
+        )
+    summaries = {s.patient_id: s for s in compose(shared_connection, timestamp=TIMESTAMP)}
+    assert set(summaries) == {"dup-p", "p-ref", "p-null"}
+    for pid, summary in summaries.items():
+        patient_entries = [e for e in summary.bundle["entry"] if e["resource"]["resourceType"] == "Patient"]
+        assert len(patient_entries) == 1, pid
+        assert summary.composition["subject"]["reference"] == patient_entries[0]["fullUrl"]
+
+
+def test_multi_patient_compose_order_is_deterministic(shared_connection):
+    patients = [{"resourceType": "Patient", "id": f"ord-p-{i:02d}"} for i in range(25)]
+    shared_connection.execute("DROP TABLE IF EXISTS resources")
+    FHIRDataLoader(shared_connection).load_resources(patients)
+    expected = [f"ord-p-{i:02d}" for i in range(25)]
+    for _ in range(5):
+        got = [s.patient_id for s in compose(shared_connection, timestamp=TIMESTAMP)]
+        assert got == expected
+
+
+def test_narrative_escapes_xhtml_entities_and_blocks_html_injection(shared_connection):
+    resources = [
+        {"resourceType": "Patient", "id": "xss-p"},
+        {"resourceType": "Condition", "id": "xss-c", "subject": {"reference": "Patient/xss-p"},
+         "clinicalStatus": {"coding": [{"code": "active"}]},
+         "code": {"coding": [{"display": "A1c < 7% & fasting"}]}},
+        {"resourceType": "AllergyIntolerance", "id": "xss-a", "patient": {"reference": "Patient/xss-p"},
+         "code": {"text": "<img src=x onerror=alert(1)>"}},
+    ]
+    summary = _compose_on(shared_connection, resources)[0]
+    prob_div = summary.section("11450-4")["text"]["div"]
+    allergy_div = summary.section("48765-2")["text"]["div"]
+    assert "A1c &lt; 7% &amp; fasting" in prob_div
+    assert "<img" not in allergy_div
+    assert "&lt;img src=x onerror=alert(1)&gt;" in allergy_div
+    # Both narratives parse cleanly as valid XML/XHTML.
+    assert ET.fromstring(prob_div)[0][0].text == "A1c < 7% & fasting"
+    assert ET.fromstring(allergy_div)[0][0].text == "<img src=x onerror=alert(1)>"
+
+
+def test_raw_resources_special_characters_in_ids_produce_valid_json(shared_connection):
+    shared_connection.execute("DROP TABLE IF EXISTS resources")
+    shared_connection.execute(
+        "CREATE TABLE resources (id VARCHAR, resourceType VARCHAR, resource JSON, patient_ref VARCHAR)"
+    )
+    shared_connection.execute(
+        "INSERT INTO resources VALUES (?, 'Patient', ?, ?)",
+        ['p"1', json.dumps({"resourceType": "Patient", "id": 'p"1'}), 'p"1'],
+    )
+    shared_connection.execute(
+        "INSERT INTO resources VALUES (?, 'Condition', ?, ?)",
+        [
+            "c\x011",
+            json.dumps({
+                "resourceType": "Condition", "id": "c\x011",
+                "subject": {"reference": 'Patient/p"1'},
+                "clinicalStatus": {"coding": [{"code": "active"}]},
+                "code": {"text": "Control char id"},
+            }),
+            'p"1',
+        ],
+    )
+    summary = compose(shared_connection, timestamp=TIMESTAMP)[0]
+    assert summary.bundle["id"] == 'ips-p"1'
+    assert _sections(summary)["11450-4"] == {"Condition/c\x011"}
+
+
+def test_load_ips_valuesets_is_idempotent():
+    con = fhir4ds.create_connection()
+    first = ips_summary.load_ips_valuesets(con)
+    assert first > 0
+    count_after_first = con.execute("SELECT count(*) FROM valueset_codes").fetchone()[0]
+    assert count_after_first == first
+    for _ in range(3):
+        assert ips_summary.load_ips_valuesets(con) == 0
+    assert con.execute("SELECT count(*) FROM valueset_codes").fetchone()[0] == count_after_first
 
 
 # -------------------------------------------------------------------------------- cross-runtime

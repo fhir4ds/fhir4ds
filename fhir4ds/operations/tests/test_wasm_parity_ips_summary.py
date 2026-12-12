@@ -38,12 +38,62 @@ OFFICIAL = [
 
 def _inline(sql: str, values: list[str]) -> str:
     """Put bound values back as literals: a browser job takes text, not parameters."""
-    parts = sql.split("?")
-    assert len(parts) == len(values) + 1
-    text = parts[0]
-    for value, piece in zip(values, parts[1:], strict=True):
-        text += _literal(value) + piece
-    return text
+    out: list[str] = []
+    idx = 0
+    n = len(sql)
+    i = 0
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == "'":
+                    i += 1
+                    if i < n and sql[i] == "'":
+                        i += 1
+                    else:
+                        break
+                else:
+                    i += 1
+            out.append(sql[start:i])
+            continue
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == '"':
+                    i += 1
+                    if i < n and sql[i] == '"':
+                        i += 1
+                    else:
+                        break
+                else:
+                    i += 1
+            out.append(sql[start:i])
+            continue
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            end = sql.find("\n", i)
+            end = n if end == -1 else end
+            out.append(sql[i:end])
+            i = end
+            continue
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            end = sql.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            out.append(sql[i:end])
+            i = end
+            continue
+        if ch == "?":
+            assert idx < len(values), "more ? placeholders than bound values"
+            out.append(_literal(values[idx]))
+            idx += 1
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    assert idx == len(values), f"expected {len(values)} ? placeholders, found {idx}"
+    return "".join(out)
 
 
 def _cell(result: dict) -> str:

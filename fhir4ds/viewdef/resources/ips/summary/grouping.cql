@@ -34,13 +34,13 @@ context Patient
 /* Problems: "clinical problems or conditions currently being monitored for the patient". */
 define "Problems":
   [Condition] C
-    where C.clinicalStatus.coding.code.first() in { 'active', 'recurrence', 'relapse' }
+    where exists (C.clinicalStatus.coding.code intersect { 'active', 'recurrence', 'relapse' })
 
 /* Allergies: "currently active and any relevant historical allergies and adverse reactions".
    Refuted and erroneous records are not allergies. */
 define "Allergies":
   [AllergyIntolerance] A
-    where not exists (A.verificationStatus.coding.code V where V in { 'refuted', 'entered-in-error' })
+    where not exists (A.verificationStatus.coding.code intersect { 'refuted', 'entered-in-error' })
 
 /* Medication Summary: "documented ... as MedicationStatement or MedicationRequest". A default
    for "relevant": anything not inactive or erroneous. A STOPPED statement is kept, because the
@@ -67,18 +67,18 @@ define "Diagnostic Reports":
 
 define "Laboratory Results":
   [Observation] O
-    where (exists (O.category.coding.code C where C in { 'laboratory' })
-        or exists (O.category.coding.code C where C in { 'imaging' }))
+    where O.status <> 'entered-in-error'
+      and exists (O.category.coding.code intersect { 'laboratory', 'imaging' })
 
 /* One query, because the composer cites a resource once per section: an Observation with a
-   laboratory or imaging category, or one that a report groups (which may carry no category
-   of its own). (Written as one query rather than a union of two defines: the translator
-   lowers `"A" union "B"` to invalid SQL.) */
+   laboratory or imaging category, or one that a valid report groups (which may carry no
+   category of its own). (Written as one query rather than a union of two defines.) */
 define "Result Observations":
   [Observation] O
     where O.status <> 'entered-in-error'
-      and (exists (O.category.coding.code C where C in { 'laboratory', 'imaging' })
-        or ('Observation/' + O.id) in flatten([DiagnosticReport] R return R.result.reference))
+      and (exists (O.category.coding.code intersect { 'laboratory', 'imaging' })
+        or ('Observation/' + O.id) in flatten(
+             [DiagnosticReport] R where R.status <> 'entered-in-error' return R.result.reference))
 
 define "Procedures":
   [Procedure] P where P.status <> 'entered-in-error'
@@ -95,8 +95,7 @@ define "Medical Devices":
    "treatment" under this section, so scope alone would miss it.) */
 define "Advance Directives":
   [Consent] X
-    where (exists (X.scope.coding.code S where S = 'adr')
-        or exists (X.category.coding.code C where C = 'dnr'))
+    where ('adr' in X.scope.coding.code or 'dnr' in X.category.coding.code)
       and X.status <> 'entered-in-error'
 
 define "Alerts":
@@ -112,14 +111,13 @@ define "Functional Status":
    here: the official examples file a cancer in remission under Past Problems. */
 define "Past Problems":
   [Condition] C
-    where exists (C.clinicalStatus.coding.code S
-      where S in { 'inactive', 'resolved', 'remission' })
+    where exists (C.clinicalStatus.coding.code intersect { 'inactive', 'resolved', 'remission' })
 
 /* Pregnancy: the status observation and the expected delivery date (LOINC 11779-6). */
 define "Pregnancy":
   [Observation] O
     where (O.code in "Pregnancy Status"
-        or exists (O.code.coding.code C where C = '11779-6'))
+        or '11779-6' in O.code.coding.code)
       and O.status <> 'entered-in-error'
 
 /* Patient Story: "narrative text along with optional resources ... Any resource type may be
@@ -135,10 +133,10 @@ define "Immunization Recommendations":
 
 define "Social History":
   [Observation] O
-    where exists (O.category.coding.code C where C = 'social-history')
+    where 'social-history' in O.category.coding.code
       and O.status <> 'entered-in-error'
 
 define "Vital Signs":
   [Observation] O
-    where exists (O.category.coding.code C where C = 'vital-signs')
+    where 'vital-signs' in O.category.coding.code
       and O.status <> 'entered-in-error'

@@ -1810,13 +1810,16 @@ an empty date window (14 placeholders, values in the wrong order, no error). And
 parameter in a SQL comment: DuckDB counts `$name` there as a parameter and ignores a `?` there.
 
 **`ORDER BY` inside an aggregate is not honoured under `GROUP BY`.** Arrays in the composer are
-ordered by sorting strings that carry a sort key in front (CHR(1) marks where the key ends).
-Two runs of the same input differing is the symptom.
+ordered by sorting structs carrying the sort keys alongside the JSON value (`list_sort(list({'ord': ..., 'v': ...}))`),
+and the final query ends with `ORDER BY c.patient_id`. Two runs of the same input differing is the symptom.
 
-**The translator lowers `define "X": "A" union "B"` to invalid SQL** (`SELECT (SELECT ...) UNION
-(SELECT ...)`: the stray leading SELECT makes the first side a scalar subquery). Write one
-query instead. `exists (list alias where ...)` and `X.status <> '...'` DO translate correctly,
-through precomputed retrieve columns - do not "fix" them.
+**Do NOT use `exists (X.<multi>.coding.code V where V = ...)` in `grouping.cql`:** precomputed
+retrieve columns lower that pattern to scalar `fhirpath_text(...)`, which inspects only index 0 and
+silently misses non-first codings/categories. Use `'code' in X.<multi>.coding.code` or
+`exists (X.<multi>.coding.code intersect { ... })`, both of which lower to the full
+`from_json(fhirpath(...), '["VARCHAR"]')` list. And in `composer.json`, DuckDB's `json_tree`
+returns `j.value` as JSON-quoted text — always unquote with `json_extract_string(j.value, '$')`
+when `j.type = 'VARCHAR'` and scope joins by `patient_ref IS NULL OR patient_ref = patient_id`.
 
 **Sections do not nest and the composer never nests them.** A section with no entries is
 omitted when optional and carries `emptyReason: unavailable` when required (ips-comp-1).

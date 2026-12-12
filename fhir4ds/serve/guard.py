@@ -34,8 +34,20 @@ _ADMIN_PATH_MARKERS = (
 
 _WRITE_METHODS = ("POST", "PUT", "DELETE")
 
-#: Paths that are writes-in-disguise but POST-only operation routes.
-_OPEN_POST_SUFFIXES = ("/$run", "/$sqlquery-run", "/$summary")
+#: Instance-level read operations invoked by POST: ``(resource_type, operation)``.
+_OPEN_POST_INSTANCE_OPS = frozenset({
+    ("ViewDefinition", "$run"),
+    ("Library", "$sqlquery-run"),
+    ("Patient", "$summary"),
+})
+
+
+def _is_open_post_operation(method: str, parts: list[str]) -> bool:
+    return (
+        method == "POST"
+        and len(parts) == 3
+        and (parts[0], parts[2]) in _OPEN_POST_INSTANCE_OPS
+    )
 
 
 def _outcome(status: int, code: str, message: str) -> bytes:
@@ -56,8 +68,9 @@ def required_role(method: str, path: str) -> str | None:
     2. Admin-marked paths (key management, ``$cql``, inline-resource
        operations) — admin, whatever the method.
     3. ``GET``/``HEAD`` — open (admin paths already matched above).
-    4. Mutation methods — write tier, except the stored-definition operation
-       suffixes on instance paths, which are open.
+    4. Mutation methods — write tier, except ``POST`` on open instance-level
+       read operations (``/ViewDefinition/{id}/$run``,
+       ``/Library/{id}/$sqlquery-run``, ``/Patient/{id}/$summary``).
     """
     parts = [segment for segment in path.split("/") if segment]
     resource_type = parts[0] if parts else ""
@@ -65,8 +78,8 @@ def required_role(method: str, path: str) -> str | None:
 
     if is_definition_endpoint and method in _WRITE_METHODS:
         # Type-level operation POSTs (inline resources) are admin via rule 2;
-        # instance-level ``$run``/``$sqlquery-run`` are open via rule 4.
-        if not any(path.endswith(suffix) for suffix in _OPEN_POST_SUFFIXES):
+        # instance-level POST ``$run``/``$sqlquery-run`` are open via rule 4.
+        if not _is_open_post_operation(method, parts):
             return ROLE_ADMIN
 
     if any(marker in path for marker in _ADMIN_PATH_MARKERS) or path == "/$sqlquery-run":
@@ -76,7 +89,7 @@ def required_role(method: str, path: str) -> str | None:
         return None
 
     if method in _WRITE_METHODS:
-        if any(path.endswith(suffix) for suffix in _OPEN_POST_SUFFIXES):
+        if _is_open_post_operation(method, parts):
             return None
         return ROLE_WRITE
 

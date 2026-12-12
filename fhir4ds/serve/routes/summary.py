@@ -94,19 +94,21 @@ def patient_summary(
     title = _text(bag, SUMMARY_PARAMETERS[3]) or DEFAULT_TITLE
 
     def build() -> Response:
-        patient = context.connection.execute(
-            "SELECT count(*) FROM resources WHERE resourceType = 'Patient' AND id = ?",
+        patient_row = context.connection.execute(
+            "SELECT COALESCE(patient_ref, id) FROM resources "
+            "WHERE resourceType = 'Patient' AND id = ? LIMIT 1",
             [patient_id],
-        ).fetchone()[0]
-        if not patient:
+        ).fetchone()
+        if patient_row is None or patient_row[0] is None:
             raise not_found(f"{RESOURCE}/{patient_id} not found")
+        resolved_patient_id = patient_row[0]
         # The grouping library checks one ValueSet; an unseeded membership cache answers
-        # "false" for every code, silently. Loading is additive and cheap.
+        # "false" for every code, silently. Loading is idempotent.
         load_ips_valuesets(context.connection)
         try:
             summary = compose(
                 context.connection,
-                patient_id=patient_id,
+                patient_id=resolved_patient_id,
                 period_start=period_start,
                 period_end=period_end,
                 language=language,

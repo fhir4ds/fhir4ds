@@ -31,9 +31,13 @@ Three things a caller must know:
 
 from __future__ import annotations
 
+import calendar
 import json
+import re
+import threading
+import weakref
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any
 
@@ -135,24 +139,54 @@ def _assignment_sql() -> str:
     ``patient_id`` and ``resource``. Every section's rows come from its defines' CTEs.
 
     The period bounds only the event-dated sections, and only a resource that HAS a date: a
-    missing date is not evidence that something is out of range.
+    missing date is not evidence that something is out of range. Partial FHIR dates (``YYYY``
+    or ``YYYY-MM``) on either the resource or the period expand to their inclusive calendar
+    bounds so a partial event overlaps a day-precision window and a day-precision event falls
+    inside a partial window.
     """
     sql = _translated_grouping(GROUPING_CQL.read_text())
-    head = sql[: sql.rfind("SELECT * FROM")]
+    head = sql[: sql.rfind("SELECT * FROM")].rstrip()
+    period_cte = (
+        ",\n_ips_period(period_low, period_high) AS (\n"
+        "SELECT\n"
+        "    CASE WHEN length(p_s) = 4 THEN p_s || '-01-01'\n"
+        "         WHEN length(p_s) = 7 THEN p_s || '-01'\n"
+        "         ELSE substr(p_s, 1, 10) END,\n"
+        "    CASE WHEN length(p_e) = 4 THEN p_e || '-12-31'\n"
+        "         WHEN length(p_e) = 7 THEN p_e || '-31'\n"
+        "         ELSE substr(p_e, 1, 10) END\n"
+        "FROM (SELECT split_part(CAST($period_start AS VARCHAR), 'T', 1) AS p_s,\n"
+        "             split_part(CAST($period_end AS VARCHAR), 'T', 1) AS p_e)\n"
+        ")\n"
+    )
     coalesce = ", ".join(f"json_extract_string(resource, '{p}')" for p in DATE_PATHS)
     parts = []
     for code, defines in SECTION_DEFINES.items():
         for define, resource_type in defines:
             key = f"'{resource_type}/' || json_extract_string(resource, '$.id')"
             dated = code in EVENT_DATED_SECTIONS
-            parts.append(
-                f"SELECT patient_id, '{code}' AS section_code, {key} AS resource_key\n"
-                f"FROM (SELECT patient_id, resource, COALESCE({coalesce}) AS event_date"
-                f' FROM "{define}")'
-                + (" WHERE event_date IS NULL OR (substr(event_date, 1, 10) >= $period_start"
-                   " AND substr(event_date, 1, 10) <= $period_end)" if dated else "")
-            )
-    return head + "SELECT DISTINCT * FROM (\n" + "\nUNION ALL\n".join(parts) + "\n)"
+            if dated:
+                parts.append(
+                    f"SELECT patient_id, '{code}' AS section_code, {key} AS resource_key\n"
+                    f"FROM (SELECT patient_id, resource,"
+                    f" split_part(COALESCE({coalesce}), 'T', 1) AS event_day"
+                    f' FROM "{define}")\n'
+                    "CROSS JOIN _ips_period\n"
+                    "WHERE event_day IS NULL OR ("
+                    "(CASE WHEN length(event_day) = 4 THEN event_day || '-12-31'"
+                    " WHEN length(event_day) = 7 THEN event_day || '-31'"
+                    " ELSE substr(event_day, 1, 10) END) >= _ips_period.period_low"
+                    " AND "
+                    "(CASE WHEN length(event_day) = 4 THEN event_day || '-01-01'"
+                    " WHEN length(event_day) = 7 THEN event_day || '-01'"
+                    " ELSE substr(event_day, 1, 10) END) <= _ips_period.period_high)"
+                )
+            else:
+                parts.append(
+                    f"SELECT patient_id, '{code}' AS section_code, {key} AS resource_key\n"
+                    f'FROM "{define}"'
+                )
+    return head + period_cte + "SELECT DISTINCT * FROM (\n" + "\nUNION ALL\n".join(parts) + "\n)"
 
 
 def _bind(sql: str, **values: str) -> tuple[str, list[str]]:
@@ -162,56 +196,112 @@ def _bind(sql: str, **values: str) -> tuple[str, list[str]]:
     that occurs several times therefore needs a value per occurrence, IN ORDER: an earlier
     version of this function grouped the values by name and silently filtered every
     event-dated section by an empty date window. So this walks the SQL once, left to right,
-    and emits a value at each placeholder it meets.
+    respecting SQL string literals, quoted identifiers, and comments, and emits a value at each
+    placeholder it meets.
 
-    A dollar sign that is not followed by a word (a JSON path such as ``$.id``) is not a
-    placeholder and is left alone.
+    A dollar sign inside a string literal or quoted identifier, or not followed by an
+    identifier (such as a JSON path ``$.id``), is not a placeholder and is left alone.
     """
-    import re
-
     ordered: list[str] = []
     seen: set[str] = set()
-    # DuckDB counts a `$name` in a comment as a parameter and ignores a `?` in one, so a
-    # placeholder in prose makes the counts disagree in a way nothing else would catch.
-    for line in sql.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("--") and ("?" in stripped or re.search(r"\$\w+", stripped)):
+    out: list[str] = []
+    n = len(sql)
+    i = 0
+
+    def _check_comment(comment: str) -> None:
+        # DuckDB counts a `$name` in a comment as a parameter and ignores a `?` in one, so a
+        # placeholder in prose makes the counts disagree in a way nothing else would catch.
+        if "?" in comment or re.search(r"\$[A-Za-z_]\w*", comment):
             raise IPSSummaryError(
                 "the SQL mentions a parameter in a comment; DuckDB would count a `$name` there "
-                f"and ignore a `?`, so the counts would not match: {stripped[:60]!r}"
+                f"and ignore a `?`, so the counts would not match: {comment.strip()[:60]!r}"
             )
-    pattern = re.compile(r"\$(\w+)")
 
-    def replace(match: re.Match[str]) -> str:
-        name = match.group(1)
-        if name not in values:
-            raise IPSSummaryError(
-                f"the SQL uses a parameter no value was given for: {match.group(0)!r}"
-            )
-        seen.add(name)
-        ordered.append(values[name])
-        return "?"
+    while i < n:
+        ch = sql[i]
+        # Single-quoted SQL string literal (with '' escape)
+        if ch == "'":
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == "'":
+                    i += 1
+                    if i < n and sql[i] == "'":
+                        i += 1
+                    else:
+                        break
+                else:
+                    i += 1
+            out.append(sql[start:i])
+            continue
+        # Double-quoted SQL identifier (with "" escape)
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == '"':
+                    i += 1
+                    if i < n and sql[i] == '"':
+                        i += 1
+                    else:
+                        break
+                else:
+                    i += 1
+            out.append(sql[start:i])
+            continue
+        # Line comment: -- ... \n (full-line or inline)
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            end = sql.find("\n", i)
+            if end == -1:
+                end = n
+            comment = sql[i:end]
+            _check_comment(comment)
+            out.append(comment)
+            i = end
+            continue
+        # Block comment: /* ... */
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            end = sql.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            comment = sql[i:end]
+            _check_comment(comment)
+            out.append(comment)
+            i = end
+            continue
+        # Parameter placeholder: $name outside quotes/comments
+        if ch == "$" and i + 1 < n and (sql[i + 1].isalpha() or sql[i + 1] == "_"):
+            j = i + 2
+            while j < n and (sql[j].isalnum() or sql[j] == "_"):
+                j += 1
+            name = sql[i + 1 : j]
+            if name not in values:
+                raise IPSSummaryError(
+                    f"the SQL uses a parameter no value was given for: {sql[i:j]!r}"
+                )
+            seen.add(name)
+            ordered.append(values[name])
+            out.append("?")
+            i = j
+            continue
+        out.append(ch)
+        i += 1
 
-    bound = pattern.sub(replace, sql)
     unused = sorted(set(values) - seen)
     if unused:
         raise IPSSummaryError(f"values were given for parameters the SQL does not use: {unused}")
-    return bound, ordered
+    return "".join(out), ordered
 
 
 # ------------------------------------------------------------------------------- valuesets
 
+_WARMED_VALUESET_LOCK = threading.Lock()
+_WARMED_VALUESET_CONNECTIONS: weakref.WeakKeyDictionary[Any, frozenset[str]] = (
+    weakref.WeakKeyDictionary()
+)
 
-def load_ips_valuesets(con: Any) -> int:
-    """Load the IPS ValueSets this library uses into the connection's membership caches.
 
-    Only the ValueSets whose codes the IG enumerates are shipped as expansions. The large IPS
-    bindings (problems, procedures, medications ...) are intensional — every descendant of a
-    SNOMED concept — and no grouping rule depends on them; expanding those is a terminology
-    service's job.
-    """
+def _shipped_valuesets() -> list[Any]:
     from ..cql.dependency.types import ResolvedValueSet
-    from ..cql.loader import FHIRDataLoader
 
     document = json.loads(VALUESET_BUNDLE.read_text())
     resolved = []
@@ -228,7 +318,61 @@ def load_ips_valuesets(con: Any) -> int:
             ],
             provenance="local_file",
         ))
-    return FHIRDataLoader(con).load_valuesets(resolved)
+    return resolved
+
+
+def load_ips_valuesets(con: Any) -> int:
+    """Load the IPS ValueSets this library uses into the connection's membership caches.
+
+    Idempotent: calling this repeatedly on the same connection does not append duplicate rows
+    to ``valueset_codes``. Only ValueSets not yet present in ``valueset_codes`` are inserted;
+    if the table already holds them (e.g. from a persisted database), the connection's
+    in-memory membership cache is warmed once without modifying the table.
+
+    Only the ValueSets whose codes the IG enumerates are shipped as expansions. The large IPS
+    bindings (problems, procedures, medications ...) are intensional — every descendant of a
+    SNOMED concept — and no grouping rule depends on them; expanding those is a terminology
+    service's job.
+    """
+    from ..cql.loader import FHIRDataLoader
+
+    resolved = _shipped_valuesets()
+    shipped_urls = frozenset(vs.url for vs in resolved)
+    loader = FHIRDataLoader(con)
+
+    existing_urls: set[str] = set()
+    if loader.valueset_table_exists():
+        placeholders = ", ".join("?" for _ in shipped_urls)
+        url_list = sorted(shipped_urls)
+        rows = con.execute(
+            f"SELECT DISTINCT valueset_url FROM valueset_codes WHERE valueset_url IN ({placeholders})",
+            url_list,
+        ).fetchall()
+        existing_urls = {row[0] for row in rows}
+
+    missing = [vs for vs in resolved if vs.url not in existing_urls]
+    if missing:
+        loaded = loader.load_valuesets(missing)
+        with _WARMED_VALUESET_LOCK:
+            try:
+                _WARMED_VALUESET_CONNECTIONS[con] = shipped_urls
+            except TypeError:
+                pass
+        return loaded
+
+    with _WARMED_VALUESET_LOCK:
+        try:
+            already_warmed = _WARMED_VALUESET_CONNECTIONS.get(con) == shipped_urls
+        except TypeError:
+            already_warmed = False
+    if not already_warmed:
+        loader._refresh_in_valueset_udf("valueset_codes", urls=sorted(shipped_urls))
+        with _WARMED_VALUESET_LOCK:
+            try:
+                _WARMED_VALUESET_CONNECTIONS[con] = shipped_urls
+            except TypeError:
+                pass
+    return 0
 
 
 def ips_valueset_cache() -> dict[str, set[tuple[str, str]]]:
@@ -243,6 +387,26 @@ def ips_valueset_cache() -> dict[str, set[tuple[str, str]]]:
     return cache
 
 
+def _normalize_period_bound(name: str, value: str, *, end: bool) -> str:
+    """Validate a FHIR date (YYYY, YYYY-MM or YYYY-MM-DD) and expand to an ISO day bound."""
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}(-\d{2}){0,2}", value):
+        raise IPSSummaryError(
+            f"{name} must be a FHIR date (YYYY, YYYY-MM or YYYY-MM-DD); got {value!r}"
+        )
+    parts = [int(part) for part in value.split("-")]
+    year = parts[0]
+    try:
+        if len(parts) == 1:
+            return date(year, 12, 31).isoformat() if end else date(year, 1, 1).isoformat()
+        month = parts[1]
+        if len(parts) == 2:
+            day = calendar.monthrange(year, month)[1] if end else 1
+            return date(year, month, day).isoformat()
+        return date(year, month, parts[2]).isoformat()
+    except ValueError as exc:
+        raise IPSSummaryError(f"{name} is not a valid calendar date: {value!r}") from exc
+
+
 # ------------------------------------------------------------------------------- compose
 
 
@@ -251,15 +415,18 @@ def prepare(con: Any, *, period_start: str | None = None, period_end: str | None
 
     Args:
         con: A connection with the fhir4ds UDFs and a ``resources`` table.
-        period_start, period_end: inclusive ISO dates bounding the event-dated sections.
+        period_start, period_end: inclusive FHIR dates (``YYYY``, ``YYYY-MM`` or
+            ``YYYY-MM-DD``) bounding the event-dated sections.
     """
     if period_start is None or period_end is None:
         end = datetime.now(timezone.utc)
         start = end - timedelta(days=DEFAULT_PERIOD_YEARS * 365.25)
         period_end = period_end or end.date().isoformat()
         period_start = period_start or start.date().isoformat()
+    norm_start = _normalize_period_bound("period_start", period_start, end=False)
+    norm_end = _normalize_period_bound("period_end", period_end, end=True)
     con.execute(f"CREATE SCHEMA IF NOT EXISTS {ASSIGNMENT_SCHEMA}")
-    sql, values = _bind(_assignment_sql(), period_start=period_start, period_end=period_end)
+    sql, values = _bind(_assignment_sql(), period_start=norm_start, period_end=norm_end)
     # A TABLE, not a view: a view definition cannot take bound parameters, and the period is
     # bound rather than spliced into the SQL as text.
     con.execute(f"CREATE OR REPLACE TABLE {ASSIGNMENT_SCHEMA}.assignment AS {sql}", values)
