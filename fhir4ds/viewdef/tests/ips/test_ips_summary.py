@@ -486,6 +486,26 @@ def test_cross_patient_isolation_colliding_ids_and_cross_references(shared_conne
     assert sum(1 for e in summaries["p1"].bundle["entry"] if e["resource"]["resourceType"] == "Patient") == 1
 
 
+def test_urn_uuid_references_match_case_insensitively(shared_connection):
+    lower_id, upper_id = "6f1c4a2e-9b3d-4c5e-8f70-1234567890ab", "A1B2C3D4-E5F6-4A7B-8C9D-0123456789EF"
+    resources = [
+        {"resourceType": "Patient", "id": "uuid-p"},
+        {"resourceType": "Medication", "id": lower_id},
+        {"resourceType": "Medication", "id": upper_id},
+        {"resourceType": "MedicationRequest", "id": "mr-uuid", "status": "active",
+         "patient": {"reference": "Patient/uuid-p"}, "intent": "order",
+         "medicationReference": {"reference": f"URN:UUID:{lower_id.upper()}"}},
+        {"resourceType": "MedicationStatement", "id": "ms-uuid", "status": "active",
+         "subject": {"reference": "Patient/uuid-p"},
+         "medicationReference": {"reference": f"urn:uuid:{upper_id.lower()}"}},
+    ]
+    summary = _compose_on(shared_connection, resources)[0]
+    keys = {_key(e["resource"]) for e in summary.bundle["entry"]}
+    assert {f"Medication/{lower_id}", f"Medication/{upper_id}"} <= keys
+    urls = {e["fullUrl"] for e in summary.bundle["entry"]}
+    assert urls >= {f"urn:uuid:{lower_id}", f"urn:uuid:{upper_id.lower()}"}
+
+
 def test_actor_id_collision_with_referenced_device_and_organization(shared_connection):
     resources = [
         {"resourceType": "Patient", "id": "ac-p"},
@@ -623,6 +643,13 @@ def test_load_ips_valuesets_warms_preexisting_urls_on_partially_populated_persis
 
     con2 = fhir4ds.create_connection(db_path)
     try:
+        # The native C++ membership cache is process-global, so con1 already warmed the
+        # pre-existing URL there; clear it when present so this exercises a fresh process.
+        has_cpp_clear = con2.execute(
+            "SELECT count(*) FROM duckdb_functions() WHERE function_name = 'cql_valueset_cache_clear'"
+        ).fetchone()[0]
+        if has_cpp_clear:
+            con2.execute("SELECT cql_valueset_cache_clear()").fetchone()
         newly_loaded = ips_summary.load_ips_valuesets(con2)
         expected_total = sum(len(vs.codes) for vs in shipped)
         assert newly_loaded == expected_total - len(preg_vs[0].codes)
