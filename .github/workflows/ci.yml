@@ -209,12 +209,25 @@ jobs:
   # every PR and push to main/dev. Previously only 20 hand-listed files ran in
   # `python`, so PR #54, PR #60, and PR #74 merged with integration pins red
   # (test_fhir4_112, test_fhir4_99, test_interval_part2_parity, test_sort_tie_break_wp6,
-  # test_evol_v0026_d3_explorer) and nothing reported them. Running in parallel
-  # with `-n auto` keeps PR wall time unchanged while covering every file.
+  # test_evol_v0026_d3_explorer) and nothing reported them. Sharded into 4
+  # parallel jobs (~11–30 min each, well below `python`'s ~37 min wall time)
+  # so every file runs on every PR without extending critical-path latency.
   cql-duckdb-integration:
-    name: CQL DuckDB integration
+    name: CQL DuckDB integration (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: fhir4-pins
+            args: "fhir4ds/cql/duckdb/tests/integration/test_fhir4_*.py"
+          - shard: wp-pr60-pins
+            args: "fhir4ds/cql/duckdb/tests/integration/test_wp*.py fhir4ds/cql/duckdb/tests/integration/test_pr60_*.py"
+          - shard: parity-a-h
+            args: "fhir4ds/cql/duckdb/tests/integration --ignore-glob='**/test_fhir4_*.py' --ignore-glob='**/test_wp*.py' --ignore-glob='**/test_pr60_*.py' --ignore-glob='**/test_[i-z]*.py'"
+          - shard: parity-i-z
+            args: "fhir4ds/cql/duckdb/tests/integration --ignore-glob='**/test_fhir4_*.py' --ignore-glob='**/test_wp*.py' --ignore-glob='**/test_pr60_*.py' --ignore-glob='**/test_[a-h]*.py'"
 
     steps:
       - name: Checkout
@@ -236,27 +249,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,measures]" pytest-xdist
 
-      - name: CQL DuckDB integration — FHIR4-* regression pins
+      - name: Run CQL DuckDB integration (${{ matrix.shard }})
         env:
           FHIR4DS_REQUIRE_WASM_PARITY: "1"
-        run: python -m pytest -n auto fhir4ds/cql/duckdb/tests/integration/test_fhir4_*.py -q
-
-      - name: CQL DuckDB integration — WP-* and PR#60 regression pins
-        env:
-          FHIR4DS_REQUIRE_WASM_PARITY: "1"
-        run: >
-          python -m pytest -n auto
-          fhir4ds/cql/duckdb/tests/integration/test_wp*.py
-          fhir4ds/cql/duckdb/tests/integration/test_pr60_*.py
-          -q
-
-      - name: CQL DuckDB integration — parity and evolution suite
-        env:
-          FHIR4DS_REQUIRE_WASM_PARITY: "1"
-        run: >
-          python -m pytest -n auto
-          fhir4ds/cql/duckdb/tests/integration
-          --ignore-glob='**/test_fhir4_*.py'
-          --ignore-glob='**/test_wp*.py'
-          --ignore-glob='**/test_pr60_*.py'
-          -q
+        run: python -m pytest -n auto ${{ matrix.args }} -q
