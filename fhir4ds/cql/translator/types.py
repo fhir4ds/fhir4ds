@@ -1513,8 +1513,8 @@ class SQLRetrieveCTE:
         # Add valueset filter if present
         if self.valueset_url:
             from ..translator.types import SQLFunctionCall
-            from ..translator.patterns.retrieve import _TERMINOLOGY_PROPERTY_DEFAULTS
-            effective_code_property = _TERMINOLOGY_PROPERTY_DEFAULTS.get(self.resource_type, "code")
+            from ..translator.retrieve_config import TERMINOLOGY_PROPERTY_DEFAULTS
+            effective_code_property = TERMINOLOGY_PROPERTY_DEFAULTS.get(self.resource_type, "code")
             if self.valueset_url.startswith("urn:cql:code:"):
                 # Direct code reference: urn:cql:code:<system>|<code>
                 parts = self.valueset_url[len("urn:cql:code:"):].split("|", 1)

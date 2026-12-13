@@ -1,6 +1,11 @@
 """
 Retrieve expression translator for CQL to SQL.
 
+.. deprecated::
+    Legacy module kept only for the deprecated ``RetrieveTranslator``. The
+    live translator does not import it; its configuration constants live in
+    ``translator/retrieve_config.py`` (AMUX-123).
+
 This module provides the RetrieveTranslator class for translating
 CQL Retrieve expressions to SQL queries against FHIR resources.
 
@@ -36,75 +41,18 @@ from ...translator.types import (
 )
 
 from ...translator.fhirpath_builder import build_coding_exists_expr
-from ...paths import get_resource_path
 
 if TYPE_CHECKING:
     from ...translator.context import SQLTranslationContext
 
-import json
-from pathlib import Path
 
 
-# Load terminology property defaults from configuration file.
-def _load_terminology_property_defaults() -> dict:
-    """Load resource type to terminology property mappings from config."""
-    config_path = get_resource_path("terminology", "terminology_property_defaults.json")
-    if config_path.exists():
-        with open(config_path) as f:
-            data = json.load(f)
-            data.pop("_comment", None)
-            data.pop("_medication_reference_alternatives", None)
-            default = data.pop("_default", "code")
-            data[None] = default
-            return data
-    return {None: "code"}
-
-def _load_medication_reference_alternatives() -> dict:
-    """Load medication[x] reference alternative config for choice type handling."""
-    config_path = get_resource_path("terminology", "terminology_property_defaults.json")
-    if config_path.exists():
-        with open(config_path) as f:
-            data = json.load(f)
-            alts = data.get("_medication_reference_alternatives", {})
-            alts.pop("_comment", None)
-            return alts
-    return {}
-
-_TERMINOLOGY_PROPERTY_DEFAULTS = _load_terminology_property_defaults()
-_MEDICATION_REFERENCE_ALTERNATIVES = _load_medication_reference_alternatives()
-
-# Load code system URL prefixes from configuration file
-def _load_codesystem_prefixes() -> dict:
-    """Load code system name-to-URL mappings from config."""
-    config_path = get_resource_path("terminology", "codesystem_prefixes.json")
-    if config_path.exists():
-        with open(config_path) as f:
-            data = json.load(f)
-            data.pop("_comment", None)
-            return data
-    # Fallback if config file is missing
-    return {
-        "LOINC": "http://loinc.org",
-        "SNOMED-CT": "http://snomed.info/sct",
-        "SNOMED": "http://snomed.info/sct",
-    }
-
-_CODESYSTEM_PREFIXES = _load_codesystem_prefixes()
-
-
-# Load valueset URL prefix configuration
-def _load_valueset_prefixes() -> dict:
-    """Load valueset URL prefix configuration from config."""
-    config_path = get_resource_path("terminology", "valueset_prefixes.json")
-    if config_path.exists():
-        with open(config_path) as f:
-            return json.load(f)
-    return {
-        "prefixes": ["http://cts.nlm.nih.gov/fhir/ValueSet/"],
-        "default_prefix": "http://cts.nlm.nih.gov/fhir/ValueSet/",
-    }
-
-_VALUESET_PREFIX_CONFIG = _load_valueset_prefixes()
+from ...translator.retrieve_config import (  # noqa: F401
+    CODESYSTEM_PREFIXES as _CODESYSTEM_PREFIXES,
+    MEDICATION_REFERENCE_ALTERNATIVES as _MEDICATION_REFERENCE_ALTERNATIVES,
+    TERMINOLOGY_PROPERTY_DEFAULTS as _TERMINOLOGY_PROPERTY_DEFAULTS,
+    VALUESET_PREFIX_CONFIG as _VALUESET_PREFIX_CONFIG,
+)
 
 
 class RetrieveTranslator:

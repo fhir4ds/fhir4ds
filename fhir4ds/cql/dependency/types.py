@@ -47,8 +47,9 @@ class ResolvedValueSet:
     source_path: Optional[Path]
     version: Optional[str] = None
     name: Optional[str] = None
-    codes: List[Dict[str, str]] = field(default_factory=list)
-    # Each code: {"system": "...", "code": "...", "display": "..."}
+    # Each code: {"system": "...", "code": "...", "display": "..."}; ``display``
+    # (and, for endpoint expansions, ``system``) may be None.
+    codes: List[Dict[str, Optional[str]]] = field(default_factory=list)
     provenance: str = "local_file"
 
 

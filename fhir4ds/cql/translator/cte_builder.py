@@ -631,8 +631,8 @@ def build_retrieve_cte(
             parts = valueset[len("urn:cql:code:"):].split("|", 1)
             system_url = parts[0] if len(parts) > 0 else ""
             code_val = parts[1] if len(parts) > 1 else ""
-            from ..translator.patterns.retrieve import _TERMINOLOGY_PROPERTY_DEFAULTS
-            effective_code_property = code_property or _TERMINOLOGY_PROPERTY_DEFAULTS.get(resource_type, "code")
+            from ..translator.retrieve_config import TERMINOLOGY_PROPERTY_DEFAULTS
+            effective_code_property = code_property or TERMINOLOGY_PROPERTY_DEFAULTS.get(resource_type, "code")
             escaped_system = escape_fhirpath_string_literal(system_url)
             escaped_code = escape_fhirpath_string_literal(code_val)
             if equivalent_terminology:
@@ -660,8 +660,8 @@ def build_retrieve_cte(
             )
         else:
             # Use resource-type-specific code property path
-            from ..translator.patterns.retrieve import _TERMINOLOGY_PROPERTY_DEFAULTS, _MEDICATION_REFERENCE_ALTERNATIVES
-            effective_code_property = code_property or _TERMINOLOGY_PROPERTY_DEFAULTS.get(resource_type, "code")
+            from ..translator.retrieve_config import TERMINOLOGY_PROPERTY_DEFAULTS, MEDICATION_REFERENCE_ALTERNATIVES
+            effective_code_property = code_property or TERMINOLOGY_PROPERTY_DEFAULTS.get(resource_type, "code")
             # CQL 2.0 retrieve `~in` comparator (FHIR-31675): equivalent-based
             # ValueSet membership on the code path (Code `~` semantics) vs
             # the exact-match in_valueset surface of the 1.5 `in` retrieve.
@@ -675,7 +675,7 @@ def build_retrieve_cte(
                 ]
             )
             # For medication[x] choice types, also check medicationReference
-            med_ref_alt = _MEDICATION_REFERENCE_ALTERNATIVES.get(resource_type)
+            med_ref_alt = MEDICATION_REFERENCE_ALTERNATIVES.get(resource_type)
             if med_ref_alt and not code_property:
                 ref_prop = med_ref_alt["reference_property"]
                 target_type = med_ref_alt["target_type"]

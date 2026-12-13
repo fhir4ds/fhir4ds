@@ -31,7 +31,7 @@ if TYPE_CHECKING:
         SQLSubquery,
         SQLUnion,
     )
-    from ..translator.queries import CTEReference
+    from ..translator.query_builder import CTEReference
     from ..translator.context import DefinitionMeta
 
 
@@ -1613,11 +1613,7 @@ class ASTHelpersMixin:
             # Boolean defs that carry audit_and/or trees).  The sub-definition's
             # evidence items already have via chains from their own injection pass,
             # so the parent's via append extends the chain naturally.
-            if (
-                meta is not None
-                and getattr(meta, 'shape', None) == RowShape.PATIENT_SCALAR
-                and getattr(meta, 'cql_type', None) == "Boolean"
-            ):
+            if meta is not None and meta.is_row_presence_boolean:
                 precte_map = getattr(self, '_precte_name_map', {})
                 comparison_prectes = getattr(self, '_comparison_prectes', set())
                 if cte_name in precte_map and precte_map[cte_name] in comparison_prectes:

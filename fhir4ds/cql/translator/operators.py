@@ -3,6 +3,11 @@ Operator translation for CQL to SQL.
 
 This module provides the OperatorTranslator class that translates
 CQL operators to SQL with proper null handling and CQL semantics.
+
+.. deprecated::
+    Legacy translator module. The live translator (``translator/expressions``)
+    does not use it; it is re-exported with a DeprecationWarning and scheduled
+    for removal (AMUX-123).
 """
 
 from __future__ import annotations
