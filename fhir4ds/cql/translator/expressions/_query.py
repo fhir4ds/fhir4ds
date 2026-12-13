@@ -67,7 +67,9 @@ from ...translator.types import (
     SQLExcept,
 )
 from ...translator.expressions._utils import (
+    JSON_LIST_SOURCE_FUNCS,
     _canonical_fhir_r4_type_name,
+    _coerce_json_list_source,
     _contains_sql_subquery,
     _ensure_scalar_body,
     _fold_accumulator_sql_type,
@@ -76,7 +78,9 @@ from ...translator.expressions._utils import (
     _fold_list_start_sql,
     _fold_start_is_typed_list,
     _is_list_returning_sql,
+    _unwrap_non_strict_list_cast,
     is_element_list_set_operation,
+    is_included_library_property,
 )
 
 # CQL 1.5 Appendix B aggregate functions whose result type IS their argument's
@@ -647,6 +651,26 @@ def _is_list_projection_expr(expr) -> bool:
         if expr.name.upper() == "COALESCE" and expr.args:
             return _is_list_projection_expr(expr.args[0])
     return False
+
+
+def _ordered_list_projection(body: SQLExpression, order_by) -> SQLExpression:
+    """``COALESCE(list(<body> ORDER BY …), [])`` — an ordered list projection (CR-007).
+
+    ``list()`` is an aggregate, so over an EMPTY element set it yields SQL NULL. A CQL
+    query over an empty list is the EMPTY LIST, which is what the unordered
+    ``list_transform`` lowering answers; an unordered ``list(x)`` projection keeps its
+    historical NULL. ``list_extract([], 1)`` is still NULL, so First/Last keep their
+    empty-list semantics.
+    """
+    if not order_by:
+        return SQLFunctionCall(name="list", args=[body])
+    return SQLFunctionCall(
+        name="COALESCE",
+        args=[
+            SQLFunctionCall(name="list", args=[body], order_by=order_by),
+            SQLArray(elements=[]),
+        ],
+    )
 
 
 def _references_qualified(expr, alias: str, column: str) -> bool:
@@ -1407,7 +1431,9 @@ def _fold_quote_ident(name: Any) -> str:
     return '"' + str(name).replace('"', '""') + '"'
 
 
-def _source_contributes_a_list(node: Any, ast_expr: Any, definition_meta: Any) -> bool:
+def _source_contributes_a_list(
+    node: Any, ast_expr: Any, definition_meta: Any, context: Any = None
+) -> bool:
     """True when a multi-source query source contributes LIST elements, not patient-keyed rows.
 
     ``<alias>.patient_id`` is a ROW column reference; a LIST source's alias names the unnested
@@ -1429,7 +1455,7 @@ def _source_contributes_a_list(node: Any, ast_expr: Any, definition_meta: Any) -
     # exactly as a list literal does.
     from ._utils import is_element_list_set_operation as _is_element_list_set_op
 
-    if _is_element_list_set_op(ast_expr, definition_meta):
+    if _is_element_list_set_op(ast_expr, definition_meta, context=context):
         return True
     if isinstance(node, SQLSubquery):
         node = node.query
@@ -1856,11 +1882,23 @@ def _fully_demote_audit_to_bool(expr: SQLExpression) -> SQLExpression:
     if isinstance(expr, SQLFunctionCall) and expr.name == "audit_comparison":
         return SQLStructFieldAccess(expr=expr, field_name="result")
     if isinstance(expr, SQLFunctionCall):
-        if expr.args:
-            new_args = [_fully_demote_audit_to_bool(a) for a in expr.args]
-            changed = any(na is not oa for na, oa in zip(new_args, expr.args))
-            if changed:
-                return SQLFunctionCall(name=expr.name, args=new_args, distinct=expr.distinct)
+        new_args = [_fully_demote_audit_to_bool(a) for a in expr.args] if expr.args else expr.args
+        new_ob = (
+            [(_fully_demote_audit_to_bool(o_expr), o_dir) for o_expr, o_dir in expr.order_by]
+            if expr.order_by
+            else expr.order_by
+        )
+        args_changed = bool(expr.args) and any(na is not oa for na, oa in zip(new_args, expr.args))
+        ob_changed = bool(expr.order_by) and any(
+            no[0] is not oo[0] for no, oo in zip(new_ob, expr.order_by)
+        )
+        if args_changed or ob_changed:
+            return SQLFunctionCall(
+                name=expr.name,
+                args=new_args,
+                distinct=expr.distinct,
+                order_by=new_ob,
+            )
         return expr
     if isinstance(expr, SQLBinaryOp):
         new_left = _fully_demote_audit_to_bool(expr.left)
@@ -2058,16 +2096,29 @@ def _deep_demote_audit_in_sql(
                     _deep_demote_audit_in_sql(node.args[0], True)
                 )
             return _fully_demote_audit_to_bool(_deep_demote_audit_in_sql(node, False))
-        if node.args:
+        if node.args or node.order_by:
             changed = False
             new_args = []
-            for a in node.args:
+            for a in (node.args or []):
                 na = _deep_demote_audit_in_sql(a, demote_projections)
                 if na is not a:
                     changed = True
                 new_args.append(na)
+            new_ob = None
+            if node.order_by:
+                new_ob = []
+                for o_expr, o_dir in node.order_by:
+                    no = _deep_demote_audit_in_sql(o_expr, demote_projections)
+                    if no is not o_expr:
+                        changed = True
+                    new_ob.append((no, o_dir))
             if changed:
-                return SQLFunctionCall(name=node.name, args=new_args, distinct=node.distinct)
+                return SQLFunctionCall(
+                    name=node.name,
+                    args=new_args,
+                    distinct=node.distinct,
+                    order_by=new_ob if node.order_by else node.order_by,
+                )
         return node
     if isinstance(node, SQLBinaryOp):
         new_left = _deep_demote_audit_in_sql(node.left, demote_projections)
@@ -2209,9 +2260,11 @@ def _wrap_as_json_array_agg(sql: SQLExpression) -> SQLExpression:
             else SQLIdentifier(name="resource")
         )
 
-    # Case 2: SELECT list(expr) → aggregate expr
+    # Case 2: SELECT list(expr) [or COALESCE(list(expr ORDER BY …), [])] → aggregate expr
     if agg_target is None and inner_select.columns:
         col0 = inner_select.columns[0]
+        if isinstance(col0, SQLFunctionCall) and col0.name.upper() == "COALESCE" and col0.args:
+            col0 = col0.args[0]
         if (
             isinstance(col0, SQLFunctionCall)
             and col0.name == "list"
@@ -2787,7 +2840,7 @@ class QueryMixin:
             if ast_def is not None and ast_def is not node:
                 return self._static_structural_type_name(ast_def, _depth + 1)
         if isinstance(node, Property) and isinstance(node.source, Identifier):
-            source_ast = self.context._alias_source_asts.get(node.source.name)
+            source_ast = self.context.get_alias_source_ast(node.source.name)
             field_type = self._static_tuple_field_type(source_ast, node.path)
             if field_type:
                 return field_type
@@ -4023,7 +4076,9 @@ class QueryMixin:
         # and the alias binding already know this source kind; leave it to them.
         from ._utils import is_element_list_set_operation as _is_element_list_set_op
 
-        if _is_element_list_set_op(src_expr, self.context.definition_meta):
+        if _is_element_list_set_op(
+            src_expr, self.context.definition_meta, context=self.context
+        ):
             return None
 
         def _definition_has_resource_rows(name: str, visited: set[str] | None = None) -> bool:
@@ -4082,43 +4137,88 @@ class QueryMixin:
 
         def _build_operand(expr_node):
             """Build a SELECT patient_id, resource FROM "CTE" subquery for a set operand."""
+            expr_node = _unwrap_non_strict_list_cast(expr_node)
+            define_name = None
+            is_included_define = False
             if isinstance(expr_node, Identifier):
-                name = expr_node.name
-                if hasattr(self.context, '_definition_names') and name in self.context._definition_names:
-                    _meta = self.context.definition_meta.get(name)
-                    if _definition_has_resource_rows(name):
-                        return SQLSubquery(query=SQLSelect(
-                            columns=[
-                                SQLIdentifier(name="patient_id"),
-                                SQLIdentifier(name="resource"),
-                            ],
-                            from_clause=SQLAlias(
-                                expr=SQLIdentifier(name=name, quoted=True),
-                                alias="sub",
-                            ),
-                        ))
-                    # Value-column defines (e.g. First(...) date defines —
-                    # CMS137 "Treatment Initiation With ... Dates"): project
-                    # the define's VALUE column as the operand's element
-                    # column. Review MEDIUM-5: reading `.resource` on value
-                    # defines fed raw resource JSON into temporal casts.
-                    if _meta is not None:
-                        _val_col = getattr(_meta, "value_column", None) or "value"
-                        return SQLSubquery(query=SQLSelect(
-                            columns=[
-                                SQLIdentifier(name="patient_id"),
-                                SQLAlias(
-                                    expr=SQLIdentifier(name=_val_col),
-                                    alias="resource",
+                if hasattr(self.context, '_definition_names') and expr_node.name in self.context._definition_names:
+                    define_name = expr_node.name
+            elif is_included_library_property(expr_node, self.context):
+                prefixed = f"{expr_node.source.name}.{expr_node.path}"
+                if prefixed in self.context.definition_meta:
+                    define_name = prefixed
+                    is_included_define = True
+
+            if define_name is not None:
+                _meta = self.context.definition_meta.get(define_name)
+                if (
+                    (not is_included_define and _definition_has_resource_rows(define_name))
+                    or (is_included_define and _meta is not None and getattr(_meta, "has_resource", False))
+                ):
+                    return SQLSubquery(query=SQLSelect(
+                        columns=[
+                            SQLIdentifier(name="patient_id"),
+                            SQLIdentifier(name="resource"),
+                        ],
+                        from_clause=SQLAlias(
+                            expr=SQLIdentifier(name=define_name, quoted=True),
+                            alias="sub",
+                        ),
+                    ))
+                # WP-59 Item 2: a stored-list define (e.g. `define "A": distinct [Observation]`
+                # or `Helper."Names"`) holds ONE row per patient whose value column is a
+                # DuckDB list. In a mixed set operation alongside a row retrieve
+                # (`"A" union [Observation]`), unnest the stored list into
+                # `(patient_id, CAST(unnest(sub.<val_col>) AS VARCHAR) AS resource)` so both
+                # operands produce matching `(patient_id, resource)` rows instead of mixing
+                # `VARCHAR[]` with `VARCHAR`/`JSON`.
+                if (
+                    _meta is not None
+                    and getattr(_meta, "stores_list_value", False)
+                    and not getattr(_meta, "has_resource", False)
+                ):
+                    _val_col = getattr(_meta, "value_column", None) or "value"
+                    return SQLSubquery(query=SQLSelect(
+                        columns=[
+                            SQLQualifiedIdentifier(parts=["sub", "patient_id"]),
+                            SQLAlias(
+                                expr=SQLCast(
+                                    expression=SQLFunctionCall(
+                                        name="unnest",
+                                        args=[SQLQualifiedIdentifier(parts=["sub", _val_col])],
+                                    ),
+                                    target_type="VARCHAR",
                                 ),
-                            ],
-                            from_clause=SQLAlias(
-                                expr=SQLIdentifier(name=name, quoted=True),
-                                alias="sub",
+                                alias="resource",
                             ),
-                        ))
-                    # Non-resource definitions: fall through
-                    return None
+                        ],
+                        from_clause=SQLAlias(
+                            expr=SQLIdentifier(name=define_name, quoted=True),
+                            alias="sub",
+                        ),
+                    ))
+                # Value-column defines (e.g. First(...) date defines —
+                # CMS137 "Treatment Initiation With ... Dates"): project
+                # the define's VALUE column as the operand's element
+                # column. Review MEDIUM-5: reading `.resource` on value
+                # defines fed raw resource JSON into temporal casts.
+                if _meta is not None:
+                    _val_col = getattr(_meta, "value_column", None) or "value"
+                    return SQLSubquery(query=SQLSelect(
+                        columns=[
+                            SQLIdentifier(name="patient_id"),
+                            SQLAlias(
+                                expr=SQLIdentifier(name=_val_col),
+                                alias="resource",
+                            ),
+                        ],
+                        from_clause=SQLAlias(
+                            expr=SQLIdentifier(name=define_name, quoted=True),
+                            alias="sub",
+                        ),
+                    ))
+                # Non-resource definitions: fall through
+                return None
             # Bare retrieves as union operands (CMS137):
             # ([Procedure: "VS"]) union ... — the retrieve translates to its
             # CTE reference; project (patient_id, resource) from it.
@@ -4219,7 +4319,7 @@ class QueryMixin:
 
         if op_lower == 'intersect':
             return SQLIntersect(operands=[left_op, right_op])
-        elif op_lower == 'union':
+        elif op_lower in ('union', '|'):
             return SQLUnion(operands=[left_op, right_op])
         else:
             return SQLExcept(operands=[left_op, right_op])
@@ -4282,111 +4382,124 @@ class QueryMixin:
 
         # ── Set up scope for the expanded body ──────────────────────
         self.context.push_scope()
+        _saved_ra_outer = self.context.resource_alias
+        try:
 
-        expanded_alias = getattr(expanded.source, 'alias', None)
-        expanded_source = getattr(expanded.source, 'expression', None)
+            expanded_alias = getattr(expanded.source, 'alias', None)
+            expanded_source = getattr(expanded.source, 'expression', None)
 
-        # When the expanded source is a ParameterPlaceholder (from the old
-        # SQL-level inlining path for double-inlined fluent functions like
-        # isDiagnosisPresentOnAdmission → claimDiagnosis), the .name is the
-        # CQL parameter name (e.g., 'encounter'), not the outer query alias
-        # (e.g., 'EncounterWithSurgery').  Extract the actual SQL alias from
-        # the carried sql_expr instead.
-        from ...translator.function_inliner import ParameterPlaceholder
-        if isinstance(expanded_source, ParameterPlaceholder):
-            _sql = expanded_source.sql_expr
-            if isinstance(_sql, SQLQualifiedIdentifier) and _sql.parts:
-                exp_source_name = _sql.parts[0]
-            elif isinstance(_sql, SQLIdentifier):
-                exp_source_name = _sql.name
+            # When the expanded source is a ParameterPlaceholder (from the old
+            # SQL-level inlining path for double-inlined fluent functions like
+            # isDiagnosisPresentOnAdmission → claimDiagnosis), the .name is the
+            # CQL parameter name (e.g., 'encounter'), not the outer query alias
+            # (e.g., 'EncounterWithSurgery').  Extract the actual SQL alias from
+            # the carried sql_expr instead.
+            from ...translator.function_inliner import ParameterPlaceholder
+            if isinstance(expanded_source, ParameterPlaceholder):
+                _sql = expanded_source.sql_expr
+                if isinstance(_sql, SQLQualifiedIdentifier) and _sql.parts:
+                    exp_source_name = _sql.parts[0]
+                elif isinstance(_sql, SQLIdentifier):
+                    exp_source_name = _sql.name
+                else:
+                    exp_source_name = expanded_source.name
             else:
-                exp_source_name = expanded_source.name
-        else:
-            exp_source_name = getattr(expanded_source, 'name', None)
+                exp_source_name = getattr(expanded_source, 'name', None)
 
-        _saved_ra = self.context.resource_alias
-
-        if exp_source_name and expanded_alias:
-            if expanded_alias != exp_source_name:
-                _sym = self.context.lookup_symbol(exp_source_name)
-                _cte = (
-                    getattr(_sym, 'cte_name', None)
-                    or getattr(_sym, 'table_alias', None)
-                    or exp_source_name
-                ) if _sym else exp_source_name
-                self.context.add_alias(
-                    expanded_alias,
-                    table_alias=exp_source_name,
-                    cte_name=_cte,
-                )
-                if exp_source_name in self.context._alias_resource_types:
-                    self.context._alias_resource_types[expanded_alias] = (
-                        self.context._alias_resource_types[exp_source_name]
+            if exp_source_name and expanded_alias:
+                if expanded_alias != exp_source_name:
+                    _sym = self.context.lookup_symbol(exp_source_name)
+                    _cte = (
+                        getattr(_sym, 'cte_name', None)
+                        or getattr(_sym, 'table_alias', None)
+                        or exp_source_name
+                    ) if _sym else exp_source_name
+                    self.context.add_alias(
+                        expanded_alias,
+                        table_alias=exp_source_name,
+                        cte_name=_cte,
                     )
-            self.context.resource_alias = exp_source_name
+                    if exp_source_name in self.context._alias_resource_types:
+                        self.context._alias_resource_types[expanded_alias] = (
+                            self.context._alias_resource_types[exp_source_name]
+                        )
+                self.context.resource_alias = exp_source_name
 
-        # Process let clauses from the expanded body
-        if hasattr(expanded, 'let_clauses') and expanded.let_clauses:
-            self._process_let_clauses(expanded.let_clauses, node=expanded)
+            # Process let clauses from the expanded body
+            if hasattr(expanded, 'let_clauses') and expanded.let_clauses:
+                self._process_let_clauses(expanded.let_clauses, node=expanded)
 
-        # Check that the property source resolves to a let variable
-        if prop_source_name not in self.context.let_variables:
-            self.context.resource_alias = _saved_ra
+            # Check that the property source resolves to a let variable
+            if prop_source_name not in self.context.let_variables:
+                return None
+
+            let_sql = self.context.let_variables[prop_source_name]
+
+            # ── Build UNNEST from the backbone array ────────────────────
+            _lt_param = f"_lt_{alias}"
+
+            _fhirpath_call = SQLFunctionCall(
+                name="fhirpath",
+                args=[let_sql, SQLLiteral(value=prop_path)],
+            )
+            _unnest_expr = SQLFunctionCall(
+                name="unnest",
+                args=[SQLFunctionCall(
+                    name="from_json",
+                    args=[_fhirpath_call, SQLLiteral(value='["VARCHAR"]')],
+                )],
+            )
+
+            # Register aliases: both the outer alias (e.g. MajorFallOccurred)
+            # and the inner alias (e.g. D) map to the same UNNEST'd element.
+            self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
+            if inner_alias and inner_alias != alias:
+                self.context.add_alias(
+                    inner_alias, ast_expr=SQLIdentifier(name=_lt_param),
+                )
+
+            # Process inner let clauses (from the return sub-query) if any
+            if hasattr(return_expr, 'let_clauses') and return_expr.let_clauses:
+                self._process_let_clauses(return_expr.let_clauses, node=return_expr)
+
+            # Translate inner WHERE (from return sub-query, e.g. D.sequence in ...)
+            _inner_where = None
+            if return_expr.where:
+                _inner_where = self.translate(
+                    return_expr.where, usage=ExprUsage.BOOLEAN,
+                )
+
+            # Translate outer WHERE (from the main query, e.g. Alias.onAdmission ...)
+            _outer_where = None
+            if node.where:
+                _outer_where = self.translate(
+                    node.where, usage=ExprUsage.BOOLEAN,
+                )
+
+            # Process outer RETURN clause if any
+            _return_expr_sql = SQLIdentifier(name=_lt_param)
+            if node.return_clause:
+                _return_expr_sql = self.translate(
+                    node.return_clause, usage=ExprUsage.SCALAR,
+                )
+
+            _mi_order_by = (
+                self._build_per_element_order_by(
+                    node,
+                    alias,
+                    _lt_param,
+                    source_expr_node,
+                    body_sql=_return_expr_sql,
+                    elements_are_text=True,
+                )
+                or None
+            )
+
+        finally:
+            # CR-017: restore scope state even when a TranslationError is raised
+            # inside the where / return / sort translation (EXP2-009 doctrine).
+            self.context.resource_alias = _saved_ra_outer
             self.context.pop_scope()
-            return None
-
-        let_sql = self.context.let_variables[prop_source_name]
-
-        # ── Build UNNEST from the backbone array ────────────────────
-        _lt_param = f"_lt_{alias}"
-
-        _fhirpath_call = SQLFunctionCall(
-            name="fhirpath",
-            args=[let_sql, SQLLiteral(value=prop_path)],
-        )
-        _unnest_expr = SQLFunctionCall(
-            name="unnest",
-            args=[SQLFunctionCall(
-                name="from_json",
-                args=[_fhirpath_call, SQLLiteral(value='["VARCHAR"]')],
-            )],
-        )
-
-        # Register aliases: both the outer alias (e.g. MajorFallOccurred)
-        # and the inner alias (e.g. D) map to the same UNNEST'd element.
-        self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
-        if inner_alias and inner_alias != alias:
-            self.context.add_alias(
-                inner_alias, ast_expr=SQLIdentifier(name=_lt_param),
-            )
-
-        # Process inner let clauses (from the return sub-query) if any
-        if hasattr(return_expr, 'let_clauses') and return_expr.let_clauses:
-            self._process_let_clauses(return_expr.let_clauses, node=return_expr)
-
-        # Translate inner WHERE (from return sub-query, e.g. D.sequence in ...)
-        _inner_where = None
-        if return_expr.where:
-            _inner_where = self.translate(
-                return_expr.where, usage=ExprUsage.BOOLEAN,
-            )
-
-        # Translate outer WHERE (from the main query, e.g. Alias.onAdmission ...)
-        _outer_where = None
-        if node.where:
-            _outer_where = self.translate(
-                node.where, usage=ExprUsage.BOOLEAN,
-            )
-
-        # Process outer RETURN clause if any
-        _return_expr_sql = SQLIdentifier(name=_lt_param)
-        if node.return_clause:
-            _return_expr_sql = self.translate(
-                node.return_clause, usage=ExprUsage.SCALAR,
-            )
-
-        self.context.resource_alias = _saved_ra
-        self.context.pop_scope()
 
         _return_expr_sql = _ensure_scalar_body(_return_expr_sql)
 
@@ -4425,7 +4538,7 @@ class QueryMixin:
 
         # For SCALAR: produce list aggregation
         result = SQLSubquery(query=SQLSelect(
-            columns=[SQLFunctionCall(name="list", args=[_return_expr_sql])],
+            columns=[_ordered_list_projection(_return_expr_sql, _mi_order_by)],
             from_clause=SQLAlias(
                 expr=SQLSubquery(query=_inner), alias="_lt_unnest",
             ),
@@ -4494,9 +4607,12 @@ class QueryMixin:
         _lt_param = f"_lt_{alias}"
         self.context.push_scope()
         try:
-            self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
-            if source_ast is not None:
-                self.context._alias_source_asts[alias] = source_ast
+            self.context.add_alias(
+                alias, ast_expr=SQLIdentifier(name=_lt_param), source_ast=source_ast
+            )
+            self.context.add_alias(
+                "$this", ast_expr=SQLIdentifier(name=_lt_param), source_ast=source_ast
+            )
             if hasattr(node, 'let_clauses') and node.let_clauses:
                 self._process_let_clauses(node.let_clauses, node=node)
 
@@ -4515,28 +4631,9 @@ class QueryMixin:
             # BY cannot carry it. An ORDERED aggregate can
             # (`list(<body> ORDER BY <key>)`), which preserves the order by
             # construction instead of dropping the clause.
-            _order_by = []
-            _sort_clause = getattr(node, "sort", None)
-            if _sort_clause is not None and getattr(_sort_clause, "by", None):
-                for _sort_item in _sort_clause.by:
-                    _sort_expr = getattr(_sort_item, "expression", None)
-                    _key_name = getattr(_sort_expr, "name", None)
-                    if _sort_expr is None:
-                        _key = SQLIdentifier(name=_lt_param)
-                    elif _key_name == alias:
-                        # The iteration variable itself (`sort by M desc`).
-                        _key = SQLIdentifier(name=_lt_param)
-                    else:
-                        try:
-                            _key = self.translate(_sort_expr, usage=ExprUsage.SCALAR)
-                        except Exception:  # noqa: BLE001 - an unresolvable key is skipped
-                            _key = None
-                    if _key is None:
-                        continue
-                    _direction = (getattr(_sort_item, "direction", None) or "asc").upper()
-                    _order = "ASC" if _direction in ("ASC", "ASCENDING") else "DESC"
-                    _nulls = "NULLS LAST" if _order == "ASC" else "NULLS FIRST"
-                    _order_by.append((_key, f"{_order} {_nulls}"))
+            _order_by = self._build_per_element_order_by(
+                node, alias, _lt_param, source_ast, body_sql=_body, elements_are_text=False
+            )
         finally:
             # Pop even on exception: a leaked scope corrupts alias resolution
             # for every later translation in this library.
@@ -4552,11 +4649,7 @@ class QueryMixin:
         )
         # No trailing ORDER BY: list() is an aggregate. An ORDERED list
         # aggregate carries the sort instead (see above).
-        _list_expr = SQLFunctionCall(
-            name="list",
-            args=[_body],
-            order_by=list(_order_by) or None,
-        )
+        _list_expr = _ordered_list_projection(_body, list(_order_by) or None)
         result: SQLExpression = SQLSubquery(query=SQLSelect(
             columns=[_list_expr],
             from_clause=_unnest_from,
@@ -4570,6 +4663,257 @@ class QueryMixin:
                 right=SQLLiteral(value=0),
             )
         return result
+
+    def _numeric_sort_cast_target(self, cql_type: Any) -> Optional[str]:
+        """Return the DuckDB numeric cast target for a statically numeric CQL/FHIR type."""
+        from ..overload import ListType, NamedType
+
+        if isinstance(cql_type, ListType):
+            cql_type = cql_type.element
+        if not isinstance(cql_type, NamedType):
+            return None
+        bare = (cql_type.name or "").rsplit(".", 1)[-1].lower()
+        if bare in ("integer", "positiveint", "unsignedint"):
+            return "INTEGER"
+        if bare in ("long", "integer64"):
+            return "BIGINT"
+        if bare == "decimal":
+            return "DECIMAL(38, 8)"
+        return None
+
+    def _build_per_element_order_by(
+        self,
+        node: Query,
+        alias: str,
+        lt_param: str,
+        source_expr_node: Any,
+        *,
+        body_sql: Optional[SQLExpression] = None,
+        elements_are_text: bool = False,
+    ) -> list[tuple]:
+        """Build ``list(... ORDER BY k1 d1, k2 d2)`` items inside a per-element UNNEST scope.
+
+        WP-59 Item 3 (PR63-REV-003 / PR63-REV-009): evaluates EVERY sort key with its
+        own direction and CQL null ordering (``ASC NULLS LAST``, ``DESC NULLS FIRST``)
+        inside the element scope, resolving bare ``sort asc/desc`` and ``$this`` against
+        the query's RETURN expression when present (CQL §19.29), resolving bare result
+        fields and tuple return fields, and casting text-transported numeric FHIR values
+        to their numeric SQL type so ``9`` orders before ``10`` instead of
+        lexicographically (``'10' < '9'``).
+        """
+        import copy as _copy
+        from ..argument_types import argument_type
+
+        sort_clause = getattr(node, "sort", None)
+        if sort_clause is None or not getattr(sort_clause, "by", None):
+            return []
+
+        element_num_cast = None
+        if elements_are_text and source_expr_node is not None:
+            element_num_cast = self._numeric_sort_cast_target(
+                argument_type(self.context, source_expr_node)
+            )
+        ret_clause = getattr(node, "return_clause", None)
+        _query_lets = {
+            lc.alias
+            for lc in (getattr(node, "let_clauses", None) or [])
+            if getattr(lc, "alias", None)
+        }
+        ret_expr = getattr(ret_clause, "expression", ret_clause) if ret_clause is not None else None
+
+        order_by: list[tuple] = []
+        for sort_item in sort_clause.by:
+            sort_expr = getattr(sort_item, "expression", None)
+            key_name = getattr(sort_expr, "name", None) if isinstance(sort_expr, Identifier) else None
+            key_sql: Optional[SQLExpression] = None
+            if sort_expr is None or key_name == "$this":
+                if ret_clause is not None and body_sql is not None:
+                    key_sql = body_sql
+                    if (
+                        isinstance(key_sql, SQLFunctionCall)
+                        and key_sql.name in ("fhirpath_text", "fhirpath_scalar", "json_extract_string")
+                        and ret_expr is not None
+                    ):
+                        ret_cast = self._numeric_sort_cast_target(
+                            argument_type(self.context, ret_expr)
+                        )
+                        if ret_cast is not None:
+                            key_sql = SQLCast(
+                                expression=key_sql, target_type=ret_cast, try_cast=True
+                            )
+                else:
+                    key_sql = SQLIdentifier(name=lt_param)
+                    if element_num_cast is not None:
+                        key_sql = SQLCast(
+                            expression=key_sql, target_type=element_num_cast, try_cast=True
+                        )
+            elif key_name is not None and key_name in _query_lets:
+                # `sort by <let>` names a value computed per element (CR-005). The
+                # let's SQL is in scope where the list's ORDER BY is evaluated (the
+                # same element scope the let was translated in).
+                key_sql = self.context.let_variables.get(key_name)
+                if key_sql is None:
+                    key_sql = SQLIdentifier(name=key_name)
+            elif key_name == alias:
+                key_sql = SQLIdentifier(name=lt_param)
+                if element_num_cast is not None:
+                    key_sql = SQLCast(
+                        expression=key_sql, target_type=element_num_cast, try_cast=True
+                    )
+            else:
+                resolved_expr = self._resolve_sort_through_tuple_return(sort_expr, node)
+                if resolved_expr is sort_expr:
+                    resolved_expr = _copy.deepcopy(sort_expr)
+                    resolved_expr = self._qualify_sort_identifiers(
+                        resolved_expr, alias, local_lets=_query_lets
+                    )
+                else:
+                    resolved_expr = _copy.deepcopy(resolved_expr)
+                key_sql = self.translate(resolved_expr, usage=ExprUsage.SCALAR)
+                if (
+                    isinstance(key_sql, SQLFunctionCall)
+                    and key_sql.name in ("fhirpath_text", "fhirpath_scalar", "json_extract_string")
+                ):
+                    key_cast = self._numeric_sort_cast_target(
+                        argument_type(self.context, resolved_expr)
+                    )
+                    if key_cast is None:
+                        # CR-014: an alias over a BackboneElement is untyped, so
+                        # `C.valueQuantity.value` has no static type. Re-root the
+                        # chain on the element's own SOURCE (`O.component`), which
+                        # the FHIR path table types, and ask again.
+                        key_cast = self._rerooted_sort_key_numeric_cast(
+                            resolved_expr, alias, source_expr_node
+                        )
+                    if key_cast is not None:
+                        key_sql = SQLCast(
+                            expression=key_sql, target_type=key_cast, try_cast=True
+                        )
+            if key_sql is None:
+                continue
+            direction = (getattr(sort_item, "direction", None) or "asc").upper()
+            order = "ASC" if direction in ("ASC", "ASCENDING") else "DESC"
+            nulls = "NULLS LAST" if order == "ASC" else "NULLS FIRST"
+            order_by.append((key_sql, f"{order} {nulls}"))
+        return order_by
+
+    def _rerooted_sort_key_type(self, expr: Any, alias: str, source_expr_node: Any) -> Any:
+        """Re-root an alias-relative sort key on the alias's SOURCE (CR-014).
+
+        ``C.valueQuantity.value`` where ``C`` ranges over ``O.component`` becomes
+        ``O.component.valueQuantity.value`` — a chain that starts at a FHIR-typed
+        navigation the path table can type. Returns ``None`` when the key is not a
+        property chain that terminates in *alias*.
+        """
+        from ...parser.ast_nodes import Identifier as _CqlIdentifier, Property as _CqlProperty
+
+        parts: list = []
+        node = expr
+        while isinstance(node, _CqlProperty):
+            parts.append(node.path)
+            node = node.source
+        if not isinstance(node, _CqlIdentifier) or node.name != alias or not parts:
+            return None
+        re_rooted = source_expr_node
+        for part in reversed(parts):
+            re_rooted = _CqlProperty(source=re_rooted, path=part)
+        return re_rooted
+
+    def _rerooted_sort_key_numeric_cast(self, expr: Any, alias: str, source_expr_node: Any) -> Optional[str]:
+        """DuckDB numeric cast for a re-rooted sort key, or ``None`` (CR-014).
+
+        `_lookup` keys a FHIR path table entry by its FULL resource-relative path
+        (``Observation.component.valueQuantity.value``), while `_navigation_type` walks
+        one segment at a time and stops at a segment the schema does not list on its
+        own (``Observation.component``). Ask the full path directly, then step the last
+        segment against its parent's datatype (``Quantity.value``).
+        """
+        from ..argument_types import _definition_type, _lookup, _path2type, _root_type
+        from ..overload import ListType, NamedType, fhir_system_name
+        from ..type_map import property_chain_parts
+
+        re_rooted = self._rerooted_sort_key_type(expr, alias, source_expr_node)
+        if re_rooted is None:
+            return None
+        root, parts = property_chain_parts(re_rooted)
+        if not root:
+            return None
+        root_type = _root_type(self.context, root)
+        if root_type is None:
+            # the chain may start at a DEFINE alias (`"O".component`); its declared
+            # type names the resource the path is relative to
+            declared = _definition_type(self.context, root)
+            if isinstance(declared, ListType):
+                declared = declared.element
+            root_type = declared if isinstance(declared, NamedType) else None
+        if root_type is None or not parts:
+            return None
+        stepped, _multi = _lookup(self.context, root_type.name, ".".join(parts), None)
+        if stepped is None and len(parts) >= 2:
+            parent, _pm = _lookup(self.context, root_type.name, ".".join(parts[:-1]), None)
+            if isinstance(parent, str):
+                stepped = _path2type().get(f"{parent}.{parts[-1]}")
+        if not isinstance(stepped, str):
+            return None
+        system_name = (fhir_system_name(stepped) or "").replace("System.", "")
+        if not system_name:
+            return None
+        return self._numeric_sort_cast_target(NamedType(system_name, "System"))
+
+    def _wrap_stored_list_cte_source(
+        self,
+        cte_name: str,
+        alias: str,
+        source_expr_node: Any,
+        node: Query,
+    ) -> Optional[SQLSelect]:
+        """Unnest a stored-list CTE (local or included) into ``(value, patient_id)`` rows.
+
+        WP-59 Item 2b: both local stored-list defines (`define "L": Patient.name`) and
+        included-library stored-list defines (`Helper."Names"`) store ONE row per patient
+        whose ``value`` column holds the whole element list (`DefinitionMeta.stores_list_value`).
+        Previously only local defines (bare `SQLIdentifier`) went through this expansion;
+        included defines lowered to `SQLSubquery(SELECT * FROM "Helper.Names")` and fell into
+        `SELECT * FROM "Helper.Names" AS N`, making `N.family` emit `fhirpath_text(N.resource, ...)`
+        (column does not exist).
+        """
+        meta = self.context.definition_meta.get(cte_name)
+        if not (
+            meta is not None
+            and not meta.has_resource
+            and getattr(meta, "stores_list_value", False)
+            and (node.where or node.return_clause or node.sort or node.let_clauses)
+        ):
+            return None
+        val_col = getattr(meta, "value_column", None) or "value"
+        wrapped = SQLSelect(
+            columns=[SQLIdentifier(name="*")],
+            from_clause=SQLAlias(
+                expr=SQLSubquery(query=SQLSelect(
+                    columns=[
+                        SQLAlias(
+                            expr=SQLFunctionCall(
+                                name="unnest",
+                                args=[SQLQualifiedIdentifier(parts=["_slv", val_col])],
+                            ),
+                            alias="value",
+                        ),
+                        SQLQualifiedIdentifier(parts=["_slv", "patient_id"]),
+                    ],
+                    from_clause=SQLAlias(
+                        expr=SQLIdentifier(name=cte_name, quoted=True),
+                        alias="_slv",
+                    ),
+                )),
+                alias=alias,
+            ),
+        )
+        self.context.add_alias(
+            alias,
+            ast_expr=SQLQualifiedIdentifier(parts=[alias, "value"]),
+            source_ast=source_expr_node,
+        )
+        return wrapped
 
     def _try_backbone_array_on_definition(
         self, src_expr, alias, node, usage: ExprUsage,
@@ -4675,33 +5019,44 @@ class QueryMixin:
         # ── This IS a backbone array on a definition. Generate UNNEST. ──
         _lt_param = f"_lt_{alias}"
 
-        # Register alias so WHERE/RETURN can reference the backbone element
+        # Register alias so WHERE/RETURN/SORT can reference the backbone element
         self.context.push_scope()
-        self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
+        try:
+            self.context.add_alias(
+                alias, ast_expr=SQLIdentifier(name=_lt_param), source_ast=src_expr
+            )
+            self.context.add_alias(
+                "$this", ast_expr=SQLIdentifier(name=_lt_param), source_ast=src_expr
+            )
 
-        # Process LET clauses
-        if hasattr(node, 'let_clauses') and node.let_clauses:
-            self._process_let_clauses(node.let_clauses, node=node)
-        _ba_where = None
-        if node.where:
-            _ba_where = _demote_audit_struct_to_bool(self.translate(node.where, usage=ExprUsage.BOOLEAN))
+            # Process LET clauses
+            if hasattr(node, 'let_clauses') and node.let_clauses:
+                self._process_let_clauses(node.let_clauses, node=node)
+            _ba_where = None
+            if node.where:
+                _ba_where = _demote_audit_struct_to_bool(self.translate(node.where, usage=ExprUsage.BOOLEAN))
 
-        # Process RETURN clause
-        _ba_return = SQLIdentifier(name=_lt_param)
-        if node.return_clause:
-            _ba_return = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
+            # Process RETURN clause
+            _ba_return = SQLIdentifier(name=_lt_param)
+            if node.return_clause:
+                _ba_return = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
 
-        # Process SORT clause (for First/Last with sort)
-        _ba_order_by = None
-        if hasattr(node, 'sort') and node.sort and node.sort.by:
-            _ba_order_by = []
-            for item in node.sort.by:
-                if item.expression:
-                    sort_expr_sql = self.translate(item.expression, usage=ExprUsage.SCALAR)
-                    direction = (getattr(item, 'direction', None) or 'asc').upper()
-                    _ba_order_by.append((sort_expr_sql, f"{direction} NULLS LAST"))
-
-        self.context.pop_scope()
+            # Process SORT clause via the shared per-element builder so bare
+            # `sort ascending`/`sort descending` (CMS996 ED Departure) and
+            # multi-key/DESC NULLS FIRST sorts all carry ORDER BY on list().
+            _ba_order_by = (
+                self._build_per_element_order_by(
+                    node,
+                    alias,
+                    _lt_param,
+                    src_expr,
+                    body_sql=_ba_return,
+                    elements_are_text=True,
+                )
+                or None
+            )
+        finally:
+            self.context.pop_scope()
 
         _ba_return = _ensure_scalar_body(_ba_return)
 
@@ -4734,7 +5089,7 @@ class QueryMixin:
             )
 
             result = SQLSubquery(query=SQLSelect(
-                columns=[SQLFunctionCall(name="list", args=[_ba_return], order_by=_ba_order_by)],
+                columns=[_ordered_list_projection(_ba_return, _ba_order_by)],
                 from_clause=SQLAlias(expr=SQLSubquery(query=_inner), alias="_lt_unnest"),
                 where=_ba_where,
             ))
@@ -4795,7 +5150,7 @@ class QueryMixin:
 
         # Outer query: SELECT list(return_expr) FROM (_inner) WHERE conditions
         result = SQLSubquery(query=SQLSelect(
-            columns=[SQLFunctionCall(name="list", args=[_ba_return], order_by=_ba_order_by)],
+            columns=[_ordered_list_projection(_ba_return, _ba_order_by)],
             from_clause=SQLAlias(expr=SQLSubquery(query=_inner), alias="_bb_unnest"),
             where=_ba_where,
         ))
@@ -5189,7 +5544,7 @@ class QueryMixin:
         metadata to ask).
         """
         from ...parser.ast_nodes import ListExpression as _ListExpr, FunctionRef as _FnRef, Query as _QueryExpr
-        source_ast = self.context._alias_source_asts.get(alias_name)
+        source_ast = self.context.get_alias_source_ast(alias_name)
         if isinstance(source_ast, _ListExpr):
             return True
         if (
@@ -5244,7 +5599,7 @@ class QueryMixin:
             _name = expr.name
             if _name.startswith("_lt_"):
                 _name = _name[len("_lt_"):]
-            source_ast = self.context._alias_source_asts.get(_name)
+            source_ast = self.context.get_alias_source_ast(_name)
             if not (
                 isinstance(source_ast, _FnRef)
                 and source_ast.name.lower() in {"children", "descendants", "descendents"}
@@ -5630,7 +5985,7 @@ class QueryMixin:
         # reduces to a null check on the cast result; a non-conforming one
         # is statically false.
         if isinstance(expr.left, Identifier):
-            _src_ast = self.context._alias_source_asts.get(expr.left.name)
+            _src_ast = self.context.get_alias_source_ast(expr.left.name)
             if isinstance(_src_ast, Query) and _src_ast.return_clause is not None:
                 _ret = _src_ast.return_clause.expression
                 if (
@@ -6313,9 +6668,9 @@ class QueryMixin:
         binds.
         """
         if isinstance(value_expr, SQLIdentifier):
-            self.context.add_alias(alias, table_alias=alias)
+            self.context.add_alias(alias, table_alias=alias, source_ast=source_ast)
         else:
-            self.context.add_alias(alias, ast_expr=value_expr)
+            self.context.add_alias(alias, ast_expr=value_expr, source_ast=source_ast)
             # Mark the binding as VALUE-valued.  Consumers that coerce a bare
             # alias to the resource it iterates (``_ensure_resource_to_interval``
             # and friends) must skip a value binding: it is not a FHIR resource,
@@ -6326,8 +6681,6 @@ class QueryMixin:
                 _value_symbol.is_value_projection = True
                 if row_alias is not None:
                     _value_symbol.patient_row_alias = row_alias
-        if source_ast is not None:
-            self.context._alias_source_asts[alias] = source_ast
 
     @staticmethod
     def _flattened_source_row_alias(select) -> Optional[str]:
@@ -6492,8 +6845,7 @@ class QueryMixin:
                         columns=[SQLIdentifier(name=alias)],
                         from_clause=SQLAlias(expr=SQLSubquery(query=_inner), alias="_list"),
                     )
-                    self.context.add_alias(alias, table_alias=alias)
-                    self.context._alias_source_asts[alias] = _src0_expr
+                    self.context.add_alias(alias, table_alias=alias, source_ast=_src0_expr)
                 elif (
                     alias
                     and isinstance(_src0_expr, ListExpression)
@@ -6512,8 +6864,7 @@ class QueryMixin:
                         columns=[SQLIdentifier(name=alias)],
                         from_clause=SQLAlias(expr=SQLSubquery(query=_inner), alias="_list"),
                     )
-                    self.context.add_alias(alias, table_alias=alias)
-                    self.context._alias_source_asts[alias] = _src0_expr
+                    self.context.add_alias(alias, table_alias=alias, source_ast=_src0_expr)
                 elif (
                     alias
                     and isinstance(source_expr, SQLFunctionCall)
@@ -6528,8 +6879,7 @@ class QueryMixin:
                         columns=[SQLIdentifier(name=alias)],
                         from_clause=SQLAlias(expr=SQLSubquery(query=_inner), alias="_list"),
                     )
-                    self.context.add_alias(alias, table_alias=alias)
-                    self.context._alias_source_asts[alias] = _src0_expr
+                    self.context.add_alias(alias, table_alias=alias, source_ast=_src0_expr)
                 elif (
                     alias
                     and isinstance(_src0_expr, Query)
@@ -6571,8 +6921,7 @@ class QueryMixin:
                     if _vp_is_value:
                         self._bind_value_projection_alias(alias, _vp_expr, _src0_expr)
                     else:
-                        self.context.add_alias(alias, table_alias=alias)
-                        self.context._alias_source_asts[alias] = _src0_expr
+                        self.context.add_alias(alias, table_alias=alias, source_ast=_src0_expr)
                 elif isinstance(source_expr, SQLArray):
                     source_expr = SQLFunctionCall(name="unnest", args=[source_expr])
             else:
@@ -6641,8 +6990,7 @@ class QueryMixin:
                     ):
                         source_expr = SQLFunctionCall(name="unnest", args=[source_expr])
                     if alias:
-                        self.context.add_alias(alias, table_alias=alias)
-                        self.context._alias_source_asts[alias] = _pi_expr
+                        self.context.add_alias(alias, table_alias=alias, source_ast=_pi_expr)
 
                 # FHIR4-96: a source that contributes ELEMENTS (a list literal, a list-valued
                 # expression, or a stored-list define) binds its alias to each element, so the
@@ -6866,7 +7214,10 @@ class QueryMixin:
                     _patient_key_party = _key_aliases[0] if _key_aliases else None
                     _aggregate_over_list_primary = (
                         _source_contributes_a_list(
-                            source_expr, _pi_expr, self.context.definition_meta
+                            source_expr,
+                            _pi_expr,
+                            self.context.definition_meta,
+                            context=self.context,
                         )
                         and getattr(node, "aggregate", None) is not None
                     )
@@ -7196,8 +7547,9 @@ class QueryMixin:
                             alias=source_alias,
                         ),
                     )
-                    self.context.add_alias(source_alias, table_alias=source_alias)
-                    self.context._alias_source_asts[source_alias] = source_expr_node
+                    self.context.add_alias(
+                        source_alias, table_alias=source_alias, source_ast=source_expr_node
+                    )
                     alias = source_alias
                 else:
                     source_expr = self.translate(source_expr_node, usage=ExprUsage.LIST)
@@ -7239,8 +7591,9 @@ class QueryMixin:
                         # the alias as a TABLE alias — an ast_expr registration
                         # makes `return all X` inline the union into column
                         # position (CMS137).
-                        self.context.add_alias(alias, table_alias=alias)
-                        self.context._alias_source_asts[alias] = source_expr_node
+                        self.context.add_alias(
+                            alias, table_alias=alias, source_ast=source_expr_node
+                        )
                 else:
                     # Check for MethodInvocation returning a list (e.g.,
                     # Alias.claimDiagnosis()) used as a query source.
@@ -7288,8 +7641,9 @@ class QueryMixin:
                                 alias=alias,
                             ),
                         )
-                        self.context.add_alias(alias, table_alias=alias)
-                        self.context._alias_source_asts[alias] = source_expr_node
+                        self.context.add_alias(
+                            alias, table_alias=alias, source_ast=source_expr_node
+                        )
                     # QA-017: List literals as query source need unnesting AND
                     # proper alias binding when the query has WHERE/RETURN that
                     # reference the iteration variable.  Only wrap when the
@@ -7297,7 +7651,11 @@ class QueryMixin:
                     if (
                         (
                             _is_list_value_source_sql(source_expr)
-                            or is_element_list_set_operation(source_expr_node, self.context.definition_meta)
+                            or is_element_list_set_operation(
+                                source_expr_node,
+                                self.context.definition_meta,
+                                context=self.context,
+                            )
                         )
                         and alias
                         and (node.where or node.return_clause or node.sort or node.let_clauses)
@@ -7308,8 +7666,9 @@ class QueryMixin:
                             columns=[SQLIdentifier(name=alias)],
                             from_clause=SQLAlias(expr=SQLSubquery(query=_inner), alias="_list"),
                         )
-                        self.context.add_alias(alias, table_alias=alias)
-                        self.context._alias_source_asts[alias] = source_expr_node
+                        self.context.add_alias(
+                            alias, table_alias=alias, source_ast=source_expr_node
+                        )
                     elif (
                         alias
                         and (node.where or node.return_clause)
@@ -7334,8 +7693,9 @@ class QueryMixin:
                             columns=[SQLIdentifier(name=alias), SQLIdentifier(name="patient_id")],
                             from_clause=SQLAlias(expr=SQLSubquery(query=_inner), alias="_list"),
                         )
-                        self.context.add_alias(alias, table_alias=alias)
-                        self.context._alias_source_asts[alias] = source_expr_node
+                        self.context.add_alias(
+                            alias, table_alias=alias, source_ast=source_expr_node
+                        )
                     elif self._should_iterate_list_source(node, source_expr, alias):
                         # FHIR4-60: the source lowers to a one-row scalar LIST
                         # projection (`(SELECT list(<elem>) FROM ... )`). CQL
@@ -7555,66 +7915,13 @@ class QueryMixin:
                     self.context.add_alias(alias, table_alias=alias, cte_name=provisional_cte_name)
                 else:
                     cte_name = cte_key if isinstance(cte_key, str) else str(cte_key)
-                    # v0.0.24 it7 (d3 SKEPTIC): a STORED-LIST define as a
-                    # query source (`define L: {1,2}` then `L X where
-                    # X = 1`). The CTE holds the WHOLE element list in one
-                    # `value` row per patient, so a plain
-                    # `SELECT * FROM "L" AS X` makes per-element WHERE/
-                    # RETURN predicates compare the list itself
-                    # (TRY_CAST([1,2] AS DOUBLE) -> NULL -> silently
-                    # FALSE). Expand the stored list to one row per
-                    # element via unnest, keeping the CTE's patient_id.
-                    _sl_meta = self.context.definition_meta.get(cte_name)
-                    if (
-                        _sl_meta is not None
-                        and not _sl_meta.has_resource
-                        and getattr(_sl_meta, "stores_list_value", False)
-                        and (node.where or node.return_clause)
-                    ):
-                        result = SQLSelect(
-                            columns=[SQLIdentifier(name="*")],
-                            from_clause=SQLAlias(
-                                expr=SQLSubquery(query=SQLSelect(
-                                    columns=[
-                                        SQLAlias(
-                                            expr=SQLFunctionCall(
-                                                name="unnest",
-                                                args=[
-                                                    SQLQualifiedIdentifier(
-                                                        parts=["_slv", "value"]
-                                                    )
-                                                ],
-                                            ),
-                                            alias="value",
-                                        ),
-                                        SQLQualifiedIdentifier(
-                                            parts=["_slv", "patient_id"]
-                                        ),
-                                    ],
-                                    from_clause=SQLAlias(
-                                        expr=SQLIdentifier(
-                                            name=cte_name, quoted=True
-                                        ),
-                                        alias="_slv",
-                                    ),
-                                )),
-                                alias=alias,
-                            ),
-                        )
-                        # Element-value binding (like the inline list
-                        # source): property access and comparisons on the
-                        # alias resolve against the ELEMENT (X.value), not
-                        # row semantics (X.resource).
-                        self.context.add_alias(
-                            alias,
-                            ast_expr=SQLQualifiedIdentifier(
-                                parts=[alias, "value"]
-                            ),
-                        )
-                        # it8: record the source AST so interval-typed
-                        # element lists keep interval operator routing
-                        # (contains/in) inside the where clause.
-                        self.context._alias_source_asts[alias] = source_expr_node
+                    # v0.0.24 it7 (d3 SKEPTIC) / WP-59 Item 2b: a STORED-LIST
+                    # define as a query source (`define L: {1,2}` or `Helper."Names"`).
+                    _sl_wrapped = self._wrap_stored_list_cte_source(
+                        cte_name, alias, source_expr_node, node
+                    )
+                    if _sl_wrapped is not None:
+                        result = _sl_wrapped
                     else:
                         result = SQLSelect(
                             columns=[SQLIdentifier(name="*")],
@@ -7623,7 +7930,12 @@ class QueryMixin:
                                 alias=alias
                             )
                         )
-                        self.context.add_alias(alias, table_alias=alias, cte_name=cte_name)
+                        self.context.add_alias(
+                            alias,
+                            table_alias=alias,
+                            cte_name=cte_name,
+                            source_ast=source_expr_node,
+                        )
         elif alias and _contains_cte_ref(source_expr) and not isinstance(source_expr, (SQLFunctionCall, SQLCase)):
             # Source contains a CTE reference (e.g., SQLCase with CTE in THEN clause)
             # or a nested RetrievePlaceholder (e.g., inside DeferredTemplateSubstitution).
@@ -7823,15 +8135,28 @@ class QueryMixin:
                             order_by=getattr(_inner_sel, 'order_by', None),
                         )
                     else:
-                        result = SQLSelect(
-                            columns=[SQLIdentifier(name="*")],
-                            from_clause=SQLAlias(
-                                expr=SQLIdentifier(name=cte_name, quoted=True),
-                                alias=alias
-                            )
+                        # WP-59 Item 2b: included stored-list defines (`Helper."Names"`)
+                        # translate to `SQLSubquery(SELECT * FROM "Helper.Names")`, landing
+                        # here instead of the bare-SQLIdentifier branch above. Expand them
+                        # with the same stored-list unnest helper so `N.family` reads
+                        # `N.value` instead of `N.resource`.
+                        _sl_wrapped = self._wrap_stored_list_cte_source(
+                            cte_name, alias, source_expr_node, node
                         )
+                        if _sl_wrapped is not None:
+                            result = _sl_wrapped
+                            _vp_bind = _sl_wrapped  # already registered alias in helper
+                        else:
+                            result = SQLSelect(
+                                columns=[SQLIdentifier(name="*")],
+                                from_clause=SQLAlias(
+                                    expr=SQLIdentifier(name=cte_name, quoted=True),
+                                    alias=alias
+                                )
+                            )
                     if _vp_bind is not None:
-                        self._bind_value_projection_alias(alias, _vp_bind, source_expr_node)
+                        if _vp_bind is not result:
+                            self._bind_value_projection_alias(alias, _vp_bind, source_expr_node)
                     else:
                         # Preserve ast_expr from any prior registration so that
                         # computed return-clause expressions (e.g., intervals from
@@ -7839,7 +8164,13 @@ class QueryMixin:
                         # alias is later referenced in temporal operators.
                         _prev_sym = self.context.lookup_symbol(alias)
                         _prev_ast = getattr(_prev_sym, 'ast_expr', None) if _prev_sym else None
-                        self.context.add_alias(alias, table_alias=alias, cte_name=cte_name, ast_expr=_prev_ast)
+                        self.context.add_alias(
+                            alias,
+                            table_alias=alias,
+                            cte_name=cte_name,
+                            ast_expr=_prev_ast,
+                            source_ast=source_expr_node,
+                        )
 
         # Set resource_alias so scalar subquery correlations (e.g., patient_id)
         # reference the correct outer alias instead of hardcoded "_pt".
@@ -7950,7 +8281,16 @@ class QueryMixin:
 
                 self.context.push_scope()
                 try:
-                    self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
+                    self.context.add_alias(
+                        alias,
+                        ast_expr=SQLIdentifier(name=_lt_param),
+                        source_ast=source_expr_node,
+                    )
+                    self.context.add_alias(
+                        "$this",
+                        ast_expr=SQLIdentifier(name=_lt_param),
+                        source_ast=source_expr_node,
+                    )
 
                     # Process LET clauses in the UNNEST scope
                     if hasattr(node, 'let_clauses') and node.let_clauses:
@@ -7963,6 +8303,15 @@ class QueryMixin:
                     _ba_return = SQLIdentifier(name=_lt_param)
                     if node.return_clause:
                         _ba_return = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
+
+                    _ba_order_by = self._build_per_element_order_by(
+                        node,
+                        alias,
+                        _lt_param,
+                        source_expr_node,
+                        body_sql=_ba_return,
+                        elements_are_text=True,
+                    )
                 finally:
                     # Pop even on exception: a leaked UNNEST scope corrupts
                     # alias resolution for any later translation (EXP2-009).
@@ -7977,11 +8326,13 @@ class QueryMixin:
                 ))
                 _unnest_from = SQLAlias(expr=_inner_unnest, alias="_lt_unnest")
 
-                # Don't add ORDER BY here — list() is an aggregate so
-                # ORDER BY on non-aggregated columns is invalid.
-                # Sorting is handled by list_sort in the First/Last handler.
+                # WP-59 Item 3 (PR63-REV-003/009): carry EVERY sort key directly on the
+                # ordered list aggregate (`list(x ORDER BY k1 d1, k2 d2)`), answering
+                # `[]` (not NULL) for an empty element set (CR-007).
                 result = SQLSubquery(query=SQLSelect(
-                    columns=[SQLFunctionCall(name="list", args=[_ba_return])],
+                    columns=[_ordered_list_projection(
+                        _ba_return, _ba_order_by or None
+                    )],
                     from_clause=_unnest_from,
                     where=_ba_where,
                 ))
@@ -8059,8 +8410,11 @@ class QueryMixin:
                 _src_node = node.source
             _src_ast = _src_node.expression if isinstance(_src_node, _QSrc) else _src_node
             self.context.push_scope()
-            self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
-            self.context._alias_source_asts[alias] = _src_ast if isinstance(_src_ast, _FnRef) else None
+            self.context.add_alias(
+                alias,
+                ast_expr=SQLIdentifier(name=_lt_param),
+                source_ast=_src_ast if isinstance(_src_ast, _FnRef) else None,
+            )
             try:
                 _st_where = None
                 if node.where:
@@ -8106,8 +8460,11 @@ class QueryMixin:
             not _multi_source_done
             and alias is not None
             and isinstance(result, SQLFunctionCall)
-            and result.name in ("fhirpath_text", "fhirpath")
-            and node.return_clause is not None
+            and (
+                result.name in ("fhirpath_text", "fhirpath")
+                or result.name in JSON_LIST_SOURCE_FUNCS
+            )
+            and (node.return_clause is not None or bool(node.sort and node.sort.by))
         )
 
         # Apply WHERE clause if present (skip when multi-source already handled it)
@@ -8128,14 +8485,14 @@ class QueryMixin:
                         alias="_list",
                     ),
                 )
-                self.context.add_alias(alias, table_alias=alias, ast_expr=SQLIdentifier(name=alias))
-                # Record the source for the alias, as the sibling hooks do: a navigation on
-                # the element (`N.family` over a list of HumanName) is typed from it. Without
-                # this the where-site wrap bound the alias as a bare table alias and
-                # `N.family` emitted `fhirpath_text(N.resource, …)`, a column that does not
-                # exist (Binder Error: Referenced table "N" not found) where the same line
-                # answered correctly before.
-                self.context._alias_source_asts[alias] = source_expr_node
+                # Record the source for the alias on SymbolInfo, as the sibling hooks do:
+                # a navigation on the element (`N.family` over a list of HumanName) is typed from it.
+                self.context.add_alias(
+                    alias,
+                    table_alias=alias,
+                    ast_expr=SQLIdentifier(name=alias),
+                    source_ast=source_expr_node,
+                )
             where_expr = _demote_audit_struct_to_bool(self.translate(node.where, usage=ExprUsage.BOOLEAN))
             if isinstance(result, SQLSelect):
                 # Combine with existing WHERE
@@ -8338,10 +8695,13 @@ class QueryMixin:
                         if (
                             _wq_main_alias
                             and isinstance(_wq_main_expr, ListExpression)
-                            and _wq_main_alias not in self.context._alias_source_asts
+                            and self.context.get_alias_source_ast(_wq_main_alias) is None
                         ):
-                            self.context.add_alias(_wq_main_alias, table_alias=_wq_main_alias)
-                            self.context._alias_source_asts[_wq_main_alias] = _wq_main_expr
+                            self.context.add_alias(
+                                _wq_main_alias,
+                                table_alias=_wq_main_alias,
+                                source_ast=_wq_main_expr,
+                            )
                         _wc_inner = SQLSelect(columns=[SQLAlias(
                             expr=SQLFunctionCall(name="unnest", args=[_wc_list_sql]),
                             alias=wc_alias,
@@ -8349,8 +8709,9 @@ class QueryMixin:
                         _wc_from = SQLAlias(
                             expr=SQLSubquery(query=_wc_inner), alias="_wc_list",
                         )
-                        self.context.add_alias(wc_alias, table_alias=wc_alias)
-                        self.context._alias_source_asts[wc_alias] = wc_expr
+                        self.context.add_alias(
+                            wc_alias, table_alias=wc_alias, source_ast=wc_expr
+                        )
                         old_resource_alias = self.context.resource_alias
                         self.context.resource_alias = wc_alias
                         try:
@@ -8676,8 +9037,10 @@ class QueryMixin:
                     limit=inner.limit,
                 ))
 
-        # Apply RETURN clause if present (skip when multi-source already handled it)
-        if not _multi_source_done and node.return_clause:
+        # Apply RETURN clause (or per-element SORT over a list-valued source) if present
+        # (skip when multi-source already handled it)
+        _has_sort_clause = bool(node.sort and node.sort.by)
+        if not _multi_source_done and (node.return_clause or _has_sort_clause):
             # `return all <with-alias>` (CMS156): the whole-element return
             # references a WITH-clause alias, not the primary source. The
             # with alias's rows live inside the correlated EXISTS, so the
@@ -8685,100 +9048,135 @@ class QueryMixin:
             # the referenced alias) and keeps the EXISTS as the WHERE —
             # the such-that's references to both aliases resolve naturally.
             # Special case: when source is a list-producing function call
-            # (e.g., collapse_intervals, fhirpath_text) with an iteration alias
-            # and a return clause, use list_transform to apply per-element
-            # instead of flattening into a scalar.
+            # (e.g., collapse_intervals, fhirpath_text) or list subquery with
+            # an iteration alias and a return or sort clause, iterate per element
+            # (list_transform when unsorted without subqueries, or ordered UNNEST
+            # + list(... ORDER BY ...) when sorted / subquery-bearing).
             _did_list_transform = False
-            if isinstance(result, SQLFunctionCall) and alias:
-                # Only use list_transform when the source actually produces a
-                # list/array.  Scalar-returning functions (e.g., intervalEnd)
-                # must fall through to the scalar return path below.
-                _is_known_list_source = (
-                    result.name in ("collapse_intervals", "collapse_intervals_per", "fhirpath_text", "fhirpath")
-                    or _is_list_returning_sql(result)
-                )
-                if _is_known_list_source:
-                    _lt_source = result
-                    if result.name in ("collapse_intervals", "collapse_intervals_per"):
-                        # collapse_intervals returns a JSON array string (VARCHAR),
-                        # not a DuckDB list.  Wrap in from_json to convert to
-                        # VARCHAR[] so list_transform can iterate.
-                        _lt_source = SQLFunctionCall(
-                            name="from_json",
-                            args=[result, SQLLiteral(value='["VARCHAR"]')],
+            _is_known_list_source = False
+            if alias:
+                if isinstance(result, SQLFunctionCall):
+                    _is_known_list_source = (
+                        result.name in ("collapse_intervals", "collapse_intervals_per", "fhirpath_text", "fhirpath")
+                        or result.name in JSON_LIST_SOURCE_FUNCS
+                        or _is_list_returning_sql(result)
+                    )
+                elif (
+                    isinstance(result, SQLSubquery)
+                    and _is_list_returning_sql(result)
+                    and _has_sort_clause
+                ):
+                    # CMS645/CMS646 `(...) firstEvents sort ascending`: result is
+                    # already a list-valued subquery `(SELECT list(...) FROM ...)`.
+                    # CR-006: also with a `return` clause — the alias iterates the
+                    # source's ELEMENTS either way (CQL 1.5 §Query).
+                    _is_known_list_source = True
+            if _is_known_list_source:
+                _lt_source = result
+                _lt_elements_are_text = False
+                if isinstance(result, SQLFunctionCall) and result.name in JSON_LIST_SOURCE_FUNCS:
+                    # collapse_intervals / expand* return a JSON array string
+                    # (VARCHAR), not a DuckDB list. Convert to a DuckDB list so
+                    # list_transform / unnest can iterate per element.
+                    _lt_source = _coerce_json_list_source(result)
+                elif isinstance(result, SQLFunctionCall) and result.name in ("fhirpath_text", "fhirpath"):
+                    # fhirpath_text returns a scalar VARCHAR.  For query
+                    # iteration over sub-properties (e.g., Encounter.reasonReference D)
+                    # we need the full JSON array from fhirpath(), converted to
+                    # a DuckDB list so list_transform / unnest can iterate per element.
+                    _fhir_args = list(result.args)
+                    _lt_source = SQLFunctionCall(
+                        name="from_json",
+                        args=[
+                            SQLFunctionCall(name="fhirpath", args=_fhir_args),
+                            SQLLiteral(value='["VARCHAR"]'),
+                        ],
+                    )
+                    _lt_elements_are_text = True
+                _lt_param = f"_lt_{alias}"
+                _lt_where = None
+                _lt_order_by: list[tuple] = []
+                self.context.push_scope()
+                try:
+                    self.context.add_alias(
+                        alias,
+                        ast_expr=SQLIdentifier(name=_lt_param),
+                        source_ast=source_expr_node,
+                    )
+                    self.context.add_alias(
+                        "$this",
+                        ast_expr=SQLIdentifier(name=_lt_param),
+                        source_ast=source_expr_node,
+                    )
+                    if getattr(node, "let_clauses", None):
+                        # WP-46: the lets were first translated where the alias was
+                        # still bound to the whole source (`from Patient.name.given N
+                        # let m: N > 'B' where m` filtered the whole navigation). Inside
+                        # this lambda scope the alias IS each element, so a let read by
+                        # the where or the return is translated again, per element.
+                        self._process_let_clauses(node.let_clauses, node=node)
+                    _lt_body: SQLExpression = (
+                        self.translate(node.return_clause, usage=ExprUsage.SCALAR)
+                        if node.return_clause is not None
+                        else SQLIdentifier(name=_lt_param)
+                    )
+                    if _defer_where_to_list_transform and node.where:
+                        # Per-element WHERE in the same lambda scope as the
+                        # return body (CQL 1.5 §9: where filters the
+                        # elements the query returns).
+                        _lt_where = _demote_audit_struct_to_bool(
+                            self.translate(node.where, usage=ExprUsage.BOOLEAN)
                         )
-                    elif result.name in ("fhirpath_text", "fhirpath"):
-                        # fhirpath_text returns a scalar VARCHAR.  For query
-                        # iteration over sub-properties (e.g., Encounter.reasonReference D)
-                        # we need the full JSON array from fhirpath(), converted to
-                        # a DuckDB list so list_transform can iterate per element.
-                        _fhir_args = list(result.args)
-                        _lt_source = SQLFunctionCall(
-                            name="from_json",
-                            args=[
-                                SQLFunctionCall(name="fhirpath", args=_fhir_args),
-                                SQLLiteral(value='["VARCHAR"]'),
-                            ],
+                    if _has_sort_clause:
+                        _lt_order_by = self._build_per_element_order_by(
+                            node,
+                            alias,
+                            _lt_param,
+                            source_expr_node,
+                            body_sql=_lt_body,
+                            elements_are_text=_lt_elements_are_text,
                         )
-                    _lt_param = f"_lt_{alias}"
-                    _lt_where = None
-                    self.context.push_scope()
-                    try:
-                        self.context.add_alias(alias, ast_expr=SQLIdentifier(name=_lt_param))
-                        if getattr(node, "let_clauses", None):
-                            # WP-46: the lets were first translated where the alias was
-                            # still bound to the whole source (`from Patient.name.given N
-                            # let m: N > 'B' where m` filtered the whole navigation). Inside
-                            # this lambda scope the alias IS each element, so a let read by
-                            # the where or the return is translated again, per element.
-                            self._process_let_clauses(node.let_clauses, node=node)
-                        _lt_body = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
-                        if _defer_where_to_list_transform and node.where:
-                            # Per-element WHERE in the same lambda scope as the
-                            # return body (CQL 1.5 §9: where filters the
-                            # elements the query returns).
-                            _lt_where = _demote_audit_struct_to_bool(
-                                self.translate(node.where, usage=ExprUsage.BOOLEAN)
-                            )
-                    finally:
-                        self.context.pop_scope()
+                finally:
+                    self.context.pop_scope()
 
-                    # DuckDB does not support subqueries inside lambda
-                    # expressions.  When the body contains subqueries, use
-                    # UNNEST + list() aggregation instead of list_transform.
-                    # Pattern: (SELECT list(<body>) FROM (SELECT unnest(<source>) AS <param>) _t)
-                    if _contains_sql_subquery(_lt_body) or (
-                        _lt_where is not None and _contains_sql_subquery(_lt_where)
-                    ):
-                        _lt_body = _ensure_scalar_body(_lt_body)
-                        _inner_unnest = SQLSubquery(query=SQLSelect(
-                            columns=[SQLAlias(
-                                expr=SQLFunctionCall(name="unnest", args=[_lt_source]),
-                                alias=_lt_param,
-                            )],
-                        ))
-                        _unnest_from = SQLAlias(expr=_inner_unnest, alias="_lt_unnest")
-                        result = SQLSubquery(query=SQLSelect(
-                            columns=[SQLFunctionCall(name="list", args=[_lt_body])],
-                            from_clause=_unnest_from,
-                            where=_lt_where,
-                        ))
-                    else:
-                        _lt_iter_source = _lt_source
-                        if _lt_where is not None:
-                            # list_filter cannot drop to NULL bodies either —
-                            # filter first, then project per element.
-                            _lt_iter_source = SQLFunctionCall(
-                                name="list_filter",
-                                args=[_lt_source, SQLLambda(param=_lt_param, body=_lt_where)],
-                            )
-                        result = SQLFunctionCall(
-                            name="list_transform",
-                            args=[_lt_iter_source, SQLLambda(param=_lt_param, body=_lt_body)]
+                # DuckDB does not support subqueries inside lambda expressions,
+                # and CQL `sort by` requires ordered aggregation on EVERY key
+                # (`list(<body> ORDER BY k1 d1, k2 d2)`, WP-59 Item 3) rather than
+                # a downstream serialized-text single-key `list_sort`.
+                if (
+                    _lt_order_by
+                    or _contains_sql_subquery(_lt_body)
+                    or (_lt_where is not None and _contains_sql_subquery(_lt_where))
+                ):
+                    _lt_body = _ensure_scalar_body(_lt_body)
+                    _inner_unnest = SQLSubquery(query=SQLSelect(
+                        columns=[SQLAlias(
+                            expr=SQLFunctionCall(name="unnest", args=[_lt_source]),
+                            alias=_lt_param,
+                        )],
+                    ))
+                    _unnest_from = SQLAlias(expr=_inner_unnest, alias="_lt_unnest")
+                    result = SQLSubquery(query=SQLSelect(
+                        columns=[_ordered_list_projection(_lt_body, _lt_order_by)],
+                        from_clause=_unnest_from,
+                        where=_lt_where,
+                    ))
+                else:
+                    _lt_iter_source = _lt_source
+                    if _lt_where is not None:
+                        # list_filter cannot drop to NULL bodies either —
+                        # filter first, then project per element.
+                        _lt_iter_source = SQLFunctionCall(
+                            name="list_filter",
+                            args=[_lt_source, SQLLambda(param=_lt_param, body=_lt_where)],
                         )
-                    _did_list_transform = True
+                    result = SQLFunctionCall(
+                        name="list_transform",
+                        args=[_lt_iter_source, SQLLambda(param=_lt_param, body=_lt_body)]
+                    )
+                _did_list_transform = True
 
-            if not _did_list_transform:
+            if not _did_list_transform and node.return_clause:
                 return_expr = self.translate(node.return_clause, usage=ExprUsage.SCALAR)
                 # `return` de-duplicates unless spelled `return all`; the
                 # implicit default is root-scoped (see

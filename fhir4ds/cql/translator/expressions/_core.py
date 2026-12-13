@@ -925,7 +925,7 @@ class CoreMixin:
             symbol = self.context.lookup_symbol(name)
             table_alias = getattr(symbol, "table_alias", None) if symbol else None
             if table_alias and usage == ExprUsage.SCALAR:
-                source_ast = getattr(self.context, "_alias_source_asts", {}).get(name)
+                source_ast = self.context.get_alias_source_ast(name)
                 if isinstance(source_ast, ListExpression):
                     return SQLIdentifier(name=table_alias)
                 # WP-42 / WP-45: an element-list set operation as the source
@@ -933,7 +933,9 @@ class CoreMixin:
                 # alias to each ELEMENT, exactly as a list literal does.
                 from ._utils import is_element_list_set_operation as _is_element_list_set_op
 
-                if _is_element_list_set_op(source_ast, self.context.definition_meta):
+                if _is_element_list_set_op(
+                    source_ast, self.context.definition_meta, context=self.context
+                ):
                     return SQLIdentifier(name=table_alias)
                 # FHIR4-128: a reference to a list-typed PARAMETER as a query
                 # source binds the alias to each ELEMENT, exactly as a list

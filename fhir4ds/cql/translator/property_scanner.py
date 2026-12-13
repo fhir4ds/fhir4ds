@@ -104,9 +104,11 @@ def scan_ast_for_properties(ast: SQLExpression) -> Set[PropertyAccess]:
                             location=f"depth_{depth}"
                         ))
 
-            # Recurse into function arguments
+            # Recurse into function arguments (and ordered-aggregate ORDER BY keys)
             for arg in node.args:
                 walk(arg, depth + 1)
+            for _ob_key, _ob_dir in (getattr(node, "order_by", None) or []):
+                walk(_ob_key, depth + 1)
 
         # Walk lambda body
         elif isinstance(node, SQLLambda):

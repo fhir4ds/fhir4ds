@@ -1935,6 +1935,8 @@ def _count_fhirpath_calls(ast: SQLExpression) -> int:
                 count += 1
             for arg in node.args:
                 walk(arg)
+            for _ob_key, _ob_dir in (getattr(node, 'order_by', None) or []):
+                walk(_ob_key)
 
         elif isinstance(node, SQLSelect):
             for col in node.columns:
@@ -2027,6 +2029,8 @@ def _contains_age_at_function(ast: SQLExpression) -> bool:
                 return
             for arg in node.args:
                 walk(arg)
+            for _ob_key, _ob_dir in (getattr(node, "order_by", None) or []):
+                walk(_ob_key)
 
         elif isinstance(node, SQLSelect):
             for col in node.columns:

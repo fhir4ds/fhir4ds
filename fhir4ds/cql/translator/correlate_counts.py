@@ -95,6 +95,8 @@ def _collect_outer_roots(expr, from_alias: str, roots: Set[str]) -> None:
             return
         for a in expr.args:
             _collect_outer_roots(a, from_alias, roots)
+        for _ob_key, _ob_dir in (getattr(expr, "order_by", None) or []):
+            _collect_outer_roots(_ob_key, from_alias, roots)
         return
     for attr in _CHILd_ATTRS:
         _collect_outer_roots(getattr(expr, attr, None), from_alias, roots)
@@ -112,7 +114,11 @@ def _has_patient_id_correlation(expr) -> bool:
     if isinstance(expr, SQLFunctionCall):
         if expr.name and expr.name.lower() in _LAMBDA_FN_NAMES:
             return False
-        return any(_has_patient_id_correlation(a) for a in expr.args)
+        if any(_has_patient_id_correlation(a) for a in expr.args):
+            return True
+        return any(
+            _has_patient_id_correlation(k) for k, _d in (getattr(expr, "order_by", None) or [])
+        )
     for attr in _CHILd_ATTRS:
         if _has_patient_id_correlation(getattr(expr, attr, None)):
             return True

@@ -9126,11 +9126,55 @@ youngest half of the fix above, both invisible to the gates:
    SUBSTRING was absent, which the buggy SQL also satisfied — a shadowing bug is invisible to a
    shape assertion on the shadow.
 
-STILL BROKEN, pre-existing (WP-59): two
+**Sorted list queries carry `ORDER BY` on the list itself (WP-59, 2026-12-13).** A `sort by`
+over a list-valued query source is lowered as `list(<body> ORDER BY k1 d1, k2 d2)` — EVERY
+key with its own direction, CQL null order (`ASC NULLS LAST`, `DESC NULLS FIRST`), numeric
+keys cast to their numeric type — never as a `list_sort` over serialized text and never by
+reading an ordered input through an unordered `list()` (that aggregate loses its input's
+ORDER BY at ~150k rows on many threads). Rules the first cut got wrong and the review caught:
+- **Decide "is this a list value" BEFORE translating `sort by` keys** in the First/Last window
+  path, and never qualify a sort key in place: DQM translates every definition twice
+  (metadata pass, then population SQL), so an in-place rewrite of `query.sort.by[i]` turned
+  `start of $this` into `start of DrugPeriods.$this` on pass 2 (126 dead
+  `fhirpath_text(_lt_X, '$this')` calls in CMS645/145/646). Deep-copy, or skip the branch.
+- **A sort key naming THIS query's `let`, or a quoted library define, is that value** — not a
+  FHIR property of the source alias. `let` SQL lives in `context.let_variables`; only the
+  query's OWN `let_clauses` qualify (an included library's sort may share a main-library
+  `let` name — CMS871 — so a global-name test is wrong).
+- **An alias over a BackboneElement is untyped.** To cast `C.valueQuantity.value` numerically,
+  re-root the chain on the alias's SOURCE (`O.component.valueQuantity.value`) and ask the
+  path table by the parent DATATYPE (`Quantity.value`): a resource-relative lookup answers
+  `Observation.component` as untyped and stops the walk.
+- **An ordered list projection answers `[]`, not NULL, on an empty set** (`COALESCE(list(x
+  ORDER BY …), [])`): `list()` is an aggregate. Consumers that recognise a `list(...)` column
+  must unwrap the COALESCE (`_is_list_projection_expr`, `_strip_aggregates_for_exists`,
+  `_list_expr_holds_intervals`).
+- **Every SQL-AST walker must descend into `SQLFunctionCall.order_by`.** A retrieve that
+  appears only in a sort key is discovered by `placeholder.find_all_placeholders`; missing
+  it raised `UnresolvedPlaceholderError`. When adding a walker, walk `order_by` with `args`.
+- **An unqualified call inside an included library's body resolves in THAT library**
+  (`_inline_nested_calls_cql`): the bare key matched the calling library's same-named
+  function, so `Helper.A() -> Helper.B()` silently expanded `Main.B()`.
+- **Included defines are local defines.** Aggregates, `First`/`Last`, the indexer and
+  `distinct` over `Helper."X"` go through the same choke points as the `Identifier` spelling
+  (`_translate_stored_list_define_aggregate`, `_definition_resource_cte_name` reading
+  `definition_meta` — included defines are not in the lexical symbol scope). The included
+  CQL body is read from `LibraryInfo.library_ast`; `LibraryInfo.definitions` holds SQL.
+- **A set operation mixing a stored list VALUE with a row-shaped operand is a LIST
+  operation** for `union`, `intersect` AND `except` (`_mixed_setop_operands_as_lists`):
+  decide by the AUTHORED operand, because a stored-list lookup is itself an `SQLSubquery`.
+- **A tuple field keeps its type**: `json_extract_string` yields VARCHAR, so a statically
+  Integer/Long/Decimal tuple element is cast on extraction (`.w + 10` must bind).
+- SQL that `list_extract`s an included resource define has no defined ORDER: tests assert
+  membership of the patient's own ids, never which one.
+
+~~STILL BROKEN, pre-existing (WP-59): two
 sibling sites lower First/Last over an already-built list value with `list_sort(<list>, dir)`,
 which sorts the SERIALIZED text (`{9, 10}` sorted ascending -> '10' first) and uses only the
-first sort key's direction; and an indexer over a query receiver inside an inlined library
-function lowers to `list_extract(<a scalar subquery>, …)`, which does not bind.
+first sort key's direction;~~ **RESOLVED by WP-59 (2026-12-13)** — see "Sorted list queries
+carry `ORDER BY` on the list itself" below. Still open from that note: an indexer over a query
+receiver inside an inlined library function lowers to `list_extract(<a scalar subquery>, …)`,
+which does not bind.
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |

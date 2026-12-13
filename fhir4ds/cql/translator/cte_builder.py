@@ -1266,6 +1266,9 @@ def rewrite_retrieve_to_base(
                 name=node.name,
                 args=[rewrite_ref(a) for a in node.args],
                 distinct=node.distinct,
+                order_by=[
+                    (rewrite_ref(o_expr), o_dir) for o_expr, o_dir in node.order_by
+                ] if node.order_by else node.order_by,
             )
         if isinstance(node, SQLUnaryOp):
             # CORE-003: preserve the prefix/postfix form — the default

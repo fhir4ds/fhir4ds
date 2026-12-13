@@ -733,8 +733,68 @@ class InferenceMixin:
             if func_name == 'distinct' and ast_node.arguments:
                 return self._infer_row_shape(ast_node.arguments[0], _visited)
 
-        # MethodInvocation (fluent functions like .isProcedurePerformed()) inherits source shape
+        # MethodInvocation:
+        # 1. Library-qualified call (`Helper.SimpleObs()`) — infer from the
+        #    included function's body rather than the library alias `Helper`.
+        # 2. Fluent function call (`.isProcedurePerformed()`, `.first(1)`, `.nth(1)`):
+        #    inherit source shape by default, EXCEPT when a library-defined fluent
+        #    function selects a single element (IndexerExpression / First / Last /
+        #    SingletonExpression body) or built-in `.first()`/`.last()`/`singletonFrom()`
+        #    (WP-59 Item 4: `(from {5,6,7} N return N).first(1)` is a scalar, not a
+        #    multi-row list that wraps `6` into `[6]`).
         if isinstance(ast_node, MethodInvocation):
+            from ..parser.ast_nodes import (
+                IndexerExpression as _IdxExpr,
+                SingletonExpression as _SingExpr,
+                UnaryExpression,
+            )
+            from .expressions._utils import (
+                identifier_binds_a_query_alias,
+                names_library_definition,
+            )
+
+            method_lower = (getattr(ast_node, "method", "") or "").lower()
+            src = ast_node.source
+            if (
+                isinstance(src, Identifier)
+                and src.name in (getattr(self._context, "includes", None) or {})
+                and not identifier_binds_a_query_alias(self._context, src)
+                and not names_library_definition(self._context, src.name)
+            ):
+                lib_info = self._context.includes.get(src.name)
+                lib_func = (
+                    lib_info.functions.get(ast_node.method)
+                    if lib_info is not None and hasattr(lib_info, "functions")
+                    else None
+                )
+                if lib_func is not None and getattr(lib_func, "expression", None) is not None:
+                    visit_key = f"__inc_fn__:{src.name}.{ast_node.method}"
+                    if visit_key not in _visited:
+                        _visited.add(visit_key)
+                        return self._infer_row_shape(lib_func.expression, _visited)
+            else:
+                # Check library-defined fluent function whose body selects a single
+                # element (e.g. `define fluent function first(xs List<Integer>, n Integer): xs[n]`).
+                func_info = self._context.get_function(ast_node.method)
+                if func_info is None and hasattr(self._context, "includes"):
+                    for _lib_info in self._context.includes.values():
+                        if ast_node.method in getattr(_lib_info, "functions", {}):
+                            func_info = _lib_info.functions[ast_node.method]
+                            break
+                if func_info is not None:
+                    fn_body = getattr(func_info, "expression", None)
+                    if (
+                        isinstance(fn_body, (_IdxExpr, FirstExpression, LastExpression, _SingExpr))
+                        or (
+                            isinstance(fn_body, UnaryExpression)
+                            and str(getattr(fn_body, "operator", "")).lower() == "singleton from"
+                        )
+                    ):
+                        return RowShape.PATIENT_SCALAR
+                elif method_lower in ("first", "last", "singletonfrom") and not getattr(
+                    ast_node, "arguments", None
+                ):
+                    return RowShape.PATIENT_SCALAR
             return self._infer_row_shape(ast_node.source, _visited)
 
         # Property access on RESOURCE_ROWS produces PATIENT_MULTI_VALUE (projection)
