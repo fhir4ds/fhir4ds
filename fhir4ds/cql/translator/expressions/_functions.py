@@ -3993,13 +3993,42 @@ class FunctionsMixin:
                         return _collect_union_leaves(definition_ast, out)
             return False
 
+        def _union_mentions_stored_list(node) -> bool:
+            """True when a set-operation operand is a define that STORES a list value."""
+            from ._utils import _definition_stores_list_elements
+
+            if isinstance(node, Identifier):
+                return bool(_definition_stores_list_elements(
+                    self.context.definition_meta.get(node.name)
+                ))
+            if isinstance(node, BinaryExpression):
+                return _union_mentions_stored_list(node.left) or _union_mentions_stored_list(node.right)
+            return False
+
+        # CR-012's mixed shape only: a stored-list define beside a row-shaped operand
+        # cannot take the generic per-patient list path (2-column binder error), so its
+        # filtered-query leaves and its `intersect`/`except` operators are resolved here.
+        # When every operand is a plain retrieve/query the generic path is KEPT: it is
+        # the one that carries count evidence (test_evol_v0026_d9_explorer — routing
+        # `Count((q1) union (q2))` through the row-union COUNT(*) lost the evidence
+        # twin: population mode cited the unfiltered decoy, full mode cited nothing).
+        _mixed_only = _union_mentions_stored_list(arg)
+
         def _resolve_union_leaf(node):
             if isinstance(node, _UnionRetrieve):
                 return node
             if (
+                isinstance(node, _UnionQuery)
+                and getattr(node, "return_clause", None) is None
+                and getattr(node, "aggregate", None) is None
+                and self._iterates_resource_rows(node)
+            ):
+                # CR-012: filtered resource-row query leaf (mixed shape only).
+                return node if _mixed_only else None
+            if (
                 isinstance(node, BinaryExpression)
                 and (getattr(node, "operator", "") or "").strip().lower()
-                in {"union", "|", "intersect", "except"}
+                in ({"union", "|", "intersect", "except"} if _mixed_only else {"union", "|"})
             ):
                 left = _resolve_union_leaf(node.left)
                 right = _resolve_union_leaf(node.right)
@@ -4033,15 +4062,6 @@ class FunctionsMixin:
                 prefixed = f"{node.source.name}.{node.path}"
                 if prefixed in self.context.definition_meta:
                     return node
-            if (
-                isinstance(node, _UnionQuery)
-                and getattr(node, "return_clause", None) is None
-                and getattr(node, "aggregate", None) is None
-                and self._iterates_resource_rows(node)
-            ):
-                # CR-012: filtered resource-row query leaf inside a set operation
-                # (`Count("A" union ([Observation] O where O.status = 'final'))`).
-                return node
             return None
 
 
