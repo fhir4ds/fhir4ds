@@ -768,7 +768,7 @@ class CTEManagerMixin:
 
         if meta.shape == RowShape.PATIENT_SCALAR:
             # Scalar values need to be wrapped with patient_id from _patients
-            if meta.cql_type == "Boolean":
+            if meta.is_row_presence_boolean:
                 from ..translator.types import SQLFunctionCall, SQLRaw
                 # audit_and/or/not/leaf/or_all are already-complete audit struct trees —
                 # skip the pre-compute CTE and use them directly (they carry their own
@@ -2157,14 +2157,19 @@ class CTEManagerMixin:
                 # Check both definition CTEs and retrieve CTEs
                 _is_retrieve_cte = any(c.name == target_name for c in self._retrieve_ctes)
                 if target_name in existing_ctes:
-                    identity_select = SQLSelect(
-                        from_clause=SQLIdentifier(name=target_name, quoted=True),
-                    )
-                    # Use target CTE's has_resource — the identity SELECT * inherits
-                    # the target's columns, so resource presence must match the target.
-                    _, target_has_resource = existing_ctes[target_name]
-                    has_resource = target_has_resource
-                    return (identity_select, has_resource)
+                    target_meta = self._context.definition_meta.get(target_name)
+                    if (
+                        target_meta is None
+                        or target_meta.is_row_presence_boolean == meta.is_row_presence_boolean
+                    ):
+                        identity_select = SQLSelect(
+                            from_clause=SQLIdentifier(name=target_name, quoted=True),
+                        )
+                        # Use target CTE's has_resource — the identity SELECT * inherits
+                        # the target's columns, so resource presence must match the target.
+                        _, target_has_resource = existing_ctes[target_name]
+                        has_resource = target_has_resource
+                        return (identity_select, has_resource)
                 elif _is_retrieve_cte:
                     # Bare retrieve without WHERE clause (e.g., define 'X': [Condition])
                     # Retrieve CTEs always have resource columns.
@@ -2181,7 +2186,9 @@ class CTEManagerMixin:
                     # Allow identity passthrough when shapes match OR when
                     # meta.shape is UNKNOWN (stale from prior translate_library call)
                     shapes_compatible = (
-                        target_meta and (
+                        target_meta
+                        and target_meta.is_row_presence_boolean == meta.is_row_presence_boolean
+                        and (
                             target_meta.shape == meta.shape
                             or meta.shape == RowShape.UNKNOWN
                         )
@@ -2237,13 +2244,12 @@ class CTEManagerMixin:
             # WHERE/CASE WHEN conditions from global expression translation.
             # Strip them for all shapes EXCEPT PATIENT_SCALAR Boolean (which
             # intentionally carries audit structs as its output column).
-            _is_boolean_scalar = (
-                meta.shape == RowShape.PATIENT_SCALAR
-                and meta.cql_type == "Boolean"
-            )
+            _is_boolean_scalar = meta.is_row_presence_boolean
             if self._context.audit_mode and not _is_boolean_scalar:
                 from ..translator.expressions._query import _deep_demote_audit_in_sql
-                wrapped_ast = _deep_demote_audit_in_sql(wrapped_ast)
+                wrapped_ast = _deep_demote_audit_in_sql(
+                    wrapped_ast, demote_projections=bool(meta.projects_value)
+                )
                 # Non-boolean CTEs that reference boolean definitions via EXISTS
                 # must point at the pre-compute CTE (only True patients) instead
                 # of the audit CTE (all patients).
