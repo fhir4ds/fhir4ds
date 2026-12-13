@@ -456,7 +456,7 @@ class DefinitionMeta:
     patient_key_col: str = "patient_id"
     tracked_refs: Dict[Tuple[str, str], Any] = field(default_factory=dict)
     uses_demographics: bool = False
-    projects_value: bool = False  # True when CTE projects a value/resource column
+    projects_value: bool = False  # True when CTE projects a value/resource column even for Boolean cql_type (preserves CQL NULL)
     is_tuple: bool = False  # True when CTE returns a tuple (to_json(struct_pack(...)))
     sql_result_type: Optional[str] = None  # Result type hint from translated SQL (e.g., "Quantity")
     quantity_fields: Optional[set] = None  # Tuple field names known to carry Quantity values
@@ -506,6 +506,25 @@ class DefinitionMeta:
     def is_scalar(self) -> bool:
         """True if definition produces exactly one value per patient."""
         return self.shape == RowShape.PATIENT_SCALAR
+
+    @property
+    def is_row_presence_boolean(self) -> bool:
+        """True iff this definition's CTE uses row-presence encoding (no value column).
+
+        Row-presence Boolean CTEs emit
+        ``SELECT _pt.patient_id FROM _patients AS _pt WHERE <expr>``, dropping
+        rows when the expression is FALSE or NULL. Value-bearing Boolean CTEs
+        (``projects_value=True``, e.g. single-element selectors such as
+        ``singleton from (...)`` / ``First(...)`` / ``X[0]``) emit
+        ``(patient_id, value)`` for every patient so CQL three-valued NULL
+        survives across value reads, comparisons, and predicates (FHIR4-104).
+        """
+        return (
+            self.shape == RowShape.PATIENT_SCALAR
+            and not self.has_resource
+            and self.cql_type == "Boolean"
+            and not self.projects_value
+        )
 
     @property
     def is_multi_row(self) -> bool:

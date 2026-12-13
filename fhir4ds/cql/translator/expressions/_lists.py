@@ -1673,6 +1673,45 @@ class ListsMixin:
         if self._is_string_index_source(expr.source, source):
             return SQLFunctionCall(name="Indexer", args=[source, index])
 
+        _scalar_boolean_source = isinstance(source, SQLFunctionCall) and source.name == "fhirpath_bool"
+        if not _scalar_boolean_source and isinstance(expr.source, Identifier):
+            _sb_meta = self.context.get_definition_meta(expr.source.name)
+            _sb_body = self._navigation_define_body(expr.source)
+            if (
+                _sb_meta is not None
+                and _sb_meta.cql_type == "Boolean"
+                and not _sb_meta.is_row_presence_boolean
+                and not _sb_meta.has_resource
+                and not getattr(_sb_meta, "stores_list_value", False)
+                and _sb_body is None
+            ):
+                _scalar_boolean_source = True
+        if _scalar_boolean_source:
+            # FHIR4-104: a single-valued FHIR boolean (`"Flag": Patient.active`;
+            # `"Flag"[0]`) — or a define holding one Boolean value (`"S"[0]`) — is one
+            # SCALAR value. CQL promotes a scalar to a
+            # one-element list for the Indexer, so element 0 is the value and
+            # every other index (including negatives) is null.
+            return SQLFunctionCall(
+                name="LIST_EXTRACT",
+                args=[
+                    SQLCase(
+                        when_clauses=[
+                            (
+                                SQLBinaryOp(
+                                    operator=">=",
+                                    left=index,
+                                    right=SQLLiteral(value=0),
+                                ),
+                                SQLArray(elements=[source]),
+                            )
+                        ],
+                        else_clause=SQLArray(elements=[]),
+                    ),
+                    adjusted_index,
+                ],
+            )
+
         # When the source is a JSON string (from json_extract_string, json_extract,
         # fhirpath, or fhirpath_text), convert it to a DuckDB list before calling
         # LIST_EXTRACT.  These UDFs return JSON array text which DuckDB cannot

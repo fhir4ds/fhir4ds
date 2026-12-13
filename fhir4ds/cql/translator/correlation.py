@@ -497,9 +497,11 @@ class CorrelationMixin:
                     # that actually have data.
                     _cte_name = from_identifier
                     _def_meta = self._context.definition_meta.get(_cte_name)
-                    if (_def_meta
-                            and _def_meta.shape == RowShape.PATIENT_SCALAR
-                            and _def_meta.cql_type != "Boolean"):
+                    if (
+                        _def_meta
+                        and _def_meta.shape == RowShape.PATIENT_SCALAR
+                        and not _def_meta.is_row_presence_boolean
+                    ):
                         _val_col = _def_meta.value_column or "resource"
                         _not_null = SQLBinaryOp(
                             operator="IS NOT",

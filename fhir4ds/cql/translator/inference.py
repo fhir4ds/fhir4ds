@@ -1674,16 +1674,6 @@ class InferenceMixin:
             if not element or element in _UNLISTABLE_ELEMENT_TYPES:
                 return None
             typed = FHIR_TYPE_TO_CQL_TYPE.get(element, element)
-            if typed == "Boolean":
-                # DELIBERATELY NOT TYPED (FHIR4-91 boundary): a `cql_type` of Boolean puts a
-                # definition on the population BOOLEAN encoding, which collapses CQL null to
-                # FALSE at that boundary (the CQL-04 doctrine, pinned by
-                # test_cql_logical_null_propagates_in_lowered_sql_...). `singleton from
-                # (<query> return <boolean>)` keeps an uncertain NULL today
-                # (test_cql_interval_part2_dynamic_partial_fhir_points_keep_precision_uncertainty),
-                # so typing it here would silently change an expression-level NULL into FALSE
-                # — a different card. Nothing list-shaped is at stake for a Boolean value.
-                return None
             return typed
 
         if isinstance(ast_node, _NavProperty) and _navigation_source_is_single_element(
@@ -1710,9 +1700,7 @@ class InferenceMixin:
                 return None
             leaf = str(stepped).split(".")[-1]
             leaf_type = FHIR_TYPE_TO_CQL_TYPE.get(leaf, leaf)
-            # Same Boolean boundary as above: typing a define Boolean changes the
-            # population null→FALSE encoding, which is not this card's change.
-            return None if leaf_type == "Boolean" else leaf_type
+            return leaf_type
         if _navigation_source_is_single_element(ast_node):
             return _element_cql_type(ast_node)
         return None

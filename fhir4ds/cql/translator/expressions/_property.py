@@ -454,9 +454,33 @@ class PropertyMixin:
         FHIR4-91: the RESULT is then MARKED when the source is a single element (see
         ``_scalar_navigation_projection``).
         """
-        return self._scalar_navigation_projection(
+        result = self._scalar_navigation_projection(
             prop, self._translate_property_core(prop, usage)
         )
+        # FHIR4-104: a single-valued FHIR boolean property (`Patient.active`,
+        # `First([Patient]).active`) carries a CQL Boolean value, not a VARCHAR
+        # string. Upgrading `fhirpath_text` -> `fhirpath_bool` keeps define and
+        # inline spellings SQL-type-identical (`BOOLEAN`) and avoids VARCHAR vs
+        # BOOLEAN binder errors in `Coalesce`, `CASE`, `union`, and `in { true }`.
+        if (
+            isinstance(result, SQLFunctionCall)
+            and result.name == "fhirpath_text"
+            and len(result.args) == 2
+        ):
+            from ..argument_types import argument_type
+            from ..overload import NamedType
+
+            arg_t = argument_type(self.context, prop)
+            if (
+                isinstance(arg_t, NamedType)
+                and arg_t.namespace == "FHIR"
+                and arg_t.name == "boolean"
+            ):
+                bool_call = SQLFunctionCall(name="fhirpath_bool", args=list(result.args))
+                if getattr(result, "scalar_navigation", False):
+                    bool_call.scalar_navigation = True
+                return bool_call
+        return result
 
     def _scalar_navigation_projection(self, prop: Property, result: SQLExpression) -> SQLExpression:
         """FHIR4-91: a navigation over ONE element is a SCALAR, and says so.
@@ -818,6 +842,11 @@ class PropertyMixin:
                 # - LIST: preserve legacy SELECT * (query source / identity
                 #   passthrough). Mutating this path regressed DQM (revert 06544fbf).
                 if usage in (ExprUsage.BOOLEAN, ExprUsage.EXISTS):
+                    if usage == ExprUsage.BOOLEAN:
+                        meta = self.context.get_definition_meta(full_name)
+                        _strat = self._classify_definition_ref(full_name, usage, meta)
+                        if _strat.kind == _RefKind.CORRELATED_SCALAR:
+                            return self._build_boolean_value_lookup(full_name, _strat.column, meta)
                     return self._build_correlated_exists(full_name)
                 if usage == ExprUsage.SCALAR:
                     meta = self.context.get_definition_meta(full_name)
