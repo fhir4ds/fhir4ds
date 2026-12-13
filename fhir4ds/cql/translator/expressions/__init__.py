@@ -458,11 +458,30 @@ class ExpressionTranslator(
         """
         from ._utils import resolve_definition_ref_name
 
+        # FHIR4-143: `X as List<T> is [not] null` is the null test of the LIST, exactly as the
+        # bare reference spells it (WP-20). Translated as the cast, an element-rows define
+        # lowered to a per-ROW value lookup with no LIMIT -- a "More than one row returned by
+        # a subquery" error wherever the test is read as a value.
+        if isinstance(source_node, BinaryExpression) and source_node.operator == "as" and not getattr(
+            source_node, "strict", False
+        ):
+            unwrapped = self._list_cast_source(source_node)
+            if unwrapped is not None:
+                source_node = unwrapped
         null_test_usage = None
         ref_name = resolve_definition_ref_name(source_node, self.context)
         if ref_name is not None:
             meta = self.context.get_definition_meta(ref_name)
             if meta is not None:
+                if (
+                    meta.shape in (RowShape.PATIENT_MULTI_VALUE, RowShape.RESOURCE_ROWS)
+                    and not getattr(meta, "stores_list_value", False)
+                ):
+                    # FHIR4-143: an element-rows define is a query value, and the null test of a
+                    # query value is EXISTENTIAL (CQL-08). Emit the EXISTS here, in any position:
+                    # the generic per-row value lookup has no LIMIT and reads as "More than one
+                    # row returned by a subquery" once the test sits in a value projection.
+                    return self._build_correlated_exists(ref_name)
                 if not meta.is_row_presence_boolean and (
                     meta.shape == RowShape.PATIENT_SCALAR
                     or (meta.shape == RowShape.UNKNOWN and meta.cql_type == "Boolean")

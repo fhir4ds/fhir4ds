@@ -1150,6 +1150,18 @@ class CTEManagerMixin:
                         for _cte, _flt in _cnt_filters.items():
                             _cur[_cte] = _flt
                         meta.population_evidence_filters = _cur
+                if not meta.projects_value:  # FHIR4-143 EXPERIMENT: predicate -> value
+                    return SQLSelect(
+                        columns=[
+                            SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
+                            SQLAlias(expr=where_expr, alias="value"),
+                        ],
+                        from_clause=SQLAlias(
+                            expr=SQLIdentifier(name="_patients"),
+                            alias="_pt",
+                        ),
+                        joins=joins if joins else None,
+                    )
                 return SQLSelect(
                     columns=[SQLQualifiedIdentifier(parts=["_pt", "patient_id"])],
                     from_clause=SQLAlias(

@@ -1956,7 +1956,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if shape == RowShape.PATIENT_SCALAR:
                 # Scalar defines: use LEFT JOIN
                 join_def_names.add(def_name)
-                if meta is not None and meta.is_row_presence_boolean:
+                if meta is not None and meta.cql_type == "Boolean" and not meta.has_resource:  # FHIR4-143 EXPERIMENT
                     if self._context.audit_mode and self._context.audit_expressions:
                         # Full audit mode: the CTE carries _audit_result (a struct with
                         # {result: bool, evidence: [...]}) built by cte_manager.py.
@@ -1999,17 +1999,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                             )
                     else:
                         # Normal mode: emit TRUE/FALSE based on row presence
-                        expr = SQLCase(
-                            when_clauses=[(
-                                SQLBinaryOp(
-                                    operator="IS NOT",
-                                    left=SQLQualifiedIdentifier(parts=[quoted, "patient_id"]),
-                                    right=SQLNull(),
-                                ),
-                                SQLLiteral(value=True),
-                            )],
-                            else_clause=SQLLiteral(value=False),
-                        )
+                        expr = SQLFunctionCall(name="COALESCE", args=[
+                            SQLQualifiedIdentifier(parts=[quoted, meta.value_column or "value"]),
+                            SQLLiteral(value=False),
+                        ])  # FHIR4-143 EXPERIMENT: null -> false at the membership boundary
                 else:
                     # Non-boolean scalar: return .value_column (NULL if no row)
                     col_name = meta.value_column if meta and meta.value_column else "value"
@@ -2891,6 +2884,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # FHIR4-104: decide the encoding from the FINAL type. Only a
             # value-shaped Boolean define projects a nullable `value` column.
             _definition_projects_value = bool(_is_value_shaped_define and cql_type == "Boolean")
+            _is_boolean_scalar_define = bool(cql_type == "Boolean" and not has_resource and shape == RowShape.PATIENT_SCALAR)  # FHIR4-143 EXPERIMENT
             if (
                 _definition_projects_value
                 and isinstance(result, SQLFunctionCall)

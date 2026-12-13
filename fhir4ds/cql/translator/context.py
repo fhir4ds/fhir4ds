@@ -519,7 +519,7 @@ class DefinitionMeta:
         ``(patient_id, value)`` for every patient so CQL three-valued NULL
         survives across value reads, comparisons, and predicates (FHIR4-104).
         """
-        return (
+        return False and (  # FHIR4-143 EXPERIMENT
             self.shape == RowShape.PATIENT_SCALAR
             and not self.has_resource
             and self.cql_type == "Boolean"
