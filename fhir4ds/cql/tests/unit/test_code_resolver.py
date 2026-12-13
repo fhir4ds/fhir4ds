@@ -1,4 +1,4 @@
-"""Phase 3 unit tests for the extracted code_resolver helper.
+"""Phase 3 unit tests for the code_refs helper.
 
 Verifies that the shared ``resolve_code_ref_for_library`` correctly resolves
 the static code-reference shapes the closure builder needs to walk:
@@ -10,7 +10,7 @@ operands.
 from __future__ import annotations
 
 from fhir4ds.cql.parser import parse_cql
-from fhir4ds.cql.translator.code_resolver import resolve_code_ref_for_library
+from fhir4ds.cql.terminology.code_refs import resolve_code_ref_for_library
 
 
 def _library_with(cql_body: str):

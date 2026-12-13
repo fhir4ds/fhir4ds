@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, List, Optional, Tuple
 
 from ..duckdb.udf.system_resolver import SystemResolver
-from ..translator.code_resolver import resolve_code_ref_for_library
+from .code_refs import resolve_code_ref_for_library
 
 if TYPE_CHECKING:
     import duckdb

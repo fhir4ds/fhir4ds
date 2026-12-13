@@ -17,7 +17,7 @@ from pathlib import Path
 from ...translator.types import (
     SQLRetrieveCTE,
 )
-from ...translator.queries import SQLQueryBuilder, CTEReference
+from ...translator.query_builder import SQLQueryBuilder, CTEReference
 
 
 class TestGetValuesetAlias:
