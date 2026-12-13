@@ -409,8 +409,18 @@ return NullOpt<BoundValue>();
 if (yyjson_is_str(val)) {
 return BoundValue::from_interval_bound_string(yyjson_get_str(val));
 }
-if (yyjson_is_int(val) || yyjson_is_sint(val)) {
-return BoundValue::from_number(static_cast<double>(yyjson_get_sint(val)), true);
+if (yyjson_is_int(val)) {
+	// Preserve the integral JSON value. Going through binary64 loses the
+	// low bits of a Long and can round its upper limit out of int64 range.
+	if (yyjson_is_uint(val) && yyjson_get_uint(val) > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+		return NullOpt<BoundValue>();
+	}
+	BoundValue bound;
+	bound.type = BoundType::Integer;
+	const int64_t value = yyjson_get_sint(val);
+	bound.int_val = Optional<int64_t>(value);
+	bound.raw_str = std::to_string(value);
+	return Optional<BoundValue>(bound);
 }
 if (yyjson_is_real(val)) {
 return BoundValue::from_number(yyjson_get_real(val), false);
@@ -499,6 +509,22 @@ static DateTimeValue strip_utc_designator(const BoundValue &bound, const DateTim
 	return stripped;
 }
 
+int compare_interval_points(const BoundValue &left, const BoundValue &right) {
+	if (left.type == BoundType::DateTime && right.type == BoundType::DateTime && left.dt_val && right.dt_val) {
+		const auto &a = *left.dt_val;
+		const auto &b = *right.dt_val;
+		if (a.has_time != b.has_time) {
+			return a.compare_at_precision(b, DateTimeValue::Precision::Day);
+		}
+		if (a.has_tz && b.has_tz) {
+			const auto a_ms = a.to_epoch_millis() - static_cast<int64_t>(a.tz_offset_minutes) * 60000;
+			const auto b_ms = b.to_epoch_millis() - static_cast<int64_t>(b.tz_offset_minutes) * 60000;
+			return a_ms < b_ms ? -1 : a_ms > b_ms ? 1 : 0;
+		}
+	}
+	return left.compare(right);
+}
+
 Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right) {
 	if ((left.type == BoundType::DateTime || left.type == BoundType::Time) &&
 	    left.type == right.type && left.dt_val && right.dt_val) {
@@ -508,10 +534,7 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 		const int right_rank = interval_precision_rank(right_value.precision);
 
 		if (left_rank == right_rank) {
-			// Same precision: compare the authored components. Timezone offsets
-			// are NOT normalized here — the Python authority only normalizes on
-			// the mixed-precision path (see below), and matching it exactly is
-			// what keeps both engines in step.
+			// Same precision: compare the authored components.
 			return Optional<int>(
 			    left_value.compare_at_precision(right_value, left_value.precision));
 		}
@@ -766,7 +789,13 @@ static Optional<BoundValue> successor_bound(const BoundValue &value) {
 			return NullOpt<BoundValue>();
 		}
 		bool day_precision_datetime = is_day_precision_datetime_marker(value.raw_str);
-		result.dt_val = Optional<DateTimeValue>(StepDateTimeForIntervalPrecision(*value.dt_val, 1));
+		auto dt = *value.dt_val;
+		if (value.type == BoundType::DateTime && !dt.has_time) {
+			// A Date bound is stored as a day, including partial dates padded to
+			// the first day, on the desktop interval surface.
+			dt.precision = DateTimeValue::Precision::Day;
+		}
+		result.dt_val = Optional<DateTimeValue>(StepDateTimeForIntervalPrecision(dt, 1));
 		if (result.dt_val->year > 9999) {
 			return NullOpt<BoundValue>();
 		}
@@ -812,7 +841,11 @@ static Optional<BoundValue> predecessor_bound(const BoundValue &value) {
 			return NullOpt<BoundValue>();
 		}
 		bool day_precision_datetime = is_day_precision_datetime_marker(value.raw_str);
-		result.dt_val = Optional<DateTimeValue>(StepDateTimeForIntervalPrecision(*value.dt_val, -1));
+		auto dt = *value.dt_val;
+		if (value.type == BoundType::DateTime && !dt.has_time) {
+			dt.precision = DateTimeValue::Precision::Day;
+		}
+		result.dt_val = Optional<DateTimeValue>(StepDateTimeForIntervalPrecision(dt, -1));
 		if (result.dt_val->year < 1 || result.dt_val->year > 9999) {
 			return NullOpt<BoundValue>();
 		}
@@ -1136,6 +1169,48 @@ return false; // point >= high
 }
 }
 return true;
+}
+
+Optional<bool> Interval::contains_point_nullable(const BoundValue &point) const {
+	const auto start = effective_start_bound(*this);
+	const auto end = effective_end_bound(*this);
+	const int from_start = start ? compare_interval_points(*start, point) : 0;
+	const int to_end = end ? compare_interval_points(point, *end) : 0;
+	if (from_start == -2 || to_end == -2) {
+		return NullOpt<bool>();
+	}
+	if ((low && !start) || (high && !end) || from_start > 0 || to_end > 0) {
+		return Optional<bool>(false);
+	}
+	if ((!low && !low_closed) || (!high && !high_closed)) {
+		return NullOpt<bool>();
+	}
+	return Optional<bool>(true);
+}
+
+Optional<bool> Interval::includes_nullable(const Interval &other) const {
+	if ((!low && !low_closed) || (!high && !high_closed) ||
+	    (!other.low && !other.low_closed) || (!other.high && !other.high_closed)) {
+		return NullOpt<bool>();
+	}
+	const auto start = effective_start_bound(*this);
+	const auto end = effective_end_bound(*this);
+	const auto other_start = effective_start_bound(other);
+	const auto other_end = effective_end_bound(other);
+	auto compare = [](const Optional<BoundValue> &a, const Optional<BoundValue> &b, bool authored_closed,
+	                  bool lower) {
+		if (!a || !b) {
+			return Optional<int>(a ? 1 : b ? -1 : 0);
+		}
+		if (authored_closed) {
+			return lower ? compare_bounds_nullable(*a, *b) : compare_bounds_nullable(*b, *a);
+		}
+		const int cmp = lower ? compare_interval_points(*a, *b) : compare_interval_points(*b, *a);
+		return cmp == -2 ? NullOpt<int>() : Optional<int>(cmp);
+	};
+	const auto starts = compare(start, other_start, low_closed && other.low_closed, true);
+	const auto ends = compare(end, other_end, high_closed && other.high_closed, false);
+	return starts && ends ? Optional<bool>(*starts <= 0 && *ends <= 0) : NullOpt<bool>();
 }
 
 bool Interval::contains_interval(const Interval &other) const {
@@ -1608,14 +1683,31 @@ break;
 return NullOpt<std::string>();
 }
 
+static std::string accessor_bound_text(const Optional<BoundValue> &bound, bool closed) {
+	if (!bound) {
+		return "";
+	}
+	if (!closed && bound->type == BoundType::DateTime && bound->dt_val && bound->dt_val->has_time) {
+		// An open DateTime boundary is a computed value. The desktop
+		// accessor emits a full ISO timestamp, with six fractional digits
+		// if the computed millisecond is nonzero.
+		auto dt = *bound->dt_val;
+		dt.precision = dt.millisecond ? DateTimeValue::Precision::Millisecond : DateTimeValue::Precision::Second;
+		auto text = dt.to_string();
+		if (dt.millisecond) {
+			text.insert(23, "000");
+		}
+		return text;
+	}
+	return bound->to_string();
+}
+
 std::string Interval::start_string() const {
-auto start = effective_start_bound(*this);
-return start ? start->to_string() : "";
+	return accessor_bound_text(effective_start_bound(*this), low_closed);
 }
 
 std::string Interval::end_string() const {
-auto end = effective_end_bound(*this);
-return end ? end->to_string() : "";
+	return accessor_bound_text(effective_end_bound(*this), high_closed);
 }
 
 static void append_bound_json(std::ostringstream &oss, const char *key, const Optional<BoundValue> &bound) {

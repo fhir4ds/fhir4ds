@@ -55,6 +55,7 @@ struct Interval {
 	static Interval from_datetime_point(const DateTimeValue &point);
 
 	bool contains_point(const BoundValue &point) const;
+	Optional<bool> contains_point_nullable(const BoundValue &point) const;
 	bool contains_interval(const Interval &other) const;
 	bool properly_contains_point(const BoundValue &point) const;
 	bool properly_contains_interval(const Interval &other) const;
@@ -69,6 +70,7 @@ struct Interval {
 	Optional<bool> meets_before_nullable(const Interval &other) const;
 	Optional<bool> meets_after_nullable(const Interval &other) const;
 	bool includes(const Interval &other) const;
+	Optional<bool> includes_nullable(const Interval &other) const;
 	bool properly_includes(const Interval &other) const;
 	bool overlaps_before(const Interval &other) const;
 	bool overlaps_after(const Interval &other) const;
@@ -123,6 +125,9 @@ bool operator==(const Interval &a, const Interval &b);
 // when either side carries an explicit offset (CQL #datetime-2 assumed
 // evaluation-request offset, FHIR4-47).
 Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right);
+
+// Compare parsed points, as used for unqualified containment and construction.
+int compare_interval_points(const BoundValue &left, const BoundValue &right);
 
 // Detect whether a string is a JSON interval or a point value
 bool is_json_interval(const std::string &str);

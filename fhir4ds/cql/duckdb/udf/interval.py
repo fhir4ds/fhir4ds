@@ -1426,10 +1426,10 @@ def _normalize_timestamp_bound(s: str) -> str:
     ISO 8601 with ``.000`` milliseconds so precision-aware comparison
     treats them as millisecond-precision (not second).
     """
-    if ' ' in s and 'T' not in s:
-        s = s.replace(' ', 'T')
-        if '.' not in s:
-            s += '.000'
+    if len(s) >= 19 and s[4] == s[7] == '-' and s[10] == ' ' and s[13] == s[16] == ':':
+        s = s[:10] + 'T' + s[11:]
+        if len(s) == 19 or s[19] != '.':
+            s = s[:19] + '.000' + s[19:]
     return s
 
 

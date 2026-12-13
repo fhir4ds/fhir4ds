@@ -31,6 +31,7 @@
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include <algorithm>
+#include <memory>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -900,6 +901,32 @@ static std::string SentinelForNullBound(const cql::Interval &iv, const cql::Inte
 	return SentinelFromPeer(peer, want_start);
 }
 
+static bool TryClosedTextBound(const string_t &text, bool want_start, Vector &result, string_t &value) {
+	using namespace duckdb_yyjson;
+	if (text.GetSize() == 0 || text.GetData()[0] != '{') {
+		return false;
+	}
+	// Return the authored endpoint of an explicitly or implicitly closed interval.
+	// This is also the common FHIR Period path, which requires no point parsing.
+	std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+	    yyjson_read(text.GetData(), text.GetSize(), 0), yyjson_doc_free);
+	if (!doc) {
+		return false;
+	}
+	auto root = yyjson_doc_get_root(doc.get());
+	auto closed = yyjson_obj_get(root, want_start ? "lowClosed" : "highClosed");
+	auto bound = yyjson_obj_get(root, want_start ? "low" : "high");
+	if (!bound || yyjson_is_null(bound)) {
+		bound = yyjson_obj_get(root, want_start ? "start" : "end");
+	}
+	bool found = (!closed || yyjson_is_true(closed)) && yyjson_is_str(bound) &&
+	             !yyjson_equals_str(bound, "__null__");
+	if (found) {
+		value = StringVector::AddString(result, yyjson_get_str(bound), yyjson_get_len(bound));
+	}
+	return found;
+}
+
 static void IntervalBoundFunc(DataChunk &args, ExpressionState &state, Vector &result, bool want_start) {
 	idx_t count = args.size();
 	const bool has_peer = args.ColumnCount() > 1;
@@ -923,15 +950,43 @@ static void IntervalBoundFunc(DataChunk &args, ExpressionState &state, Vector &r
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		auto iv = cql::Interval::parse(intervals[idx].GetString());
+		if (TryClosedTextBound(intervals[idx], want_start, result, result_data[i])) {
+			continue;
+		}
+		auto text = intervals[idx].GetString();
+		if (text.empty() || text.front() != '{') {
+			const auto first = text.find_first_not_of(" \t\r\n");
+			if (first == std::string::npos) {
+				result_mask.SetInvalid(i);
+				continue;
+			}
+			text = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+			if (text.front() != '{') {
+				// The desktop helpers accept numeric and date-like scalar
+				// spellings as direct values; other scalars are not intervals.
+				static const std::regex point(
+				    R"(^(?:[0-9]{4}(?:-[0-9]{2}(?:-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?)?)?(?:[+-][0-9]{2}:[0-9]{2}|Z)?|-?[0-9]+(?:\.[0-9]+)?)$)");
+				if (std::regex_match(text, point)) {
+					result_data[i] = StringVector::AddString(result, text);
+				} else {
+					result_mask.SetInvalid(i);
+				}
+				continue;
+			}
+		}
+		auto iv = cql::Interval::parse(text);
 		if (!iv) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
 		const bool bound_missing = want_start ? !iv->low : !iv->high;
 		if (!bound_missing) {
-			result_data[i] =
-			    StringVector::AddString(result, want_start ? iv->start_string() : iv->end_string());
+			auto bound = want_start ? iv->start_string() : iv->end_string();
+			if (bound.empty()) {
+				result_mask.SetInvalid(i);
+			} else {
+				result_data[i] = StringVector::AddString(result, bound);
+			}
 			continue;
 		}
 		const bool closed = want_start ? iv->low_closed : iv->high_closed;
@@ -1054,13 +1109,14 @@ static cql::Optional<cql::BoundValue> ParseIntervalBoundWithPeer(const std::stri
 // TIMESTAMP-derived bound compares as a second against a millisecond peer and
 // the overlap lands in the uncertainty branch (FHIR4-47).
 static std::string NormalizeTimestampBoundText(const std::string &value) {
-	if (value.find(' ') == std::string::npos || value.find('T') != std::string::npos) {
+	if (value.size() < 19 || value[4] != '-' || value[7] != '-' || value[10] != ' ' ||
+	    value[13] != ':' || value[16] != ':') {
 		return value;
 	}
 	std::string out = value;
-	std::replace(out.begin(), out.end(), ' ', 'T');
-	if (out.find('.') == std::string::npos) {
-		out += ".000";
+	out[10] = 'T';
+	if (out.size() == 19 || out[19] != '.') {
+		out.insert(19, ".000");
 	}
 	return out;
 }
@@ -1178,43 +1234,30 @@ static void IntervalContainsFunc(DataChunk &args, ExpressionState &state, Vector
 		auto a_str = a_vals[a_idx].GetString();
 		auto b_str = b_vals[b_idx].GetString();
 		auto iv = cql::Interval::parse(a_str);
-		if (!iv) {
-			result_data[i] = false;
+		if (!iv || a_str.empty() || a_str.front() != '{') {
+			result_mask.SetInvalid(i);
 			continue;
 		}
+		cql::Optional<bool> contained;
 		if (cql::is_json_interval(b_str)) {
 			auto other = cql::Interval::parse(b_str);
-			// FHIR4-42: an OPEN null bound is an UNKNOWN boundary (§9.14/§9.15
-			// Start/End return null for it), so containment is uncertain — the
-			// guard every sibling relationship predicate carries. A CLOSED null
-			// bound is the point-type extremum and stays determined.
-			if (other && (interval_open_null_uncertain(*iv) || interval_open_null_uncertain(*other))) {
-				result_mask.SetInvalid(i);
-				continue;
+			if (other) {
+				contained = iv->includes_nullable(*other);
 			}
-			if (other && IntervalIncludesQuantityUnknown(*iv, *other)) {
-				result_mask.SetInvalid(i);
-				continue;
-			}
-			result_data[i] = other ? iv->includes(*other) : false;
 		} else {
 			auto point = cql::parse_point_value(b_str);
-			if (point && IntervalContainsPointQuantityUnknown(*iv, *point)) {
-				result_mask.SetInvalid(i);
-				continue;
+			if (point && point->type == cql::BoundType::Integer && iv->bound_type == cql::BoundType::DateTime &&
+			    b_str.size() == 4) {
+				point = cql::BoundValue::from_interval_bound_string(b_str);
 			}
-			if (point && interval_open_null_uncertain(*iv)) {
-				// Three-valued AND: the OPEN null bound contributes UNKNOWN, so a
-				// determinate FALSE on the remaining side still decides (mirrors
-				// the Python `_and3` composition).
-				if (!iv->contains_point(*point)) {
-					result_data[i] = false;
-				} else {
-					result_mask.SetInvalid(i);
-				}
-				continue;
+			if (point) {
+				contained = iv->contains_point_nullable(*point);
 			}
-			result_data[i] = point ? iv->contains_point(*point) : false;
+		}
+		if (contained) {
+			result_data[i] = *contained;
+		} else {
+			result_mask.SetInvalid(i);
 		}
 	}
 }
@@ -1356,12 +1399,13 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalMeetsFunc, {
 DEFINE_TWO_STR_BOOL_UDF(IntervalIncludesFunc, {
 	auto iv1 = cql::Interval::parse(a_str);
 	auto iv2 = cql::Interval::parse(b_str);
-	if (!iv1 || !iv2) {
-		result_data[i] = false;
-		continue;
+	auto included = iv1 && iv2 && a_str.front() == '{' && b_str.front() == '{'
+	                    ? iv1->includes_nullable(*iv2) : cql::NullOpt<bool>();
+	if (included) {
+		result_data[i] = *included;
+	} else {
+		result_mask.SetInvalid(i);
 	}
-		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
-	result_data[i] = (iv1 && iv2) ? iv1->includes(*iv2) : false;
 })
 
 DEFINE_TWO_STR_BOOL_UDF(IntervalIncludedInFunc, {
@@ -2002,7 +2046,7 @@ static void IntervalFromBoundsFunc(DataChunk &args, ExpressionState &state, Vect
 			continue;
 		}
 		if (iv.low && iv.high) {
-			int cmp = iv.low->compare(*iv.high);
+			int cmp = cql::compare_interval_points(*iv.low, *iv.high);
 			if (cmp > 0 || (cmp == 0 && !(iv.low_closed && iv.high_closed))) {
 				throw InvalidInputException("Invalid CQL interval: low bound is after high bound");
 			}
