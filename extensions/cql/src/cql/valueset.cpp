@@ -3,6 +3,7 @@
 
 #include <cctype>
 #include <cstring>
+#include <memory>
 #include <mutex>
 
 using namespace duckdb_yyjson; // NOLINT
@@ -434,22 +435,9 @@ yyjson_val *resolve_simple_child(yyjson_val *current, const std::string &part) {
 	return value;
 }
 
-yyjson_val *resolve_path(yyjson_val *root, const std::string &path) {
-	if (const auto *simple_parts = cached_simple_path_parts(path)) {
-		yyjson_val *current = root;
-		for (const auto &part : *simple_parts) {
-			current = resolve_simple_child(current, part);
-			if (!current) {
-				return nullptr;
-			}
-		}
-		return current;
-	}
-
-	auto parts = split_fhir_path(path);
-	yyjson_val *current = root;
+yyjson_val *resolve_path_parts(yyjson_val *current, const std::vector<std::string> &parts, bool simple) {
 	for (const auto &part : parts) {
-		current = resolve_child(current, part);
+		current = simple ? resolve_simple_child(current, part) : resolve_child(current, part);
 		if (!current) {
 			return nullptr;
 		}
@@ -457,7 +445,23 @@ yyjson_val *resolve_path(yyjson_val *root, const std::string &path) {
 	return current;
 }
 
+yyjson_val *resolve_path(yyjson_val *root, const std::string &path) {
+	if (const auto *simple_parts = cached_simple_path_parts(path)) {
+		return resolve_path_parts(root, *simple_parts, true);
+	}
+	return resolve_path_parts(root, split_fhir_path(path), false);
+}
+
 } // namespace
+
+ValuesetPath prepare_valueset_path(const std::string &path) {
+	ValuesetPath prepared;
+	prepared.simple = split_simple_path(path, prepared.parts);
+	if (!prepared.simple) {
+		prepared.parts = split_fhir_path(path);
+	}
+	return prepared;
+}
 
 static void extract_codes_from_val(yyjson_val *val, std::vector<CodeValue> &codes) {
 	if (!val) {
@@ -590,17 +594,21 @@ std::vector<CodeValue> extract_codes(const std::string &resource_json, const std
 	return codes;
 }
 
-CodeExtractionResult extract_codes_with_not_done_valueset(const std::string &resource_json, const std::string &path,
-                                                          const std::string &valueset_url) {
-	CodeExtractionResult result;
+void extract_codes_with_not_done_valueset(const char *resource_json, size_t resource_size,
+                                         const std::string &path, const std::string &valueset_url,
+                                         const ValuesetPath *prepared_path, CodeExtractionResult &result) {
+	result.codes.clear();
+	result.has_not_done_valueset = false;
 
-	yyjson_doc *doc = yyjson_read(resource_json.c_str(), resource_json.size(), 0);
+	std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+	    yyjson_read(resource_json, resource_size, 0), yyjson_doc_free);
 	if (!doc) {
-		return result;
+		return;
 	}
 
-	yyjson_val *root = yyjson_doc_get_root(doc);
-	yyjson_val *val = resolve_path(root, path);
+	yyjson_val *root = yyjson_doc_get_root(doc.get());
+	yyjson_val *val = prepared_path ? resolve_path_parts(root, prepared_path->parts, prepared_path->simple)
+	                                : resolve_path(root, path);
 	extract_codes_from_val(val, result.codes);
 	// Path=="code" fallback over the root element — see the mirror comment
 	// in extract_codes (let-CTE promoted CodeableConcept values).
@@ -610,9 +618,6 @@ CodeExtractionResult extract_codes_with_not_done_valueset(const std::string &res
 	if (result.codes.empty()) {
 		result.has_not_done_valueset = has_not_done_valueset_value(val, valueset_url);
 	}
-
-	yyjson_doc_free(doc);
-	return result;
 }
 
 std::string extract_first_code(const std::string &resource_json, const std::string &path) {
@@ -657,22 +662,21 @@ std::string resolve_profile_url(const std::string &profile_url) {
 	return resolve_profile_slug(profile_slug);
 }
 
-bool in_valueset(const std::string &code, const std::string &system, const std::string &valueset_url,
-                 const ValuesetCache &cache) {
-	auto it = cache.find(valueset_url);
-	if (it == cache.end()) {
-		return false;
-	}
-	return it->second.count(system + "|" + code) > 0;
+bool in_valueset(const std::string &code, const std::string &system, const ValuesetCache::mapped_type &codes,
+                 std::string &key) {
+	key.assign(system);
+	key.push_back('|');
+	key.append(code);
+	return codes.count(key) > 0;
 }
 
-std::string normalize_system(const std::string &system) {
+const std::string &normalize_system(const std::string &system) {
 	const auto &systems = oid_system_map();
 	auto it = systems.find(system);
 	if (it != systems.end()) {
 		return it->second;
 	}
-	const std::string snomed_prefix = "http://snomed.info/sct";
+	static const std::string snomed_prefix = "http://snomed.info/sct";
 	if (starts_with(system, snomed_prefix) && system.size() > snomed_prefix.size()) {
 		return snomed_prefix;
 	}
@@ -703,19 +707,7 @@ bool has_not_done_valueset(const std::string &resource_json, const std::string &
 // _CODING_EXISTS_RE and _operators.py _translate_dynamic_code_equality),
 // so complex FHIRPath .where() traversal is not required here.
 // =====================================================================
-namespace {
-
-const std::string &code_system_alias(const std::string &system) {
-	static const std::unordered_map<std::string, std::string> aliases = {
-	    {"QICoreCommon.SNOMEDCT", "http://snomed.info/sct"},
-	    {"SNOMEDCT", "http://snomed.info/sct"},
-	    {"LOINC", "http://loinc.org"},
-	};
-	auto it = aliases.find(system);
-	return it != aliases.end() ? it->second : system;
-}
-
-std::vector<std::string> split_dot_path(const std::string &path) {
+std::vector<std::string> split_coding_path(const std::string &path) {
 	std::vector<std::string> parts;
 	std::string current;
 	for (char c : path) {
@@ -730,13 +722,26 @@ std::vector<std::string> split_dot_path(const std::string &path) {
 	return parts;
 }
 
+namespace {
+
+const std::string &code_system_alias(const std::string &system) {
+	static const std::unordered_map<std::string, std::string> aliases = {
+	    {"QICoreCommon.SNOMEDCT", "http://snomed.info/sct"},
+	    {"SNOMEDCT", "http://snomed.info/sct"},
+	    {"LOINC", "http://loinc.org"},
+	};
+	auto it = aliases.find(system);
+	return it != aliases.end() ? it->second : system;
+}
+
 // Extract (system, code) pairs mirroring Python _extractAllCodes over
 // simple dotted paths, with the coding_matches fallback: when traversal
 // yields no codes and path == "code", treat `data` itself as the element.
-void extract_simple_codes(yyjson_val *data, const std::string &path, std::vector<CodeValue> &codes) {
+void extract_simple_codes(yyjson_val *data, const std::vector<std::string> &parts, bool root_code,
+                          std::vector<CodeValue> &codes) {
 	yyjson_val *current = data;
 	bool ok = true;
-	for (const auto &part : split_dot_path(path)) {
+	for (const auto &part : parts) {
 		if (current && yyjson_is_arr(current)) {
 			current = first_list_item(current);
 		}
@@ -771,7 +776,7 @@ void extract_simple_codes(yyjson_val *data, const std::string &path, std::vector
 		extract_codes_from_val(current, codes);
 	}
 	// Python fallback: path == "code" and data is itself the element.
-	if (codes.empty() && path == "code") {
+	if (codes.empty() && root_code) {
 		extract_codes_from_val(data, codes);
 	}
 }
@@ -788,12 +793,12 @@ struct CodingDict {
 // Extract full Coding dicts mirroring Python _extract_coding_dicts_for_match
 // over simple dotted paths: plain key navigation only (no choice suffixes,
 // no extensions); on miss, `data` itself is the element.
-void extract_coding_dicts(yyjson_val *data, const std::string &path, std::vector<CodingDict> &out) {
+void extract_coding_dicts(yyjson_val *data, const std::vector<std::string> &parts, std::vector<CodingDict> &out) {
 	yyjson_val *element = nullptr;
 	if (data && yyjson_is_obj(data)) {
 		yyjson_val *node = data;
 		bool navigated = true;
-		for (const auto &seg : split_dot_path(path)) {
+		for (const auto &seg : parts) {
 			if (!seg.empty() && node && yyjson_is_obj(node)) {
 				yyjson_val *next = yyjson_obj_get(node, seg.c_str());
 				if (next) {
@@ -873,58 +878,68 @@ void extract_coding_dicts(yyjson_val *data, const std::string &path, std::vector
 
 } // namespace
 
-Optional<bool> coding_matches(const std::string &resource_json, const std::string &path, const std::string &system,
-                              const std::string &code) {
-	if (resource_json.empty() || path.empty() || code.empty()) {
+Optional<bool> coding_matches(const char *resource_json, size_t resource_size, const std::string &path,
+                              const std::string &system, const std::string &code,
+                              const std::vector<std::string> *path_parts) {
+	if (!resource_size || path.empty() || code.empty()) {
 		return NullOpt<bool>();
 	}
-	yyjson_doc *doc = yyjson_read(resource_json.c_str(), resource_json.size(), 0);
+	std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+	    yyjson_read(resource_json, resource_size, 0), yyjson_doc_free);
 	if (!doc) {
 		return NullOpt<bool>();
 	}
-	yyjson_val *root = yyjson_doc_get_root(doc);
+	yyjson_val *root = yyjson_doc_get_root(doc.get());
 	std::vector<CodeValue> codes;
-	extract_simple_codes(root, path, codes);
+	if (path_parts) {
+		extract_simple_codes(root, *path_parts, path == "code", codes);
+	} else {
+		extract_simple_codes(root, split_coding_path(path), path == "code", codes);
+	}
 
 	const std::string &expected_system = code_system_alias(system);
-	const std::string expected_normalized = normalize_system(expected_system);
+	const auto &expected_normalized = normalize_system(expected_system);
 	bool matched = false;
 	for (const auto &c : codes) {
 		if (c.code != code) {
 			continue;
 		}
-		const std::string normalized_actual = normalize_system(c.system);
+		const auto &normalized_actual = normalize_system(c.system);
 		if (normalized_actual == expected_normalized || c.system == system) {
 			matched = true;
 			break;
 		}
 	}
-	yyjson_doc_free(doc);
 	return Optional<bool>(matched);
 }
 
-Optional<bool> coding_matches_exact(const std::string &resource_json, const std::string &path,
-                                   const std::string &system, const std::string &code, const char *display,
-                                   const char *version) {
-	if (resource_json.empty() || path.empty() || code.empty()) {
+Optional<bool> coding_matches_exact(const char *resource_json, size_t resource_size, const std::string &path,
+                                    const std::string &system, const std::string &code, const char *display,
+                                    const char *version, const std::vector<std::string> *path_parts) {
+	if (!resource_size || path.empty() || code.empty()) {
 		return NullOpt<bool>();
 	}
-	yyjson_doc *doc = yyjson_read(resource_json.c_str(), resource_json.size(), 0);
+	std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+	    yyjson_read(resource_json, resource_size, 0), yyjson_doc_free);
 	if (!doc) {
 		return NullOpt<bool>();
 	}
-	yyjson_val *root = yyjson_doc_get_root(doc);
+	yyjson_val *root = yyjson_doc_get_root(doc.get());
 	std::vector<CodingDict> codings;
-	extract_coding_dicts(root, path, codings);
+	if (path_parts) {
+		extract_coding_dicts(root, *path_parts, codings);
+	} else {
+		extract_coding_dicts(root, split_coding_path(path), codings);
+	}
 
 	const std::string &expected_system = code_system_alias(system);
-	const std::string expected_normalized = normalize_system(expected_system);
+	const auto &expected_normalized = normalize_system(expected_system);
 	bool matched = false;
 	for (const auto &coding : codings) {
 		if (coding.code != code) {
 			continue;
 		}
-		const std::string normalized = normalize_system(coding.system);
+		const auto &normalized = normalize_system(coding.system);
 		if (!(normalized == expected_normalized || coding.system == system)) {
 			continue;
 		}
@@ -943,7 +958,6 @@ Optional<bool> coding_matches_exact(const std::string &resource_json, const std:
 		matched = true;
 		break;
 	}
-	yyjson_doc_free(doc);
 	return Optional<bool>(matched);
 }
 

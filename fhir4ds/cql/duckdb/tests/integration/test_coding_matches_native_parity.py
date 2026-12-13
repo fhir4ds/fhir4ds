@@ -41,6 +41,32 @@ OBS_RESOURCE = json.dumps(
 
 CONCEPT_ELEMENT = json.dumps({"coding": [{"system": "http://loinc.org", "code": "L1"}]})
 
+
+def test_native_coding_chunk_constants_and_varying_exact_constraints():
+    query = """
+        WITH inputs AS (
+            SELECT i, CASE i % 4
+                WHEN 0 THEN '{"padding":"' || repeat('a', 3500) || '",' || substr(?, 2)
+                WHEN 1 THEN '{}'
+                WHEN 2 THEN NULL
+                ELSE 'invalid JSON'
+            END AS resource
+            FROM range(4100) AS t(i)
+        )
+        SELECT coding_matches(resource, 'code', 'LOINC', '8480-6'),
+               coding_matches_exact(resource, 'code', 'LOINC', '8480-6', 'BP', NULL),
+               coding_matches_exact(resource, CASE WHEN i % 8 = 4 THEN 'valueCodeableConcept' ELSE 'code' END,
+                   'LOINC', '8480-6', CASE WHEN i % 8 < 4 THEN 'BP' END, NULL)
+        FROM inputs ORDER BY i
+    """
+    with no_python_connection() as con:
+        rows = con.execute(query, [OBS_RESOURCE]).fetchall()
+    for i, row in enumerate(rows):
+        expected = (True, False, None, None)[i % 4]
+        expected_varying = False if i % 8 == 4 else expected
+        assert row == (expected, expected, expected_varying)
+
+
 # (resource, path, system, code, expected)
 MATCH_CASES = [
     (OBS_RESOURCE, "code", "http://loinc.org", "8480-6", True),

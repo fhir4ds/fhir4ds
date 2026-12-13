@@ -30,24 +30,15 @@ __all__ = ["register", "register_cql"]
 
 
 _PYTHON_PREFERRED_CPP_CONFLICTS = {
-    # These C++ functions are needed in WASM, but the Python UDFs remain the
-    # native conformance authority until the C++ implementations close the full
-    # CQL interval/time/boundary edge-case surface.
-    "intervalStart",
-    "intervalEnd",
-    # FHIR4-41: peer-aware Start/End (the precision-qualified starts/ends
-    # lowering). C++ mirrors live in extensions/cql/src/cql_extension.cpp for
-    # the WASM/no-Python surface; the Python UDFs stay the desktop authority.
-    "intervalStartWithPeer",
-    "intervalEndWithPeer",
+    # The hot interval accessors, constructor, and containment predicates use
+    # the native implementations. The remaining shadows cover gaps in the
+    # native interval, conversion, and boundary surfaces.
     "intervalWidth",
-    "intervalContains",
     "intervalProperlyContains",
     "intervalOverlaps",
     "intervalBefore",
     "intervalAfter",
     "intervalMeets",
-    "intervalIncludes",
     "intervalIncludedIn",
     "intervalProperlyIncludes",
     "intervalProperlyIncludedIn",
@@ -65,35 +56,8 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     "intervalIncludedInPrecise",
     "intervalBeforePrecise",
     "intervalAfterPrecise",
-    # Point temporal predicates. Both engines now treat an interval-shaped operand as
-    # "not a point" (NULL): the Python implementations parse the operand as a temporal
-    # literal and return NULL for a JSON document, which is the CQL 1.5 same-type
-    # signature behaviour (a Period is not a point), and since WP-5 (2026-11-25) the C++
-    # `CompareTemporal` passes the operand raw for these no-precision predicates
-    # instead of substituting a Period's LOW bound (`ExtractTemporalOperand`, which the
-    # precision-qualified helpers still use). Before that, a FHIR Period reaching
-    # `before` (e.g. `AllergyIntolerance.onset` on a period-valued onset) compared as a
-    # point and produced a definitive TRUE in every browser while desktop answered NULL
-    # (CMS996 f6c7dbc1 allergy arm). The Python UDFs stay the desktop authority; a
-    # bundle older than WP-5 still has the divergence
-    # (regression: test_wasm_period_point_parity.py).
-    "cqlBefore",
-    "cqlAfter",
-    "cqlSameOrBefore",
-    "cqlSameOrAfter",
-    "cqlDateTimeEqual",
-    # FHIR4-34: list-element temporal comparisons combine Time
-    # seconds+milliseconds (null ms read as ".0") per CQL §Time, the rule
-    # AMUX-171 applied to interval bounds. The C++ mirrors
-    # (CqlDateTimeEqualListElementFunc / CqlDateTimeEquivalentListElementFunc)
-    # serve the WASM/no-Python surface; the Python UDFs stay the desktop
-    # conformance authority so the §Time list-element rule reaches the
-    # conformance gate without waiting for an extension rebuild.
-    "cqlDateTimeEqualListElement",
-    "cqlDateTimeEquivalentListElement",
     "intervalOverlapsBeforePrecise",
     "intervalOverlapsAfterPrecise",
-    "intervalFromBounds",
     "intervalIntersect",
     "intervalUnion",
     "intervalExcept",
@@ -105,21 +69,11 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     "quantityToInterval",
     "dateAddQuantity",
     "dateSubtractQuantity",
-    # S32 WASM parity: C++ mirrors exist for the browser runtime, but the
-    # Python UDFs remain the desktop conformance authority.
-    "ToLong",
+    # These conversions still differ for typed or structured inputs.
     "ToRatio",
     "CanConvertQuantity",
-    "ConvertsToBoolean",
     "ConvertsToDate",
-    "ConvertsToDateTime",
-    "ConvertsToDecimal",
-    "ConvertsToInteger",
-    "ConvertsToLong",
     "ConvertsToQuantity",
-    "ConvertsToRatio",
-    "ConvertsToString",
-    "ConvertsToTime",
     # cqlDateTimeAdd delegates to the dateAddQuantity core; the C++ core
     # nulls sub-input-precision quantity units where the Python authority
     # truncates-and-returns, so Python stays the desktop conformance
@@ -143,11 +97,9 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     "predecessorOf",
     "successorOf",
     "ToQuantity",
-    # CQL 2.0 additions (CQL20-A): the C++ mirrors serve the WASM/no-Python
-    # surface; the Python UDFs above stay the desktop conformance authority.
+    # The native quantity rounding still loses digits at large Decimal magnitudes.
     "RoundQuantity",
     "RoundQuantityTo",
-    "Comparable",
 }
 
 
