@@ -5047,17 +5047,60 @@ static void UpdateValuesetProfile(bool enabled, const std::string &path, const s
 	entry.extracted_codes += extracted_codes;
 }
 
+// Cache constant strings per chunk and reuse the buffer for varying rows.
+class ChunkString {
+public:
+	ChunkString(Vector &vector, idx_t count)
+	    : constant(count != 0 && vector.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		vector.ToUnifiedFormat(count, format);
+		values = UnifiedVectorFormat::GetData<string_t>(format);
+		if (constant && Valid(0)) {
+			Assign(0);
+		}
+	}
+
+	bool Valid(idx_t row) const {
+		return format.validity.RowIsValid(format.sel->get_index(row));
+	}
+
+	bool IsConstant() const {
+		return constant;
+	}
+
+	const std::string &Read(idx_t row) {
+		if (!constant) {
+			Assign(row);
+		}
+		return text;
+	}
+
+private:
+	void Assign(idx_t row) {
+		const auto &value = values[format.sel->get_index(row)];
+		text.assign(value.GetData(), value.GetSize());
+	}
+
+	UnifiedVectorFormat format;
+	const string_t *values;
+	const bool constant;
+	std::string text;
+};
+
+// The shared cache lock keeps the returned pointer valid for the chunk.
+static const cql::ValuesetCache::mapped_type *FindValuesetCodes(const std::string &url) {
+	const auto item = g_valueset_cache.find(url);
+	return item == g_valueset_cache.end() ? nullptr : &item->second;
+}
+
 // in_valueset(resource VARCHAR, path VARCHAR, valueset_url VARCHAR) → BOOLEAN
 static void InValuesetFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
-	UnifiedVectorFormat res_data, path_data, url_data;
+	UnifiedVectorFormat res_data;
 	args.data[0].ToUnifiedFormat(count, res_data);
-	args.data[1].ToUnifiedFormat(count, path_data);
-	args.data[2].ToUnifiedFormat(count, url_data);
-
 	auto resources = UnifiedVectorFormat::GetData<string_t>(res_data);
-	auto paths = UnifiedVectorFormat::GetData<string_t>(path_data);
-	auto urls = UnifiedVectorFormat::GetData<string_t>(url_data);
+	ChunkString paths(args.data[1], count), urls(args.data[2], count);
+	const auto prepared_path = paths.IsConstant() && paths.Valid(0) ? cql::prepare_valueset_path(paths.Read(0))
+	                                                               : cql::ValuesetPath();
 
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = fhir4ds_compat::data<bool>(result);
@@ -5067,32 +5110,30 @@ static void InValuesetFunc(DataChunk &args, ExpressionState &state, Vector &resu
 	// PERF phase2: one shared (read) lock per chunk; mutations only happen
 	// under the unique lock in load/clear paths, never during execution.
 	std::shared_lock<std::shared_mutex> cache_read_lock(g_valueset_cache_mutex);
+	const auto *constant_codes = urls.IsConstant() && urls.Valid(0) ? FindValuesetCodes(urls.Read(0)) : nullptr;
 
 	for (idx_t i = 0; i < count; i++) {
 		auto r_idx = res_data.sel->get_index(i);
-		auto p_idx = path_data.sel->get_index(i);
-		auto u_idx = url_data.sel->get_index(i);
-
-		if (!res_data.validity.RowIsValid(r_idx) || !path_data.validity.RowIsValid(p_idx) ||
-		    !url_data.validity.RowIsValid(u_idx)) {
+		if (!res_data.validity.RowIsValid(r_idx) || !paths.Valid(i) || !urls.Valid(i)) {
 			UpdateValuesetProfile(profile_enabled, "<null>", "<null>", 1, 1);
 			result_mask.SetInvalid(i);
 			continue;
 		}
 
-		auto resource_str = resources[r_idx].GetString();
-		auto path_str = paths[p_idx].GetString();
-		auto url_str = urls[u_idx].GetString();
+		const auto &resource = resources[r_idx];
+		const auto &path_str = paths.Read(i);
+		const auto &url_str = urls.Read(i);
 		UpdateValuesetProfile(profile_enabled, path_str, url_str, 1);
 
-		bool valueset_loaded = g_valueset_cache.find(url_str) != g_valueset_cache.end();
-		if (!valueset_loaded) {
+		const auto *members = urls.IsConstant() ? constant_codes : FindValuesetCodes(url_str);
+		if (!members) {
 			UpdateValuesetProfile(profile_enabled, path_str, url_str, 0, 0, 1);
 			result_mask.SetInvalid(i);
 			continue;
 		}
 
-		auto extraction = cql::extract_codes_with_not_done_valueset(resource_str, path_str, url_str);
+		auto extraction = cql::extract_codes_with_not_done_valueset(
+		    resource.GetData(), resource.GetSize(), path_str, url_str, paths.IsConstant() ? &prepared_path : nullptr);
 		const auto &codes = extraction.codes;
 		UpdateValuesetProfile(profile_enabled, path_str, url_str, 0, 0, 0, 0, 0, 0, 0,
 		                      static_cast<int64_t>(codes.size()));
@@ -5113,11 +5154,11 @@ static void InValuesetFunc(DataChunk &args, ExpressionState &state, Vector &resu
 			// acquired above; no per-row lock here.
 			for (const auto &code : codes) {
 				auto norm_system = cql::normalize_system(code.system);
-				if (cql::in_valueset(code.code, norm_system, url_str, g_valueset_cache)) {
+				if (cql::in_valueset(code.code, norm_system, *members)) {
 					found = true;
 					break;
 				}
-				if (norm_system != code.system && cql::in_valueset(code.code, code.system, url_str, g_valueset_cache)) {
+				if (norm_system != code.system && cql::in_valueset(code.code, code.system, *members)) {
 					found = true;
 					break;
 				}
@@ -5131,36 +5172,33 @@ static void InValuesetFunc(DataChunk &args, ExpressionState &state, Vector &resu
 				// systems contain it, the operation is ambiguous per spec →
 				// surface as NULL (uncertain) rather than silent False.
 				if (code.system.empty()) {
-					auto vs_it = g_valueset_cache.find(url_str);
-					if (vs_it != g_valueset_cache.end()) {
-						const std::string suffix = "|" + code.code;
-						std::unordered_set<std::string> distinct_systems;
-						bool empty_system_match = false;
-						for (const auto &entry : vs_it->second) {
-							if (entry.size() > suffix.size() && entry.compare(entry.size() - suffix.size(), suffix.size(), suffix) == 0) {
-								std::string sys = entry.substr(0, entry.size() - suffix.size());
-								if (sys.empty()) {
-									empty_system_match = true;
-								} else {
-									distinct_systems.insert(sys);
-								}
-							} else if (entry == code.code) {
-								// Cache entry with no system separator at all
+					const std::string suffix = "|" + code.code;
+					std::unordered_set<std::string> distinct_systems;
+					bool empty_system_match = false;
+					for (const auto &entry : *members) {
+						if (entry.size() > suffix.size() && entry.compare(entry.size() - suffix.size(), suffix.size(), suffix) == 0) {
+							std::string sys = entry.substr(0, entry.size() - suffix.size());
+							if (sys.empty()) {
 								empty_system_match = true;
+							} else {
+								distinct_systems.insert(sys);
 							}
+						} else if (entry == code.code) {
+							// Cache entry with no system separator at all
+							empty_system_match = true;
 						}
-						if (distinct_systems.size() <= 1) {
-							if (!distinct_systems.empty() || empty_system_match) {
-								found = true;
-								break;
-							}
-						} else {
-							ambiguous = true;
+					}
+					if (distinct_systems.size() <= 1) {
+						if (!distinct_systems.empty() || empty_system_match) {
+							found = true;
+							break;
 						}
+					} else {
+						ambiguous = true;
 					}
 				}
 				// Also check code-only match (empty system)
-				if (cql::in_valueset(code.code, "", url_str, g_valueset_cache)) {
+				if (cql::in_valueset(code.code, "", *members)) {
 					found = true;
 					break;
 				}
@@ -5213,15 +5251,11 @@ static std::string EquivalentKey(const std::string &value) {
 // Returns 1 on a definitive match, 0 on no match, -1 when the String
 // overload is ambiguous (code present under multiple distinct systems).
 static int EquivalentCacheMatch(const std::string &code, const std::string &system,
-                                const std::string &valueset_url) {
-	auto it = g_valueset_cache.find(valueset_url);
-	if (it == g_valueset_cache.end()) {
-		return 0;
-	}
+                                const cql::ValuesetCache::mapped_type &members) {
 	const std::string code_key = EquivalentKey(code);
 	const std::string system_key = EquivalentKey(system);
 	std::unordered_set<std::string> matched_system_keys;
-	for (const auto &entry : it->second) {
+	for (const auto &entry : members) {
 		size_t sep = entry.rfind('|');
 		const std::string entry_system =
 		    (sep == std::string::npos) ? std::string() : entry.substr(0, sep);
@@ -5260,42 +5294,39 @@ static int EquivalentCacheMatch(const std::string &code, const std::string &syst
 // and system matching semantics differ (Code `~` equivalence).
 static void EquivalentInValuesetFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
-	UnifiedVectorFormat res_data, path_data, url_data;
+	UnifiedVectorFormat res_data;
 	args.data[0].ToUnifiedFormat(count, res_data);
-	args.data[1].ToUnifiedFormat(count, path_data);
-	args.data[2].ToUnifiedFormat(count, url_data);
-
 	auto resources = UnifiedVectorFormat::GetData<string_t>(res_data);
-	auto paths = UnifiedVectorFormat::GetData<string_t>(path_data);
-	auto urls = UnifiedVectorFormat::GetData<string_t>(url_data);
+	ChunkString paths(args.data[1], count), urls(args.data[2], count);
+	const auto prepared_path = paths.IsConstant() && paths.Valid(0) ? cql::prepare_valueset_path(paths.Read(0))
+	                                                               : cql::ValuesetPath();
 
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = fhir4ds_compat::data<bool>(result);
 	auto &result_mask = fhir4ds_compat::validity(result);
 
 	std::shared_lock<std::shared_mutex> cache_read_lock(g_valueset_cache_mutex);
+	const auto *constant_codes = urls.IsConstant() && urls.Valid(0) ? FindValuesetCodes(urls.Read(0)) : nullptr;
 
 	for (idx_t i = 0; i < count; i++) {
 		auto r_idx = res_data.sel->get_index(i);
-		auto p_idx = path_data.sel->get_index(i);
-		auto u_idx = url_data.sel->get_index(i);
-
-		if (!res_data.validity.RowIsValid(r_idx) || !path_data.validity.RowIsValid(p_idx) ||
-		    !url_data.validity.RowIsValid(u_idx)) {
+		if (!res_data.validity.RowIsValid(r_idx) || !paths.Valid(i) || !urls.Valid(i)) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
 
-		auto resource_str = resources[r_idx].GetString();
-		auto path_str = paths[p_idx].GetString();
-		auto url_str = urls[u_idx].GetString();
+		const auto &resource = resources[r_idx];
+		const auto &path_str = paths.Read(i);
+		const auto &url_str = urls.Read(i);
 
-		if (g_valueset_cache.find(url_str) == g_valueset_cache.end()) {
+		const auto *members = urls.IsConstant() ? constant_codes : FindValuesetCodes(url_str);
+		if (!members) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
 
-		auto extraction = cql::extract_codes_with_not_done_valueset(resource_str, path_str, url_str);
+		auto extraction = cql::extract_codes_with_not_done_valueset(
+		    resource.GetData(), resource.GetSize(), path_str, url_str, paths.IsConstant() ? &prepared_path : nullptr);
 		const auto &codes = extraction.codes;
 		if (codes.empty()) {
 			if (extraction.has_not_done_valueset) {
@@ -5308,7 +5339,7 @@ static void EquivalentInValuesetFunc(DataChunk &args, ExpressionState &state, Ve
 		bool found = false;
 		bool ambiguous = false;
 		for (const auto &code : codes) {
-			int match = EquivalentCacheMatch(code.code, code.system, url_str);
+			int match = EquivalentCacheMatch(code.code, code.system, *members);
 			if (match == 1) {
 				found = true;
 				break;
@@ -5318,7 +5349,7 @@ static void EquivalentInValuesetFunc(DataChunk &args, ExpressionState &state, Ve
 			}
 			auto norm_system = cql::normalize_system(code.system);
 			if (norm_system != code.system) {
-				int norm_match = EquivalentCacheMatch(code.code, norm_system, url_str);
+				int norm_match = EquivalentCacheMatch(code.code, norm_system, *members);
 				if (norm_match == 1) {
 					found = true;
 					break;
@@ -5801,15 +5832,12 @@ static void CqlDescendantsFunc(DataChunk &args, ExpressionState &state, Vector &
 // =====================================================================
 static void CodingMatchesFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
-	UnifiedVectorFormat r_data, p_data, s_data, c_data;
+	UnifiedVectorFormat r_data;
 	args.data[0].ToUnifiedFormat(count, r_data);
-	args.data[1].ToUnifiedFormat(count, p_data);
-	args.data[2].ToUnifiedFormat(count, s_data);
-	args.data[3].ToUnifiedFormat(count, c_data);
 	auto rs = UnifiedVectorFormat::GetData<string_t>(r_data);
-	auto ps = UnifiedVectorFormat::GetData<string_t>(p_data);
-	auto ss = UnifiedVectorFormat::GetData<string_t>(s_data);
-	auto cs = UnifiedVectorFormat::GetData<string_t>(c_data);
+	ChunkString paths(args.data[1], count), systems(args.data[2], count), codes(args.data[3], count);
+	const auto path_parts = paths.IsConstant() && paths.Valid(0) ? cql::split_coding_path(paths.Read(0))
+	                                                            : std::vector<std::string>();
 
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = fhir4ds_compat::data<bool>(result);
@@ -5817,16 +5845,13 @@ static void CodingMatchesFunc(DataChunk &args, ExpressionState &state, Vector &r
 
 	for (idx_t i = 0; i < count; i++) {
 		auto r_idx = r_data.sel->get_index(i);
-		auto p_idx = p_data.sel->get_index(i);
-		auto s_idx = s_data.sel->get_index(i);
-		auto c_idx = c_data.sel->get_index(i);
-		if (!r_data.validity.RowIsValid(r_idx) || !p_data.validity.RowIsValid(p_idx) ||
-		    !s_data.validity.RowIsValid(s_idx) || !c_data.validity.RowIsValid(c_idx)) {
+		if (!r_data.validity.RowIsValid(r_idx) || !paths.Valid(i) || !systems.Valid(i) || !codes.Valid(i)) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		auto res = cql::coding_matches(rs[r_idx].GetString(), ps[p_idx].GetString(), ss[s_idx].GetString(),
-		                               cs[c_idx].GetString());
+		const auto &resource = rs[r_idx];
+		auto res = cql::coding_matches(resource.GetData(), resource.GetSize(), paths.Read(i), systems.Read(i),
+		                               codes.Read(i), paths.IsConstant() ? &path_parts : nullptr);
 		if (!res) {
 			result_mask.SetInvalid(i);
 			continue;
@@ -5837,19 +5862,13 @@ static void CodingMatchesFunc(DataChunk &args, ExpressionState &state, Vector &r
 
 static void CodingMatchesExactFunc(DataChunk &args, ExpressionState &state, Vector &result) {
 	idx_t count = args.size();
-	UnifiedVectorFormat r_data, p_data, s_data, c_data, d_data, v_data;
+	UnifiedVectorFormat r_data;
 	args.data[0].ToUnifiedFormat(count, r_data);
-	args.data[1].ToUnifiedFormat(count, p_data);
-	args.data[2].ToUnifiedFormat(count, s_data);
-	args.data[3].ToUnifiedFormat(count, c_data);
-	args.data[4].ToUnifiedFormat(count, d_data);
-	args.data[5].ToUnifiedFormat(count, v_data);
 	auto rs = UnifiedVectorFormat::GetData<string_t>(r_data);
-	auto ps = UnifiedVectorFormat::GetData<string_t>(p_data);
-	auto ss = UnifiedVectorFormat::GetData<string_t>(s_data);
-	auto cs = UnifiedVectorFormat::GetData<string_t>(c_data);
-	auto ds = UnifiedVectorFormat::GetData<string_t>(d_data);
-	auto vs = UnifiedVectorFormat::GetData<string_t>(v_data);
+	ChunkString paths(args.data[1], count), systems(args.data[2], count), codes(args.data[3], count);
+	ChunkString displays(args.data[4], count), versions(args.data[5], count);
+	const auto path_parts = paths.IsConstant() && paths.Valid(0) ? cql::split_coding_path(paths.Read(0))
+	                                                            : std::vector<std::string>();
 
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = fhir4ds_compat::data<bool>(result);
@@ -5857,25 +5876,15 @@ static void CodingMatchesExactFunc(DataChunk &args, ExpressionState &state, Vect
 
 	for (idx_t i = 0; i < count; i++) {
 		auto r_idx = r_data.sel->get_index(i);
-		auto p_idx = p_data.sel->get_index(i);
-		auto s_idx = s_data.sel->get_index(i);
-		auto c_idx = c_data.sel->get_index(i);
-		auto d_idx = d_data.sel->get_index(i);
-		auto v_idx = v_data.sel->get_index(i);
-		if (!r_data.validity.RowIsValid(r_idx) || !p_data.validity.RowIsValid(p_idx) ||
-		    !s_data.validity.RowIsValid(s_idx) || !c_data.validity.RowIsValid(c_idx)) {
+		if (!r_data.validity.RowIsValid(r_idx) || !paths.Valid(i) || !systems.Valid(i) || !codes.Valid(i)) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		// GetString() returns a temporary std::string; materialize before
-		// use (a c_str() on the temporary would dangle).
-		bool has_display = d_data.validity.RowIsValid(d_idx);
-		std::string display_text = has_display ? ds[d_idx].GetString() : "";
-		bool has_version = v_data.validity.RowIsValid(v_idx);
-		std::string version_text = has_version ? vs[v_idx].GetString() : "";
-		auto res = cql::coding_matches_exact(rs[r_idx].GetString(), ps[p_idx].GetString(), ss[s_idx].GetString(),
-		                                     cs[c_idx].GetString(), has_display ? display_text.c_str() : nullptr,
-		                                     has_version ? version_text.c_str() : nullptr);
+		const auto &resource = rs[r_idx];
+		const auto *display = displays.Valid(i) ? displays.Read(i).c_str() : nullptr;
+		const auto *version = versions.Valid(i) ? versions.Read(i).c_str() : nullptr;
+		auto res = cql::coding_matches_exact(resource.GetData(), resource.GetSize(), paths.Read(i), systems.Read(i),
+		                                     codes.Read(i), display, version, paths.IsConstant() ? &path_parts : nullptr);
 		if (!res) {
 			result_mask.SetInvalid(i);
 			continue;
