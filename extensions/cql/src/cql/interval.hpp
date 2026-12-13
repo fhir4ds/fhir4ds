@@ -101,6 +101,7 @@ struct Interval {
 	Optional<std::string> size_string() const;
 	std::string start_string() const;
 	std::string end_string() const;
+	std::string accessor_string(bool want_start) const;
 	std::string to_json() const;
 
 	// Interval set operations

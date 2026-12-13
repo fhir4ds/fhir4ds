@@ -981,7 +981,7 @@ static void IntervalBoundFunc(DataChunk &args, ExpressionState &state, Vector &r
 		}
 		const bool bound_missing = want_start ? !iv->low : !iv->high;
 		if (!bound_missing) {
-			auto bound = want_start ? iv->start_string() : iv->end_string();
+			auto bound = iv->accessor_string(want_start);
 			if (bound.empty()) {
 				result_mask.SetInvalid(i);
 			} else {
@@ -5106,11 +5106,13 @@ static void InValuesetFunc(DataChunk &args, ExpressionState &state, Vector &resu
 	auto result_data = fhir4ds_compat::data<bool>(result);
 	auto &result_mask = fhir4ds_compat::validity(result);
 	bool profile_enabled = ValuesetProfilingEnabled();
+	std::string membership_key;
 
 	// PERF phase2: one shared (read) lock per chunk; mutations only happen
 	// under the unique lock in load/clear paths, never during execution.
 	std::shared_lock<std::shared_mutex> cache_read_lock(g_valueset_cache_mutex);
 	const auto *constant_codes = urls.IsConstant() && urls.Valid(0) ? FindValuesetCodes(urls.Read(0)) : nullptr;
+	cql::CodeExtractionResult extraction;
 
 	for (idx_t i = 0; i < count; i++) {
 		auto r_idx = res_data.sel->get_index(i);
@@ -5132,8 +5134,8 @@ static void InValuesetFunc(DataChunk &args, ExpressionState &state, Vector &resu
 			continue;
 		}
 
-		auto extraction = cql::extract_codes_with_not_done_valueset(
-		    resource.GetData(), resource.GetSize(), path_str, url_str, paths.IsConstant() ? &prepared_path : nullptr);
+		cql::extract_codes_with_not_done_valueset(resource.GetData(), resource.GetSize(), path_str, url_str,
+		                                         paths.IsConstant() ? &prepared_path : nullptr, extraction);
 		const auto &codes = extraction.codes;
 		UpdateValuesetProfile(profile_enabled, path_str, url_str, 0, 0, 0, 0, 0, 0, 0,
 		                      static_cast<int64_t>(codes.size()));
@@ -5153,12 +5155,12 @@ static void InValuesetFunc(DataChunk &args, ExpressionState &state, Vector &resu
 			// PERF phase2: reads run under the chunk-level shared lock
 			// acquired above; no per-row lock here.
 			for (const auto &code : codes) {
-				auto norm_system = cql::normalize_system(code.system);
-				if (cql::in_valueset(code.code, norm_system, *members)) {
+				const auto &norm_system = cql::normalize_system(code.system);
+				if (cql::in_valueset(code.code, norm_system, *members, membership_key)) {
 					found = true;
 					break;
 				}
-				if (norm_system != code.system && cql::in_valueset(code.code, code.system, *members)) {
+				if (norm_system != code.system && cql::in_valueset(code.code, code.system, *members, membership_key)) {
 					found = true;
 					break;
 				}
@@ -5198,7 +5200,7 @@ static void InValuesetFunc(DataChunk &args, ExpressionState &state, Vector &resu
 					}
 				}
 				// Also check code-only match (empty system)
-				if (cql::in_valueset(code.code, "", *members)) {
+				if (cql::in_valueset(code.code, "", *members, membership_key)) {
 					found = true;
 					break;
 				}
@@ -5307,6 +5309,7 @@ static void EquivalentInValuesetFunc(DataChunk &args, ExpressionState &state, Ve
 
 	std::shared_lock<std::shared_mutex> cache_read_lock(g_valueset_cache_mutex);
 	const auto *constant_codes = urls.IsConstant() && urls.Valid(0) ? FindValuesetCodes(urls.Read(0)) : nullptr;
+	cql::CodeExtractionResult extraction;
 
 	for (idx_t i = 0; i < count; i++) {
 		auto r_idx = res_data.sel->get_index(i);
@@ -5325,8 +5328,8 @@ static void EquivalentInValuesetFunc(DataChunk &args, ExpressionState &state, Ve
 			continue;
 		}
 
-		auto extraction = cql::extract_codes_with_not_done_valueset(
-		    resource.GetData(), resource.GetSize(), path_str, url_str, paths.IsConstant() ? &prepared_path : nullptr);
+		cql::extract_codes_with_not_done_valueset(resource.GetData(), resource.GetSize(), path_str, url_str,
+		                                         paths.IsConstant() ? &prepared_path : nullptr, extraction);
 		const auto &codes = extraction.codes;
 		if (codes.empty()) {
 			if (extraction.has_not_done_valueset) {
@@ -5347,7 +5350,7 @@ static void EquivalentInValuesetFunc(DataChunk &args, ExpressionState &state, Ve
 			if (match < 0) {
 				ambiguous = true;
 			}
-			auto norm_system = cql::normalize_system(code.system);
+			const auto &norm_system = cql::normalize_system(code.system);
 			if (norm_system != code.system) {
 				int norm_match = EquivalentCacheMatch(code.code, norm_system, *members);
 				if (norm_match == 1) {

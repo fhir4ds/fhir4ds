@@ -594,15 +594,16 @@ std::vector<CodeValue> extract_codes(const std::string &resource_json, const std
 	return codes;
 }
 
-CodeExtractionResult extract_codes_with_not_done_valueset(const char *resource_json, size_t resource_size,
-                                                          const std::string &path, const std::string &valueset_url,
-                                                          const ValuesetPath *prepared_path) {
-	CodeExtractionResult result;
+void extract_codes_with_not_done_valueset(const char *resource_json, size_t resource_size,
+                                         const std::string &path, const std::string &valueset_url,
+                                         const ValuesetPath *prepared_path, CodeExtractionResult &result) {
+	result.codes.clear();
+	result.has_not_done_valueset = false;
 
 	std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
 	    yyjson_read(resource_json, resource_size, 0), yyjson_doc_free);
 	if (!doc) {
-		return result;
+		return;
 	}
 
 	yyjson_val *root = yyjson_doc_get_root(doc.get());
@@ -617,8 +618,6 @@ CodeExtractionResult extract_codes_with_not_done_valueset(const char *resource_j
 	if (result.codes.empty()) {
 		result.has_not_done_valueset = has_not_done_valueset_value(val, valueset_url);
 	}
-
-	return result;
 }
 
 std::string extract_first_code(const std::string &resource_json, const std::string &path) {
@@ -663,17 +662,21 @@ std::string resolve_profile_url(const std::string &profile_url) {
 	return resolve_profile_slug(profile_slug);
 }
 
-bool in_valueset(const std::string &code, const std::string &system, const ValuesetCache::mapped_type &codes) {
-	return codes.count(system + "|" + code) > 0;
+bool in_valueset(const std::string &code, const std::string &system, const ValuesetCache::mapped_type &codes,
+                 std::string &key) {
+	key.assign(system);
+	key.push_back('|');
+	key.append(code);
+	return codes.count(key) > 0;
 }
 
-std::string normalize_system(const std::string &system) {
+const std::string &normalize_system(const std::string &system) {
 	const auto &systems = oid_system_map();
 	auto it = systems.find(system);
 	if (it != systems.end()) {
 		return it->second;
 	}
-	const std::string snomed_prefix = "http://snomed.info/sct";
+	static const std::string snomed_prefix = "http://snomed.info/sct";
 	if (starts_with(system, snomed_prefix) && system.size() > snomed_prefix.size()) {
 		return snomed_prefix;
 	}
@@ -895,13 +898,13 @@ Optional<bool> coding_matches(const char *resource_json, size_t resource_size, c
 	}
 
 	const std::string &expected_system = code_system_alias(system);
-	const std::string expected_normalized = normalize_system(expected_system);
+	const auto &expected_normalized = normalize_system(expected_system);
 	bool matched = false;
 	for (const auto &c : codes) {
 		if (c.code != code) {
 			continue;
 		}
-		const std::string normalized_actual = normalize_system(c.system);
+		const auto &normalized_actual = normalize_system(c.system);
 		if (normalized_actual == expected_normalized || c.system == system) {
 			matched = true;
 			break;
@@ -930,13 +933,13 @@ Optional<bool> coding_matches_exact(const char *resource_json, size_t resource_s
 	}
 
 	const std::string &expected_system = code_system_alias(system);
-	const std::string expected_normalized = normalize_system(expected_system);
+	const auto &expected_normalized = normalize_system(expected_system);
 	bool matched = false;
 	for (const auto &coding : codings) {
 		if (coding.code != code) {
 			continue;
 		}
-		const std::string normalized = normalize_system(coding.system);
+		const auto &normalized = normalize_system(coding.system);
 		if (!(normalized == expected_normalized || coding.system == system)) {
 			continue;
 		}

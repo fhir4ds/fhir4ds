@@ -97,6 +97,9 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     "predecessorOf",
     "successorOf",
     "ToQuantity",
+    # The native quantity rounding still loses digits at large Decimal magnitudes.
+    "RoundQuantity",
+    "RoundQuantityTo",
 }
 
 
