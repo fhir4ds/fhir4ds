@@ -1697,6 +1697,9 @@ static std::string accessor_bound_text(const Optional<BoundValue> &bound, bool c
 		if (dt.millisecond) {
 			text.insert(23, "000");
 		}
+		if (dt.has_tz && dt.tz_offset_minutes == 0) {
+			text.replace(text.size() - 1, 1, "+00:00");
+		}
 		return text;
 	}
 	return bound->to_string();

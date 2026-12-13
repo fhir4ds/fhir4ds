@@ -54,7 +54,6 @@
         "intervalexcept",
         "intervalintersect",
         "intervalunion",
-        "intervalfrombounds",
         "intervalwidth"
       ],
       "reason": "Desktop interval UDFs are Python and serialise interval JSON with spaces, unquoted numbers and Time bounds without the 'T' prefix; the native C++ mirror emits compact JSON with quoted numbers and 'T' bounds. Both match the official expectation (the comparators parse the JSON).",
