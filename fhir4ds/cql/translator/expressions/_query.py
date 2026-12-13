@@ -133,7 +133,333 @@ if TYPE_CHECKING:
     from ...translator.expressions import ExpressionTranslator
 
 
-def resolve_additional_retrieve_filter(mf, context) -> tuple:
+_CANONICAL_URL_SCHEMES = ("http://", "https://", "urn:")
+
+
+def _is_canonical_url_reference(name: str) -> bool:
+    """Return True if ``name`` is shaped like a canonical URL or URN."""
+    return name.strip().lower().startswith(_CANONICAL_URL_SCHEMES)
+
+
+def _validate_unresolved_retrieve_terminology(
+    reference: str,
+    resource_type: Optional[str],
+    context,
+    *,
+    is_string_literal: bool = False,
+) -> None:
+    """Fail loudly when an unresolved retrieve terminology operand is empty or a canonical URL.
+
+    Per CQL 1.5.3 / 2.0 (Author's Guide §Retrieves; Developer's Guide §Identifier
+    Resolution; Language Semantics §Retrieves; Appendix A `retrieve`), the
+    ``: terminology`` slot accepts only declared terminology (valueset, code,
+    codesystem) or code expressions — never an empty string, never a FHIR profile
+    canonical, and never an undeclared URL. Passing an empty string silently drops
+    the filter (over-inclusion), and passing an unresolved URL through to
+    ``in_valueset`` silently answers 0 rows (WP-56).
+    """
+    cleaned = reference.strip()
+    retrieve_label = (
+        f"[{resource_type}: {reference!r}]" if resource_type else repr(reference)
+    )
+    if not cleaned:
+        raise TranslationError(
+            f"Empty terminology reference {reference!r} in retrieve {retrieve_label}: "
+            f"specify a declared valueset, code, or codesystem identifier."
+        )
+
+    if not _is_canonical_url_reference(cleaned):
+        return
+
+    registry = getattr(context, "profile_registry", None)
+    models_in_scope = (
+        context.models_in_scope() if hasattr(context, "models_in_scope") else None
+    )
+    profile_info = (
+        registry.lookup_profile_url(cleaned, preferred_models=models_in_scope)
+        if registry is not None
+        else None
+    )
+    if profile_info is not None:
+        base_type, type_alias = profile_info
+        if type_alias and base_type and type_alias != base_type:
+            hint = (
+                f" Use the profiled type [{type_alias}] in the retrieve type "
+                f"position (with an appropriate `using` declaration) instead of "
+                f"placing a profile canonical in the terminology position."
+            )
+        elif base_type:
+            hint = (
+                f" Use the type [{base_type}] in the retrieve type position "
+                f"instead of placing a profile canonical in the terminology position."
+            )
+        else:
+            hint = (
+                " Specify FHIR profiles in the retrieve type position via `using` "
+                "instead of placing a profile canonical in the terminology position."
+            )
+        raise TranslationError(
+            f"Unresolvable terminology reference {reference!r} in retrieve "
+            f"{retrieve_label}: {reference!r} is a known FHIR profile canonical, "
+            f"not a declared valueset or code.{hint}"
+        )
+
+    cleaned_base = cleaned.split("#", 1)[0].split("|", 1)[0]
+    matching_vs = sorted(
+        vs_name
+        for vs_name, vs_url in getattr(context, "valuesets", {}).items()
+        if isinstance(vs_url, str) and vs_url.split("|", 1)[0] == cleaned_base
+    )
+    if is_string_literal:
+        reason = (
+            f"String literal canonical URL {reference!r} cannot be used directly "
+            f"in retrieve terminology position {retrieve_label}."
+        )
+    else:
+        reason = (
+            f"Unresolvable canonical URL {reference!r} in retrieve terminology "
+            f"position {retrieve_label}: it matches no declared valueset, code, "
+            f"or codesystem in scope."
+        )
+    if matching_vs:
+        suggestion = (
+            f' Did you mean the declared valueset "{matching_vs[0]}"? '
+            f'Reference it by its declared quoted identifier (e.g., '
+            f'[{resource_type or "Resource"}: "{matching_vs[0]}"]).'
+        )
+    else:
+        suggestion = (
+            f" Declare it with `valueset \"<Name>\": '{cleaned}'` "
+            f"(or `code` / `codesystem`) and reference it by its declared "
+            f"quoted identifier."
+        )
+    raise TranslationError(f"{reason}{suggestion}")
+
+
+def _resolve_retrieve_code_selector(
+    selector: CodeSelector,
+    context,
+    resource_type: Optional[str] = None,
+) -> str:
+    """Resolve a ``Code '...' from "..."`` selector in a retrieve terminology slot.
+
+    Rejects an undeclared canonical URL or empty string in ``selector.system``
+    rather than letting it leak into ``urn:cql:code:<url>|<code>`` (0 rows).
+    """
+    system_name = selector.system
+    if isinstance(system_name, str) and system_name in context.codesystems:
+        cs_url = context.codesystems[system_name]
+    else:
+        if isinstance(system_name, str):
+            _validate_unresolved_retrieve_terminology(
+                system_name, resource_type, context
+            )
+        cs_url = system_name
+    return f"urn:cql:code:{cs_url}|{selector.code}"
+
+
+def _extract_code_ref_name(expr) -> Optional[str]:
+    """Extract the declared code identifier name from a retrieve code operand."""
+    if isinstance(expr, Identifier):
+        return expr.name
+    if isinstance(expr, Property) and isinstance(
+        getattr(expr, "source", None), Identifier
+    ):
+        return expr.path
+    if isinstance(expr, QualifiedIdentifier) and expr.parts:
+        return expr.parts[-1]
+    return None
+
+
+def resolve_retrieve_terminology(
+    terminology,
+    context,
+    resource_type: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str], bool]:
+    """Resolve a retrieve's primary terminology AST node to ``(valueset, code_property, equivalent)``.
+
+    Shared by ``_translate_retrieve`` (``_query.py``) and
+    ``_retrieve_promotion_source`` (``translator.py``) so primary-filter
+    resolution and unresolvable-canonical validation cannot drift.
+    """
+    valueset: Optional[str] = None
+    code_property: Optional[str] = None
+    equivalent_terminology = False
+
+    if terminology is None:
+        return None, None, False
+
+    valueset_name: Optional[str] = None
+    is_string_literal = False
+
+    if isinstance(terminology, str):
+        valueset_name = terminology
+    elif isinstance(terminology, CodeSelector):
+        valueset = _resolve_retrieve_code_selector(
+            terminology, context, resource_type=resource_type
+        )
+    elif isinstance(terminology, Identifier):
+        valueset_name = terminology.name
+    elif isinstance(terminology, Literal) and isinstance(terminology.value, str):
+        valueset_name = terminology.value
+        is_string_literal = True
+    elif isinstance(terminology, Property) and isinstance(
+        getattr(terminology, "source", None), Identifier
+    ):
+        # Library-qualified code/valueset reference in a retrieve:
+        # [Task: USQualityCoreCommon."Fulfill"]. The include handler merges
+        # included libraries' codes and valuesets into this context BY NAME,
+        # so the qualified form resolves through the last path segment.
+        valueset_name = terminology.path
+    elif isinstance(terminology, QualifiedIdentifier) and terminology.parts:
+        valueset_name = terminology.parts[-1]
+    elif isinstance(terminology, ListExpression):
+        for elem in terminology.elements or []:
+            if isinstance(elem, CodeSelector):
+                _resolve_retrieve_code_selector(
+                    elem, context, resource_type=resource_type
+                )
+            elif isinstance(elem, Literal) and isinstance(elem.value, str):
+                _validate_unresolved_retrieve_terminology(
+                    elem.value, resource_type, context, is_string_literal=True
+                )
+            else:
+                elem_name = _extract_code_ref_name(elem)
+                if (
+                    elem_name is not None
+                    and elem_name not in context.valuesets
+                    and elem_name not in context.codes
+                ):
+                    _validate_unresolved_retrieve_terminology(
+                        elem_name, resource_type, context
+                    )
+        valueset_name = str(terminology)
+    elif isinstance(terminology, BinaryExpression) and terminology.operator in (
+        "in",
+        "~",
+        "=",
+        "contains",
+        "~in",
+        "~contains",
+    ):
+        # Handle: [Resource: codePath in "ValueSet Name"]
+        # Handle: [Resource: code = "Code Name"]
+        # Handle: [Resource: codePath contains "Code Name"]
+        # CQL 2.0 (FHIR-31392/31675): [Resource: codePath ~in "VS"]
+        #   — equivalent-based ValueSet membership on the path.
+        # CQL 2.0 (FHIR-31392): [Resource: codePath ~contains "Code"]
+        #   — the element at codePath equivalently-contains the declared code.
+        equivalent_terminology = terminology.operator in ("~in", "~contains")
+        left = terminology.left
+        if isinstance(left, Identifier):
+            code_property = left.name
+        right = terminology.right
+        if terminology.operator == "~contains":
+            if isinstance(right, CodeSelector):
+                valueset = _resolve_retrieve_code_selector(
+                    right, context, resource_type=resource_type
+                )
+            else:
+                right_name = _extract_code_ref_name(right)
+                code_info = context.codes.get(right_name) if right_name else None
+                if code_info:
+                    cs_name = code_info.get("codesystem", "")
+                    cs_url = context.codesystems.get(cs_name, cs_name)
+                    code_val = code_info.get("code", "")
+                    valueset = f"urn:cql:code:{cs_url}|{code_val}"
+                else:
+                    if isinstance(right, Literal) and isinstance(right.value, str):
+                        _validate_unresolved_retrieve_terminology(
+                            right.value, resource_type, context, is_string_literal=True
+                        )
+                    elif right_name is not None:
+                        _validate_unresolved_retrieve_terminology(
+                            right_name, resource_type, context
+                        )
+                    raise TranslationError(
+                        f"Retrieve '~contains' comparator requires a declared "
+                        f"code reference on the right side; got "
+                        f"{right!r}. Declare it with `code \"name\": 'value' "
+                        f"from \"CodeSystem\"` and reference it by quoted "
+                        f"identifier: [Resource: path ~contains \"name\"]."
+                    )
+        elif isinstance(right, CodeSelector):
+            valueset = _resolve_retrieve_code_selector(
+                right, context, resource_type=resource_type
+            )
+        else:
+            if isinstance(right, Identifier):
+                valueset_name = right.name
+            elif isinstance(right, Literal) and isinstance(right.value, str):
+                valueset_name = right.value
+                is_string_literal = True
+            elif isinstance(right, Property) and isinstance(
+                getattr(right, "source", None), Identifier
+            ):
+                valueset_name = right.path
+            elif isinstance(right, QualifiedIdentifier) and right.parts:
+                valueset_name = right.parts[-1]
+            else:
+                valueset_name = str(right)
+            # QA-019 (iter 3, 2026-09-28): right operand naming a declared
+            # CODESYSTEM means the LEFT operand is the code VALUE — resolve to
+            # direct-code membership instead of the in_valueset path.
+            if (
+                not is_string_literal
+                and valueset_name is not None
+                and valueset_name not in context.valuesets
+                and valueset_name not in context.codes
+            ):
+                cs_url = context.codesystems.get(valueset_name)
+                if cs_url is not None:
+                    left_value = (
+                        left.value
+                        if isinstance(left, Literal)
+                        else getattr(left, "name", None)
+                    )
+                    if isinstance(left_value, str):
+                        valueset = f"urn:cql:code:{cs_url}|{left_value}"
+                        code_property = None
+                        valueset_name = None
+    else:
+        valueset_name = str(terminology)
+
+    if valueset is None and valueset_name is not None:
+        if is_string_literal:
+            _validate_unresolved_retrieve_terminology(
+                valueset_name, resource_type, context, is_string_literal=True
+            )
+            valueset = valueset_name
+        else:
+            valueset = context.valuesets.get(valueset_name, None)
+            if valueset is None:
+                code_info = context.codes.get(valueset_name)
+                if code_info:
+                    cs_name = code_info.get("codesystem", "")
+                    cs_url = context.codesystems.get(cs_name, cs_name)
+                    code_val = code_info.get("code", "")
+                    valueset = f"urn:cql:code:{cs_url}|{code_val}"
+                else:
+                    _validate_unresolved_retrieve_terminology(
+                        valueset_name, resource_type, context
+                    )
+                    valueset = valueset_name
+
+    # If it's not already a URL, apply the legacy default prefix for short names
+    if valueset and not valueset.startswith("http") and not valueset.startswith("urn:"):
+        from ..retrieve_config import VALUESET_PREFIX_CONFIG
+
+        default_prefix = VALUESET_PREFIX_CONFIG.get(
+            "default_prefix", "http://cts.nlm.nih.gov/fhir/ValueSet/"
+        )
+        valueset = f"{default_prefix}{valueset}"
+
+    return valueset, code_property, equivalent_terminology
+
+
+def resolve_additional_retrieve_filter(
+    mf, context, resource_type: Optional[str] = None
+) -> tuple:
     """Resolve one CQL 2.0 multi-filter retrieve filter to (kind, target).
 
     kind: 'in' (exact ValueSet membership), '~in' (equivalent membership),
@@ -151,11 +477,16 @@ def resolve_additional_retrieve_filter(mf, context) -> tuple:
     valueset_target = None
 
     if isinstance(operand, CodeSelector):
-        cs_url = context.codesystems.get(operand.system, operand.system)
-        code_target = f"urn:cql:code:{cs_url}|{operand.code}"
+        code_target = _resolve_retrieve_code_selector(
+            operand, context, resource_type=resource_type
+        )
     else:
+        is_string_literal = False
         if isinstance(operand, Identifier):
             name = operand.name
+        elif isinstance(operand, Literal) and isinstance(operand.value, str):
+            name = operand.value
+            is_string_literal = True
         elif isinstance(operand, QualifiedIdentifier) and operand.parts:
             name = operand.parts[-1]
         elif isinstance(operand, Property) and isinstance(
@@ -164,24 +495,28 @@ def resolve_additional_retrieve_filter(mf, context) -> tuple:
             name = operand.path
         else:
             name = str(operand)
-        code_info = context.codes.get(name)
+        code_info = None if is_string_literal else context.codes.get(name)
         if code_info:
             cs_name = code_info.get("codesystem", "")
             cs_url = context.codesystems.get(cs_name, cs_name)
             code_target = f"urn:cql:code:{cs_url}|{code_info.get('code', '')}"
-        elif name in context.valuesets:
+        elif not is_string_literal and name in context.valuesets:
             valueset_target = context.valuesets[name]
         else:
-            # Unknown name: mirror the primary-filter fallback — treat
-            # as a ValueSet reference (URL or prefixed name).
+            _validate_unresolved_retrieve_terminology(
+                name,
+                resource_type,
+                context,
+                is_string_literal=is_string_literal,
+            )
+            # Unknown non-URL name: mirror the primary-filter fallback —
+            # apply the legacy default prefix.
             from ..retrieve_config import VALUESET_PREFIX_CONFIG
-            if name.startswith("http") or name.startswith("urn:"):
-                valueset_target = name
-            else:
-                default_prefix = VALUESET_PREFIX_CONFIG.get(
-                    "default_prefix", "http://cts.nlm.nih.gov/fhir/ValueSet/"
-                )
-                valueset_target = f"{default_prefix}{name}"
+
+            default_prefix = VALUESET_PREFIX_CONFIG.get(
+                "default_prefix", "http://cts.nlm.nih.gov/fhir/ValueSet/"
+            )
+            valueset_target = f"{default_prefix}{name}"
 
     comparator = mf.comparator
     if comparator in ("=", "contains"):
@@ -2877,123 +3212,13 @@ class QueryMixin:
                 f"specification or load a custom schema containing it."
             )
 
-        # Get terminology filter if present
-        terminology = getattr(node, 'terminology', None)
-        valueset = None
-        code_property = None
-        equivalent_terminology = False
-
-        if terminology:
-            if isinstance(terminology, str):
-                valueset_name = terminology
-            elif isinstance(terminology, CodeSelector):
-                cs_url = self.context.codesystems.get(terminology.system, terminology.system)
-                valueset = f"urn:cql:code:{cs_url}|{terminology.code}"
-                valueset_name = None
-            else:
-                if isinstance(terminology, Identifier):
-                    valueset_name = terminology.name
-                elif isinstance(terminology, Property) and isinstance(
-                    getattr(terminology, "source", None), Identifier
-                ):
-                    # Library-qualified code/valueset reference in a
-                    # retrieve: [Task: USQualityCoreCommon."Fulfill"]. The
-                    # include handler merges included libraries' codes and
-                    # valuesets into this context BY NAME, so the qualified
-                    # form resolves through the last path segment. Without
-                    # this branch the AST node fell into str(terminology)
-                    # and fabricated a bogus valueset URL (CMS50 Numerator
-                    # [Task: ...Fulfill] retrieved zero rows).
-                    valueset_name = terminology.path
-                elif isinstance(terminology, QualifiedIdentifier) and terminology.parts:
-                    valueset_name = terminology.parts[-1]
-                elif isinstance(terminology, BinaryExpression) and terminology.operator in ('in', '~', '=', '~in', '~contains'):
-                    # Handle: [Resource: codePath in "ValueSet Name"]
-                    # Handle: [Resource: code = "Code Name"]
-                    # CQL 2.0 (FHIR-31392/31675): [Resource: codePath ~in "VS"]
-                    #   — equivalent-based ValueSet membership on the path.
-                    # CQL 2.0 (FHIR-31392): [Resource: codePath ~contains "Code"]
-                    #   — the element at codePath equivalently-contains the
-                    #   declared code (retrieve form of EquivalentContains;
-                    #   "contexts where one argument refers to a structure and
-                    #   so cannot be reversed").
-                    equivalent_terminology = terminology.operator in ('~in', '~contains')
-                    left = terminology.left
-                    if isinstance(left, Identifier):
-                        code_property = left.name
-                    right = terminology.right
-                    if terminology.operator == '~contains':
-                        # Right operand is the CODE being tested (a declared
-                        # code reference; a bare string literal has no system
-                        # and cannot form a code membership test).
-                        right_name = (
-                            right.name if isinstance(right, Identifier)
-                            else (right.parts[-1] if isinstance(right, QualifiedIdentifier) and right.parts else None)
-                        )
-                        code_info = self.context.codes.get(right_name) if right_name else None
-                        if code_info:
-                            cs_name = code_info.get("codesystem", "")
-                            cs_url = self.context.codesystems.get(cs_name, cs_name)
-                            code_val = code_info.get("code", "")
-                            valueset = f"urn:cql:code:{cs_url}|{code_val}"
-                            valueset_name = None
-                        else:
-                            raise TranslationError(
-                                f"Retrieve '~contains' comparator requires a declared "
-                                f"code reference on the right side; got "
-                                f"{right!r}. Declare it with `code \"name\": 'value' "
-                                f"from \"CodeSystem\"` and reference it by quoted "
-                                f"identifier: [Resource: path ~contains \"name\"]."
-                            )
-                    else:
-                        if isinstance(right, Identifier):
-                            valueset_name = right.name
-                        else:
-                            valueset_name = str(right)
-                        # QA-019 (iter 3, 2026-09-28): right operand naming a
-                        # declared CODESYSTEM means the LEFT operand is the code
-                        # VALUE — resolve to direct-code membership instead of
-                        # the in_valueset path (which fabricates an NLM ValueSet
-                        # URL for a codesystem name). Mirrors translator.py
-                        # `_translate_retrieve_terminology`.
-                        if valueset_name is not None and valueset_name not in (
-                            self.context.valuesets,
-                            self.context.codes,
-                        ):
-                            cs_url = self.context.codesystems.get(valueset_name)
-                            if cs_url is not None:
-                                left_value = (
-                                    left.value
-                                    if isinstance(left, Literal)
-                                    else getattr(left, "name", None)
-                                )
-                                if isinstance(left_value, str):
-                                    valueset = f"urn:cql:code:{cs_url}|{left_value}"
-                                    code_property = None
-                                    valueset_name = None
-                else:
-                    valueset_name = str(terminology)
-
-            if valueset is None and valueset_name is not None:
-                # Get valueset URL from context
-                valueset = self.context.valuesets.get(valueset_name, None)
-
-            if valueset is None and valueset_name is not None:
-                # Check if it's a code reference instead of a valueset
-                code_info = self.context.codes.get(valueset_name)
-                if code_info:
-                    cs_name = code_info.get("codesystem", "")
-                    cs_url = self.context.codesystems.get(cs_name, cs_name)
-                    code_val = code_info.get("code", "")
-                    valueset = f"urn:cql:code:{cs_url}|{code_val}"
-                else:
-                    valueset = valueset_name
-
-            # If it's not already a URL, try common prefixes
-            if valueset and not valueset.startswith('http') and not valueset.startswith('urn:'):
-                from ..retrieve_config import VALUESET_PREFIX_CONFIG
-                default_prefix = VALUESET_PREFIX_CONFIG.get("default_prefix", "http://cts.nlm.nih.gov/fhir/ValueSet/")
-                valueset = f"{default_prefix}{valueset}"
+        # Get terminology filter if present (shared with translator.py's
+        # _retrieve_promotion_source so resolution and unresolvable-canonical
+        # validation stay in lockstep).
+        terminology = getattr(node, "terminology", None)
+        valueset, code_property, equivalent_terminology = resolve_retrieve_terminology(
+            terminology, self.context, resource_type=resource_type
+        )
 
         # Return placeholder. CQL 2.0 equivalent-terminology retrieves
         # (`code ~in "VS"` / `path ~contains "Code"`) carry a leading '~'
@@ -3007,7 +3232,9 @@ class QueryMixin:
         # filtered retrieves (decoded into ANDed WHERE predicates in
         # build_retrieve_cte).
         for mf in getattr(node, "additional_filters", None) or []:
-            kind, target = self._resolve_additional_retrieve_filter(mf)
+            kind, target = self._resolve_additional_retrieve_filter(
+                mf, resource_type=resource_type
+            )
             from ..cte_builder import encode_retrieve_filter
             marked_valueset = (marked_valueset or "") + encode_retrieve_filter(
                 mf.property, kind, target
@@ -3020,14 +3247,18 @@ class QueryMixin:
             code_property=code_property,
         )
 
-    def _resolve_additional_retrieve_filter(self, mf) -> tuple:
+    def _resolve_additional_retrieve_filter(
+        self, mf, resource_type: Optional[str] = None
+    ) -> tuple:
         """Resolve one CQL 2.0 multi-filter retrieve filter to (kind, target).
 
         kind: 'in' (exact ValueSet membership), '~in' (equivalent
         membership), 'code' (exact direct-code), '~code' (equivalent
         direct-code). target: ValueSet URL or ``urn:cql:code:<system>|<code>``.
         """
-        return resolve_additional_retrieve_filter(mf, self.context)
+        return resolve_additional_retrieve_filter(
+            mf, self.context, resource_type=resource_type
+        )
 
     def _translate_query_source(self, node, boolean_context: bool = False) -> SQLExpression:
         """Handle: [Condition: "Diabetes"] D (the source with alias)"""

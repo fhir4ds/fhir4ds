@@ -6713,9 +6713,19 @@ match is found, an error is thrown that the qualified class name cannot be resol
   (`WHERE O.patient_id = _pt.patient_id`). No gated measure shows it (both suites 100%); carded
   separately. When a new test's expected value looks wrong, check the same expression on `dev`
   before pinning it — pinning `[3, 3]` here would have frozen the leak.
-- OPEN, not started: an UNRESOLVABLE CANONICAL in the terminology position
-  (`[Observation: "http://example.org/StructureDefinition/nope"]`) lowers to a retrieve that
-  matches nothing and answers 0 rows with no error.
+- RESOLVED by WP-56 (2026-12-12): an UNRESOLVABLE CANONICAL in the retrieve terminology position
+  (`[Observation: "http://example.org/StructureDefinition/nope"]`, known FHIR profile canonicals
+  such as `[Observation: "http://hl7.org/fhir/us/core/StructureDefinition/us-core-blood-pressure"]`,
+  empty references `""`/`''`, single-quoted literal URLs, `contains`/`~contains`, `Code '...' from
+  "http://..."`, multi-filter retrieves, and promoted functions) now raises a typed
+  `TranslationError` naming the unresolvable reference (and suggesting the profiled retrieve type
+  from `ProfileRegistry` for known profile canonicals or the declared name when the URL matches a
+  declared valueset). Declared `valueset`/`code`/`codesystem` references (including a declared
+  valueset whose quoted identifier is a URL) and non-URL legacy short names are unchanged.
+  Single source of truth: `expressions/_query.py::resolve_retrieve_terminology` (shared by
+  `_translate_retrieve` and `translator.py::_retrieve_promotion_source`) +
+  `resolve_additional_retrieve_filter` + `ProfileRegistry.lookup_profile_url`. Referee:
+  `fhir4ds/cql/duckdb/tests/integration/test_wp56_unresolvable_retrieve_canonical.py`.
 
 ## A file lifted from a stale worktree silently reverts whatever landed since (2026-11-28)
 

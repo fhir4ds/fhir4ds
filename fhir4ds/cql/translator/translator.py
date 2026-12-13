@@ -3430,8 +3430,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
     def _retrieve_promotion_source(self, node: Retrieve) -> Optional[Tuple[str, str]]:
         """Resolve a Retrieve AST node to its retrieve CTE name and resource type."""
-        from ..parser.ast_nodes import BinaryExpression, CodeSelector, Literal as _RetLiteral
         from ..translator.cte_builder import build_retrieve_cte
+        from ..translator.expressions._query import (
+            resolve_additional_retrieve_filter,
+            resolve_retrieve_terminology,
+        )
 
         resource_type = getattr(node, "type", None)
         if not resource_type:
@@ -3444,117 +3447,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             resource_type, profile_url = resolved
 
         terminology = getattr(node, "terminology", None)
-        valueset = None
-        code_property = None
-        valueset_name = None
-        equivalent_terminology = False
-
-        if terminology:
-            if isinstance(terminology, str):
-                valueset_name = terminology
-            elif isinstance(terminology, CodeSelector):
-                cs_url = self._context.codesystems.get(
-                    terminology.system, terminology.system
-                )
-                valueset = f"urn:cql:code:{cs_url}|{terminology.code}"
-            else:
-                equivalent_terminology = False
-                if isinstance(terminology, Identifier):
-                    valueset_name = terminology.name
-                elif (
-                    isinstance(terminology, BinaryExpression)
-                    and terminology.operator in ("in", "~", "=", "~in", "~contains")
-                ):
-                    # CQL 2.0 (FHIR-31392/31675): `~in` = equivalent ValueSet
-                    # membership on the path; `~contains` = the element at
-                    # the path equivalently-contains the declared code.
-                    equivalent_terminology = terminology.operator in ("~in", "~contains")
-                    left = terminology.left
-                    if isinstance(left, Identifier):
-                        code_property = left.name
-                    right = terminology.right
-                    if terminology.operator == "~contains":
-                        right_name = (
-                            right.name
-                            if isinstance(right, Identifier)
-                            else (
-                                right.parts[-1]
-                                if isinstance(right, QualifiedIdentifier) and right.parts
-                                else None
-                            )
-                        )
-                        code_info = self._context.codes.get(right_name) if right_name else None
-                        if code_info is None:
-                            from ..errors import TranslationError as _TE
-                            raise _TE(
-                                f"Retrieve '~contains' comparator requires a declared "
-                                f"code reference on the right side; got {right!r}."
-                            )
-                        cs_name = code_info.get("codesystem", "")
-                        cs_url = self._context.codesystems.get(cs_name, cs_name)
-                        valueset = (
-                            f"urn:cql:code:{cs_url}|{code_info.get('code', '')}"
-                        )
-                        valueset_name = None
-                    else:
-                        if isinstance(right, Identifier):
-                            valueset_name = right.name
-                        else:
-                            valueset_name = str(right)
-                    # QA-019 (iter 3, 2026-09-28): `[Obs: "8480-6" in "LOINC"]`
-                    # with a declared CODESYSTEM must resolve to direct-code
-                    # membership (`urn:cql:code:<cs_url>|<code>`), not the
-                    # in_valueset path (which fabricates an NLM ValueSet URL
-                    # for a codesystem name and never matches). The quoted
-                    # code string parses as an Identifier inside the retrieve
-                    # terminology expression; when the right operand names a
-                    # declared codesystem, the LEFT operand is the code VALUE
-                    # and must not be treated as a code_property.
-                    if valueset_name is not None and valueset_name not in (
-                        self._context.valuesets,
-                        self._context.codes,
-                    ):
-                        cs_url = self._context.codesystems.get(valueset_name)
-                        if cs_url is not None:
-                            left_value = (
-                                left.value
-                                if isinstance(left, _RetLiteral)
-                                else getattr(left, "name", None)
-                            )
-                            if isinstance(left_value, str):
-                                valueset = (
-                                    f"urn:cql:code:{cs_url}|{left_value}"
-                                )
-                                code_property = None
-                                valueset_name = None
-                else:
-                    valueset_name = str(terminology)
-
-            if valueset is None and valueset_name is not None:
-                valueset = self._context.valuesets.get(valueset_name)
-
-            if valueset is None and valueset_name is not None:
-                code_info = self._context.codes.get(valueset_name)
-                if code_info:
-                    cs_name = code_info.get("codesystem", "")
-                    cs_url = self._context.codesystems.get(cs_name, cs_name)
-                    code_val = code_info.get("code", "")
-                    valueset = f"urn:cql:code:{cs_url}|{code_val}"
-                else:
-                    valueset = valueset_name
-
-            if (
-                valueset
-                and not valueset.startswith("http")
-                and not valueset.startswith("urn:")
-            ):
-                from ..translator.retrieve_config import VALUESET_PREFIX_CONFIG
-
-                default_prefix = VALUESET_PREFIX_CONFIG.get(
-                    "default_prefix",
-                    "http://cts.nlm.nih.gov/fhir/ValueSet/",
-                )
-                valueset = f"{default_prefix}{valueset}"
+        valueset, code_property, equivalent_terminology = resolve_retrieve_terminology(
+            terminology, self._context, resource_type=resource_type
+        )
 
         if equivalent_terminology and valueset:
             # '~' marker distinguishes the equivalence CTE from the
@@ -3570,12 +3465,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # CTE and the promotion falls back to inline expansion
         # (AMUX-152 #7).
         for mf in getattr(node, "additional_filters", None) or []:
-            from ..translator.expressions._query import (
-                resolve_additional_retrieve_filter,
-            )
             from ..translator.cte_builder import encode_retrieve_filter
 
-            kind, target = resolve_additional_retrieve_filter(mf, self._context)
+            kind, target = resolve_additional_retrieve_filter(
+                mf, self._context, resource_type=resource_type
+            )
             valueset = (valueset or "") + encode_retrieve_filter(
                 mf.property, kind, target
             )
