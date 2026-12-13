@@ -321,6 +321,61 @@ class ProfileRegistry:
                 return alias
         return None
 
+    def lookup_profile_url(
+        self,
+        url: str,
+        preferred_models: Optional[set] = None,
+    ) -> Optional[Tuple[Optional[str], Optional[str]]]:
+        """Look up a known FHIR profile canonical URL across all registry maps.
+
+        Strips optional FHIR canonical ``#fragment`` and ``|version`` suffixes
+        before matching. When ``preferred_models`` (e.g. from
+        ``context.models_in_scope()``) is supplied, matching entries in those
+        models are preferred so hints match the library's declared ``using``.
+        Checks named profiles (primary and ``alternate_urls``), model-qualified
+        profiles, generic profiles, ``url_to_type``, and
+        ``profiles_requiring_suffix``.
+
+        Returns:
+            ``(base_type, type_alias)`` when ``url`` is a registered FHIR
+            profile canonical, or ``None`` if unknown.
+        """
+        if not url:
+            return None
+        canonical = url.split("#", 1)[0].split("|", 1)[0]
+        if preferred_models:
+            for (namespace, name), info in self._model_profiles.items():
+                if namespace in preferred_models and info.get("url") == canonical:
+                    return (info.get("base_type"), f"{namespace}.{name}")
+            for (namespace, name), info in self._model_profiles.items():
+                if namespace in preferred_models and canonical in (
+                    info.get("alternate_urls") or ()
+                ):
+                    return (info.get("base_type"), f"{namespace}.{name}")
+        for alias, info in self._named_profiles.items():
+            if info.get("url") == canonical:
+                return (info.get("base_type"), alias)
+        for (namespace, name), info in self._model_profiles.items():
+            if info.get("url") == canonical:
+                qualified = f"{namespace}.{name}" if namespace else name
+                return (info.get("base_type"), qualified)
+        for alias, info in self._named_profiles.items():
+            if canonical in (info.get("alternate_urls") or ()):
+                return (info.get("base_type"), alias)
+        for (namespace, name), info in self._model_profiles.items():
+            if canonical in (info.get("alternate_urls") or ()):
+                qualified = f"{namespace}.{name}" if namespace else name
+                return (info.get("base_type"), qualified)
+        for base_type, gen_url in self._generic_profiles.items():
+            if gen_url == canonical:
+                return (base_type, base_type)
+        if canonical in self._url_to_type:
+            base_type = self._url_to_type[canonical]
+            return (base_type, base_type)
+        if canonical in self._profiles_requiring_suffix:
+            return (None, self._profiles_requiring_suffix[canonical])
+        return None
+
     # --- Profile suffix lookups ---
 
     def get_all_profile_urls(self, type_name: str) -> list:
