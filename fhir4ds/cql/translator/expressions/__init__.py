@@ -399,6 +399,83 @@ class ExpressionTranslator(
             return self._is_forward_ref_boolean(cql_ast.name, _visited)
         return False
 
+    def _is_forward_ref_value_boolean(self, name: str) -> bool:
+        """True when forward-referenced define *name* will be a value-bearing Boolean CTE."""
+        from ._utils import is_value_shaped_boolean_ref
+
+        return is_value_shaped_boolean_ref(self.context, name)
+
+    def _is_forward_ref_value_scalar(self, name: str) -> bool:
+        """True when forward-referenced define *name* will hold ONE non-Boolean value."""
+        from ._utils import is_value_shaped_scalar_ref
+
+        return is_value_shaped_scalar_ref(self.context, name)
+
+    def _translate_boolean_test_operand(self, source_node: Any) -> SQLExpression:
+        """Translate the operand of ``is [not] true|false`` / ``IsTrue`` / ``IsFalse``.
+
+        Direct FHIR properties keep ``boolean_context=True`` so dynamic FHIR
+        boolean fields use ``fhirpath_bool``. Definition references that hold a
+        typed scalar value (``Integer``, ``String``, ``Date``, value-bearing
+        ``Boolean``, etc.) translate with ``ExprUsage.SCALAR`` and
+        ``boolean_context=False`` so DuckDB's ``IsTrue``/``IsFalse`` macros can
+        inspect ``typeof(x) = 'BOOLEAN'`` directly without coercing non-Boolean
+        scalars through ``CAST(... AS BOOLEAN)`` (CQL-08 / FHIR4-104).
+        """
+        from ._utils import resolve_definition_ref_name
+
+        ref_name = resolve_definition_ref_name(source_node, self.context)
+        if ref_name is not None:
+            meta = self.context.get_definition_meta(ref_name)
+            if meta is not None:
+                if meta.is_row_presence_boolean:
+                    return self.translate(source_node, usage=ExprUsage.BOOLEAN)
+                if (
+                    meta.shape == RowShape.PATIENT_SCALAR
+                    or (meta.shape == RowShape.UNKNOWN and meta.cql_type == "Boolean")
+                ) and not meta.has_resource and not getattr(meta, "stores_list_value", False):
+                    return self.translate(
+                        source_node, usage=ExprUsage.SCALAR, boolean_context=False
+                    )
+            elif self._is_forward_ref_value_boolean(ref_name) or self._is_forward_ref_value_scalar(
+                ref_name
+            ):
+                return self.translate(
+                    source_node, usage=ExprUsage.SCALAR, boolean_context=False
+                )
+        return self.translate(source_node, boolean_context=True)
+
+    def _translate_null_test_operand(self, source_node: Any) -> SQLExpression:
+        """Translate the operand of ``is [not] null``.
+
+        A value-bearing single-row define (including value-bearing Boolean
+        defines, UNKNOWN-shape Boolean defines, included-library definitions,
+        and forward references to them) holds one row per patient with a
+        nullable ``value`` column: translate with ``ExprUsage.SCALAR`` so
+        ``IS [NOT] NULL`` tests the column value rather than row existence,
+        while keeping query/retrieve/RESOURCE_ROWS operands on the CQL-08
+        existential LIST path (FHIR4-104).
+        """
+        from ._utils import resolve_definition_ref_name
+
+        null_test_usage = None
+        ref_name = resolve_definition_ref_name(source_node, self.context)
+        if ref_name is not None:
+            meta = self.context.get_definition_meta(ref_name)
+            if meta is not None:
+                if not meta.is_row_presence_boolean and (
+                    meta.shape == RowShape.PATIENT_SCALAR
+                    or (meta.shape == RowShape.UNKNOWN and meta.cql_type == "Boolean")
+                ):
+                    null_test_usage = ExprUsage.SCALAR
+            elif self._is_forward_ref_value_boolean(ref_name):
+                null_test_usage = ExprUsage.SCALAR
+        return self.translate(
+            source_node,
+            boolean_context=False,
+            usage=null_test_usage,
+        )
+
     def _get_definition_value_column(self, name: str, _visited: set | None = None) -> str:
         """Determine correct value column for a definition CTE reference.
 
@@ -544,11 +621,10 @@ class ExpressionTranslator(
         # Two ways to learn this: from populated meta, or via forward-ref AST
         # inspection when meta isn't populated yet.
         is_boolean_scalar = (
-            meta is not None
-            and meta.shape == RowShape.PATIENT_SCALAR
-            and not meta.has_resource
-            and meta.cql_type == "Boolean"
-        ) or (meta is None and self._is_forward_ref_boolean(name))
+            meta.is_row_presence_boolean
+            if meta is not None
+            else self._is_forward_ref_boolean(name)
+        )
 
         # EXISTS usage: EXISTS is the safe form (row-count semantics for
         # exists() style references).
@@ -558,18 +634,35 @@ class ExpressionTranslator(
         # BOOLEAN usage (logical-operator operands): EXISTS is only correct
         # for row-presence boolean CTEs (is_boolean_scalar), whose CTE drops
         # rows when false. A value-bearing define (e.g. `define F: Patient
-        # .active`) keeps one row per patient with a NULL/false value column,
-        # so EXISTS would be always-true and destroy CQL three-valued logic.
-        # Contribute the VALUE instead, via a correlated scalar lookup. The
-        # same applies to stored-list value defines (navigation lowering
-        # wraps the 0..1 element as a one-element list); the caller unwraps
-        # element 1 before the Boolean cast.
+        # .active` or a value-bearing single-element Boolean define like
+        # `define S: singleton from (... return <bool>)`) keeps one row per
+        # patient with a TRUE/FALSE/NULL value column, so EXISTS would be
+        # always-true and destroy CQL three-valued logic. Contribute the VALUE
+        # instead, via a correlated scalar lookup. The same applies to
+        # stored-list value defines; the caller unwraps element 1 before the
+        # Boolean cast.
         if usage == ExprUsage.BOOLEAN:
-            if not is_boolean_scalar and meta is not None and (
-                meta.has_resource or getattr(meta, "stores_list_value", False)
-            ):
-                col = meta.value_column or "resource"
-                return _RefStrategy(kind=_RefKind.CORRELATED_SCALAR, column=col)
+            if not is_boolean_scalar:
+                if meta is None and self._is_forward_ref_value_boolean(name):
+                    return _RefStrategy(kind=_RefKind.CORRELATED_SCALAR, column="value")
+                if meta is not None:
+                    _cql_t = str(meta.cql_type or "")
+                    _is_bool_capable = (
+                        meta.projects_value
+                        or (_cql_t == "Boolean" and meta.shape in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN))
+                        or meta.has_resource
+                        or getattr(meta, "stores_list_value", False)
+                        or (
+                            meta.shape == RowShape.PATIENT_SCALAR
+                            and (
+                                _cql_t in ("", "Any")
+                                or (_cql_t.startswith("Choice<") and "Boolean" in _cql_t)
+                            )
+                        )
+                    )
+                    if _is_bool_capable:
+                        col = "resource" if meta.has_resource else (meta.value_column or "value")
+                        return _RefStrategy(kind=_RefKind.CORRELATED_SCALAR, column=col)
             return _RefStrategy(kind=_RefKind.EXISTS)
 
         # Non-BOOLEAN usage on a boolean-like define: must still use EXISTS,
@@ -581,7 +674,7 @@ class ExpressionTranslator(
         # Pick the projection column.
         if meta and meta.has_resource:
             col = "resource"
-        elif meta and not meta.has_resource and meta.cql_type != "Boolean":
+        elif meta and not meta.has_resource and not meta.is_row_presence_boolean:
             col = meta.value_column or "value"
         else:
             col = self._get_definition_value_column(name)

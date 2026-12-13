@@ -12335,10 +12335,10 @@ class OperatorsMixin:
                 "is true", "is false", "is not true", "is not false"
             }
             translate_source = operand_node if operand_node is not None else expr.operand
-            operand = self.translate(
-                translate_source,
-                boolean_context=is_boolean_test,
-            )
+            if is_boolean_test:
+                operand = self._translate_boolean_test_operand(translate_source)
+            else:
+                operand = self._translate_null_test_operand(translate_source)
 
             if operator == "is null":
                 return SQLUnaryOp(operator="IS NULL", operand=operand, prefix=False)

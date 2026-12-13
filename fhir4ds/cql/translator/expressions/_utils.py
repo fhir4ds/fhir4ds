@@ -309,6 +309,144 @@ def _navigation_selector_collection(source):
     return None
 
 
+def resolve_definition_ref_name(node: Any, context: Any) -> Optional[str]:
+    """Return the canonical definition name referenced by *node*, or ``None``.
+
+    Handles all three CQL AST spellings of a definition reference:
+    - ``Identifier(name)`` -> ``name`` (when not shadowed by a query alias or ``let``)
+    - ``QualifiedIdentifier(parts)`` -> ``".".join(parts)``
+    - ``Property(source=Identifier(alias), path=name)`` when ``alias`` is an
+      included library in ``context.includes`` -> ``f"{alias}.{name}"``
+
+    Never falls back to stripping a library prefix (which could collide with a
+    same-named local definition).
+    """
+    from ...parser.ast_nodes import Identifier, Property, QualifiedIdentifier
+
+    if isinstance(node, Identifier):
+        if context is not None:
+            if context.is_alias(node.name):
+                return None
+            if node.name in getattr(context, "let_variables", {}):
+                return None
+        return node.name
+    if isinstance(node, QualifiedIdentifier) and node.parts:
+        return ".".join(node.parts)
+    if (
+        isinstance(node, Property)
+        and isinstance(node.source, Identifier)
+        and node.path
+        and context is not None
+        and node.source.name in getattr(context, "includes", {})
+    ):
+        return f"{node.source.name}.{node.path}"
+    return None
+
+
+def is_value_shaped_scalar_ref(context: Any, name: str) -> bool:
+    """True when *name* names a define that holds ONE non-Boolean value (forward ref).
+
+    Same traversal as :func:`is_value_shaped_boolean_ref` without the Boolean
+    requirement, for consumers that must hand such a define's value through
+    uncast (a Boolean test on a String / Integer define answers FALSE).
+    """
+    return not is_value_shaped_boolean_ref(context, name) and _is_value_shaped_ref(
+        context, name, set(), require_boolean=False
+    )
+
+
+def is_value_shaped_boolean_ref(
+    context: Any,
+    name: str,
+    _visited: Optional[set] = None,
+) -> bool:
+    """True when forward-referenced definition *name* will be a value-bearing Boolean CTE.
+
+    Inspects ``context._definition_cql_asts`` (populated for all library
+    definitions before Phase 1 translates any body), following direct alias
+    chains (``Identifier``, ``QualifiedIdentifier``, included-library ``Property``).
+    Returns True only when the resolved AST is a value-shaped Boolean
+    (single-element Boolean selector, single-valued FHIR ``boolean`` leaf, or
+    ``as Boolean`` cast of one), never for non-Boolean scalar defines such as
+    ``First({'hello'})`` or ``First({0})``.
+    """
+    return _is_value_shaped_ref(context, name, set() if _visited is None else _visited, True)
+
+
+def _is_value_shaped_ref(
+    context: Any, name: str, _visited: set, require_boolean: bool
+) -> bool:
+    if context is None or not name:
+        return False
+    if name in _visited:
+        return False
+    _visited.add(name)
+
+    meta = context.get_definition_meta(name)
+    if meta is not None:
+        if meta.has_resource or getattr(meta, "stores_list_value", False):
+            return False
+        if meta.is_row_presence_boolean or meta.shape not in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN):
+            return False
+        if str(meta.cql_type) in ("", "Any"):
+            return False
+        return bool(meta.projects_value and meta.cql_type == "Boolean") or not require_boolean
+
+    cql_asts = getattr(context, "_definition_cql_asts", None) or {}
+    cql_ast = cql_asts.get(name)
+    if cql_ast is None:
+        return False
+
+    # Follow direct alias chains (`define FwdAlias: SingOverlaps`, `H.SingOverlaps`).
+    target_ref = resolve_definition_ref_name(cql_ast, context)
+    if target_ref is not None and target_ref != name:
+        return _is_value_shaped_ref(context, target_ref, _visited, require_boolean)
+
+    from ...parser.ast_nodes import Property as _CQLProperty
+    from ...translator.context import RowShape
+    from ..argument_types import argument_type
+    from ..overload import NamedType
+    from ..type_map import infer_cql_type_compat
+
+    # Single-valued FHIR boolean leaf (`Patient.active`, `First([Patient]).active`).
+    if isinstance(cql_ast, _CQLProperty):
+        arg_t = argument_type(context, cql_ast)
+        if isinstance(arg_t, NamedType) and arg_t.namespace == "FHIR":
+            if not require_boolean and arg_t.name[0].islower() and "/" not in arg_t.name:
+                return True  # any single-valued primitive leaf
+            if arg_t.name == "boolean":
+                return True
+        if _navigation_source_is_single_element(cql_ast.source):
+            schema = getattr(context, "fhir_schema", None)
+            src_col = _navigation_selector_collection(cql_ast.source)
+            if schema is not None and src_col is not None:
+                listed = str(infer_cql_type_compat(context, src_col))
+                if listed.startswith("List<") and listed.endswith(">"):
+                    elem = listed[len("List<") : -1].split(".")[-1]
+                    stepped = schema.get_element_type(elem, cql_ast.path)
+                    if stepped is not None and str(stepped).split(".")[-1] == "boolean":
+                        return True
+        return False
+
+    # Single-element selector (`singleton from`, `First`, `Last`, `X[i]`, `.first()`).
+    if _navigation_source_is_single_element(cql_ast):
+        inferred = str(infer_cql_type_compat(context, cql_ast))
+        if not require_boolean:
+            return True
+        if inferred == "Boolean":
+            return True
+        src_col = _navigation_selector_collection(cql_ast)
+        if src_col is not None:
+            listed = str(infer_cql_type_compat(context, src_col))
+            if listed.startswith("List<") and listed.endswith(">"):
+                elem = listed[len("List<") : -1].split(".")[-1]
+                if elem in ("Boolean", "boolean"):
+                    return True
+        return False
+
+    return False
+
+
 def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
     """Is the navigation TAIL after a single-element SELECTOR multi-valued (FHIR4-111)?
 

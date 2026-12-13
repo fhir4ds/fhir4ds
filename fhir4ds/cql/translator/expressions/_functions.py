@@ -2482,7 +2482,7 @@ class FunctionsMixin:
                     "common type; String and Integer/Long/Decimal are not"
                 )
         if name.lower() in {"istrue", "isfalse"} and len(arg_nodes) == 1:
-            args = [self.translate(arg_nodes[0], usage=ExprUsage.SCALAR, boolean_context=True)]
+            args = [self._translate_boolean_test_operand(arg_nodes[0])]
         elif (
             bare_lower in {"tail", "skip", "take", "head", "length", "singletonfrom"}
             and arg_nodes
@@ -4865,6 +4865,15 @@ class FunctionsMixin:
                 return True
             if isinstance(a, SQLBinaryOp) and a.operator in {"=", "!=", "<>", "<", "<=", ">", ">=", "AND", "OR", "XOR"}:
                 return True
+            if isinstance(a, SQLCast) and str(a.target_type or "").upper() == "BOOLEAN":
+                return True
+            if isinstance(a, SQLSubquery) and isinstance(a.query, SQLSelect):
+                fc = a.query.from_clause
+                from_id = fc.expr if isinstance(fc, SQLAlias) else fc
+                if isinstance(from_id, SQLIdentifier) and from_id.quoted:
+                    _m = self.context.get_definition_meta(from_id.name)
+                    if _m is not None and _m.cql_type == "Boolean":
+                        return True
             return False
 
         if any(_is_boolean_expr(a) for a in args):

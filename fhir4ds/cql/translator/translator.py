@@ -650,6 +650,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if self._context.audit_mode and self._context.audit_expressions and not isinstance(ast, SQLAuditStruct):
                 meta = self._context.definition_meta.get(name)
                 is_scalar = meta is None or meta.is_scalar if meta else True
+                if meta is not None and meta.cql_type == "Boolean" and not meta.is_row_presence_boolean:
+                    # FHIR4-104: a value-bearing Boolean define's `value` column is
+                    # a plain TRUE/FALSE/NULL, never an audit struct.
+                    is_scalar = False
                 if is_scalar:
                     ast = SQLFunctionCall(name="audit_leaf", args=[ast])
             results[name] = ast
@@ -1952,7 +1956,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if shape == RowShape.PATIENT_SCALAR:
                 # Scalar defines: use LEFT JOIN
                 join_def_names.add(def_name)
-                if cql_type == "Boolean":
+                if meta is not None and meta.is_row_presence_boolean:
                     if self._context.audit_mode and self._context.audit_expressions:
                         # Full audit mode: the CTE carries _audit_result (a struct with
                         # {result: bool, evidence: [...]}) built by cte_manager.py.
@@ -2155,12 +2159,6 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 join_def_names.add(def_name)
                 col_name = meta.value_column if meta and meta.value_column else "value"
                 expr = SQLQualifiedIdentifier(parts=[quoted, col_name])
-
-            if self._context.audit_mode and cql_type == "Boolean":
-                # Removed compact_audit wrapper: the engine will now return the flat
-                # evidence array to Python, where the AuditEngine handles compaction,
-                # to avoid DuckDB UNNEST correlation limits.
-                pass
 
             columns.append(SQLAlias(expr=expr, alias=output_col))
 
@@ -2647,11 +2645,30 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # alias as a rows source and measured a list (`Length(<alias of X[0]>)` = 1
             # while `Length(<inline>)` = 2). Type it here, from the element's own type.
             _single_element_type = self._single_element_cql_type(definition.expression)
+            # FHIR4-104: which VALUE-shaped expressions may carry `cql_type == "Boolean"`
+            # without falling into the row-presence (predicate) CTE encoding.
+            # Row-presence CTEs have no value column and collapse CQL null to FALSE
+            # — right for a measure predicate, wrong for a define that merely
+            # NAMES or SELECTS one Boolean value (a single-element selector, a
+            # single-valued navigation leaf, or an alias of either). This is the
+            # single choke point: it reads the FINAL (shape, cql_type), so it does
+            # not matter which inference route produced the type.
+            from .expressions._utils import (
+                _navigation_source_is_single_element as _is_single_elem_ast,
+            )
+            _is_value_shaped_define = (
+                _single_element_type is not None
+                or _is_single_elem_ast(_classification_ast)
+            )
             if _single_element_type is not None:
                 from ..translator.context import RowShape as _ScalarNavRowShape
                 cql_type = _single_element_type
                 shape = _ScalarNavRowShape.PATIENT_SCALAR
-
+            elif _is_value_shaped_define and cql_type == "Boolean":
+                from ..translator.context import RowShape as _SingleElemBoolShape
+                # A single-element Boolean define holds ONE value per patient
+                # whatever `_infer_row_shape` answered for the selector node.
+                shape = _SingleElemBoolShape.PATIENT_SCALAR
 
             # FHIR4-75: a define whose body is a list cast to a list type —
             # `({} as List<String>)`, `(null as List<String>)` — IS a stored
@@ -2685,14 +2702,27 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # recognized by union/list-operator stored-list detection and the
             # rows-shaped `(SELECT * FROM "B")` scan leaks into scalar context
             # (BinderException 'Subquery returns 2 columns').
-            from ..parser.ast_nodes import Identifier as _DefIdentifier
-            if isinstance(definition.expression, _DefIdentifier):
-                _alias_meta = self._context.definition_meta.get(
-                    definition.expression.name
-                )
-                if _alias_meta is not None and getattr(
-                    _alias_meta, "stores_list_value", False
-                ):
+            from ..parser.ast_nodes import (
+                Identifier as _DefIdentifier,
+                QualifiedIdentifier as _DefQualifiedIdentifier,
+                Property as _DefProperty,
+            )
+            from .expressions._utils import (
+                is_value_shaped_boolean_ref as _is_val_bool_ref,
+                resolve_definition_ref_name as _resolve_ref_name,
+            )
+            _alias_meta = None
+            _ref_name = None
+            if isinstance(definition.expression, (_DefIdentifier, _DefQualifiedIdentifier, _DefProperty)):
+                # FHIR4-104: `define A: S`, `define A: Lib.S` and `H.S` (parsed as a
+                # Property over the library alias) are all direct references.
+                # Only an exact metadata match counts — never strip a library
+                # prefix, which could pick up a same-named local definition.
+                _ref_name = _resolve_ref_name(definition.expression, self._context)
+                if _ref_name is not None and _ref_name != definition.name:
+                    _alias_meta = self._context.get_definition_meta(_ref_name)
+            if _alias_meta is not None:
+                if getattr(_alias_meta, "stores_list_value", False):
                     _definition_stores_list_value = True
                     if not str(cql_type).startswith("List<"):
                         _alias_cql_type = str(_alias_meta.cql_type)
@@ -2703,6 +2733,27 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                         )
                     from .context import RowShape as _AliasRowShape
                     shape = _AliasRowShape.PATIENT_SCALAR
+                if (
+                    getattr(_alias_meta, "projects_value", False)
+                    and not _definition_stores_list_value
+                ):
+                    # FHIR4-104: an alias IS the value it names (CQL 1.5.3 §4), so
+                    # it keeps the value-bearing encoding of its target.
+                    _is_value_shaped_define = True
+                    cql_type = _alias_meta.cql_type
+                    from .context import RowShape as _AliasValShape
+                    shape = _AliasValShape.PATIENT_SCALAR
+            elif (
+                _ref_name is not None
+                and _ref_name != definition.name
+                and _is_val_bool_ref(self._context, _ref_name)
+            ):
+                # Forward-referenced alias of a value-bearing Boolean define
+                # (`define FwdAlias: SingOverlaps` declared before `SingOverlaps`).
+                _is_value_shaped_define = True
+                cql_type = "Boolean"
+                from .context import RowShape as _FwdAliasValShape
+                shape = _FwdAliasValShape.PATIENT_SCALAR
             # FHIR4-89: the schema already knows the element type of a
             # navigation path; DISCARDING it here is what forced every
             # consumer that asks "is this a List<String>?" to fall back to
@@ -2756,6 +2807,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 if _scalar_nav_type is not None:
                     cql_type = _scalar_nav_type
                     shape = _RowShape.PATIENT_SCALAR
+                    if _scalar_nav_type == "Boolean":
+                        # FHIR4-104: a single-valued navigation leaf NAMES one
+                        # value (WP-49/WP-24 route into the Boolean encoding).
+                        _is_value_shaped_define = True
                 else:
                     result = _promote_fhirpath_text_list(result)
                     cql_type = (
@@ -2786,6 +2841,21 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 )
                 _definition_stores_list_value = True
                 shape = _RowShape.PATIENT_SCALAR
+            elif (
+                isinstance(result, SQLFunctionCall)
+                and result.name == "fhirpath_bool"
+                and len(result.args) == 2
+                and not getattr(result, "scalar_navigation", False)
+                and self._navigation_scalar_cql_type(definition.expression) == "Boolean"
+            ):
+                # FHIR4-104: a single-valued FHIR boolean navigation leaf
+                # (`define A: Patient.active`) already emits `fhirpath_bool`
+                # (skipping the `fhirpath_text` dynamic-list heuristic above);
+                # classify it identically to every other WP-49 scalar leaf.
+                from ..translator.context import RowShape as _RowShape
+                cql_type = "Boolean"
+                shape = _RowShape.PATIENT_SCALAR
+                _is_value_shaped_define = True
             # has_resource should reflect whether the CTE OUTPUT has a resource column,
             # not whether the expression REFERENCES a resource column.
             # Only RESOURCE_ROWS shape produces CTEs with resource columns.
@@ -2818,6 +2888,17 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     value_column = "resource"
                     has_resource = True
 
+            # FHIR4-104: decide the encoding from the FINAL type. Only a
+            # value-shaped Boolean define projects a nullable `value` column.
+            _definition_projects_value = bool(_is_value_shaped_define and cql_type == "Boolean")
+            if (
+                _definition_projects_value
+                and isinstance(result, SQLFunctionCall)
+                and result.name == "fhirpath_text"
+                and len(result.args) == 2
+            ):
+                result = SQLFunctionCall(name="fhirpath_bool", args=list(result.args))
+
             meta = DefinitionMeta(
                 name=definition.name,
                 shape=shape,
@@ -2826,6 +2907,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 value_column=value_column,
                 tracked_refs=tracked_refs,
                 uses_demographics=needs_demographics,
+                projects_value=_definition_projects_value,
                 stores_list_value=(
                     _definition_stores_list_value
                     or isinstance(result, SQLArray)

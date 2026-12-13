@@ -1570,21 +1570,41 @@ def _fully_demote_audit_to_bool(expr: SQLExpression) -> SQLExpression:
     return expr
 
 
-def _deep_demote_audit_in_sql(node: SQLExpression) -> SQLExpression:
+def _deep_demote_audit_in_sql(
+    node: SQLExpression, demote_projections: bool = False
+) -> SQLExpression:
     """Recursively walk an entire SQL AST and demote audit structs in boolean contexts.
 
     For non-boolean CTEs (RESOURCE_ROWS, PATIENT_MULTI_VALUE), the translator
     may leak audit macros into WHERE clauses and CASE WHEN conditions. This
     walker strips those audit structs so they evaluate as plain booleans.
+
+    ``demote_projections`` (FHIR4-104) additionally strips audit macros from
+    SELECT *projection columns*, for a CTE whose ``value`` column must hold a
+    plain value (a value-bearing Boolean define in full audit mode lowers a
+    comparison inside it to an audit struct, which no consumer can cast).
     """
     # SQLSelect.columns can contain either SQLExpression nodes or (expr, alias)
     # tuples (both are valid per types.py).  Handle the tuple case so that
     # CASE WHEN conditions inside tuple-form columns are reached by the walker.
     if isinstance(node, tuple) and len(node) == 2:
         expr, alias = node
-        new_expr = _deep_demote_audit_in_sql(expr)
+        new_expr = _deep_demote_audit_in_sql(expr, demote_projections)
+        if demote_projections:
+            new_expr = _fully_demote_audit_to_bool(new_expr)
         if new_expr is not expr:
             return (new_expr, alias)
+        return node
+    from ...translator.types import SQLArray, SQLList
+    if isinstance(node, (SQLArray, SQLList)) and demote_projections:
+        # A list literal of comparisons (`First({ 1 = 1, 2 = 3 })`) holds an
+        # audit struct per element in full audit mode.
+        old_elements = list(getattr(node, "elements", []) or [])
+        new_elements = [
+            _fully_demote_audit_to_bool(_deep_demote_audit_in_sql(e, True)) for e in old_elements
+        ]
+        if any(n is not o for n, o in zip(new_elements, old_elements)):
+            return type(node)(elements=new_elements)
         return node
     if isinstance(node, SQLSelect):
         # First, deep-walk the WHERE to fix nested CASE WHEN conditions that
@@ -1593,19 +1613,23 @@ def _deep_demote_audit_in_sql(node: SQLExpression) -> SQLExpression:
         # to boolean for the WHERE predicate.
         new_where = node.where
         if new_where:
-            new_where = _deep_demote_audit_in_sql(new_where)
+            new_where = _deep_demote_audit_in_sql(new_where, demote_projections)
             new_where = _demote_audit_struct_to_bool(new_where)
-        new_from = _deep_demote_audit_in_sql(node.from_clause) if node.from_clause else None
+        new_from = (
+            _deep_demote_audit_in_sql(node.from_clause, demote_projections)
+            if node.from_clause
+            else None
+        )
         changed = (new_where is not node.where) or (new_from is not node.from_clause)
         new_cols = []
-        for c in (node.columns or []):
-            nc = _deep_demote_audit_in_sql(c)
+        for c in node.columns or []:
+            nc = _deep_demote_audit_in_sql(c, demote_projections)
             if nc is not c:
                 changed = True
             new_cols.append(nc)
         new_joins = []
-        for j in (node.joins or []):
-            nj = _deep_demote_audit_in_sql(j)
+        for j in node.joins or []:
+            nj = _deep_demote_audit_in_sql(j, demote_projections)
             if nj is not j:
                 changed = True
             new_joins.append(nj)
@@ -1624,17 +1648,17 @@ def _deep_demote_audit_in_sql(node: SQLExpression) -> SQLExpression:
             )
         return node
     if isinstance(node, SQLSubquery):
-        new_q = _deep_demote_audit_in_sql(node.query)
+        new_q = _deep_demote_audit_in_sql(node.query, demote_projections)
         if new_q is not node.query:
             return SQLSubquery(query=new_q)
         return node
     if isinstance(node, SQLAlias):
-        new_e = _deep_demote_audit_in_sql(node.expr)
+        new_e = _deep_demote_audit_in_sql(node.expr, demote_projections)
         if new_e is not node.expr:
             return SQLAlias(expr=new_e, alias=node.alias)
         return node
     if isinstance(node, SQLJoin):
-        new_t = _deep_demote_audit_in_sql(node.table)
+        new_t = _deep_demote_audit_in_sql(node.table, demote_projections)
         new_on = _demote_audit_struct_to_bool(node.on_condition) if node.on_condition else None
         if new_t is not node.table or new_on is not node.on_condition:
             return SQLJoin(join_type=node.join_type, table=new_t, on_condition=new_on)
@@ -1644,7 +1668,7 @@ def _deep_demote_audit_in_sql(node: SQLExpression) -> SQLExpression:
         new_ops = []
         changed = False
         for op in node.operands:
-            new_op = _deep_demote_audit_in_sql(op)
+            new_op = _deep_demote_audit_in_sql(op, demote_projections)
             if new_op is not op:
                 changed = True
             new_ops.append(new_op)
@@ -1655,24 +1679,55 @@ def _deep_demote_audit_in_sql(node: SQLExpression) -> SQLExpression:
             return cls(**kwargs)
         return node
     if isinstance(node, SQLCase):
+        if demote_projections:
+            changed = False
+            new_whens = []
+            for cond, res in node.when_clauses:
+                nc = _demote_audit_struct_to_bool(_deep_demote_audit_in_sql(cond, True))
+                nr = _deep_demote_audit_in_sql(res, True)
+                if nc is not cond or nr is not res:
+                    changed = True
+                new_whens.append((nc, nr))
+            new_else = _deep_demote_audit_in_sql(node.else_clause, True) if node.else_clause is not None else None
+            if new_else is not node.else_clause:
+                changed = True
+            if changed:
+                return SQLCase(when_clauses=new_whens, else_clause=new_else, operand=node.operand)
+            return node
         return _demote_audit_struct_to_bool(node)
     if isinstance(node, SQLExists):
-        new_sub = _deep_demote_audit_in_sql(node.subquery)
+        new_sub = _deep_demote_audit_in_sql(node.subquery, demote_projections)
         if new_sub is not node.subquery:
             return SQLExists(subquery=new_sub)
         return node
+    from ...translator.types import SQLStructFieldAccess
+    if isinstance(node, SQLStructFieldAccess):
+        return node
     # Recurse into expression nodes that can contain nested CASE / audit structs.
     if isinstance(node, SQLCast):
-        new_inner = _deep_demote_audit_in_sql(node.expression)
+        new_inner = _deep_demote_audit_in_sql(node.expression, demote_projections)
         if new_inner is not node.expression:
             return SQLCast(expression=new_inner, target_type=node.target_type, try_cast=node.try_cast)
         return node
     if isinstance(node, SQLFunctionCall):
+        if demote_projections and node.name in {
+            "audit_and",
+            "audit_or",
+            "audit_or_all",
+            "audit_not",
+            "audit_leaf",
+            "audit_comparison",
+        }:
+            if node.name == "audit_comparison" and node.args:
+                return _fully_demote_audit_to_bool(
+                    _deep_demote_audit_in_sql(node.args[0], True)
+                )
+            return _fully_demote_audit_to_bool(_deep_demote_audit_in_sql(node, False))
         if node.args:
             changed = False
             new_args = []
             for a in node.args:
-                na = _deep_demote_audit_in_sql(a)
+                na = _deep_demote_audit_in_sql(a, demote_projections)
                 if na is not a:
                     changed = True
                 new_args.append(na)
@@ -1680,13 +1735,13 @@ def _deep_demote_audit_in_sql(node: SQLExpression) -> SQLExpression:
                 return SQLFunctionCall(name=node.name, args=new_args, distinct=node.distinct)
         return node
     if isinstance(node, SQLBinaryOp):
-        new_left = _deep_demote_audit_in_sql(node.left)
-        new_right = _deep_demote_audit_in_sql(node.right)
+        new_left = _deep_demote_audit_in_sql(node.left, demote_projections)
+        new_right = _deep_demote_audit_in_sql(node.right, demote_projections)
         if new_left is not node.left or new_right is not node.right:
             return SQLBinaryOp(left=new_left, operator=node.operator, right=new_right)
         return node
     if isinstance(node, SQLUnaryOp):
-        new_operand = _deep_demote_audit_in_sql(node.operand)
+        new_operand = _deep_demote_audit_in_sql(node.operand, demote_projections)
         if new_operand is not node.operand:
             return SQLUnaryOp(operator=node.operator, operand=new_operand, prefix=node.prefix)
         return node
