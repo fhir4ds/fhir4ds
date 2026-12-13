@@ -2973,17 +2973,40 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         return expr_translator.translate(expr)
 
     def _check_definition_cycles(self, library: Library) -> None:
-        """Reject a definition cycle and report the dependency path.
+        """Reject a definition or function cycle and report the dependency path.
 
-        An edge is an ``Identifier`` that names a definition of this library. A query
-        alias shadows a definition of the same name inside its query (``({1}) X return X``
-        refers to the alias), so identifiers bound by an enclosing query are not edges.
+        An edge is an ``Identifier`` that names a definition/parameter of this library,
+        or a local ``FunctionRef`` / ``MethodInvocation`` that invokes a ``define function``
+        of this library. Query aliases and function parameters shadow definitions of the
+        same name inside their scope, so bound identifiers are not edges. Legal same-name
+        same-arity overload delegation (when multiple overloads share ``(name, arity)``,
+        e.g. ``QICoreCommon.references``) is not treated as a self-cycle (WP-59).
         """
         from dataclasses import fields, is_dataclass
-        from ..parser.ast_nodes import Identifier, LetClause, Query, QuerySource, Retrieve
+        from ..parser.ast_nodes import (
+            FunctionRef,
+            Identifier,
+            LetClause,
+            MethodInvocation,
+            Query,
+            QuerySource,
+            Retrieve,
+        )
 
-        definitions = [stmt for stmt in library.statements if isinstance(stmt, Definition)]
-        by_name = {stmt.name for stmt in definitions}
+        definitions = [
+            stmt
+            for stmt in library.statements
+            if isinstance(stmt, Definition) and not isinstance(stmt, FunctionDefinition)
+        ]
+        functions = [
+            stmt for stmt in library.statements if isinstance(stmt, FunctionDefinition)
+        ]
+        include_aliases = {
+            (inc.alias or inc.path.rsplit(".", 1)[-1])
+            for inc in (getattr(library, "includes", None) or [])
+            if getattr(inc, "alias", None) or getattr(inc, "path", None)
+        }
+        def_by_name = {stmt.name for stmt in definitions}
         # QA-D08-003 (v0.0.29): a parameter DEFAULT is an expression that is inlined at
         # every reference to the parameter, so a cycle closed through one is a real cycle
         # (`parameter P Integer default "A"` + `define "A": P + 1` emitted a CTE that
@@ -2994,7 +3017,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             for param in (getattr(library, "parameters", None) or [])
             if getattr(param, "name", None)
         }
-        by_name |= set(parameter_defaults)
+        def_by_name |= set(parameter_defaults)
+
+        func_overload_count: Dict[tuple, int] = {}
+        func_display_name: Dict[tuple, str] = {}
+        for fn in functions:
+            key = ("func", fn.name.lower(), len(fn.parameters or []))
+            func_overload_count[key] = func_overload_count.get(key, 0) + 1
+            func_display_name.setdefault(key, fn.name)
 
         def _aliases(query: Query) -> set:
             sources = query.source if isinstance(query.source, list) else [query.source]
@@ -3019,59 +3049,105 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 names.add(aggregate_name)
             return names
 
-        def _references(node: object, bound: frozenset, out: list) -> None:
+        def _references(node: object, src_node: tuple, bound: frozenset, out: list) -> None:
             if isinstance(node, Identifier):
-                if node.name in by_name and node.name not in bound:
-                    out.append(node.name)
+                if node.name in def_by_name and node.name not in bound:
+                    out.append(("def", node.name))
                 return
-            if isinstance(node, Query):
-                bound = bound | _aliases(node)
             if isinstance(node, Retrieve):
                 # `[Condition: "Diabetes"]`: the terminology operand names a value set or
                 # code, never a definition, even when a definition has the same name.
                 return
+            if isinstance(node, FunctionRef):
+                if "." not in node.name:
+                    target = ("func", node.name.lower(), len(node.arguments or []))
+                    if target in func_overload_count:
+                        if not (target == src_node and func_overload_count[target] > 1):
+                            out.append(target)
+                for arg in (node.arguments or []):
+                    _references(arg, src_node, bound, out)
+                return
+            if isinstance(node, MethodInvocation):
+                is_include_call = (
+                    isinstance(node.source, Identifier)
+                    and node.source.name in include_aliases
+                    and node.source.name not in bound
+                    and node.source.name not in def_by_name
+                )
+                if not is_include_call:
+                    target = ("func", node.method.lower(), 1 + len(node.arguments or []))
+                    if target in func_overload_count:
+                        if not (target == src_node and func_overload_count[target] > 1):
+                            out.append(target)
+                _references(node.source, src_node, bound, out)
+                for arg in (node.arguments or []):
+                    _references(arg, src_node, bound, out)
+                return
+            if isinstance(node, Query):
+                bound = bound | _aliases(node)
             if isinstance(node, (list, tuple)):
                 for item in node:
-                    _references(item, bound, out)
+                    _references(item, src_node, bound, out)
                 return
             if not is_dataclass(node):
                 return
             for field in fields(node):
-                _references(getattr(node, field.name), bound, out)
+                _references(getattr(node, field.name), src_node, bound, out)
 
-        graph = {}
+        graph: Dict[tuple, list] = {}
+        display_label: Dict[tuple, str] = {}
         for stmt in definitions:
-            refs = []
-            _references(stmt.expression, frozenset(), refs)
-            graph[stmt.name] = refs
+            node_key = ("def", stmt.name)
+            display_label[node_key] = stmt.name
+            refs: list = []
+            _references(stmt.expression, node_key, frozenset(), refs)
+            graph[node_key] = refs
         for name, default_expr in parameter_defaults.items():
+            node_key = ("def", name)
+            display_label.setdefault(node_key, name)
             refs = []
             if default_expr is not None:
-                _references(default_expr, frozenset(), refs)
-            graph.setdefault(name, []).extend(refs)
-        for name in by_name:
-            graph.setdefault(name, [])
+                _references(default_expr, node_key, frozenset(), refs)
+            graph.setdefault(node_key, []).extend(refs)
+        for fn in functions:
+            node_key = ("func", fn.name.lower(), len(fn.parameters or []))
+            display_label.setdefault(node_key, func_display_name[node_key])
+            param_names = frozenset(
+                p.name for p in (fn.parameters or []) if getattr(p, "name", None)
+            )
+            refs = []
+            if getattr(fn, "expression", None) is not None:
+                _references(fn.expression, node_key, param_names, refs)
+            graph.setdefault(node_key, []).extend(refs)
+        for name in def_by_name:
+            node_key = ("def", name)
+            display_label.setdefault(node_key, name)
+            graph.setdefault(node_key, [])
+        for key in func_overload_count:
+            display_label.setdefault(key, func_display_name[key])
+            graph.setdefault(key, [])
 
-        state = {}  # 1 = on the current path, 2 = done
-        path = []
+        state: Dict[tuple, int] = {}  # 1 = on the current path, 2 = done
+        path: list = []
 
-        def _visit(name: str) -> None:
-            if state.get(name) == 1:
-                cycle = path[path.index(name):] + [name]
+        def _visit(node_key: tuple) -> None:
+            if state.get(node_key) == 1:
+                cycle = path[path.index(node_key):] + [node_key]
                 raise TranslationError(
-                    "Circular definition reference detected: " + " → ".join(f'"{n}"' for n in cycle)
+                    "Circular definition reference detected: "
+                    + " → ".join(f'"{display_label[n]}"' for n in cycle)
                 )
-            if state.get(name) == 2:
+            if state.get(node_key) == 2:
                 return
-            state[name] = 1
-            path.append(name)
-            for ref in graph[name]:
+            state[node_key] = 1
+            path.append(node_key)
+            for ref in graph[node_key]:
                 _visit(ref)
             path.pop()
-            state[name] = 2
+            state[node_key] = 2
 
-        for name in graph:
-            _visit(name)
+        for node_key in graph:
+            _visit(node_key)
 
     def _scan_for_promoted_definitions(self, library: Library) -> None:
         """

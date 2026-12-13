@@ -92,6 +92,8 @@ from ...translator.expressions._utils import (
     _ensure_scalar_body,
     escape_fhirpath_string_literal,
     _get_qicore_extension_fhirpath,
+    is_included_library_property,
+    names_library_definition,
     _resolve_library_code_constant,
     identifier_binds_a_query_alias,
 )
@@ -669,6 +671,16 @@ class FunctionsMixin:
             if definition_ast is not None and definition_ast is not node:
                 return self._static_list_element_types(definition_ast)
 
+        if is_included_library_property(node, self.context):
+            _inc_prefixed = f"{node.source.name}.{node.path}"
+            meta = self.context.definition_meta.get(_inc_prefixed)
+            inferred = _from_cql_type(str(getattr(meta, "cql_type", "") or ""))
+            if inferred:
+                return inferred
+            _inc_def_ast = self._included_define_cql_ast(node)
+            if _inc_def_ast is not None and _inc_def_ast is not node:
+                return self._static_list_element_types(_inc_def_ast)
+
         if isinstance(node, ASTBinaryExpression) and getattr(node, "operator", "") == "as":
             right = getattr(node, "right", None)
             if hasattr(right, "element_type"):
@@ -899,10 +911,43 @@ class FunctionsMixin:
         if isinstance(inner_query, SQLSubquery):
             inner_query = inner_query.query
         if isinstance(inner_query, SQLSelect):
-            # Alias the first column so we can reference it in the aggregate
+            # Alias the first column so we can reference it in the aggregate.
+            # WP-59: a `SELECT *` query (e.g. `[Observation] O where O.status = 'final'`
+            # with no return clause) cannot be aliased as `* AS _val` (DuckDB syntax
+            # error). For COUNT, count rows directly via `COUNT(*)`; for list/other
+            # aggregates, project `<alias>.value` (stored-list unnest) or `<alias>.resource`.
+            _star_select = False
             if inner_query.columns:
                 first_col = inner_query.columns[0]
-                if not isinstance(first_col, SQLAlias):
+                if isinstance(first_col, SQLIdentifier) and first_col.name == "*":
+                    _star_select = True
+                    if agg_func.upper() == "COUNT":
+                        col_ref = SQLIdentifier(name="*")
+                    else:
+                        _fc_alias = (
+                            inner_query.from_clause.alias
+                            if isinstance(inner_query.from_clause, SQLAlias)
+                            else None
+                        )
+                        _is_slv_unnest = (
+                            isinstance(inner_query.from_clause, SQLAlias)
+                            and isinstance(inner_query.from_clause.expr, SQLSubquery)
+                            and isinstance(inner_query.from_clause.expr.query, SQLSelect)
+                            and any(
+                                isinstance(c, SQLAlias) and c.alias == "value"
+                                for c in (inner_query.from_clause.expr.query.columns or [])
+                            )
+                        )
+                        _elem_field = "value" if _is_slv_unnest else "resource"
+                        _elem_expr = (
+                            SQLQualifiedIdentifier(parts=[_fc_alias, _elem_field])
+                            if _fc_alias
+                            else SQLIdentifier(name=_elem_field)
+                        )
+                        inner_query.columns = [SQLAlias(expr=_elem_expr, alias="_val")]
+                        col_ref = SQLIdentifier(name="_val")
+                        _star_select = False
+                elif not isinstance(first_col, SQLAlias):
                     inner_query.columns[0] = SQLAlias(expr=first_col, alias="_val")
                     col_ref = SQLIdentifier(name="_val")
                 else:
@@ -921,13 +966,13 @@ class FunctionsMixin:
                     return True
                 if isinstance(expr, RetrievePlaceholder):
                     return True
-                if isinstance(expr, SQLUnion):
+                if isinstance(expr, (SQLUnion, SQLIntersect, SQLExcept)):
                     return True
                 if isinstance(expr, SQLSubquery):
                     inner = expr.query
                     if isinstance(inner, SQLSelect) and inner.from_clause:
                         return _is_cte_backed(inner.from_clause)
-                    if isinstance(inner, SQLUnion):
+                    if isinstance(inner, (SQLUnion, SQLIntersect, SQLExcept)):
                         return True
                 return False
 
@@ -1083,15 +1128,19 @@ class FunctionsMixin:
                             distinct=inner_query.distinct,
                         )
                         _new_cols = inner_query.columns
-                if inner_query.columns and not any(
-                    (
-                        isinstance(c, SQLAlias) and c.alias == "patient_id"
-                    ) or (
-                        isinstance(c, SQLIdentifier) and c.name == "patient_id"
-                    ) or (
-                        isinstance(c, SQLQualifiedIdentifier) and c.parts[-1] == "patient_id"
+                if (
+                    not _star_select
+                    and inner_query.columns
+                    and not any(
+                        (
+                            isinstance(c, SQLAlias) and c.alias == "patient_id"
+                        ) or (
+                            isinstance(c, SQLIdentifier) and c.name == "patient_id"
+                        ) or (
+                            isinstance(c, SQLQualifiedIdentifier) and c.parts[-1] == "patient_id"
+                        )
+                        for c in inner_query.columns
                     )
-                    for c in inner_query.columns
                 ):
                     # DuckDB flattens derived tables whose projection is a
                     # bare alias passthrough (SELECT O1.resource ...) — the
@@ -1131,8 +1180,51 @@ class FunctionsMixin:
             }:
                 agg_col = SQLCast(expression=col_ref, target_type="DOUBLE", try_cast=True)
 
-            aggregate_expr: SQLExpression = SQLFunctionCall(name=agg_func, args=[agg_col])
-            if agg_key == "list" and inner_query.distinct and not inner_query.order_by:
+            _list_order_by = None
+            if agg_key == "list" and inner_query.order_by:
+                # CR-009: DuckDB's parallel `list()` aggregate does NOT preserve
+                # its input subquery's ORDER BY at large row counts (>=150k rows
+                # on 32 threads). Carry every sort key onto the ordered
+                # `list(_val ORDER BY ...)` aggregate itself (comparing ASTs
+                # structurally — never calling `.to_sql()` mid-pipeline).
+                _val_col_node = inner_query.columns[0] if inner_query.columns else None
+                _val_col_expr = (
+                    _val_col_node.expr if isinstance(_val_col_node, SQLAlias) else _val_col_node
+                )
+                _extra_sort_cols = []
+                _carried_order = []
+                _can_carry_all = True
+                for _si, (_ob_expr, _ob_dir) in enumerate(inner_query.order_by):
+                    if _val_col_expr is not None and _ob_expr == _val_col_expr:
+                        _carried_order.append((col_ref, _ob_dir))
+                    elif not inner_query.distinct:
+                        _sk_name = f"__sk{_si}"
+                        _extra_sort_cols.append(SQLAlias(expr=_ob_expr, alias=_sk_name))
+                        _carried_order.append((SQLIdentifier(name=_sk_name), _ob_dir))
+                    else:
+                        _can_carry_all = False
+                        break
+                if _can_carry_all and _carried_order:
+                    _keep_inner_order = inner_query.order_by if inner_query.limit is not None else None
+                    inner_query = SQLSelect(
+                        columns=list(inner_query.columns or []) + _extra_sort_cols,
+                        from_clause=inner_query.from_clause,
+                        where=inner_query.where,
+                        joins=inner_query.joins,
+                        group_by=inner_query.group_by,
+                        having=inner_query.having,
+                        order_by=_keep_inner_order,
+                        limit=inner_query.limit,
+                        distinct=inner_query.distinct,
+                    )
+                    _list_order_by = _carried_order
+
+            aggregate_expr: SQLExpression = SQLFunctionCall(
+                name=agg_func,
+                args=[agg_col],
+                order_by=_list_order_by,
+            )
+            if agg_key == "list" and inner_query.distinct and not inner_query.order_by and not _list_order_by:
                 # A DISTINCT source select has no defined row order (de-duplication
                 # is hash-ordered), so the ORDER-SENSITIVE consumers built on this
                 # aggregate — First/Last/Tail/Take/Skip/the indexer — would answer
@@ -2204,6 +2296,202 @@ class FunctionsMixin:
         literal.result_type = bare.capitalize() if bare in ("date", "datetime", "time") else bare.capitalize()
         return literal
 
+    def _expand_user_function_ast(
+        self, node: Any, *, _depth: int = 0
+    ) -> Tuple[Optional[Any], Optional[str]]:
+        """Expand a library-defined function call (local or included) to its CQL body AST.
+
+        WP-59 Item 1 (was WP-58): a query-bodied function in an included library
+        (``Helper.SimpleObs()``, parsed as ``MethodInvocation(Identifier('Helper'), ...)``)
+        or a local library (``SimpleObs()``, ``FunctionRef``) called inside an aggregate,
+        ``First``/``Last``, ``Length``, ``Tail``, ``Skip``, ``Take``, ``Distinct``, or
+        ``SingletonFrom`` must expand BEFORE the consumer lowers its argument, inside the
+        owning library's scope, so the consumer's patient correlation and return-dedup
+        machinery sees the expanded ``Query`` / ``Retrieve`` / union AST directly.
+
+        Returns ``(expanded_ast, owner_library_alias)`` when expanded, else ``(None, None)``.
+        """
+        if _depth >= 8 or node is None:
+            return (None, None)
+        inliner = getattr(self.context, "function_inliner", None)
+        if inliner is None:
+            return (None, None)
+
+        func_name: Optional[str] = None
+        func_args: List[Any] = []
+        if isinstance(node, FunctionRef):
+            func_name = node.name
+            func_args = list(node.arguments or [])
+        elif (
+            isinstance(node, MethodInvocation)
+            and isinstance(node.source, Identifier)
+            and node.source.name in (getattr(self.context, "includes", None) or {})
+            and not identifier_binds_a_query_alias(self.context, node.source)
+            and not names_library_definition(self.context, node.source.name)
+        ):
+            func_name = f"{node.source.name}.{node.method}"
+            func_args = list(node.arguments or [])
+        else:
+            return (None, None)
+
+        # CR-011: when expanding a chained unqualified call inside an included
+        # library (e.g. `Helper.A()` -> `B()`), resolve against that included
+        # library's own functions first so a same-named function in the calling
+        # library cannot shadow `Helper.B()`.
+        _active_lib = getattr(self.context, "_current_inlining_library", None)
+        if (
+            _active_lib
+            and "." not in func_name
+            and _active_lib in (getattr(self.context, "includes", None) or {})
+        ):
+            _active_lib_funcs = getattr(self.context.includes[_active_lib], "functions", None) or {}
+            if func_name in _active_lib_funcs:
+                func_name = f"{_active_lib}.{func_name}"
+
+        # Do not bypass a promoted function CTE lookup when one is already active
+        # for this call shape.
+        if func_args and isinstance(func_args[0], Identifier):
+            if self._try_promoted_function_lookup(func_name, func_args[0]) is not None:
+                return (None, None)
+
+        resolved = choose_call_overload(self.context, func_name, func_args)
+        expanded = inliner.expand_function(
+            func_name,
+            None,
+            func_args,
+            overload=(
+                inliner.function_def_for(resolved.function, resolved.library_name)
+                if resolved is not None
+                else None
+            ),
+        )
+        if expanded is None:
+            return (None, None)
+
+        if resolved is not None and resolved.library_name:
+            owner_lib = resolved.library_name
+        elif "." in func_name:
+            owner_lib = func_name.split(".", 1)[0]
+        else:
+            owner_lib = self._library_of_function(func_name)
+
+        # Follow chained wrapper functions (e.g. Helper.A() -> Helper.B() -> Query).
+        if isinstance(expanded, (FunctionRef, MethodInvocation)):
+            with self.context.inlined_library(owner_lib):
+                deeper, deeper_lib = self._expand_user_function_ast(
+                    expanded, _depth=_depth + 1
+                )
+            if deeper is not None:
+                return (deeper, deeper_lib if deeper_lib is not None else owner_lib)
+        return (expanded, owner_lib)
+
+    def _stored_list_define_ref(self, node: Any) -> Optional[Tuple[str, Any]]:
+        """Return ``(define_name, DefinitionMeta)`` if *node* references a stored-list
+        define (local ``Identifier`` or included ``Library."Define"``), else ``None``."""
+        if isinstance(node, Identifier) and not identifier_binds_a_query_alias(self.context, node):
+            meta = self.context.definition_meta.get(node.name)
+            if meta is not None and getattr(meta, "stores_list_value", False) and not meta.has_resource:
+                return (node.name, meta)
+        elif is_included_library_property(node, self.context):
+            prefixed = f"{node.source.name}.{node.path}"
+            meta = self.context.definition_meta.get(prefixed)
+            if meta is not None and getattr(meta, "stores_list_value", False) and not meta.has_resource:
+                return (prefixed, meta)
+        return None
+
+    def _included_define_cql_ast(self, node: Any) -> Optional[Any]:
+        """The authored CQL AST of an included library's define (``Helper."X"``).
+
+        ``LibraryInfo.definitions`` holds the translated SQL, not the CQL; the CQL
+        body is read from the library's parsed statements (CR-010).
+        """
+        if not is_included_library_property(node, self.context):
+            return None
+        prefixed = f"{node.source.name}.{node.path}"
+        ast_def = getattr(self.context, "_definition_cql_asts", {}).get(prefixed)
+        if ast_def is not None:
+            return ast_def
+        lib_info = (getattr(self.context, "includes", None) or {}).get(node.source.name)
+        for statement in getattr(lib_info, "library_ast", None).statements if lib_info is not None else ():
+            if getattr(statement, "name", None) == node.path and getattr(statement, "expression", None) is not None:
+                return statement.expression
+        return None
+
+    def _translate_stored_list_define_aggregate(
+        self, name: str, arg: Any, def_name: str, meta: Any
+    ) -> Optional[SQLExpression]:
+        """Translate an aggregate over a stored-list define (local or included).
+
+        Shared choke point for local ``Identifier`` and included ``Library."Define"``
+        stored-list defines (CR-010): handles expand/collapse JSON-array-string defines,
+        unit-aware Quantity lists (FHIR4-108), non-null Count, FHIR4-114 typed numeric
+        dispatch (exact Decimal / Integer overflow-to-null), and statistical aggregates.
+        """
+        cql_type = str(getattr(meta, "cql_type", "") or "")
+        source_sql = self.translate(arg, usage=ExprUsage.SCALAR)
+        # Iteration 7 QA-011 / CR-010: expand/collapse stored-list defines
+        # hold a JSON array STRING in the CTE value column (the UDF output
+        # shape). Look up the authored AST in both local and included libraries.
+        _def_ast_json = getattr(self.context, "_definition_cql_asts", {}).get(def_name)
+        if _def_ast_json is None and is_included_library_property(arg, self.context):
+            _def_ast_json = self._included_define_cql_ast(arg)
+        if (
+            isinstance(_def_ast_json, FunctionRef)
+            and (_def_ast_json.name or "").lower() in ("expand", "collapse")
+        ):
+            if name.lower() == "count":
+                return SQLFunctionCall(name="json_array_length", args=[source_sql])
+            source_sql = SQLFunctionCall(
+                name="from_json",
+                args=[source_sql, SQLLiteral(value='["VARCHAR"]')],
+            )
+        # FHIR4-108: a Quantity list is summed and compared UNIT-aware.
+        if _list_element_is_quantity(cql_type):
+            _quantity = self._translate_list_aggregate_dispatch(
+                name, source_sql, {"Quantity"},
+            )
+            if _quantity is not None:
+                return _quantity
+        if name.lower() == "count":
+            filtered = SQLFunctionCall(
+                name="list_filter",
+                args=[source_sql, SQLLambda(param="_v", body=SQLUnaryOp(
+                    operator="IS NOT NULL",
+                    operand=SQLIdentifier(name="_v"),
+                    prefix=False,
+                ))],
+            )
+            return self._count_non_null(filtered)
+        # FHIR4-114: typed dispatcher runs BEFORE generic list_* fallbacks so
+        # Sum/Avg preserve exact Decimal arithmetic and Integer/Long overflow-to-null.
+        _stored_elems = None
+        try:
+            _stored_elems = self._static_list_element_types(arg)
+        except Exception:  # noqa: BLE001 - conservative inference
+            _stored_elems = None
+        _concrete_elems = {
+            t for t in (_stored_elems or set())
+            if t not in (None, "Null", "Any")
+        }
+        if _concrete_elems:
+            source_sql = self._numeric_element_list(source_sql, _concrete_elems)
+            _typed = self._translate_list_aggregate_dispatch(
+                name, source_sql, _stored_elems,
+            )
+            if _typed is not None:
+                return _typed
+        _def_list_func = {
+            "min": "list_min",
+            "max": "list_max",
+            "sum": "list_sum",
+            "avg": "list_avg",
+        }.get(name.lower())
+        if _def_list_func is not None:
+            return SQLFunctionCall(name=_def_list_func, args=[source_sql])
+        return self._translate_list_aggregate_dispatch(
+            name, source_sql, _stored_elems,
+        )
+
     def _translate_function_ref(self, func: FunctionRef, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL function call to SQL via the function registry."""
         from ...translator.function_registry import (
@@ -2251,9 +2539,31 @@ class FunctionsMixin:
             self._validate_static_arithmetic_operands(func, bare_lower)
 
         # Special handling for First/Last with Query args — must check BEFORE
-        # translating args so we can use window functions for deterministic ordering
-        if name.lower() in ("first", "last") and func.arguments:
+        # translating args so we can use window functions for deterministic ordering.
+        # WP-59 Item 4: a multi-argument call `first(xs, n)` / `last(xs, n)` is a
+        # library-defined function when declared (expand it before built-in dispatch
+        # or function_registry can shadow it); otherwise invalid arity.
+        if name.lower() in ("first", "last") and len(func.arguments) > 1:
+            _exp_lib_fl, _exp_lib_fl_owner = self._expand_user_function_ast(func)
+            if _exp_lib_fl is not None:
+                with self.context.inlined_library(_exp_lib_fl_owner):
+                    return self.translate(_exp_lib_fl, boolean_context=boolean_context)
+            raise TranslationError(
+                f"'{name}' takes a single List<T> argument (got {len(func.arguments)})."
+            )
+
+        if name.lower() in ("first", "last") and len(func.arguments) == 1:
             arg = func.arguments[0]
+            # WP-59 Item 1: expand library-defined query/retrieve-bodied functions
+            # (`First(Helper.SimpleObs())`, `First(SimpleObs())`) inside the owning
+            # library's scope so window ordering and patient correlation apply.
+            _exp_fl, _exp_fl_lib = self._expand_user_function_ast(arg)
+            if _exp_fl is not None:
+                with self.context.inlined_library(_exp_fl_lib):
+                    return self._translate_function_ref(
+                        FunctionRef(name=name, arguments=[_exp_fl]),
+                        boolean_context=boolean_context,
+                    )
             # Bare retrieves (e.g. First([Observation])) resolve to a Retrieve
             # CTE placeholder; LIST_EXTRACT on the placeholder references the
             # CTE as a column without a FROM clause. Build a correlated
@@ -2288,16 +2598,30 @@ class FunctionsMixin:
                 direction = "ASC" if name.lower() == "first" else "DESC"
                 return self._translate_first_last_with_window(arg, direction=direction)
             # Definition references (e.g. First(ObsList) with `define
-            # ObsList: [Observation]`) resolve through _translate_identifier,
-            # whose SCALAR usage yields a LIMIT-1 single-row subquery that
-            # LIST_EXTRACT would reduce to NULL. Resource-backed (RESOURCE_
-            # ROWS) definitions need the same correlated list subquery the
-            # bare-retrieve path builds (CQL 1.5 Appendix B First/Last).
+            # ObsList: [Observation]`, or included `First(Helper."Encs")`) resolve
+            # through _translate_identifier/_translate_property, whose SCALAR usage
+            # yields a LIMIT-1 single-row subquery that LIST_EXTRACT would reduce
+            # to NULL. Resource-backed (RESOURCE_ROWS) definitions need the same
+            # correlated list subquery the bare-retrieve path builds.
             if isinstance(arg, Identifier):
                 cte_name = self._definition_resource_cte_name(arg.name)
                 if cte_name is not None:
                     return self._translate_first_last_over_cte(
                         cte_name, first=name.lower() == "first", define_name=arg.name
+                    )
+            if is_included_library_property(arg, self.context):
+                _inc_arg = func.arguments[0]
+                prefixed_name = f"{_inc_arg.source.name}.{_inc_arg.path}"
+                _inc_meta = self.context.definition_meta.get(prefixed_name)
+                if (
+                    _inc_meta is not None
+                    and getattr(_inc_meta, "has_resource", False)
+                    and getattr(_inc_meta, "shape", None) is RowShape.RESOURCE_ROWS
+                ):
+                    return self._translate_first_last_over_cte(
+                        cte_name=prefixed_name,
+                        first=name.lower() == "first",
+                        define_name=prefixed_name,
                     )
 
         # CQL Message (§22.15): intercept before generic arg translation so
@@ -2403,16 +2727,8 @@ class FunctionsMixin:
             # inlining a dynamic-list define loses the per-patient stored
             # list and the operator sees a scalar subquery instead
             # (Tail -> [], Length -> 1, Take -> nested list).
-            _alias_meta = (
-                self.context.definition_meta.get(arg_nodes[0].name)
-                if isinstance(arg_nodes[0], Identifier)
-                else None
-            )
-            if not (
-                _alias_meta is not None
-                and not _alias_meta.has_resource
-                and getattr(_alias_meta, "stores_list_value", False)
-            ):
+            _alias_stored = self._stored_list_define_ref(arg_nodes[0])
+            if _alias_stored is None:
                 source_node = self._definition_ast_for_identifier(arg_nodes[0])
                 if source_node is not None and self._is_list_typed_ast(source_node):
                     arg_nodes[0] = source_node
@@ -2499,42 +2815,19 @@ class FunctionsMixin:
             _full_list = self._list_operator_full_list_source(arg_nodes[0])
             if _full_list is not None:
                 args = [_full_list]
-            # CQL-19 SKEPTIC QA-002: a stored-list define reference already
-            # translates (SCALAR) to the whole element list held in its CTE
-            # value column — do NOT rows-coerce it (LIST(value) nests the
-            # list and breaks Length/Tail/Skip/Take/SingletonFrom).
-            elif (
-                isinstance(arg_nodes[0], Identifier)
-                and (
-                    self.context.definition_meta.get(arg_nodes[0].name)
-                    is not None
-                    and not self.context.definition_meta[arg_nodes[0].name].has_resource
-                    and getattr(
-                        self.context.definition_meta[arg_nodes[0].name],
-                        "stores_list_value",
-                        False,
-                    )
-                )
-            ):
+            # CQL-19 SKEPTIC QA-002 / WP-59 Item 2b: a stored-list define reference
+            # (local or included) already translates (SCALAR) to the whole element
+            # list held in its CTE value column — do NOT rows-coerce it.
+            elif self._stored_list_define_ref(arg_nodes[0]) is not None:
                 args = [self.translate(arg_nodes[0], usage=ExprUsage.SCALAR)]
             else:
                 args = [_coerce_query_rows_to_list(self.translate(arg_nodes[0], usage=ExprUsage.LIST))]
             args.extend(self.translate(arg, usage=ExprUsage.SCALAR) for arg in arg_nodes[1:])
         elif bare_lower in {"first", "last", "length", "tail", "skip", "take", "head", "singletonfrom", "slice"} and arg_nodes and self._is_list_typed_ast(arg_nodes[0]):
-            # CQL-19 SKEPTIC QA-002: a stored-list define reference already
-            # translates (SCALAR) to the whole element list held in its CTE
-            # value column — do NOT rows-coerce it (LIST(value) nests the
-            # list and breaks Length/Tail/Skip/Take/SingletonFrom).
-            _src_meta = (
-                self.context.definition_meta.get(arg_nodes[0].name)
-                if isinstance(arg_nodes[0], Identifier)
-                else None
-            )
-            if (
-                _src_meta is not None
-                and not _src_meta.has_resource
-                and getattr(_src_meta, "stores_list_value", False)
-            ):
+            # CQL-19 SKEPTIC QA-002 / WP-59 Item 2b: a stored-list define reference
+            # (local or included) already translates (SCALAR) to the whole element
+            # list held in its CTE value column — do NOT rows-coerce it.
+            if self._stored_list_define_ref(arg_nodes[0]) is not None:
                 args = [self.translate(arg_nodes[0], usage=ExprUsage.SCALAR)]
             else:
                 args = [_coerce_query_rows_to_list(self.translate(arg_nodes[0], usage=ExprUsage.LIST))]
@@ -3301,6 +3594,33 @@ class FunctionsMixin:
         parameter_list = self._parameter_list_reference_ast(arg)
         if parameter_list is not None:
             arg = parameter_list
+
+        # WP-59 Item 1 (was WP-58): expand library-defined functions (local
+        # FunctionRef AND included-library MethodInvocation such as
+        # `Helper.SimpleObs()`) inside their owning library's scope BEFORE
+        # aggregate dispatch so query/retrieve/union bodies flow through the
+        # patient-correlated and return-dedup aggregate lowerings instead of
+        # falling through to uncorrelated `SELECT COUNT(*) FROM "Observation"`.
+        if isinstance(arg, DistinctExpression):
+            _exp_distinct, _exp_distinct_lib = self._expand_user_function_ast(arg.source)
+            if _exp_distinct is not None:
+                with self.context.inlined_library(_exp_distinct_lib):
+                    return self._translate_aggregate_pre(
+                        FunctionRef(
+                            name=func.name,
+                            arguments=[DistinctExpression(source=_exp_distinct)],
+                        ),
+                        translator,
+                    )
+        else:
+            _exp_arg, _exp_arg_lib = self._expand_user_function_ast(arg)
+            if _exp_arg is not None:
+                with self.context.inlined_library(_exp_arg_lib):
+                    return self._translate_aggregate_pre(
+                        FunctionRef(name=func.name, arguments=[_exp_arg]),
+                        translator,
+                    )
+
         self._validate_static_aggregate_argument(name, arg)
 
         if name.lower() == "geometricmean":
@@ -3452,102 +3772,11 @@ class FunctionsMixin:
                 and getattr(meta, "stores_list_value", False)
                 and not meta.has_resource
             ):
-                source_sql = self.translate(arg, usage=ExprUsage.SCALAR)
-                # Iteration 7 QA-011: expand/collapse stored-list defines
-                # hold a JSON array STRING in the CTE value column (the UDF
-                # output shape). list_* consumers need the parsed list; for
-                # Count, json_array_length directly counts elements.
-                _def_ast_json = getattr(self.context, "_definition_cql_asts", {}).get(
-                    arg.name
+                _stored_res = self._translate_stored_list_define_aggregate(
+                    name, arg, arg.name, meta
                 )
-                if (
-                    isinstance(_def_ast_json, FunctionRef)
-                    and (_def_ast_json.name or "").lower() in ("expand", "collapse")
-                ):
-                    if name.lower() == "count":
-                        return SQLFunctionCall(
-                            name="json_array_length", args=[source_sql]
-                        )
-                    source_sql = SQLFunctionCall(
-                        name="from_json",
-                        args=[source_sql, SQLLiteral(value='["VARCHAR"]')],
-                    )
-                # FHIR4-108: a Quantity list is summed and compared UNIT-aware.
-                # The stored value column is a VARCHAR[] of Quantity JSON text,
-                # so the plain list_* aggregates below would order that text as
-                # text — and a stored Quantity list used to leave this branch by
-                # its element type, which dropped the aggregate onto a SQL row
-                # aggregate over the scalar subquery (BinderException GROUP BY).
-                if _list_element_is_quantity(cql_type):
-                    _quantity = self._translate_list_aggregate_dispatch(
-                        name, source_sql, {"Quantity"},
-                    )
-                    if _quantity is not None:
-                        return _quantity
-                if name.lower() == "count":
-                    filtered = SQLFunctionCall(
-                        name="list_filter",
-                        args=[source_sql, SQLLambda(param="_v", body=SQLUnaryOp(
-                            operator="IS NOT NULL",
-                            operand=SQLIdentifier(name="_v"),
-                            prefix=False,
-                        ))],
-                    )
-                    return self._count_non_null(filtered)
-                # FHIR4-114: the typed dispatcher runs BEFORE the generic
-                # ``list_*`` fallbacks below. Those fallbacks hand the list to
-                # DuckDB's ``list_sum``/``list_avg``, whose normalization casts
-                # every element to DOUBLE — so an aggregate over a stored list
-                # DEFINE answered a DOUBLE while the same aggregate over the
-                # literal spelling answered the CQL result type
-                # (`Sum(List<Integer>) Integer`, Appendix B), and CQL's Integer
-                # overflow-to-null rule stopped applying entirely
-                # (`Sum({2147483647, 1})` was null, `Sum("L")` over the same
-                # elements was 2147483648.0). The define's metadata already
-                # carries the element type; the dispatcher is what restores the
-                # result width, exactly as it does for the literal spelling.
-                # Unknown/dynamic element types keep the previous lowering.
-                _stored_elems = None
-                try:
-                    _stored_elems = self._static_list_element_types(arg)
-                except Exception:  # noqa: BLE001 - conservative inference
-                    _stored_elems = None
-                _concrete_elems = {
-                    t for t in (_stored_elems or set())
-                    if t not in (None, "Null", "Any")
-                }
-                if _concrete_elems:
-                    # The element type is a CQL DECLARATION; the value column's
-                    # physical type is whatever the define's body produced. A
-                    # duration/age list is `List<Integer>` yet transports VARCHAR
-                    # text (`months between …`), and DuckDB has no `sum(VARCHAR)`.
-                    # `_numeric_element_list` casts at the list boundary so the
-                    # exact aggregate binds and compares numerically; TRY_CAST
-                    # keeps an unrepresentable element (an uncertainty interval)
-                    # out of the aggregate instead of failing the query.
-                    source_sql = self._numeric_element_list(source_sql, _concrete_elems)
-                    _typed = self._translate_list_aggregate_dispatch(
-                        name, source_sql, _stored_elems,
-                    )
-                    if _typed is not None:
-                        return _typed
-                _def_list_func = {
-                    "min": "list_min",
-                    "max": "list_max",
-                    "sum": "list_sum",
-                    "avg": "list_avg",
-                }.get(name.lower())
-                if _def_list_func is not None:
-                    return SQLFunctionCall(name=_def_list_func, args=[source_sql])
-                # CQL-20 SKEPTIC: stored-list defines also honor the
-                # statistical family (Median/Mode/StdDev/Variance/
-                # Population*/Product/GeometricMean-style semantics) through
-                # the list dispatcher; None falls through to legacy paths.
-                _dispatched = self._translate_list_aggregate_dispatch(
-                    name, source_sql, _stored_elems,
-                )
-                if _dispatched is not None:
-                    return _dispatched
+                if _stored_res is not None:
+                    return _stored_res
             # CQL-20 SKEPTIC QA-001/QA-002: element-rows (PATIENT_MULTI_VALUE)
             # defines — one CTE row per list element. Scalar-subquery
             # consumption sees only the FIRST row (Min({120,80}mg) returned
@@ -3698,6 +3927,20 @@ class FunctionsMixin:
                 if _singleton is not None:
                     return _singleton
 
+        # WP-59 Item 2b / CR-010: stored-list defines in INCLUDED libraries
+        # (`Count(Helper."Names")`, `Count(Helper."Collapsed")`, `Sum(Helper."Decimals")`)
+        # share the exact same stored-list aggregate lowering as local defines —
+        # including expand/collapse JSON unwrapping and FHIR4-114 typed numeric dispatch.
+        if is_included_library_property(arg, self.context):
+            _inc_stored = self._stored_list_define_ref(arg)
+            if _inc_stored is not None:
+                _inc_name, _inc_meta = _inc_stored
+                _stored_res = self._translate_stored_list_define_aggregate(
+                    name, arg, _inc_name, _inc_meta
+                )
+                if _stored_res is not None:
+                    return _stored_res
+
         # Retrieve sources (e.g. Count([Encounter])) need a correlated subquery
         # because the Retrieve translates to a RetrievePlaceholder that Phase 3
         # resolves to a CTE reference.  _wrap_list_aggregate cannot handle
@@ -3753,7 +3996,11 @@ class FunctionsMixin:
         def _resolve_union_leaf(node):
             if isinstance(node, _UnionRetrieve):
                 return node
-            if isinstance(node, BinaryExpression) and (getattr(node, "operator", "") or "").strip().lower() in {"union", "|"}:
+            if (
+                isinstance(node, BinaryExpression)
+                and (getattr(node, "operator", "") or "").strip().lower()
+                in {"union", "|", "intersect", "except"}
+            ):
                 left = _resolve_union_leaf(node.left)
                 right = _resolve_union_leaf(node.right)
                 if left is None or right is None:
@@ -3782,18 +4029,32 @@ class FunctionsMixin:
                     # CMS137 `Min("First(...) Dates" union "First(...) Dates")`
                     # where the defines are scalar but union-able.
                     return node
+            if is_included_library_property(node, self.context):
+                prefixed = f"{node.source.name}.{node.path}"
+                if prefixed in self.context.definition_meta:
+                    return node
+            if (
+                isinstance(node, _UnionQuery)
+                and getattr(node, "return_clause", None) is None
+                and getattr(node, "aggregate", None) is None
+                and self._iterates_resource_rows(node)
+            ):
+                # CR-012: filtered resource-row query leaf inside a set operation
+                # (`Count("A" union ([Observation] O where O.status = 'final'))`).
+                return node
             return None
 
 
         if (
             agg_func == "COUNT"
             and isinstance(arg, BinaryExpression)
-            and (getattr(arg, "operator", "") or "").strip().lower() in {"union", "|"}
+            and (getattr(arg, "operator", "") or "").strip().lower()
+            in {"union", "|", "intersect", "except"}
         ):
             resolved = _resolve_union_leaf(arg)
             if resolved is not None:
                 union_sql = self.translate(resolved, usage=ExprUsage.LIST)
-                if isinstance(union_sql, SQLUnion):
+                if isinstance(union_sql, (SQLUnion, SQLIntersect, SQLExcept)):
                     # Correlate to the PATIENT context: this aggregate can be
                     # a with-clause SOURCE (`with (Count(...) ...) X`) where
                     # resource_alias points at the alias being defined —
@@ -3964,15 +4225,10 @@ class FunctionsMixin:
                 _leaf_row_scoped = isinstance(
                     _leaf_from_expr, (SQLIdentifier, SQLQualifiedIdentifier)
                 ) or isinstance(_leaf_from_expr, RetrievePlaceholder) or (
-                    # QA-D3H-003: a parenthesized UNION as the FROM source
-                    # (`((SELECT patient_id, resource FROM ...) UNION ...)
-                    # AS VE`) is row-scoped too — its branches project
-                    # patient_id. Excluding it skipped the per-leaf patient
-                    # correlation and made every patient count every row
-                    # (QI-Core CMS149 IPP over-inclusion; the same leak
-                    # class this correlation exists to prevent on
-                    # CMS74/CMS149/CMS506).
-                    isinstance(_leaf_from_expr, SQLUnion)
+                    # QA-D3H-003 / WP-59 Item 2: a parenthesized set operation
+                    # (`((SELECT patient_id, resource FROM ...) UNION|INTERSECT|EXCEPT ...)
+                    # AS VE`) is row-scoped too — its branches project patient_id.
+                    isinstance(_leaf_from_expr, (SQLUnion, SQLIntersect, SQLExcept))
                 ) or (
                     isinstance(_leaf_from_expr, (SQLSubquery, SQLSelect))
                     and (
@@ -4656,12 +4912,19 @@ class FunctionsMixin:
 
     def _definition_resource_cte_name(self, name: str) -> Optional[str]:
         """CTE name when *name* references a resource-backed (RESOURCE_ROWS)
-        named definition (e.g. ``define ObsList: [Observation]``)."""
+        named definition (e.g. ``define ObsList: [Observation]`` or included
+        ``Helper."Encs"``)."""
         symbol = self.context.lookup_symbol(name)
-        if symbol is None or getattr(symbol, "symbol_type", None) != "definition":
-            # Promoted / sibling definitions may not be in the active symbol
-            # table; definition_meta is the authoritative registry.
-            if name not in getattr(self.context, "promoted_definitions", {}):
+        if symbol is not None and getattr(symbol, "symbol_type", None) != "definition":
+            return None
+        if symbol is None:
+            # Promoted / sibling / included definitions (e.g. `"Helper.Encs"`,
+            # CR-003) live in `definition_meta` rather than the active lexical
+            # symbol scope.
+            if (
+                name not in getattr(self.context, "promoted_definitions", {})
+                and name not in self.context.definition_meta
+            ):
                 return None
         meta = self.context.definition_meta.get(name)
         if meta is None or not getattr(meta, "has_resource", False):
@@ -5553,7 +5816,7 @@ class FunctionsMixin:
         if not func.arguments:
             return None
         arg = func.arguments[0]
-        if not isinstance(arg, Identifier):
+        if not isinstance(arg, Identifier) and not is_included_library_property(arg, self.context):
             return None
         # FHIR4-70: a multi-row ELEMENT-ROWS define (`define Ids: ([Condition]
         # C return C.id) X`, RowShape.PATIENT_MULTI_VALUE) is the mirror case
@@ -5571,18 +5834,15 @@ class FunctionsMixin:
             return SQLFunctionCall(
                 name="LIST_EXTRACT", args=[_multi_row, SQLLiteral(value=idx)]
             )
-        meta = self.context.definition_meta.get(arg.name)
-        if not (
-            meta is not None
-            and not meta.has_resource
-            and getattr(meta, "stores_list_value", False)
-        ):
+        stored_ref = self._stored_list_define_ref(arg)
+        if stored_ref is None:
             return None
+        def_name, _meta = stored_ref
         src = self.translate(arg, usage=ExprUsage.SCALAR)
         # Iteration 7 QA-011: expand/collapse stored-list defines hold a
         # JSON array STRING in the CTE value column — LIST_EXTRACT would
         # character-slice the JSON text. Parse to a list first.
-        _def_ast = getattr(self.context, "_definition_cql_asts", {}).get(arg.name)
+        _def_ast = getattr(self.context, "_definition_cql_asts", {}).get(def_name)
         if (
             isinstance(_def_ast, FunctionRef)
             and (_def_ast.name or "").lower() in ("expand", "collapse")
@@ -6433,6 +6693,12 @@ class FunctionsMixin:
         has_aggregate = False
         for col in select.columns:
             expr = col.expr if isinstance(col, SQLAlias) else col
+            if (
+                isinstance(expr, SQLFunctionCall)
+                and expr.name.upper() == "COALESCE"
+                and expr.args
+            ):
+                expr = expr.args[0]
             if isinstance(expr, SQLFunctionCall) and expr.name.lower() in _AGGREGATE_NAMES:
                 has_aggregate = True
                 break

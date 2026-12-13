@@ -332,7 +332,9 @@ def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
       ``Extension.url``.
     """
     from ...parser.ast_nodes import BinaryExpression as _TailBinary
+    from ...parser.ast_nodes import FunctionRef as _TailFunctionRef
     from ...parser.ast_nodes import Identifier as _TailIdentifier
+    from ...parser.ast_nodes import MethodInvocation as _TailMethodInvocation
     from ...parser.ast_nodes import Property as _TailProperty
     from ...parser.ast_nodes import Query as _TailQuery
     from ...parser.ast_nodes import QuerySource as _TailQuerySource
@@ -379,6 +381,26 @@ def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
                     return node
                 node = body
                 continue
+            if isinstance(node, _TailMethodInvocation) and isinstance(node.source, _TailIdentifier):
+                includes = getattr(context, "includes", None) or {}
+                lib_info = includes.get(node.source.name)
+                if (
+                    lib_info is not None
+                    and not identifier_binds_a_query_alias(context, node.source)
+                    and not names_library_definition(context, node.source.name)
+                ):
+                    lib_func = (getattr(lib_info, "functions", None) or {}).get(node.method)
+                    fn_body = getattr(lib_func, "expression", None) if lib_func is not None else None
+                    if fn_body is not None and fn_body is not node:
+                        node = fn_body
+                        continue
+            if isinstance(node, _TailFunctionRef) and "." not in (node.name or ""):
+                get_fn = getattr(context, "get_function", None)
+                fn_info = get_fn(node.name) if callable(get_fn) else None
+                fn_body = getattr(fn_info, "expression", None) if fn_info is not None else None
+                if fn_body is not None and fn_body is not node:
+                    node = fn_body
+                    continue
             if isinstance(node, _TailQuery):
                 if getattr(node, "aggregate", None) is not None:
                     return None
@@ -512,59 +534,158 @@ def _promote_fhirpath_text_list(node):
 _SET_OPERATOR_SPELLINGS = frozenset({"union", "|", "intersect", "except"})
 
 
-def _is_list_valued_operand(operand: Any, definition_meta: Any, _depth: int = 0) -> bool:
-    """True when ``operand`` of a set operation is an element LIST in CQL.
+def _unwrap_non_strict_list_cast(node: Any) -> Any:
+    """Unwrap non-strict ``X as List<T>`` casts (PR63-REV-007 / WP-59)."""
+    from ...parser.ast_nodes import (
+        BinaryExpression as _BinOp,
+        ListTypeSpecifier as _ListTypeSpec,
+    )
 
-    A list literal, ``null``, a nested element-list set operation, or a reference to a
-    definition that stores a list value and holds no resource (``DefinitionMeta``).
+    seen: set[int] = set()
+    while (
+        isinstance(node, _BinOp)
+        and id(node) not in seen
+        and str(getattr(node, "operator", "")).lower() == "as"
+        and not getattr(node, "strict", False)
+        and isinstance(getattr(node, "right", None), _ListTypeSpec)
+    ):
+        seen.add(id(node))
+        node = node.left
+    return node
+
+
+def is_included_library_property(prop: Any, context: Any) -> bool:
+    """True when ``prop`` is ``IncludeAlias."DefineName"`` — and NOT a
+    navigation off a same-named query alias or local library definition
+    (PR63-REV-006 / WP-59)."""
+    from ...parser.ast_nodes import Identifier as _Ident, Property as _Prop
+
+    if context is None or not isinstance(prop, _Prop) or not isinstance(prop.source, _Ident):
+        return False
+    includes = getattr(context, "includes", None) or {}
+    name = prop.source.name
+    if name not in includes:
+        return False
+    if identifier_binds_a_query_alias(context, prop.source):
+        return False
+    if names_library_definition(context, name):
+        return False
+    return True
+
+
+def _definition_stores_list_elements(meta: Any) -> bool:
+    """True when a DefinitionMeta stores an element list (not CTE rows)."""
+    return bool(
+        meta is not None
+        and getattr(meta, "stores_list_value", False)
+        and not getattr(meta, "has_resource", False)
+    )
+
+
+def source_iterates_resource_rows(
+    source_ast: Any,
+    context: Any = None,
+    *,
+    definition_meta: Any = None,
+) -> bool:
+    """Single source-kind rule (PR63-REV-004 / WP-59): whether a query source
+    iterates table ROWS (``True``) or JSON/scalar ELEMENTS (``False``).
+
+    True for a retrieve, for a define reference that holds rows (resource rows
+    or multi-row/scalar value CTEs such as CMS137 date defines), for an included
+    library's row-shaped define reference (CMS108 ``VTE."Encounter..."``), and
+    for any set operation with at least one row-shaped operand
+    (``[Observation] union [Observation]`` or mixed ``"A" union [Observation]``).
+
+    False for a list literal, ``null``, a list-typed parameter, a FHIR property
+    navigation (``Patient.name``), a define (local or included) whose
+    ``DefinitionMeta`` stores a list value without a resource column
+    (``define "A": distinct [Observation]``, ``Helper."Names"``), and any set
+    operation whose every operand is such an element source. Non-strict
+    ``as List<T>`` casts unwrap to their underlying source (PR63-REV-007).
+    Anything unrecognised counts conservatively as rows.
     """
     from ...parser.ast_nodes import (
         BinaryExpression as _BinOp,
         Identifier as _Identifier,
         ListExpression as _ListExpr,
         Literal as _Literal,
+        Property as _Property,
+        QuerySource as _QuerySource,
+        Retrieve as _Retrieve,
     )
 
-    if isinstance(operand, _ListExpr):
+    if definition_meta is None and context is not None:
+        definition_meta = getattr(context, "definition_meta", None)
+    meta_map = definition_meta or {}
+
+    stack = [source_ast]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if isinstance(node, _QuerySource):
+            node = node.expression
+        node = _unwrap_non_strict_list_cast(node)
+        if node is None:
+            return True
+        node_id = id(node)
+        if node_id in seen:
+            continue
+        seen.add(node_id)
+
+        if isinstance(node, _Retrieve):
+            return True
+        if isinstance(node, _ListExpr):
+            continue
+        if isinstance(node, _Literal) and node.value is None:
+            continue
+        if isinstance(node, _Identifier):
+            is_list_param = getattr(context, "is_list_typed_parameter", None)
+            if callable(is_list_param) and is_list_param(node.name):
+                continue
+            if _definition_stores_list_elements(meta_map.get(node.name)):
+                continue
+            return True
+        if isinstance(node, _Property):
+            if is_included_library_property(node, context):
+                prefixed = f"{node.source.name}.{node.path}"
+                if _definition_stores_list_elements(meta_map.get(prefixed)):
+                    continue
+                return True
+            continue
+        if isinstance(node, _BinOp):
+            if str(getattr(node, "operator", "")).lower() in _SET_OPERATOR_SPELLINGS:
+                stack.append(node.right)
+                stack.append(node.left)
+                continue
+            return True
         return True
-    if isinstance(operand, _Literal) and operand.value is None:
-        return True
-    if isinstance(operand, _BinOp) and _depth < 8:
-        if str(getattr(operand, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
-            return False
-        return all(
-            _is_list_valued_operand(side, definition_meta, _depth + 1)
-            for side in (getattr(operand, "left", None), getattr(operand, "right", None))
-        )
-    if isinstance(operand, _Identifier):
-        meta = (definition_meta or {}).get(operand.name)
-        return bool(
-            meta is not None
-            and getattr(meta, "stores_list_value", False)
-            and not getattr(meta, "has_resource", False)
-        )
     return False
 
 
-def is_element_list_set_operation(source_ast: Any, definition_meta: Any = None) -> bool:
+def is_element_list_set_operation(
+    source_ast: Any,
+    definition_meta: Any = None,
+    *,
+    context: Any = None,
+) -> bool:
     """True when a set operation iterates ELEMENTS because every operand is a list VALUE
-    (``{1, 2} union {2, 3}``, ``"Givens" union "Prefixes"``).
+    (``{1, 2} union {2, 3}``, ``"Givens" union "Prefixes"``,
+    ``Patient.name union Patient.name``).
 
-    The one source-kind rule for this shape (WP-42 / WP-45): the query lowering's source hook,
-    the alias resolution and the union lowering all ask this, instead of each recognising a
-    different SQL spelling of the same list. A set operation over RETRIEVES or resource
-    defines is a row-level operation and answers False here. ``definition_meta`` is the
-    translator's ``{name: DefinitionMeta}`` mapping (None when no definition is referenced).
+    The single source-kind rule (WP-42 / WP-45 / PR63-REV-004 / WP-59): delegates
+    directly to :func:`source_iterates_resource_rows` so the query source hook,
+    alias resolution, property navigation, and union lowering all agree.
     """
     from ...parser.ast_nodes import BinaryExpression as _BinOp
 
-    if not isinstance(source_ast, _BinOp):
+    unwrapped = _unwrap_non_strict_list_cast(source_ast)
+    if not isinstance(unwrapped, _BinOp):
         return False
-    if str(getattr(source_ast, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
+    if str(getattr(unwrapped, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
         return False
-    return all(
-        _is_list_valued_operand(side, definition_meta)
-        for side in (getattr(source_ast, "left", None), getattr(source_ast, "right", None))
+    return not source_iterates_resource_rows(
+        unwrapped, context, definition_meta=definition_meta
     )
 
 
@@ -618,9 +739,10 @@ def alias_is_bound_to_elements(context: Any, name: str) -> bool:
 
     if not name or not getattr(context, "is_alias", lambda _n: False)(name):
         return False
-    source_ast = (getattr(context, "_alias_source_asts", None) or {}).get(name)
+    get_src_ast = getattr(context, "get_alias_source_ast", None)
+    source_ast = get_src_ast(name) if callable(get_src_ast) else None
     if isinstance(source_ast, _ListExpr) or is_element_list_set_operation(
-        source_ast, getattr(context, "definition_meta", None)
+        source_ast, getattr(context, "definition_meta", None), context=context
     ):
         return True
     symbol = context.lookup_symbol(name)
@@ -1170,7 +1292,10 @@ def _contains_sql_subquery(node) -> bool:
     if isinstance(node, (SQLSelect, SQLSubquery)):
         return True
     if isinstance(node, SQLFunctionCall):
-        return any(_contains_sql_subquery(a) for a in node.args)
+        return (
+            any(_contains_sql_subquery(a) for a in node.args)
+            or any(_contains_sql_subquery(k) for k, _d in (node.order_by or []))
+        )
     if isinstance(node, SQLBinaryOp):
         return _contains_sql_subquery(node.left) or _contains_sql_subquery(node.right)
     if isinstance(node, SQLUnaryOp):

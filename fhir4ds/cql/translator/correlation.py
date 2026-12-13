@@ -878,11 +878,15 @@ class CorrelationMixin:
                                 limit=1,
                             )
                         )
-            # Recursively process function arguments
+            # Recursively process function arguments and ordered-aggregate ORDER BY
             return SQLFunctionCall(
                 name=expr.name,
                 args=[self._replace_patient_resource_ast(arg, outer_alias) for arg in expr.args],
                 distinct=expr.distinct,
+                order_by=[
+                    (self._replace_patient_resource_ast(o_expr, outer_alias), o_dir)
+                    for o_expr, o_dir in expr.order_by
+                ] if expr.order_by else expr.order_by,
             )
 
         elif isinstance(expr, SQLBinaryOp):

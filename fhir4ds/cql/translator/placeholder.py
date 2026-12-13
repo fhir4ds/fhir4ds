@@ -454,6 +454,8 @@ def find_all_placeholders(ast: SQLExpression) -> List[RetrievePlaceholder]:
         elif isinstance(node, SQLFunctionCall):
             for arg in node.args:
                 walk(arg)
+            for _ob_key, _ob_dir in (node.order_by or []):
+                walk(_ob_key)
         elif isinstance(node, SQLLambda):
             walk(node.body)
         elif isinstance(node, SQLSelect):
@@ -477,6 +479,9 @@ def find_all_placeholders(ast: SQLExpression) -> List[RetrievePlaceholder]:
                     walk(g)
             if node.having:
                 walk(node.having)
+            if node.order_by:
+                for _ob_key, _ob_dir in node.order_by:
+                    walk(_ob_key)
         elif isinstance(node, SQLBinaryOp):
             walk(node.left)
             walk(node.right)

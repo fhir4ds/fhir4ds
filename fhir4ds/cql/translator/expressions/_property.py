@@ -86,6 +86,9 @@ from ...translator.expressions._utils import (
     _ensure_scalar_body,
     _get_qicore_extension_fhirpath,
     _resolve_library_code_constant,
+    is_included_library_property,
+    names_library_definition,
+    source_iterates_resource_rows,
 )
 
 if TYPE_CHECKING:
@@ -651,7 +654,10 @@ class PropertyMixin:
             if (
                 isinstance(_chain_node, Identifier)
                 and not self.context.is_alias(_chain_node.name)
-                and _chain_node.name not in self.context.includes
+                and (
+                    _chain_node.name not in self.context.includes
+                    or names_library_definition(self.context, _chain_node.name)
+                )
                 and self._infer_source_shape(_chain_node) == RowShape.RESOURCE_ROWS
             ):
                 return self._resource_rows_navigation(
@@ -661,8 +667,9 @@ class PropertyMixin:
         # Shape-aware handling for Identifier sources referencing definitions
         if isinstance(source, Identifier) and not self.context.is_alias(source.name):
             source_name = source.name
-            # Skip if this is an included library reference (handled below)
-            if source_name not in self.context.includes:
+            # Skip if this is an included library reference (handled below);
+            # a same-named local define shadows the include alias (PR63-REV-006 / WP-59).
+            if not is_included_library_property(prop, self.context):
                 source_shape = self._infer_source_shape(source)
                 if source_shape == RowShape.RESOURCE_ROWS:
                     return self._resource_rows_navigation(source_name, path, boolean_context)
@@ -780,9 +787,10 @@ class PropertyMixin:
                 return SQLIdentifier(name=path)
 
         # Check if source is an included library reference (e.g., AdultOutpatientEncounters."Qualifying Encounters")
-        if isinstance(source, Identifier):
+        # A query alias or local define of the same name shadows the include alias (PR63-REV-006 / WP-59).
+        if isinstance(source, Identifier) and is_included_library_property(prop, self.context):
             source_name = source.name
-            if source_name in self.context.includes:
+            if True:
                 # Raise early for references to unresolved includes (QA8-001)
                 if self.context.is_include_unresolved(source_name):
                     from ...errors import TranslationError
@@ -857,18 +865,21 @@ class PropertyMixin:
                 cte_name = getattr(symbol, 'cte_name', None) if symbol else None
 
                 if table_alias:
-                    # This alias points to a CTE table reference
-                    # Property access should use: alias.resource or alias.column_name
+                    # This alias points to a CTE table reference or element-unnest table.
+                    # Only an element-column alias (not backed by a CTE and not iterating
+                    # resource rows) exposes the element directly as column `table_alias`;
+                    # a CTE alias (e.g. CMS832 tuple-returning CTE `LabTests`) carries
+                    # `(patient_id, resource)` and must fall through to the CTE/tuple paths
+                    # below rather than passing the whole table row STRUCT to `fhirpath_text`.
                     resource_col = SQLQualifiedIdentifier(parts=[table_alias, "resource"])
-                    source_ast = self.context._alias_source_asts.get(source_name)
-                    # `_alias_source_asts` is NOT cleared when a name is rebound: an alias
-                    # first bound to a list literal and later to a retrieve keeps the
-                    # literal's entry. The typed-element branch is therefore consulted only
-                    # for an alias with no CTE, which is what an element wrap binds; a
-                    # retrieve alias carries its resource CTE.
-                    _is_element_wrap = not getattr(symbol, "cte_name", None)
-                    if self._static_tuple_field_type(source_ast, path) or (
-                        _is_element_wrap and self._elements_are_typed(source_ast)
+                    source_ast = self.context.get_alias_source_ast(source_name)
+                    if (
+                        not cte_name
+                        and not self._iterates_resource_rows(source_ast)
+                        and (
+                            self._static_tuple_field_type(source_ast, path)
+                            or self._elements_are_typed(source_ast)
+                        )
                     ):
                         func_name = "fhirpath_bool" if boolean_context else "fhirpath_text"
                         return SQLFunctionCall(
@@ -1083,15 +1094,14 @@ class PropertyMixin:
                 _ar_cte = getattr(symbol, 'cte_name', None) if symbol else None
                 if table_alias:
                     resource_col = SQLQualifiedIdentifier(parts=[table_alias, "resource"])
-                    source_ast = self.context._alias_source_asts.get(alias_name)
-                    # `_alias_source_asts` is NOT cleared when a name is rebound: an alias
-                    # first bound to a list literal and later to a retrieve keeps the
-                    # literal's entry. The typed-element branch is therefore consulted only
-                    # for an alias with no CTE, which is what an element wrap binds; a
-                    # retrieve alias carries its resource CTE.
-                    _is_element_wrap = not getattr(symbol, "cte_name", None)
-                    if self._static_tuple_field_type(source_ast, path) or (
-                        _is_element_wrap and self._elements_are_typed(source_ast)
+                    source_ast = self.context.get_alias_source_ast(alias_name)
+                    if (
+                        not _ar_cte
+                        and not self._iterates_resource_rows(source_ast)
+                        and (
+                            self._static_tuple_field_type(source_ast, path)
+                            or self._elements_are_typed(source_ast)
+                        )
                     ):
                         func_name = "fhirpath_bool" if boolean_context else "fhirpath_text"
                         return SQLFunctionCall(
@@ -1318,10 +1328,17 @@ class PropertyMixin:
                         _TupArr(elements=[]),
                     ],
                 )
-            return SQLFunctionCall(
+            _field_sql = SQLFunctionCall(
                 name="json_extract_string",
                 args=[source_sql, SQLLiteral(value=f"$.{path}")],
             )
+            _field_cast = self._tuple_field_numeric_cast(prop, path)
+            if _field_cast is not None:
+                # CR-015: `json_extract_string` yields VARCHAR. A tuple field that is
+                # a CQL Integer/Long/Decimal keeps that type here, so arithmetic on it
+                # binds and stays exact (the json_object projection preserved it before).
+                return SQLCast(expression=_field_sql, target_type=_field_cast, try_cast=True)
+            return _field_sql
 
         # Complex source expression
         return SQLFunctionCall(
@@ -1501,51 +1518,13 @@ class PropertyMixin:
                 return _is_list_returning_sql(args[i + 1])
         return False
 
-    def _iterates_resource_rows(self, source_ast: Any, _depth: int = 0) -> bool:
+    def _iterates_resource_rows(self, source_ast: Any) -> bool:
         """Whether a query source iterates table ROWS that carry a `resource` column.
 
-        True for a retrieve, for a define reference that holds resources, for an INCLUDED
-        library's define reference, and for any set operation with such an operand
-        (`[Observation] union [Observation]`). False for a list literal, for a navigation
-        (`Patient.name`, whose elements are JSON values), for a define that STORES a list
-        value (`define "A": distinct [Observation]` keeps the resources as JSON), and for a
-        set operation of those. Anything unrecognised counts as rows: that keeps today's
-        `alias.resource` navigation rather than guessing.
+        Delegates directly to the single source-kind rule in ``_utils.py``
+        (:func:`source_iterates_resource_rows`, PR63-REV-004 / WP-59).
         """
-        from ...parser.ast_nodes import (
-            BinaryExpression,
-            Identifier,
-            ListExpression,
-            Property,
-            QuerySource,
-            Retrieve,
-        )
-
-        if isinstance(source_ast, QuerySource):
-            source_ast = source_ast.expression
-        if isinstance(source_ast, Retrieve):
-            return True
-        if isinstance(source_ast, ListExpression):
-            return False
-        if isinstance(source_ast, Identifier):
-            meta = (getattr(self.context, "definition_meta", None) or {}).get(source_ast.name)
-            return bool(getattr(meta, "has_resource", True))
-        if isinstance(source_ast, Property):
-            # `Library."Define"` is a define reference written as a property, not a
-            # navigation: an included library's list of Encounters is rows. Treating it as
-            # a navigation made us-core CMS108 a binder error. The source must be one of
-            # the INCLUDED LIBRARIES' aliases: `Patient.name` is also a property with an
-            # identifier source, and it IS a navigation.
-            source = source_ast.source
-            return isinstance(source, Identifier) and source.name in (
-                getattr(self.context, "includes", None) or {}
-            )
-        if isinstance(source_ast, BinaryExpression) and _depth < 8:
-            return any(
-                self._iterates_resource_rows(side, _depth + 1)
-                for side in (source_ast.left, source_ast.right)
-            )
-        return True
+        return source_iterates_resource_rows(source_ast, self.context)
 
     def _elements_are_typed(self, source_ast: Any) -> bool:
         """Whether a query source is statically a LIST of typed JSON ELEMENTS (a list of
@@ -1579,22 +1558,67 @@ class PropertyMixin:
 
         `_is_tuple_json_source` decides by the lowered SQL SHAPE (a `json_object`, or a
         subquery whose first column is one). That misses a tuple reached through a list
-        value: `First(from {1, 2, 3} N return Tuple { v: N, w: N + 1 }).w` lowers to
-        `list_extract(<subquery over json_object>, 1)`, which is neither, so `.w` was
-        lowered as navigation on a FHIR RESOURCE (`fhirpath`) and answered a one-element
-        list instead of the element. The typing layer already answers `TupleType` for it.
+        value: `First(from {1, 2, 3} N return Tuple { v: N, w: N + 1 }).w` and
+        `(singleton from (from {1} N return Tuple { v: N, w: N + 1 })).w` lower to
+        `list_extract(...)` / `CASE ... list_extract(...) END`, so `.w` was lowered as
+        navigation on a FHIR RESOURCE (`fhirpath`) and answered a one-element list instead
+        of the element. The typing layer already answers `TupleType` for them.
 
-        Asked only for a property on a FUNCTION result, so the `alias.field` path inside
-        queries does not pay for a type inference on every navigation.
+        Asked only for a property on a function/element-selection result, so the
+        `alias.field` path inside queries does not pay for type inference on every navigation.
         """
-        from ...parser.ast_nodes import FunctionRef as _FunctionRef
+        from ...parser.ast_nodes import (
+            FirstExpression as _FirstExpr,
+            FunctionRef as _FunctionRef,
+            IndexerExpression as _IndexerExpr,
+            LastExpression as _LastExpr,
+            MethodInvocation as _MethodInv,
+            SingletonExpression as _SingletonExpr,
+            UnaryExpression as _UnaryExpr,
+        )
         from ..argument_types import argument_type
         from ..overload import TupleType
 
         source = getattr(node, "source", None)
-        if not isinstance(source, _FunctionRef):
+        is_singleton_unary = (
+            isinstance(source, _UnaryExpr)
+            and str(getattr(source, "operator", "")).lower() == "singleton from"
+        )
+        if not is_singleton_unary and not isinstance(
+            source,
+            (_FunctionRef, _SingletonExpr, _FirstExpr, _LastExpr, _IndexerExpr, _MethodInv),
+        ):
             return False
         return isinstance(argument_type(self.context, source), TupleType)
+
+    def _tuple_field_numeric_cast(self, prop, path: str) -> Optional[str]:
+        """SQL type of a statically-typed numeric TUPLE field, else ``None`` (CR-015).
+
+        ``argument_type`` types ``First(...).w`` / ``(singleton from ...).w`` from the
+        tuple; a System Integer / Long / Decimal element is cast out of the VARCHAR that
+        ``json_extract_string`` returns. Decimal keeps the implementation scale (8).
+        """
+        from ..argument_types import argument_type
+        from ..overload import NamedType, TupleType
+
+        source = getattr(prop, "source", None)
+        try:
+            tuple_type = argument_type(self.context, source)
+        except Exception:  # noqa: BLE001 - an untypable source keeps the VARCHAR field
+            return None
+        if not isinstance(tuple_type, TupleType):
+            return None
+        for element_name, element_type in tuple_type.elements:
+            if element_name != path or not isinstance(element_type, NamedType):
+                continue
+            if element_type.namespace not in (None, "System"):
+                return None
+            return {
+                "Integer": "INTEGER",
+                "Long": "BIGINT",
+                "Decimal": "DECIMAL(38,8)",
+            }.get(element_type.name)
+        return None
 
     @staticmethod
     def _is_tuple_json_source(sql: SQLExpression) -> bool:
@@ -1762,7 +1786,7 @@ class PropertyMixin:
             alias = sql_expr.name[: -len(".resource")]
         if not alias:
             return None
-        node = getattr(self.context, "_alias_source_asts", {}).get(alias)
+        node = self.context.get_alias_source_ast(alias)
         depth = 0
         while node is not None and not isinstance(node, Retrieve) and depth < 12:
             node = getattr(node, "source", None) or getattr(node, "expression", None)

@@ -1434,7 +1434,36 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
         else:
             func_info = context.get_function(ast_node.name)
             if func_info and func_info.expression is not None:
-                return infer_cql_type_compat(context, func_info.expression)
+                # WP-59: bind the function's formal parameters while inspecting its body
+                # so a parameter named like a library define (`define "A": Id(5);
+                # define function Id(A Integer): A + 1`) resolves to its parameter type
+                # instead of recursing into the define (`RecursionError`).
+                from .overload import format_type_specifier
+
+                fn_stack = getattr(context, "_compat_fn_stack", None)
+                if fn_stack is None:
+                    fn_stack = set()
+                    context._compat_fn_stack = fn_stack
+                fn_key = id(func_info)
+                if fn_key in fn_stack:
+                    return "Any"
+                param_stack = getattr(context, "_compat_param_scopes", None)
+                if param_stack is None:
+                    param_stack = []
+                    context._compat_param_scopes = param_stack
+                param_scope = {}
+                for param in (getattr(func_info, "parameters", None) or []):
+                    pname = getattr(param, "name", None)
+                    if pname:
+                        ptype = format_type_specifier(getattr(param, "type", None)) or "Any"
+                        param_scope[pname] = ptype
+                fn_stack.add(fn_key)
+                param_stack.append(param_scope)
+                try:
+                    return infer_cql_type_compat(context, func_info.expression)
+                finally:
+                    param_stack.pop()
+                    fn_stack.discard(fn_key)
 
     # Binary comparisons and temporal operators return Boolean
     if isinstance(ast_node, BinaryExpression):
@@ -1590,6 +1619,11 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
 
     # Check if it's an identifier referencing a known definition
     if isinstance(ast_node, Identifier):
+        # Bound function parameter in an active function-body inference scope shadows
+        # any library definition of the same name (WP-59).
+        for _pscope in reversed(getattr(context, "_compat_param_scopes", None) or ()):
+            if ast_node.name in _pscope:
+                return _pscope[ast_node.name]
         if ast_node.name in context.valuesets:
             return "ValueSet"
         if ast_node.name in context.codesystems:
@@ -1610,9 +1644,18 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
         if hasattr(context, '_definition_cql_asts'):
             cql_ast = context._definition_cql_asts.get(ast_node.name)
             if cql_ast is not None:
-                inferred = infer_cql_type_compat(context, cql_ast)
-                if inferred != "Any":
-                    return inferred
+                _def_stack = getattr(context, "_compat_def_stack", None)
+                if _def_stack is None:
+                    _def_stack = set()
+                    context._compat_def_stack = _def_stack
+                if ast_node.name not in _def_stack:
+                    _def_stack.add(ast_node.name)
+                    try:
+                        inferred = infer_cql_type_compat(context, cql_ast)
+                    finally:
+                        _def_stack.discard(ast_node.name)
+                    if inferred != "Any":
+                        return inferred
 
     # Query node: infer type from return clause or source
     from ..parser.ast_nodes import Query, QuerySource, ReturnClause

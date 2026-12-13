@@ -4496,6 +4496,7 @@ class OperatorsMixin:
             # operators (FHIR4-65) and `union`/`intersect` use.
             left, right = self._setop_operands_as_lists(left, right, expr)
             left, right = self._promote_list_setop_scalar_operands(left, right, expr)
+            left, right = self._mixed_setop_operands_as_lists(expr, left, right)
             if self._is_list_operands(left, right, expr):
                 if isinstance(right, SQLNull):
                     return left
@@ -5390,7 +5391,7 @@ class OperatorsMixin:
         a list of Quantity literals, or a define chain resolving to one)."""
         from ...parser.ast_nodes import Quantity as _QtyNode, ListExpression as _ListExpr, Identifier as _Ident
         seen = 0
-        node = self.context._alias_source_asts.get(alias_name)
+        node = self.context.get_alias_source_ast(alias_name)
         while node is not None and seen < 4:
             seen += 1
             if isinstance(node, _ListExpr):
@@ -5409,7 +5410,7 @@ class OperatorsMixin:
         elements and interval operator routing must win."""
         from ...parser.ast_nodes import Interval as _IntervalNode, ListExpression as _ListExpr, Identifier as _Ident
         seen = 0
-        node = self.context._alias_source_asts.get(alias_name)
+        node = self.context.get_alias_source_ast(alias_name)
         while node is not None and seen < 4:
             seen += 1
             if isinstance(node, _ListExpr):
@@ -6689,12 +6690,10 @@ class OperatorsMixin:
         """
         from ...parser.ast_nodes import Identifier as CQLIdentifier, Property as CQLProperty
 
-        if isinstance(ast_node, CQLIdentifier):
-            meta = self.context.definition_meta.get(ast_node.name)
-            if meta is not None and getattr(meta, "stores_list_value", False):
-                # Stored-list define: scalar translation yields the
-                # whole element list held in the CTE value column.
-                return self.translate(ast_node, usage=ExprUsage.SCALAR), True
+        if self._stored_list_define_ref(ast_node) is not None:
+            # Stored-list define (local or included, e.g. `Helper."Names"`):
+            # scalar translation yields the whole element list held in the CTE value column.
+            return self.translate(ast_node, usage=ExprUsage.SCALAR), True
         # CQL-19 EXPLORER QA-001 + FHIR4-65/FHIR4-67: element-rows value
         # defines (`define CondIds: [Condition] C return C.id`) hold one row
         # per element; a set-operation operand must be the per-patient
@@ -6903,6 +6902,98 @@ class OperatorsMixin:
         # is what converts them to subqueries (retrieve unions, DQM path).
         left = left if _left_converted else _as_subquery(left)
         right = right if _right_converted else _as_subquery(right)
+
+        # WP-59 Item 2: mixed union of a stored-list define (e.g.
+        # `define "A": distinct [Observation]`, CTE holds (patient_id, value: VARCHAR[]))
+        # and a row-shaped retrieve/define (`[Observation]`). Unnest the stored
+        # list into `(patient_id, CAST(unnest(sub.<val_col>) AS VARCHAR) AS resource)`
+        # and narrow the row operand to `(patient_id, resource)` so both union
+        # branches share the exact row schema (value position: `Count("A" union [Observation])`
+        # and standalone defines).
+        if left_is_rows != right_is_rows:
+            from ._utils import (
+                _definition_stores_list_elements,
+                _unwrap_non_strict_list_cast,
+                is_included_library_property,
+            )
+
+            def _stored_list_define_as_rows(ast_node) -> Optional[SQLExpression]:
+                unwrapped = _unwrap_non_strict_list_cast(ast_node)
+                def_name = None
+                if isinstance(unwrapped, Identifier):
+                    def_name = unwrapped.name
+                elif is_included_library_property(unwrapped, self.context):
+                    def_name = f"{unwrapped.source.name}.{unwrapped.path}"
+                if not def_name:
+                    return None
+                meta = self.context.definition_meta.get(def_name)
+                if not _definition_stores_list_elements(meta):
+                    return None
+                val_col = getattr(meta, "value_column", None) or "value"
+                return SQLSubquery(query=SQLSelect(
+                    columns=[
+                        SQLQualifiedIdentifier(parts=["sub", "patient_id"]),
+                        SQLAlias(
+                            expr=SQLCast(
+                                expression=SQLFunctionCall(
+                                    name="unnest",
+                                    args=[SQLQualifiedIdentifier(parts=["sub", val_col])],
+                                ),
+                                target_type="VARCHAR",
+                            ),
+                            alias="resource",
+                        ),
+                    ],
+                    from_clause=SQLAlias(
+                        expr=SQLIdentifier(name=def_name, quoted=True),
+                        alias="sub",
+                    ),
+                ))
+
+            def _rows_operand_as_patient_resource(sql_op: SQLExpression) -> SQLExpression:
+                if isinstance(sql_op, SQLSubquery) and isinstance(sql_op.query, RetrievePlaceholder):
+                    return SQLSubquery(query=SQLSelect(
+                        columns=[
+                            SQLIdentifier(name="patient_id"),
+                            SQLIdentifier(name="resource"),
+                        ],
+                        from_clause=SQLAlias(expr=sql_op.query, alias="sub"),
+                    ))
+                if isinstance(sql_op, SQLSubquery) and isinstance(sql_op.query, SQLSelect):
+                    inner_s = sql_op.query
+                    if (
+                        inner_s.columns
+                        and len(inner_s.columns) == 1
+                        and isinstance(inner_s.columns[0], SQLIdentifier)
+                        and inner_s.columns[0].name == "*"
+                    ):
+                        return SQLSubquery(query=SQLSelect(
+                            columns=[
+                                SQLIdentifier(name="patient_id"),
+                                SQLIdentifier(name="resource"),
+                            ],
+                            from_clause=inner_s.from_clause,
+                            where=inner_s.where,
+                            joins=inner_s.joins,
+                            distinct=inner_s.distinct,
+                            limit=inner_s.limit,
+                        ))
+                return sql_op
+
+            if not left_is_rows and right_is_rows:
+                _unnested_left = _stored_list_define_as_rows(getattr(expr, "left", None))
+                if _unnested_left is not None:
+                    return SQLUnion(
+                        operands=[_unnested_left, _rows_operand_as_patient_resource(right)],
+                        distinct=True,
+                    )
+            elif left_is_rows and not right_is_rows:
+                _unnested_right = _stored_list_define_as_rows(getattr(expr, "right", None))
+                if _unnested_right is not None:
+                    return SQLUnion(
+                        operands=[_rows_operand_as_patient_resource(left), _unnested_right],
+                        distinct=True,
+                    )
 
         # Case 1: Both operands are subqueries (from retrieves or query expressions)
         if left_is_rows and right_is_rows and isinstance(left, SQLSubquery) and isinstance(right, SQLSubquery):
@@ -7751,6 +7842,60 @@ class OperatorsMixin:
             left = SQLFunctionCall(name="list_value", args=[left])
         return left, right
 
+    def _mixed_setop_operands_as_lists(self, expr, left, right):
+        """CR-012: a set operation mixing a stored-list define with a row-shaped operand.
+
+        CQL 1.5 Appendix B `Intersect` / `Except` / `Union` are LIST overloads, so
+        when exactly one side lowers rows-shaped (a retrieve, a resource define, a
+        filtered query) and the other is a list VALUE (e.g. `define "A": distinct
+        [Observation]`), both sides are materialized as per-patient element lists
+        instead of emitting a row-level SQL set operation over unlike schemas.
+        Returns the operands unchanged when the shape is not mixed or a side cannot
+        be materialized.
+        """
+        _rows_types = (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect, RetrievePlaceholder)
+        # Decide "row-shaped" from the AUTHORED operand (WP-51 doctrine), not the SQL
+        # shape: a stored-list define's lookup is also an SQLSubquery, and a retrieve
+        # a sibling pass promoted is `list_value(<placeholder>)`.
+        from ._utils import _definition_stores_list_elements, is_included_library_property
+
+        def _holds_stored_list(ast_node) -> bool:
+            def_name = None
+            if isinstance(ast_node, Identifier):
+                def_name = ast_node.name
+            elif is_included_library_property(ast_node, self.context):
+                def_name = f"{ast_node.source.name}.{ast_node.path}"
+            return def_name is not None and bool(
+                _definition_stores_list_elements(
+                    self.context.definition_meta.get(def_name)
+                )
+            )
+
+        def _ast_is_rows(ast_node) -> bool:
+            # a stored-list define of resources (`define "A": distinct [Observation]`)
+            # is a list VALUE here, not a row collection
+            return (
+                not _holds_stored_list(ast_node)
+                and bool(self._list_operator_source_is_retrieve_shaped(ast_node))
+            )
+
+        if _ast_is_rows(expr.left) == _ast_is_rows(expr.right):
+            return left, right
+        full_list = getattr(self, "_list_operator_full_list_source", None)
+        if full_list is None:
+            return left, right
+        new_operands = []
+        for ast_node, sql_op in ((expr.left, left), (expr.right, right)):
+            if _holds_stored_list(ast_node):
+                # its SCALAR translation is the per-patient list VALUE
+                new_operands.append(sql_op)
+                continue
+            materialized = full_list(ast_node)
+            if materialized is None or isinstance(materialized, _rows_types):
+                return left, right
+            new_operands.append(materialized)
+        return new_operands[0], new_operands[1]
+
     def _translate_intersect_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""
         # FHIR4-67: `intersect` is the LIST overload (CQL 1.5 Appendix B,
@@ -7763,6 +7908,7 @@ class OperatorsMixin:
         # (or `array_length(VARCHAR)`) inside the list macro.
         left, right = self._setop_operands_as_lists(left, right, expr)
         left, right = self._promote_list_setop_scalar_operands(left, right, expr)
+        left, right = self._mixed_setop_operands_as_lists(expr, left, right)
         if self._is_list_operands(left, right, expr):
             return self._list_intersect_call(left, right, expr.left, expr.right)
         # Row-producing operands -> SQL INTERSECT set operation
@@ -12200,6 +12346,15 @@ class OperatorsMixin:
             return self._translate_component_filter_singleton(expr.operand)
 
         if operator == "singleton from":
+            # WP-59 Item 1: expand library-defined query/retrieve-bodied functions
+            # inside their owning library's scope before singleton lowering.
+            _exp_sf, _exp_sf_lib = self._expand_user_function_ast(expr.operand)
+            if _exp_sf is not None:
+                with self.context.inlined_library(_exp_sf_lib):
+                    return self._translate_unary_expression(
+                        UnaryExpression(operator=expr.operator, operand=_exp_sf),
+                        boolean_context=boolean_context,
+                    )
             # B14 follow-up: reject a statically String literal operand with
             # a typed error. Strings are scalar (no implicit list conversion),
             # and the generic fall-through emitted array_length('abc', ...)
@@ -12214,22 +12369,14 @@ class OperatorsMixin:
                     f"got the String '{expr.operand.value}'. Strings are "
                     f"scalar, not lists."
                 )
-            # CQL-19 HISTORIAN QA-002: a stored-list define reference
-            # (`define G: Patient.name.given; singleton from G`) stores one
-            # row whose value column IS the element list — counting rows (1)
-            # instead of elements silently returns the whole list instead of
-            # the §20.30 run-time error. Translate the reference as the
-            # scalar element list and apply the element-cardinality CASE.
-            if isinstance(expr.operand, Identifier):
-                _sf_meta = self.context.definition_meta.get(expr.operand.name)
-                if (
-                    _sf_meta is not None
-                    and not _sf_meta.has_resource
-                    and getattr(_sf_meta, "stores_list_value", False)
-                ):
-                    return self._apply_singleton_from_list_value(
-                        self.translate(expr.operand, usage=ExprUsage.SCALAR)
-                    )
+            # CQL-19 HISTORIAN QA-002 / WP-59 Item 2b: a stored-list define
+            # reference (local or included) stores one row whose value column IS
+            # the element list — counting rows (1) instead of elements silently
+            # returns the whole list instead of the §20.30 run-time error.
+            if self._stored_list_define_ref(expr.operand) is not None:
+                return self._apply_singleton_from_list_value(
+                    self.translate(expr.operand, usage=ExprUsage.SCALAR)
+                )
             source_node = self._definition_ast_for_identifier(expr.operand) or expr.operand
             if isinstance(source_node, Query) and self._is_list_typed_ast(source_node):
                 operand = _coerce_query_rows_to_list(self.translate(source_node, usage=ExprUsage.LIST))
@@ -12571,6 +12718,14 @@ class OperatorsMixin:
 
         # Singleton from operator - extract single element from list
         if operator == "singleton from":
+            # WP-59 Item 6: `singleton from (from {1, 2} N return Tuple {...}).w`
+            # translates the Property over a multi-row tuple query to
+            # `json_extract_string((SELECT json_object(...) FROM ...), '$.w')`.
+            # Listify that projection so `_apply_singleton_from` checks list
+            # cardinality (0 -> null, 1 -> element, >1 -> SingletonFrom error).
+            from ._query import _listify_tuple_projection
+
+            operand = _listify_tuple_projection(operand)
             return self._apply_singleton_from(operand)
 
         # Default: pass through

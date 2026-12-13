@@ -723,41 +723,83 @@ class IntervalMixin:
             # re-wraps the selection as a degenerate interval.
             if expr.name in ("LIST_EXTRACT", "list_extract") and expr.args:
                 source = expr.args[0]
-                # LIST_EXTRACT over a CASE (First/Last of an `as Interval<T>`
-                # cast or a ToInterval conversion — B5-F2): recurse so the
-                # CASE-branch check sees the intervalFromBounds/cast-guard
-                # arms inside.
-                if isinstance(source, SQLCase):
-                    return self._is_fhir_interval_expression(source)
-                if isinstance(source, SQLFunctionCall):
-                    if source.name == "from_json" and source.args:
-                        inner = source.args[0]
-                        if (
-                            isinstance(inner, SQLFunctionCall)
-                            and inner.name
-                            in ("collapse_intervals", "collapse_intervals_per")
+
+                def _list_expr_holds_intervals(list_node) -> bool:
+                    # LIST_EXTRACT over a CASE (First/Last of an `as Interval<T>`
+                    # cast or a ToInterval conversion — B5-F2): recurse so the
+                    # CASE-branch check sees the intervalFromBounds/cast-guard
+                    # arms inside.
+                    if isinstance(list_node, SQLCase):
+                        return self._is_fhir_interval_expression(list_node)
+                    if isinstance(list_node, SQLFunctionCall):
+                        if list_node.name == "from_json" and list_node.args:
+                            inner = list_node.args[0]
+                            if (
+                                isinstance(inner, SQLFunctionCall)
+                                and inner.name
+                                in ("collapse_intervals", "collapse_intervals_per")
+                            ):
+                                return True
+                        if list_node.name in (
+                            "intervalFromBounds",
+                            "intervalExcept",
+                            "intervalIntersect",
+                            "intervalUnion",
                         ):
                             return True
-                    if source.name in (
-                        "intervalFromBounds",
-                        "intervalExcept",
-                        "intervalIntersect",
-                        "intervalUnion",
-                    ):
-                        return True
-                from ...translator.types import (
-                    SQLArray as _SQLArray,
-                    SQLList as _SQLList,
-                )
+                    # WP-59: ordered per-element list aggregation over an interval
+                    # list (`SELECT list(x ORDER BY ...) FROM (SELECT unnest(<src>) ...)`)
+                    # keeps the interval element type of `<src>` (CMS135/144/145/645/646).
+                    # Import locally: the enclosing function binds `SQLAlias` LATER (line ~810),
+                    # so a bare reference here is an unassigned local (NameError).
+                    from ...translator.types import SQLAlias as _SQLAlias
 
-                if isinstance(source, (_SQLArray, _SQLList)):
-                    elements = getattr(source, "elements", None)
-                    if elements is None:
-                        elements = source.items
-                    return any(
-                        self._is_fhir_interval_expression(element)
-                        for element in elements
+                    if isinstance(list_node, SQLSubquery) and isinstance(list_node.query, SQLSelect):
+                        inner_sel = list_node.query
+                        cols = inner_sel.columns or []
+                        if (
+                            len(cols) == 1
+                            and isinstance(cols[0], SQLFunctionCall)
+                            and (
+                                cols[0].name == "list"
+                                or (
+                                    cols[0].name.upper() == "COALESCE"
+                                    and cols[0].args
+                                    and isinstance(cols[0].args[0], SQLFunctionCall)
+                                    and cols[0].args[0].name == "list"
+                                )
+                            )
+                        ):
+                            frm = inner_sel.from_clause
+                            if isinstance(frm, _SQLAlias):
+                                frm = frm.expr
+                            if isinstance(frm, SQLSubquery) and isinstance(frm.query, SQLSelect):
+                                ucols = frm.query.columns or []
+                                if len(ucols) == 1:
+                                    ucol = ucols[0].expr if isinstance(ucols[0], _SQLAlias) else ucols[0]
+                                    if (
+                                        isinstance(ucol, SQLFunctionCall)
+                                        and ucol.name == "unnest"
+                                        and ucol.args
+                                    ):
+                                        return _list_expr_holds_intervals(ucol.args[0])
+                    from ...translator.types import (
+                        SQLArray as _SQLArray,
+                        SQLList as _SQLList,
                     )
+
+                    if isinstance(list_node, (_SQLArray, _SQLList)):
+                        elements = getattr(list_node, "elements", None)
+                        if elements is None:
+                            elements = list_node.items
+                        return any(
+                            self._is_fhir_interval_expression(element)
+                            for element in elements
+                        )
+                    return False
+
+                if _list_expr_holds_intervals(source):
+                    return True
             # DATE_TRUNC(precision, interval_expr) wraps an interval when
             # precision-of is applied — check the inner argument.
             if expr.name and expr.name.upper() == "DATE_TRUNC" and len(expr.args) >= 2:
@@ -826,7 +868,9 @@ class IntervalMixin:
                 # (`from ({1, 2} union {2, 3}) N`) is a list source too.
                 from ._utils import is_element_list_set_operation as _is_element_list_set_op
 
-                if _is_element_list_set_op(source_expr, self.context.definition_meta):
+                if _is_element_list_set_op(
+                    source_expr, self.context.definition_meta, context=self.context
+                ):
                     return True
                 if isinstance(source_expr, Identifier):
                     ast_defs = getattr(self.context, "_definition_cql_asts", {})

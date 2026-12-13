@@ -213,6 +213,10 @@ def ast_has_node_type(expr: SQLExpression, cls: type) -> bool:
             for arg in expr.args:
                 if ast_has_node_type(arg, cls):
                     return True
+        if expr.order_by:
+            for ob in expr.order_by:
+                if isinstance(ob, tuple) and ast_has_node_type(ob[0], cls):
+                    return True
     
     elif isinstance(expr, SQLAlias):
         return ast_has_node_type(expr.expr, cls)
@@ -351,11 +355,14 @@ def ast_has_correlated_ref(expr: SQLExpression, alias: str) -> bool:
             return True
     
     elif isinstance(expr, SQLFunctionCall):
-        # Check all function arguments
+        # Check all function arguments (and an ordered aggregate's ORDER BY keys)
         if expr.args:
             for arg in expr.args:
                 if ast_has_correlated_ref(arg, alias):
                     return True
+        for _ob_key, _ob_dir in (expr.order_by or []):
+            if ast_has_correlated_ref(_ob_key, alias):
+                return True
     
     elif isinstance(expr, SQLSelect):
         # Check columns, WHERE, etc.
@@ -474,11 +481,16 @@ def ast_references_name(expr: SQLExpression, name: str, _visited: Optional[Set[i
             return True
         return False
     
-    # Recursively check function call arguments
+    # Recursively check function call arguments and ordered-aggregate ORDER BY
     if isinstance(expr, SQLFunctionCall):
         if expr.args:
             for arg in expr.args:
                 if ast_references_name(arg, name, _visited):
+                    return True
+        if expr.order_by:
+            for ob in expr.order_by:
+                ob_expr = ob[0] if isinstance(ob, tuple) else ob
+                if ast_references_name(ob_expr, name, _visited):
                     return True
         return False
     
@@ -628,11 +640,15 @@ def collect_cte_references(expr: SQLExpression, _visited: Optional[Set[int]] = N
                 pass
         return cte_refs
     
-    # Recursively check function call arguments
+    # Recursively check function call arguments and ordered-aggregate ORDER BY
     if isinstance(expr, SQLFunctionCall):
         if expr.args:
             for arg in expr.args:
                 cte_refs.update(collect_cte_references(arg, _visited))
+        if expr.order_by:
+            for ob in expr.order_by:
+                ob_expr = ob[0] if isinstance(ob, tuple) else ob
+                cte_refs.update(collect_cte_references(ob_expr, _visited))
         return cte_refs
     
     # Recursively check aliased expressions
@@ -990,10 +1006,21 @@ def replace_qualified_alias(
 
     if isinstance(expr, SQLFunctionCall):
         new_args = [replace_qualified_alias(a, old_alias, new_alias) for a in expr.args] if expr.args else expr.args
+        new_order_by = (
+            [
+                (replace_qualified_alias(o[0], old_alias, new_alias), o[1])
+                if isinstance(o, tuple)
+                else replace_qualified_alias(o, old_alias, new_alias)
+                for o in expr.order_by
+            ]
+            if expr.order_by
+            else expr.order_by
+        )
         return SQLFunctionCall(
             name=expr.name,
             args=new_args,
             distinct=expr.distinct,
+            order_by=new_order_by,
         )
 
     if isinstance(expr, SQLAlias):
@@ -1049,7 +1076,16 @@ def replace_qualified_alias(
                 ))
         new_gb = [replace_qualified_alias(g, old_alias, new_alias) for g in expr.group_by] if expr.group_by else expr.group_by
         new_having = replace_qualified_alias(expr.having, old_alias, new_alias) if expr.having else None
-        new_ob = [replace_qualified_alias(o, old_alias, new_alias) for o in expr.order_by] if expr.order_by else expr.order_by
+        new_ob = (
+            [
+                (replace_qualified_alias(o[0], old_alias, new_alias), o[1])
+                if isinstance(o, tuple)
+                else replace_qualified_alias(o, old_alias, new_alias)
+                for o in expr.order_by
+            ]
+            if expr.order_by
+            else expr.order_by
+        )
         return SQLSelect(
             columns=new_cols,
             from_clause=new_from,
@@ -1323,6 +1359,8 @@ def extract_population_evidence_filters_from_count(expr) -> dict:
         elif isinstance(node, SQLFunctionCall):
             for arg in (node.args or []):
                 _walk(arg)
+            for _ob_key, _ob_dir in (getattr(node, "order_by", None) or []):
+                _walk(_ob_key)
         elif isinstance(node, SQLSubquery):
             _walk(node.query)
         elif isinstance(node, SQLExists):

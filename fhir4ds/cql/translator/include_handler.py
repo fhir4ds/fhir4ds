@@ -100,6 +100,56 @@ class IncludeHandlerMixin:
         meta = self._context.definition_meta.get(name)
 
         if meta is not None:
+            # WP-59 Item 2c: mirror cte_manager._build_definition_cte's direct
+            # quoted-SQLIdentifier passthrough. An included bare-retrieve define
+            # (`Helper."Encs": [Observation]`) resolves to a bare quoted CTE
+            # identifier `SQLIdentifier("Observation", quoted=True)`; falling into
+            # `_wrap_definition_cte` emits `SELECT _pt.patient_id, "Observation" AS resource
+            # FROM _patients AS _pt` (`Referenced column "Observation" not found`).
+            direct_ref = expr
+            if isinstance(direct_ref, SQLSubquery) and isinstance(direct_ref.query, SQLSelect):
+                inner = direct_ref.query
+                if inner.from_clause and not inner.where and len(inner.columns or []) <= 1:
+                    direct_ref = inner.from_clause
+            if isinstance(direct_ref, SQLIdentifier) and direct_ref.quoted:
+                target_name = direct_ref.name
+                is_known_cte = (
+                    target_name in self._included_retrieve_ctes
+                    or target_name in self._included_definitions
+                    or any(c.name == target_name for c in self._retrieve_ctes)
+                    or target_name in self._context.definition_meta
+                )
+                if is_known_cte:
+                    return SQLSelect(
+                        from_clause=SQLIdentifier(name=target_name, quoted=True),
+                    )
+
+            # CR-013: mirror cte_manager's SECOND identity passthrough. An included
+            # alias of another included define (`define "Encs2": "Encs"`) resolves to
+            # `j1.resource` with one tracked ref; wrapping it in a LEFT JOIN over
+            # `_patients` fabricates a NULL row for a patient with NO rows.
+            tracked = getattr(meta, "tracked_refs", None) or {}
+            if tracked and len(tracked) == 1:
+                from ..translator.context import RowShape as _RowShape
+
+                _ref_key = next(iter(tracked))
+                _target_name = _ref_key[0] if isinstance(_ref_key, tuple) else _ref_key
+                if _target_name in self._included_definitions:
+                    _target_meta = self._context.definition_meta.get(_target_name)
+                    if _target_meta is not None and (
+                        _target_meta.shape == meta.shape
+                        or meta.shape == _RowShape.UNKNOWN
+                    ):
+                        _ce = expr
+                        if isinstance(_ce, SQLSubquery) and isinstance(_ce.query, SQLSelect):
+                            _inner = _ce.query
+                            if _inner.from_clause and not _inner.where and len(_inner.columns or []) <= 1:
+                                _ce = _inner.columns[0] if _inner.columns else _inner.from_clause
+                        if isinstance(_ce, SQLQualifiedIdentifier) and len(_ce.parts) == 2 and _ce.parts[1] in ("value", "resource"):
+                            return SQLSelect(
+                                from_clause=SQLIdentifier(name=_target_name, quoted=True),
+                            )
+
             # Use metadata-based wrapping (each section handles unwrapping itself)
             wrapped_ast = self._wrap_definition_cte(name, expr, meta)
             # Validate: check for unresolved aliases (single-letter identifiers in
@@ -985,6 +1035,11 @@ class IncludeHandlerMixin:
 
         if isinstance(node, SQLFunctionCall):
             node.args = [self._prefix_intra_library_refs(a, alias, def_names) for a in node.args]
+            if node.order_by:
+                node.order_by = [
+                    (self._prefix_intra_library_refs(o_expr, alias, def_names), o_dir)
+                    for o_expr, o_dir in node.order_by
+                ]
             return node
 
         if isinstance(node, SQLUnion):

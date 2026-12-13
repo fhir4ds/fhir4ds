@@ -286,6 +286,7 @@ class ASTHelpersMixin:
             name=func_call.name,
             args=new_args,
             distinct=func_call.distinct,
+            order_by=func_call.order_by,
         )
 
     def _contains_complex_aggregation(self, expr: "SQLExpression") -> bool:
@@ -638,7 +639,23 @@ class ASTHelpersMixin:
             for arg in (where.args or []):
                 converted = self._convert_where_scalar_subqueries(arg, cte_refs, patient_alias, joins)
                 new_args.append(converted)
-            return SQLFunctionCall(name=where.name, args=new_args, distinct=where.distinct)
+            new_order_by = (
+                [
+                    (
+                        self._convert_where_scalar_subqueries(o_expr, cte_refs, patient_alias, joins),
+                        o_dir,
+                    )
+                    for o_expr, o_dir in where.order_by
+                ]
+                if where.order_by
+                else where.order_by
+            )
+            return SQLFunctionCall(
+                name=where.name,
+                args=new_args,
+                distinct=where.distinct,
+                order_by=new_order_by,
+            )
 
         # Recurse into lists/tuples
         if isinstance(where, (list, tuple)):
@@ -1075,6 +1092,8 @@ class ASTHelpersMixin:
         elif isinstance(expr, SQLFunctionCall):
             for arg in expr.args:
                 self._collect_aliases_from_ast(arg, aliases)
+            for _ob_key, _ob_dir in (expr.order_by or []):
+                self._collect_aliases_from_ast(_ob_key, aliases)
         elif isinstance(expr, SQLSelect):
             for col in (expr.columns or []):
                 if isinstance(col, tuple):
@@ -1183,6 +1202,8 @@ class ASTHelpersMixin:
         if isinstance(expr, SQLFunctionCall):
             for arg in expr.args:
                 self._collect_retrieves(def_name, arg, patterns)
+            for _ob_key, _ob_dir in (expr.order_by or []):
+                self._collect_retrieves(def_name, _ob_key, patterns)
         elif isinstance(expr, SQLBinaryOp):
             self._collect_retrieves(def_name, expr.left, patterns)
             self._collect_retrieves(def_name, expr.right, patterns)
@@ -1394,6 +1415,8 @@ class ASTHelpersMixin:
             elif isinstance(node, SQLFunctionCall):
                 for arg in (node.args or []):
                     visit(arg)
+                for _ob_key, _ob_dir in (getattr(node, "order_by", None) or []):
+                    visit(_ob_key)
             elif isinstance(node, (list, tuple)):
                 for item in node:
                     visit(item)
@@ -1451,7 +1474,20 @@ class ASTHelpersMixin:
         # Recurse into compound expressions
         if isinstance(expr, SQLFunctionCall):
             new_args = [self._replace_retrieves_with_cte_refs(arg, patterns, pattern_to_cte) for arg in expr.args]
-            return SQLFunctionCall(name=expr.name, args=new_args, distinct=expr.distinct)
+            new_order_by = (
+                [
+                    (self._replace_retrieves_with_cte_refs(o_expr, patterns, pattern_to_cte), o_dir)
+                    for o_expr, o_dir in expr.order_by
+                ]
+                if expr.order_by
+                else expr.order_by
+            )
+            return SQLFunctionCall(
+                name=expr.name,
+                args=new_args,
+                distinct=expr.distinct,
+                order_by=new_order_by,
+            )
         elif isinstance(expr, SQLBinaryOp):
             new_left = self._replace_retrieves_with_cte_refs(expr.left, patterns, pattern_to_cte)
             new_right = self._replace_retrieves_with_cte_refs(expr.right, patterns, pattern_to_cte)
@@ -1664,6 +1700,8 @@ class ASTHelpersMixin:
         elif isinstance(expr, SQLFunctionCall):
             for arg in (expr.args or []):
                 self._extract_cte_names_from_ast(arg, names)
+            for _ob_key, _ob_dir in (expr.order_by or []):
+                self._extract_cte_names_from_ast(_ob_key, names)
         elif isinstance(expr, SQLUnaryOp):
             self._extract_cte_names_from_ast(expr.operand, names)
         elif isinstance(expr, SQLCase):
