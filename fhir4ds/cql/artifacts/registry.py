@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .errors import ArtifactOfflineError, ArtifactResolutionError
+from .errors import ArtifactOfflineError, ArtifactResolutionError, FeedParseError
 from .feed import parse_feed
 from .transport import Transport, TransportError
 from .types import FeedItem, PackageRef
@@ -92,7 +92,7 @@ class RegistryClient:
         for feed_url in self.feeds:
             try:
                 items = self.feed_items(feed_url)
-            except (TransportError, ArtifactResolutionError) as exc:
+            except (TransportError, ArtifactResolutionError, FeedParseError) as exc:
                 self.feed_errors.append((feed_url, str(exc)))
                 continue
             for item in items:

@@ -278,7 +278,12 @@ class DependencyResolver:
         )
         if needs_server:
             self._intensional_valuesets[url] = (file_path, data)
-        elif not codes and "expansion" not in data and not isinstance(data.get("compose"), dict):
+        elif (
+            not codes
+            and not isinstance(data.get("expansion"), dict)
+            and not isinstance(data.get("compose"), dict)
+        ):
+            # QA-D12-006: FHIR R4 JSON treats `"expansion": null` as absent.
             self._unexpanded_stub_urls.add(url)
 
     def _index_codesystem(self, file_path: Path, data: Dict) -> None:
@@ -467,6 +472,12 @@ class DependencyResolver:
             request — owner ruling 2026-11-12 (AMUX-115): a backend that cannot
             serve the request at all must fail loudly to the measure author.
         """
+        if not isinstance(url, str):
+            # QA-D08-008: validate caller type up front instead of letting
+            # `except Exception` swallow the endpoint's TypeError into None.
+            raise TypeError(
+                f"url must be a str, got {type(url).__name__}"
+            )
         if value_set is not None and not isinstance(value_set, dict):
             raise TypeError(
                 f"value_set must be a dict or None, got {type(value_set).__name__}"
@@ -481,16 +492,21 @@ class DependencyResolver:
         )
 
         # Authoritative local hit: complete codes or an explicit expansion block.
-        if vs is not None and not is_unexpanded_local:
+        # QA-D12-003: an explicit `value_set=` body is the caller's definition of
+        # record and must not be silently shadowed by an indexed local file.
+        if vs is not None and not is_unexpanded_local and value_set is None:
             return vs
 
         if self._terminology_endpoint is None:
             return vs
 
-        # When the endpoint cannot answer, degrade to the pre-existing contract
-        # (``None`` + WARNING) if the caller supplied the definition of record;
-        # a local file that was shadowed by ``value_set=`` is not a fallback.
-        degraded = None if value_set is not None else vs
+        # On a legitimate empty expansion (no error), keep the existing AMUX-115
+        # local fallback contract when no explicit body was passed.
+        # On a TRANSIENT endpoint failure for an unexpanded local ValueSet
+        # (QA-D12-005 / REV-007), return None rather than the partial strict-
+        # subset local entry so callers never silently under-match.
+        empty_fallback = None if value_set is not None else vs
+        transient_fallback = None if (value_set is not None or is_unexpanded_local) else vs
 
         # An explicit ``value_set=`` body is the caller's definition of record;
         # otherwise use the indexed local body. Metadata (version/name/source)
@@ -532,15 +548,15 @@ class DependencyResolver:
                     url,
                     intensional_err,
                 )
-                return degraded
+                return transient_fallback
         except Exception as e:  # INV-8: transient -> degrade to None + WARNING.
             _logger.warning(
                 "terminology endpoint expand failed for %s: %s", url, e
             )
-            return degraded
+            return transient_fallback
 
         if not codes:
-            return degraded
+            return empty_fallback
 
 
         return ResolvedValueSet(

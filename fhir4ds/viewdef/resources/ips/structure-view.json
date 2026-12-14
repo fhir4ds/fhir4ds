@@ -51,7 +51,7 @@
             },
             {
               "name": "uncoded_section_count",
-              "path": "resource.section.where(code.empty()).count()",
+              "path": "resource.section.where(code.coding.code.empty()).count()",
               "type": "integer"
             },
             {
@@ -67,6 +67,15 @@
             {
               "name": "type_code",
               "path": "resource.type.coding.code.first()"
+            },
+            {
+              "name": "type_system",
+              "path": "resource.type.coding.system.first()"
+            },
+            {
+              "name": "type_codings",
+              "path": "resource.type.coding.select(system & '|' & code)",
+              "collection": true
             }
           ]
         }

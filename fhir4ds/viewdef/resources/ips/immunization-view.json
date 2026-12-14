@@ -57,7 +57,7 @@
             },
             {
               "name": "dose_number",
-              "path": "resource.protocolApplied.doseNumberPositiveInt"
+              "path": "resource.protocolApplied.doseNumberPositiveInt.first()"
             }
           ]
         }

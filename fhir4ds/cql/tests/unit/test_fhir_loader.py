@@ -1688,3 +1688,110 @@ def test_load_bundle_empty_is_a_noop_even_on_a_closed_connection():
     loader = FHIRDataLoader(con)
     con.close()
     assert loader.load_bundle({"resourceType": "Bundle", "type": "collection"}) == 0
+
+
+class TestV0030LoaderRegexSurrogateAndSchemaHardening:
+    """v0.0.30 Track 4 regressions: QA-D06-009, QA-D06-010, QA-D06-011."""
+
+    def test_trailing_newline_rejected_in_resource_type_id_and_patient_ref(self):
+        """QA-D06-009: \\Z anchors reject trailing newlines in resourceType, id, and patient_ref."""
+        con = duckdb.connect(":memory:")
+        loader = FHIRDataLoader(con)
+
+        with pytest.raises(ValueError, match="resourceType"):
+            loader.load_resource({"resourceType": "Patient\n", "id": "p1"})
+        with pytest.raises(ValueError, match="id"):
+            loader.load_resource({"resourceType": "Patient", "id": "p1\n"})
+
+        for bad_ref in (
+            "Patient/p1\n",
+            "Patient/p1\r\n",
+            "Patient/p1/_history/1\n",
+            "https://example.org/fhir/Patient/p1\n",
+            "https://example.org/fhir/Patient/p1/_history/2\n",
+            "urn:uuid:abc-123\n",
+        ):
+            obs = {
+                "resourceType": "Observation",
+                "id": "o1",
+                "subject": {"reference": bad_ref},
+            }
+            assert loader._extract_patient_ref(obs) is None, f"should reject {bad_ref!r}"
+
+        # Valid references still extract cleanly
+        assert loader._extract_patient_ref(
+            {"resourceType": "Observation", "id": "o1", "subject": {"reference": "Patient/p1"}}
+        ) == "p1"
+        assert loader._extract_patient_ref(
+            {"resourceType": "Observation", "id": "o1", "subject": {"reference": "urn:uuid:abc-123"}}
+        ) == "abc-123"
+
+    @pytest.mark.parametrize(
+        "bad_text",
+        [
+            "\ud800",
+            "\\\ud800",
+            "\\\\\ud800",
+            "\\ud83d\ude00",
+            "\ud83d\\ude00",
+            "\ud800\ud800\ude00",
+            "\ud83d\ude00\ude00",
+        ],
+    )
+    def test_lone_surrogates_with_backslashes_rejected_and_nonstrict_skips(self, tmp_path, bad_text):
+        """QA-D06-010: backslash + lone surrogate must not bypass validation and crash DuckDB."""
+        con = duckdb.connect(":memory:")
+        loader = FHIRDataLoader(con)
+        bad_resource = {"resourceType": "Patient", "id": "p-bad", "text": {"div": bad_text}}
+
+        with pytest.raises(ValueError, match="unpaired Unicode surrogates"):
+            loader.load_resource(bad_resource)
+        with pytest.raises(ValueError, match="unpaired Unicode surrogates"):
+            loader.load_resources([bad_resource])
+
+        ndjson = tmp_path / "surrogates.ndjson"
+        good_line = json.dumps({"resourceType": "Patient", "id": "p-good"})
+        bad_line = json.dumps(bad_resource)
+        ndjson.write_text(f"{good_line}\n{bad_line}\n", encoding="utf-8")
+
+        with pytest.raises(ValueError, match="line 2"):
+            loader.load_ndjson(ndjson, strict=True)
+        assert loader.count() == 0
+
+        loaded = loader.load_ndjson(ndjson, strict=False)
+        assert loaded == 1
+        assert loader.count() == 1
+
+    def test_valid_surrogate_pairs_and_literal_backslash_u_load_cleanly(self):
+        """QA-D06-010 positive controls: real emoji and literal '\\ud800' text are valid JSON."""
+        con = duckdb.connect(":memory:")
+        loader = FHIRDataLoader(con)
+        resources = [
+            {"resourceType": "Patient", "id": "p1", "name": [{"text": "😀"}]},
+            {"resourceType": "Patient", "id": "p2", "name": [{"text": "\\ud800"}]},
+            {"resourceType": "Patient", "id": "p3", "name": [{"text": "\\😀"}]},
+            {"resourceType": "Patient", "id": "p4", "name": [{"text": "\\\\ud83d\\ude00"}]},
+        ]
+        assert loader.load_resources(resources) == 4
+        assert loader.count() == 4
+
+    def test_valueset_table_exists_is_scoped_to_current_schema(self):
+        """QA-D06-011: another schema's valueset_codes must not trick main schema methods."""
+        con = duckdb.connect(":memory:")
+        loader = FHIRDataLoader(con)
+        con.execute("CREATE SCHEMA other")
+        con.execute(
+            "CREATE TABLE other.valueset_codes "
+            "(valueset_url VARCHAR, system VARCHAR, code VARCHAR, display VARCHAR)"
+        )
+
+        # In main schema, the table does not exist
+        assert loader.valueset_table_exists() is False
+        assert loader.count_valueset_codes() == 0
+        loader.clear_valuesets()  # must be a clean no-op, not CatalogException
+
+        # In other schema, it does exist
+        con.execute("SET schema = 'other'")
+        assert loader.valueset_table_exists() is True
+        con.execute("SET schema = 'main'")
+        assert loader.valueset_table_exists() is False

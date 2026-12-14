@@ -171,14 +171,16 @@ define "Initial Population":
         p2_rows = p2_result.dataframe.set_index("patient_id")
         assert bool(p1_rows.loc["p1", "initial_population"]) is True
         assert bool(p2_rows.loc["p2", "initial_population"]) is False
-        assert compiled.groups[0].prepared is True
+        # QA-D09-001: target_table execution reuses compiled SQL without
+        # DuckDB PREPARE/EXECUTE (which caches stale zone-maps/string lengths).
+        assert compiled.groups[0].prepared is False
         metrics = evaluator.compiled_measure_metrics()
         assert metrics["cache_hits"] == 1
         assert metrics["cache_misses"] == 1
         assert metrics["compile_count"] == 1
         assert metrics["execute_count"] == 2
         assert metrics["last_patient_count"] == 1
-        assert metrics["prepared_count"] >= 1
+        assert metrics["prepared_count"] == 0
 
     def test_evaluate_with_inline_library_resource(self, conn):
         """In-memory Measure/Library resources should avoid filesystem bridges."""

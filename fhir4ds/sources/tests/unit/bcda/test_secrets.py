@@ -201,3 +201,47 @@ def test_a_base_url_over_plaintext_http_is_refused():
     # loopback is the one exception: it never leaves the machine
     BCDAClient(credentials=creds, base_url_override="http://127.0.0.1:8000")
     BCDAClient(credentials=creds, base_url_override="https://api.bcda.cms.gov/")
+
+
+def test_redact_url_and_client_repr_strip_userinfo_credentials():
+    """QA-D08-002: user:pass@ credentials in URLs must never appear in redact_url, repr, or errors."""
+    from fhir4ds.sources.bcda.errors import redact_url
+
+    assert (
+        redact_url("https://secret_user:super_pass@api.bcda.cms.gov/data/1?t=x#frag")
+        == "https://api.bcda.cms.gov/data/1"
+    )
+    assert (
+        redact_url("http://u:p@127.0.0.1:8080/api/v3/jobs/9?sig=abc")
+        == "http://127.0.0.1:8080/api/v3/jobs/9"
+    )
+    assert (
+        redact_url("http://u:p@[::1]:8080/api/v3/jobs/9?sig=abc")
+        == "http://[::1]:8080/api/v3/jobs/9"
+    )
+
+    creds = BCDACredentials(client_id="public-id", client_secret=SECRET)
+    client = BCDAClient(
+        credentials=creds,
+        base_url_override="https://secret_user:super_pass@sandbox.bcda.cms.gov",
+    )
+    assert "secret_user" not in repr(client)
+    assert "super_pass" not in repr(client)
+    assert "sandbox.bcda.cms.gov" in repr(client)
+
+    with pytest.raises(BCDATransportError) as excinfo:
+        client._require_trusted_url("https://other_user:other_pass@evil.example/data/1?k=v")
+    msg = str(excinfo.value)
+    assert "secret_user" not in msg and "super_pass" not in msg
+    assert "other_user" not in msg and "other_pass" not in msg
+
+
+def test_auth_rejected_does_not_hold_or_repr_raw_token():
+    """REV-016: internal _AuthRejected must not store or expose the raw bearer token."""
+    from fhir4ds.sources.bcda.client import HttpResponse, _AuthRejected
+
+    exc = _AuthRejected(HttpResponse(401, {}, b"unauthorized"), generation=2)
+    assert not hasattr(exc, "token")
+    assert TOKEN not in repr(exc)
+    assert TOKEN not in str(exc)
+    assert "status=401" in repr(exc) and "generation=2" in repr(exc)

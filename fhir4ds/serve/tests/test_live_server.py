@@ -64,6 +64,7 @@ def test_live_server_end_to_end(connection, store, tmp_path):
             }
             assert advertised == {
                 "Library": {"sqlquery-run"},
+                "Patient": {"summary"},
                 "ViewDefinition": {"run"},
             }
 

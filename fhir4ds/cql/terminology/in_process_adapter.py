@@ -552,19 +552,22 @@ class InProcessTerminologyEndpoint:
                 self._on_call_failure(e)
                 return []
             try:
+                from ..valueset_codes import iter_expansion_codes
+
                 refs = []
-                for item in contains:
-                    # QA-D12E-002 (v0.0.26 D12 EXPLORER): hostile result
-                    # shapes (non-dict contains items) are SKIPPED —
-                    # parity with the HTTP adapter's tolerant walk. The
-                    # conversion loop must not raise past the adapter.
-                    if not isinstance(item, dict):
+                for raw_system, code, display in iter_expansion_codes(contains):
+                    # QA-D12-004 (v0.0.30): walk nested expansion.contains.contains
+                    # via iter_expansion_codes and drop blank/non-string codes and
+                    # non-string systems — parity with HTTPTerminologyEndpoint.
+                    if (
+                        not isinstance(raw_system, str)
+                        or not isinstance(code, str)
+                        or not code
+                    ):
                         continue
                     # FHIR-payload ``system`` values are canonical URLs;
                     # _normalize_system passes them through unchanged.
-                    ref = self._to_coderef(
-                        item.get("system"), item.get("code"), item.get("display")
-                    )
+                    ref = self._to_coderef(raw_system, code, display)
                     if ref is not None:
                         refs.append(ref)
             except Exception as e:  # pragma: no cover - medterm4ds drift guard

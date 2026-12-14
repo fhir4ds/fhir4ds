@@ -85,17 +85,28 @@ define "Diagnostic Reports":
 define "Laboratory Results":
   [Observation] O
     where O.status <> 'entered-in-error'
-      and exists (O.category.coding.code intersect { 'laboratory', 'imaging' })
+      and ('laboratory' in O.category.coding.code or 'imaging' in O.category.coding.code)
 
-/* One query, because the composer cites a resource once per section: an Observation with a
-   laboratory or imaging category, or one that a valid report groups (which may carry no
-   category of its own). (Written as one query rather than a union of two defines.) */
-define "Result Observations":
+/* Uncategorized observations cited by a valid DiagnosticReport (supports relative Type/id
+   and case-insensitive urn:uuid: references). Kept separate from Laboratory Results so
+   categorized lab/imaging observations never incur a DiagnosticReport scan. */
+define "Diagnostic Report Observations":
   [Observation] O
     where O.status <> 'entered-in-error'
-      and (exists (O.category.coding.code intersect { 'laboratory', 'imaging' })
-        or ('Observation/' + O.id) in flatten(
-             [DiagnosticReport] R where R.status <> 'entered-in-error' return R.result.reference))
+      and not ('laboratory' in O.category.coding.code or 'imaging' in O.category.coding.code)
+      and exists (
+        [DiagnosticReport] R
+          where R.status <> 'entered-in-error'
+            and (('Observation/' + O.id) in R.result.reference
+              or ('urn:uuid:' + O.id) in R.result.reference
+              or ('urn:uuid:' + Lower(O.id)) in R.result.reference
+              or ('urn:uuid:' + Upper(O.id)) in R.result.reference
+              or ('URN:UUID:' + Lower(O.id)) in R.result.reference
+              or ('URN:UUID:' + Upper(O.id)) in R.result.reference))
+
+/* Combined result observations for the Results section. */
+define "Result Observations":
+  "Laboratory Results" union "Diagnostic Report Observations"
 
 define "Procedures":
   [Procedure] P where P.status <> 'entered-in-error'
@@ -157,11 +168,15 @@ define "Pregnancy":
   "Pregnancy Observations" O
     where not (O.code in "EDD Method")
       or not exists (
-        { 'Observation/' + O.id, 'urn:uuid:' + O.id } intersect flatten(
-          [Observation] S
-            where S.status <> 'entered-in-error'
-              and exists (S.code.coding C where C.system = 'http://loinc.org' and C.code = '82810-3')
-            return S.hasMember.reference))
+        [Observation] S
+          where S.status <> 'entered-in-error'
+            and exists (S.code.coding C where C.system = 'http://loinc.org' and C.code = '82810-3')
+            and (('Observation/' + O.id) in S.hasMember.reference
+              or ('urn:uuid:' + O.id) in S.hasMember.reference
+              or ('urn:uuid:' + Lower(O.id)) in S.hasMember.reference
+              or ('urn:uuid:' + Upper(O.id)) in S.hasMember.reference
+              or ('URN:UUID:' + Lower(O.id)) in S.hasMember.reference
+              or ('URN:UUID:' + Upper(O.id)) in S.hasMember.reference))
 
 /* Patient Story: "narrative text along with optional resources ... Any resource type may be
    used". There is no structural rule that could find one, so this section is narrative-only

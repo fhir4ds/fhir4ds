@@ -100,11 +100,11 @@
             },
             {
               "name": "event_period_start",
-              "path": "resource.event.period.start"
+              "path": "resource.event.period.start.first()"
             },
             {
               "name": "event_period_end",
-              "path": "resource.event.period.end"
+              "path": "resource.event.period.end.first()"
             },
             {
               "name": "event_codes",

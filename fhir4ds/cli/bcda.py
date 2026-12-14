@@ -21,8 +21,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
+import tempfile
 from pathlib import Path
+from typing import Any
 
 __all__ = ["configure_parser", "run"]
 
@@ -112,6 +115,39 @@ def run(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:  # pragma: no cover - interactive
         print("interrupted", file=sys.stderr)
         return 130
+    except Exception as exc:
+        print(f"BCDA ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+def _write_json_atomic_private(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write a JSON report with ``0600`` permissions (REV-017)."""
+    target = path.expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    encoded = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+    )
+    try:
+        try:
+            os.chmod(fd, 0o600)
+            view = memoryview(encoded)
+            written = 0
+            total = len(view)
+            while written < total:
+                count = os.write(fd, view[written:])
+                if count <= 0:
+                    raise OSError(f"short write to {target!r} ({written}/{total} bytes written)")
+                written += count
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _sync(args: argparse.Namespace, credentials, fhir4ds) -> int:
@@ -123,6 +159,7 @@ def _sync(args: argparse.Namespace, credentials, fhir4ds) -> int:
         if args.resource_types is not None
         else DEFAULT_RESOURCE_TYPES
     )
+    keep_dir = Path(args.out).expanduser() if args.out else None
     source = BCDASource(
         credentials=credentials,
         environment=args.environment,
@@ -132,14 +169,18 @@ def _sync(args: argparse.Namespace, credentials, fhir4ds) -> int:
         resume_job_id=args.resume,
         on_partial_error=args.on_partial_error,
         max_workers=args.max_workers,
-        keep_files_dir=Path(args.out) if args.out else None,
+        keep_files_dir=keep_dir,
     )
     # The public factory, not a bare duckdb.connect(): it enables the native
     # C++ extensions (a bare connection silently falls back to Python UDFs and
     # logs two warnings about it) and registers the UDFs the resources view needs.
-    con = fhir4ds.create_connection(args.db) if args.db else fhir4ds.create_connection()
-    report = source.sync(con)
-    source.register(con)  # mount the view over what was just loaded
+    db_path = str(Path(args.db).expanduser()) if args.db else None
+    con = fhir4ds.create_connection(db_path) if db_path else fhir4ds.create_connection()
+    try:
+        report = source.sync(con)
+        source.register(con)  # mount the view over what was just loaded
+    finally:
+        con.close()
     print(report)
     if report.transaction_time and not args.since:
         print(f"\nNext incremental sync:  --since {report.transaction_time}")
@@ -162,7 +203,7 @@ def _sync(args: argparse.Namespace, credentials, fhir4ds) -> int:
         ),
     }
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        _write_json_atomic_private(Path(args.json_out), payload)
     return 0
 
 

@@ -23,15 +23,26 @@ BODY_EXCERPT_CHARS = 200
 
 
 def redact_url(url: str) -> str:
-    """Host + path of a URL, with the query stripped.
+    """Scheme + host[:port] + path of a URL, with userinfo, query, and fragment stripped.
 
-    A query string can carry anything a server puts there; the path carries the
-    job id and file name, which are what an operator needs to act on.
+    Userinfo (``user:pass@``) and query strings can carry credentials or signed
+    tokens; the host and path carry the job id and file name an operator needs
+    to act on.
     """
     from urllib.parse import urlsplit
 
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}{parts.path}" if parts.netloc else parts.path
+    host = parts.hostname
+    if not host:
+        return parts.path
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    authority = f"{host}:{port}" if port is not None else host
+    return f"{parts.scheme}://{authority}{parts.path}" if parts.scheme else f"//{authority}{parts.path}"
 
 
 def body_excerpt(body: bytes | str | None) -> str:

@@ -56,7 +56,7 @@ from ..viewdef.types import ViewDefinition
 
 _logger = logging.getLogger(__name__)
 
-__all__ = ["run_sql"]
+__all__ = ["SQLDispatchError", "run_sql"]
 
 
 class SQLDispatchError(SQLError):

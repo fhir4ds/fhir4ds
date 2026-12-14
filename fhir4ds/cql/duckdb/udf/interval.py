@@ -144,7 +144,10 @@ def _successor(value: Any) -> Any:
         return _decimal_step(value, 1)
     if _is_quantity_bound(value):
         numeric = _quantity_numeric(value)
-        return _quantity_bound_with_numeric(value, numeric + 1e-8) if numeric is not None else None
+        # QA-D03-002 (v0.0.30): step Quantity bounds with exact Decimal
+        # arithmetic (`_decimal_step`), not float `numeric + 1e-8`, so
+        # `(1.0 'mg', 1.00000002 'mg')` collapses to `[1.00000001, 1.00000001]`.
+        return _quantity_bound_with_numeric(value, _decimal_step(numeric, 1)) if numeric is not None else None
     if isinstance(value, datetime):
         return value + timedelta(milliseconds=1)
     if isinstance(value, date) and not isinstance(value, datetime):
@@ -172,7 +175,7 @@ def _predecessor(value: Any) -> Any:
         return _decimal_step(value, -1)
     if _is_quantity_bound(value):
         numeric = _quantity_numeric(value)
-        return _quantity_bound_with_numeric(value, numeric - 1e-8) if numeric is not None else None
+        return _quantity_bound_with_numeric(value, _decimal_step(numeric, -1)) if numeric is not None else None
     if isinstance(value, datetime):
         return value - timedelta(milliseconds=1)
     if isinstance(value, date) and not isinstance(value, datetime):

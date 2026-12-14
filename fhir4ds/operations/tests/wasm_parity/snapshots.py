@@ -129,7 +129,10 @@ def _tracked_files(repo_root: Path, suffixes: tuple[str, ...], within: tuple[str
 
 def session_constants(repo_root: Path = REPO_ROOT) -> dict[str, str]:
     """The string constants of the shared session module (``web/shared/duckdbSession.ts``)."""
-    text = (repo_root / _SESSION_SOURCES[0]).read_text()
+    path = repo_root / _SESSION_SOURCES[0]
+    if not path.exists():
+        return {}
+    text = path.read_text()
     return dict(re.findall(r'^export const ([A-Z_]+) =\s*"([^"]+)";', text, re.MULTILINE))
 
 
@@ -276,7 +279,11 @@ def observe_session_settings(repo_root: Path = REPO_ROOT) -> dict[str, list[str]
             observed["SESSION_SETTINGS_FORKED"].append(rel)
 
     for name in _CONNECTION_FILES:
-        text = (repo_root / name).read_text()
+        path = repo_root / name
+        if not path.exists():
+            observed["SESSION_SETTINGS_MISSING"].append(f"{name}: file missing")
+            continue
+        text = path.read_text()
         connect = text.find(".connect()")
         helper = text.find(_SESSION_HELPER)
         if connect < 0 or helper < connect:

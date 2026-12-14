@@ -19,7 +19,10 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import duckdb
+try:
+    import duckdb
+except ImportError:  # pragma: no cover - Pyodide / duckdb-free translation env
+    duckdb = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
     pass
@@ -73,7 +76,15 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     "ToRatio",
     "CanConvertQuantity",
     "ConvertsToDate",
+    # QA-D03-003 / REV-009 (v0.0.30): native ConvertsToDecimal / ConvertsToRatio /
+    # Comparable diverge from the Python authority and violate desktop
+    # ConvertsToX == (ToX IS NOT NULL) / CanConvertQuantity twin invariants
+    # (1e30/NaN/leading-zero strings, JSON invalid units & >8 frac digits,
+    # compound/reciprocal units like mg/dL vs g/L and 1/uL vs 1/L).
+    "ConvertsToDecimal",
     "ConvertsToQuantity",
+    "ConvertsToRatio",
+    "Comparable",
     # cqlDateTimeAdd delegates to the dateAddQuantity core; the C++ core
     # nulls sub-input-precision quantity units where the Python authority
     # truncates-and-returns, so Python stays the desktop conformance
@@ -391,7 +402,11 @@ def _register_python_supplements(
             private_name = f"__fhir4ds_py_{name}"
             try:
                 self._real.create_function(private_name, *args, **kwargs)
-            except (duckdb.CatalogException, duckdb.InvalidInputException):
+            except (
+                duckdb.CatalogException,
+                duckdb.InvalidInputException,
+                duckdb.NotImplementedException,
+            ):
                 _logger.debug("Skipping private Python UDF %s (already registered)", private_name)
             arity = self._parameter_count(args[0], args, kwargs)
             if arity is None:
@@ -419,7 +434,11 @@ def _register_python_supplements(
                 return None
             try:
                 return self._real.create_function(name, *args, **kwargs)
-            except (duckdb.CatalogException, duckdb.InvalidInputException):
+            except (
+                duckdb.CatalogException,
+                duckdb.InvalidInputException,
+                duckdb.NotImplementedException,
+            ):
                 _logger.debug("Skipping Python UDF %s (C++ conflict)", name)
         def __getattr__(self, name):
             return getattr(self._real, name)
@@ -547,15 +566,22 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
         duckdb.ConnectionException: If the connection is closed (wrapped with
             an actionable message, mirroring ``fhir4ds.register``).
     """
-    _register(con, include_fhirpath)
+    result = _register(con, include_fhirpath)
     # Same tail as fhir4ds.core.register_cql, so this path behaves like fhir4ds.register.
     from fhir4ds.core import _apply_engine_2x_planner_tuning
 
     _apply_engine_2x_planner_tuning(con)
+    return result
 
 
-def _register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> None:
+def _register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> dict:
     """Registration without the engine tuning (see :func:`register`)."""
+    if duckdb is None:
+        raise ImportError(
+            "duckdb is not available in this environment. "
+            "Install fhir4ds-v2 in a standard Python environment to use "
+            "connection-dependent features."
+        )
     if con is None:
         raise TypeError("Expected a DuckDB connection for 'con', got None")
     if not isinstance(con, duckdb.DuckDBPyConnection):

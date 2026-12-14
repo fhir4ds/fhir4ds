@@ -340,6 +340,9 @@ class ResourceWriter:
         segments = [segment for segment in url.strip("/").split("/") if segment]
         resource_type = segments[0]
         resource_id = segments[1] if len(segments) > 1 else None
+        # QA-D13-003: registry-owned types (Library, ViewDefinition) are managed by the
+        # admin-tier definition registry and must not be written through generic Bundle entries.
+        reject_registry_owned(resource_type)
 
         if method == "POST":
             if len(segments) != 1:
@@ -812,12 +815,28 @@ def manage_keys(request: Request, body: Any | None = Body(default=None)) -> Resp
 
 @router.post("/admin/flush", summary="Force a publish flush")
 def force_flush(request: Request) -> Response:
-    """Commit buffered writes now; returns the new revision and row count."""
+    """Commit buffered writes (and any runtime definition edits) now."""
     context = context_for(request)
     flusher = context.flusher
     if flusher is None:
         raise unprocessable("This server has no publish store configured")
+    store_dirty = bool(getattr(context.store, "dirty", False))
     result = flusher.flush()
+    if result.committed > 0 and store_dirty:
+        context.store.dirty = False
+    elif result.committed == 0 and store_dirty:
+        # QA-D13-004: runtime POST /ViewDefinition or POST /Library writes buffer
+        # no resource rows, so publish state explicitly when definitions changed.
+        try:
+            revision = flusher.publish_state()
+        except Exception as exc:  # noqa: BLE001 - report error on /health, keep dirty
+            flusher.last_error = f"{type(exc).__name__}: {exc}"
+        else:
+            flusher.last_commit = revision
+            flusher.last_commit_at = bulk_publish.utc_timestamp()
+            flusher.last_error = None
+            context.store.dirty = False
+            result = type(result)(revision=revision, committed=0)
     payload = {
         "revision": result.revision,
         "committed": result.committed,

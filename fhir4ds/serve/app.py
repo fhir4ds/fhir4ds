@@ -47,6 +47,19 @@ _DESCRIPTION = (
 )
 
 
+class _TrackedResourceStore(ResourceStore):
+    """ResourceStore subclass that marks definition writes dirty for publish_state()."""
+
+    def __init__(self, connection: Any) -> None:
+        super().__init__(connection)
+        self.dirty = False
+
+    def put(self, resource: Any) -> dict:
+        stored = super().put(resource)
+        self.dirty = True
+        return stored
+
+
 def create_app(
     config: ServeConfig | None = None,
     *,
@@ -96,7 +109,7 @@ def create_app(
         connection = _connect(settings)
 
     context = ServeContext(config=settings, connection=connection)
-    context.store = ResourceStore(connection)
+    context.store = _TrackedResourceStore(connection)
     with context.lock:
         context.store.ensure_schema()
 
@@ -113,6 +126,18 @@ def create_app(
     # Phase 3: the versioned log, the publish store, and the flush loop. Built
     # before the app so the lifespan can shut the flush thread down.
     writes_router = _configure_writes(context, settings) if settings.writes_enabled else None
+
+    # REV-002 / QA-D13-007: warm shipped IPS ValueSets at startup when writes are enabled
+    # (so anonymous POST /Patient/{id}/$summary does not mutate valueset_codes on first hit,
+    # and without creating an empty `resources` table when writes_enabled=False).
+    if settings.writes_enabled and settings.register_udfs:
+        from fhir4ds.viewdef.ips_summary import load_ips_valuesets
+
+        with context.lock:
+            try:
+                load_ips_valuesets(connection)
+            except Exception as exc:  # noqa: BLE001 - read-only/custom DBs stay up
+                logger.debug("IPS valueset warmup at startup skipped: %s", exc)
 
     app = FastAPI(
         title=settings.title,
@@ -215,6 +240,9 @@ def _configure_writes(context: ServeContext, settings: ServeConfig) -> Any:
         # version and a later boot silently drops it.
         context.writer.advance_to(versioning.next_seq(context.connection))
         _adopt_keys(context, publish_store)
+        if hasattr(context.store, "dirty"):
+            # Rehydrated definitions are already in the publish store.
+            context.store.dirty = False
     except Exception as exc:  # noqa: BLE001 - the surface stays up, loudly
         logger.exception("dataset rehydration failed; serving from a fresh log")
         context.rehydrate_error = f"{type(exc).__name__}: {exc}"
@@ -274,8 +302,16 @@ def _lifespan(context: ServeContext) -> Any:
                 if flusher.pending():
                     try:
                         flusher.flush()
+                        if hasattr(context.store, "dirty"):
+                            context.store.dirty = False
                     except Exception:  # noqa: BLE001 - shutdown must not raise
                         logger.exception("final flush failed")
+                elif context.config.flush_autostart and getattr(context.store, "dirty", False):
+                    try:
+                        flusher.publish_state()
+                        context.store.dirty = False
+                    except Exception:  # noqa: BLE001 - shutdown must not raise
+                        logger.exception("final definition state publish failed")
 
     return lifespan
 

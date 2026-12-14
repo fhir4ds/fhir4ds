@@ -31,12 +31,13 @@ from fhir4ds.viewdef.ips_summary import (
     DEFAULT_LANGUAGE,
     DEFAULT_TITLE,
     IPSSummaryError,
+    _normalize_period_bound,
     compose,
-    load_ips_valuesets,
 )
 
 from ..config import context_for
-from ..errors import not_found, unprocessable
+from ..errors import Issue, ServeError, bad_request, not_found, unprocessable
+from ..execution import _query_watchdog
 from ..metadata import cap_operation
 from ..parameters import ParametersBag, ParameterSpec
 
@@ -90,10 +91,60 @@ def patient_summary(
     # caller's mistake (400) regardless of whether the patient exists.
     period_start = _text(bag, SUMMARY_PARAMETERS[0])
     period_end = _text(bag, SUMMARY_PARAMETERS[1])
-    language = _text(bag, SUMMARY_PARAMETERS[2]) or DEFAULT_LANGUAGE
-    title = _text(bag, SUMMARY_PARAMETERS[3]) or DEFAULT_TITLE
+    if period_start is not None and period_end is not None:
+        try:
+            norm_start = _normalize_period_bound("periodStart", period_start, end=False)
+            norm_end = _normalize_period_bound("periodEnd", period_end, end=True)
+        except IPSSummaryError as exc:
+            raise bad_request(str(exc), expression=["periodStart", "periodEnd"], code="value") from None
+        if norm_start > norm_end:
+            raise bad_request(
+                f"periodStart ({period_start!r}) must not be after periodEnd ({period_end!r})",
+                expression=["periodStart", "periodEnd"],
+                code="value",
+            )
+    raw_language = _text(bag, SUMMARY_PARAMETERS[2])
+    if raw_language is not None and not raw_language.strip():
+        raise bad_request(
+            "parameter 'language' must be a non-empty string",
+            expression=["language"],
+            code="value",
+        )
+    language = raw_language if raw_language is not None else DEFAULT_LANGUAGE
+    raw_title = _text(bag, SUMMARY_PARAMETERS[3])
+    if raw_title is not None and not raw_title.strip():
+        raise bad_request(
+            "parameter 'title' must be a non-empty string",
+            expression=["title"],
+            code="value",
+        )
+    title = raw_title if raw_title is not None else DEFAULT_TITLE
 
     def build() -> Response:
+        import duckdb
+
+        if context.config.source_table != "resources":
+            raise unprocessable(
+                f"Patient/$summary requires a 'resources' table; this server is configured "
+                f"with source_table={context.config.source_table!r}"
+            )
+
+        try:
+            columns = {
+                str(row[0]).lower()
+                for row in context.connection.execute("DESCRIBE resources").fetchall()
+            }
+        except duckdb.CatalogException:
+            raise not_found(f"{RESOURCE}/{patient_id} not found") from None
+
+        required_cols = {"id", "resourcetype", "resource", "patient_ref"}
+        missing_cols = sorted(required_cols - columns)
+        if missing_cols:
+            raise unprocessable(
+                f"Patient/$summary requires 'resources' to carry columns "
+                f"{', '.join(sorted(required_cols))}; missing: {', '.join(missing_cols)}"
+            )
+
         patient_row = context.connection.execute(
             "SELECT COALESCE(patient_ref, id) FROM resources "
             "WHERE resourceType = 'Patient' AND id = ? LIMIT 1",
@@ -102,9 +153,6 @@ def patient_summary(
         if patient_row is None or patient_row[0] is None:
             raise not_found(f"{RESOURCE}/{patient_id} not found")
         resolved_patient_id = patient_row[0]
-        # The grouping library checks one ValueSet; an unseeded membership cache answers
-        # "false" for every code, silently. Loading is idempotent.
-        load_ips_valuesets(context.connection)
         try:
             summary = compose(
                 context.connection,
@@ -119,8 +167,25 @@ def patient_summary(
         return Response(content=dumps_fhir_json(summary.bundle), media_type=FHIR_JSON)
 
     # Composing writes a scratch table on the server's one connection: it has to hold
-    # the lock, like every other use of that connection.
-    return context.run_locked(build)
+    # the lock and obey the server query watchdog, like every other operation route.
+    with _query_watchdog(context):
+        try:
+            return context.run_locked(build)
+        except Exception as exc:  # noqa: BLE001 - classified immediately below
+            if type(exc).__name__ == "InterruptException":
+                raise ServeError(
+                    408,
+                    [
+                        Issue(
+                            code="timeout",
+                            diagnostics=(
+                                f"query exceeded the server limit of "
+                                f"{context.config.query_timeout_seconds:g}s and was interrupted"
+                            ),
+                        )
+                    ],
+                ) from None
+            raise
 
 
 router.add_api_route(

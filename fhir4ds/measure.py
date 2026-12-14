@@ -68,10 +68,18 @@ def evaluate_measure(
             f"Expected a DuckDB connection for 'conn', got {type(conn).__name__}"
         )
 
+    if parameters is not None and (
+        not isinstance(parameters, dict) or not all(isinstance(k, str) for k in parameters)
+    ):
+        raise TypeError(
+            "parameters must be a dict mapping parameter names to values, "
+            f"got {type(parameters).__name__}"
+        )
+
     call_kwargs: dict[str, Any] = {
         "library_path": library_path,
         "conn": conn,
-        "parameters": parameters or {},
+        "parameters": parameters if parameters is not None else {},
         "audit_mode": audit_mode,
         "terminology_endpoint": terminology_endpoint,
         "closure_loaded": closure_loaded,

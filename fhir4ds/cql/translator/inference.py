@@ -1271,6 +1271,7 @@ class InferenceMixin:
         plain scalar source genuinely contributes ONE value and is left alone.
         """
         from ..parser.ast_nodes import (
+            FunctionRef as _FunctionRef,
             Identifier as _Identifier,
             ListExpression as _ListExpression,
             Property as _Property,
@@ -1278,6 +1279,15 @@ class InferenceMixin:
         )
 
         if isinstance(source_expr, _ListExpression):
+            return True
+
+        # QA-D03-009 (v0.0.30): `ToChars(String)` returns `List<String>`, so
+        # `from ToChars('aba') ch where ch = 'a' return all ch` iterates its
+        # character elements one per row (not a single scalar row).
+        if (
+            isinstance(source_expr, _FunctionRef)
+            and (source_expr.name or "").lower() == "tochars"
+        ):
             return True
 
         # FHIR4-128: a reference to a list-typed PARAMETER is a LIST VALUE, the same

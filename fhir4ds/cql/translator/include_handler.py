@@ -644,12 +644,18 @@ class IncludeHandlerMixin:
         for vs_name, cs_names in included_translator._context.valueset_codesystems.items():
             self._context.valueset_codesystems.setdefault(vs_name, list(cs_names))
 
-        # Store retrieve CTEs from included library
-        for cte_name, (cte_ast, col_info) in phase2_ctes.items():
+        # Store retrieve CTEs from included library — including transitive
+        # retrieve CTEs gathered from libraries that this included library
+        # itself included (QA-D04-004: Main -> Mid -> Base).
+        from .types import SQLSelect as _SQLSelect
+
+        _child_retrieve_ctes = list(
+            getattr(included_translator, "_included_retrieve_ctes", {}).items()
+        ) + list(phase2_ctes.items())
+        for cte_name, (cte_ast, col_info) in _child_retrieve_ctes:
             # When audit_mode is enabled in the parent but not the included
             # translator, included retrieve CTEs lack _audit_item.  Patch it
             # in so that definition-level evidence propagation can reach them.
-            from .types import SQLSelect as _SQLSelect
             if (self._context.audit_mode
                     and isinstance(cte_ast, _SQLSelect)
                     and not self._cte_has_audit_item(cte_ast)):
@@ -661,13 +667,28 @@ class IncludeHandlerMixin:
             if col_info:
                 self._context.column_registry.register_cte(cte_name, col_info)
 
-        # Build rename map: bare def names → prefixed names
-        _def_names_in_lib = set(included_resolved_asts.keys())
+        # Transitive included definitions from libraries included by this
+        # child (QA-D04-004: Main -> Mid -> Base, and diamond Main -> MidA/MidB
+        # -> Base). Deep-copy before prefixing so a cached child translator's
+        # originals remain pristine, and include transitive names in
+        # `_def_names_in_lib` so every reference inside Mid's definitions,
+        # transitive definitions, let CTEs, and tracked_refs resolves cleanly
+        # under `<alias>.<name>` without alias collisions across branches.
+        _transitive_defs = {
+            t_name: _copy.deepcopy(t_expr)
+            for t_name, t_expr in (
+                getattr(included_translator, "_included_definitions", {}) or {}
+            ).items()
+        }
 
-        # Store definitions with prefixed names
-        for def_name, sql_expr in included_resolved_asts.items():
+        # Build rename map: bare def names (and transitive names) → prefixed names
+        _def_names_in_lib = set(included_resolved_asts.keys()) | set(_transitive_defs.keys())
+
+        # Store transitive definitions first, then this library's own definitions
+        _all_defs_to_store = list(_transitive_defs.items()) + list(included_resolved_asts.items())
+        for def_name, sql_expr in _all_defs_to_store:
             prefixed_name = f"{alias}.{def_name}"
-            # Rewrite intra-library CTE refs to use prefixed names
+            # Rewrite intra-library (and transitive) CTE refs to use prefixed names
             sql_expr = self._prefix_intra_library_refs(sql_expr, alias, _def_names_in_lib)
             self._included_definitions[prefixed_name] = sql_expr
             self._context.register_included_definition(prefixed_name)
@@ -690,7 +711,7 @@ class IncludeHandlerMixin:
                 for _let_cte_name, _let_body in _child_lets.items():
                     if _let_cte_name not in _parent_lets:
                         _parent_lets[_let_cte_name] = self._prefix_intra_library_refs(
-                            _let_body, alias, _def_names_in_lib
+                            _copy.deepcopy(_let_body), alias, _def_names_in_lib
                         )
 
             # Copy DefinitionMeta so _build_included_definition_cte uses proper
@@ -714,21 +735,22 @@ class IncludeHandlerMixin:
                 self._context.definition_meta[prefixed_name] = included_meta
 
             # Also store function definitions with the prefix in the library info
-            func = included_translator._context.get_function(def_name)
-            if func:
-                from ..translator.translator import FunctionInfo
-                prefixed_func = FunctionInfo(
-                    name=def_name,
-                    parameters=func.parameters,
-                    return_type=func.return_type,
-                    expression=func.expression,
-                    is_fluent=func.is_fluent,
-                    library_alias=alias,
-                )
-                lib_info.functions[def_name] = prefixed_func
-                if def_name not in lib_info.function_overloads:
-                    lib_info.function_overloads[def_name] = []
-                lib_info.function_overloads[def_name].append(prefixed_func)
+            if def_name in included_resolved_asts:
+                func = included_translator._context.get_function(def_name)
+                if func:
+                    from ..translator.translator import FunctionInfo
+                    prefixed_func = FunctionInfo(
+                        name=def_name,
+                        parameters=func.parameters,
+                        return_type=func.return_type,
+                        expression=func.expression,
+                        is_fluent=func.is_fluent,
+                        library_alias=alias,
+                    )
+                    lib_info.functions[def_name] = prefixed_func
+                    if def_name not in lib_info.function_overloads:
+                        lib_info.function_overloads[def_name] = []
+                    lib_info.function_overloads[def_name].append(prefixed_func)
 
         # Store definitions in library info for cross-reference resolution
         for def_name in included_resolved_asts.keys():
@@ -979,7 +1001,9 @@ class IncludeHandlerMixin:
         from .types import (
             SQLIdentifier, SQLSelect, SQLSubquery, SQLExists, SQLBinaryOp,
             SQLUnaryOp, SQLCase, SQLAlias, SQLCast, SQLFunctionCall,
-            SQLUnion, SQLJoin, SQLInterval, SQLArray, SQLList, SQLNamedArg,
+            SQLUnion, SQLIntersect, SQLExcept, SQLJoin, SQLInterval,
+            SQLArray, SQLList, SQLNamedArg, SQLAuditStruct,
+            SQLStructFieldAccess, SQLLambda, SQLLambda2, SQLWindowFunction,
         )
         if node is None:
             return None
@@ -991,7 +1015,12 @@ class IncludeHandlerMixin:
 
         if isinstance(node, SQLSelect):
             node.from_clause = self._prefix_intra_library_refs(node.from_clause, alias, def_names)
-            node.columns = [self._prefix_intra_library_refs(c, alias, def_names) for c in node.columns]
+            node.columns = [
+                (self._prefix_intra_library_refs(c[0], alias, def_names), *c[1:])
+                if isinstance(c, tuple)
+                else self._prefix_intra_library_refs(c, alias, def_names)
+                for c in node.columns
+            ]
             if node.where:
                 node.where = self._prefix_intra_library_refs(node.where, alias, def_names)
             if node.joins:
@@ -1001,7 +1030,12 @@ class IncludeHandlerMixin:
             if node.having:
                 node.having = self._prefix_intra_library_refs(node.having, alias, def_names)
             if node.order_by:
-                node.order_by = [self._prefix_intra_library_refs(o, alias, def_names) for o in node.order_by]
+                node.order_by = [
+                    (self._prefix_intra_library_refs(o[0], alias, def_names), *o[1:])
+                    if isinstance(o, tuple)
+                    else self._prefix_intra_library_refs(o, alias, def_names)
+                    for o in node.order_by
+                ]
             return node
 
         if isinstance(node, SQLSubquery):
@@ -1050,8 +1084,32 @@ class IncludeHandlerMixin:
                 ]
             return node
 
-        if isinstance(node, SQLUnion):
+        if isinstance(node, (SQLUnion, SQLIntersect, SQLExcept)):
             node.operands = [self._prefix_intra_library_refs(q, alias, def_names) for q in node.operands]
+            return node
+
+        if isinstance(node, SQLAuditStruct):
+            node.result_expr = self._prefix_intra_library_refs(node.result_expr, alias, def_names)
+            node.evidence_expr = self._prefix_intra_library_refs(node.evidence_expr, alias, def_names)
+            return node
+
+        if isinstance(node, SQLStructFieldAccess):
+            node.expr = self._prefix_intra_library_refs(node.expr, alias, def_names)
+            return node
+
+        if isinstance(node, (SQLLambda, SQLLambda2)):
+            node.body = self._prefix_intra_library_refs(node.body, alias, def_names)
+            return node
+
+        if isinstance(node, SQLWindowFunction):
+            node.function_args = [self._prefix_intra_library_refs(a, alias, def_names) for a in node.function_args]
+            node.partition_by = [self._prefix_intra_library_refs(p, alias, def_names) for p in node.partition_by]
+            node.order_by = [
+                (self._prefix_intra_library_refs(o[0], alias, def_names), *o[1:])
+                if isinstance(o, tuple)
+                else self._prefix_intra_library_refs(o, alias, def_names)
+                for o in node.order_by
+            ]
             return node
 
         if isinstance(node, SQLJoin):

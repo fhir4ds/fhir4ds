@@ -275,6 +275,49 @@ def _extract_code_ref_name(expr) -> Optional[str]:
     return None
 
 
+def _validate_retrieve_list_terminology(
+    list_expr: ListExpression,
+    resource_type: Optional[str],
+    context,
+) -> None:
+    """Validate elements of a list literal in a retrieve terminology slot, then reject it.
+
+    QA-D08-006 (v0.0.30): inspect each element first so unresolvable canonical
+    URLs / empty strings / profile canonicals surface the specific WP-56
+    diagnostic, then raise a typed ``TranslationError`` rather than falling
+    through to ``str(list_expr)`` and leaking Python AST ``repr()`` into SQL.
+    """
+    for elem in list_expr.elements or []:
+        if isinstance(elem, CodeSelector):
+            _resolve_retrieve_code_selector(
+                elem, context, resource_type=resource_type
+            )
+        elif isinstance(elem, Literal) and isinstance(elem.value, str):
+            _validate_unresolved_retrieve_terminology(
+                elem.value, resource_type, context, is_string_literal=True
+            )
+        else:
+            elem_name = _extract_code_ref_name(elem)
+            if elem_name is None:
+                raise TranslationError(
+                    f"Unsupported element {type(elem).__name__} in retrieve "
+                    f"terminology list for [{resource_type or 'Resource'}]: "
+                    "use a declared valueset, code, or codesystem identifier."
+                )
+            if (
+                elem_name not in context.valuesets
+                and elem_name not in context.codes
+            ):
+                _validate_unresolved_retrieve_terminology(
+                    elem_name, resource_type, context
+                )
+    raise TranslationError(
+        f"Inline list literal in retrieve terminology position for "
+        f"[{resource_type or 'Resource'}] is not supported: declare a "
+        f"`valueset` or `code` and reference it by its quoted identifier."
+    )
+
+
 def resolve_retrieve_terminology(
     terminology,
     context,
@@ -318,26 +361,7 @@ def resolve_retrieve_terminology(
     elif isinstance(terminology, QualifiedIdentifier) and terminology.parts:
         valueset_name = terminology.parts[-1]
     elif isinstance(terminology, ListExpression):
-        for elem in terminology.elements or []:
-            if isinstance(elem, CodeSelector):
-                _resolve_retrieve_code_selector(
-                    elem, context, resource_type=resource_type
-                )
-            elif isinstance(elem, Literal) and isinstance(elem.value, str):
-                _validate_unresolved_retrieve_terminology(
-                    elem.value, resource_type, context, is_string_literal=True
-                )
-            else:
-                elem_name = _extract_code_ref_name(elem)
-                if (
-                    elem_name is not None
-                    and elem_name not in context.valuesets
-                    and elem_name not in context.codes
-                ):
-                    _validate_unresolved_retrieve_terminology(
-                        elem_name, resource_type, context
-                    )
-        valueset_name = str(terminology)
+        _validate_retrieve_list_terminology(terminology, resource_type, context)
     elif isinstance(terminology, BinaryExpression) and terminology.operator in (
         "in",
         "~",
@@ -403,8 +427,14 @@ def resolve_retrieve_terminology(
                 valueset_name = right.path
             elif isinstance(right, QualifiedIdentifier) and right.parts:
                 valueset_name = right.parts[-1]
+            elif isinstance(right, ListExpression):
+                _validate_retrieve_list_terminology(right, resource_type, context)
             else:
-                valueset_name = str(right)
+                raise TranslationError(
+                    f"Unsupported terminology operand {type(right).__name__} in "
+                    f"retrieve [{resource_type or 'Resource'}]: expected a declared "
+                    "valueset, code, codesystem, or Code selector."
+                )
             # QA-019 (iter 3, 2026-09-28): right operand naming a declared
             # CODESYSTEM means the LEFT operand is the code VALUE — resolve to
             # direct-code membership instead of the in_valueset path.
@@ -426,7 +456,11 @@ def resolve_retrieve_terminology(
                         code_property = None
                         valueset_name = None
     else:
-        valueset_name = str(terminology)
+        raise TranslationError(
+            f"Unsupported retrieve terminology expression {type(terminology).__name__} "
+            f"in [{resource_type or 'Resource'}]: expected a declared valueset, code, "
+            "codesystem, Code selector, or `<path> in/~/=/contains <terminology>` filter."
+        )
 
     if valueset is None and valueset_name is not None:
         if is_string_literal:
@@ -497,8 +531,14 @@ def resolve_additional_retrieve_filter(
             getattr(operand, "source", None), Identifier
         ):
             name = operand.path
+        elif isinstance(operand, ListExpression):
+            _validate_retrieve_list_terminology(operand, resource_type, context)
         else:
-            name = str(operand)
+            raise TranslationError(
+                f"Unsupported additional retrieve terminology operand "
+                f"{type(operand).__name__} in [{resource_type or 'Resource'}]: "
+                "expected a declared valueset, code, or Code selector."
+            )
         code_info = None if is_string_literal else context.codes.get(name)
         if code_info:
             cs_name = code_info.get("codesystem", "")

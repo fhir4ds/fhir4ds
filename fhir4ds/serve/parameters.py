@@ -201,7 +201,12 @@ class ParametersBag:
         for raw_name, raw_value in query.multi_items() if hasattr(query, "multi_items") else query.items():
             name = str(raw_name)
             if name in additions:
-                continue
+                raise bad_request(
+                    f"query parameter {name!r} appears more than once; "
+                    "operation parameters are single-valued",
+                    expression=[name],
+                    code="invalid",
+                )
             if name in self._entries:
                 raise bad_request(
                     f"parameter {name!r} appears in both the body and the "

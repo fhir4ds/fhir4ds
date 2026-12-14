@@ -2691,7 +2691,7 @@ class FunctionsMixin:
         elif bare_lower == "concatenate":
             for arg_node in arg_nodes:
                 self._validate_static_string_operand(arg_node, "Concatenate")
-        elif bare_lower in {"lower", "upper"} and arg_nodes:
+        elif bare_lower in {"lower", "upper", "tochars"} and arg_nodes:
             self._validate_static_string_operand(arg_nodes[0], name)
         elif bare_lower in {
             "endswith",
@@ -4005,14 +4005,29 @@ class FunctionsMixin:
                 return _union_mentions_stored_list(node.left) or _union_mentions_stored_list(node.right)
             return False
 
-        # CR-012's mixed shape only: a stored-list define beside a row-shaped operand
-        # cannot take the generic per-patient list path (2-column binder error), so its
-        # filtered-query leaves and its `intersect`/`except` operators are resolved here.
-        # When every operand is a plain retrieve/query the generic path is KEPT: it is
-        # the one that carries count evidence (test_evol_v0026_d9_explorer — routing
-        # `Count((q1) union (q2))` through the row-union COUNT(*) lost the evidence
-        # twin: population mode cited the unfiltered decoy, full mode cited nothing).
+        def _has_intersect_or_except(node) -> bool:
+            """True when a set-operation tree contains `intersect` or `except`."""
+            if isinstance(node, BinaryExpression):
+                op = (getattr(node, "operator", "") or "").strip().lower()
+                if op in {"intersect", "except"}:
+                    return True
+                return _has_intersect_or_except(node.left) or _has_intersect_or_except(node.right)
+            return False
+
+        # CR-012 + QA-D09-003: route row-shaped set operations here when:
+        # (a) a stored-list define appears beside a row-shaped operand (CR-012's
+        #     mixed shape, which binder-errors on the generic list path), OR
+        # (b) the expression uses `intersect`/`except` (QA-D09-003: plain retrieves,
+        #     filtered queries, and resource-define aliases under `except`/`intersect`
+        #     never worked on the generic list path — DuckDB binder errors in all
+        #     audit modes).
+        # Pure `union` over filtered queries (`Count((q1) union (q2))`) stays on
+        # the generic per-patient list path so its unnest count-evidence twin
+        # (`test_evol_v0026_d9_explorer`) is preserved; meanwhile `_operators.py`
+        # Case 3b synthesizes resource-id targets for the row-set-op COUNT(*)
+        # emitted here too.
         _mixed_only = _union_mentions_stored_list(arg)
+        _allow_rows_setop = _mixed_only or _has_intersect_or_except(arg)
 
         def _resolve_union_leaf(node):
             if isinstance(node, _UnionRetrieve):
@@ -4023,12 +4038,11 @@ class FunctionsMixin:
                 and getattr(node, "aggregate", None) is None
                 and self._iterates_resource_rows(node)
             ):
-                # CR-012: filtered resource-row query leaf (mixed shape only).
-                return node if _mixed_only else None
+                return node if _allow_rows_setop else None
             if (
                 isinstance(node, BinaryExpression)
                 and (getattr(node, "operator", "") or "").strip().lower()
-                in ({"union", "|", "intersect", "except"} if _mixed_only else {"union", "|"})
+                in ({"union", "|", "intersect", "except"} if _allow_rows_setop else {"union", "|"})
             ):
                 left = _resolve_union_leaf(node.left)
                 right = _resolve_union_leaf(node.right)

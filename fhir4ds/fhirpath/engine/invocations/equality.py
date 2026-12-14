@@ -248,18 +248,42 @@ def is_equivalent(a, b):
         return round_to_decimal_places(a, precision) == round_to_decimal_places(b, precision)
 
 
-def _quantity_equivalence_half_width(quantity, base_value):
-    value = Decimal(str(quantity.value))
-    if value == 0:
-        scale = Decimal("1")
-    else:
-        scale = abs(Decimal(str(base_value)) / value)
-    return Decimal("0.5") * (Decimal("10") ** -decimal_places(quantity.value)) * scale
+def _quantity_equivalence_half_width(quantity, unit_scale):
+    return Decimal("0.5") * (Decimal("10") ** -decimal_places(quantity.value)) * abs(unit_scale)
+
+
+def _quantity_unit_base_scale(quantity):
+    # QA-D02-003 (v0.0.30): derive the unit's scale factor from magnitude 1,
+    # never `base_value / value` with a `1` fallback for `value == 0`. That
+    # fallback inflated tolerance by 1000x for `0 'mg' ~ 0.4 'g'` (making it
+    # true) and shrank it by 1000x for `0 'kg' ~ 400 'g'` (making it false).
+    unit_base = _quantity_base(nodes.FP_Quantity(Decimal("1"), quantity.unit))
+    if unit_base is None:
+        return None
+    return unit_base[0]
 
 
 def _quantities_equivalent(left, right):
     if left.unit == right.unit:
         return is_equivalent(left.value, right.value)
+
+    # QA-D02-005 (v0.0.30): year/month pairs (including calendar keywords vs
+    # UCUM 'a'/'mo') compare in months (§5.5.7: 1 year = 12 months), mirroring
+    # native `yearMonthMonthsFactor` — otherwise fractional precisions compare
+    # 365-day / 30-day / 30.436875-day seconds and fail `1.01 years ~ 12.12
+    # months` and `1.01 months ~ 1.01 'mo'`.
+    l_months = nodes.FP_Quantity._year_month_conversion_factor.get(left.unit)
+    r_months = nodes.FP_Quantity._year_month_conversion_factor.get(right.unit)
+    if l_months is not None and r_months is not None:
+        l_scale = Decimal(str(l_months))
+        r_scale = Decimal(str(r_months))
+        lmv = Decimal(str(left.value)) * l_scale
+        rmv = Decimal(str(right.value)) * r_scale
+        tolerance = max(
+            _quantity_equivalence_half_width(left, l_scale),
+            _quantity_equivalence_half_width(right, r_scale),
+        )
+        return abs(lmv - rmv) < tolerance
 
     l_base = _quantity_base(left)
     r_base = _quantity_base(right)
@@ -275,9 +299,13 @@ def _quantities_equivalent(left, right):
     if l_unit != r_unit:
         return False
 
+    l_scale = _quantity_unit_base_scale(left)
+    r_scale = _quantity_unit_base_scale(right)
+    if l_scale is None or r_scale is None:
+        return False
     tolerance = max(
-        _quantity_equivalence_half_width(left, l_value),
-        _quantity_equivalence_half_width(right, r_value),
+        _quantity_equivalence_half_width(left, l_scale),
+        _quantity_equivalence_half_width(right, r_scale),
     )
     return abs(l_value - r_value) < tolerance
 
@@ -512,6 +540,12 @@ def equivalence(ctx, x, y):
                 and not isinstance(b, bool)
             ):
                 return is_equivalent(a, b)
+            elif isinstance(a, bool) != isinstance(b, bool):
+                # QA-D02-006 (v0.0.30): Python `bool` subclasses `int`, so
+                # `True == 1` / `False == 0`; FHIRPath §5.5 makes
+                # Boolean<->Integer Explicit-only, so `{"v": true} ~ {"v": 1}`
+                # is false, matching native.
+                return False
             else:
                 return a == b
 

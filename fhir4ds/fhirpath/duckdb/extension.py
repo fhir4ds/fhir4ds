@@ -12,7 +12,10 @@ import orjson
 import os
 from typing import TYPE_CHECKING
 
-import duckdb
+try:
+    import duckdb
+except ImportError:  # pragma: no cover - Pyodide / duckdb-free translation env
+    duckdb = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
     pass
@@ -204,7 +207,9 @@ def _try_load_bundled_cpp_extension(con: "duckdb.DuckDBPyConnection") -> bool:
         # missing/mismatched bundle file); see the CQL twin.
         if os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
             raise RuntimeError(msg)
-        _logger.info("duckdb_fhirpath_py: %s", msg)
+        # QA-D10-004 (v0.0.30): WARNING, not INFO, so an unsupported DuckDB
+        # downgrade is visible at the default logging level (mirrors CQL loader).
+        _logger.warning("duckdb_fhirpath_py: %s", msg)
         return False
 
     ext_path = Path(__file__).parent / "extensions" / filename
@@ -350,6 +355,12 @@ def register_fhirpath(con: duckdb.DuckDBPyConnection) -> bool:
         The resource parameter accepts JSON strings representing FHIR resources.
         Returns a list of matching values following FHIRPath collection semantics.
     """
+    if duckdb is None:
+        raise ImportError(
+            "duckdb is not available in this environment. "
+            "Install fhir4ds-v2 in a standard Python environment to use "
+            "connection-dependent features."
+        )
     if _is_cpp_extension_loaded(con):
         return True
 
@@ -378,10 +389,14 @@ def register_fhirpath(con: duckdb.DuckDBPyConnection) -> bool:
     # Try the bundled C++ extension first, unless a user-defined function would
     # make DuckDB's extension initialization fail with a catalog conflict.
     if cpp_conflicts:
-        _logger.debug(
-            "Skipping bundled FHIRPath C++ extension because functions already exist: %s",
-            ", ".join(cpp_conflicts),
+        conflict_msg = (
+            "duckdb_fhirpath_py: skipping bundled FHIRPath C++ extension because "
+            "functions already exist on this connection: %s. Falling back to Python UDFs."
+            % ", ".join(cpp_conflicts)
         )
+        if os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
+            raise RuntimeError(conflict_msg)
+        _logger.warning("%s", conflict_msg)
     elif _try_load_bundled_cpp_extension(con):
         return True
 
