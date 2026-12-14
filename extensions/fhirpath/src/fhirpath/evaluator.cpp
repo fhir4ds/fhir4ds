@@ -4761,8 +4761,11 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 	if (name == "trace") {
 		FPCollection label_ctx = outer_input ? *outer_input : input;
 		auto label = evalArgIsolated(*node.children[0], label_ctx, doc);
-		if (label.empty()) return {};
-		if (label.size() > 1 || effectiveType(label[0]) != FPValue::Type::String) {
+		// QA-D02-007 (v0.0.30): §5.9.1 imposes no constraint on the name, and
+		// §4.4.1 propagates the INPUT unchanged; an empty label
+		// (`trace({})`, `trace(missing)`) is only a missing log line.
+		if (!label.empty() &&
+		    (label.size() > 1 || effectiveType(label[0]) != FPValue::Type::String)) {
 			throw FHIRPathSpecError("trace() name argument must be a single String");
 		}
 		if (node.children.size() == 2) {
