@@ -845,8 +845,12 @@ static bool add_at_cql_decimal_scale(double a, double b, double sign, double &ou
 			ib = neg ? -units : units;
 		}
 	}
-	long long sum = ia + (sign < 0 ? -ib : ib);
-	if ((ib > 0 && sum < ia) || (ib < 0 && sum > ia)) {
+	// The term actually added is -ib for a subtraction, so the overflow
+	// check must use THAT sign, not ib's. (Testing ib's sign made every
+	// subtraction look like an overflow and fall back to the binary64 sum.)
+	long long term = (sign < 0 ? -ib : ib);
+	long long sum = ia + term;
+	if ((term > 0 && sum < ia) || (term < 0 && sum > ia)) {
 		out = a + sign * b;
 		return true;
 	}
