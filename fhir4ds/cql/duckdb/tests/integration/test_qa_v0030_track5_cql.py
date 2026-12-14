@@ -106,6 +106,17 @@ def test_qa_d03_002_open_unit_interval_properly_includes(cql_conn, expr, expecte
         # Scale-8 decimal precision still holds within <= 9e7
         ("0.1 'mg' + 0.2 'mg' = 0.3 'mg'", True),
         ("0.3 'mg' - 0.1 'mg' = 0.2 'mg'", True),
+        # The 9e7..1e15 band: `value * 1e8` overflows the binary64 significand,
+        # so the sum is built from decimal text (second code review, M-2).
+        ("200000000.0 'mg' + 0.1 'mg' + 0.2 'mg' = 200000000.3 'mg'", True),
+        ("200000000.0 'mg' - 0.1 'mg' = 199999999.9 'mg'", True),
+        # Exact half-way ties round AWAY FROM ZERO, matching the Python
+        # authority's ROUND_HALF_UP (second code review, M-1). A half-even
+        # implementation answers 2e-8 for the first and -2e-8 for the second.
+        ("0.0 'mg' + 0.000000025 'mg' = 0.00000003 'mg'", True),
+        ("0.0 'mg' - 0.000000025 'mg' = -0.00000003 'mg'", True),
+        ("0.0 'mg' + 0.000000015 'mg' = 0.00000002 'mg'", True),
+        ("30000000.0 'mg' + 0.123456785 'mg' = 30000000.12345679 'mg'", True),
     ],
 )
 def test_qa_d03_006_quantity_add_subtract_large_magnitude_and_scale8(cql_conn, expr, expected):

@@ -8,7 +8,9 @@ using namespace duckdb_yyjson; // NOLINT
 
 #include <cmath>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 
@@ -681,35 +683,192 @@ Optional<bool> quantity_compare(const std::string &q1_json, const std::string &q
 }
 
 // FHIR4-135 / QA-D03-006 (REV-008): a Quantity value is a CQL Decimal
-// (§Quantity: "value Decimal"), whose implementation scale is 8 (DECIMAL(38,8);
-// see cql/AGENTS.md CQL-01). Summing the binary64 pair leaves 0.1 + 0.2 at
-// 0.30000000000000004, so values within |value| <= 9.0e7 — where `value * 1e8`
-// fits exact 53-bit IEEE-754 binary64 integer precision (<= 9e15 < 2^53) — are
-// quantized to scale 8 using round-half-to-even (independent of FP rounding
-// mode, matching Python Decimal's default ROUND_HALF_EVEN). Above 9.0e7,
-// binary64 cannot represent 1e-8 fractional digits anyway, and multiplying by
-// 1e8 would overflow the 53-bit significand and corrupt exact large values
-// (e.g. 1e15 + 0.0 -> 999999999999999.9).
-static double at_cql_decimal_scale(double value) {
-	if (!std::isfinite(value) || std::fabs(value) > 9.0e7) {
-		return value;
+// (§Quantity: "value Decimal") whose implementation scale is 8 (DECIMAL(38,8);
+// cql/AGENTS.md CQL-01). Adding the binary64 pair leaves 0.1 + 0.2 at
+// 0.30000000000000004, so the result is quantized to scale 8.
+//
+// The quantize is done on DECIMAL TEXT, never by scaling a double: the
+// operands are rendered with the shortest round-trip text (the decimal the
+// author wrote), extended to 8 fractional digits, and added as integers.
+// `value * 1e8` cannot do this - it is exact only below 9e7, corrupts values
+// above it (1e15 + 0.0 -> ...999.9), and formatting an ALREADY-CORRUPTED sum
+// merely rounds the corruption (2e8 + 0.1 + 0.2 -> ...29999998).
+// Ties round AWAY FROM ZERO, matching the Python authority
+// (quantity.py::_exact_decimal_sum quantizes with ROUND_HALF_UP); HALF_EVEN
+// moved 2.5e-8 from 3e-8 to 2e-8.
+//
+// Returns false when a value is not finite or its text does not fit the
+// fixed buffers; the caller then falls back to the plain binary64 sum.
+static bool shortest_text(double value, char *buffer, size_t size) {
+	for (int precision = 1; precision <= 17; precision++) {
+		int written = std::snprintf(buffer, size, "%.*g", precision, value);
+		if (written <= 0 || written >= static_cast<int>(size)) {
+			return false;
+		}
+		char *end = nullptr;
+		double parsed = std::strtod(buffer, &end);
+		if (end != buffer && *end == '\0' && parsed == value) {
+			return true;
+		}
 	}
-	if (value == 0.0) {
-		return 0.0;
+	return std::snprintf(buffer, size, "%.17g", value) > 0;
+}
+
+// Rewrite "<mantissa>e<exp>" as plain decimal text. Returns false when the
+// expansion would not fit the buffer.
+static bool expand_exponent(const char *text, char *out, size_t size) {
+	const char *e = std::strchr(text, 'e');
+	if (e == nullptr) {
+		e = std::strchr(text, 'E');
 	}
-	double scaled = value * 1e8;
-	double floored = std::floor(scaled);
-	double frac = scaled - floored;
-	double rounded;
-	if (frac > 0.5) {
-		rounded = floored + 1.0;
-	} else if (frac < 0.5) {
-		rounded = floored;
+	if (e == nullptr) {
+		if (std::strlen(text) >= size) {
+			return false;
+		}
+		std::strcpy(out, text);
+		return true;
+	}
+	bool neg = (*text == '-');
+	std::string digits;
+	int point = 0;
+	for (const char *p = text; p < e; p++) {
+		if (*p == '-' || *p == '+') {
+			continue;
+		}
+		if (*p == '.') {
+			point = static_cast<int>(digits.size());
+		} else {
+			digits.push_back(*p);
+		}
+	}
+	if (point == 0) {
+		point = static_cast<int>(digits.size());
+	}
+	point += std::atoi(e + 1);
+	std::string expanded;
+	if (point <= 0) {
+		expanded = "0.";
+		expanded.append(static_cast<size_t>(-point), '0');
+		expanded += digits;
+	} else if (point >= static_cast<int>(digits.size())) {
+		expanded = digits;
+		expanded.append(static_cast<size_t>(point - digits.size()), '0');
+		expanded += ".0";
 	} else {
-		// Exact half-way tie: round to nearest even integer.
-		rounded = (std::fmod(floored, 2.0) == 0.0) ? floored : (floored + 1.0);
+		expanded = digits.substr(0, static_cast<size_t>(point)) + "." + digits.substr(static_cast<size_t>(point));
 	}
-	return rounded / 1e8;
+	std::string result = neg ? "-" + expanded : expanded;
+	if (result.size() >= size) {
+		return false;
+	}
+	std::strcpy(out, result.c_str());
+	return true;
+}
+
+static bool add_at_cql_decimal_scale(double a, double b, double sign, double &out) {
+	if (!std::isfinite(a) || !std::isfinite(b)) {
+		return false;
+	}
+	// Shortest round-trip text (the same search cql_extension.cpp's
+	// shortest_double_text uses): the decimal the author wrote, "0.1", not its
+	// 17-digit binary expansion "0.10000000000000001".
+	char ta[64], tb[64];
+	if (!shortest_text(a, ta, sizeof(ta)) || !shortest_text(b, tb, sizeof(tb))) {
+		return false;
+	}
+	// A 64-bit signed unit count holds up to 9,223,372,036,854,775,807, i.e.
+	// a magnitude of about 9.2e10. A digit step may multiply by 10, so it is
+	// refused once the count passes INT64_MAX / 10 (checked BEFORE the
+	// multiply, never after - a post-multiply check is too late).
+	// Shortest text can use exponent notation ("2.5e-08", "1e+17"). Expand
+	// it to plain decimal first: a small value with an exponent is well
+	// inside the scale-8 domain and MUST still be quantized, so an exponent
+	// is not a reason to skip.
+	char pa[64], pb[64];
+	if (!expand_exponent(ta, pa, sizeof(pa)) || !expand_exponent(tb, pb, sizeof(pb))) {
+		return false;
+	}
+	std::strcpy(ta, pa);
+	std::strcpy(tb, pb);
+	if (std::strlen(ta) >= 20 || std::strlen(tb) >= 20) {
+		// More digits than a 64-bit unit count can hold (about 9.2e10).
+		out = a + sign * b;
+		return true;
+	}
+
+	// Extend each text to exactly 8 fractional digits, as a signed integer
+	// count of 1e-8 units. A 64-bit value holds ~9.2e18 units = 9.2e10, so
+	// magnitudes above that are passed through unquantized.
+	long long ia = 0, ib = 0;
+	for (int k = 0; k < 2; k++) {
+		const char *t = k == 0 ? ta : tb;
+		bool neg = (*t == '-');
+		if (*t == '-' || *t == '+') {
+			t++;
+		}
+		long long units = 0;
+		int digits = 0;
+		bool overflow = false;
+		for (; *t && *t != '.'; t++) {
+			if (units > 922337203685477579LL) { overflow = true; }
+			units = units * 10 + (*t - '0');
+		}
+		bool round_up = false;
+		if (*t == '.') {
+			for (t++; *t; t++) {
+				if (digits < 8) {
+					units = units * 10 + (*t - '0');
+					digits++;
+				} else if (digits == 8) {
+					// First digit beyond scale 8 decides the rounding: >= 5
+					// rounds the magnitude up (half away from zero, the
+					// Python ROUND_HALF_UP rule). A tie is exactly 5.
+					round_up = (*t >= '5');
+					digits++;
+				}
+			}
+		}
+		for (; digits < 8; digits++) {
+			if (units > 922337203685477579LL) { overflow = true; }
+			units *= 10;
+		}
+		if (overflow) {
+			out = a + sign * b;
+			return true;
+		}
+		if (round_up) {
+			units += 1;
+		}
+		if (k == 0) {
+			ia = neg ? -units : units;
+		} else {
+			ib = neg ? -units : units;
+		}
+	}
+	long long sum = ia + (sign < 0 ? -ib : ib);
+	if ((ib > 0 && sum < ia) || (ib < 0 && sum > ia)) {
+		out = a + sign * b;
+		return true;
+	}
+	bool neg = sum < 0;
+	unsigned long long mag = neg ? -(unsigned long long)sum : (unsigned long long)sum;
+	unsigned long long whole = mag / 100000000ULL, frac = mag % 100000000ULL;
+	char buffer[64];
+	int written = std::snprintf(buffer, sizeof(buffer), "%s%llu.%08llu", neg ? "-" : "",
+	                            (unsigned long long)whole, (unsigned long long)frac);
+	if (written <= 0 || written >= static_cast<int>(sizeof(buffer))) {
+		return false;
+	}
+	out = std::strtod(buffer, nullptr);
+	return true;
+}
+
+static double at_cql_decimal_scale(double a, double b, double sign) {
+	double out = 0.0;
+	if (add_at_cql_decimal_scale(a, b, sign, out)) {
+		return out;
+	}
+	return a + sign * b;
 }
 
 Optional<std::string> quantity_add(const std::string &q1_json, const std::string &q2_json) {
@@ -727,7 +886,7 @@ Optional<std::string> quantity_add(const std::string &q1_json, const std::string
 	}
 	if (code1 == code2) {
 		return format_quantity_json(
-		    {at_cql_decimal_scale(q1->value + q2->value), result_code.value(), q1->system});
+		    {at_cql_decimal_scale(q1->value, q2->value, 1.0), result_code.value(), q1->system});
 	}
 
 	auto b1 = to_base(q1->value, code1);
@@ -739,7 +898,7 @@ Optional<std::string> quantity_add(const std::string &q1_json, const std::string
 	}
 
 	return format_quantity_json(
-	    {at_cql_decimal_scale(v1.value() + v2.value()), result_code.value(), q1->system});
+	    {at_cql_decimal_scale(v1.value(), v2.value(), 1.0), result_code.value(), q1->system});
 }
 
 Optional<std::string> quantity_subtract(const std::string &q1_json, const std::string &q2_json) {
@@ -754,7 +913,7 @@ Optional<std::string> quantity_subtract(const std::string &q1_json, const std::s
 	std::string code2 = q2->code.empty() ? "1" : q2->code;
 	if (code1 == code2) {
 		return format_quantity_json(
-		    {at_cql_decimal_scale(q1->value - q2->value), code1, q1->system});
+		    {at_cql_decimal_scale(q1->value, q2->value, -1.0), code1, q1->system});
 	}
 
 	// Convert q2 to q1's units
@@ -768,7 +927,7 @@ Optional<std::string> quantity_subtract(const std::string &q1_json, const std::s
 	}
 
 	return format_quantity_json(
-	    {at_cql_decimal_scale(q1->value - converted.value()), q1->code, q1->system});
+	    {at_cql_decimal_scale(q1->value, converted.value(), -1.0), q1->code, q1->system});
 }
 
 Optional<std::string> quantity_convert(const std::string &q_json, const std::string &target_unit) {
