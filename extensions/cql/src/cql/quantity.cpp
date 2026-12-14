@@ -680,18 +680,36 @@ Optional<bool> quantity_compare(const std::string &q1_json, const std::string &q
 	return apply_quantity_compare(*q1, v1, *q2, v2, op);
 }
 
-// FHIR4-135: a Quantity value is a CQL Decimal (§Quantity: "value Decimal"),
-// whose implementation scale is 8 (DECIMAL(38,8); see cql/AGENTS.md CQL-01).
-// Summing the binary64 pair leaves 0.1 + 0.2 at 0.30000000000000004, so a
-// sum/difference is quantized to that scale - the Python authority sums the
-// same two magnitudes exactly in `decimal.Decimal` and quantizes identically.
-// Values at or beyond 1e18 are returned untouched: a scale-8 grid has no
-// meaning there and the multiplication would only lose precision.
+// FHIR4-135 / QA-D03-006 (REV-008): a Quantity value is a CQL Decimal
+// (§Quantity: "value Decimal"), whose implementation scale is 8 (DECIMAL(38,8);
+// see cql/AGENTS.md CQL-01). Summing the binary64 pair leaves 0.1 + 0.2 at
+// 0.30000000000000004, so values within |value| <= 9.0e7 — where `value * 1e8`
+// fits exact 53-bit IEEE-754 binary64 integer precision (<= 9e15 < 2^53) — are
+// quantized to scale 8 using round-half-to-even (independent of FP rounding
+// mode, matching Python Decimal's default ROUND_HALF_EVEN). Above 9.0e7,
+// binary64 cannot represent 1e-8 fractional digits anyway, and multiplying by
+// 1e8 would overflow the 53-bit significand and corrupt exact large values
+// (e.g. 1e15 + 0.0 -> 999999999999999.9).
 static double at_cql_decimal_scale(double value) {
-	if (!std::isfinite(value) || std::fabs(value) >= 1e18) {
+	if (!std::isfinite(value) || std::fabs(value) > 9.0e7) {
 		return value;
 	}
-	return std::round(value * 1e8) / 1e8;
+	if (value == 0.0) {
+		return 0.0;
+	}
+	double scaled = value * 1e8;
+	double floored = std::floor(scaled);
+	double frac = scaled - floored;
+	double rounded;
+	if (frac > 0.5) {
+		rounded = floored + 1.0;
+	} else if (frac < 0.5) {
+		rounded = floored;
+	} else {
+		// Exact half-way tie: round to nearest even integer.
+		rounded = (std::fmod(floored, 2.0) == 0.0) ? floored : (floored + 1.0);
+	}
+	return rounded / 1e8;
 }
 
 Optional<std::string> quantity_add(const std::string &q1_json, const std::string &q2_json) {

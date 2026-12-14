@@ -1695,25 +1695,33 @@ static int decimalPlacesFromNumberText(std::string text) {
 
 static bool jsonNumbersEquivalent(yyjson_val *left, yyjson_val *right) {
 	if (!(left && right && yyjson_is_num(left) && yyjson_is_num(right))) return false;
+	// FP-13 EXPLORER QA-002 (2026-08-17): JSON integers must compare EXACTLY
+	// (no binary64 rounding that merges 9007199254740992 and 9007199254740993).
+	if (yyjson_is_int(left) && yyjson_is_int(right)) {
+		return jsonNumbersEqual(left, right);
+	}
+	// QA-D02-002 (v0.0.30): §6.1.2 least-precision rounding applies at
+	// cmp_prec == 0 too (e.g. `1 ~ 1.4`, `1.0 ~ 1.4`, `-0.4 ~ 0`,
+	// `{"x": 1.0} ~ {"x": 1.4}`). Use canonical decimal text rounding (half
+	// away from zero) to match Python `is_equivalent` and literal `~`.
+	std::string l_canon = canonicalJsonNumberText(jsonNumberText(left));
+	std::string r_canon = canonicalJsonNumberText(jsonNumberText(right));
+	if (!l_canon.empty() && !r_canon.empty()) {
+		bool l_neg = false, r_neg = false;
+		std::string l_int, l_frac, r_int, r_frac;
+		splitCanonicalDecimalText(l_canon, l_neg, l_int, l_frac);
+		splitCanonicalDecimalText(r_canon, r_neg, r_int, r_frac);
+		int cmp_prec = std::min(static_cast<int>(l_frac.size()), static_cast<int>(r_frac.size()));
+		return compareDecimalText(roundDecimalSourceText(l_canon, cmp_prec),
+		                          roundDecimalSourceText(r_canon, cmp_prec)) == 0;
+	}
 	double l_num = yyjson_get_num(left);
 	double r_num = yyjson_get_num(right);
 	int l_prec = decimalPlacesFromNumberText(jsonNumberText(left));
 	int r_prec = decimalPlacesFromNumberText(jsonNumberText(right));
-	// FP-13 SKEPTIC (2026-08-17): least precision governs, including 0.
 	int cmp_prec = std::min(l_prec, r_prec);
-	if (cmp_prec > 0) {
-		// FP-13 EXPLORER QA-002 (2026-08-17): JSON integers must compare
-		// EXACTLY. The binary64 path below coerces both through double,
-		// silently merging integers beyond 2^53 (9007199254740992 ~
-		// 9007199254740993 -> true while the Python fallback and `a = b`
-		// both say they differ).
-		if (yyjson_is_int(left) && yyjson_is_int(right)) {
-			return yyjson_get_sint(left) == yyjson_get_sint(right);
-		}
-		double scale = std::pow(10.0, cmp_prec);
-		return std::round(l_num * scale) == std::round(r_num * scale);
-	}
-	return jsonNumbersEqual(left, right);
+	double scale = std::pow(10.0, cmp_prec);
+	return std::round(l_num * scale) == std::round(r_num * scale);
 }
 
 static bool jsonValueAsQuantity(yyjson_val *val, FPValue &out) {
@@ -1930,8 +1938,13 @@ static int quantityEquivalentState(const FPValue &left, const FPValue &right) {
 	if (left_base != right_base) return 0;
 	int left_dp = leastPrecisionDecimalPlaces(left);
 	int right_dp = leastPrecisionDecimalPlaces(right);
-	double left_scale = (left.quantity_value != 0) ? left_conv / left.quantity_value : 1.0;
-	double right_scale = (right.quantity_value != 0) ? right_conv / right.quantity_value : 1.0;
+	// QA-D02-003 (v0.0.30): derive the unit-to-base scale from magnitude 1.0,
+	// never `conv / value` with a 1.0 fallback for `value == 0`. That fallback
+	// inflated tolerance by 1000x for `0 'mg' ~ 0.4 'g'` and shrank it by
+	// 1000x for `0 'kg' ~ 400 'g'`.
+	std::string left_scale_base, right_scale_base;
+	double left_scale = unanchoredDurationSeconds(1.0, left.quantity_unit, left_scale_base);
+	double right_scale = unanchoredDurationSeconds(1.0, right.quantity_unit, right_scale_base);
 	double left_half = 0.5 * std::pow(10.0, -left_dp) * std::abs(left_scale);
 	double right_half = 0.5 * std::pow(10.0, -right_dp) * std::abs(right_scale);
 	return std::abs(left_conv - right_conv) < std::max(left_half, right_half) ? 1 : 0;
@@ -5748,6 +5761,17 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 			}
 			return fn_asType(input, typeNameFromSpecifierNode(*node.children[0]));
 		}
+		// QA-D02-001 (v0.0.30): dispatch iif() BEFORE the generic eager
+		// argument evaluation below. Evaluating node.children[0] against
+		// outer_input broke every sourced `<expr>.iif($this ...)` whose
+		// criterion threw on outer_input (e.g. `age.iif($this > 0, ...)`).
+		if (name == "iif") {
+			if (node.children.size() >= 2) {
+				return fn_iif(*node.children[0], *node.children[1],
+				              node.children.size() >= 3 ? node.children[2].get() : nullptr, input, doc);
+			}
+			return {};
+		}
 
 		if (name == "startsWith") {
 			FPCollection arg_ctx = outer_input ? *outer_input : input;
@@ -6011,13 +6035,6 @@ FPCollection Evaluator::evalFunction(const ASTNode &node, const FPCollection &in
 		if (name == "replace") {
 			auto substitution = evalArgIsolated(*node.children[1], string_arg_ctx, doc);
 			return fn_replace(input, arg, substitution);
-		}
-		if (name == "iif") {
-			if (node.children.size() >= 2) {
-				return fn_iif(*node.children[0], *node.children[1],
-				              node.children.size() >= 3 ? node.children[2].get() : nullptr, input, doc);
-			}
-			return {};
 		}
 		if (name == "split") {
 			return fn_split(input, arg);
@@ -8571,9 +8588,15 @@ FPCollection Evaluator::fn_iif(const ASTNode &criterion, const ASTNode &trueResu
 		throw FHIRPathSpecError("iif() requires a single item input collection");
 	}
 
-	auto saved_vars = defined_variables_;
+	// FP-06 EXPLORER / QA-D02-001: evaluate the criterion against `input`
+	// ($this) in the expression's main variable scope so criterion-defined
+	// variables persist for the remainder of the expression (§5.2.9, matching
+	// Python iif_macro), while isolating chain_defined_vars_. Branch-defined
+	// variables remain scoped to their branch below.
+	auto saved_criterion_chain = chain_defined_vars_;
+	chain_defined_vars_.clear();
 	auto cond = eval(criterion, input, doc);
-	defined_variables_ = saved_vars; // Restore after criterion evaluation
+	chain_defined_vars_ = saved_criterion_chain;
 	
 	if (cond.size() > 1) {
 		throw FHIRPathSpecError("iif() criterion requires a single Boolean result");
@@ -9518,11 +9541,13 @@ static int compareDateTimes(const std::string &a, const std::string &b,
 	if (both_have_tz) {
 		normalizeToUTC(pa);
 		normalizeToUTC(pb);
-	} else if (tz_mismatch && is_equality && !is_equivalence) {
-		// For strict equality, TZ mismatch is incomparable
+	} else if (tz_mismatch && (is_equality || is_equivalence)) {
+		// QA-D02-004 (v0.0.30): one-sided timezone mismatch cannot match under
+		// `=` (empty) OR `~` (false), matching Python fallback and official R4
+		// testEquality23 (`@2012-04-15T15:00:00Z ~ @2012-04-15T15:00:00`).
 		return INT_MIN;
 	}
-	// For comparison/equivalence with TZ mismatch, compare raw values at shared precision
+	// For ordered comparison with TZ mismatch, compare raw values at shared precision
 
 	int min_prec = std::min(pa.precision, pb.precision);
 	int max_prec = std::max(pa.precision, pb.precision);

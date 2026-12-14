@@ -768,17 +768,28 @@ static Optional<BoundValue> successor_bound(const BoundValue &value) {
 		if (!value.dec_val) {
 			return NullOpt<BoundValue>();
 		}
-		result.dec_val = Optional<double>(*value.dec_val + 1e-8);
-		result.raw_str = format_decimal_value(*result.dec_val);
+		{
+			double stepped = *value.dec_val + 1e-8;
+			result.raw_str = format_decimal_value(stepped);
+			// QA-D03-002 (v0.0.30): re-anchor to exact scale-8 double so
+			// `1.0 + 1e-8` and `1.00000002 - 1e-8` compare equal as a unit interval.
+			result.dec_val = Optional<double>(std::fabs(*value.dec_val) <= 9.0e7
+			                                      ? std::strtod(result.raw_str.c_str(), nullptr)
+			                                      : stepped);
+		}
 		return Optional<BoundValue>(result);
 	case BoundType::Quantity:
 		if (!value.qty_numeric) {
 			return NullOpt<BoundValue>();
 		}
-		result.qty_numeric = Optional<double>(*value.qty_numeric + 1e-8);
 		{
+			double stepped = *value.qty_numeric + 1e-8;
+			std::string formatted = format_decimal_value(stepped);
+			result.qty_numeric = Optional<double>(std::fabs(*value.qty_numeric) <= 9.0e7
+			                                          ? std::strtod(formatted.c_str(), nullptr)
+			                                          : stepped);
 			std::ostringstream oss;
-			oss << "{\"value\":" << format_decimal_value(*result.qty_numeric) << ",\"unit\":\""
+			oss << "{\"value\":" << formatted << ",\"unit\":\""
 			    << escapeJsonString(value.qty_unit) << "\"}";
 			result.raw_str = oss.str();
 		}
@@ -814,17 +825,26 @@ static Optional<BoundValue> predecessor_bound(const BoundValue &value) {
 		if (!value.dec_val) {
 			return NullOpt<BoundValue>();
 		}
-		result.dec_val = Optional<double>(*value.dec_val - 1e-8);
-		result.raw_str = format_decimal_value(*result.dec_val);
+		{
+			double stepped = *value.dec_val - 1e-8;
+			result.raw_str = format_decimal_value(stepped);
+			result.dec_val = Optional<double>(std::fabs(*value.dec_val) <= 9.0e7
+			                                      ? std::strtod(result.raw_str.c_str(), nullptr)
+			                                      : stepped);
+		}
 		return Optional<BoundValue>(result);
 	case BoundType::Quantity:
 		if (!value.qty_numeric) {
 			return NullOpt<BoundValue>();
 		}
-		result.qty_numeric = Optional<double>(*value.qty_numeric - 1e-8);
 		{
+			double stepped = *value.qty_numeric - 1e-8;
+			std::string formatted = format_decimal_value(stepped);
+			result.qty_numeric = Optional<double>(std::fabs(*value.qty_numeric) <= 9.0e7
+			                                          ? std::strtod(formatted.c_str(), nullptr)
+			                                          : stepped);
 			std::ostringstream oss;
-			oss << "{\"value\":" << format_decimal_value(*result.qty_numeric) << ",\"unit\":\""
+			oss << "{\"value\":" << formatted << ",\"unit\":\""
 			    << escapeJsonString(value.qty_unit) << "\"}";
 			result.raw_str = oss.str();
 		}
@@ -1253,7 +1273,12 @@ bool Interval::properly_contains_point(const BoundValue &point) const {
 	if (!contains_point(point)) {
 		return false;
 	}
-	if (low && high && low->compare(*high) == 0) {
+	// QA-D03-002 (v0.0.30): compare effective Start/End (after open-bound
+	// successor/predecessor normalization), not raw low/high, so open-bound
+	// unit intervals like `(4, 6)` or `(4, 5]` reject proper inclusion of 5.
+	auto eff_start = effective_start_bound(*this);
+	auto eff_end = effective_end_bound(*this);
+	if (eff_start && eff_end && eff_start->compare(*eff_end) == 0) {
 		return false; // the unit interval [point, point]
 	}
 	return true;
@@ -1398,8 +1423,14 @@ Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &poin
 			return Optional<bool>(false);
 		}
 	}
-	if (low && high) {
-		auto span = compare_bounds_nullable(*low, *high);
+	// QA-D03-002 (v0.0.30): compare effective Start/End (after open-bound
+	// successor/predecessor normalization), not raw low/high, so open-bound
+	// unit intervals like `(4, 6)`, `(4, 5]`, `[5, 6)`, `(@2024-01-01,
+	// @2024-01-03)`, `(1.0, 1.00000002)` return false matching desktop.
+	auto eff_start = effective_start_bound(*this);
+	auto eff_end = effective_end_bound(*this);
+	if (eff_start && eff_end) {
+		auto span = compare_bounds_nullable(*eff_start, *eff_end);
 		if (span && *span == 0) {
 			return Optional<bool>(false); // the unit interval [point, point]
 		}
@@ -1700,7 +1731,7 @@ static std::string accessor_bound_text(const Optional<BoundValue> &bound, bool c
 		auto dt = *bound->dt_val;
 		dt.precision = dt.millisecond ? DateTimeValue::Precision::Millisecond : DateTimeValue::Precision::Second;
 		auto text = dt.to_string();
-		if (dt.millisecond) {
+		if (dt.millisecond && text.size() >= 23 && text[19] == '.') {
 			text.insert(23, "000");
 		}
 		if (dt.has_tz && dt.tz_offset_minutes == 0) {
