@@ -302,16 +302,34 @@ def _lifespan(context: ServeContext) -> Any:
                 if flusher.pending():
                     try:
                         flusher.flush()
-                        if hasattr(context.store, "dirty"):
-                            context.store.dirty = False
                     except Exception:  # noqa: BLE001 - shutdown must not raise
                         logger.exception("final flush failed")
-                elif context.config.flush_autostart and getattr(context.store, "dirty", False):
-                    try:
-                        flusher.publish_state()
-                        context.store.dirty = False
-                    except Exception:  # noqa: BLE001 - shutdown must not raise
-                        logger.exception("final definition state publish failed")
+                # Second code review (v0.0.30): the dirty flag is cleared only
+                # after a publish that actually succeeded. flush() does not
+                # raise on a publish failure - it re-buffers and returns
+                # committed=0 - and the old code cleared the flag regardless,
+                # so a runtime POST /ViewDefinition or /Library made before
+                # shutdown was dropped with nothing logged. The condition is
+                # "is anything dirty", not flush_autostart: whether a
+                # definition needs publishing does not depend on whether row
+                # flushing is automatic.
+                if getattr(context.store, "dirty", False):
+                    if flusher.last_error is None:
+                        try:
+                            flusher.publish_state()
+                        except Exception:  # noqa: BLE001 - shutdown must not raise
+                            logger.exception("final definition state publish failed")
+                        else:
+                            context.store.dirty = False
+                    if getattr(context.store, "dirty", False):
+                        # Either the row flush failed (so nothing new can be
+                        # published) or the publish above failed. Say so; the
+                        # definitions stay in the local registry.
+                        logger.warning(
+                            "shutdown: definition state was not published "
+                            "(flush_error=%s); runtime definition edits stay local",
+                            flusher.last_error,
+                        )
 
     return lifespan
 

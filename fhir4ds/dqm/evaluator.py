@@ -2019,6 +2019,12 @@ def _audit_cell_is_true(value: Any) -> bool:
         value = value.get("result", False)
     if value is None:
         return False
+    # Second code review (v0.0.30): a bare Boolean STRING is the same
+    # Boolean result the list branches below already decode, with the LIST()
+    # wrapper removed. The old fallback was bool('false') == True, so a
+    # population cell holding 'false' counted the patient as a member.
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
     if isinstance(value, np.ndarray):
         # QA-027 (iter 28): LIVE cells from LIST()-projected raw-Boolean
         # defines arrive as object-dtype ndarrays of 'true'/'false' strings

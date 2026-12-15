@@ -247,6 +247,164 @@ def test_runtime_viewdefinition_and_library_survive_flush_and_restart(tmp_path):
         con2.close()
 
 
+# ------------------------------------------------- second code review (v0.0.30)
+# Three defects in the definition-dirty flag: it was cleared without a
+# confirmed publish, so runtime definition edits could be lost while the
+# server reported clean.
+
+
+def _definition_to_publish(vd_id: str) -> dict:
+    return {
+        "resourceType": "ViewDefinition",
+        "id": vd_id,
+        "name": vd_id.replace("-", "_"),
+        "status": "active",
+        "resource": "Patient",
+        "select": [{"column": [{"name": "id", "path": "id"}]}],
+    }
+
+
+def test_shutdown_publishes_definitions_even_when_autostart_is_off(tmp_path):
+    """M4: with flush_autostart=False and no buffered rows, a runtime definition
+    made before shutdown used to be dropped with no log, because the shutdown
+    publish was gated on flush_autostart."""
+    pub = tmp_path / "pub"
+    con = create_connection(":memory:")
+    try:
+        app = create_app(
+            ServeConfig(
+                admin_key=TEST_ADMIN_KEY,
+                write_key=TEST_WRITE_KEY,
+                publish_dir=str(pub),
+                flush_autostart=False,
+            ),
+            connection=con,
+        )
+        with keyed_client(app) as c:
+            assert (
+                c.post(
+                    "/ViewDefinition", json=_definition_to_publish("shutdown-pub"), headers=FHIR_JSON
+                ).status_code
+                == 201
+            )
+    finally:
+        con.close()
+    # Leaving the client ran the lifespan shutdown: the definition must be on disk.
+    assert (pub / "viewdefinitions" / "shutdown-pub.json").is_file()
+
+
+def test_failed_final_flush_keeps_definitions_dirty_and_warns(tmp_path, caplog):
+    """M1: flush() does not raise on a publish failure - it re-buffers and returns
+    committed=0. Shutdown cleared the dirty flag regardless, so a definition made
+    before shutdown was dropped and nothing was logged."""
+    pub = tmp_path / "pub"
+    con = create_connection(":memory:")
+    try:
+        app = create_app(
+            ServeConfig(
+                admin_key=TEST_ADMIN_KEY,
+                write_key=TEST_WRITE_KEY,
+                publish_dir=str(pub),
+                flush_autostart=False,
+            ),
+            connection=con,
+        )
+        # The publish store is held by the flusher (``FlushManager._store``); the
+        # context's ``store`` is the resource registry, which is a different object.
+        publish_store = app.state.serve.flusher._store
+        original_commit = publish_store.commit
+
+        # Make every store commit fail, for both the row flush and the
+        # definition publish. Restore only AFTER shutdown has run.
+        def _boom(*_a, **_k):
+            raise OSError("disk full")
+
+        publish_store.commit = _boom
+        with caplog.at_level("WARNING"):
+            with keyed_client(app) as c:
+                assert (
+                    c.post(
+                        "/ViewDefinition", json=_definition_to_publish("lost-def"), headers=FHIR_JSON
+                    ).status_code
+                    == 201
+                )
+                # Buffer a resource row too, so the shutdown path takes the
+                # row-flush branch rather than the definition-only one.
+                assert (
+                    c.post(
+                        "/Patient",
+                        json={"resourceType": "Patient", "id": "p-shutdown"},
+                        headers=FHIR_JSON,
+                    ).status_code
+                    in (200, 201)
+                )
+        publish_store.commit = original_commit
+        # A LocalDirStore writes staged files directly (there is no separate
+        # upload step), so "the file is absent" is NOT an observable here. What
+        # the fix guarantees is that the loss is REPORTED and that the store is
+        # still marked dirty rather than claiming a clean publish.
+        assert app.state.serve.store.dirty is True
+        assert any(
+            "definition state was not published" in rec.getMessage() for rec in caplog.records
+        ), [rec.getMessage() for rec in caplog.records]
+    finally:
+        con.close()
+
+
+def test_admin_flush_does_not_mask_a_failed_row_flush(tmp_path):
+    """M2: when the row flush failed (committed=0, rows re-buffered), /admin/flush
+    still published definition state and then cleared last_error, so /health
+    reported clean while unpublished rows sat in the buffer."""
+    pub = tmp_path / "pub"
+    con = create_connection(":memory:")
+    try:
+        app = create_app(
+            ServeConfig(
+                admin_key=TEST_ADMIN_KEY,
+                write_key=TEST_WRITE_KEY,
+                publish_dir=str(pub),
+                flush_autostart=False,
+            ),
+            connection=con,
+        )
+        flusher = app.state.serve.flusher
+        with keyed_client(app) as c:
+            assert (
+                c.post(
+                    "/ViewDefinition", json=_definition_to_publish("masked-def"), headers=FHIR_JSON
+                ).status_code
+                == 201
+            )
+            assert (
+                c.post(
+                    "/Patient",
+                    json={"resourceType": "Patient", "id": "p-masked"},
+                    headers=FHIR_JSON,
+                ).status_code
+                in (200, 201)
+            )
+            # Fail only the row publish; definition state would publish fine.
+            original_publish = flusher._publish
+
+            def _fail_rows(rows):
+                raise OSError("hub unreachable")
+
+            flusher._publish = _fail_rows
+            try:
+                resp = c.post("/admin/flush")
+            finally:
+                flusher._publish = original_publish
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            # The failure is still visible and the rows are still pending.
+            assert body["committed"] == 0, body
+            assert body["pending"] > 0, body
+            assert body["last_error"] and "OSError" in body["last_error"], body
+            assert app.state.serve.store.dirty is True
+    finally:
+        con.close()
+
+
 # ------------------------------------------------------------------ QA-D13-005 / QA-D13-007
 
 

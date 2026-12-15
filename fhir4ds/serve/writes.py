@@ -824,9 +824,14 @@ def force_flush(request: Request) -> Response:
     result = flusher.flush()
     if result.committed > 0 and store_dirty:
         context.store.dirty = False
-    elif result.committed == 0 and store_dirty:
+    elif result.committed == 0 and store_dirty and flusher.last_error is None:
         # QA-D13-004: runtime POST /ViewDefinition or POST /Library writes buffer
         # no resource rows, so publish state explicitly when definitions changed.
+        # Second code review: only when the row flush above did NOT fail. A
+        # failed flush re-buffers its rows and reports committed=0, and
+        # publishing here cleared last_error, so /health reported clean while
+        # unpublished rows sat in the buffer. After a failed flush the error
+        # stays visible and the store stays dirty.
         try:
             revision = flusher.publish_state()
         except Exception as exc:  # noqa: BLE001 - report error on /health, keep dirty
