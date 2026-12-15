@@ -16,7 +16,7 @@ FHIR4DS represents a paradigm shift in clinical quality measurement and populati
 |--------|-----------------|
 | **Execution Speed** | **~6.1ms median** per patient on DuckDB 2.0.1 across the 2025 QI-Core benchmark suite (mean ~11.8ms — a small heavy tail of complex measures inflates it; the median is the representative figure) |
 | **Throughput Advantage** | **~99× faster (median)** than the Java Clinical Reasoning engine on shared successful measures (DuckDB 2.0.1; ~40× on the mean; DuckDB 1.5.6 footnote: ~4.5ms median, ~131×) |
-| **Standards Compliance** | **100%** of measures in both 2025 DQM suites (47 QI-Core + 74 US-Core), **100%** SQL-on-FHIR v2 (144) and FHIRPath (1,038), **2,226 / 2,230** CQL cells (4 awaiting upstream fixture corrections), **39 / 39** OMOP |
+| **Standards Compliance** | **100%** of measures in both 2025 DQM suites (47 QI-Core + 74 US-Core), **100%** SQL-on-FHIR v2 (144) and FHIRPath (1,038), **2,226 / 2,230** CQL cells (4 awaiting upstream fixture corrections), **48 / 48** IPS Patient Summary, **39 / 39** OMOP |
 | **Auditability** | Full per-expression evidence narratives |
 | **Infrastructure** | **Zero-server** — runs in notebooks or browser (WASM) |
 | **Scale** | Vectorized execution handles 100k+ patients with ease |

@@ -14,7 +14,7 @@ const SQL_EXECUTION_MEDIAN_ALL_MEASURES = '~6.0ms';
 const SQL_EXECUTION_MEDIAN_SHARED_MEASURES = '~6.1ms';
 const JAVA_EXECUTION_MEDIAN_SHARED_MEASURES = '~599ms';
 const SPEEDUP_MEDIAN_SHARED_MEASURES = '~99×';
-const TOTAL_CONFORMANCE_TESTS = '3,568';
+const TOTAL_CONFORMANCE_TESTS = '3,616 of 3,616';
 const CQL_CONFORMANCE_TESTS = '2,226 of 2,230';
 const FHIRPATH_CONFORMANCE_TESTS = '1,038';
 const VIEWDEF_CONFORMANCE_TESTS = '144';
@@ -26,7 +26,7 @@ function StatsBar() {
   const stats = [
     {value: SQL_EXECUTION_MEDIAN_ALL_MEASURES, label: 'SQL median / patient'},
     {value: 'Zero', label: 'Server infrastructure'},
-    {value: TOTAL_CONFORMANCE_TESTS, label: 'Tests passing'},
+    {value: TOTAL_CONFORMANCE_TESTS, label: 'Conformance tests passing'},
     {value: 'Full', label: 'Audit Evidence'},
   ];
   return (
