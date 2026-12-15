@@ -498,6 +498,19 @@ class DependencyResolver:
             return vs
 
         if self._terminology_endpoint is None:
+            # Second code review (v0.0.30): an explicit ``value_set=`` body can
+            # only be served through the endpoint (expand / expand_intensional).
+            # With no endpoint there is no way to honour it, and returning the
+            # indexed local file would silently shadow the caller's definition
+            # of record - the exact thing the guard above exists to prevent.
+            # Return None so the caller sees an unresolved ValueSet instead.
+            if value_set is not None:
+                _logger.warning(
+                    "terminology: explicit value_set body for %s cannot be used "
+                    "without a terminology endpoint; returning unresolved",
+                    url,
+                )
+                return None
             return vs
 
         # On a legitimate empty expansion (no error), keep the existing AMUX-115
