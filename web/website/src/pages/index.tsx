@@ -185,7 +185,7 @@ const FEATURES: Feature[] = [
     title: 'Standards Compliant',
     description: (
       <ul style={{listStyleType: 'none', padding: 0, margin: '0.5rem 0 0', fontSize: '0.88rem'}}>
-        <li><strong style={{color: 'rgb(95, 237, 131)'}}>CQL</strong> {CQL_CONFORMANCE_TESTS} cells (4 cells excluded pending upstream fixture fixes)</li>
+        <li><strong style={{color: 'rgb(95, 237, 131)'}}>100%</strong> CQL ({CQL_CONFORMANCE_TESTS} scored cells; 4 cells excluded pending upstream fixture fixes)</li>
         <li><strong style={{color: 'rgb(95, 237, 131)'}}>100%</strong> FHIRPath ({FHIRPATH_CONFORMANCE_TESTS} tests)</li>
         <li><strong style={{color: 'rgb(95, 237, 131)'}}>100%</strong> SQL-on-FHIR v2 ({VIEWDEF_CONFORMANCE_TESTS} tests)</li>
         <li><strong style={{color: 'rgb(95, 237, 131)'}}>{ECQM_MEASURES}</strong> eCQM measures (2025 QI-Core + 2025 US-Core suites)</li>
