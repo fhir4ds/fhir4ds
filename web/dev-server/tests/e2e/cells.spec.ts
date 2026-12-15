@@ -52,12 +52,7 @@ test.beforeAll(async () => {
   server = spawn(
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", workdir, "--port", String(PORT), "--no-open"],
-<<<<<<< HEAD
     { env: { PATH: process.env.PATH, PYTHONPATH: REPO_DIR }, stdio: "ignore", cwd: workdir },
-    { env: { PATH: process.env.PATH, PYTHONPATH: REPO_DIR }, stdio: "ignore", cwd: workdir },
-=======
-    { env: { PATH: process.env.PATH, PYTHONPATH: REPO_DIR }, stdio: "ignore", cwd: workdir },
->>>>>>> maint/spec-comp-20261012
   );
   // Wait for /health.
   const deadline = Date.now() + 60_000;

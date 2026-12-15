@@ -70,12 +70,7 @@ test.beforeAll(async () => {
     ["-m", "fhir4ds.cli", "dev", dir, "--port", String(PORT), "--no-open"],
     {
       env: {
-<<<<<<< HEAD
         PYTHONPATH: REPO_DIR,
-        PYTHONPATH: REPO_DIR,
-=======
-        PYTHONPATH: REPO_DIR,
->>>>>>> maint/spec-comp-20261012
         PATH: process.env.PATH ?? "",
       },
       cwd: dir,

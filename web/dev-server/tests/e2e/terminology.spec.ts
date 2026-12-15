@@ -7,12 +7,7 @@ import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const PORT = 19021;
 const BASE = `http://127.0.0.1:${PORT}`;
-<<<<<<< HEAD
 const WORKTREE = REPO_DIR;
-const WORKTREE = REPO_DIR;
-=======
-const WORKTREE = REPO_DIR;
->>>>>>> maint/spec-comp-20261012
 
 let server: ChildProcess | null = null;
 let dir = "";
