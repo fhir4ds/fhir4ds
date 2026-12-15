@@ -241,6 +241,27 @@ curl -X POST 'https://your-server/Patient/p1/$summary?periodStart=2020-01-01'
 
 The response is the document Bundle. Parameters may also be sent as a FHIR `Parameters` resource in the body: `periodStart`, `periodEnd`, `language` and `title`. An unknown patient is a `404` `OperationOutcome`; a malformed parameter is a `400`.
 
+The operation holds the server's connection while it composes, so it runs under the
+server's query timeout: a composition that exceeds it is a `408` `OperationOutcome`
+and does not keep other requests waiting. A blank `language` or `title`, and a
+`periodStart` after `periodEnd`, are a `400`. Each parameter may be given once; a
+repeated one is a `400` rather than silently taking the first or last value.
+
+Only `POST` is served. The IG declares `GET` as well; a `GET` answers `405` in this
+release.
+
+The composer loads the IPS ValueSets the first time it runs, so that first call is
+slower. On a writable store they are loaded once at startup instead.
+
+:::note[Repeating elements are trimmed to one]
+Three Views take the **first** element of a repeating field:
+`Composition.event` in `ips.document`, `Immunization.protocolApplied` in
+`ips.immunization` and `ImmunizationRecommendation.recommendation` in
+`ips.immunization_recommendation`. A document with two events yields one `period`
+pair and one `event_codes` list from the first. This keeps the Views at one row per
+resource; read the raw resource if you need every element.
+:::
+
 ## It runs in the browser too
 
 Everything above is CQL and SQL, so it behaves the same on desktop and on duckdb-wasm. That is checked against the real engine, not assumed: a gate in CI boots headless Chromium with the shipped wasm bundles, replays the composer's statements and all 22 views for every official example document, and requires the browser's document to be identical to the desktop's.

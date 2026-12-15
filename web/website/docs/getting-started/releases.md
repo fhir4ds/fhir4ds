@@ -11,6 +11,119 @@ entry follows the same format: **highlights**, **breaking changes** (always
 listed, even when there are none), topic sections, **conformance** (where
 recorded), **known issues**, and **upgrade** notes.
 
+## Version 0.0.30
+*December 2026*
+
+Version 0.0.30 is the **IPS patient summary, CQL performance and durability**
+release. It adds an International Patient Summary composer and its `$summary`
+operation, a CMS BCDA claims connector, Bundle inputs for `run_sql`, and CQL
+artifact distribution; it makes measure translation and native execution
+substantially faster; and it closes the findings of a thirteen-domain quality
+sweep of the engine.
+
+### Highlights
+
+- **IPS Patient Summary.** A library of 21 Views and 3 Queries builds an IPS
+  document from a FHIR store, and `POST /Patient/{id}/$summary` returns it over
+  the HTTP surface. Section grouping follows the IPS 2.0.1 profiles, a
+  structural conformance report flags missing or empty required sections, and
+  composing one patient's summary is about nine times faster at 2,000 patients.
+- **CMS BCDA v3 connector.** `BCDASource` and `fhir4ds bcda` pull Medicare claims
+  exports into DuckDB. Mounting a source never touches the network, an export
+  lands atomically, and kept files are written with owner-only permissions.
+- **`run_sql` accepts Bundles.** An exported `SQLQuery` or `ViewDefinition`
+  Bundle runs directly, with dependency resolution and cycle detection.
+- **CQL artifact distribution.** Resolve a package's dependency closure and its
+  `include` graph, pin it content-addressed, and report terminology readiness.
+- **Faster measures.** The QI-Core suite's total execution time is 44% lower
+  than at v0.0.26 (79.0 s to 44.0 s); the largest measures generate up to 94%
+  less SQL. Native CQL interval and terminology hot paths serve desktop
+  connections directly.
+
+### Breaking changes
+
+- **`evaluate_measure(..., parameters=...)` rejects `True`/`False` for Integer
+  and Decimal parameters** and now raises `TypeError`. A Boolean was accepted
+  for an Integer parameter before; CQL makes that an explicit-only conversion.
+  A `decimal.Decimal` is now accepted for a Decimal parameter (it was rejected
+  before), and a non-dict `parameters` argument raises `TypeError` instead of
+  being silently treated as empty.
+- **NaN and `'false'` population cells no longer count as members.** A NaN in a
+  Boolean population column read as `True`; so did the string `'false'`. Both
+  are now not-true.
+- **Reactive evaluation no longer reuses a prepared statement.** It executes
+  the compiled SQL directly, so `prepared_count` now always reads `0`. This
+  fixes a defect where a prepared plan reused across table changes dropped
+  newly inserted resources and corrupted longer patient ids.
+- **`register()` and `register_cql()` return the engine-status dict**
+  (`{'fhirpath_cpp': ..., 'cql_cpp': ...}`). They returned `None` in 0.0.29.
+- **`medterm4ds` is pinned to `>=0.0.17,<0.0.18`** for the `terminology` and
+  `ner` extras; 0.0.16 was withdrawn. medterm4ds 0.0.17 still requires
+  `duckdb<2.0.1`, so on Python 3.11+ installing either extra resolves DuckDB
+  2.0.0 rather than 2.0.1. That is a supported slot.
+
+### Fixes you may notice
+
+- `POST /Patient/{id}/$summary` runs under the query timeout and answers `408`
+  instead of holding the server lock without bound.
+- `$bulk-publish` no longer advertises a resource type whose every resource was
+  deleted, and that type's file answers `404`.
+- A write-tier key can no longer write `Library` or `ViewDefinition` through a
+  transaction bundle.
+- A failed final or forced flush no longer reports clean while data is
+  unpublished.
+- BCDA downloads never leave claims files in the temporary directory, and
+  credentials are stripped from redacted URLs.
+- Quantity arithmetic in the native engine is exact at the CQL Decimal scale
+  and rounds ties away from zero, matching the Python path. A sum that is not
+  exactly representable as a double comes back as the nearest double.
+- The native FHIRPath engine renders JSON decimals as clean fixed-point text,
+  validates dates and timestamps as real calendar values, and no longer
+  evaluates an `iif()` criterion eagerly.
+- The Python fallback loads the complete R4 choice-type paths, so IPS views
+  return the same medication and device data on both engines.
+
+### Conformance
+
+Official conformance **3,616/3,616** — ViewDefinition 144/144, FHIRPath
+1,038/1,038, CQL 2,226/2,226, DQM QI-Core 2025 **47/47** measures, DQM US-Core
+2025 **74/74** measures, OMOP **39/39**, IPS Patient Summary **48/48**. Every
+DQM run used the shipped native extensions. Each measure's result content is
+identical to the previous release for all 123 measures in both DQM suites.
+
+The CQL row reads 2,226/2,226 where 0.0.29 read 2,039/2,043. The official
+corpus was refreshed to 2,230 cells, and the four fixtures that disagreed with
+the engine are now recorded in an upstream-pending ledger rather than counted
+against either total. All eight native extension slots are stamped and verify.
+
+### Known issues
+
+- A definition referenced **directly** through a transitive include
+  (`Main → Mid → Base`, written `Mid.Alias."Define"`) fails with a catalog
+  error. Reference it through an intermediate define, which is the pattern the
+  conformance corpora use.
+- `GET /Patient/{id}/$summary` answers `405`; the IPS IG declares GET as well
+  as POST.
+- Calling `register()` on a read-only file database leaves the connection
+  without its CQL macros, because the macros are created as persistent objects.
+- An audit narrative for an `or` can cite evidence from the branch that was not
+  taken.
+- The IPS Views take the first of repeating elements (`Composition.event`,
+  `Immunization.protocolApplied`, `ImmunizationRecommendation.recommendation`);
+  further elements are not shown.
+- The Auto-Coding demo writes no codings while the public terminology service
+  grades every hybrid match as `possible`, which is below the demo's threshold.
+  This is a change on the service side and affects 0.0.29 equally.
+
+### Upgrade
+
+```bash
+pip install --upgrade fhir4ds-v2==0.0.30
+```
+
+Reload any browser app you already have open: a page loaded before an upgrade
+keeps running the build it loaded with.
+
 ## Version 0.0.29
 *December 2026*
 
