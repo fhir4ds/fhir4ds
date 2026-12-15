@@ -405,7 +405,7 @@ class BCDASource:
                 rows[resource_type] = rows.get(resource_type, 0) + loader.load_ndjson(
                     downloaded.path, strict=True
                 )
-        except BaseException:
+        except BaseException as primary_exc:
             if transaction:
                 try:
                     con.execute("ROLLBACK")
@@ -415,6 +415,24 @@ class BCDASource:
                         "(preserving primary error): %s",
                         rollback_exc,
                     )
+                    # Second code review (v0.0.30): the operator is told "load
+                    # failed" while the transaction may still be open. Attach
+                    # that to the PRIMARY error (never replace it); on 3.11+
+                    # a note keeps the message intact, on 3.10 append to it.
+                    _note = (
+                        f"ROLLBACK also failed ({rollback_exc}); the "
+                        "transaction may still be open"
+                    )
+                    if hasattr(primary_exc, "add_notes"):
+                        primary_exc.add_notes([_note])
+                    else:
+                        try:
+                            primary_exc.args = (
+                                f"{primary_exc.args[0] if primary_exc.args else primary_exc} "
+                                f"({_note})",
+                            ) + tuple(primary_exc.args[1:])
+                        except Exception:  # noqa: BLE001 - never mask the primary error
+                            pass
             raise
         if transaction:
             con.execute("COMMIT")

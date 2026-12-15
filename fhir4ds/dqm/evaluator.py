@@ -500,11 +500,20 @@ class MeasureEvaluator:
 
     def invalidate_prepared_statements(self) -> None:
         """
-        Force cached compiled measures to execute raw SQL on their next run.
+        Drop any prepared-statement handle on cached compiled measures.
 
         Materialization workers recreate the ``resources`` view for source-level
-        patient pushdown. DuckDB prepared statements may keep a stale view plan,
-        so workers call this after changing the source view.
+        patient pushdown and call this after changing the source view.
+
+        Since v0.0.30 (QA-D09-001) compiled measures are executed as raw SQL,
+        never through a reused DuckDB ``PREPARE``d statement: a prepared plan
+        kept stale statistics across mutations of ``resources`` and the
+        target-patient table, dropping newly inserted resource types and
+        padding ``patient_id`` values. So there is no prepared plan left to
+        invalidate, and this only resets the per-group flags; the compiled SQL
+        cache is untouched. The method is kept because the workers call it, and
+        ``prepared_count`` remains in the materialization tables' column layout
+        (it now always reads 0).
         """
         for compiled in self._compiled_measure_cache.values():
             for group in compiled.groups:

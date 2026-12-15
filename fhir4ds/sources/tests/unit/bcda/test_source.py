@@ -631,11 +631,19 @@ def test_rollback_failure_does_not_mask_primary_load_error(monkeypatch, caplog):
         with BCDAStubServer() as server:
             source = _source(server)
             with caplog.at_level(logging.WARNING, logger="fhir4ds.sources.bcda.source"):
-                with pytest.raises(ValueError, match="primary load failure sentinel"):
+                with pytest.raises(ValueError, match="primary load failure sentinel") as exc_info:
                     source.sync(con)
     finally:
         monkeypatch.setattr(FHIRDataLoader, "load_ndjson", original_load)
     assert any("ROLLBACK" in msg for msg in caplog.messages)
+    # Second code review (v0.0.30): the OPERATOR is told the load failed, so
+    # the raised error itself must say the transaction may still be open.
+    primary = exc_info.value
+    carried = " ".join([str(primary), *getattr(primary, "__notes__", [])])
+    assert "ROLLBACK also failed" in carried, carried
+    assert "transaction may still be open" in carried, carried
+    # The primary message is preserved (the note is additive, not a replacement).
+    assert "primary load failure sentinel" in str(primary)
 
 
 @pytest.mark.parametrize("bad_name", ["resources", "RESOURCES", "Resources"])

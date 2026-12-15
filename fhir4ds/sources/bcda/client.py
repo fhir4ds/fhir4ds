@@ -565,10 +565,20 @@ class BCDAClient:
         behaviour is that CMS serves both the API and its data files from one
         host, which is also what the scheme below enforces.
         """
-        trusted = urllib.parse.urlsplit(self.base_url)
-        candidate = urllib.parse.urlsplit(url)
-        trusted_origin = _normalized_origin(self.base_url)
-        candidate_origin = _normalized_origin(url)
+        try:
+            trusted = urllib.parse.urlsplit(self.base_url)
+            candidate = urllib.parse.urlsplit(url)
+            trusted_origin = _normalized_origin(self.base_url)
+            candidate_origin = _normalized_origin(url)
+        except ValueError:
+            # Second code review (v0.0.30): a malformed URL (e.g. an invalid
+            # IPv6 literal, "https://[::1/x") makes urlsplit raise ValueError.
+            # It must still be a REFUSAL with this function's typed error, not
+            # a bare ValueError that the CLI reports without context.
+            raise BCDATransportError(
+                "refusing to send the BCDA bearer token to a malformed URL "
+                f"({redact_url(url)})."
+            ) from None
         userinfo_mismatch = (
             (candidate.username is not None and candidate.username != trusted.username)
             or (candidate.password is not None and candidate.password != trusted.password)

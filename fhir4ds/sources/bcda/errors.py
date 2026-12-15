@@ -31,7 +31,14 @@ def redact_url(url: str) -> str:
     """
     from urllib.parse import urlsplit
 
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        # Second code review (v0.0.30): ``urlsplit`` raises on a malformed
+        # IPv6 literal ("Invalid IPv6 URL"). This function is called from
+        # inside ``except`` handlers to build error messages, so it must
+        # never raise - a second exception there would replace the original.
+        return "<invalid url>"
     host = parts.hostname
     if not host:
         return parts.path

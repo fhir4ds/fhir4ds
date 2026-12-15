@@ -245,3 +245,34 @@ def test_auth_rejected_does_not_hold_or_repr_raw_token():
     assert TOKEN not in repr(exc)
     assert TOKEN not in str(exc)
     assert "status=401" in repr(exc) and "generation=2" in repr(exc)
+
+
+# ----------------------------------------------------------- second code review
+# A malformed URL (invalid IPv6 literal) makes urllib's urlsplit raise
+# ValueError. It must never surface as a bare ValueError: redact_url runs
+# inside except handlers, and the trust gate must refuse with its typed error.
+
+
+# Both of these make urllib's urlsplit raise ValueError ("Invalid IPv6 URL").
+# (A non-numeric port such as "https://[::1]:bad" does NOT raise at split time
+# and is not a malformed-URL case; the trust gate refuses it by origin.)
+@pytest.mark.parametrize(
+    "bad_url",
+    ["https://[::1/x", "https://[not-ipv6"],
+)
+def test_v0030_review_redact_url_never_raises_on_a_malformed_url(bad_url):
+    from fhir4ds.sources.bcda.errors import redact_url
+
+    assert redact_url(bad_url) == "<invalid url>"
+
+
+def test_v0030_review_trust_gate_refuses_a_malformed_url_with_a_typed_error():
+    """The bearer-token gate fails CLOSED with BCDATransportError, and the
+    refusal message does not echo the client secret."""
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="cid", client_secret=SECRET),
+        base_url_override="https://api.example.test/api/v3",
+    )
+    with pytest.raises(BCDATransportError, match="malformed URL") as exc_info:
+        client._require_trusted_url("https://[::1/x")
+    assert SECRET not in str(exc_info.value)
