@@ -93,7 +93,7 @@ from .temporal import (
 )
 from .values import normalize_value
 
-__version__ = "0.0.29"
+__version__ = "0.0.30"
 
 __all__ = [
     "Category",
