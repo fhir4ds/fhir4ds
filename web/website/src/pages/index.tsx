@@ -9,11 +9,11 @@ import Heading from '@theme/Heading';
 import styles from './index.module.css';
 
 const PRODUCT_VERSION = '0.0.30';
-// Per-patient figures: DuckDB 2.0.0 (recommended), cqframework 2025 QI-Core test bundles.
-const SQL_EXECUTION_MEDIAN_ALL_MEASURES = '~6.9ms';
-const SQL_EXECUTION_MEDIAN_SHARED_MEASURES = '~6.9ms';
-const JAVA_EXECUTION_MEDIAN_SHARED_MEASURES = '~575ms';
-const SPEEDUP_MEDIAN_SHARED_MEASURES = '~83×';
+// Per-patient figures: DuckDB 2.0.1 (recommended), cqframework 2025 QI-Core test bundles.
+const SQL_EXECUTION_MEDIAN_ALL_MEASURES = '~6.0ms';
+const SQL_EXECUTION_MEDIAN_SHARED_MEASURES = '~6.1ms';
+const JAVA_EXECUTION_MEDIAN_SHARED_MEASURES = '~599ms';
+const SPEEDUP_MEDIAN_SHARED_MEASURES = '~99×';
 const TOTAL_CONFORMANCE_TESTS = '3,568';
 const CQL_CONFORMANCE_TESTS = '2,226 of 2,230';
 const FHIRPATH_CONFORMANCE_TESTS = '1,038';
@@ -275,8 +275,8 @@ function ComparisonSection() {
             </thead>
             <tbody>
               {[
-                ['Cohort execution at scale (5,000 patients, Synthea)', '0.045 – 1.1 ms/patient', 'per-patient cost unchanged at scale', true],
-                ['Speedup at scale (5,000 patients, extrapolated)', '~23× to ~16,000× per measure', 'baseline', true],
+                ['Cohort execution at scale (5,000 patients, Synthea)', '0.048 – 0.51 ms/patient', 'per-patient cost unchanged at scale', true],
+                ['Speedup at scale (5,000 patients, extrapolated)', '~44× to ~15,000× per measure', 'baseline', true],
                 ['SQL execution per patient, median (all 47 measures)', SQL_EXECUTION_MEDIAN_ALL_MEASURES, 'N/A', true],
                 ['SQL execution per patient, median (46 shared measures)', SQL_EXECUTION_MEDIAN_SHARED_MEASURES, JAVA_EXECUTION_MEDIAN_SHARED_MEASURES, true],
                 ['Speedup, median (46 shared measures)', `${SPEEDUP_MEDIAN_SHARED_MEASURES} faster`, 'baseline', true],
