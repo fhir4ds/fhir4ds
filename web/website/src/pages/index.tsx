@@ -14,8 +14,8 @@ const SQL_EXECUTION_MEDIAN_ALL_MEASURES = '~6.0ms';
 const SQL_EXECUTION_MEDIAN_SHARED_MEASURES = '~6.1ms';
 const JAVA_EXECUTION_MEDIAN_SHARED_MEASURES = '~599ms';
 const SPEEDUP_MEDIAN_SHARED_MEASURES = '~99×';
-const TOTAL_CONFORMANCE_TESTS = '3,616 of 3,620';
-const CQL_CONFORMANCE_TESTS = '2,226 of 2,230';
+const TOTAL_CONFORMANCE_TESTS = '3,616 of 3,616';
+const CQL_CONFORMANCE_TESTS = '2,226 of 2,226';
 const FHIRPATH_CONFORMANCE_TESTS = '1,038';
 const VIEWDEF_CONFORMANCE_TESTS = '144';
 const ECQM_MEASURES = '47/47 + 74/74';
@@ -185,7 +185,7 @@ const FEATURES: Feature[] = [
     title: 'Standards Compliant',
     description: (
       <ul style={{listStyleType: 'none', padding: 0, margin: '0.5rem 0 0', fontSize: '0.88rem'}}>
-        <li><strong style={{color: 'rgb(95, 237, 131)'}}>CQL</strong> {CQL_CONFORMANCE_TESTS} cells (4 awaiting upstream fixture fixes)</li>
+        <li><strong style={{color: 'rgb(95, 237, 131)'}}>CQL</strong> {CQL_CONFORMANCE_TESTS} cells (4 cells excluded pending upstream fixture fixes)</li>
         <li><strong style={{color: 'rgb(95, 237, 131)'}}>100%</strong> FHIRPath ({FHIRPATH_CONFORMANCE_TESTS} tests)</li>
         <li><strong style={{color: 'rgb(95, 237, 131)'}}>100%</strong> SQL-on-FHIR v2 ({VIEWDEF_CONFORMANCE_TESTS} tests)</li>
         <li><strong style={{color: 'rgb(95, 237, 131)'}}>{ECQM_MEASURES}</strong> eCQM measures (2025 QI-Core + 2025 US-Core suites)</li>

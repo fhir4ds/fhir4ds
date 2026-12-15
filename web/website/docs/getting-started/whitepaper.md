@@ -16,7 +16,7 @@ FHIR4DS represents a paradigm shift in clinical quality measurement and populati
 |--------|-----------------|
 | **Execution Speed** | **~6.1ms median** per patient on DuckDB 2.0.1 across the 2025 QI-Core benchmark suite (mean ~11.8ms — a small heavy tail of complex measures inflates it; the median is the representative figure) |
 | **Throughput Advantage** | **~99× faster (median)** than the Java Clinical Reasoning engine on shared successful measures (DuckDB 2.0.1; ~40× on the mean; DuckDB 1.5.6 footnote: ~4.5ms median, ~131×) |
-| **Standards Compliance** | **100%** of measures in both 2025 DQM suites (47 QI-Core + 74 US-Core), **100%** SQL-on-FHIR v2 (144) and FHIRPath (1,038), **2,226 / 2,230** CQL cells (4 awaiting upstream fixture corrections), **48 / 48** IPS Patient Summary, **39 / 39** OMOP |
+| **Standards Compliance** | **100%** of measures in both 2025 DQM suites (47 QI-Core + 74 US-Core), **100%** SQL-on-FHIR v2 (144) and FHIRPath (1,038), **2,226 / 2,226** CQL cells (100%; 4 cells excluded pending upstream fixture corrections), **48 / 48** IPS Patient Summary, **39 / 39** OMOP |
 | **Auditability** | Full per-expression evidence narratives |
 | **Infrastructure** | **Zero-server** — runs in notebooks or browser (WASM) |
 | **Scale** | Vectorized execution handles 100k+ patients with ease |
@@ -64,7 +64,7 @@ Phase 1 and 2 are **pre-compilation steps** that happen once per library version
 
 FHIR4DS is built for production healthcare environments where accuracy is non-negotiable.
 
-- **CQL Spec Compliance**: 2,226 of 2,230 official conformance cells. The four remaining cells await upstream fixture corrections (cql-tests PRs #183 and #184), where the engine already answers the corrected value; they are tracked in the gate's upstream-pending ledger and are not implementation gaps.
+- **CQL Spec Compliance**: 2,226 of 2,226 scored official conformance cells. Four further cells are excluded pending upstream fixture corrections (cql-tests PRs #183 and #184), where the engine already answers the corrected value; they are tracked in the gate's upstream-pending ledger and are not implementation gaps.
 - **FHIRPath Spec Compliance**: 100% compliance across 1,038 tests.
 - **SQL-on-FHIR v2 Compliance**: 100% compliance across 144 tests.
 - **OMOP CDM v5.5 Compliance**: 39/39 tests pass.

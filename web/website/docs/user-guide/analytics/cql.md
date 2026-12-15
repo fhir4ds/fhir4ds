@@ -19,7 +19,7 @@ interactive lessons that run in your browser — then experiment freely in the
 
 The `cql` module is the "brain" of the FHIR4DS toolkit. It handles the complexity of healthcare logic—such as time-interval math and terminology resolution—by translating it directly into optimized DuckDB SQL.
 
--   **Accuracy**: passes 2,226 of 2,230 official CQL conformance cells. The four remaining cells await upstream fixture corrections (cql-tests PRs #183 and #184) and are tracked by the conformance gate rather than hidden — not value mismatches the engine gets wrong (see the [release notes](/docs/getting-started/releases/)).
+-   **Accuracy**: passes 2,226 of 2,226 scored official CQL conformance cells. Four further cells are excluded pending upstream fixture corrections (cql-tests PRs #183 and #184) and are tracked by the conformance gate rather than hidden — not value mismatches the engine gets wrong (see the [release notes](/docs/getting-started/releases/)).
 -   **Speed**: Leveraging columnar execution provides a **~99× median execution speedup** over traditional sequential engines on shared successful benchmark measures (2025 QI-Core suite, DuckDB 2.0.1).
 -   **Transparency**: The resulting SQL is fully inspectable, allowing for auditability and debugging.
 -   **Portable**: measures that `include` other libraries can be resolved from

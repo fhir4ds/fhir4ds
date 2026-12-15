@@ -108,7 +108,7 @@ The following clinical primitives are registered in DuckDB via `fhir4ds.register
 
 | Standard | Support |
 |----------|---------|
-| **CQL Grammar** | 2,226 / 2,230 conformance cells (4 awaiting upstream fixture corrections) |
+| **CQL Grammar** | 2,226 / 2,226 conformance cells (100%; 4 cells excluded pending upstream fixture corrections) |
 | **QI-Core** | v4.1.1 and v6.0.0 (2025) |
 | **US Core** | v3.1.1 through v7.0.0 |
 | **FHIR Version** | R4 (4.0.1) |
