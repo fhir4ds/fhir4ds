@@ -6,16 +6,16 @@ description: "FHIR4DS query and translation benchmarks against reference FHIRPat
 
 # Benchmarking & Accuracy
 
-FHIR4DS is rigorously tested against the official CMS eCQM test bundles from the [ecqm-content-qicore-2025](https://github.com/cqframework/ecqm-content-qicore-2025) package. These are the same industry-standard test datasets used to certify all conformant clinical reasoning engines.
+FHIR4DS is rigorously tested against the official CMS test bundles from two 2025 packages: the [ecqm-content-qicore-2025](https://github.com/cqframework/ecqm-content-qicore-2025) package (the CMS eCQMs) and the [dqm-content-cms-2025](https://github.com/cqframework/dqm-content-cms-2025) package (the CMS US-Core DQMs). These are the same industry-standard test datasets used to certify all conformant clinical reasoning engines.
 
 ## 1. Accuracy Results
 
 FHIR4DS passes the conformance gate: **all measures pass in both 2025 DQM
-suites**, and 3,616 of 3,616 cells across ViewDefinition, FHIRPath, CQL, IPS
+suites**, and 3,616 of 3,620 cells across ViewDefinition, FHIRPath, CQL, IPS
 Patient Summary and OMOP (DQM counted per measure in that total; its cell
-counts are in the table).
-The four CQL cells still awaiting an upstream fixture correction are reported
-separately by the gate and are not counted as implementation gaps - see the
+counts are in the table). The four CQL cells still awaiting an upstream
+fixture correction are included in the total and reported separately by the
+gate; they are not counted as implementation gaps - see the
 [release notes](/docs/getting-started/releases/).
 
 | Metric | Result |

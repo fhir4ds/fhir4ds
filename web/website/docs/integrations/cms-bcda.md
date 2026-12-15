@@ -259,10 +259,3 @@ cancelling a job, and job history. All three resource types.
 **Not in this release:** `/Patient/$export`, `/Group/runout/$export`, the
 `_typeFilter` parameter (needed for Shared System claims), and any verification
 against production.
-
-:::warning[Production is untested]
-`--environment production` uses the same workflow against `api.bcda.cms.gov` and
-carries **real Medicare claims**. fhir4ds has not run against it: production
-access requires CMS model-entity onboarding. Treat your first production sync as
-something to watch, and start with `--type Patient`.
-:::
