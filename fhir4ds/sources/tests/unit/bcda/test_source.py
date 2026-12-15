@@ -686,6 +686,7 @@ def test_keep_files_dir_string_is_coerced_to_path_and_persists(tmp_path):
 def test_post_commit_keep_files_failure_reports_committed_rows(tmp_path, monkeypatch):
     """REV-006: post-commit keep_files_dir copy failure reports committed rows and cleans temp_dir."""
     import tempfile
+
     from fhir4ds.sources.bcda.errors import BCDAError
 
     scratch_tmp = tmp_path / "tmpdir"
