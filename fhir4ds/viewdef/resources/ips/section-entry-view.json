@@ -1,0 +1,57 @@
+{
+  "name": "ips_section_entry_view",
+  "status": "active",
+  "description": "One row per section.entry reference: which section of which document cites which resource.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'Composition')",
+          "column": [
+            {
+              "name": "composition_id",
+              "path": "resource.id"
+            }
+          ],
+          "select": [
+            {
+              "forEach": "resource.section | resource.section.repeat(section)",
+              "column": [
+                {
+                  "name": "section_code",
+                  "path": "code.coding.code.first()"
+                },
+                {
+                  "name": "section_title",
+                  "path": "title"
+                }
+              ],
+              "select": [
+                {
+                  "forEach": "entry",
+                  "column": [
+                    {
+                      "name": "entry_reference",
+                      "path": "reference"
+                    },
+                    {
+                      "name": "entry_type",
+                      "path": "type"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

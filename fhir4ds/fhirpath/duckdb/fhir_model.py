@@ -36,6 +36,7 @@ from .fhir_types_generated import (
 from ..engine.nodes import _load_json as _engine_load_json
 
 _CANONICAL_R4_TYPE_PARENT = _engine_load_json("type2Parent.json")
+_CANONICAL_R4_CHOICE_PATHS = _engine_load_json("choiceTypePaths.json")
 
 _FHIRPATH_PRIMITIVE_PARENTS = {
     # The generated FHIR type hierarchy stops at uri, but the FHIRPath type
@@ -71,6 +72,18 @@ def build_fhir_model() -> Dict[str, Any]:
     # Build choiceTypePaths - maps base path to list of type names
     # The fhirpathpy engine expects the TYPE names, not the field names
     # e.g., "Observation.value" -> ["Quantity", "CodeableConcept", ...]
+    # QA-D01-001 / QA-D05-001: seed from canonical models/r4/choiceTypePaths.json
+    # (all 187 R4 choice paths) so Python fallback resolves MedicationStatement,
+    # MedicationAdministration, MedicationDispense, DeviceUseStatement, Consent,
+    # CarePlan, etc. identically to native C++. Then merge any extra multi-option
+    # entries from CHOICE_TYPES without dropping canonical arms.
+    for path, arms in _CANONICAL_R4_CHOICE_PATHS.items():
+        model["choiceTypePaths"][path] = list(arms)
+        for arm in arms:
+            concrete_path = f"{path}{arm[0].upper()}{arm[1:]}"
+            type_name = _extract_type_from_choice_field(arm) or arm
+            model["path2Type"][concrete_path] = type_name
+
     # IMPORTANT: Only include actual choice types (with multiple type options)
     # Single-reference fields like "subject" -> ["subjectReference"] are NOT choice types
     for path, field_names in CHOICE_TYPES.items():
@@ -81,11 +94,14 @@ def build_fhir_model() -> Dict[str, Any]:
 
         # Extract type names from field names
         # valueQuantity -> Quantity, valueCodeableConcept -> CodeableConcept
-        type_names = []
+        existing = model["choiceTypePaths"].get(path)
+        existing_lower = {t.lower() for t in existing} if existing else set()
+        type_names = list(existing) if existing else []
         for field_name in field_names:
             type_name = _extract_type_from_choice_field(field_name)
-            if type_name:
+            if type_name and type_name.lower() not in existing_lower:
                 type_names.append(type_name)
+                existing_lower.add(type_name.lower())
 
         if type_names:
             model["choiceTypePaths"][path] = type_names
@@ -94,14 +110,13 @@ def build_fhir_model() -> Dict[str, Any]:
     # e.g., "Observation.valueQuantity" -> "Quantity"
     for path, field_names in CHOICE_TYPES.items():
         resource_prefix = path.split(".")[0]  # e.g., "Observation"
-        base_field = path.split(".")[1] if "." in path else ""  # e.g., "value"
 
         for field_name in field_names:
             type_name = _extract_type_from_choice_field(field_name)
             if type_name:
                 # Map the full path to the type
                 full_path = f"{resource_prefix}.{field_name}"
-                model["path2Type"][full_path] = type_name
+                model["path2Type"].setdefault(full_path, type_name)
 
     # Add common FHIR path-to-type mappings
     model["path2Type"].update(_get_common_path_to_type_mappings())

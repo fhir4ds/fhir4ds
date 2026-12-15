@@ -14,7 +14,7 @@ pins that a row-producing ``sort by`` over resource rows gets the same key:
 - the sort expression, then the resource id, then the resource text (so the
   rule is total even when two rows share an id);
 - never together with ``DISTINCT`` (DuckDB rejects an ORDER BY on a column that
-  is not projected) and never for a literal-list source (``list_sort``).
+  is not projected) and never for a literal-list source (no resource id exists).
 """
 
 from __future__ import annotations
@@ -175,7 +175,12 @@ def test_distinct_and_literal_list_sources_get_no_tie_break():
     assert "json_extract_string" not in distinct_sql, distinct_sql
 
     list_sql = _expression_sql(_CQL_LIST_SOURCE, "Sorted")
-    assert list_sql == "list_sort([3, 1, 2], 'ASC', 'NULLS LAST')", list_sql
+    # PR #60 / WP-51 replaced text-ordering `list_sort` with an unnest + ORDER BY
+    # subquery so literal-list sorts keep native element order; it still carries
+    # no resource-id tie-break.
+    assert "ORDER BY C ASC NULLS LAST" in list_sql, list_sql
+    assert "json_extract_string" not in list_sql, list_sql
+    assert ".resource" not in list_sql, list_sql
 
 
 @pytest.mark.parametrize("insertion_order", [_SAME_DAY_IDS, tuple(reversed(_SAME_DAY_IDS))])
@@ -211,6 +216,37 @@ define "IdsInSortOrder":
   ("Requests" M return all {id: M.id, authored: M.authoredOn} sort by authored).id I
     aggregate R starting (null as List<String>): R union {I}
 """
+
+_CQL_FOLD_UNION = _CQL_TUPLE_FIELD + """
+define function Fold(Items List<String>):
+  Items I aggregate R starting (null as List<String>): R union {I}
+define "Combined":
+  Fold(("Requests" M where M.id != 'm-c' and M.id != 'm-d'
+    return all {id: M.id, authored: M.authoredOn} sort by authored).id)
+    union Fold(("Requests" M where M.id != 'm-a'
+      return all {id: M.id, authored: M.authoredOn} sort by authored).id)
+"""
+
+
+def test_union_of_sorted_folds_binds_each_list_once():
+    for context_manager, engine in _engines():
+        with context_manager as con:
+            _load(con, "p1", _SAME_DAY_IDS)
+            con.executemany(
+                "INSERT INTO resources VALUES (?, ?, ?::JSON, ?)",
+                [
+                    ["p2", "Patient", json.dumps(_patient("p2")), "p2"],
+                    ["p3", "Patient", json.dumps(_patient("p3")), "p3"],
+                    ["m-d", "MedicationRequest", json.dumps(_request("m-d", "p3")), "p3"],
+                ],
+            )
+            sql = _translate(_CQL_FOLD_UNION, con, {"Combined": "Combined"})
+            assert sql.count("WITH RECURSIVE __fold") == 2, engine
+            rows = dict(con.execute(sql).fetchall())
+            assert _as_list(rows["p1"]) == ["m-a", "m-b", "m-c"], engine
+            assert _as_list(rows["p2"]) == [], engine
+            assert _as_list(rows["p3"]) == ["m-d"], engine
+
 
 #: ``"<resource-rows define>" contains <element>`` and ``<element> in "<resource-rows
 #: define>"``: the list define is referenced in scalar position, where it arrives as a

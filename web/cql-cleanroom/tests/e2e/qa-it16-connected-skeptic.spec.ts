@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
 import { appendFileSync } from "node:fs";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const BASE = "http://127.0.0.1:19179";
 let dir: string | null = null;
@@ -32,14 +33,14 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", "19179", "--no-open"],
     {
-      cwd: "/home/jmontavon/src/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/home/jmontavon/src/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
   server.stdout?.on("data", () => undefined);
   server.stderr?.on("data", (d) => {
-    try { appendFileSync("/tmp/jm/it16_server.log", String(d)); } catch { /* ignore */ }
+    try { appendFileSync(`${dir}/it16_server.log`, String(d)); } catch { /* ignore */ }
   });
   for (let i = 0; i < 90; i++) {
     try {
@@ -96,7 +97,7 @@ test("H2: builder Save-to-disk writes the resource into the workspace", async ({
   const addBtn = page.locator('[data-testid="builder-add"]');
   const disabledNow = await addBtn.isDisabled();
   const btnTitle = await addBtn.getAttribute("title");
-  await import("node:fs/promises").then((m2) => m2.writeFile("/tmp/jm/it16_btn.txt",
+  await import("node:fs/promises").then((m2) => m2.writeFile(`${dir}/it16_btn.txt`,
     `disabled=${disabledNow} title=${btnTitle}`));
   const saveResp: string[] = [];
   page.on("request", (r) => {
@@ -112,7 +113,7 @@ test("H2: builder Save-to-disk writes the resource into the workspace", async ({
   });
   await page.click('[data-testid="builder-add"]'); // "Save to disk"
   await page.waitForTimeout(3000);
-  await import("node:fs/promises").then((m2) => m2.writeFile("/tmp/jm/it16_save_resp.txt", saveResp.join(" | ") || "NONE"));
+  await import("node:fs/promises").then((m2) => m2.writeFile(`${dir}/it16_save_resp.txt`, saveResp.join(" | ") || "NONE"));
   // the resource must exist in the workspace data dir
   // search the ENTIRE workspace recursively (the boot migration may move
   // cql/ -> Library/ and relocate data files)

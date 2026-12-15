@@ -14,6 +14,7 @@ Expected output:
     fhirpath_number(resource, 'component.where(code.display = ''Systolic blood pressure'').valueQuantity.value')
 """
 
+import duckdb
 import pytest
 
 from ...parser.ast_nodes import (
@@ -32,6 +33,7 @@ from ...translator.context import SQLTranslationContext
 from ...translator.expressions import ExpressionTranslator
 from ...translator.types import (
     SQLFunctionCall,
+    SQLIdentifier,
     SQLLiteral,
     SQLQualifiedIdentifier,
 )
@@ -476,3 +478,22 @@ class TestSingletonExpressionTranslation:
         assert "component.where" in sql
         assert "Diastolic blood pressure" in sql
         assert "valueQuantity.value" in sql
+
+
+def test_singleton_array_checks_only_for_overflow_and_preserves_element_type():
+    translator = ExpressionTranslator(SQLTranslationContext())
+    sql = translator._apply_singleton_from(SQLIdentifier("items")).to_sql()
+    assert sql.count("items") == 2
+
+    with duckdb.connect() as con:
+        assert con.execute(
+            f"SELECT {sql}, typeof({sql}) FROM "
+            "(VALUES (NULL::INTEGER[]), ([]::INTEGER[]), ([NULL]::INTEGER[]), ([7])) AS v(items)"
+        ).fetchall() == [(None, "INTEGER"), (None, "INTEGER"), (None, "INTEGER"), (7, "INTEGER")]
+
+        assert con.execute(
+            f"SELECT CASE WHEN enabled THEN {sql} ELSE 3 END "
+            "FROM (VALUES (FALSE, [1, 2])) AS v(enabled, items)"
+        ).fetchone() == (3,)
+        with pytest.raises(duckdb.InvalidInputException, match="SingletonFrom: Expected a list"):
+            con.execute(f"SELECT {sql} FROM (VALUES ([1, 2])) AS v(items)").fetchall()

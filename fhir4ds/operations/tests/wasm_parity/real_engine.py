@@ -42,9 +42,9 @@ _LINKS = {
     "tslib": "tslib",
     "flatbuffers": "flatbuffers",
 }
-# duckdb-wasm resolves a side module relative to the MAIN duckdb-eh.wasm directory, not to the
+# duckdb-wasm resolves a side module relative to the MAIN duckdb-base.wasm directory, not to the
 # registered URL, so the extension bundles must sit beside it.
-_RUNTIME_FILES = ("duckdb-eh.wasm", "duckdb-browser-eh.worker.js")
+_RUNTIME_FILES = ("duckdb-base.wasm", "duckdb-browser-base.worker.js")
 DEFAULT_HARD_TIMEOUT_MS = 120_000
 
 
@@ -72,7 +72,7 @@ def _node_modules() -> Path:
     override = os.environ.get("FHIR4DS_WASM_NODE_MODULES")
     base = Path(override).resolve() / "web" / "cql-cleanroom" / "node_modules" if override else NODE_MODULES
     needed = (
-        base / "@duckdb" / "duckdb-wasm" / "dist" / "duckdb-eh.wasm",
+        base / "@duckdb" / "duckdb-wasm" / "dist" / "duckdb-base.wasm",
         base / "playwright" / "index.js",
     )
     missing = [str(path.relative_to(base)) for path in needed if not path.exists()]

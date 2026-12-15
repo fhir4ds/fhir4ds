@@ -97,8 +97,13 @@ def test_key_management_and_inline_resources_are_admin_only(connection, tmp_path
     body = {"action": "add", "label": "ci", "key": "x" * 24}
     assert anonymous.post("/admin/key", json=body, headers=WRITE).status_code == 401
     assert anonymous.post("/admin/key", json=body, headers=ADMIN).status_code == 200
-    # type-level $run (inline viewResource) is admin; instance $run stays open
+    # type-level $run (inline viewResource) is admin; instance $run stays open for POST only
     assert anonymous.post("/ViewDefinition/$run", json={}).status_code == 401
+    assert anonymous.delete("/ViewDefinition/slot-view/$run").status_code == 401
+    assert anonymous.put("/Library/foo/$sqlquery-run").status_code == 401
+    assert anonymous.delete("/Patient/$summary").status_code == 401
+    assert anonymous.put("/Patient/$summary").status_code == 401
+    assert anonymous.post("/$summary").status_code == 401
 
 
 def test_fail_closed_when_no_keys_configured(connection, tmp_path):

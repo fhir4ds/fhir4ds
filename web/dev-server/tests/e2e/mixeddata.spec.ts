@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // Hotfix QA-002 e2e pin: a workspace whose data/ holds BOTH a.ndjson and
 // b.json (bundle) side by side must BOOT the server (previously crashed at
@@ -64,7 +65,7 @@ function spawnServer(cwd: string): ChildProcess {
     cwd,
     env: {
       ...process.env,
-      PYTHONPATH: "/mnt/d/fhir4ds-hotfix-qa002",
+      PYTHONPATH: REPO_DIR,
       PATH: process.env.PATH ?? "",
     },
     stdio: "ignore",

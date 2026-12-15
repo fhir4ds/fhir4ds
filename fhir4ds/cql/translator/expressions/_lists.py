@@ -97,6 +97,9 @@ from ...translator.expressions._utils import (
     escape_fhirpath_string_literal,
     _get_qicore_extension_fhirpath,
     _resolve_library_code_constant,
+    identifier_binds_a_query_alias,
+    is_included_library_property,
+    names_library_definition,
 )
 from ...translator.expressions._operators import _ensure_parse_quantity
 from ...errors import TranslationError
@@ -942,8 +945,14 @@ class ListsMixin:
     def _translate_method_invocation(self, expr: MethodInvocation, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL method invocation to SQL."""
         # Check if this is a library-qualified function call (e.g., QICoreCommon.ToInterval(X))
-        # before translating the source as an expression
-        if isinstance(expr.source, Identifier) and expr.source.name in self.context.includes:
+        # before translating the source as an expression.
+        # WP-59: a query alias or local definition of the same name shadows the include alias.
+        if (
+            isinstance(expr.source, Identifier)
+            and expr.source.name in self.context.includes
+            and not identifier_binds_a_query_alias(self.context, expr.source)
+            and not names_library_definition(self.context, expr.source.name)
+        ):
             library_alias = expr.source.name
             func_name = expr.method
             # Delegate to function ref translation with library-qualified name
@@ -1319,7 +1328,9 @@ class ListsMixin:
 
         # If the pre-scan built a function CTE for this source/function pair,
         # use it before the fluent SQL inliner expands the full body.
-        if self.context.promoted_functions:
+        if self.context.promoted_functions and (
+            not expr.arguments or isinstance(expr.source, Identifier)
+        ):
             _promoted = self._try_promoted_function_lookup(method, expr.source)
             if _promoted is not None:
                 return _promoted
@@ -1423,10 +1434,23 @@ class ListsMixin:
         if not self.context.promoted_functions:
             return None
 
-        # Source must be a simple identifier (the query alias)
-        if not isinstance(source_ast, Identifier):
+        bound_row = isinstance(source_ast, ParameterPlaceholder)
+        if bound_row:
+            # Inlining substitutes a passed resource with its SQL expression.
+            # A direct row column still carries the same lookup key as its
+            # query alias. Computed values and projected elements do not.
+            source = source_ast.sql_expr
+            if (
+                not isinstance(source, SQLQualifiedIdentifier)
+                or len(source.parts) != 2
+                or source.parts[1] != "resource"
+            ):
+                return None
+            alias_name = source.parts[0]
+        elif isinstance(source_ast, Identifier):
+            alias_name = source_ast.name
+        else:
             return None
-        alias_name = source_ast.name
 
         # Let-bound and lambda variables are NOT table-backed rows — they
         # have no patient_id/resource columns, so a correlated CTE lookup
@@ -1444,7 +1468,14 @@ class ListsMixin:
         sym = self.context.lookup_symbol(alias_name)
         if sym is None:
             return None
-
+        if bound_row and (
+            sym.symbol_type != "alias"
+            or sym.table_alias != alias_name
+            or not sym.cte_name
+            or sym.is_value_projection
+            or sym.patient_row_alias
+        ):
+            return None
 
         # Get the CQL definition name from the symbol's cte_name or table_alias
         cql_def_name = sym.cte_name or sym.table_alias
@@ -1460,6 +1491,20 @@ class ListsMixin:
         key = (func_name, cql_def_name)
         if key not in self.context._promoted_cte_keys:
             return None
+        if bound_row:
+            # Promotion keys have no overload or library identity. Keep
+            # normal resolution for ambiguous or included fluent calls.
+            overloads = self.context._function_overloads.get(func_name, ())
+            inliner = self.context.function_inliner
+            if (
+                self.context.audit_mode
+                or getattr(self.context, "_current_inlining_library", None) is not None
+                or len(overloads) != 1
+                or not overloads[0].is_fluent
+                or inliner is None
+                or any(name.endswith(f".{func_name}") for name in inliner._functions)
+            ):
+                return None
 
         from ...translator.cte_manager import generate_function_cte_name
         fn_cte_name = generate_function_cte_name(func_name, cql_def_name)
@@ -1468,7 +1513,9 @@ class ListsMixin:
         # SQL alias (sym.table_alias='_fns'); emitting the CQL alias produces
         # invalid SQL (CMS156 `Order.patient_id`).
         source_alias = getattr(sym, "table_alias", None) or alias_name
-        return self._make_function_cte_lookup(fn_cte_name, source_alias, func_name=func_name)
+        return self._make_function_cte_lookup(
+            fn_cte_name, source_alias, func_name=func_name, match_resource=bound_row
+        )
 
     def _translate_alias_ref(self, ref: AliasRef, boolean_context: bool = False) -> SQLExpression:
         """Translate an alias reference to SQL."""
@@ -1581,6 +1628,14 @@ class ListsMixin:
                 return SQLFunctionCall(
                     name="list_extract", args=[_rows_list, adjusted_index]
                 )
+        elif is_included_library_property(expr.source, self.context):
+            _inc_rows_list = self._definition_resource_rows_list(
+                f"{expr.source.source.name}.{expr.source.path}"
+            )
+            if _inc_rows_list is not None:
+                return SQLFunctionCall(
+                    name="list_extract", args=[_inc_rows_list, adjusted_index]
+                )
         # FHIR4-81: every other source that is a LIST of rows — an element-rows define
         # alias (`define Ids: ([Condition] C return C.id) X; Ids[0]`), an inline
         # query with a return clause, a bare retrieve, a retrieve union — is
@@ -1590,27 +1645,72 @@ class ListsMixin:
         _full_list = self._list_operator_full_list_source(expr.source)
         if _full_list is not None:
             return SQLFunctionCall(name="LIST_EXTRACT", args=[_full_list, adjusted_index])
-        source = self.translate(expr.source, boolean_context=False)
 
-        # Stored-list defines hold the element(s) as a per-patient LIST in
-        # the CTE value column; scalar string indexing (CQL §17.6) unwraps
-        # element 1 so the Indexer macro receives a VARCHAR (array_extract:
-        # the list_extract alias — empty/absent lists yield NULL, so
-        # out-of-range stays null per the Indexer contract).
-        if isinstance(expr.source, Identifier):
-            _src_meta = self.context.definition_meta.get(expr.source.name)
-            if _src_meta is not None and getattr(_src_meta, "stores_list_value", False):
-                _body_of = getattr(self, "_definition_ast_for_identifier", None)
-                _src_body = _body_of(expr.source) if callable(_body_of) else None
-                if _stored_list_define_is_a_list(_src_meta, _src_body):
-                    # FHIR4-81: the value column holds the whole list — index it.
-                    return SQLFunctionCall(name="LIST_EXTRACT", args=[source, adjusted_index])
-                source = SQLFunctionCall(
-                    name="array_extract", args=[source, SQLLiteral(value=1)]
-                )
+        # Stored-list defines (local or included) hold the element(s) as a
+        # per-patient LIST in the CTE value column; translate with SCALAR usage
+        # so included defines emit `(SELECT sub.value ...)` instead of the
+        # 2-column `(SELECT * FROM "Helper.Names")` (CR-004). Scalar string
+        # indexing (CQL §17.6) unwraps element 1 so Indexer receives VARCHAR.
+        _stored_idx_ref = self._stored_list_define_ref(expr.source)
+        if _stored_idx_ref is not None:
+            source = self.translate(expr.source, usage=ExprUsage.SCALAR)
+            _src_def_name, _src_meta = _stored_idx_ref
+            _body_of = getattr(self, "_definition_ast_for_identifier", None)
+            _src_body = (
+                _body_of(expr.source)
+                if isinstance(expr.source, Identifier) and callable(_body_of)
+                else None
+            )
+            if isinstance(expr.source, Property) or _stored_list_define_is_a_list(_src_meta, _src_body):
+                # FHIR4-81 / WP-59 Item 2b: the value column holds the whole list — index it.
+                return SQLFunctionCall(name="LIST_EXTRACT", args=[source, adjusted_index])
+            source = SQLFunctionCall(
+                name="array_extract", args=[source, SQLLiteral(value=1)]
+            )
+        else:
+            source = self.translate(expr.source, boolean_context=False)
 
         if self._is_string_index_source(expr.source, source):
             return SQLFunctionCall(name="Indexer", args=[source, index])
+
+        _scalar_boolean_source = isinstance(source, SQLFunctionCall) and source.name == "fhirpath_bool"
+        if not _scalar_boolean_source and isinstance(expr.source, Identifier):
+            _sb_meta = self.context.get_definition_meta(expr.source.name)
+            _sb_body = self._navigation_define_body(expr.source)
+            if (
+                _sb_meta is not None
+                and _sb_meta.cql_type == "Boolean"
+                and not _sb_meta.is_row_presence_boolean
+                and not _sb_meta.has_resource
+                and not getattr(_sb_meta, "stores_list_value", False)
+                and _sb_body is None
+            ):
+                _scalar_boolean_source = True
+        if _scalar_boolean_source:
+            # FHIR4-104: a single-valued FHIR boolean (`"Flag": Patient.active`;
+            # `"Flag"[0]`) — or a define holding one Boolean value (`"S"[0]`) — is one
+            # SCALAR value. CQL promotes a scalar to a
+            # one-element list for the Indexer, so element 0 is the value and
+            # every other index (including negatives) is null.
+            return SQLFunctionCall(
+                name="LIST_EXTRACT",
+                args=[
+                    SQLCase(
+                        when_clauses=[
+                            (
+                                SQLBinaryOp(
+                                    operator=">=",
+                                    left=index,
+                                    right=SQLLiteral(value=0),
+                                ),
+                                SQLArray(elements=[source]),
+                            )
+                        ],
+                        else_clause=SQLArray(elements=[]),
+                    ),
+                    adjusted_index,
+                ],
+            )
 
         # When the source is a JSON string (from json_extract_string, json_extract,
         # fhirpath, or fhirpath_text), convert it to a DuckDB list before calling
@@ -1756,17 +1856,29 @@ class ListsMixin:
         if _scalar_navigation is not None:
             node = DistinctExpression(source=_scalar_navigation)
 
-        # WP-32: the CTE path below reads `FROM "<name>"`, which only exists for
-        # a DEFINE. A list PARAMETER is also an Identifier but has no
-        # definition metadata, and went to that path too: `distinct "P List"`
-        # became `FROM "P List" AS _dq` — CatalogException "Table with name P
-        # List does not exist!" for the whole query. A parameter is answered
-        # below, from its declared type.
+        # WP-59 Item 1: expand library-defined query/retrieve-bodied functions
+        # (`distinct Helper.SimpleObs()`, `distinct SimpleObs()`) before lowering.
+        _exp_dist, _exp_dist_lib = self._expand_user_function_ast(node.source)
+        if _exp_dist is not None:
+            with self.context.inlined_library(_exp_dist_lib):
+                return self._translate_distinct_expression(
+                    DistinctExpression(source=_exp_dist)
+                )
+
+        # WP-32 / WP-59 Item 2b: the CTE path below reads `FROM "<name>"`, which
+        # exists for a local or included DEFINE (never for a list PARAMETER).
+        _distinct_def_name: Optional[str] = None
         if (
             isinstance(node.source, CQLIdentifier)
             and node.source.name in self.context.definition_meta
         ):
-            name = node.source.name
+            _distinct_def_name = node.source.name
+        elif is_included_library_property(node.source, self.context):
+            _prefixed = f"{node.source.source.name}.{node.source.path}"
+            if _prefixed in self.context.definition_meta:
+                _distinct_def_name = _prefixed
+        if _distinct_def_name is not None:
+            name = _distinct_def_name
             meta = self.context.definition_meta.get(name)
             if (
                 meta
@@ -1967,6 +2079,35 @@ class ListsMixin:
                 args=[list_expr, SQLLiteral(value=1 if direction == "ASC" else -1)],
             )
 
+        # Check for list-returning expressions BEFORE building `window_order` (CR-001):
+        # Backbone array queries and sorted list-source queries already produce
+        # `(SELECT COALESCE(list(x ORDER BY ...), []) FROM UNNEST(...) ...)` directly
+        # in `_query.py` (WP-59 Item 3 / PR63-REV-003 / PR63-REV-009). Returning here
+        # avoids both the serialized-text `list_sort` fallback AND translating/mutating
+        # `query.sort.by` outside the element scope (which corrupted `$this`/`C.code.text`
+        # across DQM's two-pass translation).
+        if _is_list_returning_sql(source_sql):
+            list_expr = source_sql
+            # JSON-array-string sources (expand/collapse UDF families,
+            # Iteration 7 QA-011) are VARCHAR text — parse to a DuckDB
+            # list before list_extract.
+            if (
+                isinstance(list_expr, SQLFunctionCall)
+                and list_expr.name in (
+                    "expand", "expand1", "expand_points", "expand_points1",
+                    "collapse_intervals", "collapse_intervals_per",
+                )
+            ):
+                list_expr = SQLFunctionCall(
+                    name="from_json",
+                    args=[list_expr, SQLLiteral(value='["VARCHAR"]')],
+                )
+            idx = 1 if direction == "ASC" else -1
+            return SQLFunctionCall(
+                name="list_extract",
+                args=[list_expr, SQLLiteral(value=idx)],
+            )
+
         # Extract computed columns from the translated source.
         # If the inner query has a return clause, these will be the computed
         # columns (e.g., date expressions) rather than just resource/*.
@@ -2126,7 +2267,14 @@ class ListsMixin:
                     # rather than FHIR properties. Resolve them to the underlying expression.
                     sort_expr = self._resolve_sort_through_tuple_return(sort_expr, query)
                     if sort_source_alias:
-                        sort_expr = self._qualify_sort_identifiers(sort_expr, sort_source_alias)
+                        _win_lets = {
+                            lc.alias
+                            for lc in (getattr(query, "let_clauses", None) or [])
+                            if getattr(lc, "alias", None)
+                        }
+                        sort_expr = self._qualify_sort_identifiers(
+                            copy.deepcopy(sort_expr), sort_source_alias, local_lets=_win_lets
+                        )
                     expr_sql = self.translate(sort_expr, boolean_context=False)
                 # Use the specified direction (or default to parameter direction)
                 # For LIMIT 1 approach: Last() needs reversed sort to get last element
@@ -2183,44 +2331,6 @@ class ListsMixin:
         # raised `Referenced table "Z" not found`.
         source_joins = None
 
-        # Check for list-returning expressions FIRST, before decomposing.
-        # Backbone array queries produce (SELECT list(...) FROM UNNEST(...) ...)
-        # which should use list_extract, not the window function path.
-        if _is_list_returning_sql(source_sql):
-            list_expr = source_sql
-            # JSON-array-string sources (expand/collapse UDF families,
-            # Iteration 7 QA-011) are VARCHAR text — parse to a DuckDB
-            # list before any list_sort/list_extract so sort-by clauses
-            # over collapsed drug periods do not binder-fail
-            # (CMS135/144/145/645/646 regression).
-            if (
-                isinstance(list_expr, SQLFunctionCall)
-                and list_expr.name in (
-                    "expand", "expand1", "expand_points", "expand_points1",
-                    "collapse_intervals", "collapse_intervals_per",
-                )
-            ):
-                list_expr = SQLFunctionCall(
-                    name="from_json",
-                    args=[list_expr, SQLLiteral(value='["VARCHAR"]')],
-                )
-            # Apply sorting if the query has a sort clause, but only if the
-            # inner list() aggregate doesn't already include ORDER BY (backbone
-            # UNNEST queries produce list(x ORDER BY sort_key) directly).
-            if query.sort and not _list_has_order_by(source_sql):
-                # Use the CQL sort direction, not the First/Last direction.
-                # First/Last is handled by list_extract index (1 or -1).
-                sort_dir = query.sort.by[0].direction if query.sort.by else "asc"
-                list_expr = SQLFunctionCall(
-                    name="list_sort",
-                    args=[list_expr, SQLLiteral(value=sort_dir.lower())],
-                )
-            idx = 1 if direction == "ASC" else -1
-            return SQLFunctionCall(
-                name="list_extract",
-                args=[list_expr, SQLLiteral(value=idx)],
-            )
-
         if isinstance(source_sql, SQLSelect):
             from_clause = source_sql.from_clause
             where_sql = source_sql.where
@@ -2230,38 +2340,6 @@ class ListsMixin:
             where_sql = source_sql.query.where
             source_joins = source_sql.query.joins
         else:
-            # source_sql is not a row-producing SELECT.  Check if it's a
-            # list-returning expression — if so, First/Last should extract
-            # the first/last element from the list.
-            if _is_list_returning_sql(source_sql):
-                list_expr = source_sql
-                # JSON-array-string sources (expand/collapse UDF families,
-                # Iteration 7 QA-011) — parse before sort/extract.
-                if (
-                    isinstance(list_expr, SQLFunctionCall)
-                    and list_expr.name in (
-                        "expand", "expand1", "expand_points", "expand_points1",
-                        "collapse_intervals", "collapse_intervals_per",
-                    )
-                ):
-                    list_expr = SQLFunctionCall(
-                        name="from_json",
-                        args=[list_expr, SQLLiteral(value='["VARCHAR"]')],
-                    )
-                # Apply sorting if the query has a sort clause, but only if the
-                # inner list() aggregate doesn't already include ORDER BY.
-                if query.sort and not _list_has_order_by(source_sql):
-                    # Use the CQL sort direction, not the First/Last direction.
-                    sort_dir = query.sort.by[0].direction if query.sort.by else "asc"
-                    list_expr = SQLFunctionCall(
-                        name="list_sort",
-                        args=[list_expr, SQLLiteral(value=sort_dir.lower())],
-                    )
-                idx = 1 if direction == "ASC" else -1
-                return SQLFunctionCall(
-                    name="list_extract",
-                    args=[list_expr, SQLLiteral(value=idx)],
-                )
             # collapse_intervals / expand UDF forms return a JSON array
             # string (VARCHAR), not a DuckDB list.  Convert to list so
             # First/Last can extract (Iteration 7 QA-011: expand family
@@ -2423,7 +2501,7 @@ class ListsMixin:
                 return elem.type
         return sort_expr
 
-    def _qualify_sort_identifiers(self, expr: Any, alias: str) -> Any:
+    def _qualify_sort_identifiers(self, expr: Any, alias: str, local_lets: Optional[set] = None) -> Any:
         """Qualify bare Identifiers in sort expressions with the source alias.
 
         In CQL sort clauses, bare identifiers like 'effective' refer to properties
@@ -2435,25 +2513,34 @@ class ListsMixin:
         if isinstance(expr, CQLIdentifier):
             # Bare identifier → property of the source alias
             # NOTE (review MEDIUM-12, deliberately NOT applied): skipping
-            # qualification for names that match parameters/let-variables
+            # qualification for names that match *global* context.let_variables
             # breaks real content — included-library sorts (CQMCommon)
             # share the main context's let_variables, so a sort identifier
             # named like a main-library let (CMS871 `period`) would skip
             # qualification and dangle (verified A/B on the QI-Core gate).
-            # The hypothetical it protects (a parameter ref inside a sort
-            # expression) has no occurrence in any measure corpus.
+            # Only *this query's own* `let_clauses` (`local_lets`) and explicitly
+            # quoted library definitions/parameters (`expr.quoted`) bypass
+            # qualification (CR-005).
+            if local_lets and expr.name in local_lets:
+                return expr
+            if getattr(expr, "quoted", False) and (
+                expr.name in getattr(self.context, "_definition_names", ())
+                or expr.name in self.context.definition_meta
+                or expr.name in self.context.parameters
+            ):
+                return expr
             if not self.context.is_alias(expr.name) and not self.context.lookup_symbol(expr.name):
                 return Property(source=CQLIdentifier(name=alias), path=expr.name)
             return expr
 
         if isinstance(expr, MethodInvocation):
             # Qualify the source of the method invocation
-            expr.source = self._qualify_sort_identifiers(expr.source, alias)
+            expr.source = self._qualify_sort_identifiers(expr.source, alias, local_lets=local_lets)
             return expr
 
         if isinstance(expr, UnaryExpression):
             # Qualify the operand
-            expr.operand = self._qualify_sort_identifiers(expr.operand, alias)
+            expr.operand = self._qualify_sort_identifiers(expr.operand, alias, local_lets=local_lets)
             return expr
 
         if isinstance(expr, FunctionRef):
@@ -2462,14 +2549,14 @@ class ListsMixin:
             # [Identifier('authoredOn')])). Qualify bare identifier args
             # so they resolve against the source alias (CMS50).
             expr.arguments = [
-                self._qualify_sort_identifiers(a, alias)
+                self._qualify_sort_identifiers(a, alias, local_lets=local_lets)
                 for a in (expr.arguments or [])
             ]
             return expr
 
         if isinstance(expr, Property):
             if expr.source:
-                expr.source = self._qualify_sort_identifiers(expr.source, alias)
+                expr.source = self._qualify_sort_identifiers(expr.source, alias, local_lets=local_lets)
             return expr
 
         return expr
@@ -3173,8 +3260,20 @@ class ListsMixin:
         list-operator paths lower rows-shaped."""
         if isinstance(node, (Retrieve, Query)):
             return True
+        if isinstance(node, ParameterPlaceholder):
+            inner = getattr(node, "sql_expr", None)
+            return isinstance(inner, (SQLSelect, SQLSubquery)) and not _is_list_returning_sql(inner)
+        _exp, _exp_lib = self._expand_user_function_ast(node)
+        if _exp is not None:
+            with self.context.inlined_library(_exp_lib):
+                return self._list_operator_source_is_retrieve_shaped(_exp)
+        _def_name = None
         if isinstance(node, Identifier):
-            meta = self.context.definition_meta.get(node.name)
+            _def_name = node.name
+        elif is_included_library_property(node, self.context):
+            _def_name = f"{node.source.name}.{node.path}"
+        if _def_name is not None:
+            meta = self.context.definition_meta.get(_def_name)
             if meta is None:
                 return False
             if getattr(meta, "has_resource", False):
@@ -3231,6 +3330,11 @@ class ListsMixin:
         a query whose return clause de-duplicates is wrapped; ``return all`` and literal/stored
         lists pass through untouched.
         """
+        _exp, _exp_lib = self._expand_user_function_ast(node)
+        if _exp is not None:
+            with self.context.inlined_library(_exp_lib):
+                result = self._list_operator_full_list_source_raw(_exp)
+                return self._dedup_query_result_list(_exp, result)
         result = self._list_operator_full_list_source_raw(node)
         return self._dedup_query_result_list(node, result)
 
@@ -3302,19 +3406,42 @@ class ListsMixin:
                     return shared
             return inline_cols
 
+        # WP-59 Item 4 (PR63-REV-002 follow-up): an inlined fluent function
+        # (`define fluent function nth(xs List<Integer>, n Integer): xs[n]`)
+        # called on a query receiver passes a ParameterPlaceholder whose
+        # `sql_expr` is a row-producing `SQLSelect`/`SQLSubquery` (`SELECT N
+        # FROM (SELECT unnest(...)) AS _list`). Materialize it into a DuckDB
+        # list before indexing so `LIST_EXTRACT` never receives a multi-row
+        # scalar subquery.
+        if isinstance(node, ParameterPlaceholder):
+            _pp_sql = getattr(node, "sql_expr", None)
+            if isinstance(_pp_sql, (SQLSelect, SQLSubquery)) and not _is_list_returning_sql(_pp_sql):
+                _wrapped = self._wrap_list_aggregate("list", _pp_sql)
+                if _wrapped is not None:
+                    return SQLFunctionCall(
+                        name="COALESCE",
+                        args=[_wrapped, SQLArray(elements=[])],
+                    )
+
         # Bare retrieve (list of resources) -> per-patient resource list.
         if isinstance(node, Retrieve):
             return _patient_list(self.translate(node, usage=ExprUsage.LIST))
 
-        # Resource-define alias (`define Obs: [Observation]; Tail(Obs)`) —
-        # the define's CTE is named after the define and holds one row per
-        # patient resource.
+        # Resource-define or element-rows define alias (local or included:
+        # `define Obs: [Observation]; Tail(Obs)` or `Length(Helper."Encs")`).
+        _def_ref_name: Optional[str] = None
+        _is_included_def = False
         if isinstance(node, Identifier):
-            meta = self.context.definition_meta.get(node.name)
+            _def_ref_name = node.name
+        elif is_included_library_property(node, self.context):
+            _def_ref_name = f"{node.source.name}.{node.path}"
+            _is_included_def = True
+        if _def_ref_name is not None:
+            meta = self.context.definition_meta.get(_def_ref_name)
             if meta is not None and getattr(meta, "has_resource", False):
                 return _shared(
-                    (node.name, "resource"),
-                    _patient_list(SQLIdentifier(name=node.name, quoted=True)),
+                    (_def_ref_name, "resource"),
+                    _patient_list(SQLIdentifier(name=_def_ref_name, quoted=True)),
                 )
             if (
                 meta is not None
@@ -3336,14 +3463,18 @@ class ListsMixin:
                 # bare expressions with no WITH clause). CTE-backed bodies
                 # (retrieves, other defines' rows) keep the CTE scan, which is
                 # what carries the per-patient correlation.
-                _body_list = self._inline_element_rows_define_list(node.name)
+                _body_list = (
+                    None
+                    if _is_included_def
+                    else self._inline_element_rows_define_list(_def_ref_name)
+                )
                 if _body_list is not None:
-                    return _declared_list_type(_shared((node.name, _col), _body_list), meta)
+                    return _declared_list_type(_shared((_def_ref_name, _col), _body_list), meta)
                 return _declared_list_type(
                     _shared(
-                        (node.name, _col),
+                        (_def_ref_name, _col),
                         _patient_list(
-                            SQLIdentifier(name=node.name, quoted=True),
+                            SQLIdentifier(name=_def_ref_name, quoted=True),
                             col=_col,
                             cast_to=_element_type,
                         ),
@@ -3450,34 +3581,20 @@ class ListsMixin:
         0 elements -> null, 1 element -> the element, >1 -> run-time error.
         See CQL-19 HISTORIAN QA-002.
         """
+        # LIST_EXTRACT returns NULL for null or empty lists and preserves the
+        # element type. Only the overflow branch needs a cardinality check.
         length_expr = SQLFunctionCall(name="array_length", args=[source, SQLLiteral(value=1)])
         return SQLCase(
             when_clauses=[
                 (
-                    SQLUnaryOp(operator="IS NULL", operand=source, prefix=False),
-                    SQLNull(),
-                ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=0),
+                    SQLBinaryOp(operator=">", left=length_expr, right=SQLLiteral(value=1)),
+                    SQLFunctionCall(
+                        name="error",
+                        args=[SQLLiteral("SingletonFrom: Expected a list with at most one element")],
                     ),
-                    SQLNull(),
                 ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=1),
-                    ),
-                    SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=1)]),
-                )
             ],
-            else_clause=SQLFunctionCall(
-                name="error",
-                args=[SQLLiteral("SingletonFrom: Expected a list with at most one element")],
-            ),
+            else_clause=SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=1)]),
         )
 
     def _apply_singleton_from(self, source: SQLExpression) -> SQLExpression:
@@ -3584,39 +3701,7 @@ class ListsMixin:
                 )
             return self._apply_singleton_from(promoted)
 
-        # For array/list expressions, use cardinality check with array_length.
-        # CQL §20.30: singleton from raises a runtime error if >1 elements.
-        # Keep the valid singleton path type-preserving by extracting directly
-        # instead of routing every value through the VARCHAR-returning public UDF.
-        length_expr = SQLFunctionCall(name="array_length", args=[source, SQLLiteral(value=1)])
-        return SQLCase(
-            when_clauses=[
-                (
-                    SQLUnaryOp(operator="IS NULL", operand=source, prefix=False),
-                    SQLNull(),
-                ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=0),
-                    ),
-                    SQLNull(),
-                ),
-                (
-                    SQLBinaryOp(
-                        operator="=",
-                        left=length_expr,
-                        right=SQLLiteral(value=1),
-                    ),
-                    SQLFunctionCall(name="LIST_EXTRACT", args=[source, SQLLiteral(value=1)]),
-                )
-            ],
-            else_clause=SQLFunctionCall(
-                name="error",
-                args=[SQLLiteral("SingletonFrom: Expected a list with at most one element")],
-            ),
-        )
+        return self._apply_singleton_from_list_value(source)
 
     def _translate_singleton_expression(self, node: SingletonExpression, boolean_context: bool = False) -> SQLExpression:
         """Get single element: list_extract(arr, 1) or scalar subquery with LIMIT 1.
@@ -3629,11 +3714,30 @@ class ListsMixin:
         if self._is_component_filter_query(node.source):
             return self._translate_component_filter_singleton(node.source)
 
+        # WP-59 Item 1: expand library-defined query/retrieve-bodied functions
+        # (`singleton from Helper.SimpleObs()`) inside their owning library scope.
+        _exp_sing, _exp_sing_lib = self._expand_user_function_ast(node.source)
+        if _exp_sing is not None:
+            with self.context.inlined_library(_exp_sing_lib):
+                return self._translate_singleton_expression(
+                    SingletonExpression(source=_exp_sing),
+                    boolean_context=boolean_context,
+                )
+
         source_node = self._definition_ast_for_identifier(node.source) or node.source
         if isinstance(source_node, Query) and self._is_list_typed_ast(source_node):
             source = _coerce_query_rows_to_list(self.translate(source_node, usage=ExprUsage.LIST))
         else:
             source = self.translate(node.source, boolean_context=False)
+            # WP-59 Item 6: `singleton from (from {1, 2} N return Tuple {...}).w`
+            # translates the Property over a multi-row tuple query to
+            # `json_extract_string((SELECT json_object(...) FROM ...), '$.w')`.
+            # Listify that projection so `_apply_singleton_from` checks list
+            # cardinality (0 -> null, 1 -> element, >1 -> SingletonFrom error)
+            # instead of letting DuckDB fail with a raw multi-row scalar subquery error.
+            from ._query import _listify_tuple_projection
+
+            source = _listify_tuple_projection(source)
         return self._apply_singleton_from(source)
 
     def _translate_component_filter_singleton(self, query: Query) -> SQLExpression:
@@ -3737,6 +3841,8 @@ class ListsMixin:
             name = node.name
         elif isinstance(node, QualifiedIdentifier) and node.parts:
             name = node.parts[-1]
+        elif is_included_library_property(node, self.context):
+            name = f"{node.source.name}.{node.path}"
         if not name:
             return None
         meta = self.context.definition_meta.get(name)
@@ -4004,8 +4110,21 @@ class ListsMixin:
             # EXISTS (SELECT ... UNION ALL SELECT ...)
             return SQLExists(subquery=SQLSubquery(query=source))
 
-        # If source is a SQLIdentifier (could be a CTE reference), wrap in EXISTS
+        # If source is a SQLIdentifier (could be a CTE reference), wrap in EXISTS.
+        # WP-59: an unquoted `_lt_<alias>` lambda/unnest element identifier (or an
+        # element-bound query alias) is a scalar column, NOT a CTE table name.
         if isinstance(source, SQLIdentifier):
+            from ._utils import alias_is_bound_to_elements
+
+            if not source.quoted and (
+                source.name.startswith("_lt_")
+                or alias_is_bound_to_elements(self.context, source.name)
+            ):
+                return SQLBinaryOp(
+                    operator="IS NOT",
+                    left=source,
+                    right=SQLNull(),
+                )
             # Create a correlated EXISTS subquery for the CTE
             # Build correlation WHERE clause for patient context
             # Always correlate on patient_id. During translate_library(),

@@ -870,3 +870,67 @@ define LowDecimalExplicit: LowBoundary(1.58888, 8)
     finally:
         py.close()
         cpp.close()
+
+
+def test_cql_quantity_decimal_addition_is_exact_fhir4_135() -> None:
+    """A Quantity value is a CQL Decimal, so quantity arithmetic must be exact.
+
+    CQL 1.5.3 §Types/Quantity: ``value`` is a ``Decimal``, and §Decimal supports
+    at least 28 digits of precision - so ``0.1 'mg' + 0.2 'mg'`` IS exactly
+    ``0.3 'mg'``. Both engines summed the binary64 pair and answered
+    ``0.30000000000000004``, which made the fixture
+    ``CqlArithmeticFunctionsTest::AddQuantityDecimalExact`` FALSE and made the
+    mirror ``0.3 'mg' - 0.2 'mg' = 0.1 'mg'`` false too.
+
+    The Python authority sums the two magnitudes in ``decimal.Decimal``; the
+    C++ extension has no decimal text to add, so it quantizes its binary64 sum
+    to the implementation scale (8), which is the same answer for any value the
+    engine can represent. Both are pinned here, per engine.
+    """
+    library = """library QuantityDecimalExact135 version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define AddIsExact: 0.1 'mg' + 0.2 'mg' = 0.3 'mg'
+define SubtractIsExact: 0.3 'mg' - 0.2 'mg' = 0.1 'mg'
+define ConvertedIsExact: 0.1 'g' + 200 'mg' = 0.3 'g'
+define Integers: 1 'mg' + 2 'mg' = 3 'mg'
+define Incompatible: 1 'mg' + 1 'cm'
+define AddValue: 0.1 'mg' + 0.2 'mg'
+define SubtractValue: 0.3 'mg' - 0.2 'mg'
+"""
+    expected = {
+        "AddIsExact": True,
+        "SubtractIsExact": True,
+        "ConvertedIsExact": True,
+        "Integers": True,
+        "Incompatible": None,
+    }
+    translated = translate_cql(library)
+
+    def _assert_engine(label: str, connection) -> None:
+        for name, want in expected.items():
+            got = connection.execute(f"SELECT {translated[name].to_sql()}").fetchone()[0]
+            assert got is want, f"{label} {name}: got {got!r}, expected {want!r}"
+        # The rendered value must be the decimal, not binary64 noise.
+        assert json.loads(
+            connection.execute(f"SELECT {translated['AddValue'].to_sql()}").fetchone()[0]
+        )["value"] == 0.3, label
+        assert json.loads(
+            connection.execute(f"SELECT {translated['SubtractValue'].to_sql()}").fetchone()[0]
+        )["value"] == 0.1, label
+
+    for label, connection in (
+        ("python", _python_only_connection()),
+        ("native", _cpp_connection()),
+    ):
+        try:
+            _assert_engine(label, connection)
+        finally:
+            connection.close()
+    # The no-Python surface (C++ extensions without the Python UDFs, i.e. what the
+    # browser runs) is a THIRD engine: quantity_add/quantity_subtract are C++
+    # there, so the scale-8 quantization is the only thing making them agree.
+    from .wasm_runtime_helpers import no_python_connection
+
+    with no_python_connection() as no_py:
+        _assert_engine("no-python", no_py)

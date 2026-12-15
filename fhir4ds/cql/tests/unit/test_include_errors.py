@@ -234,3 +234,33 @@ class TestMissingLibraryLoader:
         translator = CQLToSQLTranslator()
         sql = translator.translate_library_to_population_sql(lib)
         assert sql is not None
+
+
+def test_cached_include_qualifies_local_codes_for_each_alias():
+    """Alias-specific fluent bodies share read-only parsed expressions."""
+    included = parse_cql("""
+        library Shared
+        codesystem Example: 'http://example.org'
+        code Local: 'example' from Example
+        context Patient
+        define "Untouched": 42
+        define fluent function Check(value Code): value ~ Local
+    """)
+    caller = parse_cql("""
+        library Caller
+        include Shared called One
+        include Shared called Two
+        context Patient
+        define "Initial Population": true
+    """)
+    translator = CQLToSQLTranslator(library_loader={"Shared": included}.get)
+    translator.translate_library_to_population_sql(caller)
+
+    one = translator._context.includes["One"].library_ast
+    two = translator._context.includes["Two"].library_ast
+    assert one.statements[-1].expression.right.parts == ["One", "Local"]
+    assert two.statements[-1].expression.right.parts == ["Two", "Local"]
+    assert included.statements[-1].expression.right.name == "Local"
+    assert one.statements[-2] is two.statements[-2] is included.statements[-2]
+    function = translator._context.resolve_library_function("Two", "Check")
+    assert function.expression.right.parts == ["Two", "Local"]

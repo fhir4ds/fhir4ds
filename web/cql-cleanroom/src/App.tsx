@@ -830,6 +830,9 @@ export default function App() {
     resource: Record<string, unknown>;
     nonce: number;
     sourceIndex?: number;
+    /** The row came from the server (roster drill-in): it is an EXISTING
+     *  workspace resource; the builder commits it as a replacement. */
+    serverBacked?: boolean;
   } | null>(null);
   // WORKBENCH_REORG phase 5: editor/report column split (fr units),
   // persisted in prefs.layout so reloads keep the user's proportions.
@@ -3953,6 +3956,7 @@ export default function App() {
             setBuilderPrefill((prev) => ({
               resource,
               nonce: (prev?.nonce ?? 0) + 1,
+              serverBacked: true,
             }));
             openEditorTab("test", `server-${rtype}-${rid}`);
           },
@@ -5481,7 +5485,9 @@ export default function App() {
                         body: JSON.stringify({
                           resource,
                           // F4b (QA it16): REPLACE only when editing a
-                          // known source row; a NEW resource appends.
+                          // known source row; a NEW resource appends. (A
+                          // server-backed row commits through
+                          // onReplaceServerResource instead.)
                           replace: builderPrefill?.sourceIndex !== undefined,
                         }),
                       }).catch(() => undefined);
@@ -5499,7 +5505,17 @@ export default function App() {
                     setBuilderPrefill(null);
                     setBuilderContext(null);
                   }}
-                  onReplaceResource={(index, resource) => {
+                  onReplaceServerResource={(resource) => {
+                // A resource opened from the server (roster drill-in) is
+                // saved back in place; it is never appended as a copy.
+                void fetch("/api/resource/save", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ resource, replace: true }),
+                }).catch(() => undefined);
+                setBuilderPrefill(null);
+              }}
+              onReplaceResource={(index, resource) => {
                     if (serverMode.kind === "connected") {
                       // S25: replacing a server-backed resource rewrites
                       // it in place (per-patient folder or ndjson line).

@@ -180,6 +180,9 @@ def scan_definition_for_properties(
             ("Condition", "Diabetes", None): {"onsetDateTime", "status"}
         }
     """
+    if not placeholders:
+        return {}
+
     # Find all properties accessed in this definition
     all_properties = scan_ast_for_properties(ast)
 
@@ -300,28 +303,32 @@ def _extract_alias_to_cte_mapping(ast: SQLExpression) -> Dict[str, str]:
         Dict mapping alias -> CTE name (e.g., {"t1": "Condition: Essential Hypertension"})
     """
     alias_map: Dict[str, str] = {}
+    seen: set[int] = set()
+    pending: list[SQLExpression | dict[str, str] | None] = [ast]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            for alias, cte in node.items():
+                alias_map.setdefault(alias, cte)
+            continue
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
 
-    def extract_from_node(node):
-        """Extract alias mappings from a single node."""
-        if node is None:
-            return
-
-        # Handle SELECT statements - check FROM clause and JOINs
         if isinstance(node, SQLSelect):
-            # Extract from FROM clause
+            bindings: dict[str, str] = {}
             if node.from_clause:
-                _extract_alias_from_table_ref(node.from_clause, alias_map)
+                _extract_alias_from_table_ref(node.from_clause, bindings)
+            for join in node.joins or []:
+                if isinstance(join, SQLJoin):
+                    _extract_alias_from_table_ref(join.table, bindings, join.alias)
+            if bindings:
+                pending.append(bindings)
 
-            # Extract from JOINs
-            if node.joins:
-                for join in node.joins:
-                    if isinstance(join, SQLJoin):
-                        _extract_alias_from_table_ref(join.table, alias_map, join.alias)
+        # Children are consumed in reverse traversal order. The last
+        # original occurrence determines each alias, even on shared trees.
+        _walk_for_from_clauses(node, pending.append)
 
-        # Recurse into children
-        _walk_for_from_clauses(node, extract_from_node)
-
-    extract_from_node(ast)
     return alias_map
 
 
@@ -956,6 +963,25 @@ def _merge_raw_alias_mapping(
     return merged
 
 
+_NUMERIC_PRECOMPUTED_SQL_TYPES = frozenset({"DOUBLE", "FLOAT", "INTEGER", "BIGINT", "DECIMAL"})
+
+
+def _precomputed_column_compatible(func_name: str, column_info: ColumnInfo) -> bool:
+    """Return True when a precomputed column's SQL type satisfies ``func_name``.
+
+    QA-D04-002 (v0.0.30): ``fhirpath_bool(O.resource, 'value')`` must NEVER be
+    substituted with a precomputed ``VARCHAR`` column (e.g. ``O.value``), or
+    ``O.value as Boolean`` returns string ``'false'`` instead of SQL ``BOOLEAN``
+    ``FALSE``. Mirrors the ``fhirpath_number`` numeric-type guard.
+    """
+    col_type = column_info.sql_type.upper()
+    if func_name == "fhirpath_number":
+        return col_type in _NUMERIC_PRECOMPUTED_SQL_TYPES
+    if func_name == "fhirpath_bool":
+        return col_type == "BOOLEAN"
+    return True
+
+
 def _optimize_raw_fhirpath_resource_calls(
     raw_sql: str,
     registry: ColumnRegistry,
@@ -984,10 +1010,7 @@ def _optimize_raw_fhirpath_resource_calls(
                 break
         if not column_info:
             return match.group(0)
-        if (
-            func_name == "fhirpath_number"
-            and column_info.sql_type.upper() not in {"DOUBLE", "FLOAT", "INTEGER", "BIGINT", "DECIMAL"}
-        ):
+        if not _precomputed_column_compatible(func_name, column_info):
             return match.group(0)
         return f"{alias}.{column_info.column_name}"
 
@@ -1182,11 +1205,7 @@ def _try_optimize_fhirpath_call(
             break
     column_name = column_info.column_name if column_info else None
     if column_name:
-        if (
-            call.name == "fhirpath_number"
-            and column_info
-            and column_info.sql_type.upper() not in {"DOUBLE", "FLOAT", "INTEGER", "BIGINT", "DECIMAL"}
-        ):
+        if column_info and not _precomputed_column_compatible(call.name, column_info):
             return None
         # Found a precomputed column - return a reference to it
         return SQLQualifiedIdentifier(parts=[alias, column_name])
@@ -1260,10 +1279,7 @@ def _try_optimize_scalar_subquery_fhirpath_call(
             break
     if not column_info:
         return None
-    if (
-        func_name == "fhirpath_number"
-        and column_info.sql_type.upper() not in {"DOUBLE", "FLOAT", "INTEGER", "BIGINT", "DECIMAL"}
-    ):
+    if not _precomputed_column_compatible(func_name, column_info):
         return None
 
     projected = SQLSubquery(
@@ -1593,6 +1609,8 @@ def run_optimization_phases(
     library: Library,
     context: SQLTranslationContext,
     translator: CQLToSQLTranslator,
+    *,
+    metadata_only: bool = False,
 ) -> Tuple[Dict[str, SQLExpression], Phase1Result, Phase2Result, OptimizationStats]:
     """
     Run all three optimization phases.
@@ -1603,6 +1621,7 @@ def run_optimization_phases(
         library: Parsed CQL library
         context: Translation context
         translator: Translator instance
+        metadata_only: Stop after lowering definitions to populate their metadata
 
     Returns:
         Tuple of (resolved_asts, phase1_result, phase2_result, stats)
@@ -1621,6 +1640,7 @@ def run_optimization_phases(
     stats = OptimizationStats()
     phase1_result = Phase1Result()
     phase2_result = Phase2Result()
+    definition_placeholder_counts: dict[str, int] = {}
 
     # ========================================================================
     # PRE-SCAN: Check for implicit current-patient age usage in CQL library
@@ -1691,9 +1711,12 @@ def run_optimization_phases(
         # Translate to SQL AST (retrieves become placeholders)
         sql_ast = translator.translate_definition(statement)
         phase1_result.definition_asts[statement.name] = sql_ast
+        if metadata_only:
+            continue
 
         # Find all AST-level placeholders in this definition
         placeholders = find_all_placeholders(sql_ast)
+        definition_placeholder_counts[statement.name] = len(placeholders)
         phase1_result.placeholders.extend(placeholders)
         stats.num_retrieves += len(placeholders)
 
@@ -1718,6 +1741,9 @@ def run_optimization_phases(
         meta = context.definition_meta.get(statement.name)
         if meta is not None and getattr(meta, "uses_demographics", False):
             phase1_result.needs_patient_demographics = True
+
+    if metadata_only:
+        return phase1_result.definition_asts, phase1_result, phase2_result, stats
 
     # Scan function promotion CTE bodies for placeholders (done once, not per-definition)
     for fn_ctes in context._function_promotion_ctes.values():
@@ -1764,30 +1790,27 @@ def run_optimization_phases(
         if placeholder.code_property:
             code_property_map[placeholder.key] = placeholder.code_property
 
-    # First pass: group keys by (resource_type, valueset) and merge properties.
-    # We build each CTE once with the union of all properties from every profile
-    # key that shares the same resource_type + valueset.
-    # Track which CTE names have already been built so we don't overwrite.
+    # Profile variants often use the same CTE name. Collect the union of their
+    # properties once per resource type and ValueSet, in authored key order
+    # so the first available fallback code path stays deterministic.
+    properties_by_group: dict[tuple, set[str]] = {}
+    code_property_by_group: dict[tuple, str] = {}
+    for key in all_retrieve_keys:
+        group = key[:2]
+        properties_by_group.setdefault(group, set()).update(
+            phase1_result.property_usage.get(key, ())
+        )
+        code_property = code_property_map.get(key)
+        if code_property:
+            code_property_by_group.setdefault(group, code_property)
+
     _built_cte_names: Dict[str, Tuple[SQLSelect, Dict[str, "ColumnInfo"]]] = {}
 
     for key in all_retrieve_keys:
         resource_type, valueset, profile_url = key
-        # Merge properties from ALL keys that will generate the same CTE name.
-        # Keys that differ only by profile_url typically produce the same name
-        # (unless it's a negation profile like "cancelled" which gets a suffix).
-        # Since we don't know the final name until build_retrieve_cte, we merge
-        # all properties for keys sharing (resource_type, valueset) as a pre-step.
-        merged_properties = set()
-        merged_code_property = code_property_map.get(key)
-        merged_profile_urls = []
-        for other_key in all_retrieve_keys:  # ordered (see above)
-            o_rt, o_vs, o_profile = other_key
-            if o_rt == resource_type and o_vs == valueset:
-                merged_properties.update(phase1_result.property_usage.get(other_key, set()))
-                if o_profile:
-                    merged_profile_urls.append(o_profile)
-                if not merged_code_property and other_key in code_property_map:
-                    merged_code_property = code_property_map[other_key]
+        group = (resource_type, valueset)
+        merged_properties = properties_by_group[group]
+        merged_code_property = code_property_map.get(key) or code_property_by_group.get(group)
 
         # Build CTE (may produce a name that was already built by another key)
         cte_name, cte_ast, column_info = build_retrieve_cte(
@@ -1853,9 +1876,8 @@ def run_optimization_phases(
             )
             context._let_variable_ctes[def_name][let_cte_name] = optimized_body
 
-        # Count resolved placeholders (definition + let-variable CTEs)
-        placeholders_in_def = find_all_placeholders(ast)
-        stats.num_placeholders_resolved += len(placeholders_in_def)
+        # Report the definition placeholders already counted in phase 1.
+        stats.num_placeholders_resolved += definition_placeholder_counts[def_name]
 
         # Count optimized fhirpath calls (compare before/after)
         # This is a simple heuristic - count fhirpath calls in original
@@ -1922,6 +1944,8 @@ def _count_fhirpath_calls(ast: SQLExpression) -> int:
                 count += 1
             for arg in node.args:
                 walk(arg)
+            for _ob_key, _ob_dir in (getattr(node, 'order_by', None) or []):
+                walk(_ob_key)
 
         elif isinstance(node, SQLSelect):
             for col in node.columns:
@@ -2014,6 +2038,8 @@ def _contains_age_at_function(ast: SQLExpression) -> bool:
                 return
             for arg in node.args:
                 walk(arg)
+            for _ob_key, _ob_dir in (getattr(node, "order_by", None) or []):
+                walk(_ob_key)
 
         elif isinstance(node, SQLSelect):
             for col in node.columns:

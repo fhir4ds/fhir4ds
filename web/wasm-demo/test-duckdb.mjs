@@ -17,6 +17,7 @@ import { execSync } from "child_process";
 import { fileURLToPath } from "url";
 import path from "path";
 import os from "os";
+import { CQL_SESSION_SETTINGS_SQL } from "../shared/duckdbSessionPlain.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -156,7 +157,7 @@ async function main() {
   section("DuckDB-WASM initialization");
 
   const duckdb = require("@duckdb/duckdb-wasm/dist/duckdb-node.cjs");
-  const wasmPath = require.resolve("@duckdb/duckdb-wasm/dist/duckdb-eh.wasm");
+  const wasmPath = require.resolve("@duckdb/duckdb-wasm/dist/duckdb-base.wasm");
   const wrapperPath = path.join(__dirname, "duckdb-node-worker-wrapper.cjs");
 
   const workerBridge = new NodeWorkerBridge(wrapperPath);
@@ -164,9 +165,18 @@ async function main() {
   await db.instantiate(wasmPath, null);
   await db.open({ path: ":memory:", query: { castBigIntToDouble: true } });
   const conn = await db.connect();
+  // DuckDB 2.0 rejects the `->` lambda and raises on division by zero; the
+  // translated SQL this script runs relies on the 1.5.x behaviour.
+  await conn.query(CQL_SESSION_SETTINGS_SQL);
 
   const version = (await conn.query("SELECT version() AS v")).getChild("v").get(0);
   ok(`DuckDB ${version} ready`);
+  (String(version).startsWith("v2.0.1") ? ok : fail)(
+    `engine is the DuckDB 2.0.1 core (got ${version})`,
+  );
+  ((await conn.query("SELECT 0 % 0 AS v")).getChild("v").get(0) === null ? ok : fail)(
+    "0 mod 0 is NULL after the session settings (CQL Modulo0By0)",
+  );
 
   // ── 2. Register FHIRPath SQL macros ──────────────────────────────────────
   section("FHIRPath SQL macro registration");

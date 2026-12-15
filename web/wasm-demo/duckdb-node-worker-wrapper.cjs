@@ -24,5 +24,9 @@ parentPort.on("message", (data) => {
   }
 });
 
-// Load the actual DuckDB node worker
-require("@duckdb/duckdb-wasm/dist/duckdb-node-eh.worker.cjs");
+// Load the actual DuckDB node worker. The file is `duckdb-node-base.worker.cjs`
+// since the 2.0.1 build (it was `duckdb-node-eh.worker.cjs`); the package's
+// `exports` map lists it, so the old name fails with "not defined by exports".
+// `fhir4ds/operations/tests/test_wasm_snapshots.py` checks this name against
+// the package, so a future rename cannot pass silently again.
+require("@duckdb/duckdb-wasm/dist/duckdb-node-base.worker.cjs");

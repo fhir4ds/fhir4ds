@@ -198,29 +198,41 @@ def test_cql20_list_function_define_alias_consumers_d3_explorer():
 
 def test_open_preexisting_query_source_composition_failures_are_loud_d3_explorer():
     """Documented-open (v0.0.26 d3-EXPLORER): union-derived alias sources
-    and distinct-expression query sources raise BinderExceptions at
-    execution — loud failures, not silent wrong answers. If one of these
-    starts silently returning wrong data instead, escalate severity."""
+    still raise a BinderException at execution — loud failure, not silent
+    wrong data.  The sibling ``distinct``-expression query source was fixed
+    (PR #60 / WP-51) and now evaluates to the spec-exact count on both
+    backends.
+    """
     import pytest
 
-    cases = {
-        "union-alias": """library T version '1'
+    union_cql = """library T version '1'
 using FHIR version '4.0.1'
 context Patient
 define U: Count((([Observation] O return O.id) union ([Condition] C return C.id)) X where X is not null)
-""",
-        "distinct-source": """library T version '1'
+"""
+    union_sql = CQLToSQLTranslator().translate_library_to_population_sql(
+        parse_cql(union_cql), output_columns={"v": "U"}
+    )
+    native, py = _con_connections()
+    try:
+        with pytest.raises(duckdb.Error):
+            native.execute(union_sql).fetchall()
+    finally:
+        native.close()
+        py.close()
+
+    distinct_cql = """library T version '1'
 using FHIR version '4.0.1'
 context Patient
 define D: Count((distinct {1,1,2,3,3}) X where X > 1)
-""",
-    }
-    for label, cql in cases.items():
-        sql = CQLToSQLTranslator().translate_library_to_population_sql(
-            parse_cql(cql), output_columns={"v": {"union-alias": "U", "distinct-source": "D"}[label]})
-        native, _py = _con_connections()
-        try:
-            with pytest.raises(duckdb.Error):
-                native.execute(sql).fetchall()
-        finally:
-            native.close()
+"""
+    distinct_sql = CQLToSQLTranslator().translate_library_to_population_sql(
+        parse_cql(distinct_cql), output_columns={"v": "D"}
+    )
+    native, py = _con_connections()
+    try:
+        assert native.execute(distinct_sql).fetchall() == [("p1", 2), ("p2", 2)]
+        assert py.execute(distinct_sql).fetchall() == [("p1", 2), ("p2", 2)]
+    finally:
+        native.close()
+        py.close()

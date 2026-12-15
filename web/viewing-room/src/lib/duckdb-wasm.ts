@@ -6,8 +6,9 @@ declare const __FHIR4DS_FHIRPATH_EXT_HASH__: string;
 
 // Vite resolves these ?url imports to same-origin local paths. DuckDB's
 // Emscripten loader can then resolve extension side modules correctly.
-import duckdbWorkerUrl from "@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url";
-import duckdbWasmUrl from "@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url";
+import duckdbWorkerUrl from "@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url";
+import duckdbWasmUrl from "@duckdb/duckdb-wasm/dist/duckdb-base.wasm?url";
+import { applyCqlSessionSettings } from "../../../shared/duckdbSession";
 
 export interface DuckDBConnectionBundle {
   db: any;
@@ -41,6 +42,10 @@ export async function createDuckDBConnection(
     });
 
     const conn = await db.connect();
+    // DuckDB 2.0 rejects the `->` lambda and raises on division by zero; CQL
+    // defines x / 0 and x mod 0 as null. One shared module sets both (it also
+    // documents that the setting is connection-wide, i.e. applies to user SQL).
+    await applyCqlSessionSettings(conn);
     await loadFhirpathExtension(db, conn, wasmAppUrl);
     await loadHttpFs(conn);
     return { db, conn };

@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Set, Tuple
 
 if TYPE_CHECKING:
-    from ..translator.queries import SQLQueryBuilder
+    from ..translator.query_builder import SQLQueryBuilder
     from ..translator.profile_registry import ProfileRegistry
 
 from ..translator.column_registry import ColumnRegistry
@@ -69,6 +69,9 @@ class RowShape(Enum):
     UNKNOWN = auto()              # Forward reference or complex expression
 
 
+_UNSET = object()
+
+
 @dataclass
 class SymbolInfo:
     """
@@ -83,6 +86,10 @@ class SymbolInfo:
         union_expr: For aliases that are SQLUnion, store the actual object to avoid scalar context issues.
         source_alias: The source alias for the symbol.
         sql_ref: Alternative SQL reference (for translator.py compatibility).
+        source_ast: For query aliases, the authored CQL source AST that this alias
+            ranges over (type-inference metadata only; never used as a SQL expression).
+            Scoped to the symbol's lifetime so rebinding an alias name in another
+            query or define never leaks stale source metadata (PR63-REV-005 / WP-59).
     """
 
     name: str
@@ -94,6 +101,7 @@ class SymbolInfo:
     source_alias: Optional[str] = None
     sql_ref: Optional[str] = None  # Alternative to sql_expr for translator.py compatibility
     ast_expr: Any = None  # AST expression object (set during Phase 1, converted to sql_expr in Phase 3)
+    source_ast: Any = None  # Authored CQL query-source AST (scoped to this SymbolInfo; WP-59)
     table_alias: Optional[str] = None  # Table alias for CTE references (e.g., "ESRDEncounter" -> table alias)
     cte_name: Optional[str] = None  # CTE name this alias points to (e.g., "Encounter: ValueSet")
     # True when the alias is bound to the VALUE a query source projects
@@ -448,7 +456,7 @@ class DefinitionMeta:
     patient_key_col: str = "patient_id"
     tracked_refs: Dict[Tuple[str, str], Any] = field(default_factory=dict)
     uses_demographics: bool = False
-    projects_value: bool = False  # True when CTE projects a value/resource column
+    projects_value: bool = False  # True when CTE projects a value/resource column even for Boolean cql_type (preserves CQL NULL)
     is_tuple: bool = False  # True when CTE returns a tuple (to_json(struct_pack(...)))
     sql_result_type: Optional[str] = None  # Result type hint from translated SQL (e.g., "Quantity")
     quantity_fields: Optional[set] = None  # Tuple field names known to carry Quantity values
@@ -498,6 +506,25 @@ class DefinitionMeta:
     def is_scalar(self) -> bool:
         """True if definition produces exactly one value per patient."""
         return self.shape == RowShape.PATIENT_SCALAR
+
+    @property
+    def is_row_presence_boolean(self) -> bool:
+        """True iff this definition's CTE uses row-presence encoding (no value column).
+
+        Row-presence Boolean CTEs emit
+        ``SELECT _pt.patient_id FROM _patients AS _pt WHERE <expr>``, dropping
+        rows when the expression is FALSE or NULL. Value-bearing Boolean CTEs
+        (``projects_value=True``, e.g. single-element selectors such as
+        ``singleton from (...)`` / ``First(...)`` / ``X[0]``) emit
+        ``(patient_id, value)`` for every patient so CQL three-valued NULL
+        survives across value reads, comparisons, and predicates (FHIR4-104).
+        """
+        return (
+            self.shape == RowShape.PATIENT_SCALAR
+            and not self.has_resource
+            and self.cql_type == "Boolean"
+            and not self.projects_value
+        )
 
     @property
     def is_multi_row(self) -> bool:
@@ -591,10 +618,6 @@ class SQLTranslationContext:
     # the source's resource type, which is the type of the ROW, not of the
     # parameter; overload resolution must see the declared type.
     _promotion_parameter_types: Dict[str, str] = field(default_factory=dict)
-    # Maps query aliases over static tuple/list sources to their CQL AST source.
-    # This is type-inference metadata only; unlike SymbolInfo.ast_expr, it must
-    # never be used as a SQL expression.
-    _alias_source_asts: Dict[str, Any] = field(default_factory=dict)
 
     # Patient context tracking for correlated subqueries
     patient_alias: Optional[str] = None  # e.g., "_pt" when in "FROM patients _pt"
@@ -816,7 +839,7 @@ class SQLTranslationContext:
         self.current_scope_level -= 1
         return scope
 
-    def add_symbol(self, name: str, symbol_type: str, sql_expr: Optional[str] = None, cql_type: Optional[str] = None, union_expr: Any = None, ast_expr: Any = None, table_alias: Optional[str] = None, cte_name: Optional[str] = None) -> None:
+    def add_symbol(self, name: str, symbol_type: str, sql_expr: Optional[str] = None, cql_type: Optional[str] = None, union_expr: Any = None, ast_expr: Any = None, table_alias: Optional[str] = None, cte_name: Optional[str] = None, source_ast: Any = None) -> None:
         """
         Add a symbol to the current scope.
 
@@ -829,6 +852,7 @@ class SQLTranslationContext:
             ast_expr: AST expression object (set during Phase 1, should not call to_sql() until Phase 3).
             table_alias: Table alias for CTE references (e.g., "ESRDEncounter" -> table alias in JOIN).
             cte_name: CTE name this alias points to (e.g., "Encounter: ValueSet").
+            source_ast: Authored CQL query-source AST for alias symbols (WP-59).
         """
         symbol = SymbolInfo(
             name=name,
@@ -838,6 +862,7 @@ class SQLTranslationContext:
             scope_level=self.current_scope_level,
             union_expr=union_expr,
             ast_expr=ast_expr,
+            source_ast=source_ast,
             table_alias=table_alias,
             cte_name=cte_name,
         )
@@ -884,7 +909,7 @@ class SQLTranslationContext:
 
         return None
 
-    def add_alias(self, alias: str, sql_expr: Optional[str] = None, union_expr: Any = None, ast_expr: Any = None, table_alias: Optional[str] = None, cte_name: Optional[str] = None, cql_type: Optional[str] = None) -> None:
+    def add_alias(self, alias: str, sql_expr: Optional[str] = None, union_expr: Any = None, ast_expr: Any = None, table_alias: Optional[str] = None, cte_name: Optional[str] = None, cql_type: Optional[str] = None, source_ast: Any = _UNSET) -> None:
         """
         Add a query alias to the current scope.
 
@@ -897,9 +922,24 @@ class SQLTranslationContext:
             cte_name: CTE name this alias points to (e.g., "Encounter: ValueSet").
             cql_type: The CQL type of the alias' value when it is statically known
                 (an aggregate accumulator takes its starting value's type, FHIR4-83).
+            source_ast: Authored CQL query-source AST that this alias ranges over.
+                When omitted, preserves any ``source_ast`` already set on the
+                same-scope binding without inheriting from outer/popped scopes.
         """
+        if source_ast is _UNSET:
+            existing = self.scopes[-1].symbols.get(alias)
+            resolved_source_ast = existing.source_ast if existing is not None else None
+        else:
+            resolved_source_ast = source_ast
         self.scopes[-1].aliases.add(alias)
-        self.add_symbol(alias, "alias", sql_expr=sql_expr, cql_type=cql_type, union_expr=union_expr, ast_expr=ast_expr, table_alias=table_alias, cte_name=cte_name)
+        self.add_symbol(alias, "alias", sql_expr=sql_expr, cql_type=cql_type, union_expr=union_expr, ast_expr=ast_expr, table_alias=table_alias, cte_name=cte_name, source_ast=resolved_source_ast)
+
+    def get_alias_source_ast(self, name: str) -> Any:
+        """Return the authored CQL source AST for an in-scope query alias, else None."""
+        symbol = self.lookup_symbol(name)
+        if symbol is not None and getattr(symbol, "symbol_type", None) == "alias":
+            return getattr(symbol, "source_ast", None)
+        return None
 
     def is_alias(self, name: str) -> bool:
         """
@@ -1309,7 +1349,6 @@ class SQLTranslationContext:
         self._included_definition_names.clear()
         self._alias_scopes.clear()
         self._alias_resource_types.clear()
-        self._alias_source_asts.clear()
         self._used_cte_names.clear()
         self._subquery_cte_counter = 0
         self.scopes.clear()

@@ -206,6 +206,12 @@
         }
       },
       {
+        "name": "vd-conformance::medication-view parse+generate+execute",
+        "result": {
+          "passed": true
+        }
+      },
+      {
         "name": "vd-conformance::observation-source-view parse+generate+execute",
         "result": {
           "passed": true
@@ -234,8 +240,8 @@
   "_meta": {
     "suite": "omop-mapping",
     "omop_version": "5.5",
-    "total": 38,
-    "passed": 38,
+    "total": 39,
+    "passed": 39,
     "failed": 0,
     "sections": {
       "schema": {
@@ -255,7 +261,7 @@
         "failed": 0
       },
       "vd-conformance": {
-        "passed": 14,
+        "passed": 15,
         "failed": 0
       }
     }

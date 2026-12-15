@@ -55,12 +55,12 @@ _CLOSED_CONNECTION_ERRORS: tuple = (
 # dropped attributed `Patient/p1/`, `/Patient/p1`, `Patient//p1` and even
 # `urn:uuid:`, and a list-form reference picked a DIFFERENT patient per mode).
 _PATIENT_REFERENCE_PATTERNS = (
-    re.compile(r"^Patient/([^/]+)$"),
-    re.compile(r"^Patient/([^/]+)/_history/[^/]+$"),
-    re.compile(r"^https?://.*/Patient/([^/]+)$"),
-    re.compile(r"^https?://.*/Patient/([^/]+)/_history/[^/]+$"),
+    re.compile(r"\APatient/([^/\r\n]+)\Z"),
+    re.compile(r"\APatient/([^/\r\n]+)/_history/[^/\r\n]+\Z"),
+    re.compile(r"\Ahttps?://[^\r\n]*/Patient/([^/\r\n]+)\Z"),
+    re.compile(r"\Ahttps?://[^\r\n]*/Patient/([^/\r\n]+)/_history/[^/\r\n]+\Z"),
 )
-_URN_UUID_REFERENCE = re.compile(r"^urn:uuid:(.+)$")
+_URN_UUID_REFERENCE = re.compile(r"\Aurn:uuid:([^\r\n]+)\Z")
 
 
 def _decoded_lines(handle, path: Path):
@@ -126,16 +126,54 @@ def _translate_closed_connection(operation: str):
 
     return decorate
 _VALUESET_UDF_REGISTERED_CONNECTIONS = WeakSet()
-_FHIR_RESOURCE_TYPE_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
-_FHIR_ID_RE = re.compile(r"^[A-Za-z0-9\-.]{1,64}$")
-#: Lone surrogate escapes in serialized JSON. A real surrogate pair
-#: (U+1F600 etc.) is an adjacent high+low escape pair and must NOT match;
-#: a literal backslash-u text sequence is double-escaped by json.dumps and
-#: rejected by the leading lookbehind.
-_LONE_SURROGATE_JSON_RE = re.compile(
-    r'(?<!\\)(?:\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})'
-    r'|(?<!\\ud[89ab][0-9a-f]{2})\\ud[c-f][0-9a-f]{2})'
-)
+_FHIR_RESOURCE_TYPE_RE = re.compile(r"\A[A-Z][A-Za-z0-9]*\Z")
+_FHIR_ID_RE = re.compile(r"\A[A-Za-z0-9\-.]{1,64}\Z")
+
+
+def _has_lone_surrogate_json(serialized: str) -> bool:
+    """Return True if JSON text contains any unpaired UTF-16 surrogate escape.
+
+    A left-to-right JSON escape scanner (not a ``(?<!\\\\)`` regex lookbehind)
+    handles arbitrary backslash runs (e.g. ``\\\\\\ud800`` = literal backslash +
+    lone surrogate) and escaped high-surrogate lookalikes (``\\\\ud83d\\ude00``)
+    while accepting valid surrogate pairs (``\\ud83d\\ude00``) and literal
+    ``\\\\ud800`` text.
+    """
+    if "\\ud" not in serialized and "\\uD" not in serialized:
+        return False
+    i = 0
+    n = len(serialized)
+    while i < n:
+        if serialized[i] != "\\":
+            i += 1
+            continue
+        if i + 1 >= n:
+            return False
+        nxt = serialized[i + 1]
+        if nxt == "u" and i + 6 <= n:
+            try:
+                code = int(serialized[i + 2 : i + 6], 16)
+            except ValueError:
+                i += 2
+                continue
+            if 0xD800 <= code <= 0xDBFF:
+                # High surrogate: must be immediately followed by an unescaped low surrogate
+                if i + 12 <= n and serialized[i + 6 : i + 8] == "\\u":
+                    try:
+                        low = int(serialized[i + 8 : i + 12], 16)
+                    except ValueError:
+                        return True
+                    if 0xDC00 <= low <= 0xDFFF:
+                        i += 12
+                        continue
+                return True
+            if 0xDC00 <= code <= 0xDFFF:
+                return True
+            i += 6
+            continue
+        # Any other JSON escape (including ``\\``) consumes 2 characters.
+        i += 2
+    return False
 
 #: FHIR R4 Bundle.type is 1..1, code, required binding to BundleType.
 #: Source: https://hl7.org/fhir/R4/valueset-bundle-type.html
@@ -228,7 +266,7 @@ def _serialize_resource(resource: dict) -> str:
             "Resource contains values that cannot be represented as standard JSON "
             f"(for example datetime, Decimal, bytes, or set values): {exc}"
         ) from exc
-    if _LONE_SURROGATE_JSON_RE.search(serialized):
+    if _has_lone_surrogate_json(serialized):
         # DuckDB rejects lone surrogates at INSERT time with a byte-offset
         # ConversionException and no location attribution; fail at the
         # validation boundary instead (RFC 8259 §7).
@@ -1286,7 +1324,7 @@ class FHIRDataLoader:
     @_translate_closed_connection("check the ValueSet table")
     def valueset_table_exists(self, table_name: str = "valueset_codes") -> bool:
         """
-        Check if the valueset codes table exists.
+        Check if the valueset codes table exists in the current database and schema.
 
         Args:
             table_name: Name of the valueset codes table to check
@@ -1295,8 +1333,11 @@ class FHIRDataLoader:
             True if the table exists, False otherwise
         """
         result = self.con.execute(
-            "SELECT 1 FROM information_schema.tables WHERE table_name = ?",
-            [table_name]
+            "SELECT 1 FROM duckdb_tables() "
+            "WHERE database_name = current_database() "
+            "AND schema_name = current_schema() "
+            "AND lower(table_name) = lower(?)",
+            [table_name],
         ).fetchone()
         return result is not None
 

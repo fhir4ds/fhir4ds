@@ -84,9 +84,24 @@ def desktop_connection() -> duckdb.DuckDBPyConnection:
     return con
 
 
+def apply_browser_settings(con: duckdb.DuckDBPyConnection) -> None:
+    """The session settings every browser connection gets (all five
+    ``web/*/src/lib/duckdb-wasm.ts`` and the Tier B harness), applied on DuckDB >= 2.0 only:
+    2.0 rejects the ``->`` lambda and RAISES on division by zero, and translated CQL relies on
+    both behaving as in 1.5.x. Without them the simulation reports the browser passing cases
+    the desktop fails (``real::list::native-*``) and fails ``Modulo0By0`` itself. The
+    settings do not exist on 1.5.x, where the behaviour is already the 1.5.x one."""
+    major = int((duckdb.__version__ or "0").split(".")[0]) if (duckdb.__version__ or "0").split(".")[0].isdigit() else 0
+    if major < 2:
+        return
+    con.execute("SET lambda_syntax='ENABLE_SINGLE_ARROW'")
+    con.execute("SET error_on_division_by_zero=false")
+
+
 def browser_sim_connection(reference: ReferenceBundle) -> duckdb.DuckDBPyConnection:
     """The simulated browser contract: bare + bundles + reference statements."""
     con = bare_connection()
+    apply_browser_settings(con)
     load_extension_bundles(con)
     for statement in reference.statements:
         con.execute(statement)

@@ -40,6 +40,8 @@ using namespace duckdb_yyjson; // NOLINT
 
 namespace duckdb {
 
+static std::string FormatJsonRealSourceText(yyjson_val *val);
+
 // Check if an AST is a simple dotted path (e.g., "birthDate", "name.given")
 static bool IsSimplePath(const fhirpath::ASTNode &ast) {
 	if (ast.type == fhirpath::NodeType::MemberAccess) {
@@ -533,17 +535,12 @@ static std::pair<bool, std::string> FastPathLookup(const char *json_data, idx_t 
 		} else if (yyjson_is_int(current)) {
 			result = std::make_pair(true, std::to_string(yyjson_get_sint(current)));
 		} else if (yyjson_is_real(current)) {
-			// FP-12 EXPLORER (2026-06-29): std::to_string(double) uses
-			// setprecision(6) << std::fixed by C++ standard, which renders
-			// `12.5` as `"12.500000"`. Use `yyjson_val_write` to extract the
-			// original JSON text — this matches the Python fallback's
-			// shortest-round-trip rendering, the fhirpath_json UDF wrapper,
-			// and the `Evaluator::jsonValToString` non-fast-path. Same fix
-			// as the one applied in `JsonValueToOwnedString` above.
-			char *json = yyjson_val_write(current, 0, nullptr);
-			if (json) {
-				result = std::make_pair(true, std::string(json));
-				free(json);
+			// FP-12 EXPLORER / QA-D01-002 (v0.0.30): match the full evaluator's
+			// shortest-round-trip fixed-point decimal formatting (expanding
+			// non-subnormal scientific notation like 1e-10 -> 0.0000000001).
+			std::string formatted = FormatJsonRealSourceText(current);
+			if (!formatted.empty()) {
+				result = std::make_pair(true, formatted);
 			}
 		} else if (yyjson_is_bool(current)) {
 			result = std::make_pair(true, std::string(yyjson_get_bool(current) ? "true" : "false"));
@@ -871,21 +868,13 @@ static bool JsonValueToOwnedString(yyjson_val *value, std::string &result) {
 		return true;
 	}
 	if (yyjson_is_real(value)) {
-		// FP-12 EXPLORER (2026-06-29): std::to_string(double) uses
-		// setprecision(6) << std::fixed by C++ standard ([string.conversions]),
-		// which renders `12.5` as `"12.500000"`. This diverges from the
-		// Python fallback's `str(float)` shortest-round-trip rendering and
-		// from the non-fast-path `Evaluator::jsonValToString` which uses
-		// `formatDecimalNumber(yyjson_get_real(val), jsonNumberText(val))`.
-		// Use `yyjson_val_write` to extract the original JSON text — this
-		// matches both the Python fallback and the fhirpath_json UDF wrapper
-		// (which already uses `yyjson_val_write` at line ~1465).
-		char *json = yyjson_val_write(value, 0, nullptr);
-		if (!json) {
+		// FP-12 EXPLORER / QA-D01-002 (v0.0.30): match the full evaluator's
+		// shortest-round-trip fixed-point decimal formatting.
+		std::string formatted = FormatJsonRealSourceText(value);
+		if (formatted.empty()) {
 			return false;
 		}
-		result = json;
-		free(json);
+		result = formatted;
 		return true;
 	}
 	if (yyjson_is_bool(value)) {
@@ -985,6 +974,107 @@ static bool TryEvaluateListFast(const char *json_data, idx_t json_len,
 	return true;
 }
 
+// QA-D01-002 (v0.0.30): expand shortest-round-trip scientific notation from
+// yyjson_val_write (e.g. "1e-10" -> "0.0000000001", "1e20" ->
+// "100000000000000000000.0") so non-subnormal JSON reals render as plain
+// fixed-point decimals matching Python `format(Decimal(str(v)), "f")`.
+static std::string ExpandRealScientificToFixed(const std::string &sci) {
+	size_t epos = sci.find_first_of("eE");
+	if (epos == std::string::npos) {
+		return sci;
+	}
+	std::string mantissa = sci.substr(0, epos);
+	std::string expstr = sci.substr(epos + 1);
+	bool neg_value = false;
+	if (!mantissa.empty() && (mantissa[0] == '-' || mantissa[0] == '+')) {
+		neg_value = (mantissa[0] == '-');
+		mantissa.erase(0, 1);
+	}
+	bool neg_exp = false;
+	if (!expstr.empty() && (expstr[0] == '-' || expstr[0] == '+')) {
+		neg_exp = (expstr[0] == '-');
+		expstr.erase(0, 1);
+	}
+	if (expstr.empty()) {
+		return sci;
+	}
+	long long exp10 = 0;
+	for (size_t idx = 0; idx < expstr.size(); idx++) {
+		unsigned char ch = static_cast<unsigned char>(expstr[idx]);
+		if (!std::isdigit(ch)) {
+			return sci;
+		}
+		exp10 = exp10 * 10 + (ch - '0');
+		if (exp10 > 350LL) {
+			return sci;
+		}
+	}
+	if (neg_exp) {
+		exp10 = -exp10;
+	}
+	std::string digits;
+	size_t int_len = 0;
+	bool seen_dot = false;
+	for (size_t idx = 0; idx < mantissa.size(); idx++) {
+		char ch = mantissa[idx];
+		if (ch == '.') {
+			if (seen_dot) {
+				return sci;
+			}
+			seen_dot = true;
+		} else if (std::isdigit(static_cast<unsigned char>(ch))) {
+			digits.push_back(ch);
+			if (!seen_dot) {
+				int_len++;
+			}
+		} else {
+			return sci;
+		}
+	}
+	if (digits.empty()) {
+		return sci;
+	}
+	long long point = static_cast<long long>(int_len) + exp10;
+	std::string out;
+	if (point <= 0) {
+		out = "0." + std::string(static_cast<size_t>(-point), '0') + digits;
+	} else if (point >= static_cast<long long>(digits.size())) {
+		out = digits + std::string(static_cast<size_t>(point - static_cast<long long>(digits.size())), '0') + ".0";
+	} else {
+		out = digits.substr(0, static_cast<size_t>(point)) + "." + digits.substr(static_cast<size_t>(point));
+	}
+	return neg_value ? ("-" + out) : out;
+}
+
+static std::string FormatJsonRealSourceText(yyjson_val *val) {
+	if (!val || !yyjson_is_real(val)) {
+		return "";
+	}
+	double d = yyjson_get_real(val);
+	if (std::isnan(d) || std::isinf(d)) {
+		return "";
+	}
+	char *json = yyjson_val_write(val, 0, nullptr);
+	if (!json) {
+		return "";
+	}
+	std::string text(json);
+	free(json);
+	// Subnormals (< 1e-300, non-zero) stay in shortest-round-trip scientific
+	// form per FP-11 EXPLORER; all normal JSON reals expand to plain fixed
+	// decimal text matching Python fallback.
+	if (d != 0.0 && std::fabs(d) >= 1e-300 &&
+	    (text.find('e') != std::string::npos || text.find('E') != std::string::npos)) {
+		text = ExpandRealScientificToFixed(text);
+	}
+	if (text.find('.') == std::string::npos &&
+	    text.find('e') == std::string::npos &&
+	    text.find('E') == std::string::npos) {
+		text += ".0";
+	}
+	return text;
+}
+
 // Helper: evaluate FHIRPath and return the collection
 // Phase 7: Accepts optional arena allocator for per-batch allocation reuse
 static fhirpath::FPCollection EvaluateFhirpath(FhirpathState &state, const char *json_data, idx_t json_len,
@@ -1038,7 +1128,13 @@ static fhirpath::FPCollection EvaluateFhirpath(FhirpathState &state, const char 
 			} else if (yyjson_is_int(val.json_val)) {
 				owned_results.push_back(fhirpath::FPValue::FromInteger(yyjson_get_sint(val.json_val)));
 			} else if (yyjson_is_real(val.json_val)) {
-				owned_results.push_back(fhirpath::FPValue::FromDecimal(yyjson_get_real(val.json_val)));
+				// QA-D01-002 (v0.0.30): preserve shortest-round-trip fixed-point
+				// decimal text on owned Decimal values so fhirpath_json,
+				// fhirpath, and fhirpath_text emit clean decimals (e.g. 0.1,
+				// 0.3, 0.000001) instead of %.17g binary64 noise.
+				auto dec = fhirpath::FPValue::FromDecimal(yyjson_get_real(val.json_val));
+				dec.source_text = FormatJsonRealSourceText(val.json_val);
+				owned_results.push_back(std::move(dec));
 			} else if (yyjson_is_bool(val.json_val)) {
 				owned_results.push_back(fhirpath::FPValue::FromBoolean(yyjson_get_bool(val.json_val)));
 			} else if (yyjson_is_null(val.json_val)) {
@@ -1339,6 +1435,9 @@ static void FhirpathNumberFunction(DataChunk &args, ExpressionState &state, Vect
 	}
 }
 
+// Forward declaration for FhirpathDateFunction (QA-D01-004).
+static bool IsDateTimeText(const std::string &value);
+
 // fhirpath_date(resource JSON, expression VARCHAR) → VARCHAR
 static void FhirpathDateFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto func_state = GetFhirpathState(state);
@@ -1374,16 +1473,16 @@ static void FhirpathDateFunction(DataChunk &args, ExpressionState &state, Vector
 			result_mask.SetInvalid(i);
 		} else {
 			std::string date_str = str_helper.toString(fp_results[0]);
-			// Validate date format: accept YYYY (4), YYYY-MM (7), YYYY-MM-DD (10),
-			// or datetime with T separator (>10, take date portion).
-			// Reject non-date strings to match Python fallback behavior.
+			// QA-D01-004 (v0.0.30): accept YYYY (4), YYYY-MM (7), YYYY-MM-DD (10),
+			// or a valid DateTime with 'T' at index 10 (>10, take YYYY-MM-DD).
+			// Reject year 0000, non-'T' trailing garbage, and invalid 'T' tails
+			// to match the Python fallback (_normalize_fhir_date_string).
 			bool valid_date = false;
 			if (date_str.size() == 4) {
-				// Year precision: all digits
 				valid_date = std::all_of(date_str.begin(), date_str.end(),
-				                         [](unsigned char c) { return std::isdigit(c); });
+				                         [](unsigned char c) { return std::isdigit(c); }) &&
+				             std::atoi(date_str.c_str()) >= 1;
 			} else if (date_str.size() == 7) {
-				// Month precision: YYYY-MM
 				valid_date = std::isdigit((unsigned char)date_str[0]) &&
 				             std::isdigit((unsigned char)date_str[1]) &&
 				             std::isdigit((unsigned char)date_str[2]) &&
@@ -1391,8 +1490,12 @@ static void FhirpathDateFunction(DataChunk &args, ExpressionState &state, Vector
 				             date_str[4] == '-' &&
 				             std::isdigit((unsigned char)date_str[5]) &&
 				             std::isdigit((unsigned char)date_str[6]);
-			} else if (date_str.size() >= 10) {
-				// Full date or datetime: check YYYY-MM-DD prefix
+				if (valid_date) {
+					int year = std::atoi(date_str.substr(0, 4).c_str());
+					int month = std::atoi(date_str.substr(5, 2).c_str());
+					valid_date = (year >= 1 && month >= 1 && month <= 12);
+				}
+			} else if (date_str.size() == 10) {
 				valid_date = std::isdigit((unsigned char)date_str[0]) &&
 				             std::isdigit((unsigned char)date_str[1]) &&
 				             std::isdigit((unsigned char)date_str[2]) &&
@@ -1403,38 +1506,24 @@ static void FhirpathDateFunction(DataChunk &args, ExpressionState &state, Vector
 				             date_str[7] == '-' &&
 				             std::isdigit((unsigned char)date_str[8]) &&
 				             std::isdigit((unsigned char)date_str[9]);
-			}
-			if (valid_date) {
-				// Validate month and day ranges per ISO 8601 / FHIR spec
-				if (date_str.size() >= 7) {
-					int month = std::atoi(date_str.substr(5, 2).c_str());
-					if (month < 1 || month > 12) {
-						result_mask.SetInvalid(i);
-						continue;
-					}
-				}
-				if (date_str.size() >= 10) {
+				if (valid_date) {
 					int year = std::atoi(date_str.substr(0, 4).c_str());
 					int month = std::atoi(date_str.substr(5, 2).c_str());
 					int day = std::atoi(date_str.substr(8, 2).c_str());
-					// Use days_in_month logic for proper validation
 					static const int dim[] = {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-					int max_day = 31;
-					if (month >= 1 && month <= 12) {
-						max_day = dim[month];
-						if (month == 2 && (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))) {
-							max_day = 29;
-						}
+					int max_day = (month >= 1 && month <= 12) ? dim[month] : 0;
+					if (month == 2 && (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))) {
+						max_day = 29;
 					}
-					if (day < 1 || day > max_day) {
-						result_mask.SetInvalid(i);
-						continue;
-					}
+					valid_date = (year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= max_day);
 				}
-				// Only strip time portion if present (>10 chars means datetime)
-				if (date_str.size() > 10) {
+			} else if (date_str.size() > 10 && date_str[10] == 'T') {
+				valid_date = IsDateTimeText(date_str);
+				if (valid_date) {
 					date_str = date_str.substr(0, 10);
 				}
+			}
+			if (valid_date) {
 				result_data[i] = StringVector::AddString(result, date_str);
 			} else {
 				result_mask.SetInvalid(i);
@@ -1753,6 +1842,31 @@ static void FhirpathJsonFunction(DataChunk &args, ExpressionState &state, Vector
 }
 
 // fhirpath_timestamp(resource JSON, expression VARCHAR) → VARCHAR
+static bool IsValidTimezoneOffset(const std::string &value, size_t pos) {
+	if (pos >= value.size()) {
+		return false;
+	}
+	if (value[pos] == 'Z') {
+		return pos + 1 == value.size();
+	}
+	if (value[pos] == '+' || value[pos] == '-') {
+		if (pos + 6 != value.size() || value[pos + 3] != ':' ||
+		    !std::isdigit((unsigned char)value[pos + 1]) ||
+		    !std::isdigit((unsigned char)value[pos + 2]) ||
+		    !std::isdigit((unsigned char)value[pos + 4]) ||
+		    !std::isdigit((unsigned char)value[pos + 5])) {
+			return false;
+		}
+		int tz_hour = (value[pos + 1] - '0') * 10 + (value[pos + 2] - '0');
+		int tz_min = (value[pos + 4] - '0') * 10 + (value[pos + 5] - '0');
+		if (tz_hour > 14 || tz_min > 59 || (tz_hour == 14 && tz_min != 0)) {
+			return false;
+		}
+		return true;
+	}
+	return false;
+}
+
 static bool IsDateTimeText(const std::string &value) {
 	size_t tpos = value.find('T');
 	if (tpos == std::string::npos) {
@@ -1767,15 +1881,39 @@ static bool IsDateTimeText(const std::string &value) {
 	    !std::isdigit((unsigned char)value[3])) {
 		return false;
 	}
-	if (tpos >= 7 &&
-	    (value[4] != '-' || !std::isdigit((unsigned char)value[5]) ||
-	     !std::isdigit((unsigned char)value[6]))) {
+	// QA-D01-003 (v0.0.30): validate real calendar ranges (year != 0000,
+	// month 1..12, leap-aware day), clock ranges (hour 0..23, minute/second
+	// 0..59), and FHIR/ISO timezone offset bounds (<= ±14:00).
+	int year = (value[0] - '0') * 1000 + (value[1] - '0') * 100 +
+	           (value[2] - '0') * 10 + (value[3] - '0');
+	if (year < 1) {
 		return false;
 	}
-	if (tpos == 10 &&
-	    (value[7] != '-' || !std::isdigit((unsigned char)value[8]) ||
-	     !std::isdigit((unsigned char)value[9]))) {
-		return false;
+	int month = 0;
+	if (tpos >= 7) {
+		if (value[4] != '-' || !std::isdigit((unsigned char)value[5]) ||
+		    !std::isdigit((unsigned char)value[6])) {
+			return false;
+		}
+		month = (value[5] - '0') * 10 + (value[6] - '0');
+		if (month < 1 || month > 12) {
+			return false;
+		}
+	}
+	if (tpos == 10) {
+		if (value[7] != '-' || !std::isdigit((unsigned char)value[8]) ||
+		    !std::isdigit((unsigned char)value[9])) {
+			return false;
+		}
+		int day = (value[8] - '0') * 10 + (value[9] - '0');
+		static const int dim[] = {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+		int max_day = dim[month];
+		if (month == 2 && (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))) {
+			max_day = 29;
+		}
+		if (day < 1 || day > max_day) {
+			return false;
+		}
 	}
 	if (tpos + 1 == value.size()) {
 		return true;
@@ -1785,19 +1923,16 @@ static bool IsDateTimeText(const std::string &value) {
 	    !std::isdigit((unsigned char)value[pos + 1])) {
 		return false;
 	}
+	int hour = (value[pos] - '0') * 10 + (value[pos + 1] - '0');
+	if (hour > 23) {
+		return false;
+	}
 	pos += 2;
 	if (pos == value.size()) {
 		return true;
 	}
-	if (value[pos] == 'Z') {
-		return pos + 1 == value.size();
-	}
-	if (value[pos] == '+' || value[pos] == '-') {
-		return pos + 6 == value.size() && value[pos + 3] == ':' &&
-		       std::isdigit((unsigned char)value[pos + 1]) &&
-		       std::isdigit((unsigned char)value[pos + 2]) &&
-		       std::isdigit((unsigned char)value[pos + 4]) &&
-		       std::isdigit((unsigned char)value[pos + 5]);
+	if (value[pos] == 'Z' || value[pos] == '+' || value[pos] == '-') {
+		return IsValidTimezoneOffset(value, pos);
 	}
 	if (value[pos] != ':') {
 		return false;
@@ -1807,19 +1942,16 @@ static bool IsDateTimeText(const std::string &value) {
 	    !std::isdigit((unsigned char)value[pos + 1])) {
 		return false;
 	}
+	int minute = (value[pos] - '0') * 10 + (value[pos + 1] - '0');
+	if (minute > 59) {
+		return false;
+	}
 	pos += 2;
 	if (pos == value.size()) {
 		return true;
 	}
-	if (value[pos] == 'Z') {
-		return pos + 1 == value.size();
-	}
-	if (value[pos] == '+' || value[pos] == '-') {
-		return pos + 6 == value.size() && value[pos + 3] == ':' &&
-		       std::isdigit((unsigned char)value[pos + 1]) &&
-		       std::isdigit((unsigned char)value[pos + 2]) &&
-		       std::isdigit((unsigned char)value[pos + 4]) &&
-		       std::isdigit((unsigned char)value[pos + 5]);
+	if (value[pos] == 'Z' || value[pos] == '+' || value[pos] == '-') {
+		return IsValidTimezoneOffset(value, pos);
 	}
 	if (value[pos] != ':') {
 		return false;
@@ -1827,6 +1959,10 @@ static bool IsDateTimeText(const std::string &value) {
 	pos++;
 	if (pos + 2 > value.size() || !std::isdigit((unsigned char)value[pos]) ||
 	    !std::isdigit((unsigned char)value[pos + 1])) {
+		return false;
+	}
+	int second = (value[pos] - '0') * 10 + (value[pos + 1] - '0');
+	if (second > 59) {
 		return false;
 	}
 	pos += 2;
@@ -1843,15 +1979,8 @@ static bool IsDateTimeText(const std::string &value) {
 	if (pos == value.size()) {
 		return true;
 	}
-	if (value[pos] == 'Z') {
-		return pos + 1 == value.size();
-	}
-	if (value[pos] == '+' || value[pos] == '-') {
-		return pos + 6 == value.size() && value[pos + 3] == ':' &&
-		       std::isdigit((unsigned char)value[pos + 1]) &&
-		       std::isdigit((unsigned char)value[pos + 2]) &&
-		       std::isdigit((unsigned char)value[pos + 4]) &&
-		       std::isdigit((unsigned char)value[pos + 5]);
+	if (value[pos] == 'Z' || value[pos] == '+' || value[pos] == '-') {
+		return IsValidTimezoneOffset(value, pos);
 	}
 	return false;
 }

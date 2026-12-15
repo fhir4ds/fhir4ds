@@ -44,12 +44,13 @@ define "IP": exists "Cond1"
 """
 
 
-def _pop_sql(cql: str) -> str:
+def _pop_sql(cql: str, **patient_scope) -> str:
     t = CQLToSQLTranslator()
     return t.translate_library_to_population_sql(
         library=parse_cql(cql),
         output_columns={"IP": "IP"},
         parameters={"Measurement Period": ("2026-01-01", "2026-12-31")},
+        **patient_scope,
     )
 
 
@@ -162,3 +163,55 @@ class TestConditionalMaterialization:
             ],
         )
         assert "AS MATERIALIZED" not in frag2.to_sql()
+
+
+def _condition_base(sql: str) -> str:
+    return sql.split('"_rt_Condition" AS MATERIALIZED (\n', 1)[1].split("\n),", 1)[0]
+
+
+def test_shared_retrieves_use_explicit_patient_cohort():
+    for scope in ({"patient_ids": ["p1"]}, {"patient_scope": "target_table"}):
+        assert "FROM _patients" in _condition_base(_pop_sql(_CQL_MULTI, **scope))
+    assert "FROM _patients" not in _condition_base(_pop_sql(_CQL_MULTI))
+
+
+def test_shared_retrieves_keep_mixed_contexts_unfiltered():
+    cql = _CQL_MULTI.replace('define "First1":', 'context Unfiltered\ndefine "First1":')
+    assert "FROM _patients" not in _condition_base(_pop_sql(cql, patient_ids=["p1"]))
+
+
+def test_shared_retrieves_keep_related_context_unfiltered():
+    cql = _CQL_MULTI.replace('[Condition: "VS1"]', '[Condition -> subject]')
+    assert "FROM _patients" not in _condition_base(_pop_sql(cql, patient_ids=["p1"]))
+
+
+def test_shared_retrieves_keep_unfiltered_included_definitions():
+    included = parse_cql("""
+library Helpers
+context Unfiltered
+define Total: Count([Condition])
+""")
+    cql = _CQL_MULTI.replace("valueset", "include Helpers\nvalueset", 1)
+    translator = CQLToSQLTranslator(library_loader=lambda name, version=None: included)
+    sql = translator.translate_library_to_population_sql(
+        parse_cql(cql), output_columns={"IP": "IP"}, patient_ids=["p1"],
+    )
+    assert "FROM _patients" not in _condition_base(sql)
+
+
+def test_materialization_and_emission_share_rendered_bodies(monkeypatch):
+    from fhir4ds.cql.translator.types import CTEDefinition, SQLFragment, SQLIdentifier, SQLSelect
+
+    cte = SQLSelect(columns=[SQLIdentifier(name="x")])
+    main = SQLSelect(columns=[SQLIdentifier(name="x")], from_clause=SQLIdentifier(name="c"))
+    fragment = SQLFragment(main_query=main, ctes=[CTEDefinition(name="c", query=cte)])
+    rendered = []
+    original = SQLSelect.to_sql
+
+    def count_renders(query, parent_precedence=0):
+        rendered.append(id(query))
+        return original(query, parent_precedence)
+
+    monkeypatch.setattr(SQLSelect, "to_sql", count_renders)
+    assert fragment.to_sql() == "WITH c AS (\nSELECT x\n)\nSELECT x FROM c"
+    assert rendered == [id(cte), id(main)]

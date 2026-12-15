@@ -78,11 +78,15 @@ def _l_cte_cast(body: str) -> str:
     A CTE is not visible in the final statement's catalog, so the lowering is read directly:
     the shape IS the claim this card makes, and a value-only assertion cannot see it (a
     ``VARCHAR[]`` of NULLs answers NULL for every element either way).
+
+    ``"L"`` is requested in ``output_columns`` so population-SQL CTE pruning (PR #74,
+    ``prune_unreferenced_ctes``) keeps the CTE in the emitted query.
     """
     con, library, translator = _translate(body)
     try:
         sql = translator.translate_library_to_population_sql(
-            library=library, output_columns={"Initial Population": "Initial Population"}
+            library=library,
+            output_columns={"Initial Population": "Initial Population", "L": "L"},
         )
     finally:
         con.close()

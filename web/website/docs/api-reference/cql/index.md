@@ -23,6 +23,24 @@ from fhir4ds.cql import (
 )
 ```
 
+### Distributing measures that `include` other libraries
+
+A measure's include closure can be resolved from FHIR packages, pinned by content
+hash and replayed offline, then dropped into the translator's existing seam:
+
+```python
+from fhir4ds.cql.artifacts import PackageRef, PackageLibraryLoader, resolve_closure
+from fhir4ds.cql.translator import CQLToSQLTranslator
+
+closure = resolve_closure(PackageRef("hl7.fhir.uv.cql", "2.0.0"))
+translator = CQLToSQLTranslator(library_loader=PackageLibraryLoader(closure))
+```
+
+`fhir4ds package {resolve,lock,verify,readiness,build,feed}` exposes the same
+surface from the CLI. See
+[Distributing CQL Artifacts](/docs/user-guide/analytics/cql-artifacts/) for the
+lock format, the verification verdicts, offline use and the readiness report.
+
 ---
 
 ## 2. Class Reference
@@ -90,7 +108,7 @@ The following clinical primitives are registered in DuckDB via `fhir4ds.register
 
 | Standard | Support |
 |----------|---------|
-| **CQL Grammar** | 2,039 / 2,043 conformance cells (4 pre-2.0 fixtures) |
+| **CQL Grammar** | 2,226 / 2,226 conformance cells (100%; 4 cells excluded pending upstream fixture corrections) |
 | **QI-Core** | v4.1.1 and v6.0.0 (2025) |
 | **US Core** | v3.1.1 through v7.0.0 |
 | **FHIR Version** | R4 (4.0.1) |

@@ -369,7 +369,17 @@ def trace_fn(ctx, x, label="", projection=None):
     else:
         # Extract underlying FHIR data from ResourceNode wrappers
         display = [util.get_data(item) for item in trace_value] if isinstance(trace_value, list) else trace_value
-        print("TRACE:[" + label + "]", str(display))
+        # QA-D02-007 (v0.0.30): an empty label (`trace({})`, `trace(missing)`)
+        # arrives as [] — §4.4.1 propagates the input unchanged, so the label
+        # is only rendered for the log line, never concatenated as a str.
+        label_data = util.get_data(label)
+        if isinstance(label_data, list):
+            label_text = ",".join(
+                str(util.get_data(item)) for item in label_data
+            )
+        else:
+            label_text = "" if label_data is None else str(label_data)
+        print("TRACE:[" + label_text + "]", str(display))
     return x
 
 

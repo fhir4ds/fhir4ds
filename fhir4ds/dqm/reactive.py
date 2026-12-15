@@ -13,7 +13,11 @@ tracking via :meth:`~fhir4ds.sources.base.SourceAdapter.get_changed_patients`.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .evaluator import MeasureEvaluator
+    from .models import MeasureResult
 
 
 class ReactiveEvaluator:
@@ -82,8 +86,9 @@ class ReactiveEvaluator:
         self._adapter = adapter
         self._audit_mode = audit_mode
         self._last_sync: datetime | None = None
+        self._evaluator: MeasureEvaluator | None = None
 
-    def update(self, as_of: datetime | None = None) -> dict | None:
+    def update(self, as_of: datetime | None = None) -> MeasureResult | None:
         """
         Identifies changed patients since the last sync, re-evaluates them,
         and returns a delta result that can be merged into the population
@@ -98,7 +103,7 @@ class ReactiveEvaluator:
                 Defaults to ``datetime.utcnow()``.
 
         Returns:
-            A delta result dict containing updated population assignments for
+            A measure result containing updated population assignments for
             changed patients, or ``None`` if no patients have changed since
             the last sync.
         """
@@ -112,12 +117,15 @@ class ReactiveEvaluator:
             self._last_sync = as_of
             return None
 
-        delta = dqm.MeasureEvaluator(self._con).evaluate(
+        if self._evaluator is None:
+            self._evaluator = dqm.MeasureEvaluator(self._con)
+        compiled = self._evaluator.compile_measure(
             self._measure_bundle,
             self._cql_library_path,
-            patient_ids=dirty_ids,
             audit_mode=self._audit_mode,
+            patient_scope="target_table",
         )
+        delta = self._evaluator.execute_compiled_measure(compiled, patient_ids=dirty_ids)
 
         self._last_sync = as_of
         return delta

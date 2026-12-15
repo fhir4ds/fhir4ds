@@ -1,0 +1,78 @@
+{
+  "name": "ips_patient_view",
+  "status": "active",
+  "description": "The IPS Patient entry: the subject the summary is about.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'Patient')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "identifier",
+              "path": "resource.identifier.value",
+              "collection": true
+            },
+            {
+              "name": "family_name",
+              "path": "resource.name.family",
+              "collection": true
+            },
+            {
+              "name": "given_name",
+              "path": "resource.name.given",
+              "collection": true
+            },
+            {
+              "name": "gender",
+              "path": "resource.gender"
+            },
+            {
+              "name": "birth_date",
+              "path": "resource.birthDate"
+            },
+            {
+              "name": "telecom",
+              "path": "resource.telecom.value",
+              "collection": true
+            },
+            {
+              "name": "address_city",
+              "path": "resource.address.city",
+              "collection": true
+            },
+            {
+              "name": "address_country",
+              "path": "resource.address.country",
+              "collection": true
+            },
+            {
+              "name": "general_practitioner",
+              "path": "resource.generalPractitioner.reference",
+              "collection": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -58,9 +58,15 @@ test.describe("Auto-Coding example", () => {
 
     // The augmented resource renders as a tree containing a SNOMED coding
     // with the audit extension and userSelected: false.
-    // .first(): the Annotations demo (same NLP page) also renders an
-    // .adc-tree-lg once its engine finishes — scope to the Auto-Coding one.
-    const tree = page.locator(".adc-tree-lg").first();
+    // The page shows more than one .adc-tree-lg: the Auto-Coding demo renders its INPUT
+    // example as a tree (step 1) and the augmented resource as another (step 3), and the
+    // Annotations demo renders one too. It used to take the first on the page, which is
+    // now the input example (no coding in it); scope to the step that holds the output.
+    const tree = page
+      .locator(".adc-step", {
+        has: page.locator(".adc-step-title", { hasText: "The augmented resource" }),
+      })
+      .locator(".adc-tree-lg");
     await expect(tree).toBeVisible({ timeout: 30_000 });
     await expect(tree.locator(".json-tree-key", { hasText: "coding" }).first()).toBeVisible();
     await expect(tree.getByText("snomed.info")).toBeVisible();

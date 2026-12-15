@@ -14,9 +14,9 @@ FHIR4DS represents a paradigm shift in clinical quality measurement and populati
 
 | Metric | FHIR4DS Capability |
 |--------|-----------------|
-| **Execution Speed** | **~6.9ms median** per patient on DuckDB 2.0.0 across the 2025 QI-Core benchmark suite (mean ~15ms — a small heavy tail of complex measures inflates it; the median is the representative figure) |
-| **Throughput Advantage** | **~83× faster (median)** than the Java Clinical Reasoning engine on shared successful measures (DuckDB 2.0.0; DuckDB 1.5.6 footnote: ~4.5ms median, ~131×) |
-| **Standards Compliance** | **100%** of measures in both 2025 DQM suites (47 QI-Core + 74 US-Core), **100%** SQL-on-FHIR v2 (144) and FHIRPath (1,038), **2,039 / 2,043** CQL cells (4 pre-2.0 fixtures), **39 / 39** OMOP |
+| **Execution Speed** | **~6.1ms median** per patient on DuckDB 2.0.1 across the 2025 QI-Core benchmark suite (mean ~11.8ms — a small heavy tail of complex measures inflates it; the median is the representative figure) |
+| **Throughput Advantage** | **~99× faster (median)** than the Java Clinical Reasoning engine on shared successful measures (DuckDB 2.0.1; ~40× on the mean; DuckDB 1.5.6 footnote: ~4.5ms median, ~131×) |
+| **Standards Compliance** | **100%** of measures in both 2025 DQM suites (47 QI-Core + 74 US-Core), **100%** SQL-on-FHIR v2 (144) and FHIRPath (1,038), **2,226 / 2,226** CQL cells (100%; 4 cells excluded pending upstream fixture corrections), **48 / 48** IPS Patient Summary, **39 / 39** OMOP |
 | **Auditability** | Full per-expression evidence narratives |
 | **Infrastructure** | **Zero-server** — runs in notebooks or browser (WASM) |
 | **Scale** | Vectorized execution handles 100k+ patients with ease |
@@ -40,20 +40,21 @@ FHIR4DS introduces **SQL-Native Execution**. Instead of looping through patients
 ### Speed Benchmarks
 In head-to-head benchmarks against the industry-standard [Java Clinical Reasoning](https://github.com/cqframework/clinical-reasoning) engine, measured on the **cqframework 2025 QI-Core test bundles** (46 of 47 measures succeed in both engines), FHIR4DS demonstrated a transformative performance gap:
 
-| Metric | Traditional Engine (Java) | FHIR4DS (DuckDB 2.0.0) | Speedup |
+| Metric | Traditional Engine (Java) | FHIR4DS (DuckDB 2.0.1) | Speedup |
 |--------|---------------------------|-------------------------|---------|
-| **Median Execution/Patient** | ~575ms | **~6.9ms** | **~83×** |
+| **Median Execution/Patient** | ~599ms | **~6.1ms** | **~99×** |
+| **Mean Execution/Patient** | ~470ms | **~11.8ms** | **~40×** |
 
-On DuckDB 1.5.6 the same cohorts measure ~4.4ms median (~131×) — on the tiny per-patient test cohorts (tens to low hundreds of patients), 2.0's per-query overhead makes it slightly slower than 1.5.6; at population scale 2.0 wins decisively (see the benchmarking report's scaling ladder).
+On DuckDB 1.5.6 the same cohorts measure ~4.4ms median (~131×) — on the tiny per-patient test cohorts (tens to low hundreds of patients), 2.0's per-query overhead makes it slightly slower than 1.5.6; at population scale 2.0 wins decisively (~23× to ~26× on CMS130 and CMS133 at 5,000 patients; see the benchmarking report's scaling ladder).
 
 ### Linear vs. Near-Zero Marginal Scalability
-Because FHIR4DS uses a set-based architecture, the cost of adding a patient to a query is near-zero compared to the linear overhead of row-by-row engines. At production scales (10,000+ patients), the advantage compounds, enabling real-time analytics that were previously only possible via overnight batch processing. On **Synthea synthetic patients** (distinct from the cqframework 2025 QI-Core test bundles used for the head-to-head above), CMS68 evaluates at **0.045ms per patient at 5,000 patients** on DuckDB 2.0.0 — population-level amortization in action.
+Because FHIR4DS uses a set-based architecture, the cost of adding a patient to a query is near-zero compared to the linear overhead of row-by-row engines. At production scales (10,000+ patients), the advantage compounds, enabling real-time analytics that were previously only possible via overnight batch processing. On **Synthea synthetic patients** (distinct from the cqframework 2025 QI-Core test bundles used for the head-to-head above), CMS68 evaluates at **0.048ms per patient at 5,000 patients** on DuckDB 2.0.1 — population-level amortization in action.
 
 ### Timing Explained: Pre-Compilation vs. Execution
 FHIR4DS separates the analytical lifecycle into three distinct phases:
 1.  **CQL Parse**: Resolves syntax and creates an ELM-compatible AST (~15ms average in the benchmark suite).
-2.  **SQL Translation**: Compiles the AST into optimized DuckDB SQL (~476ms average in the benchmark suite).
-3.  **SQL Execution**: The relevant production metric (~6.9ms median per patient across all 47 measures on DuckDB 2.0.0).
+2.  **SQL Translation**: Compiles the AST into optimized DuckDB SQL (~243ms average in the benchmark suite).
+3.  **SQL Execution**: The relevant production metric (~6.0ms median per patient across all 47 measures on DuckDB 2.0.1).
 
 Phase 1 and 2 are **pre-compilation steps** that happen once per library version and are cached. Phase 3 is the only recurring cost during production runs.
 
@@ -63,7 +64,7 @@ Phase 1 and 2 are **pre-compilation steps** that happen once per library version
 
 FHIR4DS is built for production healthcare environments where accuracy is non-negotiable.
 
-- **CQL Spec Compliance**: 2,039 of 2,043 official conformance cells; the remaining four are pre-2.0 fixtures run against a CQL 2.0 engine.
+- **CQL Spec Compliance**: 2,226 of 2,226 scored official conformance cells. Four further cells are excluded pending upstream fixture corrections (cql-tests PRs #183 and #184), where the engine already answers the corrected value; they are tracked in the gate's upstream-pending ledger and are not implementation gaps.
 - **FHIRPath Spec Compliance**: 100% compliance across 1,038 tests.
 - **SQL-on-FHIR v2 Compliance**: 100% compliance across 144 tests.
 - **OMOP CDM v5.5 Compliance**: 39/39 tests pass.

@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 // c-cleanroom-redo S1: connected terminology — VSAC import + UMLS lookup via
 // File > Add; plus THE STANDALONE REGRESSION GUARD: zero /api/* requests in
@@ -20,8 +21,8 @@ test.beforeAll(async () => {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", "19092", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/mnt/d/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: "ignore",
     },
   );
@@ -87,20 +88,22 @@ test("connected: Settings > Terminology… opens consolidated popup with all con
 test("connected: valueset editor shows UMLS strip; disabled without key + explain chip", async ({ page }) => {
   await page.goto(`${BASE}/cleanroom/`, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForTimeout(12000);
-  // Open the workspace valueset section via NavRail > Valuesets (native path)
-  await page.getByRole("button", { name: "Valuesets" }).click();
-  await page.waitForTimeout(800);
-  // Open any workspace valueset editor tab (the section lists them)
-  const first = page.locator('[data-testid*="valueset"]').first();
-  await first.click().catch(() => {});
+  // Open the workspace valueset section through the rail's section toggle (the
+  // redesigned navigation has no button named "Valuesets").
+  await page.click("[data-testid=nav-toggle-valuesets]");
+  // Open a workspace valueset's editor: the rail names each item
+  // nav-item-valueset-<id>. (The old locator, "any id containing valueset",
+  // now matches the toggle itself.)
+  const firstValueSet = page.locator('[data-testid^="nav-item-valueset-"]').first();
+  await firstValueSet.click();
+  // The strip is there whenever a valueset editor is open (ValuesetEditor.tsx).
   const strip = page.locator('[data-testid="umls-strip"]');
-  // Strip appears when a valueset editor tab is open + connected
-  if (await strip.count()) {
-    await expect(strip).toBeVisible();
-    await expect(page.locator('[data-testid="umls-strip-search"]')).toBeVisible();
-    if (!(await page.locator('[data-testid="umls-strip-search"]').isEnabled())) {
-      await expect(strip).toContainText(/UMLS_API_KEY/);
-    }
+  await expect(strip).toBeVisible();
+  await expect(page.locator('[data-testid="umls-strip-search"]')).toBeVisible();
+  if (!(await page.locator('[data-testid="umls-strip-search"]').isEnabled())) {
+    // The explanation says HOW to enable the search; it names the Settings page now
+    // (it used to name the UMLS_API_KEY environment variable).
+    await expect(strip).toContainText(/add a UMLS key in Settings/);
   }
   // Dialog-free: no term-dialog anywhere
   await expect(page.locator('[data-testid="term-dialog"]')).toHaveCount(0);
@@ -117,16 +120,18 @@ test("connected: no terminology items in File>Add (removed per S1R)", async ({ p
 });
 
 test("rider#2: env keys present → all three fields disabled with env placeholders", async ({ page }) => {
-  // Spawn a second server WITH the env vars set (port 19098).
+  // Spawn a second server WITH the env vars set (port 19098), on its own
+  // fresh workspace.
+  const ws2 = await mkdtemp(join(tmpdir(), "ccr-s1-ws-"));
   const { spawn: sp } = (await import("node:child_process")) as { spawn: typeof import("node:child_process").spawn };
   const proc = sp(
     "/usr/bin/python3",
-    ["-m", "fhir4ds.cli", "dev", "/tmp/opencode/ccr-s1-ws", "--port", "19098", "--no-open"],
+    ["-m", "fhir4ds.cli", "dev", ws2, "--port", "19098", "--no-open"],
     {
-      cwd: "/mnt/d/fhir4ds",
+      cwd: REPO_DIR,
       env: {
         ...process.env,
-        PYTHONPATH: "/mnt/d/fhir4ds",
+        PYTHONPATH: REPO_DIR,
         PATH: process.env.PATH ?? "",
         VSAC_API_KEY: "env-test",
         UMLS_API_KEY: "env-test",

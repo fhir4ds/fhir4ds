@@ -317,6 +317,28 @@
 
 ## Known Fragile Areas
 
+- **Repeated ordered lookups over an intersection preserve resource rows.**
+  Keep the patient and complete resource as the lookup key, the caller's
+  original rank ordering, and a left join for an empty scalar lookup.
+  Only move lookup predicates whose SQL expression and alias scopes are known.
+
+- **Count correlation caches candidate presence.** A shared SQL subtree can
+  occur in more than one scope. Keep alias visibility and correlation
+  decisions in the scoped walk.
+
+- **Retrieve properties are grouped across profile variants.** Keep authored
+  key order for emission and fallback terminology paths. A profile-specific
+  code path takes precedence over its group's fallback.
+
+- **Shared ValueSet filters are local to one SQL statement.** Only matching
+  top-level conjuncts on the same resource base can move to one materialized
+  relation. The comparator, terminology path, and URL form the match key.
+  Preserve each retrieve's other filters and keep OR branches in place.
+
+- **Included-library parse trees are read-only during translation.** Qualifying
+  a local code in a function copies the affected nodes. The translated include
+  cache must distinguish aliases whenever qualification changes the tree.
+
 - **`distinct` over a list PARAMETER reads the parameter's value (WP-32, 2026-11-29)**:
   `_translate_distinct_expression` (`expressions/_lists.py`) takes its CTE path (`FROM
   "<name>" AS _dq`) only for a DEFINE (`name in context.definition_meta`). A parameter is
@@ -8208,25 +8230,40 @@ When adding a new adapter or endpoint operation, decide explicitly which class a
 refusal raises; a new "permanent gap" path that returns `[]` + WARNING recreates
 the silent-under-match bug this ruling exists to prevent.
 
-## Interval-point `properly includes`: authored vs effective bounds (AMUX-168, 2026-11-24)
+## Interval-point `properly includes` (AMUX-168, 2026-11-24; SUPERSEDED by FHIR4-135, 2026-12-10)
 
-`fhir4ds/cql/duckdb/udf/interval.py::intervalProperlyContains` compares the
-point strictly against the AUTHORED bound. `_parse_interval` normalizes an open
-bound into the closed effective bound, so the comparison must be `cmp <= 0` when
-the bound came from an open bound (`low_closed and low_was_open`) and `cmp < 0`
-when it was authored closed — `Interval(1, 5] properly includes 2` is TRUE
-(reference engine: `ProperContainsEvaluator.properContains` = `After(point,
-start) && Before(point, end)` on the raw bounds). Closed-boundary strictness is
-fixture-pinned and must NOT change: cql-tests fixtures `TimeProperContainsFalse`
-/ `TimeProperInFalse` expect FALSE for a point equal to a CLOSED start, so
-cql-tests PR #159's flip is deliberately not applied (see the NOT A BUG
-registry adjudication in `extensions/cql/AGENTS.md`). The same normalizer bug
-leaked Time bounds as raw millisecond counts — Time bounds are integers, so the
-Time case in `_parse_interval` must precede the plain-integer case and re-render
-via `_format_time_bound_for_raw` at the authored precision. Pinned by
+`fhir4ds/cql/duckdb/udf/interval.py::intervalProperlyContains` now DELEGATES to
+`intervalContains` and then rejects the unit interval `[point, point]`, which is
+Appendix B §Properly Includes read literally: "returns true if the interval
+contains (i.e. includes) the point, and the interval is not a unit interval
+containing only the point." Containment owns the bracket rules, so a CLOSED
+boundary point IS properly included.
+
+AMUX-168 had derived a finer rule — compare the point strictly against the
+AUTHORED bound (`cmp <= 0` when the bound came from an open bound, `cmp < 0`
+when authored closed) — because the bundled fixtures `TimeProperContainsFalse` /
+`TimeProperInFalse` required FALSE at a closed start. Upstream MERGED cql-tests
+PR #159 (2026-12-08), renaming them `...Start` and pinning TRUE, so that
+adjudication lost its premise. Two pieces of AMUX-168 SURVIVE and are still
+asserted: an authored-OPEN bound's effective successor is INSIDE the interval
+(`Interval(1, 5] properly includes 2` is TRUE while the authored boundary point
+`1` is not), and an OPEN null bound stays UNCERTAIN. Do NOT re-derive the
+bracket rules in this function again — the earlier duplication is what let the
+two halves disagree.
+
+The same AMUX-168 normalizer bug is unchanged and still load-bearing: Time
+bounds are integers, so the Time case in `_parse_interval` must precede the
+plain-integer case and re-render via `_format_time_bound_for_raw` at the
+authored precision (otherwise `start of Interval(@T12:00:00.000, ...)` leaks
+`'43200001'`). Pinned by
 `duckdb/tests/integration/test_interval_part3_parity.py::
 test_cql_interval_point_properly_includes_authored_bound_amux168` (dual-engine
 + no-Python parity).
+
+NOTE — the cqframework REFERENCE ENGINE still answers `false`
+(`cqframework/clinical_quality_language#1854`, opened with PR #159). Being
+different from it here is expected: the spec prose and the merged corpus are the
+authority, and the tracked issue is that engine catching up.
 
 ## AMUX-171 — Time ms-null combined precision at interval boundaries (2026-11-24)
 
@@ -8738,7 +8775,14 @@ Give it its own card.
 
 ## cql-tests corpus pin + official-gate failure ledger (FHIR4-37, 2026-11-24)
 
-**Pin**: upstream `cqframework/cql-tests` **0a8f7d3** (2026-11-21, "Merge pull
+**Pin (current)**: upstream `cqframework/cql-tests`
+**79139fc** (2026-12-09, "Merge pull request #166 … fractional-second-literal-tests"),
+previous `0a8f7d3` (2026-11-21). The refresh is FHIR4-135 — 12 merged PRs, +187
+gate cells (2,043 -> 2,230); read that section for the eight defects it exposed
+and the `versionTo` pairing rule it had to fix. The paragraph below records the
+PREVIOUS pin's procedure and gate history, which is still how a refresh works.
+
+**Pin (previous)**: upstream `cqframework/cql-tests` **0a8f7d3** (2026-11-21, "Merge pull
 request #186 … truncate-integer-range-tests"), previous `316c493` (2026-11-16).
 Both halves of the pin must agree: the `cql-tests` entry is a **gitlink**
 in the fhir4ds index AND a working clone. They had drifted (gitlink `f724ee4`
@@ -8776,8 +8820,11 @@ FHIR4-134, 2026-12-05; gate 2036 → 2039):** `_validate_equivalence_signature` 
 `expressions/_operators.py` raises a typed `TranslationError` ("Could not resolve call to operator
 … with signature (…)", the reference engine's message) for `~` / `!~` when BOTH operand types are
 statically known and no `T` satisfies `Equivalent<T>(T, T)`: two tuple literals (or define aliases
-of one) with different element sets (CQL 1.5.3 §9.6 "of the same type"), and an AUTHORED untyped
-`null ~ null`. DOCTRINE: the element comparisons the translator synthesises for list/tuple literals
+of one) with different element sets (CQL 1.5.3 §9.6 "of the same type"). FHIR4-135 REMOVED the
+other half — an AUTHORED untyped `null ~ null` is no longer rejected: §9.6 defines the answer
+("or if they are both null; and false otherwise") with no `T` to infer, and upstream cql-tests #189
+replaced both `invalid=` markers with those values (EquivUntypedNullNull -> true,
+NotEquivalentNullNull -> false), so rejecting it kept two CORRECT cells permanently red. DOCTRINE: the element comparisons the translator synthesises for list/tuple literals
 are not authored calls — `{1, 3, 5, null} !~ {1, 3, 5, null}` takes its type from the enclosing
 literal (official NotEquivalentWithNullIsFalse) and must keep evaluating; they are marked
 `_synthetic_element_comparison`. Unknown / `Any` / dynamic operands are never rejected. `=` / `!=`
@@ -9079,11 +9126,55 @@ youngest half of the fix above, both invisible to the gates:
    SUBSTRING was absent, which the buggy SQL also satisfied — a shadowing bug is invisible to a
    shape assertion on the shadow.
 
-STILL BROKEN, pre-existing (WP-59): two
+**Sorted list queries carry `ORDER BY` on the list itself (WP-59, 2026-12-13).** A `sort by`
+over a list-valued query source is lowered as `list(<body> ORDER BY k1 d1, k2 d2)` — EVERY
+key with its own direction, CQL null order (`ASC NULLS LAST`, `DESC NULLS FIRST`), numeric
+keys cast to their numeric type — never as a `list_sort` over serialized text and never by
+reading an ordered input through an unordered `list()` (that aggregate loses its input's
+ORDER BY at ~150k rows on many threads). Rules the first cut got wrong and the review caught:
+- **Decide "is this a list value" BEFORE translating `sort by` keys** in the First/Last window
+  path, and never qualify a sort key in place: DQM translates every definition twice
+  (metadata pass, then population SQL), so an in-place rewrite of `query.sort.by[i]` turned
+  `start of $this` into `start of DrugPeriods.$this` on pass 2 (126 dead
+  `fhirpath_text(_lt_X, '$this')` calls in CMS645/145/646). Deep-copy, or skip the branch.
+- **A sort key naming THIS query's `let`, or a quoted library define, is that value** — not a
+  FHIR property of the source alias. `let` SQL lives in `context.let_variables`; only the
+  query's OWN `let_clauses` qualify (an included library's sort may share a main-library
+  `let` name — CMS871 — so a global-name test is wrong).
+- **An alias over a BackboneElement is untyped.** To cast `C.valueQuantity.value` numerically,
+  re-root the chain on the alias's SOURCE (`O.component.valueQuantity.value`) and ask the
+  path table by the parent DATATYPE (`Quantity.value`): a resource-relative lookup answers
+  `Observation.component` as untyped and stops the walk.
+- **An ordered list projection answers `[]`, not NULL, on an empty set** (`COALESCE(list(x
+  ORDER BY …), [])`): `list()` is an aggregate. Consumers that recognise a `list(...)` column
+  must unwrap the COALESCE (`_is_list_projection_expr`, `_strip_aggregates_for_exists`,
+  `_list_expr_holds_intervals`).
+- **Every SQL-AST walker must descend into `SQLFunctionCall.order_by`.** A retrieve that
+  appears only in a sort key is discovered by `placeholder.find_all_placeholders`; missing
+  it raised `UnresolvedPlaceholderError`. When adding a walker, walk `order_by` with `args`.
+- **An unqualified call inside an included library's body resolves in THAT library**
+  (`_inline_nested_calls_cql`): the bare key matched the calling library's same-named
+  function, so `Helper.A() -> Helper.B()` silently expanded `Main.B()`.
+- **Included defines are local defines.** Aggregates, `First`/`Last`, the indexer and
+  `distinct` over `Helper."X"` go through the same choke points as the `Identifier` spelling
+  (`_translate_stored_list_define_aggregate`, `_definition_resource_cte_name` reading
+  `definition_meta` — included defines are not in the lexical symbol scope). The included
+  CQL body is read from `LibraryInfo.library_ast`; `LibraryInfo.definitions` holds SQL.
+- **A set operation mixing a stored list VALUE with a row-shaped operand is a LIST
+  operation** for `union`, `intersect` AND `except` (`_mixed_setop_operands_as_lists`):
+  decide by the AUTHORED operand, because a stored-list lookup is itself an `SQLSubquery`.
+- **A tuple field keeps its type**: `json_extract_string` yields VARCHAR, so a statically
+  Integer/Long/Decimal tuple element is cast on extraction (`.w + 10` must bind).
+- SQL that `list_extract`s an included resource define has no defined ORDER: tests assert
+  membership of the patient's own ids, never which one.
+
+~~STILL BROKEN, pre-existing (WP-59): two
 sibling sites lower First/Last over an already-built list value with `list_sort(<list>, dir)`,
 which sorts the SERIALIZED text (`{9, 10}` sorted ascending -> '10' first) and uses only the
-first sort key's direction; and an indexer over a query receiver inside an inlined library
-function lowers to `list_extract(<a scalar subquery>, …)`, which does not bind.
+first sort key's direction;~~ **RESOLVED by WP-59 (2026-12-13)** — see "Sorted list queries
+carry `ORDER BY` on the list itself" below. Still open from that note: an indexer over a query
+receiver inside an inlined library function lowers to `list_extract(<a scalar subquery>, …)`,
+which does not bind.
 (corpus refresh past upstream #183/#184, → ~2039 — mind the `versionTo` pairing trap).
 
 | `CqlNullologicalOperatorsTest.xml::CoalesceMoreThanFiveArgs` | **FIXED by FHIR4-44 (2026-11-24)** — see below | fixture is RIGHT; the former "variadic, no upper bound" doctrine was wrong. |
@@ -10398,6 +10489,39 @@ every emitted grade and never presents an alias as emitted). When the emitted
 vocabulary changes upstream, update `MATCH_GRADE_RANK` and the doc together;
 the test fails otherwise.
 
+### Patient cohort filters on shared retrieves
+
+A shared resource-type CTE can apply the explicit cohort before terminology
+evaluation when the main and included libraries use Patient-context
+retrieves. Mixed contexts and related-context retrieves keep the original
+scan scope. Keep subjectless resources available and leave direct reference
+lookups on the original source. Recheck both fixture suites when expanding
+this eligibility.
+
+### Forward definition shapes in population SQL
+
+First and Last preserve the selected query element's physical column,
+including the implicit return of a retrieved resource. Promoted function
+bodies need the CQL definition AST index before retrieve lowering. Preserve
+authored lowering order. Dependency-order lowering changed CMS136 results
+even after a metadata pass. The conformance runner's preliminary pass
+collects definition metadata without building or rewriting retrieve SQL.
+
+### Single-pass CTE rendering and lateral candidate keys
+
+Materialization analysis and SQL emission share one rendering of each
+CTE body. The lateral pass caches candidate identity only during
+collection in one SELECT. Keep scope validation and the SQL equality
+check used by substitution, since nested scopes and shared AST nodes
+can be rewritten between passes.
+
+### CTE reachability for explicit projections
+
+Prune after definition and output validation, before final SQL property and
+lateral passes. Follow transitive SQL references including identifiers carried
+in raw fragments. Audit output and unresolved aggregate-fold markers keep
+the complete CTE list because they can add dependencies during emission.
+
 ## Ingestion parity — one reference grammar, one patient (v0.0.29 D6)
 
 `_extract_patient_ref` and `FileSystemSource._raw_fhir_patient_ref_sql` implement the same
@@ -10461,3 +10585,267 @@ that build a per-patient expectation table keep `None` for the absent cell and n
 projected column through the helper; do not blanket-rewrite every `None` in a test file — a
 `None` that is a parameter, a sentinel, or a `fetchone()`/`fetchall()` result is correct as
 written (`fetchone` is not dtype-inferred, so only pandas frames have this hazard).
+
+## FHIR4-135 — cql-tests pin refresh past 79139fc (2026-12-10)
+
+The card said "refresh the pin past upstream #183/#184". Upstream had other
+plans: **#183 and #184 are still OPEN**, while **12 other PRs merged**
+(#159, #166, #187, #189, #191, #195, #196, #197, #198, #201, #204, #205), taking
+the gate corpus from 2,043 to **2,230** cells. Refreshing was therefore not a
+rubber stamp — it exposed 8 defects, 5 of which had nothing to do with #183/#184.
+
+**Pin bookkeeping.** `79139fcc69e16dc4e8a4546e608889f4fee61961` (2026-12-09) in
+ALL THREE places that must agree: the vendored files, `corpus_manifest.json`
+(pin/date/subject/`xml_file_count` 16/`test_count` 2230) and
+`official/CQL_TESTS_README.md`. A refreshed corpus is a **1:1 rsync of the 20
+tracked upstream files** (`--exclude .git --exclude .github`); the count in the
+manifest is what the GATE collects, i.e. parsed `<test>` elements only —
+`grep '<test name='` over-counts by 12 here because fixtures inside XML comments
+are not tests. `test_cql_corpus_gate_integrity::
+test_corpus_manifest_is_the_single_source_of_truth` now asserts the collected
+count, so a stale `test_count` fails instead of quietly moving the denominator.
+
+**Gate**: 2,218/2,230 at the refresh (all 12 failures mislabelled "pre-2.0"),
+**2,226/2,230** after the four fixes below. The remaining 4 are upstream-open and
+must NOT be "fixed" locally: `DateTimeDurationBetweenUncertainInterval` and
+`TimeDurationBetweenHourDiffPrecision2` (oracle corrected only in open #183) and
+`TimeProperContainsNull` / `TimeProperInNull` (capped at 1.5.2 only by open #184).
+
+**The `versionTo` pairing trap, and the rule that replaces it.** The gate treated
+a `versionTo < 2.0` pin as superseded only when a sibling asserted the same
+expression with `version` starting `2.0`. The corpus declares "this pin is
+replaced" in TWO spellings, and the second one was invisible:
+
+| pairing | upstream | old gate |
+|---|---|---|
+| `versionTo="1.5.3"` + `version="2.0"` | #187 successor/predecessor | superseded |
+| `versionTo="1.5.2"` + `version="1.5.3"` | #184 Time ms-null | **kept running and failing** |
+
+`_version_tuple()` + a "later pin" comparison replace the string test: a cap is
+superseded by a sibling asserting the byte-identical expression at any STRICTLY
+LATER version. Measured behaviour-neutral on this pin (the 6 superable cells are
+all the `2.0` spelling, the 7th has no sibling), and pinned by
+`test_cql_corpus_gate_integrity::test_version_to_cap_is_superseded_by_any_later_pin`
++ `::test_a_cap_at_or_above_2_0_is_never_superseded_by_a_later_pin` (which also
+pin the two negatives: a cap whose replacement asserts a DIFFERENT expression,
+and a cap with no sibling, both keep running).
+
+**What the 8 defects were, and the doctrine each left behind.**
+
+1. **An AUTHORED untyped `null ~ null` must EVALUATE** (`EquivUntypedNullNull`
+   -> true, `NotEquivalentNullNull` -> false, from merged #189). WP-53 had made
+   it a static `TranslationError` because the fixtures then said
+   `invalid="semantic"`. §9.6 defines the answer ("or if they are both null; and
+   false otherwise") with no `T` needed, so the rejection was rejecting a correct
+   answer. The TUPLE half of WP-53 stands and is still pinned; only the null half
+   was removed (`_validate_equivalence_signature`). LESSON: WP-53 was right to
+   reject calls the corpus declared invalid, but a fixture's `invalid=` marker is
+   a CLAIM about the spec, not the spec — when upstream withdraws the claim, the
+   rejection has to go with it.
+
+2. **Quantity arithmetic is exact at the CQL Decimal scale.** `0.1 'mg' + 0.2
+   'mg'` summed the binary64 pair -> `0.30000000000000004`, so
+   `= 0.3 'mg'` was FALSE. Both engines fixed (see the commit for the
+   Python-Decimal / C++-scale-8 split and why). DOCTRINE: a Quantity's `value` is
+   a `Decimal` (§Types/Quantity), so any quantity arithmetic that transits
+   binary64 must be brought back to the implementation scale (8) before it is
+   compared or rendered. `quantityMultiply` / `quantityDivide` still render raw
+   binary64 — same family, deliberately NOT widened here (they need a scale
+   decision per operator, and a product legitimately exceeds 8 fractional
+   digits), and that is the next card if a fixture asserts it.
+
+3. **`ToChars` now exists** (3 cells). It is NOT in any published CQL reference —
+   checked CQL 1.5.3/2019May, the current 2.0 R2 and build.fhir.org — but merged
+   #201 added three fixtures (version 1.5) from the cqframework engine's own copy
+   of the suite, so the reference engine has it and the corpus asserts it. It is
+   implemented as a SQL MACRO in `duckdb/macros/conversion.py` (so the browser
+   gets it from the generated `cql-macros.ts` with no C++ work), returns
+   `List<String>`, and is declared in `_function_return_type` + registered in
+   `_is_list_returning_sql` so list consumers see a LIST, not a row aggregate.
+   DOCTRINE: the characters must come from a POSITION, never from a set —
+   `'aab'` -> `{'a','a','b'}`, and `|`/union or any distinct path would destroy
+   exactly the content the operator is about. The string is bound ONCE into a
+   derived table (FHIR4-123) and the builtins are `system.`-qualified because
+   this connection registers CQL macros named `Length`/`Substring`.
+
+4. **A closed boundary point IS properly included** (2 cells) — see the
+   AMUX-168 section above; the reference engine still disagrees and that is
+   tracked upstream as cqframework/clinical_quality_language#1854.
+
+**The upstream-pending ledger (`run_cql.py::UPSTREAM_PENDING_FIXTURES`, 2026-12-10).**
+A cell whose FIXTURE upstream is still correcting — where the engine already
+answers the corrected value — is not an engine failure and must not be counted as
+one, but it also must not become a skip list. The ledger therefore answers four
+questions, and any wrong answer FAILS the gate: a listed cell that starts passing
+(the fix landed: delete the entry), a listed cell missing from its file (renamed
+or dropped), an expired `UPSTREAM_PENDING_EXPIRY` (the claim needs
+re-verification), and an entry whose fixture is not pre-2.0 (that would be OUR
+2.0 disagreement wearing an upstream excuse — the test
+`test_the_shipped_ledger_names_only_cells_the_corpus_still_asserts` enforces it).
+The cell still records `passed: false` plus `pending_upstream: "<PR>"`, so nothing
+claims it passed; `run_all.get_summary` drops those marked cells from BOTH sides
+of the master total. DO NOT solve this class with `pytest.skip`, an XML edit, or a
+"known failures" list keyed by test name: the first two shrink or falsify the
+denominator and the third rots silently. The ledger is scoped to the files a run
+reads, so a slice run is unaffected. Model:
+`fhir4ds/operations/tests/wasm_parity/known_gaps.json`.
+
+**The list-order seam (CQL ordered vs FHIRPath unordered) — a DOCTRINE, not a bug.**
+CQL §9.3 Equal and §9.6 Equivalent both say "for each element in the lists, **in
+order**", so BOTH of CQL's list comparisons are order-sensitive. FHIRPath `=`
+compares collections in order but FHIRPath `~` is ORDER-INDEPENDENT. The two
+engines therefore answer the same question differently, and both are right:
+
+    CQL       {'a','b'} ~ {'b','a'}                    -> false
+    FHIRPath  ('a'.combine('b')) ~ ('b'.combine('a'))  -> true
+
+They are implemented twice ON PURPOSE — CQL in `duckdb/macros/list.py`
+(`CQLListEqualEq` / `CQLListEquivalentEq` join on `generate_subscripts(...)
+USING (_cql_*_pos)`, i.e. positional) and FHIRPath in its own engine. NEVER
+"unify" them: routing CQL at a FHIRPath evaluator would silently make CQL `~`
+order-independent, and routing FHIRPath at the CQL macro would break the
+forthcoming FHIRPath spec alignment. The guard is
+`duckdb/tests/integration/test_list_order_semantics_fhir4_135.py`, which pins the
+three legitimate CQL lowerings (a static literal FOLDS element-wise, a define
+alias uses `CQLListEquivalentEq`, a dynamic FHIR navigation passes
+`from_json(fhirpath(...))` INTO that macro), asserts no comparison is ever
+delegated to a FHIRPath predicate, and pins both languages' answers so the
+FHIRPath change has one place to land. When FHIRPath aligns with CQL, edit the
+FHIRPath half of that file and leave the CQL half alone.
+
+## CQL Artifact Distribution (FHIR4-139) — doctrine
+
+FDD: `fhir4ds-private/docs/architecture/plans/FEATURE_CQL_ARTIFACT_DISTRIBUTION.md`.
+`fhir4ds/cql/artifacts/` resolves a FHIR package's dependency closure **and** the
+CQL `include` graph inside it, pins it content-addressed, plugs into the
+translator seam, and reports terminology readiness. fhir4ds is NOT a registry.
+
+- **Layering is enforced, not documented.** `types`, `errors`, `feed`, `closure`,
+  `lock`, `readiness` are PURE (no network, no disk, no clock);
+  `transport`/`store`/`registry`/`resolve`/`loader`/`publisher`/`resources` do the
+  I/O. `fhir4ds/cql/tests/unit/test_artifacts_import_isolation.py` AST-scans the six
+  domain modules for forbidden imports and for `open`/write/clock calls, and pins
+  the module split. Adding a domain module means asserting it is pure.
+- **Resolution key is `(canonical url, version)` across the WHOLE closure** — never
+  package id, never name, never "nearest version". E13 is why: `hl7.fhir.uv.cql`
+  ships `FHIRHelpers` at 4.0.1 while `ELMExample` declares `|2.0.0`, which is the
+  exact shape where a name-based fallback silently SUCCEEDS and is wrong.
+- **Identical bytes in two packages are not an ambiguity**; differing bytes at the
+  same `(url, version)` are `ArtifactAmbiguityError`. There is deliberately NO
+  "prefer the declaring package" rule — the key cannot see package ids.
+- **A versionless edge resolves iff its url is unambiguous** and is reported as an
+  ambiguity when two versions exist. An absent constraint is not a version
+  fallback. (Measured: `FHIRCommonTests` declares `…/Library/FHIRCommon` with no
+  version.)
+- **Declared `relatedArtifact[type=depends-on]` edges are PRIMARY; the CQL/ELM
+  `include` graph is the FALLBACK** for a library that declares nothing (the F-9
+  correction — the graph IS declared). Derived includes resolve by path **and by
+  short name**, mirroring `_load_required_library` (`include_handler.py:45-48`).
+- **An unparseable `text/cql` makes the node OPAQUE, not a leaf.** Classification
+  and edge extraction are one pass (`_read_source`); a library whose payload does
+  not parse routes to the existing `unresolved_opaque_required` diagnostic. Keying
+  on the content TYPE instead let its edges vanish silently and made an edge
+  targeting it look resolved (REV-139-001).
+- **`Library.type` is a CodeableConcept in R4** — read the coding's `code`.
+  `hl7.fhir.uv.cql` 2.0.0 emits `{"coding":[{"code":"model-definition"}]}`; `str()`
+  on it made every ModelInfo look like a broken logic library (found by running
+  real content, not fixtures).
+- **FHIR's own code systems have no resource segment**: `hl7.org/fhir/<code>`
+  (`observation-status`, `request-intent`) and the `…/fhir/sid/` tree
+  (`icd-10-cm`) are CodeSystems, not unclassified edges.
+- **The digest covers the IDENTITY projection only.** `provenance` (tarball_url,
+  source, feed, generated_at, compile verdicts) is outside it by construction, so
+  two origins and two `PYTHONHASHSEED` values produce the same digest.
+  `identity.valuesets` holds VALUE-SET canonicals only; code systems stay in the
+  graph for readiness. No codes, no expansions (INV-7).
+- **`changed` is not `mismatch`.** `changed` = upstream republished these bytes
+  (E4's double-published `-snapshot`); `mismatch` = this file is not what it
+  claims; `missing` = absent from the store. Verification is integrity, NOT
+  authenticity: the lock says "these are the bytes I resolved", first resolution is
+  trust-on-first-use, and feed signing keys are recorded but never verified.
+- **Offline is a sequencing guarantee.** The pre-flight diffs the lock's digests
+  against the store BEFORE any fetch, lists every missing one, and asserts a
+  transport call count of zero; `offline=True` never constructs a network
+  transport. Materialisation is atomic (`os.replace`), so a failed resolve leaves
+  nothing that a later command could read as complete.
+- **A publish must be byte-reproducible.** `tarfile`'s `w:gz` stamps the gzip
+  header with the current time, so `publisher.write_tarball` builds a normalised
+  tar (uid/gid/mtime zeroed, members sorted) and compresses with `mtime=0`. Without
+  it, publish-then-pin is meaningless because every rebuild changes the digest.
+- **`extractall(filter=...)` only exists from 3.10.12/3.11.4.** `store._extract_all`
+  tries the filtered call and falls back to the unfiltered one over the same
+  member validation (absolute paths, `..`, links rejected before extraction).
+- **Readiness precedence**: a value set the package SHIPS is `resolved` even when
+  its canonical is licensed (the consumer has the content); a gated canonical no
+  package ships is `access_gated` (a fact, not a failure — `gated_terminology_patterns.json`
+  is DATA and is loaded lazily); `example.org` value sets a package genuinely does
+  not ship are `missing`, which is the report doing its job.
+- **CORRECTION to FDD §10.4 (measured, not matched):** the criterion predicts
+  "exactly one" dangling edge in `hl7.fhir.uv.cql#2.0.0`. The published package has
+  THREE (both `ELMExample` and `module-example` declare the stale
+  `FHIRHelpers|2.0.0`, and `module-example` also reaches a QICore ModelInfo owned by
+  another package). Reporting three is correct; do not tune the walker to the doc.
+
+### Population relationship bindings and requested definitions
+
+- A relationship predicate may share interval starts in the conjunction that
+  already evaluates both starts. Keep the binding inside that predicate and
+  leave surrounding alternatives in place. Use a positional row for DuckDB
+  lambda bindings, and keep table captures and subqueries out of the lambda
+  body. CMS156 exposed binding and scope errors on DuckDB 1.5.6 when the
+  binding covered the entire branch.
+- For explicit population outputs, run early reachability after translating
+  and validating the definitions. Include tracked references, included CTEs,
+  generated lets and their owners, and function-promotion prerequisites.
+  Audit, all-column, name-collision, and unresolved aggregate-fold paths retain
+  the existing wrapping boundary. The CMS1017 regression exercises forward
+  references and the independent risk-variable definitions.
+
+### Repeated array reads in sorted fold inputs
+
+Project repeated direct FHIRPath array decoding in the fold's existing
+resource-row query, before fold SQL is serialized. Keep singleton cardinality
+checks and other consumers inside their original conditions. The projection
+applies to plain row sources with a simple literal path and the existing
+interval sort projection. Nested queries and lambda bodies keep their own
+scope. CMS136 exercises the nine medication folds, and
+`test_sorted_tuple_fold_projection.py` pins both reached and skipped
+singleton errors.
+
+### Singleton cardinality for list values
+
+The list-value lowering emits one cardinality comparison for overflow and
+uses `LIST_EXTRACT(list, 1)` for the ordinary result. DuckDB returns NULL
+for null or empty lists and preserves the element type. The error stays
+inside the original expression's conditions. Query-produced row sets keep
+their separate patient-correlated path.
+
+### Derived alias repair eligibility
+
+Only scan a derived SELECT's scope for replacements when its alias appears
+on a potentially precomputed column. Include interval `_start` and `_end`
+references. Cache structural candidates for one repair pass, and keep
+shadowing and the actual rewrite in the existing scope-aware walker.
+
+### Alias discovery over shared SQL expressions
+
+The retrieve optimizer's initial map uses the last declaration of each
+alias in traversal order. Reverse that order for discovery so the first
+binding found is definitive and shared AST nodes can be visited once.
+The subsequent SELECT-level mappings still handle local visibility.
+
+### Sharing expression copies during fold marker substitution
+
+The fold marker pass still walks every kind of SQL node and preserves marker
+registration order. Scope the copy cache to one input tree. Share copied
+subtrees that contain no SELECT, and copy each SELECT occurrence along with
+its ancestors because patient correlation can edit one occurrence later.
+The copied tree must preserve all clauses and leave the input tree intact.
+
+### Shared scalar trees in lateral scope traversal
+
+The lateral deduplication walk records subtrees in which it found no nested
+query scope. Keep this cache local to one CTE and record absence during the
+same walk that visits nested SELECTs. Use the established alias visibility
+and visit order for every subtree that can contain a scope. The later
+scope-repair pass can modify the tree, so start fresh for the next CTE.

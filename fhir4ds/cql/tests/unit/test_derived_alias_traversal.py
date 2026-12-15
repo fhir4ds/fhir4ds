@@ -136,3 +136,29 @@ class TestAlreadyRewrittenReferencesAreUntouched:
         )
         fix_derived_alias_column_refs(ast, _Registry())
         assert "d.resource" in ast.to_sql()
+
+
+def test_derived_scope_search_uses_the_qualifier_and_keeps_interval_bound_repairs(monkeypatch):
+    from ...translator import derived_alias_refs
+
+    ast = _derived_select(columns=[
+        SQLQualifiedIdentifier(parts=["d", "resource"]),
+        SQLQualifiedIdentifier(parts=["other", OPTIMIZED_COL]),
+    ])
+    repaired_scopes = []
+    original = derived_alias_refs._rewrite_scope
+
+    def record_repairs(node, *args, **kwargs):
+        if kwargs.get("is_root"):
+            repaired_scopes.append(node)
+        return original(node, *args, **kwargs)
+
+    monkeypatch.setattr(derived_alias_refs, "_rewrite_scope", record_repairs)
+    fix_derived_alias_column_refs(ast, _Registry())
+    assert repaired_scopes == []
+
+    ast.columns.append(SQLQualifiedIdentifier(parts=["d", f"{OPTIMIZED_COL}_start"]))
+    fix_derived_alias_column_refs(ast, _Registry())
+    assert len(repaired_scopes) == 1
+    assert ast.columns[1].to_sql() == f"other.{OPTIMIZED_COL}"
+    assert ast.columns[2].to_sql() == "intervalStart(fhirpath_text(d.resource, 'value'))"

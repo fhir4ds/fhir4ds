@@ -1,0 +1,56 @@
+{
+  "name": "ips_patient_story_view",
+  "status": "active",
+  "description": "DocumentReference entries in the Patient Story section.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'DocumentReference')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "type_code",
+              "path": "resource.type.coding.code.first()"
+            },
+            {
+              "name": "date",
+              "path": "resource.date"
+            },
+            {
+              "name": "description",
+              "path": "resource.description"
+            },
+            {
+              "name": "attachment_url",
+              "path": "resource.content.attachment.url",
+              "collection": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

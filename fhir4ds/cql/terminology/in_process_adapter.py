@@ -127,6 +127,35 @@ def prefer_terminology_layout(cache_root=None) -> str:
 _SOURCE_MNEMONIC_TO_URL: dict[str, str] = SOURCE_MNEMONIC_TO_URL
 
 
+def _build_expand_capability_error(valueset_url: str, e: Exception) -> TerminologyCapabilityError:
+    """Map a medterm4ds capability refusal (``ValueError``) to a typed error.
+
+    One message for both ``expand`` branches (``expand_url_pattern`` and the
+    facade's ``expand_url``), distinguishing an implicit ``fhir_vs`` URL (which
+    medterm4ds does serve, so the refusal is about the code or qualifier) from
+    a stored canonical URL (which medterm4ds cannot look up at all).
+    """
+    from .endpoint import is_fhir_vs_url
+
+    if is_fhir_vs_url(valueset_url):
+        return TerminologyCapabilityError(
+            f"in-process medterm4ds refused implicit fhir_vs "
+            f"ValueSet expansion for {valueset_url!r}: {e}. "
+            "Check the code system, concept code, and fhir_vs "
+            "qualifier supported by medterm4ds, or expand a "
+            "ValueSet body via expand_intensional()."
+        )
+    return TerminologyCapabilityError(
+        f"in-process medterm4ds refused ValueSet expansion "
+        f"for {valueset_url!r}: {e}. The medterm4ds engine "
+        "resolves only SNOMED CT fhir_vs implicit URLs — it "
+        "has no registry of stored ValueSets by canonical "
+        "URL. Load the ValueSet locally, POST its definition "
+        "via expand_intensional(), or point the endpoint at "
+        "a full terminology server."
+    )
+
+
 class InProcessTerminologyEndpoint:
     """Terminology adapter that calls ``medterm4ds`` in-process.
 
@@ -515,15 +544,7 @@ class InProcessTerminologyEndpoint:
                 # backend that cannot serve the request AT ALL must fail
                 # loudly). Capability refusals are not faults: they do NOT
                 # count toward the circuit breaker.
-                raise TerminologyCapabilityError(
-                    f"in-process medterm4ds refused ValueSet expansion "
-                    f"for {valueset_url!r}: {e}. The medterm4ds engine "
-                    "resolves only SNOMED CT fhir_vs implicit URLs — it "
-                    "has no registry of stored ValueSets by canonical "
-                    "URL. Load the ValueSet locally, POST its definition "
-                    "via expand_intensional(), or point the endpoint at "
-                    "a full terminology server."
-                ) from e
+                raise _build_expand_capability_error(valueset_url, e) from e
             except Exception as e:  # pragma: no cover - medterm4ds drift guard
                 _logger.warning(
                     "in_process expand failed for %s: %s", valueset_url, e
@@ -531,19 +552,22 @@ class InProcessTerminologyEndpoint:
                 self._on_call_failure(e)
                 return []
             try:
+                from ..valueset_codes import iter_expansion_codes
+
                 refs = []
-                for item in contains:
-                    # QA-D12E-002 (v0.0.26 D12 EXPLORER): hostile result
-                    # shapes (non-dict contains items) are SKIPPED —
-                    # parity with the HTTP adapter's tolerant walk. The
-                    # conversion loop must not raise past the adapter.
-                    if not isinstance(item, dict):
+                for raw_system, code, display in iter_expansion_codes(contains):
+                    # QA-D12-004 (v0.0.30): walk nested expansion.contains.contains
+                    # via iter_expansion_codes and drop blank/non-string codes and
+                    # non-string systems — parity with HTTPTerminologyEndpoint.
+                    if (
+                        not isinstance(raw_system, str)
+                        or not isinstance(code, str)
+                        or not code
+                    ):
                         continue
                     # FHIR-payload ``system`` values are canonical URLs;
                     # _normalize_system passes them through unchanged.
-                    ref = self._to_coderef(
-                        item.get("system"), item.get("code"), item.get("display")
-                    )
+                    ref = self._to_coderef(raw_system, code, display)
                     if ref is not None:
                         refs.append(ref)
             except Exception as e:  # pragma: no cover - medterm4ds drift guard
@@ -565,15 +589,8 @@ class InProcessTerminologyEndpoint:
                 mt_refs = self._terminology.expand_url(valueset_url)
             except ValueError as e:
                 # QA-D12S-001: facade fallback — same capability-refusal
-                # class as the helper path (the facade delegates to
-                # expand_url_pattern). Escalate, don't degrade.
-                raise TerminologyCapabilityError(
-                    f"in-process medterm4ds refused ValueSet expansion "
-                    f"for {valueset_url!r}: {e}. Remediation: load the "
-                    "ValueSet locally, POST its definition via "
-                    "expand_intensional(), or point the endpoint at a "
-                    "full terminology server."
-                ) from e
+                # class as the helper path.
+                raise _build_expand_capability_error(valueset_url, e) from e
             except Exception as e:  # pragma: no cover - medterm4ds drift guard
                 _logger.warning(
                     "in_process expand_url failed for %s: %s", valueset_url, e

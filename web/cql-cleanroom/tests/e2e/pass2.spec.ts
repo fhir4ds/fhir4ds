@@ -63,7 +63,12 @@ test.describe("nav rail", () => {
     await expect(page.locator("[data-testid=library-tab-0] .rail-badge.entry")).toHaveCount(0);
   });
 
-  test("evaluation uses the ENTRYPOINT library, not the edited tab", async ({ page }) => {
+  // REORG 6j (App.tsx): runs follow the ACTIVE library tab — a library tab that is a
+  // specific library evaluates and displays THAT library's output; only host tabs
+  // (measure, parameters, valuesets) fall back to the measure's entrypoint. This test
+  // used to assert the opposite ("evaluation uses the ENTRYPOINT library, not the edited
+  // tab"); the behaviour changed on purpose, so the test is updated (Joel, 2026-12-09).
+  test("runs follow the OPEN library tab; the entrypoint badge follows the measure", async ({ page }) => {
     await bootReady(page);
     await resetWorkspace(page);
     await openTestsDrawer(page);
@@ -89,27 +94,36 @@ define "Has Name":
   exists([Patient] P where P.name.first().given.first() is not null)
 `,
     );
-    // Entry stays on library 0 (female): running evaluates library 0.
-    await page.waitForSelector("[data-testid=results-table]", { timeout: 90_000 });
-    // demo truths: p1 female T, p2 male F, p3 female T → 2 true.
-    // S26 column order: patient_id, Has Name, Initial Population —
-    // IPP is the THIRD cell.
-    const cell = await page.textContent("[data-testid=results-table] tbody tr td:nth-child(3)");
-    if (!cell?.includes("true")) throw new Error(`p1 IPP under entrypoint lib0: ${cell}`);
-
-    // Move entrypoint to library 2 (male) WITHOUT editing: p1 flips false.
-    // (results-table never detaches — wait on the cell VALUE flipping.)
-    await page.dblclick("[data-testid=library-tab-1]");
+    // Library 2 is the OPEN tab, so its IPP (male) is what runs: p1 false.
+    // demo truths under library 2: p1 male F, p2 male T, p3 female F.
+    // S26 column order: patient_id, Has Name, Initial Population — IPP is the THIRD cell.
     await page.waitForFunction(
       () =>
-        (document.querySelector(
-          "[data-testid=results-table] tbody tr td:nth-child(3)",
-        )?.textContent ?? "").includes("false"),
+        (document.querySelector("[data-testid=results-table] tbody tr td:nth-child(3)")
+          ?.textContent ?? "").includes("false"),
       undefined,
       { timeout: 90_000 },
     );
-    const cell2 = await page.textContent("[data-testid=results-table] tbody tr td:nth-child(3)");
-    if (!cell2?.includes("false")) throw new Error(`p1 IPP under entrypoint lib1: ${cell2}`);
+    const cell = await page.textContent("[data-testid=results-table] tbody tr td:nth-child(3)");
+    if (!cell?.includes("false")) throw new Error(`p1 IPP under the open tab (library 2): ${cell}`);
+
+    // Editing another library did not move the measure's entrypoint: the badge is
+    // still on library 0.
+    await expect(page.locator("[data-testid=library-tab-0] .rail-badge.entry")).toBeVisible();
+    await expect(page.locator("[data-testid=library-tab-1] .rail-badge.entry")).toHaveCount(0);
+
+    // Opening library 0 again, with nothing edited, runs library 0: p1 is true again.
+    await page.click("[data-testid=library-tab-0]");
+    await page.waitForFunction(
+      () =>
+        (document.querySelector("[data-testid=results-table] tbody tr td:nth-child(3)")
+          ?.textContent ?? "").includes("true"),
+      undefined,
+      { timeout: 90_000 },
+    );
+    const cell0 = await page.textContent("[data-testid=results-table] tbody tr td:nth-child(3)");
+    if (!cell0?.includes("true")) throw new Error(`p1 IPP under the open tab (library 0): ${cell0}`);
+
   });
 
   test("parse-error badge appears on a broken library", async ({ page }) => {

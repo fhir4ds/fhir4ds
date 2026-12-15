@@ -37,7 +37,7 @@ test.describe("Epic Data Alignment", () => {
     await expect(page.locator(".sdc-playground")).toBeVisible({ timeout: 5_000 });
 
     // Check the sample selector has "Patient Intake & History"
-    const select = page.locator(".sdc-header-controls .sample-select");
+    const select = page.locator(".sample-select").first();
     await expect(select).toBeVisible();
     const options = select.locator("option");
     const texts = await options.allTextContents();
@@ -49,7 +49,7 @@ test.describe("Epic Data Alignment", () => {
     await expect(page.locator(".sdc-playground")).toBeVisible({ timeout: 5_000 });
 
     // Select Patient Intake
-    const select = page.locator(".sdc-header-controls .sample-select");
+    const select = page.locator(".sample-select").first();
     await select.selectOption("patient-intake");
 
     // Pre-populate button should exist

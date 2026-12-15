@@ -107,9 +107,11 @@ def registerListMacros(con: "duckdb.DuckDBPyConnection") -> None:
     con.execute(
         "CREATE OR REPLACE MACRO CQLClinicalValueKind(_clinical_value) AS "
         "CASE WHEN TRY_CAST(CAST(_clinical_value AS VARCHAR) AS JSON) IS NULL THEN NULL "
+        "WHEN json_type(TRY_CAST(CAST(_clinical_value AS VARCHAR) AS JSON), '$.resourceType') IS NOT NULL "
+        "THEN NULL "
         "WHEN json_type(TRY_CAST(CAST(_clinical_value AS VARCHAR) AS JSON), '$.codes') = 'ARRAY' "
         "THEN 'Concept' "
-        "WHEN json_extract_string(TRY_CAST(CAST(_clinical_value AS VARCHAR) AS JSON), '$.code') IS NOT NULL "
+        "WHEN json_type(TRY_CAST(CAST(_clinical_value AS VARCHAR) AS JSON), '$.code') = 'VARCHAR' "
         "AND json_type(TRY_CAST(CAST(_clinical_value AS VARCHAR) AS JSON), '$.value') IS NULL "
         "THEN 'Code' "
         "ELSE NULL END"

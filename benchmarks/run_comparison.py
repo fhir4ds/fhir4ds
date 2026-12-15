@@ -76,17 +76,91 @@ def _collect_vs_paths(configs):
     return paths
 
 
+def _fhir4ds_version() -> str | None:
+    """Version of the fhir4ds package that is actually importable right now."""
+    try:
+        import fhir4ds
+
+        return getattr(fhir4ds, "__version__", None)
+    except Exception:
+        return None
+
+
+def _git_commit(repo_root: Path) -> str | None:
+    """Short commit of ``repo_root``; ``None`` when git is unavailable or it is not a repo."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--short=12", "HEAD"],
+            capture_output=True, text=True, timeout=20, check=True,
+        )
+        return out.stdout.strip() or None
+    except Exception:
+        return None
+
+
+def _engine_provenance() -> dict[str, Any]:
+    """Describe the environment a cql-py run executes in.
+
+    Recorded in every run record so a result can never be un-attributable again:
+    the Dec-2026 website figures could not be traced back to a DuckDB version
+    because these fields did not exist. Every value is read from the engine
+    that is about to execute, never passed in by the caller.
+    """
+    import platform
+
+    import duckdb
+
+    try:
+        import fhir4ds
+
+        fhir4ds_path = str(Path(fhir4ds.__file__).parent)
+    except Exception:
+        fhir4ds_path = None
+
+    return {
+        "duckdb_version": duckdb.__version__,
+        "python_version": platform.python_version(),
+        "python_implementation": platform.python_implementation(),
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "cpu_count": __import__("os").cpu_count(),
+        "fhir4ds_version": _fhir4ds_version(),
+        "fhir4ds_path": fhir4ds_path,
+        "git_commit": _git_commit(PROJECT_ROOT),
+        "recorded_at": __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc
+        ).isoformat(timespec="seconds"),
+    }
+
+
 def run_cql_py_all(n_runs: int) -> list[dict]:
     """Run all measures n_runs times with cql-py. Returns list of run records."""
     import gc
     configs = [c for c in _discover_measures("2025") if c.id not in SKIP]
+    provenance = _engine_provenance()
     print(f"\n[cql-py] {len(configs)} measures × {n_runs} runs")
+    print(
+        f"  environment: duckdb {provenance['duckdb_version']}, "
+        f"python {provenance['python_version']}, "
+        f"fhir4ds {provenance['fhir4ds_version']} @ {provenance['git_commit']}"
+    )
 
     all_records: list[dict] = []
 
     for run_idx in range(1, n_runs + 1):
         print(f"\n  Run {run_idx}/{n_runs}")
         db = BenchmarkDatabase()
+        if run_idx == 1:
+            # Fail loudly rather than time the Python fallback under a native label.
+            # BenchmarkDatabase.is_cpp is True only when BOTH extensions loaded natively.
+            if not getattr(db, "is_cpp", False):
+                raise SystemExit(
+                    "refusing to benchmark: native extensions did not load "
+                    f"(duckdb {provenance['duckdb_version']}); timings would measure "
+                    "the Python fallback. See the registration banner above."
+                )
+            provenance["native_extensions"] = {"fhirpath_cpp": True, "cql_cpp": True}
+            print("  native extensions: both loaded (is_cpp=True)")
 
         # Load test data and valuesets (mirrors cli.py setup)
         db.load_all_test_data(configs)
@@ -146,6 +220,7 @@ def run_cql_py_all(n_runs: int) -> list[dict]:
                     "accuracy_pct": accuracy,
                     "status": "success",
                     "error": None,
+                    "environment": dict(provenance),
                 }
                 print(f"  {execution_ms:.0f}ms exec, {accuracy:.1f}% acc")
             except Exception as exc:
@@ -161,6 +236,7 @@ def run_cql_py_all(n_runs: int) -> list[dict]:
                     "accuracy_pct": 0.0,
                     "status": "error",
                     "error": str(exc)[:200],
+                    "environment": dict(provenance),
                 }
                 print(f"  ERROR: {exc!s:.80}")
 

@@ -8,6 +8,11 @@ Library dependencies are handled by inlining functions with library name prefixi
 For example:
     FHIRHelpers.ToInterval(period) -> FHIRHelpers_ToInterval(period)
     QICoreCommon.ToInterval(period) -> QICoreCommon_ToInterval(period)
+
+.. deprecated::
+    Legacy translator module. The live translator (``translator/expressions``)
+    does not use it; it is re-exported with a DeprecationWarning and scheduled
+    for removal (AMUX-123).
 """
 
 from __future__ import annotations

@@ -46,6 +46,8 @@ def bundled_extension_paths() -> list[Path]:
     version = duckdb.__version__
 
     def suffix() -> str:
+        if version.startswith("2.0.1"):
+            return ".duckdb201_extension"
         if version.startswith("2."):
             return ".duckdb2_extension"
         if version.startswith("1.5.6"):

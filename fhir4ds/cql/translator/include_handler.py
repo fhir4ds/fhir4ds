@@ -7,6 +7,7 @@ translating included library definitions, and managing prefixed names.
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any, Dict, List, Set, TYPE_CHECKING
 
@@ -99,8 +100,66 @@ class IncludeHandlerMixin:
         meta = self._context.definition_meta.get(name)
 
         if meta is not None:
+            # WP-59 Item 2c: mirror cte_manager._build_definition_cte's direct
+            # quoted-SQLIdentifier passthrough. An included bare-retrieve define
+            # (`Helper."Encs": [Observation]`) resolves to a bare quoted CTE
+            # identifier `SQLIdentifier("Observation", quoted=True)`; falling into
+            # `_wrap_definition_cte` emits `SELECT _pt.patient_id, "Observation" AS resource
+            # FROM _patients AS _pt` (`Referenced column "Observation" not found`).
+            direct_ref = expr
+            if isinstance(direct_ref, SQLSubquery) and isinstance(direct_ref.query, SQLSelect):
+                inner = direct_ref.query
+                if inner.from_clause and not inner.where and len(inner.columns or []) <= 1:
+                    direct_ref = inner.from_clause
+            if isinstance(direct_ref, SQLIdentifier) and direct_ref.quoted:
+                target_name = direct_ref.name
+                is_known_cte = (
+                    target_name in self._included_retrieve_ctes
+                    or target_name in self._included_definitions
+                    or any(c.name == target_name for c in self._retrieve_ctes)
+                    or target_name in self._context.definition_meta
+                )
+                if is_known_cte:
+                    return SQLSelect(
+                        from_clause=SQLIdentifier(name=target_name, quoted=True),
+                    )
+
+            # CR-013: mirror cte_manager's SECOND identity passthrough. An included
+            # alias of another included define (`define "Encs2": "Encs"`) resolves to
+            # `j1.resource` with one tracked ref; wrapping it in a LEFT JOIN over
+            # `_patients` fabricates a NULL row for a patient with NO rows.
+            tracked = getattr(meta, "tracked_refs", None) or {}
+            if tracked and len(tracked) == 1:
+                from ..translator.context import RowShape as _RowShape
+
+                _ref_key = next(iter(tracked))
+                _target_name = _ref_key[0] if isinstance(_ref_key, tuple) else _ref_key
+                if _target_name in self._included_definitions:
+                    _target_meta = self._context.definition_meta.get(_target_name)
+                    if _target_meta is not None and (
+                        _target_meta.shape == meta.shape
+                        or meta.shape == _RowShape.UNKNOWN
+                    ):
+                        _ce = expr
+                        if isinstance(_ce, SQLSubquery) and isinstance(_ce.query, SQLSelect):
+                            _inner = _ce.query
+                            if _inner.from_clause and not _inner.where and len(_inner.columns or []) <= 1:
+                                _ce = _inner.columns[0] if _inner.columns else _inner.from_clause
+                        if isinstance(_ce, SQLQualifiedIdentifier) and len(_ce.parts) == 2 and _ce.parts[1] in ("value", "resource"):
+                            return SQLSelect(
+                                from_clause=SQLIdentifier(name=_target_name, quoted=True),
+                            )
+
             # Use metadata-based wrapping (each section handles unwrapping itself)
             wrapped_ast = self._wrap_definition_cte(name, expr, meta)
+            if self._context.audit_mode and not meta.is_row_presence_boolean:
+                # Same demotion pass cte_manager applies to local definitions
+                # (FHIR4-104: a value-bearing Boolean CTE's `value` column must
+                # be a plain value, not an audit struct).
+                from ..translator.expressions._query import _deep_demote_audit_in_sql
+                wrapped_ast = _deep_demote_audit_in_sql(
+                    wrapped_ast, demote_projections=bool(meta.projects_value)
+                )
             # Validate: check for unresolved aliases (single-letter identifiers in
             # FROM-less contexts indicate a failed query source translation)
             if self._has_unresolved_refs(wrapped_ast):
@@ -193,6 +252,7 @@ class IncludeHandlerMixin:
             if self._library_loader is None:
                 # Track as unresolved for downstream error reporting (QA8-001).
                 context.mark_include_unresolved(alias)
+                self._patient_only_retrieves = False
                 continue
 
             # --- Circular include detection (QA8-002) ---
@@ -210,6 +270,9 @@ class IncludeHandlerMixin:
                     library_path=inc.path,
                     include_chain=chain,
                 )
+
+            parsed_library = self._load_required_library(inc.path, alias)
+            included_library = self._qualify_library_local_codes(parsed_library, alias)
 
             # Check the shared cache first — avoid re-translating the same library
             # when it appears multiple times in the dependency graph (diamond pattern).
@@ -249,14 +312,13 @@ class IncludeHandlerMixin:
                 context.audit_expressions,
                 model_key,
                 self._comparison_include_cache_component(inc),
+                # A local code used by an inlined function can embed the
+                # caller's alias in the translated library and function info.
+                alias if included_library is not parsed_library else None,
             )
             if cache_key in self._library_cache:
                 cached = self._library_cache[cache_key]
-                # Per-alias qualified copy (see _qualify_library_local_codes):
-                # the cached AST belongs to whichever alias loaded it first.
-                _cached_ast = _copy.deepcopy(cached["library_ast"])
-                self._qualify_library_local_codes(_cached_ast, alias)
-                lib_info.library_ast = _cached_ast
+                lib_info.library_ast = cached["library_ast"]
                 self._apply_included_library_results(
                     cached["translator"],
                     # Deep-copy resolved ASTs because _prefix_intra_library_refs
@@ -267,15 +329,6 @@ class IncludeHandlerMixin:
                     lib_info,
                 )
                 continue
-
-            # Cache miss — load and fully translate the library.
-            # For namespaced paths (e.g. hl7.fhir.uv.cql.FHIRHelpers), also try
-            # the last segment as the library name.
-            # Deep-copy so the alias-scoped code qualification below never
-            # mutates the shared library AST cache (the same library may be
-            # included under another alias by another caller).
-            included_library = _copy.deepcopy(self._load_required_library(inc.path, alias))
-            self._qualify_library_local_codes(included_library, alias)
 
             # CQL 2.0 (FHIR-57620): a versioned include references a specific
             # library version. Our loader resolves by identifier (the
@@ -554,6 +607,8 @@ class IncludeHandlerMixin:
         """
         import copy as _copy
 
+        self._patient_only_retrieves &= included_translator._patient_only_retrieves
+
         # S22f-promotion review fix 3: propagate the context-patient
         # property markers from the child library's context under the
         # PREFIXED define name (<alias>.<define>) — the child translator
@@ -589,12 +644,18 @@ class IncludeHandlerMixin:
         for vs_name, cs_names in included_translator._context.valueset_codesystems.items():
             self._context.valueset_codesystems.setdefault(vs_name, list(cs_names))
 
-        # Store retrieve CTEs from included library
-        for cte_name, (cte_ast, col_info) in phase2_ctes.items():
+        # Store retrieve CTEs from included library — including transitive
+        # retrieve CTEs gathered from libraries that this included library
+        # itself included (QA-D04-004: Main -> Mid -> Base).
+        from .types import SQLSelect as _SQLSelect
+
+        _child_retrieve_ctes = list(
+            getattr(included_translator, "_included_retrieve_ctes", {}).items()
+        ) + list(phase2_ctes.items())
+        for cte_name, (cte_ast, col_info) in _child_retrieve_ctes:
             # When audit_mode is enabled in the parent but not the included
             # translator, included retrieve CTEs lack _audit_item.  Patch it
             # in so that definition-level evidence propagation can reach them.
-            from .types import SQLSelect as _SQLSelect
             if (self._context.audit_mode
                     and isinstance(cte_ast, _SQLSelect)
                     and not self._cte_has_audit_item(cte_ast)):
@@ -606,13 +667,28 @@ class IncludeHandlerMixin:
             if col_info:
                 self._context.column_registry.register_cte(cte_name, col_info)
 
-        # Build rename map: bare def names → prefixed names
-        _def_names_in_lib = set(included_resolved_asts.keys())
+        # Transitive included definitions from libraries included by this
+        # child (QA-D04-004: Main -> Mid -> Base, and diamond Main -> MidA/MidB
+        # -> Base). Deep-copy before prefixing so a cached child translator's
+        # originals remain pristine, and include transitive names in
+        # `_def_names_in_lib` so every reference inside Mid's definitions,
+        # transitive definitions, let CTEs, and tracked_refs resolves cleanly
+        # under `<alias>.<name>` without alias collisions across branches.
+        _transitive_defs = {
+            t_name: _copy.deepcopy(t_expr)
+            for t_name, t_expr in (
+                getattr(included_translator, "_included_definitions", {}) or {}
+            ).items()
+        }
 
-        # Store definitions with prefixed names
-        for def_name, sql_expr in included_resolved_asts.items():
+        # Build rename map: bare def names (and transitive names) → prefixed names
+        _def_names_in_lib = set(included_resolved_asts.keys()) | set(_transitive_defs.keys())
+
+        # Store transitive definitions first, then this library's own definitions
+        _all_defs_to_store = list(_transitive_defs.items()) + list(included_resolved_asts.items())
+        for def_name, sql_expr in _all_defs_to_store:
             prefixed_name = f"{alias}.{def_name}"
-            # Rewrite intra-library CTE refs to use prefixed names
+            # Rewrite intra-library (and transitive) CTE refs to use prefixed names
             sql_expr = self._prefix_intra_library_refs(sql_expr, alias, _def_names_in_lib)
             self._included_definitions[prefixed_name] = sql_expr
             self._context.register_included_definition(prefixed_name)
@@ -635,7 +711,7 @@ class IncludeHandlerMixin:
                 for _let_cte_name, _let_body in _child_lets.items():
                     if _let_cte_name not in _parent_lets:
                         _parent_lets[_let_cte_name] = self._prefix_intra_library_refs(
-                            _let_body, alias, _def_names_in_lib
+                            _copy.deepcopy(_let_body), alias, _def_names_in_lib
                         )
 
             # Copy DefinitionMeta so _build_included_definition_cte uses proper
@@ -659,21 +735,22 @@ class IncludeHandlerMixin:
                 self._context.definition_meta[prefixed_name] = included_meta
 
             # Also store function definitions with the prefix in the library info
-            func = included_translator._context.get_function(def_name)
-            if func:
-                from ..translator.translator import FunctionInfo
-                prefixed_func = FunctionInfo(
-                    name=def_name,
-                    parameters=func.parameters,
-                    return_type=func.return_type,
-                    expression=func.expression,
-                    is_fluent=func.is_fluent,
-                    library_alias=alias,
-                )
-                lib_info.functions[def_name] = prefixed_func
-                if def_name not in lib_info.function_overloads:
-                    lib_info.function_overloads[def_name] = []
-                lib_info.function_overloads[def_name].append(prefixed_func)
+            if def_name in included_resolved_asts:
+                func = included_translator._context.get_function(def_name)
+                if func:
+                    from ..translator.translator import FunctionInfo
+                    prefixed_func = FunctionInfo(
+                        name=def_name,
+                        parameters=func.parameters,
+                        return_type=func.return_type,
+                        expression=func.expression,
+                        is_fluent=func.is_fluent,
+                        library_alias=alias,
+                    )
+                    lib_info.functions[def_name] = prefixed_func
+                    if def_name not in lib_info.function_overloads:
+                        lib_info.function_overloads[def_name] = []
+                    lib_info.function_overloads[def_name].append(prefixed_func)
 
         # Store definitions in library info for cross-reference resolution
         for def_name in included_resolved_asts.keys():
@@ -818,7 +895,7 @@ class IncludeHandlerMixin:
             distinct=cte_ast.distinct,
         )
 
-    def _qualify_library_local_codes(self, library, alias: str) -> None:
+    def _qualify_library_local_codes(self, library: Library, alias: str) -> Library:
         """Qualify library-local code references used as EQUIVALENCE operands.
 
         A fluent function body may reference its library's own ``code``
@@ -843,8 +920,8 @@ class IncludeHandlerMixin:
         * Retrieve terminology is excluded for the same reason
           (``[Observation: code ~ "FACIT-Pal"]`` — CMS347 palliative care).
 
-        Runs on a per-include COPY of the library AST so the shared cache stays
-        pristine and two aliases never cross-qualify.
+        The parsed library is read-only. Copy only the nodes on paths to
+        qualified references so other aliases can reuse the original tree.
         """
         from ..parser.ast_nodes import (
             BinaryExpression,
@@ -855,7 +932,7 @@ class IncludeHandlerMixin:
 
         names = {c.name for c in getattr(library, "codes", []) or []}
         if not names:
-            return
+            return library
 
         _EQ_OPS = {"~", "!~", "=", "!=", "equivalent", "not equivalent"}
 
@@ -864,7 +941,9 @@ class IncludeHandlerMixin:
                 return expr
             if isinstance(expr, (list, tuple)):
                 items = [rewrite(e, _depth + 1) for e in expr]
-                return type(expr)(items) if isinstance(expr, tuple) else items
+                if all(new is old for new, old in zip(items, expr)):
+                    return expr
+                return tuple(items) if isinstance(expr, tuple) else items
             if isinstance(expr, BinaryExpression):
                 changed = False
                 left, right = expr.left, expr.right
@@ -881,37 +960,33 @@ class IncludeHandlerMixin:
                     changed = True
                 if not changed:
                     return expr
-                fields = {
-                    f: getattr(expr, f)
-                    for f in expr.__dataclass_fields__
-                }
-                fields["left"] = new_left
-                fields["right"] = new_right
-                try:
-                    return type(expr)(**fields)
-                except TypeError:
-                    expr.left, expr.right = new_left, new_right
-                    return expr
+                rewritten = copy.copy(expr)
+                rewritten.left, rewritten.right = new_left, new_right
+                return rewritten
             if not hasattr(expr, "__dataclass_fields__"):
                 return expr
-            changed = False
-            fields = {}
+            rewritten = expr
             for f in expr.__dataclass_fields__:
                 val = getattr(expr, f, None)
                 new_val = rewrite(val, _depth + 1)
                 if new_val is not val:
-                    changed = True
-                fields[f] = new_val
-            return type(expr)(**fields) if changed else expr
+                    if rewritten is expr:
+                        rewritten = copy.copy(expr)
+                    setattr(rewritten, f, new_val)
+            return rewritten
 
-        for stmt in getattr(library, "statements", []) or []:
-            if not isinstance(stmt, FunctionDefinition):
-                continue
-            body = getattr(stmt, "expression", None)
-            if body is not None:
-                new_body = rewrite(body)
-                if new_body is not body:
-                    stmt.expression = new_body
+        rewritten_library = library
+        for index, stmt in enumerate(library.statements):
+            if isinstance(stmt, FunctionDefinition):
+                new_body = rewrite(stmt.expression)
+                if new_body is not stmt.expression:
+                    if rewritten_library is library:
+                        rewritten_library = copy.copy(library)
+                        rewritten_library.statements = library.statements.copy()
+                    rewritten_statement = copy.copy(stmt)
+                    rewritten_statement.expression = new_body
+                    rewritten_library.statements[index] = rewritten_statement
+        return rewritten_library
 
     def _prefix_intra_library_refs(
         self, node: "SQLExpression", alias: str, def_names: set
@@ -926,7 +1001,9 @@ class IncludeHandlerMixin:
         from .types import (
             SQLIdentifier, SQLSelect, SQLSubquery, SQLExists, SQLBinaryOp,
             SQLUnaryOp, SQLCase, SQLAlias, SQLCast, SQLFunctionCall,
-            SQLUnion, SQLJoin, SQLInterval, SQLArray, SQLList, SQLNamedArg,
+            SQLUnion, SQLIntersect, SQLExcept, SQLJoin, SQLInterval,
+            SQLArray, SQLList, SQLNamedArg, SQLAuditStruct,
+            SQLStructFieldAccess, SQLLambda, SQLLambda2, SQLWindowFunction,
         )
         if node is None:
             return None
@@ -938,7 +1015,12 @@ class IncludeHandlerMixin:
 
         if isinstance(node, SQLSelect):
             node.from_clause = self._prefix_intra_library_refs(node.from_clause, alias, def_names)
-            node.columns = [self._prefix_intra_library_refs(c, alias, def_names) for c in node.columns]
+            node.columns = [
+                (self._prefix_intra_library_refs(c[0], alias, def_names), *c[1:])
+                if isinstance(c, tuple)
+                else self._prefix_intra_library_refs(c, alias, def_names)
+                for c in node.columns
+            ]
             if node.where:
                 node.where = self._prefix_intra_library_refs(node.where, alias, def_names)
             if node.joins:
@@ -948,7 +1030,12 @@ class IncludeHandlerMixin:
             if node.having:
                 node.having = self._prefix_intra_library_refs(node.having, alias, def_names)
             if node.order_by:
-                node.order_by = [self._prefix_intra_library_refs(o, alias, def_names) for o in node.order_by]
+                node.order_by = [
+                    (self._prefix_intra_library_refs(o[0], alias, def_names), *o[1:])
+                    if isinstance(o, tuple)
+                    else self._prefix_intra_library_refs(o, alias, def_names)
+                    for o in node.order_by
+                ]
             return node
 
         if isinstance(node, SQLSubquery):
@@ -990,10 +1077,39 @@ class IncludeHandlerMixin:
 
         if isinstance(node, SQLFunctionCall):
             node.args = [self._prefix_intra_library_refs(a, alias, def_names) for a in node.args]
+            if node.order_by:
+                node.order_by = [
+                    (self._prefix_intra_library_refs(o_expr, alias, def_names), o_dir)
+                    for o_expr, o_dir in node.order_by
+                ]
             return node
 
-        if isinstance(node, SQLUnion):
+        if isinstance(node, (SQLUnion, SQLIntersect, SQLExcept)):
             node.operands = [self._prefix_intra_library_refs(q, alias, def_names) for q in node.operands]
+            return node
+
+        if isinstance(node, SQLAuditStruct):
+            node.result_expr = self._prefix_intra_library_refs(node.result_expr, alias, def_names)
+            node.evidence_expr = self._prefix_intra_library_refs(node.evidence_expr, alias, def_names)
+            return node
+
+        if isinstance(node, SQLStructFieldAccess):
+            node.expr = self._prefix_intra_library_refs(node.expr, alias, def_names)
+            return node
+
+        if isinstance(node, (SQLLambda, SQLLambda2)):
+            node.body = self._prefix_intra_library_refs(node.body, alias, def_names)
+            return node
+
+        if isinstance(node, SQLWindowFunction):
+            node.function_args = [self._prefix_intra_library_refs(a, alias, def_names) for a in node.function_args]
+            node.partition_by = [self._prefix_intra_library_refs(p, alias, def_names) for p in node.partition_by]
+            node.order_by = [
+                (self._prefix_intra_library_refs(o[0], alias, def_names), *o[1:])
+                if isinstance(o, tuple)
+                else self._prefix_intra_library_refs(o, alias, def_names)
+                for o in node.order_by
+            ]
             return node
 
         if isinstance(node, SQLJoin):
@@ -1033,10 +1149,10 @@ class IncludeHandlerMixin:
             """Recursively scan a library AST and register its functions."""
             if library_ast is None:
                 return
-            lib_id = id(library_ast)
-            if lib_id in visited:
+            key = (id(library_ast), alias_prefix)
+            if key in visited:
                 return
-            visited.add(lib_id)
+            visited.add(key)
 
             # Register function definitions from this library
             func_count = 0

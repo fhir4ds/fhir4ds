@@ -51,8 +51,13 @@ the feed (§sched-9) without any way to reach the dataset — the previous
 per-part parquet `output[]` did the opposite and answered `401`.
 
 Browser demo: the fhir4ds website's bulk-publish example has this server as a
-preset. CORS is allow-listed for `fhir4ds.com`, `www.fhir4ds.com` and
-`localhost:3000` via `--cors-origins` in `start.sh`.
+preset. The app allow-lists `fhir4ds.com`, `www.fhir4ds.com` and
+`localhost:3000` through `--cors-origins` in `start.sh` — but note that
+**Hugging Face's edge answers cross-origin requests for any origin** as well
+(it reflects the request's `Origin` and sends `access-control-expose-headers:
+*`), so the feed is readable from any page. Testing CORS against the Space URL
+therefore tells you about the platform edge, not about the app's configuration;
+to check the allow-list, run the server yourself and probe it directly.
 
 ## What is seeded
 

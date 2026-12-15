@@ -46,9 +46,6 @@ import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, List, Optional, Tuple
 
-from ..duckdb.udf.system_resolver import SystemResolver
-from ..translator.code_resolver import resolve_code_ref_for_library
-
 if TYPE_CHECKING:
     import duckdb
 
@@ -56,6 +53,19 @@ if TYPE_CHECKING:
     from ..translator.context import SQLTranslationContext
     from ..translator.translator import CQLToSQLTranslator
     from .endpoint import TerminologyEndpoint
+
+
+def _normalize_system(system: Any) -> Any:
+    """Normalize a code system URI lazily to avoid pulling duckdb at import time.
+
+    QA-D10-006 (v0.0.30): ``fhir4ds.cql.duckdb`` eagerly imports ``duckdb`` in
+    its package ``__init__`` -> ``extension.py``. Importing ``SystemResolver``
+    at module load time here broke ``import fhir4ds.cql`` in Pyodide/duckdb-free
+    environments where ``cql/__init__.py`` stubs ``duckdb``.
+    """
+    from ..duckdb.udf.system_resolver import SystemResolver
+
+    return SystemResolver.normalize(system) or system
 
 
 # Schema (kept in sync with the FDD §3a).
@@ -238,7 +248,7 @@ def _expand_seed(
     All other code systems go through ``expand_intensional`` with a
     ``concept is-a <code>`` filter.
     """
-    normalized_system = SystemResolver.normalize(system) or system
+    normalized_system = _normalize_system(system)
     if _is_snomed(normalized_system):
         url = f"{_SNOMED_PREFIX}/{code}?fhir_vs=isa"
         return list(endpoint.expand(url))
@@ -287,7 +297,7 @@ def _insert_seed_rows(
     Returns the number of rows actually inserted (post-dedup against the
     primary key — INSERT OR IGNORE silently skips duplicates).
     """
-    normalized_anc_sys = SystemResolver.normalize(ancestor_system) or ancestor_system
+    normalized_anc_sys = _normalize_system(ancestor_system)
     rows = [(normalized_anc_sys, ancestor_code, normalized_anc_sys, ancestor_code, closure_set)]
     seen = {(normalized_anc_sys, ancestor_code, normalized_anc_sys, ancestor_code)}
     for ref in descendants:
@@ -296,7 +306,7 @@ def _insert_seed_rows(
         # — are SKIPPED. One malformed ref must not crash the whole
         # build with a raw ConstraintException that bypasses the
         # on_expand_error policy.
-        desc_sys = SystemResolver.normalize(ref.system) or ref.system
+        desc_sys = _normalize_system(ref.system)
         desc_code = ref.code
         if not isinstance(desc_sys, str) or not desc_sys:
             continue
@@ -360,6 +370,8 @@ def build_closure_table(
     _ensure_table(con)
 
     # Scan AST for seed operands, then resolve each to (system, code).
+    from .code_refs import resolve_code_ref_for_library
+
     seed_nodes = _scan_for_subsumption_seeds(library)
     resolved: List[Tuple[str, str]] = []
     seen_keys: set = set()
@@ -382,7 +394,7 @@ def build_closure_table(
             sys_url = entry.get("codesystem") or entry.get("system") or ""
             if not sys_url:
                 continue
-            normalized = SystemResolver.normalize(sys_url) or sys_url
+            normalized = _normalize_system(sys_url)
             key = (normalized, entry["code"])
             if key in seen_keys:
                 continue

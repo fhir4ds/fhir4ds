@@ -119,6 +119,35 @@ LEGS = [
 ]
 
 
+def test_native_valueset_chunk_constants_and_varying_urls():
+    other_url = "http://example.org/ValueSet/OtherChunkTest"
+    with _no_python_con() as con:
+        con.execute("SELECT cql_valueset_cache_add(?, 'http://loinc.org', 'different')", [other_url])
+        # Mix long JSON, inline strings, nulls, and invalid JSON across chunks.
+        query = """
+            WITH inputs AS (
+                SELECT i, CASE i % 4
+                    WHEN 0 THEN '{"padding":"' || repeat('a', 3500) || '",' || substr(?, 2)
+                    WHEN 1 THEN '{}'
+                    WHEN 2 THEN NULL
+                    ELSE 'invalid JSON'
+                END AS resource
+                FROM range(4100) AS t(i)
+            )
+            SELECT in_valueset(resource, 'code', ?),
+                   cql_equivalent_in_valueset(resource, 'code', ?),
+                   in_valueset(resource, CASE WHEN i % 8 = 4 THEN 'missing' ELSE 'code' END,
+                       CASE WHEN i % 8 < 4 THEN ? ELSE ? END),
+                   in_valueset(resource, 'code', NULL::VARCHAR)
+            FROM inputs ORDER BY i
+        """
+        rows = con.execute(query, [_RESOURCE, VS_URL, VS_URL, VS_URL, other_url]).fetchall()
+    for i, row in enumerate(rows):
+        expected = (True, False, None, False)[i % 4]
+        expected_varying = False if i % 8 == 4 else expected
+        assert row == (expected, expected, expected_varying, None)
+
+
 # (resource, path, expected)
 DIRECT_CASES = [
     (_RESOURCE, "code", True),            # LOINC code in valueset

@@ -36,6 +36,18 @@
       "abi": "2.0.0",
       "suffix": ".duckdb2_extension",
       "source_pin": null
+    },
+    {
+      "extension": "cql",
+      "abi": "2.0.1",
+      "suffix": ".duckdb201_extension",
+      "source_pin": null
+    },
+    {
+      "extension": "fhirpath",
+      "abi": "2.0.1",
+      "suffix": ".duckdb201_extension",
+      "source_pin": null
     }
   ]
 }

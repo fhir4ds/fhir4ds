@@ -409,8 +409,18 @@ return NullOpt<BoundValue>();
 if (yyjson_is_str(val)) {
 return BoundValue::from_interval_bound_string(yyjson_get_str(val));
 }
-if (yyjson_is_int(val) || yyjson_is_sint(val)) {
-return BoundValue::from_number(static_cast<double>(yyjson_get_sint(val)), true);
+if (yyjson_is_int(val)) {
+	// Preserve the integral JSON value. Going through binary64 loses the
+	// low bits of a Long and can round its upper limit out of int64 range.
+	if (yyjson_is_uint(val) && yyjson_get_uint(val) > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+		return NullOpt<BoundValue>();
+	}
+	BoundValue bound;
+	bound.type = BoundType::Integer;
+	const int64_t value = yyjson_get_sint(val);
+	bound.int_val = Optional<int64_t>(value);
+	bound.raw_str = std::to_string(value);
+	return Optional<BoundValue>(bound);
 }
 if (yyjson_is_real(val)) {
 return BoundValue::from_number(yyjson_get_real(val), false);
@@ -499,6 +509,22 @@ static DateTimeValue strip_utc_designator(const BoundValue &bound, const DateTim
 	return stripped;
 }
 
+int compare_interval_points(const BoundValue &left, const BoundValue &right) {
+	if (left.type == BoundType::DateTime && right.type == BoundType::DateTime && left.dt_val && right.dt_val) {
+		const auto &a = *left.dt_val;
+		const auto &b = *right.dt_val;
+		if (a.has_time != b.has_time) {
+			return a.compare_at_precision(b, DateTimeValue::Precision::Day);
+		}
+		if (a.has_tz && b.has_tz) {
+			const auto a_ms = a.to_epoch_millis() - static_cast<int64_t>(a.tz_offset_minutes) * 60000;
+			const auto b_ms = b.to_epoch_millis() - static_cast<int64_t>(b.tz_offset_minutes) * 60000;
+			return a_ms < b_ms ? -1 : a_ms > b_ms ? 1 : 0;
+		}
+	}
+	return left.compare(right);
+}
+
 Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &right) {
 	if ((left.type == BoundType::DateTime || left.type == BoundType::Time) &&
 	    left.type == right.type && left.dt_val && right.dt_val) {
@@ -508,10 +534,7 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 		const int right_rank = interval_precision_rank(right_value.precision);
 
 		if (left_rank == right_rank) {
-			// Same precision: compare the authored components. Timezone offsets
-			// are NOT normalized here — the Python authority only normalizes on
-			// the mixed-precision path (see below), and matching it exactly is
-			// what keeps both engines in step.
+			// Same precision: compare the authored components.
 			return Optional<int>(
 			    left_value.compare_at_precision(right_value, left_value.precision));
 		}
@@ -745,17 +768,28 @@ static Optional<BoundValue> successor_bound(const BoundValue &value) {
 		if (!value.dec_val) {
 			return NullOpt<BoundValue>();
 		}
-		result.dec_val = Optional<double>(*value.dec_val + 1e-8);
-		result.raw_str = format_decimal_value(*result.dec_val);
+		{
+			double stepped = *value.dec_val + 1e-8;
+			result.raw_str = format_decimal_value(stepped);
+			// QA-D03-002 (v0.0.30): re-anchor to exact scale-8 double so
+			// `1.0 + 1e-8` and `1.00000002 - 1e-8` compare equal as a unit interval.
+			result.dec_val = Optional<double>(std::fabs(*value.dec_val) <= 9.0e7
+			                                      ? std::strtod(result.raw_str.c_str(), nullptr)
+			                                      : stepped);
+		}
 		return Optional<BoundValue>(result);
 	case BoundType::Quantity:
 		if (!value.qty_numeric) {
 			return NullOpt<BoundValue>();
 		}
-		result.qty_numeric = Optional<double>(*value.qty_numeric + 1e-8);
 		{
+			double stepped = *value.qty_numeric + 1e-8;
+			std::string formatted = format_decimal_value(stepped);
+			result.qty_numeric = Optional<double>(std::fabs(*value.qty_numeric) <= 9.0e7
+			                                          ? std::strtod(formatted.c_str(), nullptr)
+			                                          : stepped);
 			std::ostringstream oss;
-			oss << "{\"value\":" << format_decimal_value(*result.qty_numeric) << ",\"unit\":\""
+			oss << "{\"value\":" << formatted << ",\"unit\":\""
 			    << escapeJsonString(value.qty_unit) << "\"}";
 			result.raw_str = oss.str();
 		}
@@ -791,17 +825,26 @@ static Optional<BoundValue> predecessor_bound(const BoundValue &value) {
 		if (!value.dec_val) {
 			return NullOpt<BoundValue>();
 		}
-		result.dec_val = Optional<double>(*value.dec_val - 1e-8);
-		result.raw_str = format_decimal_value(*result.dec_val);
+		{
+			double stepped = *value.dec_val - 1e-8;
+			result.raw_str = format_decimal_value(stepped);
+			result.dec_val = Optional<double>(std::fabs(*value.dec_val) <= 9.0e7
+			                                      ? std::strtod(result.raw_str.c_str(), nullptr)
+			                                      : stepped);
+		}
 		return Optional<BoundValue>(result);
 	case BoundType::Quantity:
 		if (!value.qty_numeric) {
 			return NullOpt<BoundValue>();
 		}
-		result.qty_numeric = Optional<double>(*value.qty_numeric - 1e-8);
 		{
+			double stepped = *value.qty_numeric - 1e-8;
+			std::string formatted = format_decimal_value(stepped);
+			result.qty_numeric = Optional<double>(std::fabs(*value.qty_numeric) <= 9.0e7
+			                                          ? std::strtod(formatted.c_str(), nullptr)
+			                                          : stepped);
 			std::ostringstream oss;
-			oss << "{\"value\":" << format_decimal_value(*result.qty_numeric) << ",\"unit\":\""
+			oss << "{\"value\":" << formatted << ",\"unit\":\""
 			    << escapeJsonString(value.qty_unit) << "\"}";
 			result.raw_str = oss.str();
 		}
@@ -835,6 +878,22 @@ static Optional<BoundValue> effective_end_bound(const Interval &iv) {
 		return NullOpt<BoundValue>();
 	}
 	return iv.high_closed ? iv.high : predecessor_bound(*iv.high);
+}
+
+static Optional<BoundValue> desktop_effective_bound(const Optional<BoundValue> &bound, bool closed, bool lower) {
+	if (!bound || closed) {
+		return bound;
+	}
+	// On the desktop Start/End and containment surfaces, a partial Date is
+	// padded to its first day before the predecessor or successor is applied.
+	// The precision-qualified timing operators step at their own precision.
+	if (bound->type == BoundType::DateTime && bound->dt_val && !bound->dt_val->has_time &&
+	    bound->dt_val->precision < DateTimeValue::Precision::Day) {
+		auto date = *bound;
+		date.dt_val->precision = DateTimeValue::Precision::Day;
+		return lower ? successor_bound(date) : predecessor_bound(date);
+	}
+	return lower ? successor_bound(*bound) : predecessor_bound(*bound);
 }
 
 // Point-type extremum text tables shared by the own-bound and peer-aware
@@ -1138,6 +1197,48 @@ return false; // point >= high
 return true;
 }
 
+Optional<bool> Interval::contains_point_nullable(const BoundValue &point) const {
+	const auto start = desktop_effective_bound(low, low_closed, true);
+	const auto end = desktop_effective_bound(high, high_closed, false);
+	const int from_start = start ? compare_interval_points(*start, point) : 0;
+	const int to_end = end ? compare_interval_points(point, *end) : 0;
+	if (from_start == -2 || to_end == -2) {
+		return NullOpt<bool>();
+	}
+	if ((low && !start) || (high && !end) || from_start > 0 || to_end > 0) {
+		return Optional<bool>(false);
+	}
+	if ((!low && !low_closed) || (!high && !high_closed)) {
+		return NullOpt<bool>();
+	}
+	return Optional<bool>(true);
+}
+
+Optional<bool> Interval::includes_nullable(const Interval &other) const {
+	if ((!low && !low_closed) || (!high && !high_closed) ||
+	    (!other.low && !other.low_closed) || (!other.high && !other.high_closed)) {
+		return NullOpt<bool>();
+	}
+	const auto start = desktop_effective_bound(low, low_closed, true);
+	const auto end = desktop_effective_bound(high, high_closed, false);
+	const auto other_start = desktop_effective_bound(other.low, other.low_closed, true);
+	const auto other_end = desktop_effective_bound(other.high, other.high_closed, false);
+	auto compare = [](const Optional<BoundValue> &a, const Optional<BoundValue> &b, bool authored_closed,
+	                  bool lower) {
+		if (!a || !b) {
+			return Optional<int>(a ? 1 : b ? -1 : 0);
+		}
+		if (authored_closed) {
+			return lower ? compare_bounds_nullable(*a, *b) : compare_bounds_nullable(*b, *a);
+		}
+		const int cmp = lower ? compare_interval_points(*a, *b) : compare_interval_points(*b, *a);
+		return cmp == -2 ? NullOpt<int>() : Optional<int>(cmp);
+	};
+	const auto starts = compare(start, other_start, low_closed && other.low_closed, true);
+	const auto ends = compare(end, other_end, high_closed && other.high_closed, false);
+	return starts && ends ? Optional<bool>(*starts <= 0 && *ends <= 0) : NullOpt<bool>();
+}
+
 bool Interval::contains_interval(const Interval &other) const {
 auto this_start = effective_start_bound(*this);
 auto this_end = effective_end_bound(*this);
@@ -1161,16 +1262,26 @@ return !effective_interval_empty(other);
 }
 
 bool Interval::properly_contains_point(const BoundValue &point) const {
-if (!contains_point(point)) {
-return false;
-}
-if (low && low->compare(point) == 0) {
-return false;
-}
-if (high && high->compare(point) == 0) {
-return false;
-}
-return true;
+	// FHIR4-135: CQL 1.5.3 Appendix B §Properly Includes (Interval<T>, T) is
+	// "the interval contains the point, and the interval is not a unit interval
+	// [point, point]" - containment alone decides the boundary brackets (closed
+	// inclusive, open exclusive), which `contains_point` already implements.
+	// The previous form additionally REJECTED a point equal to either bound,
+	// which was pinned to the pre-#159 fixtures TimeProperContainsFalse /
+	// TimeProperInFalse; upstream merged #159 and flipped them to true.
+	// Mirrors fhir4ds/cql/duckdb/udf/interval.py::intervalProperlyContains.
+	if (!contains_point(point)) {
+		return false;
+	}
+	// QA-D03-002 (v0.0.30): compare effective Start/End (after open-bound
+	// successor/predecessor normalization), not raw low/high, so open-bound
+	// unit intervals like `(4, 6)` or `(4, 5]` reject proper inclusion of 5.
+	auto eff_start = effective_start_bound(*this);
+	auto eff_end = effective_end_bound(*this);
+	if (eff_start && eff_end && eff_start->compare(*eff_end) == 0) {
+		return false; // the unit interval [point, point]
+	}
+	return true;
 }
 
 bool Interval::properly_contains_interval(const Interval &other) const {
@@ -1292,12 +1403,14 @@ return other.meets_before(*this);
 }
 
 Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &point) const {
+	// FHIR4-135: contains (with the authored bracket) && not the unit interval.
+	// Same rule as properly_contains_point above; see the Python authority.
 	if (low) {
 		auto cmp = compare_bounds_nullable(*low, point);
 		if (!cmp) {
 			return NullOpt<bool>();
 		}
-		if (*cmp >= 0) {
+		if (low_closed ? (*cmp > 0) : (*cmp >= 0)) {
 			return Optional<bool>(false);
 		}
 	}
@@ -1306,8 +1419,20 @@ Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &poin
 		if (!cmp) {
 			return NullOpt<bool>();
 		}
-		if (*cmp >= 0) {
+		if (high_closed ? (*cmp > 0) : (*cmp >= 0)) {
 			return Optional<bool>(false);
+		}
+	}
+	// QA-D03-002 (v0.0.30): compare effective Start/End (after open-bound
+	// successor/predecessor normalization), not raw low/high, so open-bound
+	// unit intervals like `(4, 6)`, `(4, 5]`, `[5, 6)`, `(@2024-01-01,
+	// @2024-01-03)`, `(1.0, 1.00000002)` return false matching desktop.
+	auto eff_start = effective_start_bound(*this);
+	auto eff_end = effective_end_bound(*this);
+	if (eff_start && eff_end) {
+		auto span = compare_bounds_nullable(*eff_start, *eff_end);
+		if (span && *span == 0) {
+			return Optional<bool>(false); // the unit interval [point, point]
 		}
 	}
 	return Optional<bool>(true);
@@ -1595,14 +1720,41 @@ break;
 return NullOpt<std::string>();
 }
 
+static std::string accessor_bound_text(const Optional<BoundValue> &bound, bool closed) {
+	if (!bound) {
+		return "";
+	}
+	if (!closed && bound->type == BoundType::DateTime && bound->dt_val && bound->dt_val->has_time) {
+		// An open DateTime boundary is a computed value. The desktop
+		// accessor emits a full ISO timestamp, with six fractional digits
+		// if the computed millisecond is nonzero.
+		auto dt = *bound->dt_val;
+		dt.precision = dt.millisecond ? DateTimeValue::Precision::Millisecond : DateTimeValue::Precision::Second;
+		auto text = dt.to_string();
+		if (dt.millisecond && text.size() >= 23 && text[19] == '.') {
+			text.insert(23, "000");
+		}
+		if (dt.has_tz && dt.tz_offset_minutes == 0) {
+			text.replace(text.size() - 1, 1, "+00:00");
+		}
+		return text;
+	}
+	return bound->to_string();
+}
+
 std::string Interval::start_string() const {
-auto start = effective_start_bound(*this);
-return start ? start->to_string() : "";
+	auto start = effective_start_bound(*this);
+	return start ? start->to_string() : "";
 }
 
 std::string Interval::end_string() const {
-auto end = effective_end_bound(*this);
-return end ? end->to_string() : "";
+	auto end = effective_end_bound(*this);
+	return end ? end->to_string() : "";
+}
+
+std::string Interval::accessor_string(bool want_start) const {
+	return want_start ? accessor_bound_text(desktop_effective_bound(low, low_closed, true), low_closed)
+	                  : accessor_bound_text(desktop_effective_bound(high, high_closed, false), high_closed);
 }
 
 static void append_bound_json(std::ostringstream &oss, const char *key, const Optional<BoundValue> &bound) {

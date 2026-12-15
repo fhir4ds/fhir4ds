@@ -1,0 +1,86 @@
+{
+  "name": "ips_allergy_view",
+  "status": "active",
+  "description": "AllergyIntolerance entries: substance, clinical status, criticality and the recorded reactions.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'AllergyIntolerance')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "code",
+              "path": "resource.code.coding.code.first()"
+            },
+            {
+              "name": "code_system",
+              "path": "resource.code.coding.system.first()"
+            },
+            {
+              "name": "code_display",
+              "path": "resource.code.coding.display.first()"
+            },
+            {
+              "name": "code_text",
+              "path": "resource.code.text"
+            },
+            {
+              "name": "clinical_status",
+              "path": "resource.clinicalStatus.coding.code.first()"
+            },
+            {
+              "name": "verification_status",
+              "path": "resource.verificationStatus.coding.code.first()"
+            },
+            {
+              "name": "type",
+              "path": "resource.type"
+            },
+            {
+              "name": "criticality",
+              "path": "resource.criticality"
+            },
+            {
+              "name": "category",
+              "path": "resource.category",
+              "collection": true
+            },
+            {
+              "name": "onset_date",
+              "path": "resource.onset.ofType(dateTime)"
+            },
+            {
+              "name": "reaction_manifestation",
+              "path": "resource.reaction.manifestation.coding.code",
+              "collection": true
+            },
+            {
+              "name": "reaction_severity",
+              "path": "resource.reaction.severity",
+              "collection": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

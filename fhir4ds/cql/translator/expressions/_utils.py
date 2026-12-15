@@ -309,6 +309,144 @@ def _navigation_selector_collection(source):
     return None
 
 
+def resolve_definition_ref_name(node: Any, context: Any) -> Optional[str]:
+    """Return the canonical definition name referenced by *node*, or ``None``.
+
+    Handles all three CQL AST spellings of a definition reference:
+    - ``Identifier(name)`` -> ``name`` (when not shadowed by a query alias or ``let``)
+    - ``QualifiedIdentifier(parts)`` -> ``".".join(parts)``
+    - ``Property(source=Identifier(alias), path=name)`` when ``alias`` is an
+      included library in ``context.includes`` -> ``f"{alias}.{name}"``
+
+    Never falls back to stripping a library prefix (which could collide with a
+    same-named local definition).
+    """
+    from ...parser.ast_nodes import Identifier, Property, QualifiedIdentifier
+
+    if isinstance(node, Identifier):
+        if context is not None:
+            if context.is_alias(node.name):
+                return None
+            if node.name in getattr(context, "let_variables", {}):
+                return None
+        return node.name
+    if isinstance(node, QualifiedIdentifier) and node.parts:
+        return ".".join(node.parts)
+    if (
+        isinstance(node, Property)
+        and isinstance(node.source, Identifier)
+        and node.path
+        and context is not None
+        and node.source.name in getattr(context, "includes", {})
+    ):
+        return f"{node.source.name}.{node.path}"
+    return None
+
+
+def is_value_shaped_scalar_ref(context: Any, name: str) -> bool:
+    """True when *name* names a define that holds ONE non-Boolean value (forward ref).
+
+    Same traversal as :func:`is_value_shaped_boolean_ref` without the Boolean
+    requirement, for consumers that must hand such a define's value through
+    uncast (a Boolean test on a String / Integer define answers FALSE).
+    """
+    return not is_value_shaped_boolean_ref(context, name) and _is_value_shaped_ref(
+        context, name, set(), require_boolean=False
+    )
+
+
+def is_value_shaped_boolean_ref(
+    context: Any,
+    name: str,
+    _visited: Optional[set] = None,
+) -> bool:
+    """True when forward-referenced definition *name* will be a value-bearing Boolean CTE.
+
+    Inspects ``context._definition_cql_asts`` (populated for all library
+    definitions before Phase 1 translates any body), following direct alias
+    chains (``Identifier``, ``QualifiedIdentifier``, included-library ``Property``).
+    Returns True only when the resolved AST is a value-shaped Boolean
+    (single-element Boolean selector, single-valued FHIR ``boolean`` leaf, or
+    ``as Boolean`` cast of one), never for non-Boolean scalar defines such as
+    ``First({'hello'})`` or ``First({0})``.
+    """
+    return _is_value_shaped_ref(context, name, set() if _visited is None else _visited, True)
+
+
+def _is_value_shaped_ref(
+    context: Any, name: str, _visited: set, require_boolean: bool
+) -> bool:
+    if context is None or not name:
+        return False
+    if name in _visited:
+        return False
+    _visited.add(name)
+
+    meta = context.get_definition_meta(name)
+    if meta is not None:
+        if meta.has_resource or getattr(meta, "stores_list_value", False):
+            return False
+        if meta.is_row_presence_boolean or meta.shape not in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN):
+            return False
+        if str(meta.cql_type) in ("", "Any"):
+            return False
+        return bool(meta.projects_value and meta.cql_type == "Boolean") or not require_boolean
+
+    cql_asts = getattr(context, "_definition_cql_asts", None) or {}
+    cql_ast = cql_asts.get(name)
+    if cql_ast is None:
+        return False
+
+    # Follow direct alias chains (`define FwdAlias: SingOverlaps`, `H.SingOverlaps`).
+    target_ref = resolve_definition_ref_name(cql_ast, context)
+    if target_ref is not None and target_ref != name:
+        return _is_value_shaped_ref(context, target_ref, _visited, require_boolean)
+
+    from ...parser.ast_nodes import Property as _CQLProperty
+    from ...translator.context import RowShape
+    from ..argument_types import argument_type
+    from ..overload import NamedType
+    from ..type_map import infer_cql_type_compat
+
+    # Single-valued FHIR boolean leaf (`Patient.active`, `First([Patient]).active`).
+    if isinstance(cql_ast, _CQLProperty):
+        arg_t = argument_type(context, cql_ast)
+        if isinstance(arg_t, NamedType) and arg_t.namespace == "FHIR":
+            if not require_boolean and arg_t.name[0].islower() and "/" not in arg_t.name:
+                return True  # any single-valued primitive leaf
+            if arg_t.name == "boolean":
+                return True
+        if _navigation_source_is_single_element(cql_ast.source):
+            schema = getattr(context, "fhir_schema", None)
+            src_col = _navigation_selector_collection(cql_ast.source)
+            if schema is not None and src_col is not None:
+                listed = str(infer_cql_type_compat(context, src_col))
+                if listed.startswith("List<") and listed.endswith(">"):
+                    elem = listed[len("List<") : -1].split(".")[-1]
+                    stepped = schema.get_element_type(elem, cql_ast.path)
+                    if stepped is not None and str(stepped).split(".")[-1] == "boolean":
+                        return True
+        return False
+
+    # Single-element selector (`singleton from`, `First`, `Last`, `X[i]`, `.first()`).
+    if _navigation_source_is_single_element(cql_ast):
+        inferred = str(infer_cql_type_compat(context, cql_ast))
+        if not require_boolean:
+            return True
+        if inferred == "Boolean":
+            return True
+        src_col = _navigation_selector_collection(cql_ast)
+        if src_col is not None:
+            listed = str(infer_cql_type_compat(context, src_col))
+            if listed.startswith("List<") and listed.endswith(">"):
+                elem = listed[len("List<") : -1].split(".")[-1]
+                if elem in ("Boolean", "boolean"):
+                    return True
+        return False
+
+    return False
+
+
 def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
     """Is the navigation TAIL after a single-element SELECTOR multi-valued (FHIR4-111)?
 
@@ -331,7 +469,10 @@ def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
       the registry does not load, which is what answers ``given`` / ``family`` /
       ``Extension.url``.
     """
+    from ...parser.ast_nodes import BinaryExpression as _TailBinary
+    from ...parser.ast_nodes import FunctionRef as _TailFunctionRef
     from ...parser.ast_nodes import Identifier as _TailIdentifier
+    from ...parser.ast_nodes import MethodInvocation as _TailMethodInvocation
     from ...parser.ast_nodes import Property as _TailProperty
     from ...parser.ast_nodes import Query as _TailQuery
     from ...parser.ast_nodes import QuerySource as _TailQuerySource
@@ -359,32 +500,103 @@ def _navigation_tail_is_multi_valued(context, prop, infer_cql_type=None):
     #     the define's honest `List<Any>` metadata);
     #   * a FILTERED NAVIGATION (`Patient.extension.where(url = '…')`) -> the source chain
     #     of the query (`…where(…).first().url` is `Extension.url`, a 0..1 element).
-    chain_source = collection
     definitions = getattr(context, "expression_definitions", None) or {}
-    for _ in range(5):
-        if isinstance(chain_source, _TailIdentifier):
-            body = definitions.get(chain_source.name)
-            if body is None or body is chain_source:
-                break
-            chain_source = body
-            continue
-        if isinstance(chain_source, _TailRetrieve):
-            # A resource DEFINE (`define Rows: [Condition]`): the elements are resources.
-            retrieve_type = getattr(chain_source, "type", None)
-            if retrieve_type:
-                owner_types.append(str(retrieve_type))
-            break
-        if isinstance(chain_source, _TailQuery):
-            sources = getattr(chain_source, "source", None)
-            if isinstance(sources, list):
-                sources = sources[0] if len(sources) == 1 else None
-            chain_source = (
-                getattr(sources, "expression", None)
-                if isinstance(sources, _TailQuerySource)
-                else None
-            )
-            continue
-        break
+
+    def _walk(node: Any, budget: int) -> Any:
+        """Follow a define reference / a non-projecting single-source query to what NAMES
+        the element.
+
+        Returns the node the walk stopped at (including when the budget runs out), or
+        ``None`` when a query has multiple sources or changes element shape (an
+        ``aggregate`` or a ``return`` clause projecting anything other than the bare
+        source alias).
+        """
+        while budget > 0 and node is not None:
+            budget -= 1
+            if isinstance(node, _TailIdentifier):
+                body = definitions.get(node.name)
+                if body is None or body is node:
+                    return node
+                node = body
+                continue
+            if isinstance(node, _TailMethodInvocation) and isinstance(node.source, _TailIdentifier):
+                includes = getattr(context, "includes", None) or {}
+                lib_info = includes.get(node.source.name)
+                if (
+                    lib_info is not None
+                    and not identifier_binds_a_query_alias(context, node.source)
+                    and not names_library_definition(context, node.source.name)
+                ):
+                    lib_func = (getattr(lib_info, "functions", None) or {}).get(node.method)
+                    fn_body = getattr(lib_func, "expression", None) if lib_func is not None else None
+                    if fn_body is not None and fn_body is not node:
+                        node = fn_body
+                        continue
+            if isinstance(node, _TailFunctionRef) and "." not in (node.name or ""):
+                get_fn = getattr(context, "get_function", None)
+                fn_info = get_fn(node.name) if callable(get_fn) else None
+                fn_body = getattr(fn_info, "expression", None) if fn_info is not None else None
+                if fn_body is not None and fn_body is not node:
+                    node = fn_body
+                    continue
+            if isinstance(node, _TailQuery):
+                if getattr(node, "aggregate", None) is not None:
+                    return None
+                sources = getattr(node, "source", None)
+                if isinstance(sources, list):
+                    sources = sources[0] if len(sources) == 1 else None
+                if not isinstance(sources, _TailQuerySource):
+                    return None
+                ret = getattr(node, "return_clause", None)
+                if ret is not None:
+                    ret_expr = getattr(ret, "expression", None)
+                    source_alias = getattr(sources, "alias", None)
+                    if not (
+                        isinstance(ret_expr, _TailIdentifier)
+                        and source_alias
+                        and ret_expr.name == source_alias
+                    ):
+                        return None
+                node = getattr(sources, "expression", None)
+                continue
+            return node
+        return node
+
+    def _set_operation_owner_type(node: Any, depth: int) -> Optional[str]:
+        """Resource type named by a set operation when every leaf names the SAME type."""
+        walked = _walk(node, 5)
+        if isinstance(walked, _TailRetrieve):
+            retrieve_type = getattr(walked, "type", None)
+            return str(retrieve_type) if retrieve_type else None
+        if (
+            depth > 0
+            and isinstance(walked, _TailBinary)
+            and str(getattr(walked, "operator", "") or "").lower()
+            in _SET_OPERATOR_SPELLINGS
+        ):
+            left_owner = _set_operation_owner_type(getattr(walked, "left", None), depth - 1)
+            right_owner = _set_operation_owner_type(getattr(walked, "right", None), depth - 1)
+            if left_owner is not None and left_owner == right_owner:
+                return left_owner
+        return None
+
+    chain_source = _walk(collection, 5)
+    if isinstance(chain_source, _TailRetrieve):
+        # A resource DEFINE (`define Rows: [Condition]`): the elements are resources.
+        retrieve_type = getattr(chain_source, "type", None)
+        if retrieve_type:
+            owner_types.append(str(retrieve_type))
+    elif isinstance(chain_source, _TailBinary) and str(
+        getattr(chain_source, "operator", "") or ""
+    ).lower() in _SET_OPERATOR_SPELLINGS:
+        # A define that is a SET OPERATION (`define U: "A" union "B"`, or nested
+        # `"A" union "B" union "C"`) names the same elements as its operands. Each
+        # operand is walked recursively, and this answers only when every leaf AGREES on
+        # one element type: a union of different types or of projected queries keeps
+        # "unknown", exactly as before this branch existed.
+        set_owner = _set_operation_owner_type(chain_source, 5)
+        if set_owner and set_owner not in owner_types:
+            owner_types.append(set_owner)
     root_name, segments = _chain_parts(chain_source)
     root = None if root_name is None else _TailIdentifier(name=root_name)
     if isinstance(root, _TailIdentifier) and segments and schema is not None:
@@ -460,59 +672,158 @@ def _promote_fhirpath_text_list(node):
 _SET_OPERATOR_SPELLINGS = frozenset({"union", "|", "intersect", "except"})
 
 
-def _is_list_valued_operand(operand: Any, definition_meta: Any, _depth: int = 0) -> bool:
-    """True when ``operand`` of a set operation is an element LIST in CQL.
+def _unwrap_non_strict_list_cast(node: Any) -> Any:
+    """Unwrap non-strict ``X as List<T>`` casts (PR63-REV-007 / WP-59)."""
+    from ...parser.ast_nodes import (
+        BinaryExpression as _BinOp,
+        ListTypeSpecifier as _ListTypeSpec,
+    )
 
-    A list literal, ``null``, a nested element-list set operation, or a reference to a
-    definition that stores a list value and holds no resource (``DefinitionMeta``).
+    seen: set[int] = set()
+    while (
+        isinstance(node, _BinOp)
+        and id(node) not in seen
+        and str(getattr(node, "operator", "")).lower() == "as"
+        and not getattr(node, "strict", False)
+        and isinstance(getattr(node, "right", None), _ListTypeSpec)
+    ):
+        seen.add(id(node))
+        node = node.left
+    return node
+
+
+def is_included_library_property(prop: Any, context: Any) -> bool:
+    """True when ``prop`` is ``IncludeAlias."DefineName"`` — and NOT a
+    navigation off a same-named query alias or local library definition
+    (PR63-REV-006 / WP-59)."""
+    from ...parser.ast_nodes import Identifier as _Ident, Property as _Prop
+
+    if context is None or not isinstance(prop, _Prop) or not isinstance(prop.source, _Ident):
+        return False
+    includes = getattr(context, "includes", None) or {}
+    name = prop.source.name
+    if name not in includes:
+        return False
+    if identifier_binds_a_query_alias(context, prop.source):
+        return False
+    if names_library_definition(context, name):
+        return False
+    return True
+
+
+def _definition_stores_list_elements(meta: Any) -> bool:
+    """True when a DefinitionMeta stores an element list (not CTE rows)."""
+    return bool(
+        meta is not None
+        and getattr(meta, "stores_list_value", False)
+        and not getattr(meta, "has_resource", False)
+    )
+
+
+def source_iterates_resource_rows(
+    source_ast: Any,
+    context: Any = None,
+    *,
+    definition_meta: Any = None,
+) -> bool:
+    """Single source-kind rule (PR63-REV-004 / WP-59): whether a query source
+    iterates table ROWS (``True``) or JSON/scalar ELEMENTS (``False``).
+
+    True for a retrieve, for a define reference that holds rows (resource rows
+    or multi-row/scalar value CTEs such as CMS137 date defines), for an included
+    library's row-shaped define reference (CMS108 ``VTE."Encounter..."``), and
+    for any set operation with at least one row-shaped operand
+    (``[Observation] union [Observation]`` or mixed ``"A" union [Observation]``).
+
+    False for a list literal, ``null``, a list-typed parameter, a FHIR property
+    navigation (``Patient.name``), a define (local or included) whose
+    ``DefinitionMeta`` stores a list value without a resource column
+    (``define "A": distinct [Observation]``, ``Helper."Names"``), and any set
+    operation whose every operand is such an element source. Non-strict
+    ``as List<T>`` casts unwrap to their underlying source (PR63-REV-007).
+    Anything unrecognised counts conservatively as rows.
     """
     from ...parser.ast_nodes import (
         BinaryExpression as _BinOp,
         Identifier as _Identifier,
         ListExpression as _ListExpr,
         Literal as _Literal,
+        Property as _Property,
+        QuerySource as _QuerySource,
+        Retrieve as _Retrieve,
     )
 
-    if isinstance(operand, _ListExpr):
+    if definition_meta is None and context is not None:
+        definition_meta = getattr(context, "definition_meta", None)
+    meta_map = definition_meta or {}
+
+    stack = [source_ast]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if isinstance(node, _QuerySource):
+            node = node.expression
+        node = _unwrap_non_strict_list_cast(node)
+        if node is None:
+            return True
+        node_id = id(node)
+        if node_id in seen:
+            continue
+        seen.add(node_id)
+
+        if isinstance(node, _Retrieve):
+            return True
+        if isinstance(node, _ListExpr):
+            continue
+        if isinstance(node, _Literal) and node.value is None:
+            continue
+        if isinstance(node, _Identifier):
+            is_list_param = getattr(context, "is_list_typed_parameter", None)
+            if callable(is_list_param) and is_list_param(node.name):
+                continue
+            if _definition_stores_list_elements(meta_map.get(node.name)):
+                continue
+            return True
+        if isinstance(node, _Property):
+            if is_included_library_property(node, context):
+                prefixed = f"{node.source.name}.{node.path}"
+                if _definition_stores_list_elements(meta_map.get(prefixed)):
+                    continue
+                return True
+            continue
+        if isinstance(node, _BinOp):
+            if str(getattr(node, "operator", "")).lower() in _SET_OPERATOR_SPELLINGS:
+                stack.append(node.right)
+                stack.append(node.left)
+                continue
+            return True
         return True
-    if isinstance(operand, _Literal) and operand.value is None:
-        return True
-    if isinstance(operand, _BinOp) and _depth < 8:
-        if str(getattr(operand, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
-            return False
-        return all(
-            _is_list_valued_operand(side, definition_meta, _depth + 1)
-            for side in (getattr(operand, "left", None), getattr(operand, "right", None))
-        )
-    if isinstance(operand, _Identifier):
-        meta = (definition_meta or {}).get(operand.name)
-        return bool(
-            meta is not None
-            and getattr(meta, "stores_list_value", False)
-            and not getattr(meta, "has_resource", False)
-        )
     return False
 
 
-def is_element_list_set_operation(source_ast: Any, definition_meta: Any = None) -> bool:
+def is_element_list_set_operation(
+    source_ast: Any,
+    definition_meta: Any = None,
+    *,
+    context: Any = None,
+) -> bool:
     """True when a set operation iterates ELEMENTS because every operand is a list VALUE
-    (``{1, 2} union {2, 3}``, ``"Givens" union "Prefixes"``).
+    (``{1, 2} union {2, 3}``, ``"Givens" union "Prefixes"``,
+    ``Patient.name union Patient.name``).
 
-    The one source-kind rule for this shape (WP-42 / WP-45): the query lowering's source hook,
-    the alias resolution and the union lowering all ask this, instead of each recognising a
-    different SQL spelling of the same list. A set operation over RETRIEVES or resource
-    defines is a row-level operation and answers False here. ``definition_meta`` is the
-    translator's ``{name: DefinitionMeta}`` mapping (None when no definition is referenced).
+    The single source-kind rule (WP-42 / WP-45 / PR63-REV-004 / WP-59): delegates
+    directly to :func:`source_iterates_resource_rows` so the query source hook,
+    alias resolution, property navigation, and union lowering all agree.
     """
     from ...parser.ast_nodes import BinaryExpression as _BinOp
 
-    if not isinstance(source_ast, _BinOp):
+    unwrapped = _unwrap_non_strict_list_cast(source_ast)
+    if not isinstance(unwrapped, _BinOp):
         return False
-    if str(getattr(source_ast, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
+    if str(getattr(unwrapped, "operator", "")).lower() not in _SET_OPERATOR_SPELLINGS:
         return False
-    return all(
-        _is_list_valued_operand(side, definition_meta)
-        for side in (getattr(source_ast, "left", None), getattr(source_ast, "right", None))
+    return not source_iterates_resource_rows(
+        unwrapped, context, definition_meta=definition_meta
     )
 
 
@@ -566,9 +877,10 @@ def alias_is_bound_to_elements(context: Any, name: str) -> bool:
 
     if not name or not getattr(context, "is_alias", lambda _n: False)(name):
         return False
-    source_ast = (getattr(context, "_alias_source_asts", None) or {}).get(name)
+    get_src_ast = getattr(context, "get_alias_source_ast", None)
+    source_ast = get_src_ast(name) if callable(get_src_ast) else None
     if isinstance(source_ast, _ListExpr) or is_element_list_set_operation(
-        source_ast, getattr(context, "definition_meta", None)
+        source_ast, getattr(context, "definition_meta", None), context=context
     ):
         return True
     symbol = context.lookup_symbol(name)
@@ -644,6 +956,11 @@ def _is_list_returning_sql(node) -> bool:
                          # value or alias consumers nest the whole list
                          # (d3-EXPLORER QA-D3E-002: Length(HeadAlias) was 1).
                          "Head", "TailN", "Slice",
+                         # FHIR4-135: ToChars(String) is a VARCHAR[] macro
+                         # (characters in order, duplicates kept), so list
+                         # consumers (Count/First/Last/indexer) must see a LIST =
+                         # not a row aggregate over the whole value.
+                         "ToChars",
                          "CQLListDistinctEq", "CQLListExceptEq",
                          "CQLListIntersectEq", "jsonConcat",
                          "cqlChildren", "cqlDescendants", "ExpandValueSet",
@@ -1113,7 +1430,10 @@ def _contains_sql_subquery(node) -> bool:
     if isinstance(node, (SQLSelect, SQLSubquery)):
         return True
     if isinstance(node, SQLFunctionCall):
-        return any(_contains_sql_subquery(a) for a in node.args)
+        return (
+            any(_contains_sql_subquery(a) for a in node.args)
+            or any(_contains_sql_subquery(k) for k, _d in (node.order_by or []))
+        )
     if isinstance(node, SQLBinaryOp):
         return _contains_sql_subquery(node.left) or _contains_sql_subquery(node.right)
     if isinstance(node, SQLUnaryOp):

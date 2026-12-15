@@ -45,6 +45,21 @@ class TestUnionWithProfiles:
 
         assert len(condition_ctes) == 2, \
             f"Expected 2 Condition CTEs (one per profile with meta_profile_filter), got {len(condition_ctes)}\nSQL:\n{sql[:3000]}"
+        assert sql.count("in_valueset(r.resource, 'code', ") == 1
+
+    def test_valueset_sharing_uses_only_reachable_retrieves(self):
+        library = parse_cql("""
+        library Test
+        valueset "VS": 'http://example.org/vs'
+        context Patient
+        define "Unused": [ConditionProblemsHealthConcerns: "VS"]
+        define "IP": exists [ConditionEncounterDiagnosis: "VS"]
+        """)
+        sql = CQLToSQLTranslator().translate_library_to_population_sql(
+            library, output_columns={"IP": "IP"},
+        )
+        assert "_valueset_retrieve_" not in sql
+        assert sql.count("in_valueset(r.resource, 'code', ") == 1
 
     def test_pregnancy_or_renal_diagnosis_pattern(self):
         """Test the full 'Pregnancy or Renal Diagnosis' pattern from CMS165."""

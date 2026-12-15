@@ -15,6 +15,7 @@ import { readFileSync, existsSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { Worker as NodeWorker } from "worker_threads";
+import { CQL_SESSION_SETTINGS_SQL } from "../../shared/duckdbSessionPlain.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -30,7 +31,7 @@ const { AsyncDuckDB, VoidLogger, DuckDBDataProtocol } =
 const WASM_EH_WORKER =
   path.join(__dirname, "../duckdb-node-worker-wrapper.cjs");
 const WASM_EH =
-  path.join(__dirname, "../node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm");
+  path.join(__dirname, "../node_modules/@duckdb/duckdb-wasm/dist/duckdb-base.wasm");
 
 const FHIRPATH_MACROS = [
   `CREATE OR REPLACE MACRO fhirpath_text(resource, path) AS (
@@ -91,6 +92,14 @@ async function initDuckDB() {
   await db.instantiate(WASM_EH, null);
   await db.open({ path: ":memory:", query: { castBigIntToDouble: true }, allowUnsignedExtensions: true });
   const conn = await db.connect();
+  // DuckDB 2.0 rejects the `->` lambda and raises on division by zero; the
+  // pre-translated CMS SQL below uses both behaviours the 1.5.x core had.
+  // BEFORE the macros: a macro body is parsed when it is created.
+  await conn.query(CQL_SESSION_SETTINGS_SQL);
+  const version = (await conn.query("SELECT version() AS v")).getChild("v").get(0);
+  if (!String(version).startsWith("v2.0.1")) {
+    throw new Error(`Expected the DuckDB 2.0.1 core, got ${version}`);
+  }
   for (const macro of FHIRPATH_MACROS) {
     await conn.query(macro);
   }

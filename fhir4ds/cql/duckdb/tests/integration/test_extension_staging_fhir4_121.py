@@ -24,7 +24,10 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from fhir4ds.cql.duckdb.tests.extension_staging import staged_extension_path
+from fhir4ds.cql.duckdb.tests.extension_staging import (
+    _ABI_SUFFIXES,
+    staged_extension_path,
+)
 
 from .wasm_runtime_helpers import extension_paths, no_python_connection
 
@@ -99,9 +102,11 @@ def test_a_fresh_copy_of_a_bundle_is_what_leaks() -> None:
     before = _extension_mappings()
 
     with tempfile.TemporaryDirectory() as tmp:
-        # The pre-fix pattern: a fresh file at the canonical basename.
+        # The pre-fix pattern: a fresh file at the canonical basename. The suffix
+        # list is the staging helper's: a copy kept here missed the 2.0.1 slot, and
+        # DuckDB refuses to LOAD a file that does not end in `.duckdb_extension`.
         name = src.name
-        for suffix in (".duckdb2_extension", ".duckdb156_extension"):
+        for suffix in _ABI_SUFFIXES:
             if name.endswith(suffix):
                 name = name[: -len(suffix)] + ".duckdb_extension"
                 break

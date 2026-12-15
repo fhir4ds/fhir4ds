@@ -7,6 +7,7 @@
  */
 import { test, expect, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const GOOD = [
   { resourceType: "Patient", id: "p1", gender: "male" },
@@ -46,7 +47,7 @@ test("H1/H2: validate_resource parity + typed diagnostics", async ({ page }) => 
   // desktop side — same capability through fhir4ds.operations
   const desktopRaw = execFileSync("python3", ["-c", `
 import json, sys
-sys.path.insert(0, "/home/jmontavon/src/fhir4ds")
+sys.path.insert(0, "${REPO_DIR}")
 from fhir4ds.operations.capabilities.validate import validate_resource
 resources = json.loads(sys.stdin.read())
 out = []
@@ -56,7 +57,7 @@ for r in resources:
     out.append(d)
 json.dump(out, sys.stdout, default=str)
 `], { input: JSON.stringify([...GOOD, ...BAD]), encoding: "utf8",
-     env: { ...process.env, PYTHONPATH: "/home/jmontavon/src/fhir4ds" } });
+     env: { ...process.env, PYTHONPATH: REPO_DIR } });
   const desktopResults = JSON.parse(desktopRaw);
 
   // valid resources: both engines accept (ok = capability ran; valid =

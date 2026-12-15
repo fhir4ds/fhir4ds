@@ -34,7 +34,9 @@ from __future__ import annotations
 
 try:
     import duckdb as _duckdb_mod
+    _DUCKDB_AVAILABLE = True
 except ImportError:
+    _DUCKDB_AVAILABLE = False
     # In environments without the native duckdb package (e.g. Pyodide/WASM),
     # create a minimal stub so the module-level imports succeed.
     # Functions that require a live DuckDB connection (register_udfs,
@@ -52,9 +54,13 @@ except ImportError:
     class _DuckDBCatalogException(_DuckDBError):
         pass
 
+    class _DuckDBPyConnection:
+        pass
+
     _duckdb_mod.Error = _DuckDBError  # type: ignore[attr-defined]
     _duckdb_mod.ConnectionException = _DuckDBConnectionException  # type: ignore[attr-defined]
     _duckdb_mod.CatalogException = _DuckDBCatalogException  # type: ignore[attr-defined]
+    _duckdb_mod.DuckDBPyConnection = _DuckDBPyConnection  # type: ignore[attr-defined]
 
     def _unavailable_connect(*a, **kw):  # type: ignore[return]
         raise ImportError(
@@ -79,7 +85,7 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
-__version__ = "0.0.29"
+__version__ = "0.0.30"
 
 
 def parse_cql(cql_text: str):
@@ -122,6 +128,12 @@ def register_udfs(
         duckdb.ConnectionException: If the connection is closed (wrapped with
             an actionable message, mirroring ``fhir4ds.register``).
     """
+    if not _DUCKDB_AVAILABLE:
+        raise ImportError(
+            "duckdb is not available in this environment. "
+            "Install fhir4ds-v2 in a standard Python environment to use "
+            "connection-dependent features."
+        )
     if conn is None:
         raise TypeError("Expected a DuckDB connection for 'conn', got None")
     if not isinstance(conn, _duckdb_mod.DuckDBPyConnection):
@@ -137,24 +149,40 @@ def register_udfs(
     except _duckdb_mod.Error:
         pass  # connection is alive, other DuckDB errors are expected
 
+    # Engine 2.x tuning, BEFORE any branch: the early return below ("already
+    # registered") and the Python-UDF fallback both used to skip it, so a
+    # connection whose CQL extension was loaded directly never received the
+    # settings translated CQL relies on. Idempotent and version-guarded.
+    from fhir4ds.core import _apply_engine_2x_planner_tuning
+
+    _apply_engine_2x_planner_tuning(conn)
+
     # Check if CQL UDFs are already registered (not just fhirpath).
+    # QA-D11-006 (v0.0.30): honor the bool return contract on repeat calls by
+    # reporting whether the native CQL C++ extension is active on conn.
     try:
         conn.execute("SELECT AgeInYears(NULL)").fetchone()
-        return None  # CQL UDFs already registered
+        has_cql_cpp = bool(
+            conn.execute(
+                "SELECT 1 FROM duckdb_functions() "
+                "WHERE lower(function_name) = 'cql_valueset_cache_add' LIMIT 1"
+            ).fetchall()
+        )
+        return has_cql_cpp
     except _duckdb_mod.Error:
         pass
 
     if use_cpp_extensions:
         from fhir4ds.core import register_cql
         try:
-            return register_cql(conn)
+            return bool(register_cql(conn))
         except (ImportError, OSError, _duckdb_mod.Error) as e:
             _logger.warning("Failed to load C++ extensions via register_cql: %s", e)
 
     # Fallback to pure-Python UDFs (registers both fhirpath + CQL)
     from fhir4ds.cql.duckdb import register as _register_cql
-    _register_cql(conn)
-    return False
+    res = _register_cql(conn)
+    return bool(res.get("cql_cpp", False)) if isinstance(res, dict) else False
 
 # Dependency resolution
 from .dependency import (
@@ -219,13 +247,15 @@ def _validate_parameters(library, parameters: Dict[str, Any]) -> None:
                         f"got: {sorted(value.keys())}"
                     )
         elif type_name.lower() in ("integer", "int"):
-            if not isinstance(value, (int, bool)):
+            if isinstance(value, bool) or not isinstance(value, int):
                 raise TypeError(
                     f"Parameter '{name}' is declared as {type_spec} but received "
                     f"{type(value).__name__}: {value!r}"
                 )
         elif type_name.lower() == "decimal":
-            if not isinstance(value, (int, float)):
+            from decimal import Decimal
+
+            if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
                 raise TypeError(
                     f"Parameter '{name}' is declared as {type_spec} but received "
                     f"{type(value).__name__}: {value!r}"
@@ -306,6 +336,10 @@ def _python_value_to_sql(value: Any) -> Any:
     elif isinstance(value, dict):
         return {k: _python_value_to_sql(v) for k, v in value.items()}
     else:
+        from decimal import Decimal
+
+        if isinstance(value, Decimal):
+            return value
         # For other types, convert to string
         return str(value)
 
@@ -375,7 +409,7 @@ def evaluate_measure(
                    existing literal-match SQL output byte-for-byte.
 
     Returns:
-        DuckDB relation with one row per patient and columns per output_columns.
+        pandas.DataFrame with one row per patient and columns per output_columns.
 
     Raises:
         ValueError: If a required parameter is missing and has no default.
@@ -395,7 +429,7 @@ def evaluate_measure(
         conn = duckdb.connect()
         # Load FHIR data into resources table...
 
-        result = evaluate_measure(
+        df = evaluate_measure(
             library_path="./measures/CMS165.cql",
             conn=conn,
             output_columns={
@@ -408,7 +442,6 @@ def evaluate_measure(
             },
             patient_ids=["patient-1", "patient-2"],
         )
-        df = result.df()  # Convert to pandas DataFrame
     """
     import duckdb
 

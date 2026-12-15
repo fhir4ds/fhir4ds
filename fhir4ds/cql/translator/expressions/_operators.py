@@ -173,7 +173,9 @@ from ...translator.types import (
     SQLParameterRef,
     SQLQualifiedIdentifier,
     SQLRaw,
+    SQLRecursiveFold,
     SQLSelect,
+    SQLStructFieldAccess,
     SQLSubquery,
     SQLUnaryOp,
     SQLUnion,
@@ -861,6 +863,65 @@ def _synthesize_target_from_resource_select(
     if _c3 is not None:
         return _c3
 
+    # Case 3b (QA-D09-003/004): COUNT(*) over a row-level set operation
+    # (`SELECT COUNT(*) FROM (<SQLUnion|SQLIntersect|SQLExcept>) AS _agg_src
+    # WHERE _agg_src.patient_id = _pt.patient_id`) emitted by `_functions.py`
+    # for inline `Count(A union/except/intersect B)`. When the set operation
+    # produces resource rows (patient_id, resource), synthesize the winning
+    # resource ids from `_agg_src.resource`.
+    if (
+        isinstance(col, SQLFunctionCall)
+        and col.name.upper() == "COUNT"
+        and isinstance(select.from_clause, SQLAlias)
+        and isinstance(select.from_clause.expr, (SQLUnion, SQLIntersect, SQLExcept))
+    ):
+        from ..ast_utils import collect_cte_references as _collect_refs
+
+        _set_refs = _collect_refs(select.from_clause.expr)
+        _has_non_resource_cte = False
+        if context is not None:
+            for _ref_name in _set_refs:
+                _ref_meta = getattr(context, "definition_meta", {}).get(_ref_name)
+                if _ref_meta is not None and not getattr(_ref_meta, "has_resource", False):
+                    _has_non_resource_cte = True
+                    break
+        if not _has_non_resource_cte:
+            _set_id_expr = _build_resource_id_expr(
+                SQLQualifiedIdentifier(parts=[select.from_clause.alias, "resource"])
+            )
+            return SQLSubquery(
+                query=SQLSelect(
+                    columns=[
+                        SQLFunctionCall(
+                            name="NULLIF",
+                            args=[
+                                SQLFunctionCall(
+                                    name="COALESCE",
+                                    args=[
+                                        SQLFunctionCall(
+                                            name="array_to_string",
+                                            args=[
+                                                SQLFunctionCall(
+                                                    name="list_sort",
+                                                    args=[SQLFunctionCall(name="list_distinct", args=[
+                                                        SQLFunctionCall(name="list", args=[_set_id_expr]),
+                                                    ])],
+                                                ),
+                                                SQLLiteral(value=","),
+                                            ],
+                                        ),
+                                        SQLCast(expression=SQLNull(), target_type="VARCHAR"),
+                                    ],
+                                ),
+                                SQLLiteral(value=""),
+                            ],
+                        ),
+                    ],
+                    from_clause=select.from_clause,
+                    where=select.where,
+                )
+            )
+
     # Case 1: directly selecting 'resource' column
     if isinstance(col, SQLQualifiedIdentifier) and col.parts[-1] == "resource":
         resource_ref = col
@@ -1132,6 +1193,19 @@ def _ensure_parse_quantity(expr: SQLExpression) -> SQLExpression:
     if isinstance(expr, SQLFunctionCall) and expr.name == "parse_quantity":
         return expr
     return SQLFunctionCall(name="parse_quantity", args=[expr])
+
+
+def _only_returns_quantity_json_or_null(expr: SQLExpression | None) -> bool:
+    """Recognize arithmetic UDF results and CASEs that only return those results or NULL."""
+    if expr is None or isinstance(expr, SQLNull):
+        return True
+    if isinstance(expr, SQLFunctionCall):
+        return expr.name in {"quantityMultiply", "quantityDivide"}
+    if isinstance(expr, SQLCase):
+        return _only_returns_quantity_json_or_null(expr.else_clause) and all(
+            _only_returns_quantity_json_or_null(value) for _, value in expr.when_clauses
+        )
+    return False
 
 
 def _quantity_operand_for_arithmetic(expr: SQLExpression, is_quantity: bool) -> SQLExpression:
@@ -1846,17 +1920,18 @@ class OperatorsMixin:
                             # InferenceMixin; infer primitive Property defines
                             # straight from FHIR schema metadata so Boolean
                             # elements validate (CQL-04 EXPLORER QA-003).
-                            # Guard (CMS-DEF-06): the schema lookup needs a
-                            # NAMED source (Identifier). A Property whose
-                            # source is a QuerySource (return-clause element
-                            # over an aliased query, CMS129) has no .name —
-                            # fall through to the define's stored cql_type
-                            # instead of crashing.
-                            _src = ast_def.source
-                            if isinstance(_src, Identifier):
-                                element_type = infer_fhir_property_type_str(
-                                    self.context, _src.name, ast_def.path
-                                )
+                            # Guard (CMS-DEF-06 / QA-D03-001): the schema lookup
+                            # applies ONLY to Property ASTs with a NAMED source
+                            # (Identifier). A FunctionRef (e.g. `ToChars('aab')`)
+                            # has no `.source`, and a Property over a QuerySource
+                            # has no `.name` — fall through to the define's
+                            # stored cql_type instead of crashing.
+                            if isinstance(ast_def, Property):
+                                _src = ast_def.source
+                                if isinstance(_src, Identifier):
+                                    element_type = infer_fhir_property_type_str(
+                                        self.context, _src.name, ast_def.path
+                                    )
                         if element_type not in ("Any", None):
                             return element_type
                 return meta.cql_type
@@ -1889,6 +1964,7 @@ class OperatorsMixin:
                 "allfalse": "Boolean",
                 "anyfalse": "Boolean",
                 "tostring": "String",
+                "tochars": "List<String>",
                 "tointeger": "Integer",
                 "tolong": "Long",
                 "todecimal": "Decimal",
@@ -4481,6 +4557,7 @@ class OperatorsMixin:
             # operators (FHIR4-65) and `union`/`intersect` use.
             left, right = self._setop_operands_as_lists(left, right, expr)
             left, right = self._promote_list_setop_scalar_operands(left, right, expr)
+            left, right = self._mixed_setop_operands_as_lists(expr, left, right)
             if self._is_list_operands(left, right, expr):
                 if isinstance(right, SQLNull):
                     return left
@@ -5375,7 +5452,7 @@ class OperatorsMixin:
         a list of Quantity literals, or a define chain resolving to one)."""
         from ...parser.ast_nodes import Quantity as _QtyNode, ListExpression as _ListExpr, Identifier as _Ident
         seen = 0
-        node = self.context._alias_source_asts.get(alias_name)
+        node = self.context.get_alias_source_ast(alias_name)
         while node is not None and seen < 4:
             seen += 1
             if isinstance(node, _ListExpr):
@@ -5394,7 +5471,7 @@ class OperatorsMixin:
         elements and interval operator routing must win."""
         from ...parser.ast_nodes import Interval as _IntervalNode, ListExpression as _ListExpr, Identifier as _Ident
         seen = 0
-        node = self.context._alias_source_asts.get(alias_name)
+        node = self.context.get_alias_source_ast(alias_name)
         while node is not None and seen < 4:
             seen += 1
             if isinstance(node, _ListExpr):
@@ -6674,12 +6751,10 @@ class OperatorsMixin:
         """
         from ...parser.ast_nodes import Identifier as CQLIdentifier, Property as CQLProperty
 
-        if isinstance(ast_node, CQLIdentifier):
-            meta = self.context.definition_meta.get(ast_node.name)
-            if meta is not None and getattr(meta, "stores_list_value", False):
-                # Stored-list define: scalar translation yields the
-                # whole element list held in the CTE value column.
-                return self.translate(ast_node, usage=ExprUsage.SCALAR), True
+        if self._stored_list_define_ref(ast_node) is not None:
+            # Stored-list define (local or included, e.g. `Helper."Names"`):
+            # scalar translation yields the whole element list held in the CTE value column.
+            return self.translate(ast_node, usage=ExprUsage.SCALAR), True
         # CQL-19 EXPLORER QA-001 + FHIR4-65/FHIR4-67: element-rows value
         # defines (`define CondIds: [Condition] C return C.id`) hold one row
         # per element; a set-operation operand must be the per-patient
@@ -6888,6 +6963,98 @@ class OperatorsMixin:
         # is what converts them to subqueries (retrieve unions, DQM path).
         left = left if _left_converted else _as_subquery(left)
         right = right if _right_converted else _as_subquery(right)
+
+        # WP-59 Item 2: mixed union of a stored-list define (e.g.
+        # `define "A": distinct [Observation]`, CTE holds (patient_id, value: VARCHAR[]))
+        # and a row-shaped retrieve/define (`[Observation]`). Unnest the stored
+        # list into `(patient_id, CAST(unnest(sub.<val_col>) AS VARCHAR) AS resource)`
+        # and narrow the row operand to `(patient_id, resource)` so both union
+        # branches share the exact row schema (value position: `Count("A" union [Observation])`
+        # and standalone defines).
+        if left_is_rows != right_is_rows:
+            from ._utils import (
+                _definition_stores_list_elements,
+                _unwrap_non_strict_list_cast,
+                is_included_library_property,
+            )
+
+            def _stored_list_define_as_rows(ast_node) -> Optional[SQLExpression]:
+                unwrapped = _unwrap_non_strict_list_cast(ast_node)
+                def_name = None
+                if isinstance(unwrapped, Identifier):
+                    def_name = unwrapped.name
+                elif is_included_library_property(unwrapped, self.context):
+                    def_name = f"{unwrapped.source.name}.{unwrapped.path}"
+                if not def_name:
+                    return None
+                meta = self.context.definition_meta.get(def_name)
+                if not _definition_stores_list_elements(meta):
+                    return None
+                val_col = getattr(meta, "value_column", None) or "value"
+                return SQLSubquery(query=SQLSelect(
+                    columns=[
+                        SQLQualifiedIdentifier(parts=["sub", "patient_id"]),
+                        SQLAlias(
+                            expr=SQLCast(
+                                expression=SQLFunctionCall(
+                                    name="unnest",
+                                    args=[SQLQualifiedIdentifier(parts=["sub", val_col])],
+                                ),
+                                target_type="VARCHAR",
+                            ),
+                            alias="resource",
+                        ),
+                    ],
+                    from_clause=SQLAlias(
+                        expr=SQLIdentifier(name=def_name, quoted=True),
+                        alias="sub",
+                    ),
+                ))
+
+            def _rows_operand_as_patient_resource(sql_op: SQLExpression) -> SQLExpression:
+                if isinstance(sql_op, SQLSubquery) and isinstance(sql_op.query, RetrievePlaceholder):
+                    return SQLSubquery(query=SQLSelect(
+                        columns=[
+                            SQLIdentifier(name="patient_id"),
+                            SQLIdentifier(name="resource"),
+                        ],
+                        from_clause=SQLAlias(expr=sql_op.query, alias="sub"),
+                    ))
+                if isinstance(sql_op, SQLSubquery) and isinstance(sql_op.query, SQLSelect):
+                    inner_s = sql_op.query
+                    if (
+                        inner_s.columns
+                        and len(inner_s.columns) == 1
+                        and isinstance(inner_s.columns[0], SQLIdentifier)
+                        and inner_s.columns[0].name == "*"
+                    ):
+                        return SQLSubquery(query=SQLSelect(
+                            columns=[
+                                SQLIdentifier(name="patient_id"),
+                                SQLIdentifier(name="resource"),
+                            ],
+                            from_clause=inner_s.from_clause,
+                            where=inner_s.where,
+                            joins=inner_s.joins,
+                            distinct=inner_s.distinct,
+                            limit=inner_s.limit,
+                        ))
+                return sql_op
+
+            if not left_is_rows and right_is_rows:
+                _unnested_left = _stored_list_define_as_rows(getattr(expr, "left", None))
+                if _unnested_left is not None:
+                    return SQLUnion(
+                        operands=[_unnested_left, _rows_operand_as_patient_resource(right)],
+                        distinct=True,
+                    )
+            elif left_is_rows and not right_is_rows:
+                _unnested_right = _stored_list_define_as_rows(getattr(expr, "right", None))
+                if _unnested_right is not None:
+                    return SQLUnion(
+                        operands=[_rows_operand_as_patient_resource(left), _unnested_right],
+                        distinct=True,
+                    )
 
         # Case 1: Both operands are subqueries (from retrieves or query expressions)
         if left_is_rows and right_is_rows and isinstance(left, SQLSubquery) and isinstance(right, SQLSubquery):
@@ -7101,6 +7268,20 @@ class OperatorsMixin:
             # sharing and re-exponentiates (CMS136: 201 -> 327,775 nodes).
             left = self._hoist_list_union_operand(left)
             right = self._hoist_list_union_operand(right)
+            projected_lists = None
+            if isinstance(left, SQLRecursiveFold) or isinstance(right, SQLRecursiveFold):
+                # The fold is opaque to the value-CTE hoister and can depend
+                # on the current row. Bind each input once in the same scope
+                # before the null checks and Distinct macro expand it.
+                alias = "__union_lists"
+                projected_lists = SQLAlias(
+                    expr=SQLSubquery(SQLSelect(columns=[
+                        SQLAlias(left, "lhs"), SQLAlias(right, "rhs"),
+                    ])),
+                    alias=alias,
+                )
+                left = SQLQualifiedIdentifier([alias, "lhs"])
+                right = SQLQualifiedIdentifier([alias, "rhs"])
             left_null = SQLUnaryOp(operator="IS NULL", operand=left, prefix=False)
             right_null = SQLUnaryOp(operator="IS NULL", operand=right, prefix=False)
             result = SQLFunctionCall(
@@ -7114,6 +7295,9 @@ class OperatorsMixin:
                     else_clause=SQLFunctionCall(name="list_concat", args=[left, right]),
                 )],
             )
+            if projected_lists is not None:
+                result = SQLSubquery(SQLSelect(columns=[result], from_clause=projected_lists))
+                result.stores_patient_list = True
             # Mark the define as a single list value so the population wrap
             # does not LIST()-aggregate it into a nested list.
             result.result_type = "List<Any>"
@@ -7719,6 +7903,68 @@ class OperatorsMixin:
             left = SQLFunctionCall(name="list_value", args=[left])
         return left, right
 
+    def _mixed_setop_operands_as_lists(self, expr, left, right):
+        """CR-012: a set operation mixing a stored-list define with a row-shaped operand.
+
+        CQL 1.5 Appendix B `Intersect` / `Except` / `Union` are LIST overloads, so
+        when exactly one side lowers rows-shaped (a retrieve, a resource define, a
+        filtered query) and the other is a list VALUE (e.g. `define "A": distinct
+        [Observation]`), both sides are materialized as per-patient element lists
+        instead of emitting a row-level SQL set operation over unlike schemas.
+        Returns the operands unchanged when the shape is not mixed or a side cannot
+        be materialized.
+        """
+        _rows_types = (SQLSelect, SQLSubquery, SQLUnion, SQLExcept, SQLIntersect, RetrievePlaceholder)
+        # Decide "row-shaped" from the AUTHORED operand (WP-51 doctrine), not the SQL
+        # shape: a stored-list define's lookup is also an SQLSubquery, and a retrieve
+        # a sibling pass promoted is `list_value(<placeholder>)`.
+        from ._utils import _definition_stores_list_elements, is_included_library_property
+
+        def _holds_stored_list(ast_node) -> bool:
+            def_name = None
+            if isinstance(ast_node, Identifier):
+                def_name = ast_node.name
+            elif is_included_library_property(ast_node, self.context):
+                def_name = f"{ast_node.source.name}.{ast_node.path}"
+            return def_name is not None and bool(
+                _definition_stores_list_elements(
+                    self.context.definition_meta.get(def_name)
+                )
+            )
+
+        def _ast_is_rows(ast_node) -> bool:
+            # a stored-list define of resources (`define "A": distinct [Observation]`)
+            # is a list VALUE here, not a row collection
+            return (
+                not _holds_stored_list(ast_node)
+                and bool(self._list_operator_source_is_retrieve_shaped(ast_node))
+            )
+
+        if _ast_is_rows(expr.left) == _ast_is_rows(expr.right):
+            return left, right
+        full_list = getattr(self, "_list_operator_full_list_source", None)
+        if full_list is None:
+            return left, right
+        new_operands = []
+        for ast_node, sql_op in ((expr.left, left), (expr.right, right)):
+            if _holds_stored_list(ast_node):
+                # its SCALAR translation is the per-patient list VALUE
+                new_operands.append(sql_op)
+                continue
+            materialized = full_list(ast_node)
+            # QA-D03-007 (v0.0.30): `_share_define_list` returns a correlated
+            # value-CTE lookup (`SQLSubquery` tagged with `result_type="List<Any>"`).
+            # That IS a per-patient list VALUE, not a row collection — rejecting
+            # every `SQLSubquery` here silently dropped the materialized list and
+            # sent the raw scalar JSON lookup into `CQLListExceptEq`.
+            if materialized is None or (
+                isinstance(materialized, _rows_types)
+                and not _is_list_returning_sql(materialized)
+            ):
+                return left, right
+            new_operands.append(materialized)
+        return new_operands[0], new_operands[1]
+
     def _translate_intersect_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""
         # FHIR4-67: `intersect` is the LIST overload (CQL 1.5 Appendix B,
@@ -7731,6 +7977,7 @@ class OperatorsMixin:
         # (or `array_length(VARCHAR)`) inside the list macro.
         left, right = self._setop_operands_as_lists(left, right, expr)
         left, right = self._promote_list_setop_scalar_operands(left, right, expr)
+        left, right = self._mixed_setop_operands_as_lists(expr, left, right)
         if self._is_list_operands(left, right, expr):
             return self._list_intersect_call(left, right, expr.left, expr.right)
         # Row-producing operands -> SQL INTERSECT set operation
@@ -7781,6 +8028,8 @@ class OperatorsMixin:
         self,
         precision: str,
         bounds: list[SQLExpression | tuple[SQLExpression | None, SQLExpression | None] | None],
+        *,
+        bind_bounds: bool = False,
     ) -> SQLExpression | None:
         required_digits = self._precision_digit_count(precision)
         if required_digits is None:
@@ -7795,7 +8044,9 @@ class OperatorsMixin:
                 bound = item
             if bound is None or isinstance(bound, (SQLNull, SQLLiteral)):
                 continue
-            text = SQLCast(expression=bound, target_type="VARCHAR")
+            bound_text = SQLCast(expression=bound, target_type="VARCHAR")
+            parameter = "_precision_bound"
+            text = SQLIdentifier(parameter) if bind_bounds else bound_text
             without_offset = SQLFunctionCall(
                 name="regexp_replace",
                 args=[text, SQLLiteral(value=r"(Z|[+-]\d{2}:\d{2})$"), SQLLiteral(value="")],
@@ -7818,6 +8069,8 @@ class OperatorsMixin:
                     right=SQLLiteral(value=required_digits),
                 ),
             )
+            if bind_bounds:
+                condition = self._evaluate_overlap_binding(bound_text, parameter, condition)
             if peer is not None and not isinstance(peer, SQLLiteral):
                 condition = SQLBinaryOp(
                     operator="AND",
@@ -7876,6 +8129,8 @@ class OperatorsMixin:
         left_end: SQLExpression,
         right_start: SQLExpression,
         right_end: SQLExpression,
+        *,
+        bind_bounds: bool = False,
     ) -> SQLExpression | None:
         left_low_peer, left_high_peer = self._interval_from_bounds_low_high(left_interval)
         right_low_peer, right_high_peer = self._interval_from_bounds_low_high(right_interval)
@@ -7887,6 +8142,7 @@ class OperatorsMixin:
                 (right_start, right_high_peer or right_end),
                 (right_end, right_low_peer or right_start),
             ],
+            bind_bounds=bind_bounds,
         )
 
     def _temporal_literal_digit_count(self, node: object) -> int | None:
@@ -8172,6 +8428,19 @@ class OperatorsMixin:
             return SQLBinaryOp(operator="AND", left=meets_result, right=extra_sql)
         return meets_result
 
+    @staticmethod
+    def _evaluate_overlap_binding(
+        value: SQLExpression, parameter: str, body: SQLExpression
+    ) -> SQLExpression:
+        """Reuse a scalar value in the expression that needs it."""
+        return SQLFunctionCall(name="list_extract", args=[
+            SQLFunctionCall(name="list_transform", args=[
+                SQLFunctionCall(name="list_value", args=[value]),
+                SQLLambda(parameter, body),
+            ]),
+            SQLLiteral(1),
+        ])
+
     def _translate_overlaps_after_op(self, operator, left, right, expr) -> SQLExpression:
         """Extracted from _translate_binary_expression."""
         # Convert bare resource aliases to their primary date intervals
@@ -8216,8 +8485,23 @@ class OperatorsMixin:
             # into definitely-unbounded (CMS133: prevalenceInterval
             # [recordedDate, null) overlaps before surgery excluded patients
             # the reference leaves in).
-            left_end = left_end_raw
-            right_end = right_end_raw
+            # Inlined interval constructors can be large. Bind the bounds
+            # inside the comparison branch, after the precision guard.
+            bind_bounds = (
+                not self.context.audit_mode
+                and isinstance(left, SQLCase)
+                and isinstance(expr.left, (MethodInvocation, FunctionRef))
+            )
+            bounds = (left_start, left_end_raw, right_start, right_end_raw)
+            binding = "_overlap_bounds"
+            fields = ("left_start", "left_end", "right_start", "right_end")
+            if bind_bounds:
+                left_start, left_end, right_start, right_end = (
+                    SQLStructFieldAccess(SQLIdentifier(binding), field) for field in fields
+                )
+            else:
+                left_end = left_end_raw
+                right_end = right_end_raw
             overlap_check = SQLBinaryOp(
                 operator="AND",
                 left=SQLBinaryOp(operator="<=", left=left_start, right=right_end),
@@ -8225,14 +8509,18 @@ class OperatorsMixin:
             )
             ends_after = SQLBinaryOp(operator=">", left=left_end, right=right_end)
             result = SQLBinaryOp(operator="AND", left=overlap_check, right=ends_after)
+            if bind_bounds:
+                row = SQLFunctionCall(
+                    name="struct_pack",
+                    args=[SQLNamedArg(field, value) for field, value in zip(fields, bounds, strict=True)],
+                )
+                result = self._evaluate_overlap_binding(row, binding, result)
             precision_guard = self._temporal_precision_guard_for_intervals(
                 precision,
                 left,
                 interval_expr,
-                left_start,
-                left_end_raw,
-                right_start,
-                right_end_raw,
+                *bounds,
+                bind_bounds=bind_bounds,
             )
             if precision_guard is not None:
                 result = SQLCase(when_clauses=[(precision_guard, SQLNull())], else_clause=result)
@@ -9451,18 +9739,18 @@ class OperatorsMixin:
         comparison._synthetic_element_comparison = True
         return self.translate(comparison, usage=ExprUsage.BOOLEAN)
 
-    def _untyped_null_literal(self, node: object) -> bool:
-        """True for the ``null`` literal with no declared or cast type."""
-        return isinstance(node, Literal) and node.value is None and not getattr(node, "type", None)
-
     def _raise_unresolved_equivalence(self, expr: BinaryExpression, left_sig: str, right_sig: str) -> None:
         """Reject an equivalence call that matches no declared signature.
 
         CQL 1.5.3 Appendix B declares ``Equivalent<T>(left T, right T) Boolean`` and
         ``NotEquivalent<T>`` likewise. When both operand types are statically known and
         no ``T`` satisfies the signature the call does not resolve; the reference
-        engine (and the official fixtures, ``invalid="true"`` / ``"semantic"``) report
-        that at translation time. The message is the reference engine's own.
+        engine (and the official fixtures, ``invalid="true"``) report that at
+        translation time. The message is the reference engine's own.
+
+        NOTE (FHIR4-135): only the TUPLE element-set case reaches this now. An
+        authored untyped ``null ~ null`` is a defined invocation under §9.6 ("or if
+        they are both null; and false otherwise"), so it evaluates instead.
         """
         operator_name = "NotEquivalent" if expr.operator == "!~" else "Equivalent"
         raise TranslationError(
@@ -9484,14 +9772,16 @@ class OperatorsMixin:
     def _validate_equivalence_signature(self, expr: BinaryExpression) -> None:
         """Static signature check for ``~`` / ``!~``; no-op unless BOTH types are known
         and the call is definitely unresolvable (WP-53)."""
-        synthetic = bool(getattr(expr, "_synthetic_element_comparison", False))
-        if (
-            not synthetic
-            and self._untyped_null_literal(expr.left)
-            and self._untyped_null_literal(expr.right)
-        ):
-            # Nothing to infer T from -> the reference engine's semantic error.
-            self._raise_unresolved_equivalence(expr, "null", "null")
+        # FHIR4-135 NARROWED this: an AUTHORED untyped ``null ~ null`` is NOT
+        # rejected any more. CQL 1.5.3 §9.6 Equivalent — "returns true if the
+        # arguments are equivalent in value, or if they are both null; and false
+        # otherwise" — gives the call a defined answer with no type argument
+        # needed, and upstream cql-tests #189 replaced both fixtures
+        # (EquivUntypedNullNull -> true, NotEquivalentNullNull -> false) from
+        # `invalid=` static-error assertions with exactly those spec answers.
+        # The TUPLE cells below keep the static rejection: their fixtures still
+        # carry invalid="true", and differing ELEMENT SETS are a typing error
+        # under §9.6 ("tuples are equivalent iff they are of the same type").
         left_tuple, _ = self._resolve_tuple_equivalence_operand(expr.left)
         right_tuple, _ = self._resolve_tuple_equivalence_operand(expr.right)
         if left_tuple is None or right_tuple is None:
@@ -11382,14 +11672,25 @@ class OperatorsMixin:
                     right_qty_val = self._extract_quantity_numeric_value(right) if isinstance(right, SQLFunctionCall) and right.name == "parse_quantity" else None
                     left_qty_val = self._extract_quantity_numeric_value(left) if isinstance(left, SQLFunctionCall) and left.name == "parse_quantity" else None
                     dynamic_side = None
-                    if right_qty_val is not None and left_qty_val is None:
+                    # The numeric fallback cannot match an arithmetic result
+                    # that is always a Quantity object or NULL. Avoid emitting
+                    # the same operand in the object check and fallback.
+                    if (
+                        right_qty_val is not None
+                        and left_qty_val is None
+                        and not _only_returns_quantity_json_or_null(left)
+                    ):
                         dynamic_side = left
                         fallback = SQLBinaryOp(
                             operator=sql_op,
                             left=self._quantity_numeric_projection(left),
                             right=right_qty_val,
                         )
-                    elif left_qty_val is not None and right_qty_val is None:
+                    elif (
+                        left_qty_val is not None
+                        and right_qty_val is None
+                        and not _only_returns_quantity_json_or_null(right)
+                    ):
                         dynamic_side = right
                         fallback = SQLBinaryOp(
                             operator=sql_op,
@@ -12095,6 +12396,9 @@ class OperatorsMixin:
 
     def _translate_unary_expression(self, expr: UnaryExpression, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL unary expression to SQL."""
+        relationship_bounds = getattr(self, "_relationship_bound_starts", None)
+        if relationship_bounds and id(expr) in relationship_bounds:
+            return relationship_bounds[id(expr)]
         operator = expr.operator.lower() if isinstance(expr.operator, str) else expr.operator
         # FHIR4-105: a reference to a define whose navigation holds at most one element
         # is that navigation.
@@ -12111,6 +12415,15 @@ class OperatorsMixin:
             return self._translate_component_filter_singleton(expr.operand)
 
         if operator == "singleton from":
+            # WP-59 Item 1: expand library-defined query/retrieve-bodied functions
+            # inside their owning library's scope before singleton lowering.
+            _exp_sf, _exp_sf_lib = self._expand_user_function_ast(expr.operand)
+            if _exp_sf is not None:
+                with self.context.inlined_library(_exp_sf_lib):
+                    return self._translate_unary_expression(
+                        UnaryExpression(operator=expr.operator, operand=_exp_sf),
+                        boolean_context=boolean_context,
+                    )
             # B14 follow-up: reject a statically String literal operand with
             # a typed error. Strings are scalar (no implicit list conversion),
             # and the generic fall-through emitted array_length('abc', ...)
@@ -12125,22 +12438,14 @@ class OperatorsMixin:
                     f"got the String '{expr.operand.value}'. Strings are "
                     f"scalar, not lists."
                 )
-            # CQL-19 HISTORIAN QA-002: a stored-list define reference
-            # (`define G: Patient.name.given; singleton from G`) stores one
-            # row whose value column IS the element list — counting rows (1)
-            # instead of elements silently returns the whole list instead of
-            # the §20.30 run-time error. Translate the reference as the
-            # scalar element list and apply the element-cardinality CASE.
-            if isinstance(expr.operand, Identifier):
-                _sf_meta = self.context.definition_meta.get(expr.operand.name)
-                if (
-                    _sf_meta is not None
-                    and not _sf_meta.has_resource
-                    and getattr(_sf_meta, "stores_list_value", False)
-                ):
-                    return self._apply_singleton_from_list_value(
-                        self.translate(expr.operand, usage=ExprUsage.SCALAR)
-                    )
+            # CQL-19 HISTORIAN QA-002 / WP-59 Item 2b: a stored-list define
+            # reference (local or included) stores one row whose value column IS
+            # the element list — counting rows (1) instead of elements silently
+            # returns the whole list instead of the §20.30 run-time error.
+            if self._stored_list_define_ref(expr.operand) is not None:
+                return self._apply_singleton_from_list_value(
+                    self.translate(expr.operand, usage=ExprUsage.SCALAR)
+                )
             source_node = self._definition_ast_for_identifier(expr.operand) or expr.operand
             if isinstance(source_node, Query) and self._is_list_typed_ast(source_node):
                 operand = _coerce_query_rows_to_list(self.translate(source_node, usage=ExprUsage.LIST))
@@ -12246,10 +12551,10 @@ class OperatorsMixin:
                 "is true", "is false", "is not true", "is not false"
             }
             translate_source = operand_node if operand_node is not None else expr.operand
-            operand = self.translate(
-                translate_source,
-                boolean_context=is_boolean_test,
-            )
+            if is_boolean_test:
+                operand = self._translate_boolean_test_operand(translate_source)
+            else:
+                operand = self._translate_null_test_operand(translate_source)
 
             if operator == "is null":
                 return SQLUnaryOp(operator="IS NULL", operand=operand, prefix=False)
@@ -12482,6 +12787,14 @@ class OperatorsMixin:
 
         # Singleton from operator - extract single element from list
         if operator == "singleton from":
+            # WP-59 Item 6: `singleton from (from {1, 2} N return Tuple {...}).w`
+            # translates the Property over a multi-row tuple query to
+            # `json_extract_string((SELECT json_object(...) FROM ...), '$.w')`.
+            # Listify that projection so `_apply_singleton_from` checks list
+            # cardinality (0 -> null, 1 -> element, >1 -> SingletonFrom error).
+            from ._query import _listify_tuple_projection
+
+            operand = _listify_tuple_projection(operand)
             return self._apply_singleton_from(operand)
 
         # Default: pass through

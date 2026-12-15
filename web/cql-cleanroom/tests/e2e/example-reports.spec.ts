@@ -14,6 +14,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import { bootTextReady } from "./bootText";
+import { allResultRows } from "../../../shared/e2eRepo";
 
 const STEP_TIMEOUT = 120_000;
 const reportsCount = (page: Page) => page.evaluate(() => (window as any).__cleanroomReports?.().count as number | null);
@@ -57,9 +58,11 @@ test.describe("The featured example's MeasureReport View", () => {
     const rows = page.getByTestId("console-panel-results").locator("[data-testid=output-table] tbody tr");
     await expect(rows.first()).toBeVisible({ timeout: STEP_TIMEOUT });
     const reported = (await reportsCount(page)) as number;
-    await expect(rows).toHaveCount(reported);
-    const ids = await page.getByTestId("console-panel-results").locator("[data-testid=output-table] tbody tr td:first-child").allInnerTexts();
-    expect(ids.length).toBe(reported);
+    // The table pages (RESULT_PAGE_SIZE rows at a time), so the whole result is read page by page.
+    const paged = await allResultRows(page, "output-table");
+    expect(paged.total).toBe(reported);
+    expect(paged.rows).toHaveLength(reported);
+    const ids = paged.rows.map((text) => text.split("\t")[0]);
     expect(ids.filter((v) => /^Patient\//.test(v.trim()))).toHaveLength(reported);
   });
 

@@ -19,7 +19,10 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import duckdb
+try:
+    import duckdb
+except ImportError:  # pragma: no cover - Pyodide / duckdb-free translation env
+    duckdb = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
     pass
@@ -30,24 +33,15 @@ __all__ = ["register", "register_cql"]
 
 
 _PYTHON_PREFERRED_CPP_CONFLICTS = {
-    # These C++ functions are needed in WASM, but the Python UDFs remain the
-    # native conformance authority until the C++ implementations close the full
-    # CQL interval/time/boundary edge-case surface.
-    "intervalStart",
-    "intervalEnd",
-    # FHIR4-41: peer-aware Start/End (the precision-qualified starts/ends
-    # lowering). C++ mirrors live in extensions/cql/src/cql_extension.cpp for
-    # the WASM/no-Python surface; the Python UDFs stay the desktop authority.
-    "intervalStartWithPeer",
-    "intervalEndWithPeer",
+    # The hot interval accessors, constructor, and containment predicates use
+    # the native implementations. The remaining shadows cover gaps in the
+    # native interval, conversion, and boundary surfaces.
     "intervalWidth",
-    "intervalContains",
     "intervalProperlyContains",
     "intervalOverlaps",
     "intervalBefore",
     "intervalAfter",
     "intervalMeets",
-    "intervalIncludes",
     "intervalIncludedIn",
     "intervalProperlyIncludes",
     "intervalProperlyIncludedIn",
@@ -65,35 +59,8 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     "intervalIncludedInPrecise",
     "intervalBeforePrecise",
     "intervalAfterPrecise",
-    # Point temporal predicates. Both engines now treat an interval-shaped operand as
-    # "not a point" (NULL): the Python implementations parse the operand as a temporal
-    # literal and return NULL for a JSON document, which is the CQL 1.5 same-type
-    # signature behaviour (a Period is not a point), and since WP-5 (2026-11-25) the C++
-    # `CompareTemporal` passes the operand raw for these no-precision predicates
-    # instead of substituting a Period's LOW bound (`ExtractTemporalOperand`, which the
-    # precision-qualified helpers still use). Before that, a FHIR Period reaching
-    # `before` (e.g. `AllergyIntolerance.onset` on a period-valued onset) compared as a
-    # point and produced a definitive TRUE in every browser while desktop answered NULL
-    # (CMS996 f6c7dbc1 allergy arm). The Python UDFs stay the desktop authority; a
-    # bundle older than WP-5 still has the divergence
-    # (regression: test_wasm_period_point_parity.py).
-    "cqlBefore",
-    "cqlAfter",
-    "cqlSameOrBefore",
-    "cqlSameOrAfter",
-    "cqlDateTimeEqual",
-    # FHIR4-34: list-element temporal comparisons combine Time
-    # seconds+milliseconds (null ms read as ".0") per CQL §Time, the rule
-    # AMUX-171 applied to interval bounds. The C++ mirrors
-    # (CqlDateTimeEqualListElementFunc / CqlDateTimeEquivalentListElementFunc)
-    # serve the WASM/no-Python surface; the Python UDFs stay the desktop
-    # conformance authority so the §Time list-element rule reaches the
-    # conformance gate without waiting for an extension rebuild.
-    "cqlDateTimeEqualListElement",
-    "cqlDateTimeEquivalentListElement",
     "intervalOverlapsBeforePrecise",
     "intervalOverlapsAfterPrecise",
-    "intervalFromBounds",
     "intervalIntersect",
     "intervalUnion",
     "intervalExcept",
@@ -105,21 +72,19 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     "quantityToInterval",
     "dateAddQuantity",
     "dateSubtractQuantity",
-    # S32 WASM parity: C++ mirrors exist for the browser runtime, but the
-    # Python UDFs remain the desktop conformance authority.
-    "ToLong",
+    # These conversions still differ for typed or structured inputs.
     "ToRatio",
     "CanConvertQuantity",
-    "ConvertsToBoolean",
     "ConvertsToDate",
-    "ConvertsToDateTime",
+    # QA-D03-003 / REV-009 (v0.0.30): native ConvertsToDecimal / ConvertsToRatio /
+    # Comparable diverge from the Python authority and violate desktop
+    # ConvertsToX == (ToX IS NOT NULL) / CanConvertQuantity twin invariants
+    # (1e30/NaN/leading-zero strings, JSON invalid units & >8 frac digits,
+    # compound/reciprocal units like mg/dL vs g/L and 1/uL vs 1/L).
     "ConvertsToDecimal",
-    "ConvertsToInteger",
-    "ConvertsToLong",
     "ConvertsToQuantity",
     "ConvertsToRatio",
-    "ConvertsToString",
-    "ConvertsToTime",
+    "Comparable",
     # cqlDateTimeAdd delegates to the dateAddQuantity core; the C++ core
     # nulls sub-input-precision quantity units where the Python authority
     # truncates-and-returns, so Python stays the desktop conformance
@@ -143,11 +108,9 @@ _PYTHON_PREFERRED_CPP_CONFLICTS = {
     "predecessorOf",
     "successorOf",
     "ToQuantity",
-    # CQL 2.0 additions (CQL20-A): the C++ mirrors serve the WASM/no-Python
-    # surface; the Python UDFs above stay the desktop conformance authority.
+    # The native quantity rounding still loses digits at large Decimal magnitudes.
     "RoundQuantity",
     "RoundQuantityTo",
-    "Comparable",
 }
 
 
@@ -177,6 +140,10 @@ def _bundled_extension_filename() -> str | None:
     patch = int(m.group(3)) if m.group(3) else None
     if key == (1, 5) and patch == 6:
         return "cql.duckdb156_extension"
+    # The 2.0 line is patch-locked the same way: a v2.0.0 binary is
+    # refused by a 2.0.1 client.
+    if key == (2, 0) and patch == 1:
+        return "cql.duckdb201_extension"
     return {
         (1, 5): "cql.duckdb_extension",
         (2, 0): "cql.duckdb2_extension",
@@ -435,7 +402,11 @@ def _register_python_supplements(
             private_name = f"__fhir4ds_py_{name}"
             try:
                 self._real.create_function(private_name, *args, **kwargs)
-            except (duckdb.CatalogException, duckdb.InvalidInputException):
+            except (
+                duckdb.CatalogException,
+                duckdb.InvalidInputException,
+                duckdb.NotImplementedException,
+            ):
                 _logger.debug("Skipping private Python UDF %s (already registered)", private_name)
             arity = self._parameter_count(args[0], args, kwargs)
             if arity is None:
@@ -463,7 +434,11 @@ def _register_python_supplements(
                 return None
             try:
                 return self._real.create_function(name, *args, **kwargs)
-            except (duckdb.CatalogException, duckdb.InvalidInputException):
+            except (
+                duckdb.CatalogException,
+                duckdb.InvalidInputException,
+                duckdb.NotImplementedException,
+            ):
                 _logger.debug("Skipping Python UDF %s (C++ conflict)", name)
         def __getattr__(self, name):
             return getattr(self._real, name)
@@ -570,6 +545,10 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
     After calling this, all CQL functions are available in SQL:
         SELECT Abs(value), AgeInYears(resource) FROM table
 
+    Like ``fhir4ds.register``, this applies the DuckDB 2.x session tuning: on 2.x,
+    division and modulo by zero RAISE, while CQL defines ``x / 0`` and ``x mod 0``
+    as null (official fixture Modulo0By0). No-op on 1.5.x, idempotent.
+
     Args:
         con: A DuckDB connection object.
         include_fhirpath: If True (default), also register FHIRPath UDFs.
@@ -587,6 +566,22 @@ def register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) ->
         duckdb.ConnectionException: If the connection is closed (wrapped with
             an actionable message, mirroring ``fhir4ds.register``).
     """
+    result = _register(con, include_fhirpath)
+    # Same tail as fhir4ds.core.register_cql, so this path behaves like fhir4ds.register.
+    from fhir4ds.core import _apply_engine_2x_planner_tuning
+
+    _apply_engine_2x_planner_tuning(con)
+    return result
+
+
+def _register(con: "duckdb.DuckDBPyConnection", include_fhirpath: bool = True) -> dict:
+    """Registration without the engine tuning (see :func:`register`)."""
+    if duckdb is None:
+        raise ImportError(
+            "duckdb is not available in this environment. "
+            "Install fhir4ds-v2 in a standard Python environment to use "
+            "connection-dependent features."
+        )
     if con is None:
         raise TypeError("Expected a DuckDB connection for 'con', got None")
     if not isinstance(con, duckdb.DuckDBPyConnection):

@@ -16,8 +16,8 @@ if TYPE_CHECKING:
     import duckdb
 
 
-def _register_valueset_cache(con: "duckdb.DuckDBPyConnection", valueset_cache: dict) -> None:
-    """Register cache-backed ValueSet membership functions for standalone use."""
+def _register_in_valueset_cache(con: "duckdb.DuckDBPyConnection", valueset_cache: dict) -> None:
+    """Register cache-backed ``in_valueset`` / ``fhirpath_in_valueset`` macros."""
     from fhir4ds.cql.duckdb.udf.valueset import createValuesetMembershipUdf
 
     udf_func = createValuesetMembershipUdf(valueset_cache)
@@ -45,15 +45,68 @@ def _register_valueset_cache(con: "duckdb.DuckDBPyConnection", valueset_cache: d
     )
 
 
-def _ensure_valueset_membership_surface(con: "duckdb.DuckDBPyConnection") -> None:
-    """Ensure generated CQL can call in_valueset even before valuesets load."""
-    import duckdb as _duckdb_mod
+def _register_equivalent_valueset_cache(
+    con: "duckdb.DuckDBPyConnection", valueset_cache: dict
+) -> None:
+    """Register cache-backed ``cql_equivalent_in_valueset`` macros."""
+    from fhir4ds.cql.duckdb.udf.valueset import createEquivalentValuesetMembershipUdf
+
+    equiv_udf_func = createEquivalentValuesetMembershipUdf(valueset_cache)
 
     try:
+        con.remove_function("_fhir4ds_equivalent_in_valueset_cache")
+    except Exception:
+        pass
+
+    con.create_function(
+        "_fhir4ds_equivalent_in_valueset_cache",
+        equiv_udf_func,
+        null_handling="special",
+    )
+    con.execute(
+        "CREATE OR REPLACE MACRO cql_equivalent_in_valueset(res, path, vs_url) AS "
+        "_fhir4ds_equivalent_in_valueset_cache(res, path, vs_url)"
+    )
+    con.execute(
+        "CREATE OR REPLACE MACRO fhirpath_equivalent_in_valueset(res, path, vs_url) AS "
+        "_fhir4ds_equivalent_in_valueset_cache(res, path, vs_url)"
+    )
+
+
+def _register_valueset_cache(con: "duckdb.DuckDBPyConnection", valueset_cache: dict) -> None:
+    """Register cache-backed ValueSet membership functions for standalone use."""
+    _register_in_valueset_cache(con, valueset_cache)
+    _register_equivalent_valueset_cache(con, valueset_cache)
+
+
+def _ensure_valueset_membership_surface(con: "duckdb.DuckDBPyConnection") -> None:
+    """Ensure generated CQL can call in_valueset and cql_equivalent_in_valueset."""
+    import duckdb as _duckdb_mod
+
+    has_in_vs = False
+    has_equiv_vs = False
+    try:
         con.execute("SELECT in_valueset(NULL, 'code', 'http://example.org/ValueSet/empty')").fetchone()
-        return
+        has_in_vs = True
     except _duckdb_mod.CatalogException:
+        pass
+    try:
+        con.execute(
+            "SELECT cql_equivalent_in_valueset(NULL, 'code', 'http://example.org/ValueSet/empty')"
+        ).fetchone()
+        has_equiv_vs = True
+    except _duckdb_mod.CatalogException:
+        pass
+
+    if has_in_vs and has_equiv_vs:
+        return
+    if not has_in_vs and not has_equiv_vs:
         _register_valueset_cache(con, {})
+        return
+    if not has_in_vs:
+        _register_in_valueset_cache(con, {})
+    if not has_equiv_vs:
+        _register_equivalent_valueset_cache(con, {})
 
 
 def register_fhirpath(con: "duckdb.DuckDBPyConnection") -> bool:
@@ -185,7 +238,11 @@ def register_cql(
             private_name = f"__fhir4ds_py_{name}"
             try:
                 self._real.create_function(private_name, *args, **kwargs)
-            except (_duckdb_mod.CatalogException, _duckdb_mod.InvalidInputException):
+            except (
+                _duckdb_mod.CatalogException,
+                _duckdb_mod.InvalidInputException,
+                _duckdb_mod.NotImplementedException,
+            ):
                 self._logger.debug("Skipping private Python UDF %s (already registered)", private_name)
             arity = self._parameter_count(args[0], args, kwargs)
             if arity is None:
@@ -263,7 +320,9 @@ def register_cql(
 
 
 def _apply_engine_2x_planner_tuning(con: "duckdb.DuckDBPyConnection") -> None:
-    """Apply the DuckDB 2.x planner tuning validated by the scaling matrix.
+    """Apply the DuckDB 2.x session tuning: one planner setting (validated by the scaling
+    matrix) and two settings that restore the 1.5.x semantics translated CQL was written
+    against (``error_on_division_by_zero``, ``lambda_syntax``; see below).
 
     ``SET delim_join_as_cte=false`` — on DuckDB 2.x the delimiter-to-CTE
     planner conversion is pure overhead for fhir4ds population SQL (our SQL
@@ -296,6 +355,13 @@ def _apply_engine_2x_planner_tuning(con: "duckdb.DuckDBPyConnection") -> None:
         con.execute("SET error_on_division_by_zero=false")
     except _duckdb_mod.Error as exc:
         _warn_tuning("error_on_division_by_zero", exc)
+    # lambda_syntax: DuckDB 2.0 rejects the `->` lambda ("Deprecated lambda arrow
+    # detected"). 1.5.x accepted it, and every browser connection re-enables it
+    # (web/*/src/lib/duckdb-wasm.ts), so desktop and browser accept the same SQL.
+    try:
+        con.execute("SET lambda_syntax='ENABLE_SINGLE_ARROW'")
+    except _duckdb_mod.Error as exc:
+        _warn_tuning("lambda_syntax", exc)
 
 
 def _warn_tuning(name: str, exc: Exception) -> None:

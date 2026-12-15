@@ -61,6 +61,7 @@ SCRIPTS = [
     ("DQM bind-only (QI-Core 2025)", "conformance/scripts/run_dqm_bind.py", None, ("--suite", "qi-core-2025"), "FHIR4DS_BIND_CHECK"),
     ("DQM bind-only (US-Core 2025)", "conformance/scripts/run_dqm_bind.py", None, ("--suite", "us-core-2025"), "FHIR4DS_BIND_CHECK"),
     ("OMOP Mapping", "conformance/scripts/run_omop.py", "conformance/reports/omop_report.json", ()),
+    ("IPS Patient Summary", "conformance/scripts/run_ips.py", "conformance/reports/ips_report.json", ()),
 ]
 
 def suite_entry(entry):
@@ -171,8 +172,18 @@ def get_summary(report_path):
 
         for file_data in data.values():
             for test in file_data.get("tests", []):
+                result = test.get("result", {})
+                # An UPSTREAM-PENDING cell (run_cql.py's ledger) is not the
+                # engine's to answer yet: the fixture asserts a value upstream is
+                # still correcting, and the engine already answers the corrected
+                # one. Excluding it from BOTH sides keeps the master total honest
+                # instead of reporting it as a compliance gap; the CQL suite
+                # itself prints the cells and their PRs, and fails if an entry
+                # goes stale.
+                if result.get("pending_upstream"):
+                    continue
                 total += 1
-                if test.get("result", {}).get("passed"):
+                if result.get("passed"):
                     passed += 1
 
         rate = (passed / total * 100) if total > 0 else 0

@@ -1,0 +1,55 @@
+{
+  "name": "ips_functional_status_view",
+  "status": "active",
+  "description": "ClinicalImpression entries in the Functional Status section (its Condition arm is ips_problem_view).",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'ClinicalImpression')",
+          "column": [
+            {
+              "name": "entry_url",
+              "path": "fullUrl"
+            },
+            {
+              "name": "resource_key",
+              "path": "resource.getResourceKey()"
+            },
+            {
+              "name": "resource_id",
+              "path": "resource.id"
+            },
+            {
+              "name": "status",
+              "path": "resource.status"
+            },
+            {
+              "name": "code",
+              "path": "resource.code.coding.code.first()"
+            },
+            {
+              "name": "description",
+              "path": "resource.description"
+            },
+            {
+              "name": "effective_date",
+              "path": "resource.effective.ofType(dateTime)"
+            },
+            {
+              "name": "summary",
+              "path": "resource.summary"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

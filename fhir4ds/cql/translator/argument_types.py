@@ -31,6 +31,7 @@ from .overload import (
     TypeModel,
     _same_named,
     fhir_system_name,
+    format_type_specifier,
     parse_cql_type,
 )
 from .type_map import infer_cql_type_compat, is_fhir_resource_type, property_chain_parts
@@ -82,6 +83,13 @@ def argument_type(context: Any, node: Any) -> Optional[CqlType]:
     if type(node).__name__ == "ParameterPlaceholder":
         return parse_cql_type(getattr(node, "cql_type", None))
     if isinstance(node, Property):
+        from .expressions._utils import is_included_library_property
+
+        if is_included_library_property(node, context):
+            prefixed = f"{node.source.name}.{node.path}"
+            included_type = _definition_type(context, prefixed)
+            if included_type is not None:
+                return included_type
         navigated = _navigation_type(context, node)
         if navigated is not None:
             return navigated
@@ -92,8 +100,14 @@ def argument_type(context: Any, node: Any) -> Optional[CqlType]:
         combined = _definition_set_type(context, node.name)
         if combined is not None:
             return combined
-    elif isinstance(node, BinaryExpression) and str(node.operator).lower() in _SET_OPERATORS:
-        return _set_type(context, node)
+    elif isinstance(node, BinaryExpression):
+        op_lower = str(node.operator).lower()
+        if op_lower in _SET_OPERATORS:
+            return _set_type(context, node)
+        if op_lower == "as":
+            cast_type = parse_cql_type(format_type_specifier(getattr(node, "right", None)))
+            if cast_type is not None:
+                return cast_type
     return _inferred(context, node)
 
 
@@ -105,7 +119,7 @@ def argument_types(context: Any, nodes: Sequence[Any]) -> List[Optional[CqlType]
 # Set operations
 # ---------------------------------------------------------------------------
 
-_SET_OPERATORS = frozenset({"union", "intersect", "except"})
+_SET_OPERATORS = frozenset({"union", "|", "intersect", "except"})
 
 
 def _definition_ast(context: Any, name: str) -> Optional[Any]:
@@ -144,12 +158,16 @@ def _set_type(context: Any, node: BinaryExpression) -> Optional[CqlType]:
     if any(not isinstance(member, NamedType) for member in members):
         return None
     model = TypeModel(context)
+    unique: List[NamedType] = []
+    for member in members:
+        if any(_same_named(model, member, kept) for kept in unique):
+            continue
+        unique.append(member)
     distinct = [
-        member for member in members
+        member for member in unique
         if not any(
-            other is not member
-            and (_same_named(model, member, other) or model.is_subtype(member.name, other.name))
-            for other in members
+            other is not member and model.is_subtype(member.name, other.name)
+            for other in unique
         )
     ]
     combined: CqlType = distinct[0] if len(distinct) == 1 else ChoiceType(tuple(distinct))
@@ -228,7 +246,8 @@ def _bound_type(context: Any, name: str) -> Optional[CqlType]:
     alias_resource = (getattr(context, "_alias_resource_types", None) or {}).get(name)
     if alias_resource:
         return NamedType(alias_resource)
-    source = (getattr(context, "_alias_source_asts", None) or {}).get(name)
+    get_src_ast = getattr(context, "get_alias_source_ast", None)
+    source = get_src_ast(name) if callable(get_src_ast) else None
     if source is not None:
         source_type = _inferred(context, source)
         if isinstance(source_type, ListType):

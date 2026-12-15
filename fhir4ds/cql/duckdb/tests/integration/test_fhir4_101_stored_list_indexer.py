@@ -91,7 +91,9 @@ _EXPECTED = {
     "Fam99": None,
     "FamNeg": None,
     "FamNull": None,
-    "Flag0": "true",
+    # FHIR4-104: `Patient.active` is one Boolean value; element 0 of its scalar
+    # promotion is that value (it used to be the VARCHAR text 'true').
+    "Flag0": True,
     "ExtV0": "hello",
     # already correct (typed lists) — regression guards
     "Family0": "Montavon",

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 /**
  * S28 (perf A+B): connected Run All is ONE batch evaluation — every
@@ -7,7 +8,7 @@ import { test, expect } from "@playwright/test";
  */
 const PORT = 19238;
 const BASE = `http://127.0.0.1:${PORT}`;
-const REPO = process.env.REPO_DIR ?? "/mnt/d/fhir4ds";
+const REPO = process.env.REPO_DIR ?? REPO_DIR;
 
 let serverProc: import("child_process").ChildProcess | null = null;
 

@@ -38,7 +38,7 @@ _DEFAULT_FINAL_DEFINITION = "Initial Population"
 
 if TYPE_CHECKING:
     import duckdb
-    from ..translator.queries import SQLQueryBuilder
+    from ..translator.query_builder import SQLQueryBuilder
 
 from ..errors import TranslationError
 from ..parser.ast_nodes import (
@@ -95,9 +95,10 @@ from ..translator.types import (
     SQLWindowFunction,
     deduplicate_retrieve_ctes,
 )
-from ..translator.queries import SQLQueryBuilder, CTEReference
+from ..translator.query_builder import SQLQueryBuilder, CTEReference
 from ..translator.cql_version import DEFAULT_CQL_VERSION, validate_cql_version
 from ..translator.context import (
+    CQL_PATIENT_CONTEXT,
     MeasurementPeriod,
     RowShape as _ContextRowShape,
     SQLTranslationContext as ContextSQLTranslationContext,
@@ -173,6 +174,99 @@ class ParameterBinding:
 
 # Use SQLTranslationContext from context.py - the canonical source
 SQLTranslationContext = ContextSQLTranslationContext
+
+
+def _is_pt_patient_id_correlation(where: Any, from_alias: str) -> bool:
+    """Return True iff *where* is purely ``<from_alias>.patient_id = _pt.patient_id``."""
+    if not isinstance(where, SQLBinaryOp) or where.operator != "=":
+        return False
+    expected_from = [from_alias, "patient_id"]
+    expected_pt = ["_pt", "patient_id"]
+    for side_a, side_b in ((where.left, where.right), (where.right, where.left)):
+        if (
+            isinstance(side_a, SQLQualifiedIdentifier)
+            and side_a.parts == expected_from
+            and isinstance(side_b, SQLQualifiedIdentifier)
+            and side_b.parts == expected_pt
+        ):
+            return True
+    return False
+
+
+def _uncorrelated_set_operation(set_op):
+    """A set operation whose operands no longer correlate to the patient row.
+
+    ``intersect`` / ``except`` build each operand as a subquery correlated to the patient
+    row::
+
+        (SELECT sub.resource FROM "A" AS sub WHERE sub.patient_id = _pt.patient_id LIMIT 1)
+
+    That is right where a consumer evaluates it per patient, and wrong as the body of a
+    define CTE: a CTE cannot be correlated, and ``_patients`` is defined after it. It does
+    not need to be. A define CTE yields every patient's rows and each consumer adds the
+    correlation when it reads the CTE, exactly as it does for a retrieve CTE.
+
+    Only a simple CTE-reference operand whose WHERE is PURELY ``<alias>.patient_id =
+    _pt.patient_id`` — with no JOINs, no grouping/ordering/distinct, plain column refs,
+    and no limit beyond scalar demotion's ``LIMIT 1`` — is uncorrelated. An operand with
+    a JOIN (e.g. a multi-source query correlated by ``O.patient_id = A.patient_id``) or
+    any extra predicate is left untouched so joins are never dropped and unsupported
+    correlated operands still fail loudly.
+    """
+    from dataclasses import replace
+
+    set_types = (SQLUnion, SQLIntersect, SQLExcept)
+
+    def _is_plain_col_ref(col: Any) -> bool:
+        if isinstance(col, SQLAlias):
+            col = col.expr
+        return isinstance(col, (SQLIdentifier, SQLQualifiedIdentifier))
+
+    def _uncorrelate_select(inner: SQLSelect) -> Optional[SQLSelect]:
+        from_clause = inner.from_clause
+        if isinstance(from_clause, SQLAlias) and isinstance(from_clause.expr, SQLIdentifier):
+            source = from_clause.expr
+            from_alias = from_clause.alias
+        elif isinstance(from_clause, SQLIdentifier):
+            source = from_clause
+            from_alias = from_clause.name
+        else:
+            return None
+        cols = inner.columns or []
+        if (
+            source.quoted
+            and inner.where is not None
+            and _is_pt_patient_id_correlation(inner.where, from_alias)
+            and not inner.joins
+            and not inner.group_by
+            and not inner.having
+            and not inner.order_by
+            and not inner.distinct
+            and not inner.distinct_on
+            and inner.limit in (None, 1)
+            and 1 <= len(cols) <= 2
+            and all(_is_plain_col_ref(c) for c in cols)
+        ):
+            return SQLSelect(columns=[SQLIdentifier(name="*")], from_clause=source)
+        return None
+
+    def _one(operand):
+        if isinstance(operand, SQLSubquery) and isinstance(operand.query, SQLSelect):
+            uncorr = _uncorrelate_select(operand.query)
+            return SQLSubquery(query=uncorr) if uncorr is not None else operand
+        if isinstance(operand, SQLSelect):
+            # QA-D03-004: bare SQLSelect inside a nested set operation must be
+            # uncorrelated just like its SQLSubquery-wrapped twin.
+            uncorr = _uncorrelate_select(operand)
+            return uncorr if uncorr is not None else operand
+        if isinstance(operand, SQLSubquery) and isinstance(operand.query, set_types):
+            return replace(operand, query=_one(operand.query))
+        if isinstance(operand, set_types):
+            return replace(operand, operands=[_one(nested) for nested in operand.operands])
+        return operand
+
+    return replace(set_op, operands=[_one(operand) for operand in set_op.operands])
+
 
 class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin, InferenceMixin, ASTHelpersMixin):
     """
@@ -447,24 +541,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         return cte.name
 
-    def translate_library(self, library: Library) -> Dict[str, SQLExpression]:
-        """
-        Translate an entire CQL library to SQL.
-
-        This method uses the three-phase retrieve optimization:
-        1. Translate definitions with retrieve placeholders
-        2. Build retrieve CTEs with precomputed columns
-        3. Resolve placeholders in definition ASTs
-
-        Args:
-            library: The parsed CQL library AST.
-
-        Returns:
-            Dictionary mapping definition names to their SQL expressions.
-
-        Raises:
-            TranslationError: If translation fails for any definition.
-        """
+    def _prepare_library_translation(self, library: Library) -> None:
+        """Register declarations and initialize named-definition lowering."""
         # Reset context for new library
         self._context.clear()
 
@@ -523,6 +601,33 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if isinstance(stmt, Definition) and not isinstance(stmt, FunctionDefinition):
                 self._context.expression_definitions[stmt.name] = getattr(stmt, 'expression', stmt)
 
+    def prepare_population_metadata(self, library: Library) -> None:
+        """Populate definition metadata without optimizing disposable SQL."""
+        self._prepare_library_translation(library)
+        run_optimization_phases(library, self._context, self, metadata_only=True)
+        from .type_map import TypeMapBuilder
+        TypeMapBuilder(self._context).attach()
+
+    def translate_library(self, library: Library) -> Dict[str, SQLExpression]:
+        """
+        Translate an entire CQL library to SQL.
+
+        This method uses the three-phase retrieve optimization:
+        1. Translate definitions with retrieve placeholders
+        2. Build retrieve CTEs with precomputed columns
+        3. Resolve placeholders in definition ASTs
+
+        Args:
+            library: The parsed CQL library AST.
+
+        Returns:
+            Dictionary mapping definition names to their SQL expressions.
+
+        Raises:
+            TranslationError: If translation fails for any definition.
+        """
+        self._prepare_library_translation(library)
+
         # Use three-phase optimization to translate and resolve placeholders
         resolved_asts, phase1_result, phase2_result, opt_stats = run_optimization_phases(
             library, self._context, self
@@ -551,6 +656,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if self._context.audit_mode and self._context.audit_expressions and not isinstance(ast, SQLAuditStruct):
                 meta = self._context.definition_meta.get(name)
                 is_scalar = meta is None or meta.is_scalar if meta else True
+                if meta is not None and meta.cql_type == "Boolean" and not meta.is_row_presence_boolean:
+                    # FHIR4-104: a value-bearing Boolean define's `value` column is
+                    # a plain TRUE/FALSE/NULL, never an audit struct.
+                    is_scalar = False
                 if is_scalar:
                     ast = SQLFunctionCall(name="audit_leaf", args=[ast])
             results[name] = ast
@@ -704,6 +813,22 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 # SELECT "Observation" binder-errors; the definition's value
                 # is the CTE's rows: SELECT * FROM "Observation".
                 expr = SQLSelect(from_clause=expr)
+            elif isinstance(expr, (SQLUnion, SQLIntersect, SQLExcept)):
+                # A set operation is a set of ROWS, not a value. It fell through to the
+                # branch below and became a single column:
+                #   SELECT (SELECT patient_id, resource FROM "A") UNION (SELECT ...)
+                # The stray leading SELECT makes the first operand a scalar subquery, so
+                # every consumer that read the define through its CTE - exists, is not null,
+                # First, a query over it, distinct, in - failed with "Subquery returns 2
+                # columns". Only Count worked, because it inlines the operands instead of
+                # reading the CTE. It is the CTE's source table instead.
+                # Operands of intersect / except are built correlated to the patient row, and a
+                # define CTE covers every patient: it cannot be correlated and need not be.
+                expr = _uncorrelated_set_operation(expr)
+                expr = SQLSelect(
+                    columns=[SQLIdentifier(name="*")],
+                    from_clause=SQLAlias(expr=SQLSubquery(query=expr), alias="_set"),
+                )
             elif not isinstance(expr, (SQLSelect, SQLSubquery)):
                 expr = SQLSelect(columns=[expr])
             elif isinstance(expr, SQLSubquery):
@@ -733,7 +858,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # CTE. Non-final definitions referencing _pt are not supported by
         # this definition-only path (use translate_library_to_population_sql).
         final_expr = definitions[final_name]
-        final_inline = "_pt." in final_expr.to_sql()
+        if isinstance(final_expr, (SQLUnion, SQLIntersect, SQLExcept)):
+            # Set-operation definitions were uncorrelated into their CTE above;
+            # wrapping a bare SQLUnion/SQLIntersect/SQLExcept in
+            # `SELECT <expr> FROM _patients` is invalid SQL syntax. Select from
+            # the CTE instead.
+            final_inline = False
+        else:
+            final_inline = "_pt." in final_expr.to_sql()
         if final_inline:
             _ensure_patients_cte()
             final_select_ast = SQLSelect(
@@ -947,6 +1079,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if isinstance(stmt, Definition) and not isinstance(stmt, FunctionDefinition):
                 self._context.expression_definitions[stmt.name] = getattr(stmt, 'expression', stmt)
 
+        # Promoted function bodies can navigate tuples from named query
+        # definitions before retrieve optimization populates the AST index.
+        self._context._definition_cql_asts = self._context.expression_definitions.copy()
+        self._check_definition_cycles(library)
+
         # Function promotion pre-scan
         self._scan_for_promoted_definitions(library)
         self._scan_for_promoted_functions(library)
@@ -1104,6 +1241,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         _retrieve_names.update(
             name for name in self._included_retrieve_ctes
         )
+        shared_retrieve_bases: set[str] = set()
         if _retrieve_names:
             from .cte_builder import (
                 build_resource_type_base_cte,
@@ -1121,6 +1259,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 _by_type.setdefault(_t, []).append(_i)
             _shared_types = {t for t, idxs in _by_type.items() if len(idxs) >= 2}
             if _shared_types:
+                restrict_retrieves = self._patient_only_retrieves and (
+                    patient_ids is not None or patient_scope == "target_table"
+                )
                 # Collision guard (second-opinion risk 5): a definition CTE
                 # legitimately named e.g. "Encounter" would collide with the
                 # _rt_ prefix only if a library defined exactly "_rt_X" —
@@ -1151,9 +1292,12 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                             columns=_cdef.columns,
                         )
                 for _t in sorted(_shared_types):
+                    shared_retrieve_bases.add(f"_rt_{_t}")
                     _base_defs.append(CTEDefinition(
                         name=f'"_rt_{_t}"',
-                        query=build_resource_type_base_cte(_t),
+                        query=build_resource_type_base_cte(
+                            _t, restrict_to_patients=restrict_retrieves
+                        ),
                         materialized=True,
                     ))
                     seen_cte_names.add(f'"_rt_{_t}"')
@@ -1185,6 +1329,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         self._precte_name_map: Dict[str, str] = {}  # type: ignore[assignment]
         for prefixed_name in included_ordered:
             sql_expr = self._included_definitions[prefixed_name]
+            if isinstance(sql_expr, (SQLUnion, SQLIntersect, SQLExcept)):
+                sql_expr = _uncorrelated_set_operation(sql_expr)
             self._pending_precte.clear()
             cte_ast = self._build_included_definition_cte(prefixed_name, sql_expr)
             # Drain any pre-compute CTEs generated by the two-CTE audit approach
@@ -1253,10 +1399,24 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Included-library and retrieve-backed sources are already emitted before
         # main definitions, so their promoted function CTEs must be available to
         # the first main definition that references them.
+        if (
+            output_columns is not None
+            and not self._context.audit_mode
+            and not getattr(self._context, "_fold_marker_placeholders", None)
+        ):
+            ordered_names = self._needed_population_definitions(
+                ordered_names, resolved_asts, cte_defs, output_definition_names
+            )
         _emit_ready_function_promotion_ctes()
 
         for name in ordered_names:
             expr = resolved_asts[name]
+            if isinstance(expr, (SQLUnion, SQLIntersect, SQLExcept)):
+                # QA-D03-004: nested set-operation defines (`((A intersect B) except C)
+                # union C`) carry inner `_pt.patient_id` correlations that CTE-level
+                # wrapping only rewrites at top level. Uncorrelate recursively before
+                # building the CTE, matching translate_library_to_sql.
+                expr = _uncorrelated_set_operation(expr)
             self._pending_precte.clear()
             cte_ast, has_resource = self._build_definition_cte_with_patient_id(
                 name, expr, definition_ctes
@@ -1331,6 +1491,18 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         # Assemble the complete SQL using AST - call to_sql() only here at final assembly
         fragment = SQLFragment(main_query=final_select_ast, ctes=cte_defs)
+        if (
+            output_columns is not None
+            and not self._context.audit_mode
+            and not getattr(self._context, "_fold_marker_placeholders", None)
+        ):
+            # Fold markers name dependencies only after SQL serialization.
+            fragment.prune_unreferenced_ctes()
+        if shared_retrieve_bases:
+            from .cte_builder import share_retrieve_valueset_filters
+            fragment.ctes = share_retrieve_valueset_filters(
+                fragment.ctes, _retrieve_names, shared_retrieve_bases
+            )
         # A few high-level constructs synthesize FHIRPath calls after retrieve
         # optimization has resolved placeholders. Run the property-column pass
         # over the final AST as a last chance to reuse precomputed retrieve
@@ -1358,6 +1530,20 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             fragment.main_query = optimize_property_access(
                 fragment.main_query, self._context.column_registry
             )
+        if not self._context.audit_mode:
+            from .ordered_lookups import rank_repeated_lookups, share_ordered_let_lookups
+
+            if output_columns is not None and not getattr(self._context, "_fold_marker_placeholders", None):
+                share_ordered_let_lookups(
+                    fragment,
+                    {
+                        f'"{name}"'
+                        for group in self._context._let_variable_ctes.values()
+                        for name in group
+                    },
+                    {name.casefold() for name in _retrieve_names},
+                )
+            fragment.ctes = rank_repeated_lookups(fragment.ctes)
         import os
 
         if os.environ.get("FHIR4DS_CQL_LATERAL_DEDUP", "1") != "0":
@@ -1368,7 +1554,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # Gated for A/B validation; defaults ON once validated.
         if os.environ.get("FHIR4DS_CQL_PROMOTION_JOINS", "0") == "1":
             fragment.rewrite_promotion_lookups_as_joins()
-        sql_text = self._substitute_fold_placeholders(fragment.to_sql())
+        sql_text = self._substitute_fold_placeholders(fragment.to_sql(
+            retrieve_names=_retrieve_names if not self._context.audit_mode else None,
+        ))
         if self._context.column_registry:
             sql_text = optimize_rendered_property_access(
                 sql_text, self._context.column_registry
@@ -1571,6 +1759,61 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         fragment = SQLFragment(main_query=final, ctes=[cte])
         return self._substitute_fold_placeholders(fragment.to_sql())
 
+    def _needed_population_definitions(
+        self,
+        ordered_names: list[str],
+        resolved_asts: dict[str, SQLExpression],
+        cte_defs: list[CTEDefinition],
+        output_definitions: list[str],
+    ) -> list[str]:
+        """Find requested CTE dependencies after translation, before wrapping definitions."""
+        let_ctes = self._context._let_variable_ctes
+        function_ctes = self._context._function_promotion_ctes
+        auxiliary = []
+        for owner, group in let_ctes.items():
+            for name, query in group.items():
+                # Let CTEs are emitted with their owning definition.
+                auxiliary.append(CTEDefinition(
+                    name=f'"{name}"',
+                    query=SQLArray(elements=[query, SQLIdentifier(owner, quoted=True)]),
+                ))
+        for key, group in function_ctes.items():
+            dependencies = self._context._function_cte_deps.get(key, ())
+            refs = [SQLIdentifier(name, quoted=True) for name in (key[1], *dependencies)]
+            auxiliary.extend(
+                CTEDefinition(name=f'"{name}"', query=SQLArray(elements=[query, *refs]))
+                for name, query in group.items()
+            )
+
+        local_names = {f'"{name}"'.lower() for name in ordered_names}
+        if len(local_names) != len(ordered_names) or any(
+            cte.name.lower() in local_names for cte in (*cte_defs, *auxiliary)
+        ):
+            # Preserve name allocation when local definitions share a spelling.
+            return ordered_names
+
+        definitions = {}
+        for name in ordered_names:
+            meta = self._context.definition_meta.get(name)
+            keys = (meta.tracked_refs or {}) if meta is not None else ()
+            refs = [
+                SQLIdentifier(key[0] if isinstance(key, tuple) else key, quoted=True)
+                for key in keys
+            ]
+            definitions[name] = CTEDefinition(
+                name=f'"{name}"',
+                query=SQLArray(elements=[resolved_asts[name], *refs]),
+            )
+        # Use the same reachability walk as final pruning, including identifiers
+        # embedded in raw SQL. The synthetic graph is never rendered.
+        dependencies = SQLFragment(
+            main_query=SQLSelect(columns=[SQLIdentifier(name, quoted=True) for name in output_definitions]),
+            ctes=[*cte_defs, *auxiliary, *definitions.values()],
+        )
+        dependencies.prune_unreferenced_ctes()
+        reachable = {id(cte) for cte in dependencies.ctes}
+        return [name for name in ordered_names if id(definitions[name]) in reachable]
+
     def _has_unresolved_refs(self, expr: "SQLExpression") -> bool:
         """Check if AST has obvious unresolved references (single-letter identifiers).
         
@@ -1727,7 +1970,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if shape == RowShape.PATIENT_SCALAR:
                 # Scalar defines: use LEFT JOIN
                 join_def_names.add(def_name)
-                if cql_type == "Boolean":
+                if meta is not None and meta.is_row_presence_boolean:
                     if self._context.audit_mode and self._context.audit_expressions:
                         # Full audit mode: the CTE carries _audit_result (a struct with
                         # {result: bool, evidence: [...]}) built by cte_manager.py.
@@ -1930,12 +2173,6 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 join_def_names.add(def_name)
                 col_name = meta.value_column if meta and meta.value_column else "value"
                 expr = SQLQualifiedIdentifier(parts=[quoted, col_name])
-
-            if self._context.audit_mode and cql_type == "Boolean":
-                # Removed compact_audit wrapper: the engine will now return the flat
-                # evidence array to Python, where the AuditEngine handles compaction,
-                # to avoid DuckDB UNNEST correlation limits.
-                pass
 
             columns.append(SQLAlias(expr=expr, alias=output_col))
 
@@ -2370,6 +2607,16 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 _uexpr.name or ""
             ).lower() in ("expand", "collapse"):
                 _definition_is_navigation_list = True
+            # FHIR4-135: `define C: ToChars('aab')` is the same shape — ONE row
+            # per patient whose value column IS the character list. Without the
+            # marker the define was filed as rows and every consumer referenced
+            # a CTE that does not exist (`Catalog Error: Table with name "C"
+            # does not exist` for Count/First/=, while the literal-list
+            # spelling answered 3 / 'a' / true).
+            if isinstance(_uexpr, _DefFunctionRef) and (
+                _uexpr.name or ""
+            ).lower() == "tochars":
+                _definition_is_navigation_list = True
 
             # Engine-backlog (QA-107 debt): a QUERY define over a list
             # source (`({1,2,3,4,5}) N where N > 3`) lowers to a multi-row
@@ -2412,11 +2659,30 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # alias as a rows source and measured a list (`Length(<alias of X[0]>)` = 1
             # while `Length(<inline>)` = 2). Type it here, from the element's own type.
             _single_element_type = self._single_element_cql_type(definition.expression)
+            # FHIR4-104: which VALUE-shaped expressions may carry `cql_type == "Boolean"`
+            # without falling into the row-presence (predicate) CTE encoding.
+            # Row-presence CTEs have no value column and collapse CQL null to FALSE
+            # — right for a measure predicate, wrong for a define that merely
+            # NAMES or SELECTS one Boolean value (a single-element selector, a
+            # single-valued navigation leaf, or an alias of either). This is the
+            # single choke point: it reads the FINAL (shape, cql_type), so it does
+            # not matter which inference route produced the type.
+            from .expressions._utils import (
+                _navigation_source_is_single_element as _is_single_elem_ast,
+            )
+            _is_value_shaped_define = (
+                _single_element_type is not None
+                or _is_single_elem_ast(_classification_ast)
+            )
             if _single_element_type is not None:
                 from ..translator.context import RowShape as _ScalarNavRowShape
                 cql_type = _single_element_type
                 shape = _ScalarNavRowShape.PATIENT_SCALAR
-
+            elif _is_value_shaped_define and cql_type == "Boolean":
+                from ..translator.context import RowShape as _SingleElemBoolShape
+                # A single-element Boolean define holds ONE value per patient
+                # whatever `_infer_row_shape` answered for the selector node.
+                shape = _SingleElemBoolShape.PATIENT_SCALAR
 
             # FHIR4-75: a define whose body is a list cast to a list type —
             # `({} as List<String>)`, `(null as List<String>)` — IS a stored
@@ -2450,14 +2716,27 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # recognized by union/list-operator stored-list detection and the
             # rows-shaped `(SELECT * FROM "B")` scan leaks into scalar context
             # (BinderException 'Subquery returns 2 columns').
-            from ..parser.ast_nodes import Identifier as _DefIdentifier
-            if isinstance(definition.expression, _DefIdentifier):
-                _alias_meta = self._context.definition_meta.get(
-                    definition.expression.name
-                )
-                if _alias_meta is not None and getattr(
-                    _alias_meta, "stores_list_value", False
-                ):
+            from ..parser.ast_nodes import (
+                Identifier as _DefIdentifier,
+                QualifiedIdentifier as _DefQualifiedIdentifier,
+                Property as _DefProperty,
+            )
+            from .expressions._utils import (
+                is_value_shaped_boolean_ref as _is_val_bool_ref,
+                resolve_definition_ref_name as _resolve_ref_name,
+            )
+            _alias_meta = None
+            _ref_name = None
+            if isinstance(definition.expression, (_DefIdentifier, _DefQualifiedIdentifier, _DefProperty)):
+                # FHIR4-104: `define A: S`, `define A: Lib.S` and `H.S` (parsed as a
+                # Property over the library alias) are all direct references.
+                # Only an exact metadata match counts — never strip a library
+                # prefix, which could pick up a same-named local definition.
+                _ref_name = _resolve_ref_name(definition.expression, self._context)
+                if _ref_name is not None and _ref_name != definition.name:
+                    _alias_meta = self._context.get_definition_meta(_ref_name)
+            if _alias_meta is not None:
+                if getattr(_alias_meta, "stores_list_value", False):
                     _definition_stores_list_value = True
                     if not str(cql_type).startswith("List<"):
                         _alias_cql_type = str(_alias_meta.cql_type)
@@ -2468,6 +2747,27 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                         )
                     from .context import RowShape as _AliasRowShape
                     shape = _AliasRowShape.PATIENT_SCALAR
+                if (
+                    getattr(_alias_meta, "projects_value", False)
+                    and not _definition_stores_list_value
+                ):
+                    # FHIR4-104: an alias IS the value it names (CQL 1.5.3 §4), so
+                    # it keeps the value-bearing encoding of its target.
+                    _is_value_shaped_define = True
+                    cql_type = _alias_meta.cql_type
+                    from .context import RowShape as _AliasValShape
+                    shape = _AliasValShape.PATIENT_SCALAR
+            elif (
+                _ref_name is not None
+                and _ref_name != definition.name
+                and _is_val_bool_ref(self._context, _ref_name)
+            ):
+                # Forward-referenced alias of a value-bearing Boolean define
+                # (`define FwdAlias: SingOverlaps` declared before `SingOverlaps`).
+                _is_value_shaped_define = True
+                cql_type = "Boolean"
+                from .context import RowShape as _FwdAliasValShape
+                shape = _FwdAliasValShape.PATIENT_SCALAR
             # FHIR4-89: the schema already knows the element type of a
             # navigation path; DISCARDING it here is what forced every
             # consumer that asks "is this a List<String>?" to fall back to
@@ -2521,6 +2821,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 if _scalar_nav_type is not None:
                     cql_type = _scalar_nav_type
                     shape = _RowShape.PATIENT_SCALAR
+                    if _scalar_nav_type == "Boolean":
+                        # FHIR4-104: a single-valued navigation leaf NAMES one
+                        # value (WP-49/WP-24 route into the Boolean encoding).
+                        _is_value_shaped_define = True
                 else:
                     result = _promote_fhirpath_text_list(result)
                     cql_type = (
@@ -2544,13 +2848,27 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 # PATIENT_SCALAR path, which keeps the `_pt` correlation that
                 # the PATIENT_MULTI_VALUE wrap would destroy.
                 from ..translator.context import RowShape as _RowShape
-                cql_type = (
-                    f"List<{_navigation_element_type}>"
-                    if _navigation_element_type
-                    else "List<Any>"
-                )
+                if _navigation_element_type:
+                    cql_type = f"List<{_navigation_element_type}>"
+                elif not (str(cql_type).startswith("List<") and cql_type != "List<Any>"):
+                    cql_type = "List<Any>"
                 _definition_stores_list_value = True
                 shape = _RowShape.PATIENT_SCALAR
+            elif (
+                isinstance(result, SQLFunctionCall)
+                and result.name == "fhirpath_bool"
+                and len(result.args) == 2
+                and not getattr(result, "scalar_navigation", False)
+                and self._navigation_scalar_cql_type(definition.expression) == "Boolean"
+            ):
+                # FHIR4-104: a single-valued FHIR boolean navigation leaf
+                # (`define A: Patient.active`) already emits `fhirpath_bool`
+                # (skipping the `fhirpath_text` dynamic-list heuristic above);
+                # classify it identically to every other WP-49 scalar leaf.
+                from ..translator.context import RowShape as _RowShape
+                cql_type = "Boolean"
+                shape = _RowShape.PATIENT_SCALAR
+                _is_value_shaped_define = True
             # has_resource should reflect whether the CTE OUTPUT has a resource column,
             # not whether the expression REFERENCES a resource column.
             # Only RESOURCE_ROWS shape produces CTEs with resource columns.
@@ -2583,6 +2901,17 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     value_column = "resource"
                     has_resource = True
 
+            # FHIR4-104: decide the encoding from the FINAL type. Only a
+            # value-shaped Boolean define projects a nullable `value` column.
+            _definition_projects_value = bool(_is_value_shaped_define and cql_type == "Boolean")
+            if (
+                _definition_projects_value
+                and isinstance(result, SQLFunctionCall)
+                and result.name == "fhirpath_text"
+                and len(result.args) == 2
+            ):
+                result = SQLFunctionCall(name="fhirpath_bool", args=list(result.args))
+
             meta = DefinitionMeta(
                 name=definition.name,
                 shape=shape,
@@ -2591,6 +2920,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 value_column=value_column,
                 tracked_refs=tracked_refs,
                 uses_demographics=needs_demographics,
+                projects_value=_definition_projects_value,
                 stores_list_value=(
                     _definition_stores_list_value
                     or isinstance(result, SQLArray)
@@ -2737,19 +3067,41 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         expr_translator = ExpressionTranslator(context)
         return expr_translator.translate(expr)
 
-    def _check_definition_cycles(self, library) -> None:
-        """Raise ``TranslationError`` when a definition references itself through other
-        definitions, naming the path (``"A" → "B" → "A"``).
+    def _check_definition_cycles(self, library: Library) -> None:
+        """Reject a definition or function cycle and report the dependency path.
 
-        An edge is an ``Identifier`` that names a definition of this library. A query
-        alias shadows a definition of the same name inside its query (``({1}) X return X``
-        refers to the alias), so identifiers bound by an enclosing query are not edges.
+        An edge is an ``Identifier`` that names a definition/parameter of this library,
+        or a local ``FunctionRef`` / ``MethodInvocation`` that invokes a ``define function``
+        of this library. Query aliases and function parameters shadow definitions of the
+        same name inside their scope, so bound identifiers are not edges. Legal same-name
+        same-arity overload delegation (when multiple overloads share ``(name, arity)``,
+        e.g. ``QICoreCommon.references``) is not treated as a self-cycle (WP-59).
         """
         from dataclasses import fields, is_dataclass
-        from ..parser.ast_nodes import Identifier, LetClause, Query, QuerySource, Retrieve
+        from ..parser.ast_nodes import (
+            FunctionRef,
+            Identifier,
+            LetClause,
+            MethodInvocation,
+            Query,
+            QuerySource,
+            Retrieve,
+        )
 
-        definitions = [stmt for stmt in library.statements if isinstance(stmt, Definition)]
-        by_name = {stmt.name for stmt in definitions}
+        definitions = [
+            stmt
+            for stmt in library.statements
+            if isinstance(stmt, Definition) and not isinstance(stmt, FunctionDefinition)
+        ]
+        functions = [
+            stmt for stmt in library.statements if isinstance(stmt, FunctionDefinition)
+        ]
+        include_aliases = {
+            (inc.alias or inc.path.rsplit(".", 1)[-1])
+            for inc in (getattr(library, "includes", None) or [])
+            if getattr(inc, "alias", None) or getattr(inc, "path", None)
+        }
+        def_by_name = {stmt.name for stmt in definitions}
         # QA-D08-003 (v0.0.29): a parameter DEFAULT is an expression that is inlined at
         # every reference to the parameter, so a cycle closed through one is a real cycle
         # (`parameter P Integer default "A"` + `define "A": P + 1` emitted a CTE that
@@ -2760,7 +3112,14 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             for param in (getattr(library, "parameters", None) or [])
             if getattr(param, "name", None)
         }
-        by_name |= set(parameter_defaults)
+        def_by_name |= set(parameter_defaults)
+
+        func_overload_count: Dict[tuple, int] = {}
+        func_display_name: Dict[tuple, str] = {}
+        for fn in functions:
+            key = ("func", fn.name.lower(), len(fn.parameters or []))
+            func_overload_count[key] = func_overload_count.get(key, 0) + 1
+            func_display_name.setdefault(key, fn.name)
 
         def _aliases(query: Query) -> set:
             sources = query.source if isinstance(query.source, list) else [query.source]
@@ -2785,59 +3144,105 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 names.add(aggregate_name)
             return names
 
-        def _references(node: object, bound: frozenset, out: list) -> None:
+        def _references(node: object, src_node: tuple, bound: frozenset, out: list) -> None:
             if isinstance(node, Identifier):
-                if node.name in by_name and node.name not in bound:
-                    out.append(node.name)
+                if node.name in def_by_name and node.name not in bound:
+                    out.append(("def", node.name))
                 return
-            if isinstance(node, Query):
-                bound = bound | _aliases(node)
             if isinstance(node, Retrieve):
                 # `[Condition: "Diabetes"]`: the terminology operand names a value set or
                 # code, never a definition, even when a definition has the same name.
                 return
+            if isinstance(node, FunctionRef):
+                if "." not in node.name:
+                    target = ("func", node.name.lower(), len(node.arguments or []))
+                    if target in func_overload_count:
+                        if not (target == src_node and func_overload_count[target] > 1):
+                            out.append(target)
+                for arg in (node.arguments or []):
+                    _references(arg, src_node, bound, out)
+                return
+            if isinstance(node, MethodInvocation):
+                is_include_call = (
+                    isinstance(node.source, Identifier)
+                    and node.source.name in include_aliases
+                    and node.source.name not in bound
+                    and node.source.name not in def_by_name
+                )
+                if not is_include_call:
+                    target = ("func", node.method.lower(), 1 + len(node.arguments or []))
+                    if target in func_overload_count:
+                        if not (target == src_node and func_overload_count[target] > 1):
+                            out.append(target)
+                _references(node.source, src_node, bound, out)
+                for arg in (node.arguments or []):
+                    _references(arg, src_node, bound, out)
+                return
+            if isinstance(node, Query):
+                bound = bound | _aliases(node)
             if isinstance(node, (list, tuple)):
                 for item in node:
-                    _references(item, bound, out)
+                    _references(item, src_node, bound, out)
                 return
             if not is_dataclass(node):
                 return
             for field in fields(node):
-                _references(getattr(node, field.name), bound, out)
+                _references(getattr(node, field.name), src_node, bound, out)
 
-        graph = {}
+        graph: Dict[tuple, list] = {}
+        display_label: Dict[tuple, str] = {}
         for stmt in definitions:
-            refs = []
-            _references(stmt.expression, frozenset(), refs)
-            graph[stmt.name] = refs
+            node_key = ("def", stmt.name)
+            display_label[node_key] = stmt.name
+            refs: list = []
+            _references(stmt.expression, node_key, frozenset(), refs)
+            graph[node_key] = refs
         for name, default_expr in parameter_defaults.items():
+            node_key = ("def", name)
+            display_label.setdefault(node_key, name)
             refs = []
             if default_expr is not None:
-                _references(default_expr, frozenset(), refs)
-            graph.setdefault(name, []).extend(refs)
-        for name in by_name:
-            graph.setdefault(name, [])
+                _references(default_expr, node_key, frozenset(), refs)
+            graph.setdefault(node_key, []).extend(refs)
+        for fn in functions:
+            node_key = ("func", fn.name.lower(), len(fn.parameters or []))
+            display_label.setdefault(node_key, func_display_name[node_key])
+            param_names = frozenset(
+                p.name for p in (fn.parameters or []) if getattr(p, "name", None)
+            )
+            refs = []
+            if getattr(fn, "expression", None) is not None:
+                _references(fn.expression, node_key, param_names, refs)
+            graph.setdefault(node_key, []).extend(refs)
+        for name in def_by_name:
+            node_key = ("def", name)
+            display_label.setdefault(node_key, name)
+            graph.setdefault(node_key, [])
+        for key in func_overload_count:
+            display_label.setdefault(key, func_display_name[key])
+            graph.setdefault(key, [])
 
-        state = {}  # 1 = on the current path, 2 = done
-        path = []
+        state: Dict[tuple, int] = {}  # 1 = on the current path, 2 = done
+        path: list = []
 
-        def _visit(name: str) -> None:
-            if state.get(name) == 1:
-                cycle = path[path.index(name):] + [name]
+        def _visit(node_key: tuple) -> None:
+            if state.get(node_key) == 1:
+                cycle = path[path.index(node_key):] + [node_key]
                 raise TranslationError(
-                    "Circular definition reference detected: " + " → ".join(f'"{n}"' for n in cycle)
+                    "Circular definition reference detected: "
+                    + " → ".join(f'"{display_label[n]}"' for n in cycle)
                 )
-            if state.get(name) == 2:
+            if state.get(node_key) == 2:
                 return
-            state[name] = 1
-            path.append(name)
-            for ref in graph[name]:
+            state[node_key] = 1
+            path.append(node_key)
+            for ref in graph[node_key]:
                 _visit(ref)
             path.pop()
-            state[name] = 2
+            state[node_key] = 2
 
-        for name in graph:
-            _visit(name)
+        for node_key in graph:
+            _visit(node_key)
 
     def _scan_for_promoted_definitions(self, library: Library) -> None:
         """
@@ -3114,8 +3519,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
     def _retrieve_promotion_source(self, node: Retrieve) -> Optional[Tuple[str, str]]:
         """Resolve a Retrieve AST node to its retrieve CTE name and resource type."""
-        from ..parser.ast_nodes import BinaryExpression, CodeSelector, Literal as _RetLiteral
         from ..translator.cte_builder import build_retrieve_cte
+        from ..translator.expressions._query import (
+            resolve_additional_retrieve_filter,
+            resolve_retrieve_terminology,
+        )
 
         resource_type = getattr(node, "type", None)
         if not resource_type:
@@ -3128,117 +3536,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             resource_type, profile_url = resolved
 
         terminology = getattr(node, "terminology", None)
-        valueset = None
-        code_property = None
-        valueset_name = None
-        equivalent_terminology = False
-
-        if terminology:
-            if isinstance(terminology, str):
-                valueset_name = terminology
-            elif isinstance(terminology, CodeSelector):
-                cs_url = self._context.codesystems.get(
-                    terminology.system, terminology.system
-                )
-                valueset = f"urn:cql:code:{cs_url}|{terminology.code}"
-            else:
-                equivalent_terminology = False
-                if isinstance(terminology, Identifier):
-                    valueset_name = terminology.name
-                elif (
-                    isinstance(terminology, BinaryExpression)
-                    and terminology.operator in ("in", "~", "=", "~in", "~contains")
-                ):
-                    # CQL 2.0 (FHIR-31392/31675): `~in` = equivalent ValueSet
-                    # membership on the path; `~contains` = the element at
-                    # the path equivalently-contains the declared code.
-                    equivalent_terminology = terminology.operator in ("~in", "~contains")
-                    left = terminology.left
-                    if isinstance(left, Identifier):
-                        code_property = left.name
-                    right = terminology.right
-                    if terminology.operator == "~contains":
-                        right_name = (
-                            right.name
-                            if isinstance(right, Identifier)
-                            else (
-                                right.parts[-1]
-                                if isinstance(right, QualifiedIdentifier) and right.parts
-                                else None
-                            )
-                        )
-                        code_info = self._context.codes.get(right_name) if right_name else None
-                        if code_info is None:
-                            from ..errors import TranslationError as _TE
-                            raise _TE(
-                                f"Retrieve '~contains' comparator requires a declared "
-                                f"code reference on the right side; got {right!r}."
-                            )
-                        cs_name = code_info.get("codesystem", "")
-                        cs_url = self._context.codesystems.get(cs_name, cs_name)
-                        valueset = (
-                            f"urn:cql:code:{cs_url}|{code_info.get('code', '')}"
-                        )
-                        valueset_name = None
-                    else:
-                        if isinstance(right, Identifier):
-                            valueset_name = right.name
-                        else:
-                            valueset_name = str(right)
-                    # QA-019 (iter 3, 2026-09-28): `[Obs: "8480-6" in "LOINC"]`
-                    # with a declared CODESYSTEM must resolve to direct-code
-                    # membership (`urn:cql:code:<cs_url>|<code>`), not the
-                    # in_valueset path (which fabricates an NLM ValueSet URL
-                    # for a codesystem name and never matches). The quoted
-                    # code string parses as an Identifier inside the retrieve
-                    # terminology expression; when the right operand names a
-                    # declared codesystem, the LEFT operand is the code VALUE
-                    # and must not be treated as a code_property.
-                    if valueset_name is not None and valueset_name not in (
-                        self._context.valuesets,
-                        self._context.codes,
-                    ):
-                        cs_url = self._context.codesystems.get(valueset_name)
-                        if cs_url is not None:
-                            left_value = (
-                                left.value
-                                if isinstance(left, _RetLiteral)
-                                else getattr(left, "name", None)
-                            )
-                            if isinstance(left_value, str):
-                                valueset = (
-                                    f"urn:cql:code:{cs_url}|{left_value}"
-                                )
-                                code_property = None
-                                valueset_name = None
-                else:
-                    valueset_name = str(terminology)
-
-            if valueset is None and valueset_name is not None:
-                valueset = self._context.valuesets.get(valueset_name)
-
-            if valueset is None and valueset_name is not None:
-                code_info = self._context.codes.get(valueset_name)
-                if code_info:
-                    cs_name = code_info.get("codesystem", "")
-                    cs_url = self._context.codesystems.get(cs_name, cs_name)
-                    code_val = code_info.get("code", "")
-                    valueset = f"urn:cql:code:{cs_url}|{code_val}"
-                else:
-                    valueset = valueset_name
-
-            if (
-                valueset
-                and not valueset.startswith("http")
-                and not valueset.startswith("urn:")
-            ):
-                from ..translator.patterns.retrieve import _VALUESET_PREFIX_CONFIG
-
-                default_prefix = _VALUESET_PREFIX_CONFIG.get(
-                    "default_prefix",
-                    "http://cts.nlm.nih.gov/fhir/ValueSet/",
-                )
-                valueset = f"{default_prefix}{valueset}"
+        valueset, code_property, equivalent_terminology = resolve_retrieve_terminology(
+            terminology, self._context, resource_type=resource_type
+        )
 
         if equivalent_terminology and valueset:
             # '~' marker distinguishes the equivalence CTE from the
@@ -3254,12 +3554,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         # CTE and the promotion falls back to inline expansion
         # (AMUX-152 #7).
         for mf in getattr(node, "additional_filters", None) or []:
-            from ..translator.expressions._query import (
-                resolve_additional_retrieve_filter,
-            )
             from ..translator.cte_builder import encode_retrieve_filter
 
-            kind, target = resolve_additional_retrieve_filter(mf, self._context)
+            kind, target = resolve_additional_retrieve_filter(
+                mf, self._context, resource_type=resource_type
+            )
             valueset = (valueset or "") + encode_retrieve_filter(
                 mf.property, kind, target
             )
@@ -3715,6 +4014,13 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     alias="_row_key",
                 ),
                 SQLAlias(expr=result_sql, alias="value"),
+                SQLAlias(
+                    expr=SQLCast(
+                        expression=SQLQualifiedIdentifier(parts=[synthetic_alias, "resource"]),
+                        target_type="VARCHAR",
+                    ),
+                    alias="_resource_key",
+                ),
             ],
             from_clause=SQLAlias(
                 expr=SQLIdentifier(name=source_cte_name, quoted=True),
@@ -4132,6 +4438,29 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     "access_level": stmt.access_level,
                 })
 
+    def _has_patient_only_retrieves(self, library: Library) -> bool:
+        """Check whether shared retrieve scans may be restricted to the cohort."""
+        default_context = library.context.name if library.context else None
+        if any(
+            isinstance(stmt, Definition)
+            and (stmt.context or default_context) != CQL_PATIENT_CONTEXT
+            for stmt in library.statements
+        ):
+            # An unfiltered definition can consume a Patient define across patients.
+            return False
+
+        safe = True
+
+        def visit(node):
+            nonlocal safe
+            if isinstance(node, Retrieve) and (
+                node.navigation_path is not None or default_context != CQL_PATIENT_CONTEXT
+            ):
+                safe = False
+
+        self._walk_ast(library, visit)
+        return safe
+
     def _setup_context(self, library: Library) -> None:
         """
         Initialize translation context from library declarations.
@@ -4139,6 +4468,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         Args:
             library: The parsed CQL library.
         """
+        self._patient_only_retrieves = self._has_patient_only_retrieves(library)
         # STRICT PROFILE MODE: every context this translator creates (main
         # library and included libraries) inherits the flag; the retrieve
         # builder reads it to decide whether a profile-qualified retrieve

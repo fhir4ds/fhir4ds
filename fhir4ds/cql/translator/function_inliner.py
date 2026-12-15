@@ -425,7 +425,11 @@ class FunctionInliner:
 
             new_return = None
             if expr.return_clause:
-                new_return = ReturnClause(expression=_r(expr.return_clause.expression))
+                new_return = ReturnClause(
+                    expression=_r(expr.return_clause.expression),
+                    distinct=getattr(expr.return_clause, "distinct", False),
+                    explicit_distinct=getattr(expr.return_clause, "explicit_distinct", False),
+                )
 
             new_withs = []
             for w in expr.with_clauses:
@@ -682,7 +686,11 @@ class FunctionInliner:
             new_return = None
             if expr.return_clause:
                 new_return_expr = self._substitute_parameters(expr.return_clause.expression, param_map)
-                new_return = ReturnClause(expression=new_return_expr)
+                new_return = ReturnClause(
+                    expression=new_return_expr,
+                    distinct=getattr(expr.return_clause, "distinct", False),
+                    explicit_distinct=getattr(expr.return_clause, "explicit_distinct", False),
+                )
 
             # Substitute in sort clause
             new_sort = None
@@ -1414,7 +1422,11 @@ class FunctionInliner:
 
             new_return = None
             if expr.return_clause:
-                new_return = ReturnClause(expression=self._substitute_parameters_cql(expr.return_clause.expression, param_map))
+                new_return = ReturnClause(
+                    expression=self._substitute_parameters_cql(expr.return_clause.expression, param_map),
+                    distinct=getattr(expr.return_clause, "distinct", False),
+                    explicit_distinct=getattr(expr.return_clause, "explicit_distinct", False),
+                )
 
             new_sort = None
             if expr.sort:
@@ -1520,15 +1532,21 @@ class FunctionInliner:
 
             key = self._make_function_key(func_name, library_name)
 
-            # If not found with explicit key, try suffix search for unqualified
-            # calls inside library bodies (e.g., G(x) in lib FHIRCommon).
-            if key not in self._functions and library_name is None and current_library:
+            # CR-011: an UNQUALIFIED call inside a library body resolves to THAT
+            # library's own function first (CQL 1.5 §5 "Function Invocation": the
+            # unqualified identifier is resolved in the scope that authored it).
+            # The old lookup took the bare key whenever any library registered the
+            # name — the calling library's same-named function silently shadowed
+            # `Helper.B()` inside `Helper.A()`'s body.
+            if library_name is None and current_library:
                 qualified_key = self._make_function_key(func_name, current_library)
                 if qualified_key in self._functions:
                     key = qualified_key
 
             if key in self._functions:
                 func_def = self._functions[key]
+                if library_name is None and func_def.library_name:
+                    library_name = func_def.library_name
                 processed_args = [
                     self._inline_nested_calls_cql(arg, current_library)
                     for arg in expr.arguments
@@ -1568,9 +1586,15 @@ class FunctionInliner:
         if isinstance(expr, MethodInvocation):
             new_source = self._inline_nested_calls_cql(expr.source, current_library)
             new_args = [self._inline_nested_calls_cql(arg, current_library) for arg in expr.arguments]
-            # Check if this method is a registered fluent function
+            # Check if this method is a registered fluent function. CR-011: prefer
+            # the library whose body is being expanded, before any other library's
+            # same-named fluent function.
             method = expr.method
-            for k, fd in self._functions.items():
+            ordered_functions = list(self._functions.items())
+            if current_library:
+                own_key = self._make_function_key(method, current_library)
+                ordered_functions.sort(key=lambda kv: kv[0] != own_key)
+            for k, fd in ordered_functions:
                 if (k == method or k.endswith(f".{method}")) and fd.fluent:
                     expanded = self.expand_function(method, new_source, new_args)
                     if expanded is not None:

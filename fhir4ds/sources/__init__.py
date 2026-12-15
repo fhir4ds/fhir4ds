@@ -16,6 +16,7 @@ Adapters
 - :class:`HapiPostgresSource` — HAPI FHIR JPA Server on PostgreSQL
 - :class:`MongoFhirServerSource` — Mongo-backed FHIR servers via DuckDB mongo
 - :class:`CSVSource` — flat CSV files with a user-defined SQL projection
+- :class:`BCDASource` — CMS Beneficiary Claims Data API (BCDA) v3 bulk export
 
 Usage::
 
@@ -37,6 +38,17 @@ Cloud storage::
 """
 
 from fhir4ds.sources.base import SchemaValidationError, SourceAdapter
+from fhir4ds.sources.bcda import (
+    BCDAAuthError,
+    BCDAConfigError,
+    BCDACredentials,
+    BCDAError,
+    BCDAJobError,
+    BCDAPartialError,
+    BCDARateLimited,
+    BCDASource,
+    BCDATransportError,
+)
 from fhir4ds.sources.csv import CSVSource
 from fhir4ds.sources.existing import ExistingTableSource
 from fhir4ds.sources.filesystem import CloudCredentials, FileSystemSource
@@ -52,6 +64,15 @@ from fhir4ds.sources.relational import PostgresSource, PostgresTableMapping
 __all__ = [
     "SourceAdapter",
     "SchemaValidationError",
+    "BCDASource",
+    "BCDACredentials",
+    "BCDAError",
+    "BCDAAuthError",
+    "BCDAConfigError",
+    "BCDAJobError",
+    "BCDAPartialError",
+    "BCDARateLimited",
+    "BCDATransportError",
     "FileSystemSource",
     "CloudCredentials",
     "PostgresSource",

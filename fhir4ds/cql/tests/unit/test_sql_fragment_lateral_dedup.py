@@ -199,3 +199,32 @@ def test_deduplicate_lateral_aliases_rewrites_repeated_fhirpath_calls():
     assert "CROSS JOIN LATERAL" in sql
     assert sql.count("dosageInstruction.timing.repeat.boundsPeriod.start") == 1
     assert "_lat0.value IS NOT NULL AND _lat0.value = 'x'" in sql
+
+
+def test_lateral_scope_walk_reuses_no_scope_results_for_shared_scalar_tree(monkeypatch):
+    predicate = SQLLiteral(True)
+    for _ in range(12):
+        predicate = SQLBinaryOp(operator="AND", left=predicate, right=predicate)
+    query = SQLSelect(
+        columns=[SQLLiteral(1)],
+        from_clause=SQLIdentifier("resources"),
+        where=predicate,
+    )
+    fragment = SQLFragment(
+        main_query=SQLSelect(columns=[SQLLiteral(1)]),
+        ctes=[CTEDefinition(name="Example", query=query)],
+    )
+
+    visits = 0
+    original = SQLFragment._dedup_nested_scopes
+
+    def count_visits(self, *args, **kwargs):
+        nonlocal visits
+        visits += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SQLFragment, "_dedup_nested_scopes", count_visits)
+    fragment.deduplicate_lateral_aliases()
+
+    assert query.where is predicate
+    assert visits < 100

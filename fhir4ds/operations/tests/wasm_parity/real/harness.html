@@ -37,10 +37,10 @@ async function run(conn, sql) {
 }
 
 try {
-  const worker = new Worker("/runtime/duckdb-browser-eh.worker.js", { type: "classic" });
+  const worker = new Worker("/runtime/duckdb-browser-base.worker.js", { type: "classic" });
   const t0 = performance.now();
   const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
-  await db.instantiate("/runtime/duckdb-eh.wasm", null);
+  await db.instantiate("/runtime/duckdb-base.wasm", null);
   await db.open({
     path: ":memory:",
     query: { castBigIntToDouble: true },
@@ -49,6 +49,9 @@ try {
     autoLoadExtensions: false,
   });
   const conn = await db.connect();
+  // DuckDB 2.0 rejects `->` lambdas and raises on division by zero by default; translated
+  // CQL relies on both behaving as in 1.5.x (the apps set the same two).
+  await conn.query("SET lambda_syntax='ENABLE_SINGLE_ARROW'; SET error_on_division_by_zero=false;");
   const bootMs = Math.round(performance.now() - t0);
 
   const loads = {};

@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const PORT = 18981;
 let server: ChildProcess | null = null;
@@ -69,12 +70,7 @@ test.beforeAll(async () => {
     ["-m", "fhir4ds.cli", "dev", dir, "--port", String(PORT), "--no-open"],
     {
       env: {
-<<<<<<< HEAD
-        PYTHONPATH: "/mnt/d/fhir4ds-hotfix-qa002",
-        PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012c",
-=======
-        PYTHONPATH: "/mnt/d/fhir4ds-maint-spec-comp-20261012",
->>>>>>> maint/spec-comp-20261012
+        PYTHONPATH: REPO_DIR,
         PATH: process.env.PATH ?? "",
       },
       cwd: dir,

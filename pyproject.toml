@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fhir4ds-v2"
-version = "0.0.29"
+version = "0.0.30"
 description = "FHIR for Data Science — unified package for FHIRPath, CQL, and SQL-on-FHIR analytics"
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}
@@ -38,12 +38,13 @@ dependencies = [
     # fhir4ds/tests/test_duckdb2_dual_support.py and
     # fhir4ds/tests/test_packaging.py.
     "duckdb>=1.5.5,<2; python_version < '3.11'",
-    # Capped below 2.0.1: DuckDB enforces an exact version match when
-    # loading extension binaries, and the bundled .duckdb2_extension slots
-    # are built against v2.0.0. duckdb 2.0.1 (2026-11-20) rejects them,
-    # silently forcing the (much slower) Python fallback. Lift the cap when
-    # per-patch 2.0.x slots exist.
-    "duckdb>=2.0.0,<2.0.1; python_version >= '3.11'",
+    # DuckDB enforces an EXACT version match when loading extension
+    # binaries, so the 2.0 line is capped at the newest bundled slot:
+    # .duckdb2_extension is built against v2.0.0 and
+    # .duckdb201_extension against v2.0.1. A later 2.0.x rejects both and
+    # silently falls back to the (much slower) Python UDFs — lift the cap
+    # only together with a new slot in fhir4ds/extension_bundles.json.
+    "duckdb>=2.0.0,<2.0.2; python_version >= '3.11'",
     # duckdb 2.x Python client requires pytz for TIMESTAMPTZ rendering;
     # 2.x wheels are cp311+ so the marker scopes it to exactly those.
     "pytz; python_version >= '3.11'",
@@ -73,12 +74,13 @@ duckdb1 = [
     "duckdb>=1.5.5,<2",
 ]
 duckdb2 = [
-    # Capped below 2.0.1: DuckDB enforces an exact version match when
-    # loading extension binaries, and the bundled .duckdb2_extension slots
-    # are built against v2.0.0. duckdb 2.0.1 (2026-11-20) rejects them,
-    # silently forcing the (much slower) Python fallback. Lift the cap when
-    # per-patch 2.0.x slots exist.
-    "duckdb>=2.0.0,<2.0.1; python_version >= '3.11'",
+    # DuckDB enforces an EXACT version match when loading extension
+    # binaries, so the 2.0 line is capped at the newest bundled slot:
+    # .duckdb2_extension is built against v2.0.0 and
+    # .duckdb201_extension against v2.0.1. A later 2.0.x rejects both and
+    # silently falls back to the (much slower) Python UDFs — lift the cap
+    # only together with a new slot in fhir4ds/extension_bundles.json.
+    "duckdb>=2.0.0,<2.0.2; python_version >= '3.11'",
 ]
 # FHIR R4 / SQL-on-FHIR HTTP surface (``fhir4ds serve``).
 # The engine already depends on duckdb + pyarrow, so parquet output needs
@@ -108,30 +110,31 @@ mongo = [
 # adapter. medterm4ds is published on PyPI so it is declared normally —
 # pip install 'fhir4ds-v2[terminology]' pulls both.
 #
-# Bounded to <0.0.16: medterm4ds 0.0.15 (2026-11-30, PUBLISHED on PyPI).
-# 0.0.15 adds the opt-in
-# thread-pool pin MEDTERM4DS_NATIVE_THREADS=N (torch intra/inter, faiss and
-# medterm4ds's own DuckDB connections, forwarded to OMP/MKL/OPENBLAS) — the knob
-# the fhir4ds in-process autocoding benchmark needs when several processes share
-# a host; allows transformers 5.x; and fixes an env-var class that lands
-# directly on this boundary: a blank MEDTERM4DS_* / HF_TOKEN value now reads as
-# UNSET (an exported-but-empty MEDTERM4DS_LAYOUT="" used to turn the terminology
-# layout off, MEDTERM4DS_SOURCES="" started a server with no sources, HF_TOKEN=""
-# was sent as an empty bearer token), and an interrupted `data cache-refresh` or a
-# failed prepare_cache / prepare-derived no longer leaves an active release or a
-# half-built schema reported as current.
-# RE-VERIFIED on this bump: the five symbols the adapter binds (LocalDuckDBEngine
-# at both import paths, Terminology.expand_url, apps.fhir_api.expand_url_pattern,
-# expand_intensional_value_set, services.discovery.search_names), the in-process
-# connect -> expand -> search_text/search_batch -> AutoCoder path, and the
-# terminology suites. Both extras resolve from the index:
-# `[terminology]` -> medterm4ds 0.0.15 + httpx; `[ner]` -> gliner 0.2.30,
-# medspacy 1.3.1, numpy 1.26.4 (the py<3.12 pin), torch, transformers 5.x.
+# Bounded to <0.0.18: medterm4ds 0.0.17.
+# RELEASE SEQUENCING: 0.0.17 replaces 0.0.16, which was withdrawn after an
+# issue was found in it. Do NOT publish fhir4ds with this bound until
+# medterm4ds 0.0.17 is on PyPI; until then `pip install fhir4ds-v2[terminology]`
+# cannot resolve. Verified against the 0.0.17 draft wheel on 2026-12-14
+# (209/209 terminology, resolver and in-process adapter tests); re-verify
+# against the published wheel, and extend the runtime checks below to it,
+# before publishing. Those runtime checks were last run on 0.0.16: the five
+# symbols the adapter binds (LocalDuckDBEngine at both import paths,
+# Terminology.expand_url, apps.fhir_api.expand_url_pattern,
+# expand_intensional_value_set, services.discovery.search_names), the
+# retired-code policy, lexical $search, AutoCoder engine_version provenance,
+# and 8-thread in-process concurrency under the engine lock.
+# NOTE: medterm4ds 0.0.17 still requires duckdb<2.0.1, so on Python >= 3.11
+# installing [terminology] or [ner] resolves duckdb to 2.0.0, not 2.0.1. That
+# is a supported slot (the .duckdb2_extension bundle loads); it only means
+# the 2.0.1 slot is unused alongside the terminology extras until medterm4ds
+# lifts its cap.
 # Both extras are pinned to the same bound so they stay mutually satisfiable;
 # they had drifted apart (terminology <0.0.11, ner <0.0.10) and could not be
-# installed together. Prior bounds, for the record: <0.0.15 (0.0.14 — the PR-#24
-# inference lock and docs/threading-and-embedding.md, one thread per DuckDB
-# connection), <0.0.14 (0.0.13, resolved against PyPI 2026-11-15), and
+# installed together. Prior bounds, for the record: <0.0.17 (0.0.16 —
+# superseded by 0.0.17), <0.0.16 (0.0.15 — the MEDTERM4DS_NATIVE_THREADS pin,
+# transformers 5.x, blank env vars read as unset), <0.0.15 (0.0.14 — the
+# PR-#24 inference lock and docs/threading-and-embedding.md, one thread per
+# DuckDB connection), <0.0.14 (0.0.13, resolved against PyPI 2026-11-15), and
 # 0.0.9-0.0.12 before that.
 # medterm4ds minors have shipped silent behavior changes before (0.0.2 flipped
 # expansion to active-only by default and moved $search to system/searchMode
@@ -140,7 +143,7 @@ mongo = [
 # fhir4ds-private/docs/prompts/.ai_loop/.
 terminology = [
     "httpx>=0.24",
-    "medterm4ds>=0.0.15,<0.0.16",
+    "medterm4ds>=0.0.17,<0.0.18",
 ]
 # Phase 4 — Clinical Notes NER. Pulls the medspaCy + HuggingFace NER +
 # SapBERT cascade transitively via medterm4ds[extraction]. fhir4ds
@@ -148,7 +151,7 @@ terminology = [
 # those heavy deps are owned by medterm4ds so the core ``import fhir4ds``
 # path remains zero-dep.
 ner = [
-    "medterm4ds[extraction]>=0.0.15,<0.0.16",
+    "medterm4ds[extraction]>=0.0.17,<0.0.18",
 ]
 # Agentic interfaces: MCP stdio server (fhir4ds-mcp). Optional per the
 # operations-layer FDD — core install stays dependency-lean.
@@ -180,15 +183,14 @@ fhir4ds-mcp = "fhir4ds.mcp.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["fhir4ds"]
-# The dev server's built SPA + bundled DuckDB-WASM (static-cleanroom/,
-# static-wasm/) are LOCAL build artifacts served from a source checkout —
-# they are not package data (0.0.17 shipped none of them). Excluding them
-# keeps the wheel at the established surface (extensions + Python only);
-# without this the wheel grew ~54 MB with a duplicate 36 MB duckdb wasm.
+# The dev server's built SPA + bundled DuckDB-WASM (static-cleanroom/) is a
+# LOCAL build artifact served from a source checkout — it is not package data
+# (0.0.17 shipped none of it). Excluding it keeps the wheel at the established
+# surface (extensions + Python only); without this the wheel grew ~54 MB with a
+# duplicate 36 MB duckdb wasm.
 exclude = [
   "fhir4ds/devserver/static",
   "fhir4ds/devserver/static-cleanroom",
-  "fhir4ds/devserver/static-wasm",
 ]
 
 [tool.hatch.build.targets.sdist]
@@ -203,7 +205,6 @@ include = [
 exclude = [
     "fhir4ds/devserver/static",
     "fhir4ds/devserver/static-cleanroom",
-    "fhir4ds/devserver/static-wasm",
 ]
 
 [tool.hatch.build.hooks.custom]

@@ -4006,8 +4006,33 @@ class _Handler(BaseHTTPRequestHandler):
             ),
         )
 
+    @staticmethod
+    def _cleanroom_root(pkg: Path) -> Path:
+        """The directory the Cleanroom UI is served from.
+
+        The committed snapshot (``static-cleanroom/``) is the default. When
+        the package is imported from a SOURCE checkout whose own build
+        (``web/cql-cleanroom/dist/``) is newer than that snapshot, the build
+        is served instead: the snapshot is rebuilt by hand at release time, so
+        without this a dev server run from source — and every e2e spec that
+        starts one — keeps testing the last deployed UI rather than the code
+        beside it (WP-60). An installed package has no such directory and is
+        unaffected. ``FHIR4DS_CLEANROOM_ROOT`` names a directory explicitly.
+        """
+        explicit = os.environ.get("FHIR4DS_CLEANROOM_ROOT")
+        if explicit:
+            return Path(explicit)
+        snapshot = pkg / "static-cleanroom"
+        built = pkg.parent.parent / "web" / "cql-cleanroom" / "dist"
+        try:
+            if (built / "index.html").stat().st_mtime > (snapshot / "index.html").stat().st_mtime:
+                return built
+        except OSError:
+            pass
+        return snapshot
+
     def _serve_static(self, path: str) -> bool:
-        """Serve the committed built UI(s).
+        """Serve the built UI(s): the committed snapshot, or a newer source build.
 
         c-cleanroom-redo S4 (user-confirmed shell swap): the cql-cleanroom
         product shell is the DEFAULT at "/" and "/assets/*" (from
@@ -4030,7 +4055,7 @@ class _Handler(BaseHTTPRequestHandler):
             rel = path[len("/cleanroom/"):]
             if ".." in rel:
                 return False
-            static_root = pkg / "static-cleanroom"
+            static_root = _Handler._cleanroom_root(pkg)
             candidate = static_root / rel
             extra_headers = [
                 ("Cross-Origin-Opener-Policy", "same-origin"),
@@ -4047,7 +4072,7 @@ class _Handler(BaseHTTPRequestHandler):
             static_root = pkg / "static"
             candidate = static_root / "assets" / rel
         elif path == "/":
-            static_root = pkg / "static-cleanroom"
+            static_root = _Handler._cleanroom_root(pkg)
             candidate = static_root / "index.html"
             extra_headers = [
                 ("Cross-Origin-Opener-Policy", "same-origin"),
@@ -4058,7 +4083,7 @@ class _Handler(BaseHTTPRequestHandler):
             rel = path[len("/assets/"):]
             if "/" in rel or ".." in rel:
                 return False
-            static_root = pkg / "static-cleanroom"
+            static_root = _Handler._cleanroom_root(pkg)
             candidate = static_root / "assets" / rel
             extra_headers = [
                 ("Cross-Origin-Opener-Policy", "same-origin"),
@@ -4070,7 +4095,7 @@ class _Handler(BaseHTTPRequestHandler):
             # (index.html references it for SharedArrayBuffer reload-on-
             # install; without this route the S4 isolation leg logs a
             # requestfailed entry on every boot).
-            static_root = pkg / "static-cleanroom"
+            static_root = _Handler._cleanroom_root(pkg)
             candidate = static_root / "coi-serviceworker.js"
             extra_headers = [
                 ("Cross-Origin-Opener-Policy", "same-origin"),

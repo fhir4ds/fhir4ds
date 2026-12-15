@@ -13,6 +13,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect } from "@playwright/test";
+import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const BASE = "http://127.0.0.1:19181";
 let dir: string | null = null;
@@ -23,8 +24,8 @@ async function startServer() {
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir!, "--port", "19181", "--no-open"],
     {
-      cwd: "/home/jmontavon/src/fhir4ds",
-      env: { ...process.env, PYTHONPATH: "/home/jmontavon/src/fhir4ds", PATH: process.env.PATH ?? "" },
+      cwd: REPO_DIR,
+      env: { ...process.env, PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );

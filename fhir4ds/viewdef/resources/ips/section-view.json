@@ -1,0 +1,84 @@
+{
+  "name": "ips_section_view",
+  "status": "active",
+  "description": "One row per Composition section, keyed by its LOINC section code. IPS 2.0.1 does not permit nested sections; if a document has them anyway they are still extracted, and ips.ips_conformance reports them.",
+  "resource": "Bundle",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "document_id",
+          "path": "id"
+        }
+      ],
+      "select": [
+        {
+          "forEach": "entry.where(resource.resourceType = 'Composition')",
+          "column": [
+            {
+              "name": "composition_id",
+              "path": "resource.id"
+            }
+          ],
+          "select": [
+            {
+              "forEach": "resource.section | resource.section.repeat(section)",
+              "column": [
+                {
+                  "name": "section_title",
+                  "path": "title"
+                },
+                {
+                  "name": "section_code",
+                  "path": "code.coding.code.first()"
+                },
+                {
+                  "name": "section_system",
+                  "path": "code.coding.system.first()"
+                },
+                {
+                  "name": "section_display",
+                  "path": "code.coding.display.first()"
+                },
+                {
+                  "name": "narrative",
+                  "path": "text.`div`"
+                },
+                {
+                  "name": "empty_reason",
+                  "path": "emptyReason.coding.code.first()"
+                },
+                {
+                  "name": "narrative_status",
+                  "path": "text.status"
+                },
+                {
+                  "name": "entry_count",
+                  "path": "entry.count()",
+                  "type": "integer"
+                },
+                {
+                  "name": "author_count",
+                  "path": "author.count()",
+                  "type": "integer"
+                },
+                {
+                  "name": "focus_reference",
+                  "path": "focus.reference"
+                },
+                {
+                  "name": "mode",
+                  "path": "mode"
+                },
+                {
+                  "name": "ordered_by",
+                  "path": "orderedBy.coding.code.first()"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

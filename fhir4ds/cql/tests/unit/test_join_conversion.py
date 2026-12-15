@@ -16,7 +16,7 @@ from ...translator.types import (
     SQLQualifiedIdentifier,
     SQLSelect,
 )
-from ...translator.queries import CTEReference, SQLQueryBuilder
+from ...translator.query_builder import CTEReference, SQLQueryBuilder
 
 
 class TestSQLJoin:
