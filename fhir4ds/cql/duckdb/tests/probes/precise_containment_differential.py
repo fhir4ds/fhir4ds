@@ -21,8 +21,8 @@ from collections import defaultdict
 from fhir4ds.cql.duckdb.tests.integration.test_interval_part2_parity import (
     _cpp_connection,
 )
-from fhir4ds.cql.duckdb.udf.interval import _parse_interval
 from fhir4ds.cql.duckdb.tests.integration.wasm_runtime_helpers import no_python_connection
+from fhir4ds.cql.duckdb.udf.interval import _parse_interval
 
 FUNCS = ("intervalContainsPrecise", "intervalIncludesPrecise", "intervalIncludedInPrecise")
 PRECISIONS = ("year", "month", "day", "hour", "minute", "second", "millisecond")
@@ -41,7 +41,7 @@ def _valid_interval(text: str) -> bool:
     the rule cannot drift from the engine.
     """
     try:
-        return bool(_parse_interval(text))
+        return bool(_parse_interval(text if isinstance(text, str) else json.dumps(text)))
     except Exception:  # noqa: BLE001 - any rejection means "not a probe case"
         return False
 
@@ -138,6 +138,40 @@ def _cases() -> list[tuple[str, str, str, str, str]]:
             for pt in d:
                 for prec in PRECISIONS:
                     out.append(("E-partial-date", "intervalContainsPrecise", _iv(lo, hi), pt, prec))
+    # -- F: null bounds, SQL NULL arguments and FHIR Period shapes -------------
+    # The translator encodes a typed-null bound as the ``__null__`` sentinel; an
+    # OPEN null bound is an UNKNOWN boundary (FHIR4-42), a CLOSED one the
+    # point-type extremum. This family is where the native ``guard_open_null``
+    # path lives, so it must be part of what "zero disagreements" means.
+    N = "__null__"
+    f_bounds = [
+        (N, "2024-06-15"), ("2024-01-15", N), (N, N),
+        ("2024-01-15", "2024-06-15"),
+    ]
+    f_pts = ["2024-01-15", "2024-03-01", "2024-06-15", "2024-09-01"]
+    for lo, hi in f_bounds:
+        for lc in (True, False):
+            for hc in (True, False):
+                for pt in f_pts:
+                    for prec in PRECISIONS:
+                        out.append(("F-null-bounds", "intervalContainsPrecise", _iv(lo, hi, lc, hc), pt, prec))
+                for lo2, hi2 in f_bounds:
+                    for prec in PRECISIONS:
+                        out.append(("F-null-bounds", "intervalIncludesPrecise", _iv(lo, hi, lc, hc), _iv(lo2, hi2), prec))
+                        out.append(("F-null-bounds", "intervalIncludedInPrecise", _iv(lo2, hi2), _iv(lo, hi, lc, hc), prec))
+    f_numeric = [(N, "10"), ("1", N), (N, N)]
+    for lo, hi in f_numeric:
+        for lc in (True, False):
+            for hc in (True, False):
+                for pt in ("1", "5", "10"):
+                    out.append(("F-null-bounds", "intervalContainsPrecise", _iv(lo, hi, lc, hc), pt, "year"))
+                out.append(("F-null-bounds", "intervalIncludesPrecise", _iv(lo, hi, lc, hc), _iv("3", "7"), "year"))
+    # FHIR Period shape (one-sided periods are the CMS645/CMS133 doctrine).
+    for period in ({"start": "2024-01-15", "end": "2024-06-15"}, {"start": "2024-01-15"}, {"end": "2024-06-15"}):
+        for pt in f_pts:
+            for prec in PRECISIONS:
+                out.append(("F-period", "intervalContainsPrecise", period, pt, prec))
+        out.append(("F-period", "intervalIncludesPrecise", period, _iv("2024-02-01", "2024-03-01"), "day"))
     kept = []
     for cause, func, a, b, prec in out:
         operands = (a, b) if func != "intervalContainsPrecise" else (a, b if isinstance(b, str) and b.startswith("{") and '"low"' in b else None)

@@ -27,9 +27,9 @@ which is the only spelling the translator emits.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Iterator
 
 import duckdb
 import pytest
@@ -45,6 +45,10 @@ from fhir4ds.cql.duckdb.tests.integration.wasm_runtime_helpers import (
 pytestmark = pytest.mark.integration
 
 SURFACES = ["py", "desk", "cpp"]
+
+
+#: The translator's encoding of a typed-null interval bound.
+_NULL = "__null__"
 
 
 def _iv(low, high, low_closed: bool = True, high_closed: bool = True) -> str:
@@ -188,6 +192,28 @@ INCLUDED_IN = [
         None,
     ),
     ("V3", [_iv("2024-01-06", "2024-12-31"), _iv("2024-01-01", "2024-12-31")], "hour", None),
+    # An OPEN null bound of the OUTER interval is an unknown boundary
+    # (FHIR4-42), so including the inner interval's typed-null extremum is
+    # unknown too - on every precision, and symmetrically.
+    # Argument order is (inner, outer) here.
+    ("N1", [_iv(_NULL, _NULL), _iv(_NULL, _NULL, True, False)], "day", None),
+    ("N2", [_iv(_NULL, _NULL), _iv(_NULL, _NULL, False, True)], "day", None),
+    ("N3", [_iv(_NULL, _NULL), _iv(_NULL, _NULL, False, False)], "day", None),
+    # A CLOSED null outer bound is the point-type extremum: it includes itself.
+    ("N4", [_iv(_NULL, _NULL), _iv(_NULL, _NULL)], "day", True),
+    # The unknown side must not hide a definitely-false other side.
+    ("N5", [_iv(_NULL, _NULL), _iv(_NULL, "2024-01-01", False, True)], "day", False),
+    ("N6", [_iv(_NULL, _NULL), _iv("2024-01-01", _NULL, True, False)], "day", False),
+]
+
+# The precise predicates must agree with the plain ones on an open-null container:
+# that agreement is the whole content of the FHIR4-42 doctrine.
+OPEN_NULL_CONTAINERS = [
+    _iv(_NULL, _NULL, True, False),
+    _iv(_NULL, _NULL, False, True),
+    _iv(_NULL, _NULL, False, False),
+    _iv(_NULL, "2024-06-15", False, True),
+    _iv("2024-01-15", _NULL, True, False),
 ]
 
 # Only unknown pairs: the result stays SQL NULL
@@ -226,6 +252,27 @@ def test_only_unknown_pairs_stay_null(surface):
         for case_id, fn, args, precision in ALL_UNKNOWN:
             got = _run(con, fn, args, precision)
             assert got is None, f"[{surface}] {case_id}: {got!r} is not NULL"
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_open_null_container_agrees_with_the_plain_predicates(surface):
+    """The precise predicates inherit the FHIR4-42 open-null-bound rule.
+
+    Before FHIR4-149 the Python ``intervalIncludesPrecise`` treated a typed-null
+    inner bound as vacuously included whenever the outer bound was null - open
+    or closed - and answered TRUE where the plain predicate answers NULL.
+    """
+    with _surface(surface) as con:
+        for outer in OPEN_NULL_CONTAINERS:
+            for inner in (_iv(_NULL, _NULL), _iv("2024-02-01", "2024-03-01")):
+                plain = con.execute("SELECT intervalIncludes(?, ?)", [outer, inner]).fetchone()[0]
+                precise = _run(con, "intervalIncludesPrecise", [outer, inner], "day")
+                back = _run(con, "intervalIncludedInPrecise", [inner, outer], "day")
+                # Never a definite TRUE through an unknown boundary; FALSE is
+                # legitimate when the other side is definitely false.
+                assert precise is not True, f"[{surface}] {outer} includes {inner}: {precise!r}"
+                assert precise == back, f"[{surface}] {outer} / {inner}: {precise!r} != {back!r}"
+                assert plain is None, f"[{surface}] plain predicate moved: {plain!r}"
 
 
 @pytest.mark.parametrize("surface", ["desk", "cpp"])

@@ -41,6 +41,34 @@ before each is settled against the specification text:
 | A Quantity interval against itself | 14 | True | False | Appendix B Includes: an interval includes itself, so Python is wrong |
 | Decimal against Integer bounds: `[1.5, 3.5]` includes `[2, 3]` | 7 | False | True | Appendix B Includes: C++ is wrong |
 
+## Precision-qualified containment (FHIR4-149)
+
+`intervalContainsPrecise`, `intervalIncludesPrecise` and `intervalIncludedInPrecise`
+disagreed between the Python authority and the native path on four causes, all fixed on
+both engines:
+
+| Cause | Python | Native |
+| --- | --- | --- |
+| Quantity bounds and points | Serialised a parsed Quantity bound through `repr` (not a point), so self-inclusion at a bound was false | correct |
+| Integer versus Decimal bounds | correct | Treated the type mix as incomparable, so containment was false |
+| Timezone offsets at hour-or-finer precision | correct | Compared components and ignored offsets |
+| One bound definitely false, the other unknown | correct | Answered NULL before the false bound could decide |
+| Outer interval with an OPEN null bound | Treated a typed-null inner bound as vacuously included, so it answered TRUE where the plain predicate answers NULL (FHIR4-42) | correct |
+
+The native precise predicates compare an OPEN bound through its EFFECTIVE bound, as the
+Python authority does: an exclusion finer than the requested precision is not a definite
+false (`Interval[@2024, @2024-12-31) contains @2024-01-01` is TRUE at year precision). The
+non-precise native `Interval::contains_point` still checks the authored open flag; it is
+unchanged here.
+
+`python -m fhir4ds.cql.duckdb.tests.probes.precise_containment_differential` compares the
+three functions on both engines over literal, Quantity, Integer/Decimal, Time, partial-date,
+null-bound (`__null__`, open and closed) and FHIR Period operands: 11,084 cells, 0
+disagreements. The three names STAY in `_PYTHON_PREFERRED_CPP_CONFLICTS`: zero
+disagreements on the probe is the precondition for retiring a shadow, not the proof, and
+retiring them moves desktop measure evaluation onto the native path, which needs its own
+DQM digest comparison first.
+
 The [interval retirement regression tests](../../fhir4ds/cql/duckdb/tests/integration/test_interval_shadow_retirement.py)
 exercise raw native and Python fallback calls across closed and open bounds,
 nulls, peer sentinels, and temporal precision. Use the integration parity suite

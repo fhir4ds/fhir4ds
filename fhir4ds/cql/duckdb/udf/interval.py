@@ -2293,17 +2293,29 @@ def intervalIncludesPrecise(interval1: str | None, interval2: str | None, precis
     iv2 = _parse_interval(interval2)
     if not iv1 or not iv2:
         return False
-    if iv2["low"] is None and iv1["low"] is not None:
-        return False
-    if iv2["high"] is None and iv1["high"] is not None:
-        return False
+    # An inner bound that is itself the typed-null sentinel is the point-type
+    # extremum (CQL 1.5 9.14/9.15), so the outer bound at that side satisfies it
+    # unless the outer bound is finite (a finite bound cannot include an
+    # extremum) or is an OPEN null, which is an UNKNOWN boundary (FHIR4-42) and
+    # makes that side unknown rather than satisfied. An unknown side is combined
+    # below, so a definitely-false other side still decides FALSE.
     low_ok: bool | None = True
-    if iv2["low"] is not None:
+    if iv2["low"] is None:
+        if iv1["low"] is not None:
+            low_ok = False
+        elif not iv1["low_closed"]:
+            low_ok = None
+    else:
         low_ok = _contains_point_precise(
             iv1, _interval_bound(iv2, "low", "low_raw"), str(precision)
         )
     high_ok: bool | None = True
-    if iv2["high"] is not None:
+    if iv2["high"] is None:
+        if iv1["high"] is not None:
+            high_ok = False
+        elif not iv1["high_closed"]:
+            high_ok = None
+    else:
         high_ok = _contains_point_precise(
             iv1, _interval_bound(iv2, "high", "high_raw"), str(precision)
         )
