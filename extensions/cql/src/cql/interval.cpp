@@ -2187,11 +2187,46 @@ return true;
 }
 
 bool Interval::contains_interval(const Interval &other, DateTimeValue::Precision prec) const {
-if (!other.low && low) return false;
-if (other.low && !contains_point(*other.low, prec)) return false;
-if (!other.high && high) return false;
-if (other.high && !contains_point(*other.high, prec)) return false;
-return true;
+	// FHIR4-147: compare the OTHER interval's EFFECTIVE bounds (§9.14 Start /
+	// §9.15 End: an open bound is its successor / predecessor), exactly as the
+	// non-precision overload above and the Python authority do. The Python
+	// parser normalises an open bound at parse time ((1, 5] is stored as
+	// low "2", closed), so its raw-bound comparison already sees the effective
+	// bound. Comparing the raw bound here asked "is 1 inside (1, 5]" for the
+	// interval (1, 5] against ITSELF, which contains_point rejects on the open
+	// low bound, so every precision-qualified includes/contains/included-in
+	// answered False for an interval with an open bound (101 definite-wrong
+	// cases per function in the FHIR4-145 audit).
+	auto other_start = effective_start_bound(other);
+	auto other_end = effective_end_bound(other);
+	// The CONTAINER must be normalised the same way: contains_point() reads the
+	// raw bound and the raw open flag, so at a precision coarser than the
+	// successor step an open bound compares EQUAL to the successor it excludes
+	// ((08:00:00.000, 08:00:02.000] at `second`: bound 08:00:00.000 vs
+	// effective start 08:00:00.001 both truncate to 08:00:00) and is then
+	// rejected for being open. Compare effective bound against effective
+	// bound; the effective form is always closed, so the open test disappears.
+	auto this_start = effective_start_bound(*this);
+	auto this_end = effective_end_bound(*this);
+	if (!other_start && this_start) return false;
+	if (other_start && this_start && !contains_bound_at_prec(*this_start, true, *other_start, prec)) {
+		return false;
+	}
+	if (!other_end && this_end) return false;
+	if (other_end && this_end && !contains_bound_at_prec(*this_end, false, *other_end, prec)) {
+		return false;
+	}
+	return true;
+}
+
+// One-sided precision-aware containment test against a single effective
+// container bound. `lower` selects the low side (bound <= point) from the high
+// side (bound >= point).
+bool Interval::contains_bound_at_prec(const BoundValue &bound, bool lower, const BoundValue &point,
+                                      DateTimeValue::Precision prec) const {
+	int cmp = bound.compare_at_prec(point, prec);
+	if (cmp == -2) return false;
+	return lower ? cmp <= 0 : cmp >= 0;
 }
 
 bool Interval::includes(const Interval &other, DateTimeValue::Precision prec) const {
