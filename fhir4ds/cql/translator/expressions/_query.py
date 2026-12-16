@@ -4944,6 +4944,17 @@ class QueryMixin:
                         expr=SQLIdentifier(name=cte_name, quoted=True),
                         alias="_slv",
                     ),
+                    # AMUX-271 #6: the stored list belongs to ONE patient. Without this
+                    # predicate the query iterated every patient's elements
+                    # (`("Names") N return N.family` answered with the whole corpus's
+                    # families for each patient).
+                    where=SQLBinaryOp(
+                        operator="=",
+                        left=SQLQualifiedIdentifier(parts=["_slv", "patient_id"]),
+                        right=SQLQualifiedIdentifier(
+                            parts=[self._correlation_patient_alias(include_resource_alias=False), "patient_id"]
+                        ),
+                    ),
                 )),
                 alias=alias,
             ),
