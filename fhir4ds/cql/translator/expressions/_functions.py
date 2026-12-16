@@ -5237,6 +5237,14 @@ class FunctionsMixin:
         ``(null as T)``)."""
         return isinstance(sql_expr, SQLNull) or bool(self._is_static_null_case(sql_expr))
 
+    @staticmethod
+    def _singleton_count(element: SQLExpression) -> SQLExpression:
+        """``Count`` of one value: 0 when it is null, else 1 (§5.5.1 `T -> List<T>` promotion)."""
+        return SQLCase(
+            when_clauses=[(SQLUnaryOp(operator="IS NULL", operand=element, prefix=False), SQLLiteral(value=0))],
+            else_clause=SQLLiteral(value=1),
+        )
+
     def _translate_count(self, args: list) -> SQLExpression:
         """Translate CQL Count to SQL."""
         # FHIR4-75: a statically null list has no elements — Count is 0
@@ -5303,6 +5311,14 @@ class FunctionsMixin:
             func_name = "system.main.count"
             return SQLFunctionCall(name=func_name, args=args, distinct=use_distinct)
 
+        # WP-61 item 1: what reaches here is ONE value per patient, not a list
+        # (`Count("Names"[0])` — an element of a stored-list define's one-row
+        # lookup). CQL 1.5 §5.5.1 promotes it to `{ x }`, so Count is the null
+        # test of `_singleton_aggregate`. The raw `COUNT(x)` is a row aggregate
+        # over the patient rows: a GROUP BY binder error when `x` is correlated,
+        # and a corpus-wide count when it is not.
+        if args and not _is_list_returning_sql(args[0]) and not use_distinct:
+            return self._singleton_count(args[0])
         return SQLFunctionCall(name="COUNT", args=args, distinct=False)
 
     def _translate_empty_source(self, source_ast: Any, negated: bool = False) -> SQLExpression:

@@ -643,6 +643,39 @@ class PropertyMixin:
                     return self._translate_component_filter_with_outer_path(
                         inner_q, path)
 
+        # WP-61 item 3: navigation directly off a stored-list define of complex elements
+        # (`define "Names": Patient.name` + `"Names".family`, local or included). The
+        # define's one-row lookup holds the element list (`VARCHAR[]`); it was handed to
+        # `fhirpath` as if it were one JSON document (`fhirpath(VARCHAR[], STRING)` — a
+        # binder error). CQL navigates every element, so the list is re-serialised as JSON
+        # array TEXT (the form `fhirpath` takes) and the navigation runs over it.
+        _stored_list_name = (
+            self._stored_list_define_name(source)
+            if isinstance(source, (Identifier, Property)) and not self.context.is_alias(getattr(source, "name", None))
+            else None
+        )
+        if _stored_list_name is not None:
+            from ...translator.context import RowShape as _RowShapeForList
+            from ._utils import _json_array_text_from_list_values, _navigation_tail_is_multi_valued
+
+            _sl_meta = self.context.definition_meta.get(_stored_list_name)
+            _sl_type = str(getattr(_sl_meta, "cql_type", "") or "")
+            _sl_elem = _sl_type[5:-1] if _sl_type.startswith("List<") and _sl_type.endswith(">") else ""
+            _sl_complex = _sl_elem not in {"", "String", "Integer", "Long", "Decimal", "Boolean", "Date", "DateTime", "Time"}
+            _tail_scalar = _navigation_tail_is_multi_valued(self.context, prop, getattr(self, "_infer_cql_type", None)) is False
+            if _sl_complex:
+                _list_value = self.translate(source, usage=ExprUsage.SCALAR)
+                _navigated = SQLFunctionCall(
+                    name="fhirpath_bool" if boolean_context else "fhirpath",
+                    args=[
+                        _json_array_text_from_list_values(_list_value),
+                        SQLLiteral(value=path),
+                    ],
+                )
+                if boolean_context or _tail_scalar:
+                    return _navigated
+                return SQLFunctionCall(name="from_json", args=[_navigated, SQLLiteral(value='["VARCHAR"]')])
+
         # Handle choice types (value[x], effective[x], onset[x], etc.)
         is_choice_type = path.endswith("[x]") or self._is_choice_type_path(path)
 

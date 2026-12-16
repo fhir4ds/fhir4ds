@@ -146,3 +146,51 @@ def test_item2_control_local_stored_list_define(engine, engine_connections, labe
     cql = _BASE_HEADER + 'define "Names": Patient.name\ndefine "Givens": Patient.name.given\n' + f'define "R": {expression}\n'
     with _engine(engine, engine_connections) as con:
         assert _eval_r(con, cql) == expected, label
+
+
+# ---------------------------------------------------------------------------
+# Item 1 (MEDIUM): Count of ONE element of a stored-list define (local and included)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "header", "expression", "includes", "expected"),
+    [
+        ("local: Count(Names[0])", _BASE_HEADER, 'Count("Names"[0])', None, ["1", "1", "0"]),
+        ("local: Count(Names[1])", _BASE_HEADER, 'Count("Names"[1])', None, ["1", "0", "0"]),
+        ("included: Count(Helper.Names[0])", _INC_HEADER, 'Count(Helper."Names"[0])', {"Helper": _HELPER_LIST_DEFINES}, ["1", "1", "0"]),
+        ("control: the bare element", _BASE_HEADER, '"Names"[0].family', None, ["Doe", "Smith", "NULL"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item1_count_of_one_element_of_a_stored_list_define(engine, engine_connections, label, header, expression, includes, expected):
+    defines = "" if includes else 'define "Names": Patient.name\n'
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, header + defines + f'define "R": {expression}\n', includes) == expected, label
+
+
+# ---------------------------------------------------------------------------
+# Item 3 (MEDIUM): navigation directly off a stored-list define of complex elements
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "header", "reference", "includes", "expected"),
+    [
+        ("local: Count(Names.family)", _BASE_HEADER, 'Count("Names".family)', None, ["2", "1", "0"]),
+        ("local: Names.family", _BASE_HEADER, '"Names".family', None, ["['Doe', 'Roe']", "['Smith']", "[]"]),
+        ("local: First(Names.family)", _BASE_HEADER, 'First("Names".family)', None, ["Doe", "Smith", "NULL"]),
+        ("local: exists(Names.family)", _BASE_HEADER, 'exists("Names".family)', None, ["True", "True", "False"]),
+        ("local: Count(distinct Names.family)", _BASE_HEADER, 'Count(distinct "Names".family)', None, ["2", "1", "0"]),
+        ("local: Names[0].family stays a scalar", _BASE_HEADER, '"Names"[0].family', None, ["Doe", "Smith", "NULL"]),
+        ("included: Count(Helper.Names.family)", _INC_HEADER, 'Count(Helper."Names".family)', {"Helper": _HELPER_LIST_DEFINES}, ["2", "1", "0"]),
+        ("included: Helper.Names.family", _INC_HEADER, 'Helper."Names".family', {"Helper": _HELPER_LIST_DEFINES}, ["['Doe', 'Roe']", "['Smith']", "[]"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item3_navigation_off_a_stored_list_define(engine, engine_connections, label, header, reference, includes, expected):
+    defines = "" if includes else 'define "Names": Patient.name\n'
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, header + defines + f'define "R": {reference}\n', includes) == expected, label
