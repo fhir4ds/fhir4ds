@@ -943,7 +943,7 @@ class ListsMixin:
         return symbol is None or symbol.symbol_type != "alias"
 
     def _cql_fluent_overload_on_retrieve(
-        self, method: str, resource_type: Optional[str], argument_asts: list
+        self, method: str, resource_type: Optional[str], argument_asts: list, *, allow_status_filter: bool = False
     ) -> Optional[object]:
         """The CQL-bodied fluent overload a call on a bare retrieve expands through.
 
@@ -968,7 +968,7 @@ class ListsMixin:
                     break
         if not (func and getattr(func, "is_fluent", False) and func.expression):
             return None
-        if fluent_translator._has_dynamic_status_filter(method, self.context, func):
+        if not allow_status_filter and fluent_translator._has_dynamic_status_filter(method, self.context, func):
             return None
         if fluent_translator._cql_body_has_unsupported_construct(func.expression):
             return None
@@ -987,6 +987,51 @@ class ListsMixin:
             body=func.expression,
             fluent=True,
         )
+
+    def _expand_fluent_on_retrieve(self, expr: MethodInvocation, overload) -> Optional[Any]:
+        """The CQL AST of a fluent call on a bare retrieve, expanded with the receiver."""
+
+        from ...parser.ast_nodes import Query, Retrieve
+
+        if self.context.function_inliner is None or not isinstance(expr.source, (Retrieve, Query)):
+            return None
+        return self.context.function_inliner.expand_function(
+            expr.method, expr.source, expr.arguments, overload=overload
+        )
+
+    def _expand_query_valued_fluent_args(self, func: FunctionRef) -> FunctionRef:
+        """Replace a QUERY-valued fluent call on a bare retrieve inside a function's
+        arguments by its expansion.
+
+        Independent review of this branch: `Count([Observation].big())`, where `big` is
+        `xs O where … return O`, was lowered to the ROW select of the expanded query, which
+        Count's row-count branch read WITHOUT the patient predicate — every patient got the
+        whole corpus's count (4,4,4; right is 3,1,0). The same query written inline
+        (`Count(from [Observation] O where … return O)`) takes the aggregate's own query
+        path and is correlated. Substituting the expanded QUERY as the argument sends the
+        call down that path. Only a QUERY-valued body is substituted; a scalar body keeps
+        the method path. A status-filter function is included: its own AST builder answers
+        the method form without the patient predicate in exactly the same way.
+        """
+        from ...parser.ast_nodes import FunctionRef as _FunctionRef, MethodInvocation, Query
+
+        if not func.arguments:
+            return func
+        arguments = list(func.arguments)
+        changed = False
+        for index, argument in enumerate(arguments):
+            if not isinstance(argument, MethodInvocation):
+                continue
+            overload = self._cql_fluent_overload_on_retrieve(
+                argument.method, None, argument.arguments, allow_status_filter=True
+            )
+            if overload is None:
+                continue
+            expanded = self._expand_fluent_on_retrieve(argument, overload)
+            if isinstance(expanded, Query):
+                arguments[index] = expanded
+                changed = True
+        return _FunctionRef(name=func.name, arguments=arguments) if changed else func
 
     def _translate_method_invocation(self, expr: MethodInvocation, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL method invocation to SQL."""
@@ -1408,9 +1453,7 @@ class ListsMixin:
         ):
             _overload = self._cql_fluent_overload_on_retrieve(method, resource_type, expr.arguments)
             if _overload is not None:
-                _expanded_on_retrieve = self.context.function_inliner.expand_function(
-                    method, expr.source, expr.arguments, overload=_overload
-                )
+                _expanded_on_retrieve = self._expand_fluent_on_retrieve(expr, _overload)
                 if _expanded_on_retrieve is not None:
                     with self.context.inlined_library(_overload.library_name):
                         return self.translate(_expanded_on_retrieve)

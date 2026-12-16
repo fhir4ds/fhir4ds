@@ -2497,6 +2497,7 @@ class FunctionsMixin:
         from ...translator.function_registry import (
             SimpleRename, ParameterizedTranslation, PreTranslateStrategy,
         )
+        func = self._expand_query_valued_fluent_args(func)
         name = func.name
         arity = len(func.arguments) if func.arguments else 0
         # FHIR4-105: a reference to a define whose navigation holds at most one element

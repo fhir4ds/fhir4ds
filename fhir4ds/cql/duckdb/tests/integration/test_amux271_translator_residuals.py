@@ -158,3 +158,36 @@ def test_item4_with_alias_is_the_outer_alias_outside_its_such_that(engine, engin
     cql = _BASE_HEADER + (head + "W " + tail if "control" in label else head + "O such that O.valueInteger = 10 " + tail) + "\n"
     with _engine(engine, engine_connections) as con:
         assert _eval_r_sorted(con, cql) == ["['o1-p1', 'o2-p1', 'o3-p1']", "[]", "[]"], label
+
+
+# Independent review of this branch: a QUERY-valued fluent body on a bare retrieve, inside
+# Count(...), was lowered to the row select of the expanded query, which Count's row-count
+# branch read WITHOUT the patient predicate (every patient: the whole corpus's count).
+_BIG = "define fluent function big(xs List<FHIR.Observation>): xs O where O.valueInteger > 4 return O\n"
+_HPD = _HELPER_HEADER + (
+    "define fluent function hasPrincipalDiagnosisOf(enc List<FHIR.Observation>, x String): "
+    "enc E where E.status = x return E\n"
+)
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "functions", "expression", "expected"),
+    [
+        ("filter-query body, bare retrieve", _BIG, "Count([Observation].big())", ["3", "1", "0"]),
+        ("filter-query body, query receiver", _BIG, "Count(([Observation] O return O).big())", ["3", "1", "0"]),
+        ("control: the same query inline", "", "Count(from [Observation] O where O.valueInteger > 4 return O)", ["3", "1", "0"]),
+        (
+            "status-filter name, included library",
+            "",
+            "Count([Observation].hasPrincipalDiagnosisOf('final'))",
+            ["2", "1", "0"],
+        ),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_review_query_valued_fluent_call_on_a_bare_retrieve_stays_inside_the_patient(engine, engine_connections, label, functions, expression, expected):
+    includes = {"Helper": _HPD} if "included" in label else None
+    header = _INC_HEADER if includes else _BASE_HEADER
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, header + functions + f'define "R": {expression}\n', includes) == expected, label
