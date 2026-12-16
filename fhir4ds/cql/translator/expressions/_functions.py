@@ -3156,11 +3156,11 @@ class FunctionsMixin:
             # rows-to-list coercion below would nest list-in-list and every
             # IndexOf lookup would miss (-1).
             _list_typed_define_ref = False
-            if (
-                func.arguments
-                and isinstance(func.arguments[0], Identifier)
-            ):
-                _idx_meta = self.context.definition_meta.get(func.arguments[0].name)
+            # WP-61 item 2: `_stored_list_define_name` also names an INCLUDED
+            # stored-list define (`IndexOf(Helper."Givens", 'Zara')`), a Property.
+            _idx_name = self._stored_list_define_name(func.arguments[0]) if func.arguments else None
+            if _idx_name is not None:
+                _idx_meta = self.context.definition_meta.get(_idx_name)
                 if (
                     _idx_meta is not None
                     and not _idx_meta.has_resource
@@ -3408,10 +3408,10 @@ class FunctionsMixin:
                 if _combine_is_scalar_navigation
                 else _promote_fhirpath_text_list(source_arg)
             )
-            _combine_is_stored_list = (
-                isinstance(func.arguments[0], _CombineIdentifier)
-                and self._stored_list_define_name(func.arguments[0]) is not None
-            )
+            # WP-61 item 2: the name resolver also answers for an INCLUDED stored-list
+            # define (`Combine(Helper."Givens", ',')`), which is a Property, not an
+            # Identifier — it was wrapped as a list of rows and rejected at run time.
+            _combine_is_stored_list = self._stored_list_define_name(func.arguments[0]) is not None
             if _combine_multi_row is not None:
                 combine_args[0] = _combine_multi_row
                 source_arg = _combine_multi_row

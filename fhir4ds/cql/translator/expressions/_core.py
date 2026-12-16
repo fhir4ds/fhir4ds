@@ -1652,8 +1652,6 @@ class CoreMixin:
                 # correlated scalar subquery + LIMIT 1, LIST -> SELECT *.
                 # Note: must catch BOTH BOOLEAN and EXISTS (the old code used
                 # `boolean_context` which derived True for both).
-                if self.context.query_builder:
-                    self.context.query_builder.track_cte_reference(full_name)
                 meta = self.context.get_definition_meta(full_name)
                 if usage in (ExprUsage.BOOLEAN, ExprUsage.EXISTS):
                     if usage == ExprUsage.BOOLEAN:
@@ -1662,13 +1660,28 @@ class CoreMixin:
                             return self._build_boolean_value_lookup(full_name, _strat.column, meta)
                     return self._build_correlated_exists(full_name)
                 if usage == ExprUsage.SCALAR:
-                    if self.context.query_builder:
-                        ref = self.context.query_builder.get_cte_reference(full_name)
-                        if ref:
-                            if meta and meta.has_resource:
-                                return SQLQualifiedIdentifier(parts=[ref.alias, "resource"])
-                            elif meta and not meta.is_row_presence_boolean and (meta.is_scalar or not meta.has_resource):
-                                return SQLQualifiedIdentifier(parts=[ref.alias, meta.value_column])
+                    # WP-61 item 8: a reference is tracked ONLY when its JOIN alias is
+                    # about to be read. Tracking without using the alias still emits
+                    # `LEFT JOIN "<define>" AS j1` next to a reference that is evaluated
+                    # in its own patient-correlated subquery, and that join multiplies the
+                    # patient row once per matching resource of the referenced define
+                    # (an included function over an included resource define returned
+                    # `p1, p1, p2, p3` instead of `p1, p2, p3`).
+                    if (
+                        self.context.query_builder
+                        and meta is not None
+                        and (
+                            meta.has_resource
+                            or (
+                                not meta.is_row_presence_boolean
+                                and (meta.is_scalar or not meta.has_resource)
+                            )
+                        )
+                    ):
+                        alias = self.context.query_builder.track_cte_reference(full_name)
+                        if meta.has_resource:
+                            return SQLQualifiedIdentifier(parts=[alias, "resource"])
+                        return SQLQualifiedIdentifier(parts=[alias, meta.value_column])
                     strategy = self._classify_definition_ref(full_name, usage, meta)
                     if strategy.kind == _RefKind.EXISTS:
                         return self._build_correlated_exists(full_name)

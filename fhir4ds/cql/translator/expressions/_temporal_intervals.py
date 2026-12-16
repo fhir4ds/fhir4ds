@@ -15,6 +15,7 @@ from ...parser.ast_nodes import (
     QualifiedIdentifier,
 )
 from ...translator.context import ExprUsage
+from ._utils import is_included_library_property
 from ...translator.types import (
     SQLBinaryOp,
     SQLCase,
@@ -929,6 +930,23 @@ class IntervalMixin:
                 return True
             definition_asts = getattr(self.context, "_definition_cql_asts", {})
             ast_def = definition_asts.get(cql_expr.name)
+            if ast_def is not None and ast_def is not cql_expr:
+                if self._is_list_typed_ast(ast_def):
+                    return True
+        elif is_included_library_property(cql_expr, self.context):
+            # WP-61 item 2: an INCLUDED stored-list define (`Helper."Names"`) is typed
+            # by the same metadata as its local spelling. Without this it fell to the
+            # generic inference below, said "not a list", and `exists(Helper."Names")`
+            # answered by row presence — TRUE for a patient whose list is empty.
+            _name = f"{cql_expr.source.name}.{cql_expr.path}"
+            meta = getattr(self.context, "definition_meta", {}).get(_name)
+            if (
+                meta
+                and meta.shape == RowShape.PATIENT_SCALAR
+                and str(meta.cql_type).startswith("List<")
+            ):
+                return True
+            ast_def = definition_asts.get(_name)
             if ast_def is not None and ast_def is not cql_expr:
                 if self._is_list_typed_ast(ast_def):
                     return True
