@@ -3179,7 +3179,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 members = func_group_members[base]
                 same_family = len(src_node) >= 3 and src_node[:3] == base
                 if len(members) == 1:
-                    return [] if same_family else [func_node_key[id(members[0])]]
+                    # A single overload calling itself IS recursion.
+                    return [func_node_key[id(members[0])]]
                 try:
                     from ..translator.overload_call import choose_call_overload
 

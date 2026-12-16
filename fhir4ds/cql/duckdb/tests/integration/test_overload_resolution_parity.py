@@ -227,8 +227,8 @@ def test_ambiguous_multi_argument_overloads(engine):
         _evaluate(engine, _library(MULTI_ARGUMENT_OVERLOADS + "define output: A(1, 1)"))
 
 
-@STAGE2
 def test_overloads_inside_function_bodies_resolve_by_argument_type(engine):
+    # Landed by WP-61 item 9: a nested call resolves its overload by argument type.
     cql = _library(f"{INT_OVERLOAD}\n{DEC_OVERLOAD}\ndefine function B(): A(1.0)\ndefine output: B()")
     assert _evaluate(engine, cql) == "DecimalOverload"
     cql = _library(f"{DEC_OVERLOAD}\n{INT_OVERLOAD}\ndefine function B(): A(1.0)\ndefine output: B()")
