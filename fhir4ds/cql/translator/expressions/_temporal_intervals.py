@@ -946,7 +946,7 @@ class IntervalMixin:
                 and str(meta.cql_type).startswith("List<")
             ):
                 return True
-            ast_def = definition_asts.get(_name)
+            ast_def = getattr(self.context, "_definition_cql_asts", {}).get(_name)
             if ast_def is not None and ast_def is not cql_expr:
                 if self._is_list_typed_ast(ast_def):
                     return True

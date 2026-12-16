@@ -194,3 +194,53 @@ def test_item3_navigation_off_a_stored_list_define(engine, engine_connections, l
     defines = "" if includes else 'define "Names": Patient.name\n'
     with _engine(engine, engine_connections) as con:
         assert _eval_r(con, header + defines + f'define "R": {reference}\n', includes) == expected, label
+
+
+# ---------------------------------------------------------------------------
+# Item 7 (MEDIUM): a nested query rebinding an outer alias keeps the outer alias
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "expression", "expected"),
+    [
+        (
+            "same alias, list source",
+            'from [Observation] X where exists(from {1, 2} X where X = 2) return X.id',
+            ["['o1-p1', 'o2-p1', 'o3-p1']", "['o4-p2']", "[]"],
+        ),
+        ("same alias, list source, Count", 'Count(from [Observation] X where exists(from {1, 2} X where X = 2) return X.id)', ["3", "1", "0"]),
+        ("same alias, the inner where keeps no row", 'Count(from [Observation] X where exists(from {1, 2} X where X = 5) return X.id)', ["0", "0", "0"]),
+        ("control: distinct aliases", 'from [Observation] X where exists(from {1, 2} Y where Y = 2) return X.id', ["['o1-p1', 'o2-p1', 'o3-p1']", "['o4-p2']", "[]"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item7_nested_query_rebinding_an_outer_alias(engine, engine_connections, label, expression, expected):
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r_sorted(con, _BASE_HEADER + f'define "R": {expression}\n') == expected, label
+
+
+# ---------------------------------------------------------------------------
+# Item 4 (MEDIUM): indexer over a query receiver inside a library function
+# (no longer reproduces on dev — pinned so it stays fixed)
+# ---------------------------------------------------------------------------
+
+_NTH_HELPER = _HELPER_HEADER + "define function Nth(xs List<String>, n Integer): xs[n]\n"
+_SORTED_IDS = '(from [Observation] O sort by O.id asc return O.id)'
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "header", "expression", "includes", "expected"),
+    [
+        ("included: inline query argument", _INC_HEADER, f'Helper.Nth({_SORTED_IDS}, 0)', {"Helper": _NTH_HELPER}, ["o1-p1", "o4-p2", "NULL"]),
+        ("included: query-bodied function argument", _INC_HEADER, 'Helper.Nth(Helper.Ids(), 1)', {"Helper": _NTH_HELPER + f"define function Ids(): {_SORTED_IDS}\n"}, ["o2-p1", "NULL", "NULL"]),
+        ("local: inline query argument", _BASE_HEADER, f'Nth({_SORTED_IDS}, 2)', None, ["o3-p1", "NULL", "NULL"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item4_indexer_over_a_query_receiver_inside_a_library_function(engine, engine_connections, label, header, expression, includes, expected):
+    defines = "" if includes else _NTH_HELPER.split("\n\n", 1)[1]
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, header + defines + f'define "R": {expression}\n', includes) == expected, label

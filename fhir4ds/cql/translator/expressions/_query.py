@@ -6783,7 +6783,101 @@ class QueryMixin:
             (SQLCast(expression=resource, target_type="VARCHAR"), "ASC NULLS LAST"),
         ]
 
+    @staticmethod
+    def _query_declared_aliases(node) -> set:
+        """The aliases a query's own SOURCE and `with`/`without` clauses declare."""
+        from ...parser.ast_nodes import Query as _QueryAST, QuerySource, WithClause
+
+        sources = node.source if isinstance(node.source, list) else [node.source]
+        names = {
+            alias
+            for source in sources
+            if isinstance(source, QuerySource)
+            for alias in [getattr(source, "alias", None)]
+            if alias
+        }
+        for clause in getattr(node, "with_clauses", None) or []:
+            if isinstance(clause, WithClause) and getattr(clause, "alias", None):
+                names.add(clause.alias)
+        return names
+
+    def _isolate_nested_query_aliases(self, node):
+        """WP-61 item 7: an inner query's aliases do not overwrite an outer query's.
+
+        CQL scopes a query's aliases to that query. Translated in one symbol
+        scope, `from [Observation] X where exists(from {1, 2} X where X = 2)`
+        re-registered `X` for the inner query and the outer `X.id` then read the
+        inner list element (`fhirpath_text(STRUCT(...), ...)` — a binder error).
+        When an alias of THIS query is already bound by an ENCLOSING query, the
+        inner alias is renamed here, in the clauses that are evaluated inside it
+        (where / let / such that / return / sort / aggregate). The source
+        EXPRESSIONS are left alone: they are evaluated in the enclosing scope,
+        where the outer alias is the one they mean.
+        """
+        from ...parser.ast_nodes import Identifier, Query as _QueryAST, QuerySource, WithClause
+
+        stack = getattr(self, "_query_alias_stack", None)
+        if not stack:
+            return node
+        enclosing = set().union(*stack) if stack else set()
+        declared = self._query_declared_aliases(node)
+        colliding = {name for name in declared if name in enclosing}
+        if not colliding:
+            return node
+
+        used = set(enclosing) | set(declared)
+        renames = {}
+        for name in sorted(colliding):
+            n = 2
+            while f"{name}__{n}" in used or self.context.is_alias(f"{name}__{n}"):
+                n += 1
+            renames[name] = f"{name}__{n}"
+            used.add(f"{name}__{n}")
+
+        import copy
+
+        node = copy.deepcopy(node)
+        sources = node.source if isinstance(node.source, list) else [node.source]
+        for source in sources:
+            if isinstance(source, QuerySource) and source.alias in renames:
+                source.alias = renames[source.alias]
+        for clause in node.with_clauses or []:
+            if isinstance(clause, WithClause) and clause.alias in renames:
+                clause.alias = renames[clause.alias]
+
+        def _rename(expr) -> None:
+            if expr is None or isinstance(expr, (str, int, float, bool)):
+                return
+            if isinstance(expr, (list, tuple)):
+                for item in expr:
+                    _rename(item)
+                return
+            if not hasattr(expr, "__dict__"):
+                return
+            if isinstance(expr, _QueryAST) and expr is not node:
+                # A deeper query that declares the same name shadows it completely.
+                if self._query_declared_aliases(expr) & set(renames):
+                    return
+            if isinstance(expr, Identifier) and expr.name in renames:
+                expr.name = renames[expr.name]
+            for value in list(vars(expr).values()):
+                _rename(value)
+
+        for attr in ("where", "let_clauses", "relationships", "return_clause", "sort", "aggregate"):
+            _rename(getattr(node, attr, None))
+        return node
+
     def _translate_query(self, node, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:
+        """Entry point: alias isolation (WP-61 item 7) around the query lowering."""
+        node = self._isolate_nested_query_aliases(node)
+        stack = self.__dict__.setdefault("_query_alias_stack", [])
+        stack.append(self._query_declared_aliases(node))
+        try:
+            return self._translate_query_body(node, usage)
+        finally:
+            stack.pop()
+
+    def _translate_query_body(self, node, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:
         """
         Handle CQL Query expressions:
         - [Condition: "Diabetes"] D where D.status = 'confirmed'
