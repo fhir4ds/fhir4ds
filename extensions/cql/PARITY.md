@@ -19,7 +19,7 @@ cover these differences.
 | `CanConvertQuantity`, `quantityConvert`, `quantity_convert`, `ratioCompare` | Compound and reciprocal UCUM conversion, such as `mg/dL` to `g/L` |
 | `ToQuantity`, `ToRatio`, `ConvertsToQuantity`, `ConvertsToDate` | Structured Quantity and Ratio inputs, reciprocal units, and Date conversion from a DateTime with an offset |
 
-### Precision-qualified containment (FHIR4-147, closed; FHIR4-149, open)
+### Precision-qualified containment (FHIR4-147 and FHIR4-149)
 
 `intervalContainsPrecise`, `intervalIncludesPrecise` and
 `intervalIncludedInPrecise` compared raw bounds on both sides. An interval with
@@ -31,21 +31,9 @@ Python authority do. Measured by a differential probe of the C++-only and
 Python-only connections: definite-wrong answers fell from 101 to 37 per
 function, and every remaining open-bound case is a timezone-offset case.
 
-The three functions stay shadowed. The 37 remaining disagreements per function
-come from three separate causes, tracked in FHIR4-149 and not to be changed
-before each is settled against the specification text:
-
-| Cause | Cases | C++ | Python | Settled? |
-| --- | --- | --- | --- | --- |
-| Timezone offsets: `10:00:00+02:00` is `08:00:00Z` | 16 | True | False | No: the offset-normalisation text still has to be quoted |
-| A Quantity interval against itself | 14 | True | False | Appendix B Includes: an interval includes itself, so Python is wrong |
-| Decimal against Integer bounds: `[1.5, 3.5]` includes `[2, 3]` | 7 | False | True | Appendix B Includes: C++ is wrong |
-
-## Precision-qualified containment (FHIR4-149)
-
-`intervalContainsPrecise`, `intervalIncludesPrecise` and `intervalIncludedInPrecise`
-disagreed between the Python authority and the native path on four causes, all fixed on
-both engines:
+The 37 disagreements per function that FHIR4-147 left open were three causes, tracked
+as FHIR4-149 and settled against the specification before any engine changed. Each is
+fixed on both engines, together with two further causes the same probe found:
 
 | Cause | Python | Native |
 | --- | --- | --- |
