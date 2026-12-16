@@ -65,8 +65,16 @@ if TYPE_CHECKING:
     from ..translator.context import SQLTranslationContext
 
 
-class TranslationError(Exception):
-    """Exception raised for translation errors."""
+from ..errors import TranslationError as _CQLTranslationError
+
+
+class TranslationError(_CQLTranslationError):
+    """Exception raised while inlining a function body.
+
+    WP-61 item 9: a subclass of the public :class:`fhir4ds.cql.errors.TranslationError`,
+    so a cycle raised here is reported by the same type every other translation
+    error is (callers that catch by ``Exception`` are unaffected).
+    """
 
     pass
 
@@ -123,6 +131,10 @@ class FunctionInliner:
         self._functions: Dict[str, FunctionDef] = {}
         self._call_graph: Dict[str, Set[str]] = {}
         self._inlining_stack: List[str] = []  # Track current inlining chain
+        # WP-61 item 9: the OVERLOAD on each stack frame (the function's body object).
+        # A cycle needs the same NAME and the same overload: `F(Integer) -> G(Integer)
+        # -> F(String)` is legal cross-overload delegation, not recursion.
+        self._inlining_stack_overloads: List = []
 
     def register_function(self, func_def: FunctionDef) -> None:
         """
@@ -263,12 +275,6 @@ class FunctionInliner:
             path_str = " -> ".join(self._inlining_stack + [key])
             raise TranslationError(f"Maximum inline depth ({self.max_inline_depth}) exceeded. Potential runaway recursion: {path_str}")
 
-        # Check for recursive calls
-        if key in self._inlining_stack:
-            cycle_path = self._inlining_stack + [key]
-            cycle_str = " -> ".join(cycle_path)
-            raise TranslationError(f"Cycle detected in function calls: {cycle_str}")
-
         # Look up function
         func_def = self._functions.get(key)
         if func_def is None:
@@ -277,6 +283,12 @@ class FunctionInliner:
         if func_def.body is None:
             raise TranslationError(f"Function has no body: {key}")
 
+        # Check for recursive calls (same name AND same overload)
+        if self._same_overload_on_stack(key, func_def.body):
+            cycle_path = self._inlining_stack + [key]
+            cycle_str = " -> ".join(cycle_path)
+            raise TranslationError(f"Cycle detected in function calls: {cycle_str}")
+
         # Build parameter substitution map
         param_map: Dict[str, SQLExpression] = {}
         for i, (param_name, _) in enumerate(func_def.parameters):
@@ -284,7 +296,7 @@ class FunctionInliner:
                 param_map[param_name] = args[i]
 
         # Push to inlining stack
-        self._inlining_stack.append(key)
+        self._push_inline_frame(key, func_def.body)
 
         try:
             # Isolate scope for external library functions so caller aliases don't leak in
@@ -300,7 +312,7 @@ class FunctionInliner:
                     context.pop_scope()
         finally:
             # Pop from inlining stack
-            self._inlining_stack.pop()
+            self._pop_inline_frame()
 
     def inline_function_body(
         self,
@@ -829,13 +841,13 @@ class FunctionInliner:
                             param_map[param_name] = translator.translate(arg)
 
                 # Check for recursion
-                if key in self._inlining_stack:
+                if self._same_overload_on_stack(key, func_def.body):
                     cycle_path = self._inlining_stack + [key]
                     cycle_str = " -> ".join(cycle_path)
                     raise TranslationError(f"Cycle detected in function calls: {cycle_str}")
 
                 # Push to stack and inline
-                self._inlining_stack.append(key)
+                self._push_inline_frame(key, func_def.body)
                 try:
                     if func_def.body:
                         # Substitute parameters in body
@@ -843,7 +855,7 @@ class FunctionInliner:
                         # Recursively inline any nested calls
                         return self._inline_nested_calls(substituted_body, context, library_name)
                 finally:
-                    self._inlining_stack.pop()
+                    self._pop_inline_frame()
 
             # Not a user function - process arguments recursively
             new_args = [self._inline_nested_calls(arg, context, current_library) for arg in expr.arguments]
@@ -1254,7 +1266,7 @@ class FunctionInliner:
             return None
 
         # Cycle detection using shared _inlining_stack
-        if key in self._inlining_stack:
+        if self._same_overload_on_stack(key, func_def.body):
             raise TranslationError(
                 f"Cycle detected: {' -> '.join(self._inlining_stack + [key])}"
             )
@@ -1272,7 +1284,7 @@ class FunctionInliner:
                 if i < len(args):
                     param_map[param_name] = args[i]
 
-        self._inlining_stack.append(key)
+        self._push_inline_frame(key, func_def.body)
         _prev_inlining = getattr(self.context, '_current_inlining_library', None)
         self.context._current_inlining_library = func_def.library_name
         try:
@@ -1298,7 +1310,7 @@ class FunctionInliner:
             expanded = self._inline_nested_calls_cql(substituted, func_def.library_name)
             return expanded
         finally:
-            self._inlining_stack.pop()
+            self._pop_inline_frame()
             self.context._current_inlining_library = _prev_inlining
 
     def _substitute_parameters_cql(
@@ -1545,6 +1557,23 @@ class FunctionInliner:
 
             if key in self._functions:
                 func_def = self._functions[key]
+                # WP-61 item 9: a nested call inside a function body resolves its
+                # OVERLOAD by argument type, like a top-level call does. The by-name
+                # record is the overload registered LAST, so `F(ToString(x))` inside
+                # `G` expanded F(Integer) whenever that one was registered last —
+                # a false cycle here, and elsewhere the wrong body silently.
+                try:
+                    from ..translator.overload_call import choose_call_overload as _choose
+
+                    _resolved = _choose(
+                        self.context,
+                        f"{library_name}.{func_name}" if library_name else func_name,
+                        list(expr.arguments),
+                    )
+                except Exception:
+                    _resolved = None
+                if _resolved is not None:
+                    func_def = self.function_def_for(_resolved.function, _resolved.library_name)
                 if library_name is None and func_def.library_name:
                     library_name = func_def.library_name
                 processed_args = [
@@ -1564,7 +1593,7 @@ class FunctionInliner:
                     if i < len(processed_args):
                         param_map[param_name] = processed_args[i]
 
-                if key in self._inlining_stack:
+                if self._same_overload_on_stack(key, func_def.body):
                     raise TranslationError(
                         f"Cycle detected: {' -> '.join(self._inlining_stack + [key])}"
                     )
@@ -1572,13 +1601,13 @@ class FunctionInliner:
                 if len(self._inlining_stack) >= self.max_inline_depth:
                     return expr
 
-                self._inlining_stack.append(key)
+                self._push_inline_frame(key, func_def.body)
                 try:
                     if func_def.body:
                         substituted = self._substitute_parameters_cql(func_def.body, param_map)
                         return self._inline_nested_calls_cql(substituted, library_name)
                 finally:
-                    self._inlining_stack.pop()
+                    self._pop_inline_frame()
 
             new_args = [self._inline_nested_calls_cql(arg, current_library) for arg in expr.arguments]
             return FunctionRef(name=expr.name, arguments=new_args)
@@ -1691,6 +1720,28 @@ class FunctionInliner:
             return InstanceExpression(type=expr.type, elements=new_elements)
 
         return expr
+
+    def _same_overload_on_stack(self, key: str, body: Any) -> bool:
+        """True when this call repeats the overload a stack frame is expanding."""
+        for index, stacked_key in enumerate(self._inlining_stack):
+            if stacked_key == key:
+                stacked_body = (
+                    self._inlining_stack_overloads[index]
+                    if index < len(self._inlining_stack_overloads)
+                    else None
+                )
+                if stacked_body is None or body is None or stacked_body is body:
+                    return True
+        return False
+
+    def _push_inline_frame(self, key: str, body: Any) -> None:
+        self._inlining_stack.append(key)
+        self._inlining_stack_overloads.append(body)
+
+    def _pop_inline_frame(self) -> None:
+        self._inlining_stack.pop()
+        if self._inlining_stack_overloads:
+            self._inlining_stack_overloads.pop()
 
     def _make_function_key(self, name: str, library_name: Optional[str] = None) -> str:
         """

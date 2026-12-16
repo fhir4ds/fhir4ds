@@ -18,6 +18,10 @@ from __future__ import annotations
 
 import pytest
 
+from fhir4ds.cql.errors import TranslationError
+from fhir4ds.cql.parser import parse_cql
+from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
 from .test_wp59_list_resource_query_sources import (  # noqa: F401  (fixtures re-exported)
     _BASE_HEADER,
     _HELPER_HEADER,
@@ -292,3 +296,45 @@ def test_item5_fluent_function_on_a_bare_retrieve(engine, engine_connections, la
             assert got.strip("[]'") in want.strip("{}").replace("'", "").split(", "), (label, patient, got)
         else:
             assert got == want, (label, patient, got)
+
+
+# ---------------------------------------------------------------------------
+# Item 9 (MEDIUM): a cycle is the same NAME and the same OVERLOAD
+# ---------------------------------------------------------------------------
+
+_F_INTEGER_DELEGATES = "define function F(x Integer): G(x)\ndefine function G(x Integer): F(ToString(x))\n"
+_F_STRING_IS_LEAF = "define function F(s String): Length(s)\n"
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "functions", "expected"),
+    [
+        ("String overload declared last", _F_INTEGER_DELEGATES + _F_STRING_IS_LEAF, ["2", "2", "2"]),
+        ("String overload declared first", _F_STRING_IS_LEAF + _F_INTEGER_DELEGATES, ["2", "2", "2"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item9_cross_overload_delegation_is_not_a_cycle(engine, engine_connections, label, functions, expected):
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, _BASE_HEADER + functions + 'define "R": F(12)\n') == expected, label
+
+
+@pytest.mark.parametrize(
+    ("label", "functions", "call"),
+    [
+        ("same overload recursion", "define function F(s String): F(s)\n", "F(ToString(12))"),
+        ("self recursion with a changed argument", "define function F(x Integer): F(x + 1)\n", "F(12)"),
+        ("mutual recursion through the only overload", _F_INTEGER_DELEGATES, "F(12)"),
+        ("cross-overload mutual recursion", "define function F(x Integer): F(ToString(x))\ndefine function F(s String): F(12)\n", "F(12)"),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item9_real_cycles_are_still_rejected(label, functions, call):
+    def _loader(name, version=None):
+        return None
+
+    with _engine("python") as con:
+        translator = CQLToSQLTranslator(connection=con, library_loader=_loader)
+        with pytest.raises(TranslationError):
+            translator.translate_library(parse_cql(_BASE_HEADER + functions + f'define "R": {call}\n'))

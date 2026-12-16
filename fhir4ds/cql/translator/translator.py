@@ -3116,10 +3116,21 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         func_overload_count: Dict[tuple, int] = {}
         func_display_name: Dict[tuple, str] = {}
+        # WP-61 item 9: a function NODE is one overload, not the (name, arity) pair.
+        # `F(Integer) -> G(Integer) -> F(String)` is legal cross-overload delegation;
+        # keyed by (name, arity) both F overloads were one node and it read as a cycle.
+        # Overloads that share (name, arity) get a distinct node each, in declaration
+        # order; a call is routed to one of them by the call-site overload resolver.
+        func_node_key: Dict[int, tuple] = {}
+        func_group_members: Dict[tuple, list] = {}
         for fn in functions:
-            key = ("func", fn.name.lower(), len(fn.parameters or []))
-            func_overload_count[key] = func_overload_count.get(key, 0) + 1
-            func_display_name.setdefault(key, fn.name)
+            base = ("func", fn.name.lower(), len(fn.parameters or []))
+            func_overload_count[base] = func_overload_count.get(base, 0) + 1
+            func_display_name.setdefault(base, fn.name)
+            func_group_members.setdefault(base, []).append(fn)
+        for base, members in func_group_members.items():
+            for index, fn in enumerate(members):
+                func_node_key[id(fn)] = base if len(members) == 1 else base + (index,)
 
         def _aliases(query: Query) -> set:
             sources = query.source if isinstance(query.source, list) else [query.source]
@@ -3153,12 +3164,40 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 # `[Condition: "Diabetes"]`: the terminology operand names a value set or
                 # code, never a definition, even when a definition has the same name.
                 return
+            def _call_targets(name: str, args: tuple, fluent: bool) -> list:
+                """The function NODES a call may reach (WP-61 item 9).
+
+                One overload, or a family that shares (name, arity): the call-site
+                resolver names the overload when the argument types decide; when
+                they do not, the call may reach any overload of the family — except
+                from inside that same family, which is the legal same-name,
+                same-arity delegation of WP-59 and is not a self-cycle.
+                """
+                base = ("func", name.lower(), len(args) + (1 if fluent else 0))
+                if base not in func_overload_count:
+                    return []
+                members = func_group_members[base]
+                same_family = len(src_node) >= 3 and src_node[:3] == base
+                if len(members) == 1:
+                    return [] if same_family else [func_node_key[id(members[0])]]
+                try:
+                    from ..translator.overload_call import choose_call_overload
+
+                    resolved = choose_call_overload(self._context, name, list(args), fluent=fluent)
+                except Exception:
+                    resolved = None
+                if resolved is not None:
+                    body = getattr(resolved.function, "expression", None)
+                    for fn in members:
+                        if fn.expression is body:
+                            return [func_node_key[id(fn)]]
+                if same_family:
+                    return []
+                return [func_node_key[id(fn)] for fn in members]
+
             if isinstance(node, FunctionRef):
                 if "." not in node.name:
-                    target = ("func", node.name.lower(), len(node.arguments or []))
-                    if target in func_overload_count:
-                        if not (target == src_node and func_overload_count[target] > 1):
-                            out.append(target)
+                    out.extend(_call_targets(node.name, tuple(node.arguments or []), False))
                 for arg in (node.arguments or []):
                     _references(arg, src_node, bound, out)
                 return
@@ -3170,10 +3209,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     and node.source.name not in def_by_name
                 )
                 if not is_include_call:
-                    target = ("func", node.method.lower(), 1 + len(node.arguments or []))
-                    if target in func_overload_count:
-                        if not (target == src_node and func_overload_count[target] > 1):
-                            out.append(target)
+                    out.extend(_call_targets(node.method, tuple(node.arguments or []), True))
                 _references(node.source, src_node, bound, out)
                 for arg in (node.arguments or []):
                     _references(arg, src_node, bound, out)
@@ -3205,8 +3241,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 _references(default_expr, node_key, frozenset(), refs)
             graph.setdefault(node_key, []).extend(refs)
         for fn in functions:
-            node_key = ("func", fn.name.lower(), len(fn.parameters or []))
-            display_label.setdefault(node_key, func_display_name[node_key])
+            node_key = func_node_key[id(fn)]
+            display_label.setdefault(node_key, func_display_name[node_key[:3]])
             param_names = frozenset(
                 p.name for p in (fn.parameters or []) if getattr(p, "name", None)
             )
@@ -3218,9 +3254,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             node_key = ("def", name)
             display_label.setdefault(node_key, name)
             graph.setdefault(node_key, [])
-        for key in func_overload_count:
-            display_label.setdefault(key, func_display_name[key])
-            graph.setdefault(key, [])
+        for fn in functions:
+            graph.setdefault(func_node_key[id(fn)], [])
 
         state: Dict[tuple, int] = {}  # 1 = on the current path, 2 = done
         path: list = []
