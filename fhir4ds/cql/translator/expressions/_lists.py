@@ -1346,8 +1346,17 @@ class ListsMixin:
         # answers. The fluent translator was handed the receiver translated on its own —
         # the resource-type name — and emitted `Referenced column "Observation"`. Only
         # functions WITHOUT a dedicated AST builder take this route; those keep theirs.
+        # Scoped to a function THIS library declares. A function of an included
+        # library on the same receiver shape already lowers correctly (CMS137
+        # `resulted`, `isInterventionOrder`, … route through the fluent
+        # translator); sending those here regressed CMS137.
+        _declared_here = self.context.get_function(method) is not None and not any(
+            method in ((getattr(lib, "functions", None)) or {})
+            for lib in (getattr(self.context, "includes", None) or {}).values()
+        )
         if (
             isinstance(expr.source, Retrieve)
+            and _declared_here
             and self.context.function_inliner is not None
             and fluent_translator is not None
             and method not in fluent_translator.registry.functions
