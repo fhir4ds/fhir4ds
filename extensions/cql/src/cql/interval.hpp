@@ -89,6 +89,9 @@ struct Interval {
 	bool overlaps(const Interval &other, DateTimeValue::Precision prec) const;
 	bool contains_point(const BoundValue &point, DateTimeValue::Precision prec) const;
 	bool contains_interval(const Interval &other, DateTimeValue::Precision prec) const;
+	// FHIR4-147: one-sided precision containment against an effective bound.
+	bool contains_bound_at_prec(const BoundValue &bound, bool lower, const BoundValue &point,
+	                             DateTimeValue::Precision prec) const;
 	bool includes(const Interval &other, DateTimeValue::Precision prec) const;
 	bool before(const Interval &other, DateTimeValue::Precision prec) const;
 	bool after(const Interval &other, DateTimeValue::Precision prec) const;
