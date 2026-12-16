@@ -928,6 +928,16 @@ class CoreMixin:
                 source_ast = self.context.get_alias_source_ast(name)
                 if isinstance(source_ast, ListExpression):
                     return SQLIdentifier(name=table_alias)
+                # WP-61 item 6: a typed list-cast source (`from ({} as List<Integer>) N`)
+                # iterates ELEMENTS exactly as the bare list literal does; bound as a row
+                # alias, `N + 1` lowered to `N.resource + 1`.
+                if (
+                    isinstance(source_ast, BinaryExpression)
+                    and (getattr(source_ast, "operator", "") or "") == "as"
+                    and not getattr(source_ast, "strict", False)
+                    and isinstance(getattr(source_ast, "left", None), ListExpression)
+                ):
+                    return SQLIdentifier(name=table_alias)
                 # WP-42 / WP-45: an element-list set operation as the source
                 # (`from ({1, 2} union {2, 3}) N`, `from ("A" union "B") N`) binds the
                 # alias to each ELEMENT, exactly as a list literal does.

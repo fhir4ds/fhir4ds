@@ -244,3 +244,22 @@ def test_item4_indexer_over_a_query_receiver_inside_a_library_function(engine, e
     defines = "" if includes else _NTH_HELPER.split("\n\n", 1)[1]
     with _engine(engine, engine_connections) as con:
         assert _eval_r(con, header + defines + f'define "R": {expression}\n', includes) == expected, label
+
+
+# ---------------------------------------------------------------------------
+# Item 6 (LOW): a typed-EMPTY tuple query source binds its alias to ELEMENTS too
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "expression", "expected"),
+    [
+        ("typed-empty source", '(singleton from (from ({} as List<Integer>) N return Tuple { v: N, w: N + 1 })).w', ["NULL", "NULL", "NULL"]),
+        ("control: one-element source", '(singleton from (from {1} N return Tuple { v: N, w: N + 1 })).w', ["2", "2", "2"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item6_typed_empty_tuple_query_source_binds_the_alias_to_elements(engine, engine_connections, label, expression, expected):
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, _BASE_HEADER + f'define "R": {expression}\n') == expected, label
