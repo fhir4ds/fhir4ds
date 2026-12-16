@@ -16,8 +16,11 @@ from .test_wp59_list_resource_query_sources import (  # noqa: F401  (fixtures re
     _BASE_HEADER,
     _engine,
     _eval_r,
+    _HELPER_HEADER,
+    _INC_HEADER,
     engine_connections,
 )
+from .test_wp61_residual_list_source_defects import _eval_r_sorted
 
 _NAMES = 'define "Names": Patient.name\n'
 
@@ -79,3 +82,79 @@ def test_item6_query_over_a_stored_list_define_stays_inside_the_patient(engine, 
 def test_item3_count_of_a_navigation_of_an_indexed_element(engine, engine_connections, label, expression, expected):
     with _engine(engine, engine_connections) as con:
         assert _eval_r(con, _BASE_HEADER + _NAMES + f'define "R": {expression}\n') == expected, label
+
+
+_HELPER_ELEM_AT = _HELPER_HEADER + (
+    "define fluent function elemAt(xs List<FHIR.Observation>, n Integer): xs[n]\n"
+)
+
+
+# 1. A fluent function called on a BARE retrieve is the function form `f([..])` (CQL 1.5:
+# (An unsorted retrieve has no defined first element, so these assert the element EXISTS, not
+# WHICH element it is. Two pre-existing defects on the same shape are NOT pinned here as
+# correct: `Count(First([Observation]))` is a GROUP BY binder error, and the NULL below for the
+# empty patient should be 0 (CQL: First of an empty list is null, Count of that is 0).
+# `X.f(a)` is `f(X)`). The receiver was translated on its own — the resource-type name —
+# and every call ended in `Referenced column "Observation" not found`.
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "cql", "includes", "expected"),
+    [
+        ("included library, element selection", 'define "R": Count([Observation].elemAt(0).id)\n', {"Helper": _HELPER_ELEM_AT}, ["1", "1", "0"]),
+        ("included library, parenthesized receiver", 'define "R": Count(([Observation]).elemAt(0).id)\n', {"Helper": _HELPER_ELEM_AT}, ["1", "1", "0"]),
+        (
+            "body calls a built-in method on the receiver",
+            "define fluent function firstObs(xs List<FHIR.Observation>): xs.first()\n" + 'define "R": Count([Observation].firstObs().id)\n',
+            None,
+            ["1", "1", "NULL"],
+        ),
+        ("built-in method directly on a bare retrieve", 'define "R": Count(([Observation]).first().id)\n', None, ["1", "1", "NULL"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item1_fluent_call_on_a_bare_retrieve(engine, engine_connections, label, cql, includes, expected):
+    with _engine(engine, engine_connections) as con:
+        header = _INC_HEADER if includes else _BASE_HEADER
+        assert _eval_r(con, header + cql, includes) == expected, label
+
+
+# 7 and 5: reported as failing after WP-61; they answer correctly on this tree (and did on
+# `dev` 36cc108ca1c1). Pinned so a change that breaks them is seen.
+_ELEM_AT = "define function elemAt(xs List<FHIR.Observation>, n Integer): xs[n]\n"
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "functions", "expression"),
+    [
+        ("7: inline sorted query as a function argument", _ELEM_AT, "elemAt([Observation] O sort by O.id asc return O, 1).id"),
+        ("7: parenthesized", _ELEM_AT, "elemAt((from [Observation] O sort by O.id asc return O), 1).id"),
+        ("5: inner let alias named like an outer let", "", 'from [Observation] O let L: exists (from {1} L where L = 1) return O.id'),
+        ("5: inner alias named like the outer alias", "", "from [Observation] O where exists (from {1} O let O2: 1 where O = 1 return O) return O.id"),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_items7_and5_no_longer_reproduce(engine, engine_connections, label, functions, expression):
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r_sorted(con, _BASE_HEADER + functions + f'define "R": {expression}\n') == (["['o2-p1']", "NULL", "NULL"] if label.startswith("7") else ["['o1-p1', 'o2-p1', 'o3-p1']", "['o4-p2']", "[]"]), label
+
+
+# 4. A `with` alias is in scope only inside its own `such that`; the same name elsewhere in
+# the query is the ENCLOSING query's alias (CQL 1.5 Query). Renaming it everywhere made
+# `return O.id` / `sort by O.id` reference an alias no FROM table has.
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "tail"),
+    [
+        ("read in return", "return O.id) return O.id"),
+        ("read in sort", "return 1) sort by O.id return O.id"),
+        ("read in both", "return O.id) sort by O.id return O.id"),
+        ("control: distinct names", "such that W.valueInteger = 10 return O.id) return O.id"),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item4_with_alias_is_the_outer_alias_outside_its_such_that(engine, engine_connections, label, tail):
+    head = 'define "R": from [Observation] O where exists (from [Observation] Q with [Observation] '
+    cql = _BASE_HEADER + (head + "W " + tail if "control" in label else head + "O such that O.valueInteger = 10 " + tail) + "\n"
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r_sorted(con, cql) == ["['o1-p1', 'o2-p1', 'o3-p1']", "[]", "[]"], label
