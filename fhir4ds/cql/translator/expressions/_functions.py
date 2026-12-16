@@ -5271,6 +5271,37 @@ class FunctionsMixin:
             else_clause=SQLLiteral(value=1),
         )
 
+    @staticmethod
+    def _indexed_element_navigation(node: SQLExpression) -> Optional[SQLExpression]:
+        """The indexed ELEMENT a navigation counts over, when its source is one.
+
+        AMUX-271 #3: `Count("Names"[0].family)` navigates ONE element. The CQL indexer
+        answers null for an element that does not exist, a navigation of null is null,
+        and Count of that single value is the null test of the §5.5.1 list promotion —
+        0. It answered NULL: `array_length` of the null navigation.
+        """
+        if (
+            isinstance(node, SQLFunctionCall)
+            and node.name in ("fhirpath_text", "fhirpath_scalar", "fhirpath", "from_json")
+            and node.args
+        ):
+            inner = node.args[0]
+            if isinstance(inner, SQLFunctionCall) and inner.name in ("fhirpath", "from_json") and inner.args:
+                inner = inner.args[0]
+            if isinstance(inner, SQLFunctionCall) and inner.name.upper() == "LIST_EXTRACT":
+                return inner
+        return None
+
+    def _count_navigation(self, node: SQLExpression) -> SQLExpression:
+        """``len(<navigation>)``; 0 when the indexed element it navigates does not exist."""
+        element = self._indexed_element_navigation(node)
+        if element is not None:
+            return SQLCase(
+                when_clauses=[(SQLUnaryOp(operator="IS NULL", operand=element, prefix=False), SQLLiteral(value=0))],
+                else_clause=SQLFunctionCall(name="len", args=[node]),
+            )
+        return SQLFunctionCall(name="len", args=[node])
+
     def _translate_count(self, args: list) -> SQLExpression:
         """Translate CQL Count to SQL."""
         # FHIR4-75: a statically null list has no elements — Count is 0
@@ -5285,6 +5316,9 @@ class FunctionsMixin:
             # 0/NULL. Count must see the full element list: swap in the
             # list-returning fhirpath UDF and take its array_length
             # (NULL resource -> NULL list -> NULL, matching CQL Count(null)).
+            _indexed = self._indexed_element_navigation(args[0])
+            if _indexed is not None:
+                return self._count_navigation(self._coerce_fhirpath_text_to_list(args[0]))
             return SQLFunctionCall(
                 name="array_length",
                 args=[self._coerce_fhirpath_text_to_list(args[0])],
@@ -5303,7 +5337,7 @@ class FunctionsMixin:
             return SQLFunctionCall(name="len", args=args)
 
         if args and _is_list_returning_sql(args[0]):
-            return SQLFunctionCall(name="len", args=args)
+            return self._count_navigation(args[0])
 
         if args and not use_distinct:
             inner = args[0]

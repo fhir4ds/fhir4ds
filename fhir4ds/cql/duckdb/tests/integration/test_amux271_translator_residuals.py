@@ -60,3 +60,22 @@ def test_item6_query_over_a_stored_list_define_stays_inside_the_patient(engine, 
     with _engine(engine, engine_connections) as con:
         actual = [_sorted(v) for v in _eval_r(con, _BASE_HEADER + _NAMES + f'define "R": {expression}\n')]
         assert actual == expected, (label, actual)
+
+
+# 3. Count over a navigation of an indexed element. The CQL indexer answers null for an
+# element that does not exist, a navigation of null is null, and Count of that single
+# value is the null test of the list promotion (CQL 1.5 §5.5.1): 0. It answered NULL.
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "expression", "expected"),
+    [
+        ("navigation of an indexed element", 'Count("Names"[0].family)', ["1", "1", "0"]),
+        ("the indexed element itself", 'Count("Names"[0])', ["1", "1", "0"]),
+        ("index past the end", 'Count("Names"[3].family)', ["0", "0", "0"]),
+        ("control: the whole navigation", "Count(Patient.name.family)", ["2", "1", "0"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item3_count_of_a_navigation_of_an_indexed_element(engine, engine_connections, label, expression, expected):
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, _BASE_HEADER + _NAMES + f'define "R": {expression}\n') == expected, label
