@@ -1340,6 +1340,35 @@ class ListsMixin:
         # functions that are not promoted above.
         fluent_translator = self.context.fluent_translator
 
+        # WP-61 item 5: a CQL-DEFINED fluent function called on a BARE retrieve
+        # (`[Observation].elemAt(0)`, `([Observation]).firstObs()`) is the function form
+        # `elemAt([Observation], 0)` (CQL 1.5: `X.f(a)` is `f(X)`), which the inliner
+        # answers. The fluent translator was handed the receiver translated on its own —
+        # the resource-type name — and emitted `Referenced column "Observation"`. Only
+        # functions WITHOUT a dedicated AST builder take this route; those keep theirs.
+        # Scoped to a function THIS library declares. A function of an included
+        # library on the same receiver shape already lowers correctly (CMS137
+        # `resulted`, `isInterventionOrder`, … route through the fluent
+        # translator); sending those here regressed CMS137.
+        _declared_here = self.context.get_function(method) is not None and not any(
+            method in ((getattr(lib, "functions", None)) or {})
+            for lib in (getattr(self.context, "includes", None) or {}).values()
+        )
+        if (
+            isinstance(expr.source, Retrieve)
+            and _declared_here
+            and self.context.function_inliner is not None
+            and fluent_translator is not None
+            and method not in fluent_translator.registry.functions
+            and f"{resource_type}_{method}" not in fluent_translator.registry.functions
+        ):
+            _expanded_on_retrieve = self.context.function_inliner.expand_function(
+                method, expr.source, expr.arguments
+            )
+            if _expanded_on_retrieve is not None:
+                with self.context.inlined_library(self._library_of_function(method)):
+                    return self.translate(_expanded_on_retrieve)
+
         # Check if this is a known fluent function with a dedicated AST builder
         if fluent_translator.is_fluent_function(method, resource_type, self.context):
             try:

@@ -6688,10 +6688,11 @@ match is found, an error is thrown that the qualified class name cannot be resol
   separately. Probe rule for this area: measure a rule across every registry URL BEFORE writing
   it (`needs_profile_filter` / `profile_filter_urls` old vs new), then let the DQM answer digests
   judge it.
-- LATENT BUG found, not reached by this change: `derived_alias_refs._rewrite_scope` assigns
-  `rebound` inside one branch of a function that also reads it as a parameter
-  (`UnboundLocalError` when the root node is a `SQLSelect`). It surfaced on us-core CMS156 under
-  the first, wider attempt; fix it when next touching that file.
+- NOT A BUG (WP-57, 2026-12-13; this replaces an earlier "LATENT BUG" note here):
+  `derived_alias_refs._rewrite_scope` cannot raise `UnboundLocalError` for `rebound` — it is a
+  formal parameter of that function (`co_cellvars == ('alias', 'rebound', 'reverse_cols')`, no
+  `del rebound`). The CMS156 failure seen under the first, wider attempt was that attempt's
+  model check, not this function.
 - Referee: `fhir4ds/cql/duckdb/tests/integration/test_fhir4_116_model_qualified_retrieve.py`
   (21), including a corpus guard that every model-qualified retrieve in both gated suites
   resolves under the spec rule (830 sites, 46 (model, type) pairs; the qualifiers are FHIR,

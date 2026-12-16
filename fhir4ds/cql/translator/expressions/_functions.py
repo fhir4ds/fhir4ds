@@ -3156,11 +3156,11 @@ class FunctionsMixin:
             # rows-to-list coercion below would nest list-in-list and every
             # IndexOf lookup would miss (-1).
             _list_typed_define_ref = False
-            if (
-                func.arguments
-                and isinstance(func.arguments[0], Identifier)
-            ):
-                _idx_meta = self.context.definition_meta.get(func.arguments[0].name)
+            # WP-61 item 2: `_stored_list_define_name` also names an INCLUDED
+            # stored-list define (`IndexOf(Helper."Givens", 'Zara')`), a Property.
+            _idx_name = self._stored_list_define_name(func.arguments[0]) if func.arguments else None
+            if _idx_name is not None:
+                _idx_meta = self.context.definition_meta.get(_idx_name)
                 if (
                     _idx_meta is not None
                     and not _idx_meta.has_resource
@@ -3408,10 +3408,10 @@ class FunctionsMixin:
                 if _combine_is_scalar_navigation
                 else _promote_fhirpath_text_list(source_arg)
             )
-            _combine_is_stored_list = (
-                isinstance(func.arguments[0], _CombineIdentifier)
-                and self._stored_list_define_name(func.arguments[0]) is not None
-            )
+            # WP-61 item 2: the name resolver also answers for an INCLUDED stored-list
+            # define (`Combine(Helper."Givens", ',')`), which is a Property, not an
+            # Identifier — it was wrapped as a list of rows and rejected at run time.
+            _combine_is_stored_list = self._stored_list_define_name(func.arguments[0]) is not None
             if _combine_multi_row is not None:
                 combine_args[0] = _combine_multi_row
                 source_arg = _combine_multi_row
@@ -5237,6 +5237,40 @@ class FunctionsMixin:
         ``(null as T)``)."""
         return isinstance(sql_expr, SQLNull) or bool(self._is_static_null_case(sql_expr))
 
+    def _case_as_list(self, node: SQLExpression) -> Optional[SQLExpression]:
+        """The LIST behind an ``if``/``case`` whose branches are lists, else ``None``.
+
+        PR #93 review: a CASE does not look list-returning, but each arm may be one. An
+        arm that lowers to the scalar ``fhirpath_text`` (the FIRST node of a multi-valued
+        navigation) is promoted to the list projection first. If any arm is not a list the
+        CASE is one value and the caller applies the singleton rule.
+        """
+        from ...translator.expressions._utils import _promote_fhirpath_text_list
+
+        if isinstance(node, SQLFunctionCall) and node.name.upper() == "COALESCE":
+            lists = [self._case_as_list(arg) for arg in node.args]
+            if lists and all(item is not None for item in lists):
+                return SQLFunctionCall(name=node.name, args=lists, distinct=getattr(node, "distinct", False))
+            return None
+        if not isinstance(node, SQLCase):
+            return None
+        promoted = [_promote_fhirpath_text_list(when[1]) for when in node.when_clauses]
+        promoted.append(_promote_fhirpath_text_list(node.else_clause))
+        if not promoted or not all(_is_list_returning_sql(arm) for arm in promoted):
+            return None
+        return SQLCase(
+            when_clauses=[(when[0], arm) for when, arm in zip(node.when_clauses, promoted[:-1])],
+            else_clause=promoted[-1],
+        )
+
+    @staticmethod
+    def _singleton_count(element: SQLExpression) -> SQLExpression:
+        """``Count`` of one value: 0 when it is null, else 1 (§5.5.1 `T -> List<T>` promotion)."""
+        return SQLCase(
+            when_clauses=[(SQLUnaryOp(operator="IS NULL", operand=element, prefix=False), SQLLiteral(value=0))],
+            else_clause=SQLLiteral(value=1),
+        )
+
     def _translate_count(self, args: list) -> SQLExpression:
         """Translate CQL Count to SQL."""
         # FHIR4-75: a statically null list has no elements — Count is 0
@@ -5303,6 +5337,19 @@ class FunctionsMixin:
             func_name = "system.main.count"
             return SQLFunctionCall(name=func_name, args=args, distinct=use_distinct)
 
+        # WP-61 item 1: what reaches here is ONE value per patient, not a list
+        # (`Count("Names"[0])` — an element of a stored-list define's one-row
+        # lookup). CQL 1.5 §5.5.1 promotes it to `{ x }`, so Count is the null
+        # test of `_singleton_aggregate`. The raw `COUNT(x)` is a row aggregate
+        # over the patient rows: a GROUP BY binder error when `x` is correlated,
+        # and a corpus-wide count when it is not.
+        if args and not _is_list_returning_sql(args[0]) and not use_distinct:
+            # An `if`/`case` whose branches are LISTS is a list (PR #93 review): the
+            # CASE itself does not look list-returning, but each arm is one.
+            _case_list = self._case_as_list(args[0])
+            if _case_list is not None:
+                return SQLFunctionCall(name="len", args=[_case_list])
+            return self._singleton_count(args[0])
         return SQLFunctionCall(name="COUNT", args=args, distinct=False)
 
     def _translate_empty_source(self, source_ast: Any, negated: bool = False) -> SQLExpression:
