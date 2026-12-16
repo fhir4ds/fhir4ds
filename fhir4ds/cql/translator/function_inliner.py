@@ -1562,12 +1562,17 @@ class FunctionInliner:
                 # record is the overload registered LAST, so `F(ToString(x))` inside
                 # `G` expanded F(Integer) whenever that one was registered last —
                 # a false cycle here, and elsewhere the wrong body silently.
+                # The call is resolved in the library that AUTHORED it: an unqualified
+                # name resolved against the library being translated inlined the
+                # CALLER's same-named overloads into an included library's body
+                # (PR #93 review).
+                _owner = library_name or current_library
                 try:
                     from ..translator.overload_call import choose_call_overload as _choose
 
                     _resolved = _choose(
                         self.context,
-                        f"{library_name}.{func_name}" if library_name else func_name,
+                        f"{_owner}.{func_name}" if _owner else func_name,
                         list(expr.arguments),
                     )
                 except Exception:

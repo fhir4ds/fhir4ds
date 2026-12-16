@@ -6865,6 +6865,12 @@ class QueryMixin:
 
         for attr in ("where", "let_clauses", "relationships", "return_clause", "sort", "aggregate"):
             _rename(getattr(node, attr, None))
+        # A `with [..] A such that <cond>` declares A here too: its condition is
+        # evaluated inside this query and must follow the rename (PR #93 review).
+        # Only `such_that` — the clause's source EXPRESSION is the enclosing scope's.
+        for clause in node.with_clauses or []:
+            if isinstance(clause, WithClause):
+                _rename(getattr(clause, "such_that", None))
         return node
 
     def _translate_query(self, node, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:

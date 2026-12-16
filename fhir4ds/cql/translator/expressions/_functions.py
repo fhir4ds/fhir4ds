@@ -5237,6 +5237,32 @@ class FunctionsMixin:
         ``(null as T)``)."""
         return isinstance(sql_expr, SQLNull) or bool(self._is_static_null_case(sql_expr))
 
+    def _case_as_list(self, node: SQLExpression) -> Optional[SQLExpression]:
+        """The LIST behind an ``if``/``case`` whose branches are lists, else ``None``.
+
+        PR #93 review: a CASE does not look list-returning, but each arm may be one. An
+        arm that lowers to the scalar ``fhirpath_text`` (the FIRST node of a multi-valued
+        navigation) is promoted to the list projection first. If any arm is not a list the
+        CASE is one value and the caller applies the singleton rule.
+        """
+        from ...translator.expressions._utils import _promote_fhirpath_text_list
+
+        if isinstance(node, SQLFunctionCall) and node.name.upper() == "COALESCE":
+            lists = [self._case_as_list(arg) for arg in node.args]
+            if lists and all(item is not None for item in lists):
+                return SQLFunctionCall(name=node.name, args=lists, distinct=getattr(node, "distinct", False))
+            return None
+        if not isinstance(node, SQLCase):
+            return None
+        promoted = [_promote_fhirpath_text_list(when[1]) for when in node.when_clauses]
+        promoted.append(_promote_fhirpath_text_list(node.else_clause))
+        if not promoted or not all(_is_list_returning_sql(arm) for arm in promoted):
+            return None
+        return SQLCase(
+            when_clauses=[(when[0], arm) for when, arm in zip(node.when_clauses, promoted[:-1])],
+            else_clause=promoted[-1],
+        )
+
     @staticmethod
     def _singleton_count(element: SQLExpression) -> SQLExpression:
         """``Count`` of one value: 0 when it is null, else 1 (§5.5.1 `T -> List<T>` promotion)."""
@@ -5318,6 +5344,11 @@ class FunctionsMixin:
         # over the patient rows: a GROUP BY binder error when `x` is correlated,
         # and a corpus-wide count when it is not.
         if args and not _is_list_returning_sql(args[0]) and not use_distinct:
+            # An `if`/`case` whose branches are LISTS is a list (PR #93 review): the
+            # CASE itself does not look list-returning, but each arm is one.
+            _case_list = self._case_as_list(args[0])
+            if _case_list is not None:
+                return SQLFunctionCall(name="len", args=[_case_list])
             return self._singleton_count(args[0])
         return SQLFunctionCall(name="COUNT", args=args, distinct=False)
 

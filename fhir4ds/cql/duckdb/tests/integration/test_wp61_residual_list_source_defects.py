@@ -338,3 +338,81 @@ def test_item9_real_cycles_are_still_rejected(label, functions, call):
         translator = CQLToSQLTranslator(connection=con, library_loader=_loader)
         with pytest.raises(TranslationError):
             translator.translate_library(parse_cql(_BASE_HEADER + functions + f'define "R": {call}\n'))
+
+
+# ---------------------------------------------------------------------------
+# Independent review of this PR (PR #93): three findings, each a failing test first
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "expression", "expected"),
+    [
+        (
+            "R1: the inner `with ... such that` keeps ITS alias (same alias as the outer query)",
+            "from [Observation] O where exists (from [Observation] Q with [Observation] O such that O.valueInteger = 10 return 1) return O.id",
+            ["['o1-p1', 'o2-p1', 'o3-p1']", "[]", "[]"],
+        ),
+        (
+            "R1 control: no collision",
+            "from [Observation] O where exists (from [Observation] Q with [Observation] W such that W.valueInteger = 10 return 1) return O.id",
+            ["['o1-p1', 'o2-p1', 'o3-p1']", "[]", "[]"],
+        ),
+        (
+            "R3: Count of an if whose branches are lists",
+            "Count(if Patient.active then Patient.name.given else Patient.name.given)",
+            ["3", "1", "0"],
+        ),
+        ("R3: Count of an if over list literals", "Count(if true then {1, 2} else {3})", ["2", "2", "2"]),
+        ("R3: Count of a case over list literals", "Count(case when Patient.active then {1, 2} else {3, 4} end)", ["2", "2", "2"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_review_f1_f3(engine, engine_connections, label, expression, expected):
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r_sorted(con, _BASE_HEADER + f'define "R": {expression}\n') == expected, label
+
+
+_REVIEW_F2_HELPER = (
+    _HELPER_HEADER
+    + "define function F(s String): 9\n"
+    + "define function F(x Integer): 8\n"
+    # 'a' is a String literal; "a" would be a (nonexistent) define reference.
+    + "define function G(): F('a') + F(1)\n"
+)
+_REVIEW_F2_CALLER_OVERLOADS = "define function F(s String): 1\ndefine function F(x Integer): 2\n"
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "caller_functions", "expected"),
+    [
+        ("R2: the caller declares its own F overloads", _REVIEW_F2_CALLER_OVERLOADS, ["17", "17", "17"]),
+        ("R2 control: the caller declares no F", "", ["17", "17", "17"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_review_f2_nested_call_resolves_in_its_own_library(engine, engine_connections, label, caller_functions, expected):
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, _INC_HEADER + caller_functions + 'define "R": Helper.G()\n', {"Helper": _REVIEW_F2_HELPER}) == expected, label
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+def test_review_f1_with_alias_read_outside_its_such_that_is_loud(engine, engine_connections):
+    """Known limit (PR #93 review, F1 Trigger B): a `with` alias that is READ outside its
+    `such that` (here in `return O.id`) cannot be renamed to anything that exists — the
+    translator never materialises a `with` alias as a FROM table. Before this PR the
+    reference silently read the ENCLOSING query's alias (wrong per CQL scoping); it is now a
+    loud binder error. Reading a `with` alias outside its own `such that` is unsupported
+    either way."""
+    import duckdb
+
+    with _engine(engine, engine_connections) as con:
+        with pytest.raises(duckdb.BinderException, match="O__2"):
+            _eval_r(
+                con,
+                _BASE_HEADER
+                + 'define "R": from [Observation] O where exists (from [Observation] Q with [Observation] O '
+                + "such that O.valueInteger = 10 return O.id) sort by O.id return O.id\n",
+            )
