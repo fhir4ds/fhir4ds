@@ -263,3 +263,32 @@ def test_item4_indexer_over_a_query_receiver_inside_a_library_function(engine, e
 def test_item6_typed_empty_tuple_query_source_binds_the_alias_to_elements(engine, engine_connections, label, expression, expected):
     with _engine(engine, engine_connections) as con:
         assert _eval_r(con, _BASE_HEADER + f'define "R": {expression}\n') == expected, label
+
+
+# ---------------------------------------------------------------------------
+# Item 5 (LOW): a CQL-defined fluent function called on a BARE retrieve
+# ---------------------------------------------------------------------------
+
+_FLUENT_ELEMENT_AT = "define fluent function elemAt(xs List<FHIR.Observation>, n Integer): xs[n]\n"
+
+
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "expression", "expected"),
+    [
+        # An unordered retrieve: p1 holds two final and one preliminary Observation.
+        ("bare retrieve receiver", "([Observation]).elemAt(0).status", ["{'final', 'preliminary'}", "{'final'}", "NULL"]),
+        ("unparenthesized bare retrieve receiver", "[Observation].elemAt(0).status", ["{'final', 'preliminary'}", "{'final'}", "NULL"]),
+        ("control: sorted query receiver", "(from [Observation] O sort by O.id asc return O).elemAt(1).id", ["['o2-p1']", "NULL", "NULL"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_item5_fluent_function_on_a_bare_retrieve(engine, engine_connections, label, expression, expected):
+    with _engine(engine, engine_connections) as con:
+        actual = _eval_r(con, _BASE_HEADER + _FLUENT_ELEMENT_AT + f'define "R": {expression}\n')
+    for got, want, patient in zip(actual, expected, ("p1", "p2", "p3")):
+        if want.startswith("{"):
+            # one element of an unordered retrieve: any member of the patient's statuses
+            assert got.strip("[]'") in want.strip("{}").replace("'", "").split(", "), (label, patient, got)
+        else:
+            assert got == want, (label, patient, got)
