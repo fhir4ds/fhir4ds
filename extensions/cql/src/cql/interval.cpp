@@ -655,28 +655,41 @@ Optional<int> compare_bounds_at_precision_nullable(const BoundValue &left, const
 	return Optional<int>(0);
 }
 
+static Optional<BoundValue> effective_start_bound(const Interval &iv);
+static Optional<BoundValue> effective_end_bound(const Interval &iv);
+
 Optional<bool> Interval::contains_point_precise_nullable(const BoundValue &point,
                                                           DateTimeValue::Precision prec) const {
 	// FHIR4-42: an OPEN null bound is an UNKNOWN boundary at EVERY precision
 	// (§9.14/§9.15 Start/End return null for it), so it contributes an UNKNOWN
 	// operand; a CLOSED null bound is the point-type extremum and keeps
 	// satisfying its side. Three-valued AND over the two sides.
+	//
+	// FHIR4-149: an OPEN finite bound is compared through its EFFECTIVE bound
+	// (successor of the low, predecessor of the high), as the Python authority
+	// does: its parser rewrites an open bound to the closed effective bound
+	// before any comparison. Comparing the authored bound and rejecting
+	// equality would turn an exclusion that is finer than the requested
+	// precision into a definite FALSE (`Interval[@2024, @2024-12-31)` does
+	// contain `@2024-01-01` at year precision).
 	bool unknown = false;
 	if (low) {
-		auto cmp = compare_bounds_at_precision_nullable(*low, point, prec);
+		auto bound = low_closed ? Optional<BoundValue>(*low) : effective_start_bound(*this);
+		auto cmp = bound ? compare_bounds_at_precision_nullable(*bound, point, prec) : NullOpt<int>();
 		if (!cmp.has_value()) {
 			unknown = true;
-		} else if (*cmp > 0 || (*cmp == 0 && !low_closed)) {
+		} else if (*cmp > 0) {
 			return Optional<bool>(false);
 		}
 	} else if (!low_closed) {
 		unknown = true;
 	}
 	if (high) {
-		auto cmp = compare_bounds_at_precision_nullable(*high, point, prec);
+		auto bound = high_closed ? Optional<BoundValue>(*high) : effective_end_bound(*this);
+		auto cmp = bound ? compare_bounds_at_precision_nullable(*bound, point, prec) : NullOpt<int>();
 		if (!cmp.has_value()) {
 			unknown = true;
-		} else if (*cmp < 0 || (*cmp == 0 && !high_closed)) {
+		} else if (*cmp < 0) {
 			return Optional<bool>(false);
 		}
 	} else if (!high_closed) {
