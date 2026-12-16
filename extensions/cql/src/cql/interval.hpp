@@ -93,6 +93,12 @@ struct Interval {
 	bool contains_bound_at_prec(const BoundValue &bound, bool lower, const BoundValue &point,
 	                             DateTimeValue::Precision prec) const;
 	bool includes(const Interval &other, DateTimeValue::Precision prec) const;
+	// Precision-qualified containment as a three-valued answer (FHIR4-149):
+	// `false` when a boundary comparison is definitely violated, NullOpt
+	// (UNKNOWN) when no comparison is violated and at least one is uncertain,
+	// `true` otherwise. FALSE AND UNKNOWN is FALSE.
+	Optional<bool> contains_point_precise_nullable(const BoundValue &point, DateTimeValue::Precision prec) const;
+	Optional<bool> includes_precise_nullable(const Interval &other, DateTimeValue::Precision prec) const;
 	bool before(const Interval &other, DateTimeValue::Precision prec) const;
 	bool after(const Interval &other, DateTimeValue::Precision prec) const;
 	bool overlaps_before(const Interval &other, DateTimeValue::Precision prec) const;
@@ -141,13 +147,6 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 // `BoundValue::compare`.
 Optional<int> compare_bounds_at_precision_nullable(const BoundValue &left, const BoundValue &right,
                                                     DateTimeValue::Precision prec);
-
-// Precision-qualified containment as a three-valued answer: `false` when a
-// boundary comparison is definitely violated, NullOpt (UNKNOWN) when no
-// comparison is violated and at least one is uncertain, `true` otherwise.
-// FALSE AND UNKNOWN is FALSE.
-Optional<bool> contains_point_precise_nullable(const BoundValue &point, DateTimeValue::Precision prec) const;
-Optional<bool> includes_precise_nullable(const Interval &other, DateTimeValue::Precision prec) const;
 
 // Compare parsed points, as used for unqualified containment and construction.
 int compare_interval_points(const BoundValue &left, const BoundValue &right);

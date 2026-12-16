@@ -1803,8 +1803,8 @@ static bool PrecisionIntervalUncertainFor(const char *func_name, const cql::Inte
 				continue;                                                                                                \
 			}                                                                                                            \
 			if (guard_open_null && iv1 && iv2) {                                                                          \
-				// FHIR4-149: three-valued containment. A definitely-violated boundary is FALSE even when the other \
-				// boundary is UNKNOWN; NULL only when nothing is violated and something is unknown.          \
+				/* FHIR4-149: three-valued containment. A definitely-violated boundary is FALSE even when the other */ \
+				/* boundary is UNKNOWN; NULL only when nothing is violated and something is unknown. */                 \
 				auto verdict = iv1->includes_precise_nullable(*iv2, *prec);                                           \
 				if (!verdict.has_value() || (*verdict && interval_open_null_uncertain(*iv1))) {                      \
 					result_mask.SetInvalid(i);                                                                           \
