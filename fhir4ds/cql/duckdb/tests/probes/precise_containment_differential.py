@@ -172,6 +172,30 @@ def _cases() -> list[tuple[str, str, str, str, str]]:
             for prec in PRECISIONS:
                 out.append(("F-period", "intervalContainsPrecise", period, pt, prec))
         out.append(("F-period", "intervalIncludesPrecise", period, _iv("2024-02-01", "2024-03-01"), "day"))
+    # -- G: OPEN containers against inner bounds AT the excluded point -------------
+    # Both engines must compare the inner interval's open bounds through their
+    # EFFECTIVE bounds as well (FHIR4-147), so an open interval includes itself
+    # and `(1, 5]` includes `[2, 4]` but not `[1, 4]`. Families A-E only ever put
+    # CLOSED inner intervals against an open container, which hid this.
+    g_pairs = [
+        ("1", "5"), ("1", "4"), ("2", "4"), ("2", "5"), ("0", "6"), ("1", "6"), ("2", "6"),
+        ("1.0", "5.0"), ("1.5", "5.0"), ("2.0", "5.0"),
+        ("2024-01-01", "2024-01-05"), ("2024-01-02", "2024-01-05"), ("2024-01-01", "2024-01-04"),
+        ("2024-01-01T08:00:00.000", "2024-01-01T08:00:02.000"),
+        ("2024-01-01T08:00:00.001", "2024-01-01T08:00:02.000"),
+        ("T10:00:00", "T12:00:00"), ("T10:00:01", "T12:00:00"), ("T10:00:00", "T11:59:59"),
+    ]
+    for lo, hi in g_pairs:
+        for lc, hc in ((False, True), (True, False), (False, False)):
+            outer = _iv(lo, hi, lc, hc)
+            for lo2, hi2 in g_pairs:
+                for prec in PRECISIONS:
+                    out.append(("G-open-both-sides", "intervalIncludesPrecise", outer, _iv(lo2, hi2), prec))
+                    out.append(("G-open-both-sides", "intervalIncludesPrecise", outer, _iv(lo2, hi2, lc, hc), prec))
+            for pt in (lo, hi):
+                for prec in PRECISIONS:
+                    out.append(("G-open-both-sides", "intervalContainsPrecise", outer, pt, prec))
+
     kept = []
     for cause, func, a, b, prec in out:
         operands = (a, b) if func != "intervalContainsPrecise" else (a, b if isinstance(b, str) and b.startswith("{") and '"low"' in b else None)

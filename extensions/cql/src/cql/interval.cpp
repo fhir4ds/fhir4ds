@@ -709,8 +709,12 @@ Optional<bool> Interval::includes_precise_nullable(const Interval &other, DateTi
 		return Optional<bool>(false);
 	}
 	bool unknown = false;
+	// The inner interval's OPEN bounds are compared through their EFFECTIVE
+	// bounds too (FHIR4-147, as `contains_interval` does): the Python authority's
+	// parser rewrites both sides before comparing, so `(1, 5]` includes itself.
 	if (other.low) {
-		auto low_ok = contains_point_precise_nullable(*other.low, prec);
+		auto other_start = other.low_closed ? Optional<BoundValue>(*other.low) : effective_start_bound(other);
+		auto low_ok = other_start ? contains_point_precise_nullable(*other_start, prec) : NullOpt<bool>();
 		if (low_ok.has_value()) {
 			if (!*low_ok) {
 				return Optional<bool>(false);
@@ -720,7 +724,8 @@ Optional<bool> Interval::includes_precise_nullable(const Interval &other, DateTi
 		}
 	}
 	if (other.high) {
-		auto high_ok = contains_point_precise_nullable(*other.high, prec);
+		auto other_end = other.high_closed ? Optional<BoundValue>(*other.high) : effective_end_bound(other);
+		auto high_ok = other_end ? contains_point_precise_nullable(*other_end, prec) : NullOpt<bool>();
 		if (high_ok.has_value()) {
 			if (!*high_ok) {
 				return Optional<bool>(false);
