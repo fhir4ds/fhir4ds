@@ -399,20 +399,14 @@ def test_review_f2_nested_call_resolves_in_its_own_library(engine, engine_connec
 
 
 @pytest.mark.parametrize("engine", ["python", "c++"])
-def test_review_f1_with_alias_read_outside_its_such_that_is_loud(engine, engine_connections):
-    """Known limit (PR #93 review, F1 Trigger B): a `with` alias that is READ outside its
-    `such that` (here in `return O.id`) cannot be renamed to anything that exists — the
-    translator never materialises a `with` alias as a FROM table. Before this PR the
-    reference silently read the ENCLOSING query's alias (wrong per CQL scoping); it is now a
-    loud binder error. Reading a `with` alias outside its own `such that` is unsupported
-    either way."""
-    import duckdb
-
+def test_review_f1_with_alias_read_outside_its_such_that_is_the_outer_alias(engine, engine_connections):
+    """A `with` alias is in scope only inside its own `such that`; the same name elsewhere
+    in the query is the ENCLOSING query's alias (CQL 1.5 Query). PR #93 renamed it and
+    made the reference a binder error; AMUX-271 #4 gives the control's answer."""
     with _engine(engine, engine_connections) as con:
-        with pytest.raises(duckdb.BinderException, match="O__2"):
-            _eval_r(
-                con,
-                _BASE_HEADER
-                + 'define "R": from [Observation] O where exists (from [Observation] Q with [Observation] O '
-                + "such that O.valueInteger = 10 return O.id) sort by O.id return O.id\n",
-            )
+        assert _eval_r_sorted(
+            con,
+            _BASE_HEADER
+            + 'define "R": from [Observation] O where exists (from [Observation] Q with [Observation] O '
+            + "such that O.valueInteger = 10 return O.id) sort by O.id return O.id\n",
+        ) == ["['o1-p1', 'o2-p1', 'o3-p1']", "[]", "[]"], "with alias read outside its such that"

@@ -2092,6 +2092,10 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     cql_type in _RESOURCE_ROW_PRIMITIVE_TYPES
                     or _inner_type in _RESOURCE_ROW_PRIMITIVE_TYPES
                     or cql_type == "Any"
+                    # A Tuple row (`from "Names" N return Tuple { f: N.family }`) is
+                    # stored as a JSON object in the resource column; projecting it as
+                    # a resource listed `resourceType/id` and answered NULL (AMUX-271 #6).
+                    or _inner_type.startswith("Tuple")
                 )
 
                 if _is_scalar_resource_rows:

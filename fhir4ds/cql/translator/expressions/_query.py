@@ -4944,6 +4944,17 @@ class QueryMixin:
                         expr=SQLIdentifier(name=cte_name, quoted=True),
                         alias="_slv",
                     ),
+                    # AMUX-271 #6: the stored list belongs to ONE patient. Without this
+                    # predicate the query iterated every patient's elements
+                    # (`("Names") N return N.family` answered with the whole corpus's
+                    # families for each patient).
+                    where=SQLBinaryOp(
+                        operator="=",
+                        left=SQLQualifiedIdentifier(parts=["_slv", "patient_id"]),
+                        right=SQLQualifiedIdentifier(
+                            parts=[self._correlation_patient_alias(include_resource_alias=False), "patient_id"]
+                        ),
+                    ),
                 )),
                 alias=alias,
             ),
@@ -6838,6 +6849,16 @@ class QueryMixin:
 
         node = copy.deepcopy(node)
         sources = node.source if isinstance(node.source, list) else [node.source]
+        # A `with … such that` alias is in scope ONLY inside its own `such that`
+        # (CQL 1.5 §Query with). Elsewhere in the query the same name means the
+        # ENCLOSING query's alias, so it must not follow the rename (AMUX-271 #4:
+        # renaming it made `return O.id` reference a `with` alias no FROM table
+        # ever had — `Referenced column "O__2"`).
+        _with_only = {
+            clause.alias
+            for clause in node.with_clauses or []
+            if isinstance(clause, WithClause)
+        } - {source.alias for source in sources if isinstance(source, QuerySource)}
         for source in sources:
             if isinstance(source, QuerySource) and source.alias in renames:
                 source.alias = renames[source.alias]
@@ -6845,12 +6866,12 @@ class QueryMixin:
             if isinstance(clause, WithClause) and clause.alias in renames:
                 clause.alias = renames[clause.alias]
 
-        def _rename(expr) -> None:
+        def _rename(expr, _names=renames) -> None:
             if expr is None or isinstance(expr, (str, int, float, bool)):
                 return
             if isinstance(expr, (list, tuple)):
                 for item in expr:
-                    _rename(item)
+                    _rename(item, _names)
                 return
             if not hasattr(expr, "__dict__"):
                 return
@@ -6858,13 +6879,14 @@ class QueryMixin:
                 # A deeper query that declares the same name shadows it completely.
                 if self._query_declared_aliases(expr) & set(renames):
                     return
-            if isinstance(expr, Identifier) and expr.name in renames:
-                expr.name = renames[expr.name]
+            if isinstance(expr, Identifier) and expr.name in _names:
+                expr.name = _names[expr.name]
             for value in list(vars(expr).values()):
-                _rename(value)
+                _rename(value, _names)
 
+        _outside_with = {name: new for name, new in renames.items() if name not in _with_only}
         for attr in ("where", "let_clauses", "relationships", "return_clause", "sort", "aggregate"):
-            _rename(getattr(node, attr, None))
+            _rename(getattr(node, attr, None), _outside_with)
         # A `with [..] A such that <cond>` declares A here too: its condition is
         # evaluated inside this query and must follow the rename (PR #93 review).
         # Only `such_that` — the clause's source EXPRESSION is the enclosing scope's.
