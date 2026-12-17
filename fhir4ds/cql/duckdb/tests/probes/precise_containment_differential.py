@@ -185,10 +185,21 @@ def _cases() -> list[tuple[str, str, str, str, str]]:
         ("2024-01-01T08:00:00.001", "2024-01-01T08:00:02.000"),
         ("T10:00:00", "T12:00:00"), ("T10:00:01", "T12:00:00"), ("T10:00:00", "T11:59:59"),
     ]
+    def _kind(lo: str) -> str:
+        """Operands of one point type only: an Integer interval against a Date
+        interval is ill-typed CQL, not a parity case."""
+        if lo.startswith("T"):
+            return "time"
+        if "T" in lo:
+            return "datetime"
+        if "-" in lo:
+            return "date"
+        return "number"
+
     for lo, hi in g_pairs:
         for lc, hc in ((False, True), (True, False), (False, False)):
             outer = _iv(lo, hi, lc, hc)
-            for lo2, hi2 in g_pairs:
+            for lo2, hi2 in [pair for pair in g_pairs if _kind(pair[0]) == _kind(lo)]:
                 for prec in PRECISIONS:
                     out.append(("G-open-both-sides", "intervalIncludesPrecise", outer, _iv(lo2, hi2), prec))
                     out.append(("G-open-both-sides", "intervalIncludesPrecise", outer, _iv(lo2, hi2, lc, hc), prec))
