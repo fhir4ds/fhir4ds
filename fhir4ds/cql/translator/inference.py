@@ -638,6 +638,37 @@ class InferenceMixin:
             ast_node.method or ""
         ).lower() == "empty"
 
+    def _navigation_lowers_as_retrieve_query(self, source: Any) -> bool:
+        """True when a navigation over ``source`` is lowered as a simple query returning the
+        property (AMUX-275 #2): ``source`` is such a query, or a call to a function whose
+        BODY is one (the lowered form substitutes the argument; the shape is the body's)."""
+        from .expressions._utils import simple_retrieve_query
+        from ..parser.ast_nodes import Query
+
+        if isinstance(source, Query):
+            inner = getattr(getattr(source, "source", None), "expression", None)
+            if isinstance(inner, Query):
+                source = inner
+            return simple_retrieve_query(source) is not None
+        name = None
+        if isinstance(source, FunctionRef):
+            name = source.name.rsplit(".", 1)[-1]
+        elif isinstance(source, MethodInvocation):
+            name = source.method
+        if not name or getattr(self, "_context", None) is None:
+            return False
+        body = None
+        func_info = self._context.get_function(name)
+        if func_info is not None:
+            body = getattr(func_info, "expression", None)
+        else:
+            for lib_info in (getattr(self._context, "includes", None) or {}).values():
+                candidate = (getattr(lib_info, "functions", None) or {}).get(name)
+                if candidate is not None:
+                    body = getattr(candidate, "expression", None)
+                    break
+        return simple_retrieve_query(body, require_retrieve=False) is not None
+
     def _infer_row_shape(self, ast_node: Any, _visited: set | None = None) -> "RowShape":
         """
         Infer the row shape of an expression from its AST.
@@ -814,6 +845,11 @@ class InferenceMixin:
                             return RowShape.UNKNOWN
                         _visited.add(prefixed)
                         return self._infer_row_shape(ast_def, _visited)
+            # AMUX-275 #2: a navigation over a simple retrieve query (inline, or the
+            # body of a function) is lowered as that query returning the property — a
+            # per-patient list, whatever the call node's own shape.
+            if self._navigation_lowers_as_retrieve_query(ast_node.source):
+                return RowShape.PATIENT_MULTI_VALUE
             source_shape = self._infer_row_shape(ast_node.source, _visited)
             if source_shape == RowShape.RESOURCE_ROWS:
                 return RowShape.PATIENT_MULTI_VALUE

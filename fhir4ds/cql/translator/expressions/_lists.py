@@ -1536,7 +1536,19 @@ class ListsMixin:
                 return self._translate_age_at_function(method, args, birth_date=_birth_date)
             return self._translate_age_function(method, [], birth_date=_birth_date)
 
-        # Default: treat as fluent function call (fallback to function call)
+        # Default: the name is not a CQL method, a declared fluent function nor an
+        # inlinable call. Pass it through only when the connection provides it
+        # (AMUX-275 #3: `[Observation].elemAt(1)` with no such function was a raw
+        # `elemat(...)` call and an opaque Catalog Error at execution).
+        if not self._connection_knows_function(method):
+            from ...errors import TranslationError as _TE
+
+            raise _TE(
+                f"Unknown CQL function or method '{method}'. CQL 1.5 (Developer's Guide 2.3, "
+                "Function Resolution) requires the invocation to refer to a locally defined "
+                "function or a CQL system function; the dotted form X.f(a) is f(X, a). Check "
+                "the spelling and that every library that declares it is included."
+            )
         return SQLFunctionCall(name=method, args=[source] + args)
 
     def _try_promoted_function_lookup(self, func_name: str, source_ast) -> Optional[SQLExpression]:
