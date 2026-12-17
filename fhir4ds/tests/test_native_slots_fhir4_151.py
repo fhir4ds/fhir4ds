@@ -133,3 +133,59 @@ def test_the_dropped_bundles_are_not_shipped_and_the_manifest_agrees():
         directory = repo / extension / "duckdb" / "extensions"
         bundled = sorted(p.name for p in directory.glob(f"{extension}.*_extension"))
         assert bundled == sorted(f"{extension}{suffix}" for suffix in native_slots.SUPPORTED_SLOTS.values())
+
+
+# DuckDB releases a resolver may meet. 1.5.x ships wheels for every supported
+# Python; 2.0.x ships cp311+ only.
+_CANDIDATES_15 = ["1.5.5", "1.5.6", "1.5.7"]
+_CANDIDATES_20 = ["2.0.0", "2.0.1", "2.0.2"]
+
+
+def _admitted(python_version: str, candidates: list[str]) -> set[str]:
+    """The candidate DuckDB releases the BASE requirement admits for a Python
+    version, as pip's resolver would see them (extras excluded)."""
+    from packaging.markers import default_environment
+    from packaging.requirements import Requirement
+
+    environment = {
+        **default_environment(),
+        "python_version": python_version,
+        "python_full_version": f"{python_version}.0",
+    }
+    lines = (
+        pathlib.Path(__file__).resolve().parents[2].joinpath("pyproject.toml").read_text().splitlines()
+    )
+    requirements = [
+        Requirement(line.strip().strip('\",')) for line in lines if line.strip().startswith('"duckdb>=')
+    ]
+    assert len(requirements) == 4, requirements  # base 1.5 line, base 2.0 line, two extras
+    active = [r for r in requirements[:2] if r.marker is not None and r.marker.evaluate(environment)]
+    return {version for version in candidates if any(version in r.specifier for r in active)}
+
+
+def test_python_3_10_resolves_to_1_5_6_and_rejects_1_5_5():
+    """`pip install fhir4ds-v2 duckdb==1.5.5` must fail to resolve on 3.10, and
+    a plain install must land on the bundled 1.5.6. The 2.0 line is not offered
+    there (no 2.x wheels)."""
+    assert _admitted("3.10", _CANDIDATES_15) == {"1.5.6", "1.5.7"}
+    assert _admitted("3.10", _CANDIDATES_20) == set()
+
+
+def test_the_1_5_line_relies_on_the_runtime_error_for_a_future_patch():
+    """DECIDED (FHIR4-151): the 1.5 line is not capped at `<1.5.7`. A cap would
+    make a future 1.5.7 uninstallable; the explicit runtime error plus
+    FHIR4DS_ALLOW_PYTHON_FALLBACK lets that user keep running and says what to
+    do. This pins that the only non-slot release the pin admits is that
+    hypothetical next patch — nothing older slips back in."""
+    open_tail = _admitted("3.10", _CANDIDATES_15) - set(native_slots.SUPPORTED_SLOTS)
+    assert open_tail == {"1.5.7"}
+    assert native_slots.no_slot_outcome("1.5.7") == native_slots.NO_SLOT_ERROR
+
+
+@pytest.mark.parametrize("python_version", ["3.11", "3.12", "3.13"])
+def test_modern_python_resolves_to_2_0_1_and_rejects_2_0_0(python_version):
+    """`pip install fhir4ds-v2 duckdb==2.0.0` must fail to resolve on 3.11+, and
+    a plain install must land on the bundled 2.0.1. The 1.5 line is not offered
+    by the base requirement there (it is the `[duckdb1]` extra)."""
+    assert _admitted(python_version, _CANDIDATES_20) == {"2.0.1"}
+    assert _admitted(python_version, _CANDIDATES_15) == set()
