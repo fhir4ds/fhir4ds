@@ -297,8 +297,13 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          # terminology: tests that bind the in-process medterm4ds adapter fail rather
-          # than skip without it. hatchling: test_qa_v0029_d10.py imports the build hook.
+          # terminology: these bind the in-process medterm4ds adapter and failed
+          # (ImportError / ModuleNotFoundError) rather than skip without it:
+          # fhir4ds/tests/test_d8_explorer_error_contracts.py::TestExpandIntensionalTypeGuard,
+          # fhir4ds/tests/test_d8_historian_terminology_contracts.py::TestInProcessAdapterProtocolTypeGuards,
+          # fhir4ds/realism/tests/test_harness_robustness_d6.py::TestMinMatchGradePropagation,
+          # fhir4ds/realism/tests/test_piqi_autocoding_single_pass.py::TestDefaultEndpointIsInProcess.
+          # hatchling: fhir4ds/tests/test_qa_v0029_d10.py imports the build hook.
           python -m pip install -e ".[dev,measures,serve,mcp,terminology]" jsonschema hatchling pytest-xdist
 
       - name: "Pytest (no paths: all of testpaths)"
