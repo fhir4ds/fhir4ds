@@ -2492,6 +2492,29 @@ class FunctionsMixin:
             name, source_sql, _stored_elems,
         )
 
+    def _translate_scalar_function_argument(self, argument: Any) -> SQLExpression:
+        """A SCALAR function argument (the generic fallback of ``_translate_function_ref``).
+
+        AMUX-281 (R3): a QUERY-valued argument here arrives either authored directly
+        (``Coalesce((from [Observation] O where … return O.status), 'x')``) or by the
+        ``_expand_query_valued_fluent_args`` substitution of a navigation
+        (``Coalesce([Observation].one().status, 'x')``). Translated plainly it lowered
+        to an UNCORRELATED rows subquery, so every patient read whichever row the
+        whole corpus held. Developer's Guide 4.8 (Promotion and Demotion): "Whenever
+        an operation that expects a singleton is passed a list, the list may be
+        demoted to a singleton using singleton from" — the demotion also adds the
+        patient correlation (see ``_apply_singleton_from``). Non-query arguments are
+        unchanged.
+        """
+        from ...parser.ast_nodes import Query as _Query
+
+        if not isinstance(argument, _Query):
+            return self.translate(argument, usage=ExprUsage.SCALAR)
+        translated = self.translate(argument, usage=ExprUsage.SCALAR)
+        if translated is None:
+            return translated
+        return self._apply_singleton_from(translated)
+
     def _translate_function_ref(self, func: FunctionRef, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL function call to SQL via the function registry."""
         from ...translator.function_registry import (
@@ -2835,7 +2858,7 @@ class FunctionsMixin:
             args.extend(self.translate(arg, usage=ExprUsage.SCALAR) for arg in arg_nodes[1:])
         else:
             _reject_non_integer_temporal_components(name, arg_nodes)
-            args = [self.translate(arg, usage=ExprUsage.SCALAR) for arg in arg_nodes]
+            args = [self._translate_scalar_function_argument(arg) for arg in arg_nodes]
 
         # CQL-19 SKEPTIC QA-001/QA-002/QA-005: the list-argument family
         # (First/Last/Length/Tail/Skip/Take/SingletonFrom — CQL 1.5 §10.x)

@@ -566,7 +566,19 @@ class PropertyMixin:
         # query lost its patient predicate and every patient read the whole corpus
         # (`Count([Observation].pick().id)` answered 3/3/3 where the answer is 2/1/0).
         with self.context.inlined_library(library):
-            return self.translate(navigated, usage=ExprUsage.LIST)
+            translated = self.translate(navigated, usage=ExprUsage.LIST)
+        if usage == ExprUsage.SCALAR and translated is not None:
+            # AMUX-281 (R3): a SCALAR consumer of the navigation (a comparison operand,
+            # Coalesce, ...) lowered the query to an UNCORRELATED scalar subquery, so
+            # `[Observation].one().status = 'final'` read whichever row the whole corpus
+            # held — TRUE for every patient, including patients with no such observation.
+            # Developer's Guide 4.8 (Promotion and Demotion): an operation that expects a
+            # singleton and is passed a list demotes it "using singleton from" — the rows
+            # branch here adds the patient correlation (`_add_patient_id_correlation_to_
+            # exists`) and yields null for 0 elements, the element for exactly 1, and the
+            # pinned NULL adjudication for >1 (see `_apply_singleton_from`).
+            return self._apply_singleton_from(translated)
+        return translated
 
     def _navigable_retrieve_query(self, source: Any) -> Optional[tuple]:
         """The simple retrieve query a navigation over ``source`` lowers through.
