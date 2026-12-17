@@ -297,12 +297,10 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          # terminology: these bind the in-process medterm4ds adapter and failed
-          # (ImportError / ModuleNotFoundError) rather than skip without it:
-          # fhir4ds/tests/test_d8_explorer_error_contracts.py::TestExpandIntensionalTypeGuard,
-          # fhir4ds/tests/test_d8_historian_terminology_contracts.py::TestInProcessAdapterProtocolTypeGuards,
-          # fhir4ds/realism/tests/test_harness_robustness_d6.py::TestMinMatchGradePropagation,
-          # fhir4ds/realism/tests/test_piqi_autocoding_single_pass.py::TestDefaultEndpointIsInProcess.
+          # terminology: so the in-process medterm4ds adapter is importable. Its
+          # terminology DATABASE cannot exist on a runner (it needs a UMLS licence),
+          # so the tests that build the engine skip there via
+          # fhir4ds/tests/medterm_skip.py rather than erroring at setup.
           # hatchling: fhir4ds/tests/test_qa_v0029_d10.py imports the build hook.
           python -m pip install -e ".[dev,measures,serve,mcp,terminology]" jsonschema hatchling pytest-xdist
 

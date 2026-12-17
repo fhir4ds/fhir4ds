@@ -76,18 +76,10 @@ def test_library_search_returns_a_searchset_bundle(client):
     bundle = response.json()
     assert bundle["resourceType"] == "Bundle"
     assert bundle["type"] == "searchset"
-    # Do not assume only the fixture Libraries are there. Measured (FHIR4-153):
-    # asserting the fixture count returned 5 for 4 when this file ran alone and
-    # 10 for 4 in the whole-suite sweep. The registry lives on the session-scoped
-    # connection, which other test modules write to; which writer accounts for
-    # the extras was not identified. So require what the test is about — every
-    # fixture is returned exactly once — and that an unpaginated search's
-    # `total` equals the number of entries.
-    returned_ids = [entry["resource"]["id"] for entry in bundle.get("entry", [])]
-    fixture_ids = {library["id"] for library in load_json_directory(LIBRARY_FIXTURES)}
-    assert fixture_ids <= set(returned_ids)
-    assert len(returned_ids) == len(set(returned_ids))
-    assert bundle["total"] == len(returned_ids)
+    # Exactly the fixtures: the publish directory is per test (see the
+    # `publish_dir` fixture), so no earlier test's write is restored at boot.
+    assert bundle["total"] == len(load_json_directory(LIBRARY_FIXTURES))
+    assert len(bundle["entry"]) == bundle["total"]
 
 
 def test_library_search_honours_count_and_offset(client):
