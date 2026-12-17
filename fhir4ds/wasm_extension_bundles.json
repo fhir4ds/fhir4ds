@@ -7,8 +7,8 @@
     {
       "extension": "cql",
       "path": "web/cql-cleanroom/public/extensions/cql.duckdb_extension.wasm",
-      "sha256": "80641180f3f13b8f22571ec509d4241c8a3b96eb0b55b6119dadb9df5c00c397",
-      "size": 1055533,
+      "sha256": "d4c42427eb886e7abcac4b782a44305b457688dbc909ed5872364b54e8457647",
+      "size": 1056085,
       "install": [
         "web/cql-cleanroom/public/extensions",
         "web/cql-clinic/public/extensions",
@@ -25,12 +25,12 @@
         "web/website/static/bulk-publisher-app/workers"
       ],
       "source": {
-        "commit": "959dd4b92b6de7820f8e8f2b8950d333eea234b3",
-        "cql_source": "b11bd80645f68d5c122829519191d5184c39699d",
+        "commit": "8bec398bf50f9d2efcd526c6d6d355755b75bca6",
+        "cql_source": "beead1958b50239e023471855ab865c8fae58a33",
         "common_source": "06b99a1cc19d0ae1e2eee11101fc401b7c0c96e1",
         "duckdb_tag": "v2.0.1",
         "emsdk": "emsdk-6.0.9",
-        "built_at": "2026-12-16T15:06:17+00:00"
+        "built_at": "2026-12-17T05:36:33+00:00"
       }
     },
     {

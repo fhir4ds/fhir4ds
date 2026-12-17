@@ -184,19 +184,17 @@ return -2;
 }
 
 int BoundValue::compare_at_prec(const BoundValue &other, DateTimeValue::Precision prec) const {
-if (type != other.type) {
-return -2;
-}
-switch (type) {
-case BoundType::DateTime:
-case BoundType::Time:
-if (!dt_val || !other.dt_val) {
-return -2;
-}
-return dt_val->compare_at_precision(*other.dt_val, prec);
-default:
-return compare(other);
-}
+	// CQL 1.5 §2 (implicit numeric conversions): Integer and Decimal point
+	// types are comparable across types, so the mix must reach the numeric
+	// comparison in `compare` instead of being reported incomparable (FHIR4-149).
+	bool this_temporal = (type == BoundType::DateTime || type == BoundType::Time);
+	bool other_temporal = (other.type == BoundType::DateTime || other.type == BoundType::Time);
+	if (this_temporal || other_temporal) {
+		// Offset-aware, uncertainty-aware; -2 when the pair is UNKNOWN.
+		auto cmp = compare_bounds_at_precision_nullable(*this, other, prec);
+		return cmp.has_value() ? *cmp : -2;
+	}
+	return compare(other);
 }
 
 std::string BoundValue::to_string() const {
@@ -613,6 +611,133 @@ Optional<int> compare_bounds_nullable(const BoundValue &left, const BoundValue &
 		return NullOpt<int>();
 	}
 	return Optional<int>(cmp);
+}
+
+Optional<int> compare_bounds_at_precision_nullable(const BoundValue &left, const BoundValue &right,
+                                                    DateTimeValue::Precision prec) {
+	const bool left_temporal = (left.type == BoundType::DateTime || left.type == BoundType::Time);
+	const bool right_temporal = (right.type == BoundType::DateTime || right.type == BoundType::Time);
+	if (!left_temporal || !right_temporal) {
+		int cmp = left.compare(right);
+		return cmp == -2 ? NullOpt<int>() : Optional<int>(cmp);
+	}
+	if (!left.dt_val || !right.dt_val || left.type != right.type) {
+		// CQL comparison signatures are same-type: a mixed Time/DateTime pair
+		// is undefined, never an ordering derived from zero-filled components.
+		return NullOpt<int>();
+	}
+	DateTimeValue a = *left.dt_val;
+	DateTimeValue b = *right.dt_val;
+	const int target_rank = interval_precision_rank(prec);
+	const int a_rank = interval_precision_rank(a.precision);
+	const int b_rank = interval_precision_rank(b.precision);
+	// CQL Reference v1.5.3: timezone offsets are normalized for DateTime
+	// comparisons only at hour/minute/second/millisecond precision. A trailing
+	// 'Z' is an explicit offset here (the parser sets has_tz), as in the Python
+	// precise path.
+	const int hour_rank = interval_precision_rank(DateTimeValue::Precision::Hour);
+	if (left.type == BoundType::DateTime && target_rank >= hour_rank && (a.has_tz || b.has_tz)) {
+		// CQL #datetime-2: an offset-less operand assumes the evaluation-request
+		// offset, so the pair compares as instants rather than wall clocks.
+		const int32_t assumed_offset = evaluation_request_offset_minutes();
+		a = normalize_for_temporal_compare(a, assumed_offset);
+		b = normalize_for_temporal_compare(b, assumed_offset);
+	}
+	const int usable_rank = std::min(std::min(a_rank, b_rank), target_rank);
+	int cmp = a.compare_at_precision(b, interval_precision_from_rank(usable_rank));
+	if (cmp != 0) {
+		return Optional<int>(cmp);
+	}
+	// Equal at the shared precision, but an operand is coarser than the target.
+	if (a_rank < target_rank || b_rank < target_rank) {
+		return NullOpt<int>();
+	}
+	return Optional<int>(0);
+}
+
+static Optional<BoundValue> effective_start_bound(const Interval &iv);
+static Optional<BoundValue> effective_end_bound(const Interval &iv);
+
+Optional<bool> Interval::contains_point_precise_nullable(const BoundValue &point,
+                                                          DateTimeValue::Precision prec) const {
+	// FHIR4-42: an OPEN null bound is an UNKNOWN boundary at EVERY precision
+	// (§9.14/§9.15 Start/End return null for it), so it contributes an UNKNOWN
+	// operand; a CLOSED null bound is the point-type extremum and keeps
+	// satisfying its side. Three-valued AND over the two sides.
+	//
+	// FHIR4-149: an OPEN finite bound is compared through its EFFECTIVE bound
+	// (successor of the low, predecessor of the high), as the Python authority
+	// does: its parser rewrites an open bound to the closed effective bound
+	// before any comparison. Comparing the authored bound and rejecting
+	// equality would turn an exclusion that is finer than the requested
+	// precision into a definite FALSE (`Interval[@2024, @2024-12-31)` does
+	// contain `@2024-01-01` at year precision).
+	bool unknown = false;
+	if (low) {
+		auto bound = low_closed ? Optional<BoundValue>(*low) : effective_start_bound(*this);
+		auto cmp = bound ? compare_bounds_at_precision_nullable(*bound, point, prec) : NullOpt<int>();
+		if (!cmp.has_value()) {
+			unknown = true;
+		} else if (*cmp > 0) {
+			return Optional<bool>(false);
+		}
+	} else if (!low_closed) {
+		unknown = true;
+	}
+	if (high) {
+		auto bound = high_closed ? Optional<BoundValue>(*high) : effective_end_bound(*this);
+		auto cmp = bound ? compare_bounds_at_precision_nullable(*bound, point, prec) : NullOpt<int>();
+		if (!cmp.has_value()) {
+			unknown = true;
+		} else if (*cmp < 0) {
+			return Optional<bool>(false);
+		}
+	} else if (!high_closed) {
+		unknown = true;
+	}
+	if (unknown) {
+		return NullOpt<bool>();
+	}
+	return Optional<bool>(true);
+}
+
+Optional<bool> Interval::includes_precise_nullable(const Interval &other, DateTimeValue::Precision prec) const {
+	if (!other.low && low) {
+		return Optional<bool>(false);
+	}
+	if (!other.high && high) {
+		return Optional<bool>(false);
+	}
+	bool unknown = false;
+	// The inner interval's OPEN bounds are compared through their EFFECTIVE
+	// bounds too (FHIR4-147, as `contains_interval` does): the Python authority's
+	// parser rewrites both sides before comparing, so `(1, 5]` includes itself.
+	if (other.low) {
+		auto other_start = other.low_closed ? Optional<BoundValue>(*other.low) : effective_start_bound(other);
+		auto low_ok = other_start ? contains_point_precise_nullable(*other_start, prec) : NullOpt<bool>();
+		if (low_ok.has_value()) {
+			if (!*low_ok) {
+				return Optional<bool>(false);
+			}
+		} else {
+			unknown = true;
+		}
+	}
+	if (other.high) {
+		auto other_end = other.high_closed ? Optional<BoundValue>(*other.high) : effective_end_bound(other);
+		auto high_ok = other_end ? contains_point_precise_nullable(*other_end, prec) : NullOpt<bool>();
+		if (high_ok.has_value()) {
+			if (!*high_ok) {
+				return Optional<bool>(false);
+			}
+		} else {
+			unknown = true;
+		}
+	}
+	if (unknown) {
+		return NullOpt<bool>();
+	}
+	return Optional<bool>(true);
 }
 
 // Precision-aware interval bound equality.
