@@ -10,6 +10,7 @@ import struct
 import threading
 import time
 import urllib.request
+from enum import Enum, auto
 
 import pytest
 
@@ -56,9 +57,15 @@ def server(tmp_path_factory):
     srv.shutdown()
 
 
-#: `read_frame` results that are not frames.
-_EOF = object()
-_TIMEOUT = object()
+class _Read(Enum):
+    """What `read_frame` returns when it did not get a whole frame."""
+
+    EOF = auto()  # the server closed the socket
+    TIMEOUT = auto()  # nothing arrived before the read timeout
+
+
+_EOF = _Read.EOF
+_TIMEOUT = _Read.TIMEOUT
 
 
 class WsClient:
@@ -101,7 +108,7 @@ class WsClient:
             header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
         )
 
-    def read_frame(self, timeout=30):
+    def read_frame(self, timeout: float = 30.0) -> tuple[int, str] | _Read:
         self.sock.settimeout(timeout)
         try:
             while True:
@@ -127,7 +134,7 @@ class WsClient:
         except socket.timeout:
             return _TIMEOUT
 
-    def until(self, kinds, deadline=45):
+    def until(self, kinds: set[str], deadline: float = 45) -> dict | None:
         """Skip frames until one of `kinds` arrives; return it, else None.
 
         A read timeout is not failure: keep waiting until the deadline. Only
@@ -137,13 +144,20 @@ class WsClient:
         while time.time() < end:
             f = self.read_frame(timeout=max(1, end - time.time()))
             if f is _EOF:
+                self.seen.append(f"<eof, {len(self.buffer)} bytes left in a partial frame>")
                 return None
             if f is _TIMEOUT:
+                continue
+            if f[0] != 0x1:  # only TEXT frames carry protocol messages
+                self.seen.append(f"<opcode {f[0]} frame, {len(f[1])} bytes>")
                 continue
             try:
                 msg = json.loads(f[1])
             except ValueError:
                 self.seen.append(f"<unparseable {len(f[1])} bytes>")
+                continue
+            if not isinstance(msg, dict):
+                self.seen.append(f"<non-object {type(msg).__name__}>")
                 continue
             self.seen.append(str(msg.get("kind")))
             if msg.get("kind") in kinds:
