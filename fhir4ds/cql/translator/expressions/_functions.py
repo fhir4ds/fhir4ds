@@ -3499,18 +3499,19 @@ class FunctionsMixin:
                 # through; any other name the translator does not know is reported rather
                 # than emitted as an unverifiable call.
                 self.context._sql_function_names = set(_UDF_LAYER_SQL_FUNCTIONS)
-            try:
-                known = {
-                    str(row[0]).lower()
-                    for row in connection.execute(
-                        "SELECT DISTINCT lower(function_name) FROM duckdb_functions()"
-                    ).fetchall()
-                }
-            except Exception as exc:  # the probe is best-effort; never fail translation on it
-                logger.debug("Could not read duckdb_functions(): %s", exc)
-                return True
-            self.context._sql_function_names = known
-        return wanted in known
+            else:
+                try:
+                    known = {
+                        str(row[0]).lower()
+                        for row in connection.execute(
+                            "SELECT DISTINCT lower(function_name) FROM duckdb_functions()"
+                        ).fetchall()
+                    }
+                except Exception as exc:  # the probe is best-effort; never fail translation on it
+                    logger.debug("Could not read duckdb_functions(): %s", exc)
+                    return True
+                self.context._sql_function_names = known
+        return wanted in getattr(self.context, "_sql_function_names")
 
     # ------------------------------------------------------------------
     # Phase 3 (medterm4ds subsumption): closure-aware Descendents(Code).
