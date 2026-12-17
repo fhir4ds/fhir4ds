@@ -7497,3 +7497,23 @@ by EXACT release. There is no plain `.duckdb_extension` any more (1.5.5 and
   requires 2.0.1 the `terminology` and `ner` extras cannot resolve on Python
   3.11+ until a medterm4ds release that admits 2.0.1 is on PyPI (its mirror
   card). Ship the two together.
+
+## Every CI job that passes explicit paths can hide a red directory (FHIR4-153)
+
+`pyproject.toml` sets `testpaths = ["fhir4ds"]`, but every job in
+`.github/workflows/ci.yml` passed an explicit path list, so the top-level files
+of `fhir4ds/cql/duckdb/tests` and all of `fhir4ds/tests` ran in no job: two
+tests there were red on dev for a week (`test_interval_udfs.py::
+test_properly_contains_start/_end`, pinning the AMUX-168 bracket rule that
+FHIR4-135 superseded — Appendix B Properly Includes and the merged
+`TimeProperContainsStart` fixture make a CLOSED boundary point properly included).
+
+The `testpaths-sweep` job runs `python -m pytest -n auto` with NO path argument,
+so pytest collects `testpaths` in full. It overlaps the curated jobs on purpose:
+nothing may depend on a hand-maintained list. When you add a test directory, it
+is already covered; when a job is given a new explicit list, ask why the sweep
+does not already cover it.
+
+Verification rule for a claim that a commit is clean: run it from a detached
+worktree at that commit with an empty `git status --porcelain` (see "A claim
+about a COMMIT must come from a clean worktree").
