@@ -18,7 +18,8 @@ status ``final`` and ``o3`` with ``preliminary``; ``p2`` has ``o4`` ``final``; `
    children". And 2.3 Function Resolution: the dotted form ``X.f(a)`` is ``f(X, a)``.
 3. An unknown function. CQL 1.5 Developer's Guide 2.3 Function Resolution: "if a library name
    is not provided, the invocation must refer to a locally defined function, or a CQL system
-   function." With a connection an unresolved name is a translation error, not a raw SQL call.
+   function." On a registered fhir4ds connection an unresolved name is a translation error,
+   not a raw SQL call.
 """
 
 from __future__ import annotations
@@ -99,14 +100,76 @@ def test_item3_unknown_function_is_a_translation_error(label, expression):
 
     import duckdb
 
-    # With a connection (every use that executes the SQL) the name is looked up among the
-    # functions and macros the connection provides. Without one the translator cannot tell a
+    # The name is looked up among the functions and macros a REGISTERED fhir4ds connection
+    # provides. Without a connection, or on a bare one, the translator cannot tell a
     # UDF-layer name from a typo and passes the name through, as it always did.
     library = parse_cql(_BASE_HEADER + f'define "R": {expression}\n')
     connection = duckdb.connect()
+    import fhir4ds
+
+    fhir4ds.register(connection)
     try:
         translator = CQLToSQLTranslator(connection=connection, library_loader=lambda name, version=None: None)
         with pytest.raises(TranslationError, match="Unknown CQL function"):
             translator.translate_library(library)
+    finally:
+        connection.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# Independent review of this branch
+# ---------------------------------------------------------------------------------------------
+
+# H1 (HIGH): the item 1 change must not touch a selected element of a QUERY. That case was
+# already answered by the row aggregate over the query's `LIMIT 1` subquery, and skipping it
+# counted every row of the source (3 instead of 1).
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "expression", "expected"),
+    [
+        ("First of a query returning a value", "Count(First(from [Observation] O return O.id))", ["1", "1", "0"]),
+        ("Last of a query returning a value", "Count(Last(from [Observation] O return O.id))", ["1", "1", "0"]),
+        ("First of a filtered retrieve query", "Count(First([Observation] O where O.status = 'final' return O))", ["1", "1", "0"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_review_h1_count_of_a_selected_element_of_a_query(engine, engine_connections, label, expression, expected):
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, _BASE_HEADER + f'define "R": {expression}\n') == expected, label
+
+
+# H2 (HIGH): a navigation over a query-valued call read the WHOLE CORPUS whenever the caller
+# asked for a scalar (Count, First, distinct, a comparison): 3/3/3 where the answer is 2/1/0.
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "functions", "expression", "expected"),
+    [
+        ("Count, function form", _PICK_PLAIN, "Count(pick([Observation]).id)", ["2", "1", "0"]),
+        ("Count, fluent form", _PICK, "Count([Observation].pick().id)", ["2", "1", "0"]),
+        ("First", _PICK, "First([Observation].pick().id) is not null", ["True", "True", "False"]),
+        ("distinct", _PICK, "Length(distinct [Observation].pick().id)", ["2", "1", "0"]),
+        ("contains", _PICK, "[Observation].pick().id contains 'o4-p2'", ["False", "True", "False"]),
+        ("comparison", _PICK, "Count([Observation].pick().id) > 1", ["True", "False", "False"]),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_review_h2_navigation_under_a_scalar_caller_stays_inside_the_patient(engine, engine_connections, label, functions, expression, expected):
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r(con, _BASE_HEADER + functions + f'define "R": {expression}\n') == expected, label
+
+
+# M1 (MEDIUM): the unknown-function check must not reject a CQL function the translator
+# deliberately passes to the UDF layer. On a connection WITHOUT the fhir4ds UDF layer that
+# name is passed through as before; only a registered connection can say a name is unknown.
+def test_review_m1_udf_pass_through_translates_on_a_bare_connection():
+    from fhir4ds.cql.parser import parse_cql
+    from fhir4ds.cql.translator.translator import CQLToSQLTranslator
+
+    import duckdb
+
+    library = parse_cql(_BASE_HEADER + 'define "R": CalculateAgeInYearsAt(Patient.birthDate, Today())\n')
+    connection = duckdb.connect()
+    try:
+        CQLToSQLTranslator(connection=connection, library_loader=lambda name, version=None: None).translate_library(library)
     finally:
         connection.close()

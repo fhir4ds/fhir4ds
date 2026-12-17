@@ -560,8 +560,12 @@ class PropertyMixin:
             ),
             sort=query.sort,
         )
+        # Always lowered as the per-patient LIST, whatever usage the caller asked for: a
+        # navigation of a list is a list (Developer's Guide 13.1). Under SCALAR usage the
+        # query lost its patient predicate and every patient read the whole corpus
+        # (`Count([Observation].pick().id)` answered 3/3/3 where the answer is 2/1/0).
         with self.context.inlined_library(library):
-            return self.translate(navigated, usage=usage)
+            return self.translate(navigated, usage=ExprUsage.LIST)
 
     def _navigable_retrieve_query(self, source: Any) -> Optional[tuple]:
         """The simple retrieve query a navigation over ``source`` lowers through.

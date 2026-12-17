@@ -650,12 +650,23 @@ class InferenceMixin:
             if isinstance(inner, Query):
                 source = inner
             return simple_retrieve_query(source) is not None
-        name = None
+        from ..parser.ast_nodes import Query as _Query, Retrieve as _Retrieve
+
+        name, argument = None, None
         if isinstance(source, FunctionRef):
             name = source.name.rsplit(".", 1)[-1]
+            argument = source.arguments[0] if source.arguments else None
         elif isinstance(source, MethodInvocation):
-            name = source.method
-        if not name or getattr(self, "_context", None) is None:
+            name, argument = source.method, source.source
+        # The same conditions the lowering has: the argument is a retrieve or a query (a
+        # define identifier is not navigated), and the call is not overloaded (the lowering
+        # resolves overloads by argument type; picking one body here could disagree).
+        if (
+            not name
+            or getattr(self, "_context", None) is None
+            or not isinstance(argument, (_Query, _Retrieve))
+            or len(getattr(self._context, "function_overloads", {}).get(name, []) or []) > 1
+        ):
             return False
         body = None
         func_info = self._context.get_function(name)

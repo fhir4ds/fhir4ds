@@ -3478,11 +3478,11 @@ class FunctionsMixin:
     def _connection_knows_function(self, name: str) -> bool:
         """True when the translation connection provides ``name`` as a function or macro.
 
-        Without a connection (translate-only use) this is True: the names the SQL target
-        will provide cannot be read, and several CQL functions are lowered to a UDF-layer
-        SQL name that only a registered connection has (`Head`, `Latest`, …). The
-        unknown-function check therefore applies to translation WITH a connection, which is
-        every use that executes the SQL.
+        True, and the unknown-function check is not applied, unless the connection is a
+        REGISTERED fhir4ds connection: without a connection the names the SQL target will
+        provide cannot be read, and on a bare connection several CQL functions are lowered
+        to a UDF-layer SQL name that only `fhir4ds.register` provides (`Head`, `Latest`,
+        `CalculateAgeInYearsAt`, ...).
         """
         wanted = name.lower()
         known = getattr(self.context, "_sql_function_names", None)
@@ -3499,6 +3499,12 @@ class FunctionsMixin:
                 }
             except Exception as exc:  # the probe is best-effort; never fail translation on it
                 logger.debug("Could not read duckdb_functions(): %s", exc)
+                return True
+            # Only a REGISTERED connection can answer: it carries the fhir4ds functions and
+            # macros. A bare connection lacks the UDF layer, and the translator deliberately
+            # passes several CQL functions through to it (`CalculateAgeInYearsAt`, `ToRatio`,
+            # `Skip`, ...); on such a connection the name is passed through as before.
+            if "fhirpath_text" not in known:
                 return True
             self.context._sql_function_names = known
         return wanted in known
@@ -3657,21 +3663,29 @@ class FunctionsMixin:
         self._validate_static_aggregate_argument(name, arg)
 
         # AMUX-275 #1: First/Last/SingletonFrom select ONE element (Appendix B 10.8:
-        # "returns the first element in a list"). An aggregate over that single value is
-        # the singleton case of the §5.5.1 list promotion (Count is its null test), never
-        # a row aggregate over the source rows: `Count(First([Observation]))` was
-        # `COUNT(_val)` over the retrieve's rows (a GROUP BY binder error) and the method
-        # form `Count(([Observation]).first())` counted every row.
-        from ...parser.ast_nodes import MethodInvocation as _MethodInvocation
+        # "returns the first element in a list"). An aggregate over a selected element of
+        # a BARE RETRIEVE is the singleton case of the §5.5.1 list promotion (Count is its
+        # null test), never a row aggregate: `Count(First([Observation]))` was `COUNT(_val)`
+        # over the retrieve's rows (a GROUP BY binder error) and the method form
+        # `Count(([Observation]).first())` counted every row. Only a Retrieve argument: a
+        # QUERY argument (`Count(First(from [Observation] O return O.id))`) is answered by
+        # the row-aggregate path below, over the query's `LIMIT 1` subquery.
+        from ...parser.ast_nodes import (
+            MethodInvocation as _MethodInvocation, Query as _CQLQuery, Retrieve as _CQLRetrieve,
+        )
+
+        def _selects_from_a_retrieve(selector_name: str, selected: Any) -> bool:
+            return selector_name in ("first", "last", "singletonfrom") and isinstance(
+                selected, _CQLRetrieve
+            ) and not isinstance(selected, _CQLQuery)
 
         if (
             isinstance(arg, FunctionRef)
-            and arg.name.rsplit(".", 1)[-1].lower() in ("first", "last", "singletonfrom")
-            and len(arg.arguments) == 1
+            and _selects_from_a_retrieve(arg.name.rsplit(".", 1)[-1].lower(), arg.arguments[0] if arg.arguments else None)
         ) or (
             isinstance(arg, _MethodInvocation)
-            and arg.method.lower() in ("first", "last", "singletonfrom")
             and not arg.arguments
+            and _selects_from_a_retrieve(arg.method.lower(), arg.source)
         ):
             return None
 
