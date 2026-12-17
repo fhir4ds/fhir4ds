@@ -36,6 +36,11 @@ FORCED_PYTHON_FALLBACK_VERSION = "0.0.0-forced-python-fallback"
 
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 
+#: The only values of ``FHIR4DS_ALLOW_PYTHON_FALLBACK`` that turn it on. Anything
+#: else, including ``false``, ``no`` and ``0``, leaves it off: an override must be
+#: an unmistakable act.
+_OVERRIDE_VALUES = frozenset({"1", "true", "yes", "on"})
+
 # Outcomes for a DuckDB release that has no bundled engine.
 NO_SLOT_ERROR = "error"
 NO_SLOT_OVERRIDE = "override"
@@ -53,15 +58,16 @@ def suffix_for(version: str) -> str | None:
 def no_slot_outcome(version: str) -> str:
     """What a caller does when ``version`` has no bundled engine.
 
-    ``NO_SLOT_ERROR`` for a release fhir4ds could have bundled but does not
-    (1.5.5, 2.0.0, a future 1.5.7): silent fallback hid that. ``NO_SLOT_OVERRIDE``
-    when ``FHIR4DS_ALLOW_PYTHON_FALLBACK`` is set. ``NO_SLOT_SILENT`` only for
-    the test suite's forced-Python switch and for a version string that is not
-    a release triple, where no requirement can be named.
+    ``NO_SLOT_ERROR`` for every version string other than the test suite's
+    forced-Python switch: a dropped release (1.5.5, 2.0.0), a future patch
+    (1.5.7), another line, and a string that is not a release triple at all
+    (a stub, a dev build). Silent fallback hid all of these.
+    ``NO_SLOT_OVERRIDE`` when ``FHIR4DS_ALLOW_PYTHON_FALLBACK`` is one of
+    ``1``/``true``/``yes``/``on``. ``NO_SLOT_SILENT`` only for the switch.
     """
-    if (version or "") == FORCED_PYTHON_FALLBACK_VERSION or not _VERSION_RE.match(version or ""):
+    if (version or "") == FORCED_PYTHON_FALLBACK_VERSION:
         return NO_SLOT_SILENT
-    if os.environ.get(ALLOW_PYTHON_FALLBACK_ENV, "").strip() not in ("", "0"):
+    if os.environ.get(ALLOW_PYTHON_FALLBACK_ENV, "").strip().lower() in _OVERRIDE_VALUES:
         return NO_SLOT_OVERRIDE
     return NO_SLOT_ERROR
 
@@ -93,11 +99,15 @@ def resolve_no_matching_slot(logger, version: str, log_prefix: str) -> bool:
 
     Raises ``RuntimeError`` for ``NO_SLOT_ERROR``, warns and returns False for
     the override and for the silent cases, so every loader answers the same way.
-    ``FHIR4DS_REQUIRE_CPP=1`` keeps its meaning: an override does not satisfy it.
+    ``FHIR4DS_REQUIRE_CPP=1`` keeps its meaning: an override, and the test
+    suite's forced-Python switch, do not satisfy it.
     """
     outcome = no_slot_outcome(version)
-    if outcome == NO_SLOT_ERROR or os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
+    require_cpp = os.environ.get("FHIR4DS_REQUIRE_CPP") == "1"
+    if outcome == NO_SLOT_ERROR:
         raise RuntimeError(no_slot_error_message(version))
+    if require_cpp:
+        raise RuntimeError(require_cpp_message(version))
     message = (
         no_slot_override_warning(version)
         if outcome == NO_SLOT_OVERRIDE
@@ -105,3 +115,13 @@ def resolve_no_matching_slot(logger, version: str, log_prefix: str) -> bool:
     )
     logger.warning("%s: %s", log_prefix, message)
     return False
+
+
+def require_cpp_message(version: str) -> str:
+    """Why ``FHIR4DS_REQUIRE_CPP=1`` refused: the native engine was required, and
+    this DuckDB has none (the override, or the forced-Python switch, was active)."""
+    return (
+        f"fhir4ds: FHIR4DS_REQUIRE_CPP=1 requires the native engine, but DuckDB "
+        f"{version} has none in this release (supported: {required_versions_text()}). "
+        f"Unset {ALLOW_PYTHON_FALLBACK_ENV} to see the full remedy."
+    )

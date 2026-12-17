@@ -53,8 +53,15 @@ def test_a_release_without_a_slot_is_an_error_by_default(version):
     [
         ("1", native_slots.NO_SLOT_OVERRIDE),
         ("true", native_slots.NO_SLOT_OVERRIDE),
+        ("TRUE", native_slots.NO_SLOT_OVERRIDE),
+        ("yes", native_slots.NO_SLOT_OVERRIDE),
+        ("on", native_slots.NO_SLOT_OVERRIDE),
+        (" 1 ", native_slots.NO_SLOT_OVERRIDE),
         ("0", native_slots.NO_SLOT_ERROR),
         ("", native_slots.NO_SLOT_ERROR),
+        ("false", native_slots.NO_SLOT_ERROR),
+        ("no", native_slots.NO_SLOT_ERROR),
+        ("off", native_slots.NO_SLOT_ERROR),
     ],
 )
 def test_the_override_is_opt_in(monkeypatch, value, outcome):
@@ -62,13 +69,31 @@ def test_the_override_is_opt_in(monkeypatch, value, outcome):
     assert native_slots.no_slot_outcome("1.5.5") == outcome
 
 
-@pytest.mark.parametrize("version", [FORCED, "", "not-a-version"])
-def test_the_forced_python_switch_and_unparseable_versions_stay_silent(monkeypatch, version):
+def test_the_forced_python_switch_stays_silent(monkeypatch):
     """The test suite forces the Python engine through the ``duckdb.__version__``
-    spoof; that is a deliberate switch and must never raise. A string that is
-    not a release triple names no requirement, so it stays silent as before."""
+    spoof; that is a deliberate switch and must never raise."""
     monkeypatch.delenv(OVERRIDE, raising=False)
-    assert native_slots.no_slot_outcome(version) == native_slots.NO_SLOT_SILENT
+    assert native_slots.no_slot_outcome(FORCED) == native_slots.NO_SLOT_SILENT
+
+
+@pytest.mark.parametrize("version", ["", "not-a-version", "0.0.0", "v1.5.6", None])
+def test_any_other_version_string_is_an_error(monkeypatch, version):
+    """A stub, a dev build or an unparseable string has no bundled engine either;
+    it must not slip back onto the silent Python path."""
+    monkeypatch.delenv(OVERRIDE, raising=False)
+    assert native_slots.no_slot_outcome(version) == native_slots.NO_SLOT_ERROR
+    with pytest.raises(RuntimeError, match="no native engine for DuckDB"):
+        native_slots.suffix_for(version)
+        native_slots.resolve_no_matching_slot(logging.getLogger("t"), version, "t")
+
+
+def test_require_cpp_refuses_the_forced_python_switch_with_its_own_message(monkeypatch):
+    logger = logging.getLogger("t")
+    monkeypatch.setenv("FHIR4DS_REQUIRE_CPP", "1")
+    with pytest.raises(RuntimeError, match="FHIR4DS_REQUIRE_CPP=1 requires the native engine") as excinfo:
+        native_slots.resolve_no_matching_slot(logger, FORCED, "t")
+    # The forced switch is a test affordance: do not advertise an override for it.
+    assert "run anyway" not in str(excinfo.value)
 
 
 @pytest.mark.parametrize("version", ["1.5.5", "2.0.0", "1.5.7"])
@@ -117,8 +142,9 @@ def test_require_cpp_is_not_satisfied_by_the_override(monkeypatch):
     monkeypatch.setattr(duckdb, "__version__", "1.5.5")
     monkeypatch.setenv(OVERRIDE, "1")
     monkeypatch.setenv("FHIR4DS_REQUIRE_CPP", "1")
-    with pytest.raises(RuntimeError, match="no native engine for DuckDB 1.5.5"):
+    with pytest.raises(RuntimeError, match="FHIR4DS_REQUIRE_CPP=1 requires the native engine") as excinfo:
         fhir4ds.register(duckdb.connect(config={"allow_unsigned_extensions": True}))
+    assert "1.5.5" in str(excinfo.value)
 
 
 def test_the_dropped_bundles_are_not_shipped_and_the_manifest_agrees():
@@ -189,3 +215,18 @@ def test_modern_python_resolves_to_2_0_1_and_rejects_2_0_0(python_version):
     by the base requirement there (it is the `[duckdb1]` extra)."""
     assert _admitted(python_version, _CANDIDATES_20) == {"2.0.1"}
     assert _admitted(python_version, _CANDIDATES_15) == set()
+
+
+def test_the_dqm_gate_does_not_swallow_the_no_slot_error(monkeypatch):
+    """`BenchmarkDatabase` reports other registration failures and carries on.
+    The no-slot error is a deliberate stop: printing it would put the DQM gate
+    on the Python engine with only a log line to show for it."""
+    pytest.importorskip("fhir4ds.dqm.tests.conformance.database")
+    from fhir4ds.dqm.tests.conformance.database import BenchmarkDatabase
+
+    monkeypatch.delenv("USE_CPP_EXTENSIONS", raising=False)
+    monkeypatch.delenv(OVERRIDE, raising=False)
+    monkeypatch.delenv("FHIR4DS_REQUIRE_CPP", raising=False)
+    monkeypatch.setattr(duckdb, "__version__", "1.5.5")
+    with pytest.raises(RuntimeError, match="no native engine for DuckDB 1.5.5"):
+        BenchmarkDatabase()

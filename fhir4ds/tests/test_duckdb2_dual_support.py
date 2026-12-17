@@ -155,14 +155,13 @@ def test_division_and_decimal_surfaces() -> None:
 
 
 def test_pin_matches_bundled_slots() -> None:
-    """FHIR4-151: the duckdb pins and the bundled binaries must describe the
-    same set of supported releases.
+    """FHIR4-151: the bundled binaries and the patch-level pins must agree.
 
-    Every version a pin admits must have a bundled engine for BOTH extensions
-    (``fhir4ds.native_slots.SUPPORTED_SLOTS``), and every bundled engine must
-    be admitted by a pin — a slot no pin can reach is dead weight in the wheel.
-    Before this guard the 1.5.x pin was open-ended, so a future 1.5.7 would
-    have installed with no binary for it."""
+    Every bundled engine must be admitted by a pin (a slot no pin can reach is
+    dead weight in the wheel), and a pin capped at a patch boundary that admits
+    exactly one release must admit a slot. The OPEN-ENDED 1.5 pin (`>=1.5.6,<2`)
+    deliberately also admits a future 1.5.x; that tail is covered by the
+    runtime error, pinned in test_native_slots_fhir4_151.py."""
     import re
     from pathlib import Path as P
 

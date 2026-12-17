@@ -57,7 +57,7 @@ This repository has been reorganized into a unified `fhir4ds` namespace. All Pyt
 ### `fhir4ds.fhirpath.duckdb`
 **Purpose:** Native DuckDB integration.
 **Location:** `fhir4ds/fhirpath/duckdb/`
-**Bundled Extension:** `fhir4ds/fhirpath/duckdb/extensions/fhirpath.duckdb_extension`
+**Bundled Extensions:** `fhir4ds/fhirpath/duckdb/extensions/fhirpath.duckdb156_extension` (DuckDB 1.5.6) and `fhirpath.duckdb201_extension` (2.0.1)
 
 ### `fhir4ds.cql`
 **Purpose:** CQL translator and measure evaluator.
@@ -6813,10 +6813,14 @@ suffix. ALL of them build from HEAD sources; there is no per-ABI source pin:
 
 | file | DuckDB ABI |
 |---|---|
-| `*.duckdb_extension` | 1.5.5 |
 | `*.duckdb156_extension` | 1.5.6 |
-| `*.duckdb2_extension` | 2.0.0 |
 | `*.duckdb201_extension` | 2.0.1 |
+
+The 1.5.5 (`*.duckdb_extension`) and 2.0.0 (`*.duckdb2_extension`) rows were dropped
+by FHIR4-151 (2026-12-17); see "Supported DuckDB versions are exactly the bundled
+slots" at the end of this file. `extensions/common/duckdb_compat.hpp` still builds
+every ABI from one source tree, so a dropped slot can be rebuilt the day it is
+needed again.
 
 `extensions/common/duckdb_compat.hpp` bridges the 1.5.x ↔ 2.0 API split
 (`validity()`, `data<T>()`, `bind_info()`, `const_value()`, `FHIR4DS_BIND_FN`,
@@ -7457,11 +7461,14 @@ by EXACT release. There is no plain `.duckdb_extension` any more (1.5.5 and
   the supported versions. It used to warn and run on the Python engine, which
   hid the downgrade. `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` restores the fallback
   with a WARNING on every registration; `FHIR4DS_REQUIRE_CPP=1` wins over the
-  override.
+  override. ONLY `1`/`true`/`yes`/`on` turn the override on — `false`, `no` and
+  `0` leave it off (a review caught any non-empty value enabling it).
 - The tests' forced-Python switch is the `duckdb.__version__` spoof
-  `0.0.0-forced-python-fallback` (`FORCED_PYTHON_FALLBACK_VERSION`). It is a
-  deliberate switch and never raises; a version string that is not a release
-  triple stays silent too.
+  `0.0.0-forced-python-fallback` (`FORCED_PYTHON_FALLBACK_VERSION`). It is the
+  ONLY version string that stays silent; anything else without a slot (a stub,
+  `0.0.0`, an unparseable string) is the same explicit error.
+- `fhir4ds/dqm/tests/conformance/database.py` re-raises that error instead of
+  printing it: the gate must not run on the Python engine by accident.
 - `pyproject.toml` declares the duckdb range in FOUR places (base 1.5 line,
   base 2.0 line, `[duckdb1]`, `[duckdb2]`). `test_duckdb2_dual_support.py::
   test_pin_matches_bundled_slots` fails when a pin admits a release with no
@@ -7472,9 +7479,18 @@ by EXACT release. There is no plain `.duckdb_extension` any more (1.5.5 and
   `<1.5.7`. A cap would make a future 1.5.7 uninstallable; the explicit error
   plus the override lets such a user keep running and tells them what to do.
   The 2.0 line keeps `<2.0.2` only because that is today's ceiling.
-- `hatch_build.py` `EXTENSIONS` names the two shipped slots per extension. It
-  must never name a dropped slot: on a machine with a build tree it would copy
-  a mis-stamped binary into the wheel, or raise for want of a committed one.
+- `hatch_build.py` `EXTENSIONS` names the two shipped slots per extension, each
+  with its `duckdb` release. It must never name a dropped slot: on a machine
+  with a build tree it would copy a mis-stamped binary into the wheel, or raise
+  for want of a committed one. The build tree names its output
+  `<name>.duckdb_extension` under `build/release/repository/v<release>/`; the
+  hook takes it ONLY from the slot's own release directory and copies it under
+  the slot's bundled filename (a review caught the first version looking under
+  the slot's filename, which can never match, so a fresh build was silently
+  left out of the wheel).
+- The 1.5 CI jobs (Python 3.10) pin `duckdb==1.5.6` explicitly: the pin is
+  open-ended, so an unresolved install would take a newer 1.5.x the day one is
+  published and every job would start raising.
 - The acceptance text on the card says "six binaries"; it is FOUR (two
   extensions × two slots).
 - SEQUENCING: medterm4ds 0.0.17 requires `duckdb<2.0.1`, so once fhir4ds

@@ -14,18 +14,6 @@ import pytest
 
 
 @pytest.mark.parametrize("fake_version", ["1.4.2", "3.1.0"])
-def test_unsupported_duckdb_line_is_fatal_under_require_cpp(monkeypatch, fake_version):
-    import fhir4ds
-
-    monkeypatch.delenv("FHIR4DS_ALLOW_PYTHON_FALLBACK", raising=False)
-    monkeypatch.setenv("FHIR4DS_REQUIRE_CPP", "1")
-    monkeypatch.setattr(duckdb, "__version__", fake_version)
-    con = duckdb.connect()
-    with pytest.raises(RuntimeError, match="no native engine for DuckDB"):
-        fhir4ds.register(con)
-
-
-@pytest.mark.parametrize("fake_version", ["1.4.2", "3.1.0"])
 def test_unsupported_duckdb_line_is_an_error_without_the_flag_too(monkeypatch, fake_version):
     """FHIR4-151: a release with no bundled engine is no longer a silent
     downgrade; the flag only matters when the override is set."""
