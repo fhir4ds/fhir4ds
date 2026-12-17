@@ -1055,6 +1055,13 @@ class ListsMixin:
                 continue
             expanded = self._query_valued_navigable_call(argument)
             if expanded is not None:
+                # AMUX-281: mark the substituted node so a SCALAR consumer of the
+                # argument can tell the substituted navigation apart from a query
+                # the AUTHOR wrote (see `_translate_scalar_function_argument`).
+                try:
+                    expanded._fhir4ds_substituted_navigation = True
+                except AttributeError:  # pragma: no cover - frozen/extended AST
+                    pass
                 arguments[index] = expanded
                 changed = True
         return _FunctionRef(name=func.name, arguments=arguments) if changed else func

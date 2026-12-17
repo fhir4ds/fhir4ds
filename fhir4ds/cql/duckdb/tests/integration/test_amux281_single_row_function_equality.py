@@ -20,13 +20,15 @@ Spec lines (CQL 1.5, 2019May STU4):
    property — ``one().status`` is the patient's List<String> of matching statuses.
 3. Developer's Guide 4.8 (Promotion and Demotion): "Whenever an operation that expects
    a singleton is passed a list, the list may be demoted to a singleton using
-   singleton from." Appendix B 10.21 Singleton From: 0 elements -> null, 1 element ->
-   the element, more than one -> run-time error (on this rows branch the repo's pinned
-   adjudication keeps >1 as NULL: raising regressed DQM CMS1017/CMS832 — gate fixtures
-   outrank prose; see the CQL-19 EXPLORER QA-003 note in ``_apply_singleton_from``).
-4. Appendix B 5.2 Equal: "If either argument is null, the result is null." So the empty
-   patient's answer is null at the CQL level; the Boolean-define population surface
-   presence-encodes null as FALSE (pinned CQL-04 doctrine).
+   singleton from." Singleton From (Appendix B, List Operators): 0 elements -> null,
+   1 element -> the element, more than one -> run-time error (on this rows branch the
+   repo's pinned adjudication keeps >1 as NULL: raising regressed DQM CMS1017/CMS832 —
+   gate fixtures outrank prose; see the CQL-19 EXPLORER QA-003 note in
+   ``_apply_singleton_from``).
+4. Equal (Appendix B, Comparison Operators): "If either argument is null, the result
+   is null." So the empty patient's answer is null at the CQL level; the
+   Boolean-define population surface presence-encodes null as FALSE (pinned CQL-04
+   doctrine).
 
 Expected per patient for ``[Observation].one().status = 'final'``: p1 null -> FALSE,
 p2 TRUE, p3 null -> FALSE. Never "TRUE for everyone".
@@ -91,6 +93,15 @@ _PICK = (
             "control: Count under the comparison",
             _ONE,
             "Count([Observation].one().status) = 1",
+            ["False", "True", "False"],
+        ),
+        # Control (AMUX-281 review REV-004, pinned): the existential path correlates
+        # too — `is not null` over a query-valued navigation is row presence per
+        # patient (CQL-08 EXPLORER doctrine), never the demoted singleton.
+        (
+            "control: is not null is per-patient row presence",
+            _ONE,
+            "[Observation].one().status is not null",
             ["False", "True", "False"],
         ),
     ],

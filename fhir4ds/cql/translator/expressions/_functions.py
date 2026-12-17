@@ -2492,28 +2492,35 @@ class FunctionsMixin:
             name, source_sql, _stored_elems,
         )
 
-    def _translate_scalar_function_argument(self, argument: Any) -> SQLExpression:
+    def _translate_scalar_function_argument(
+        self, argument: Any, *, single_list_overload: bool = False
+    ) -> SQLExpression:
         """A SCALAR function argument (the generic fallback of ``_translate_function_ref``).
 
-        AMUX-281 (R3): a QUERY-valued argument here arrives either authored directly
-        (``Coalesce((from [Observation] O where … return O.status), 'x')``) or by the
-        ``_expand_query_valued_fluent_args`` substitution of a navigation
-        (``Coalesce([Observation].one().status, 'x')``). Translated plainly it lowered
-        to an UNCORRELATED rows subquery, so every patient read whichever row the
-        whole corpus held. Developer's Guide 4.8 (Promotion and Demotion): "Whenever
-        an operation that expects a singleton is passed a list, the list may be
-        demoted to a singleton using singleton from" — the demotion also adds the
-        patient correlation (see ``_apply_singleton_from``). Non-query arguments are
-        unchanged.
+        AMUX-281 (R3): a navigation substituted by ``_expand_query_valued_fluent_args``
+        (``Coalesce([Observation].one().status, 'x')``) lowered to an UNCORRELATED rows
+        subquery, so every patient read whichever row the whole corpus held. Developer's
+        Guide 4.8 (Promotion and Demotion): "Whenever an operation that expects a
+        singleton is passed a list, the list may be demoted to a singleton using
+        singleton from" — the demotion also adds the patient correlation (see
+        ``_apply_singleton_from``).
+
+        Only the SUBSTITUTED navigation is demoted (the ``_fhir4ds_substituted_navigation``
+        mark): a query the AUTHOR wrote as the argument keeps its previous translation
+        (AMUX-281 review REV-002/REV-003 — changing authored query arguments here
+        altered unrelated behaviour). A call whose single argument is a LIST overload
+        (single-argument ``Coalesce``, FHIR4-44) is never demoted: the parameter is
+        List<T>, not a singleton.
         """
         from ...parser.ast_nodes import Query as _Query
 
-        if not isinstance(argument, _Query):
+        if (
+            single_list_overload
+            or not isinstance(argument, _Query)
+            or not getattr(argument, "_fhir4ds_substituted_navigation", False)
+        ):
             return self.translate(argument, usage=ExprUsage.SCALAR)
-        translated = self.translate(argument, usage=ExprUsage.SCALAR)
-        if translated is None:
-            return translated
-        return self._apply_singleton_from(translated)
+        return self._apply_singleton_from(self.translate(argument, usage=ExprUsage.SCALAR))
 
     def _translate_function_ref(self, func: FunctionRef, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL function call to SQL via the function registry."""
@@ -2858,7 +2865,15 @@ class FunctionsMixin:
             args.extend(self.translate(arg, usage=ExprUsage.SCALAR) for arg in arg_nodes[1:])
         else:
             _reject_non_integer_temporal_components(name, arg_nodes)
-            args = [self._translate_scalar_function_argument(arg) for arg in arg_nodes]
+            # AMUX-281 review REV-001: single-argument Coalesce is the List<T> overload
+            # (FHIR4-44) — its one argument is a list, never a demoted singleton.
+            _single_list_overload = bare_lower == "coalesce" and len(arg_nodes) == 1
+            args = [
+                self._translate_scalar_function_argument(
+                    arg, single_list_overload=_single_list_overload
+                )
+                for arg in arg_nodes
+            ]
 
         # CQL-19 SKEPTIC QA-001/QA-002/QA-005: the list-argument family
         # (First/Last/Length/Tail/Skip/Take/SingletonFrom — CQL 1.5 §10.x)
