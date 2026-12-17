@@ -148,8 +148,8 @@ def test_duckdb2_default_on_modern_python():
     cp311+ only). Contract:
 
       * base pins are python-version scoped:
-        - ``duckdb>=1.5.5,<2; python_version < '3.11'``
-        - ``duckdb>=2.0.0,<2.1; python_version >= '3.11'``
+        - ``duckdb>=1.5.6,<2; python_version < '3.11'``
+        - ``duckdb>=2.0.1,<2.0.2; python_version >= '3.11'``
       * the [duckdb1] extra remains the explicit escape hatch to 1.5.x
       * the [duckdb2] extra stays (explicit 2.0.x pin; on 3.10 it
         resolves to the 1.5.x line by marker design)
@@ -171,14 +171,17 @@ def test_duckdb2_default_on_modern_python():
 
     old = pins.get("python_version < '3.11'")
     assert old and old[1] == "2", (
-        "Python 3.10 base pin must stay >=1.5.5,<2 (no 2.x wheels exist "
-        f"there); got {old}"
+        "Python 3.10 base pin must stay on the 1.5.x line, <2 (no 2.x wheels "
+        f"exist there); got {old}"
     )
+    # FHIR4-151: only the latest patch of each series has a bundled engine.
+    assert old[0] == "1.5.6", f"3.10 floor must be the bundled 1.5.6; got {old}"
     new = pins.get("python_version >= '3.11'")
     assert new and new[0].split(".")[0] == "2", (
         "Python >= 3.11 base pin must default to the DuckDB 2.0.x line "
         f"per the 2026-11-18 ruling; got {new}"
     )
+    assert new == ("2.0.1", "2.0.2"), f"3.11+ pin must be exactly the bundled 2.0.1; got {new}"
     extra1 = re.search(r"duckdb1\s*=\s*\[[^\]]*duckdb>=([\d.]+)(?:,<(\d+))?", text)
     assert extra1 and extra1.group(2) == "2", (
         "[duckdb1] extra must pin the 1.5.x line as the escape hatch"

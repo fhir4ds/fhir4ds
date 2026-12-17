@@ -7444,3 +7444,40 @@ stalls:
 
 Both defaults are ON everywhere (that is the point). If a single legitimate test ever exceeds
 120 s it gets one informational banner; nothing else changes.
+
+## Supported DuckDB versions are exactly the bundled slots (FHIR4-151, 0.0.31)
+
+`fhir4ds/native_slots.py` is the single authority: `SUPPORTED_SLOTS` maps a DuckDB
+release to its bundled filename suffix (`1.5.6` → `.duckdb156_extension`,
+`2.0.1` → `.duckdb201_extension`), and the FHIRPath and CQL loaders both select
+by EXACT release. There is no plain `.duckdb_extension` any more (1.5.5 and
+2.0.0 were dropped), so four binaries ship, not eight.
+
+- A DuckDB release with no slot raises `RuntimeError` from `register()` naming
+  the supported versions. It used to warn and run on the Python engine, which
+  hid the downgrade. `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` restores the fallback
+  with a WARNING on every registration; `FHIR4DS_REQUIRE_CPP=1` wins over the
+  override.
+- The tests' forced-Python switch is the `duckdb.__version__` spoof
+  `0.0.0-forced-python-fallback` (`FORCED_PYTHON_FALLBACK_VERSION`). It is a
+  deliberate switch and never raises; a version string that is not a release
+  triple stays silent too.
+- `pyproject.toml` declares the duckdb range in FOUR places (base 1.5 line,
+  base 2.0 line, `[duckdb1]`, `[duckdb2]`). `test_duckdb2_dual_support.py::
+  test_pin_matches_bundled_slots` fails when a pin admits a release with no
+  bundle or a bundle no pin admits, and when a patch-level cap admits a
+  release that is not a slot. Move a bound only with a slot in
+  `fhir4ds/extension_bundles.json`.
+- DECIDED: the 1.5 line stays open-ended (`>=1.5.6,<2`) rather than capped at
+  `<1.5.7`. A cap would make a future 1.5.7 uninstallable; the explicit error
+  plus the override lets such a user keep running and tells them what to do.
+  The 2.0 line keeps `<2.0.2` only because that is today's ceiling.
+- `hatch_build.py` `EXTENSIONS` names the two shipped slots per extension. It
+  must never name a dropped slot: on a machine with a build tree it would copy
+  a mis-stamped binary into the wheel, or raise for want of a committed one.
+- The acceptance text on the card says "six binaries"; it is FOUR (two
+  extensions × two slots).
+- SEQUENCING: medterm4ds 0.0.17 requires `duckdb<2.0.1`, so once fhir4ds
+  requires 2.0.1 the `terminology` and `ner` extras cannot resolve on Python
+  3.11+ until a medterm4ds release that admits 2.0.1 is on PyPI (its mirror
+  card). Ship the two together.

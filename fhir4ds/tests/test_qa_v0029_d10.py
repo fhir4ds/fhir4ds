@@ -86,20 +86,26 @@ def test_a_fallback_downgrade_warns_with_the_remedy(
     #                                    an INFO-only message cannot pass
     original = duckdb.__version__
     duckdb.__version__ = "1.4.3"
+    # FHIR4-151: without the override this release is an explicit error; with
+    # it the downgrade happens and must still be a WARNING naming the fix.
+    import os
+
+    os.environ["FHIR4DS_ALLOW_PYTHON_FALLBACK"] = "1"
     con = duckdb.connect()
     try:
         result = cql_extension.register(con, include_fhirpath=False)
     finally:
         con.close()
         duckdb.__version__ = original
+        del os.environ["FHIR4DS_ALLOW_PYTHON_FALLBACK"]
 
     assert result["cql_cpp"] is False
     messages = _fhir4ds_warnings(caplog)
     assert messages, "a silent Python fallback: no fhir4ds record at WARNING+"
     joined = " ".join(messages)
-    assert "Python UDF" in joined
-    # The remedy is the point: name the supported lines / extras.
-    assert re.search(r"duckdb1|duckdb2|1\.5\.x", joined), joined
+    # The remedy is the point: name the supported versions and the override.
+    assert "FHIR4DS_ALLOW_PYTHON_FALLBACK" in joined and "slower" in joined, joined
+    assert "1.5.6" in joined and "2.0.1" in joined, joined
 
 
 def test_the_real_downgrade_warns_too(
@@ -190,7 +196,7 @@ class _RecordingApp:
 
 @pytest.mark.parametrize(
     "filename",
-    ["fhirpath.duckdb2_extension", "cql.duckdb2_extension"],
+    ["fhirpath.duckdb201_extension", "cql.duckdb201_extension"],
 )
 def test_a_committed_bundle_is_reported_as_shipped(
     filename: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -224,7 +230,7 @@ def test_an_absent_bundle_still_announces_the_fallback(
     """The truthful half: with no bundle anywhere, the fallback message is right."""
     import hatch_build
 
-    cfg = next(c for c in hatch_build.EXTENSIONS if c["filename"] == "cql.duckdb2_extension")
+    cfg = next(c for c in hatch_build.EXTENSIONS if c["filename"] == "cql.duckdb201_extension")
     monkeypatch.chdir(tmp_path)
     hook = _hook_with_app(_RecordingApp(), hatch_build)
     hook._bundle_extension(cfg, {})

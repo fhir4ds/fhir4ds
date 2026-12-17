@@ -37,14 +37,15 @@ dependencies = [
     # tuning; see docs/getting-started/benchmarking.md. Guarded by
     # fhir4ds/tests/test_duckdb2_dual_support.py and
     # fhir4ds/tests/test_packaging.py.
-    "duckdb>=1.5.5,<2; python_version < '3.11'",
+    "duckdb>=1.5.6,<2; python_version < '3.11'",
     # DuckDB enforces an EXACT version match when loading extension
-    # binaries, so the 2.0 line is capped at the newest bundled slot:
-    # .duckdb2_extension is built against v2.0.0 and
-    # .duckdb201_extension against v2.0.1. A later 2.0.x rejects both and
-    # silently falls back to the (much slower) Python UDFs — lift the cap
-    # only together with a new slot in fhir4ds/extension_bundles.json.
-    "duckdb>=2.0.0,<2.0.2; python_version >= '3.11'",
+    # binaries. fhir4ds ships the LATEST PATCH of each supported minor
+    # series only (FHIR4-151): 1.5.6 (.duckdb156_extension) and 2.0.1
+    # (.duckdb201_extension), per fhir4ds/native_slots.py. A DuckDB release
+    # with no bundled engine is an explicit runtime error, overridable with
+    # FHIR4DS_ALLOW_PYTHON_FALLBACK=1 (much slower). Move these bounds only
+    # together with a slot in fhir4ds/extension_bundles.json.
+    "duckdb>=2.0.1,<2.0.2; python_version >= '3.11'",
     # duckdb 2.x Python client requires pytz for TIMESTAMPTZ rendering;
     # 2.x wheels are cp311+ so the marker scopes it to exactly those.
     "pytz; python_version >= '3.11'",
@@ -71,16 +72,17 @@ dependencies = [
 # pytz rides in BASE (marker-scoped py>=3.11) so 2.x adopters get it
 # regardless of extra choice.
 duckdb1 = [
-    "duckdb>=1.5.5,<2",
+    "duckdb>=1.5.6,<2",
 ]
 duckdb2 = [
     # DuckDB enforces an EXACT version match when loading extension
-    # binaries, so the 2.0 line is capped at the newest bundled slot:
-    # .duckdb2_extension is built against v2.0.0 and
-    # .duckdb201_extension against v2.0.1. A later 2.0.x rejects both and
-    # silently falls back to the (much slower) Python UDFs — lift the cap
-    # only together with a new slot in fhir4ds/extension_bundles.json.
-    "duckdb>=2.0.0,<2.0.2; python_version >= '3.11'",
+    # binaries. fhir4ds ships the LATEST PATCH of each supported minor
+    # series only (FHIR4-151): 1.5.6 (.duckdb156_extension) and 2.0.1
+    # (.duckdb201_extension), per fhir4ds/native_slots.py. A DuckDB release
+    # with no bundled engine is an explicit runtime error, overridable with
+    # FHIR4DS_ALLOW_PYTHON_FALLBACK=1 (much slower). Move these bounds only
+    # together with a slot in fhir4ds/extension_bundles.json.
+    "duckdb>=2.0.1,<2.0.2; python_version >= '3.11'",
 ]
 # FHIR R4 / SQL-on-FHIR HTTP surface (``fhir4ds serve``).
 # The engine already depends on duckdb + pyarrow, so parquet output needs
@@ -123,11 +125,12 @@ mongo = [
 # expand_intensional_value_set, services.discovery.search_names), the
 # retired-code policy, lexical $search, AutoCoder engine_version provenance,
 # and 8-thread in-process concurrency under the engine lock.
-# NOTE: medterm4ds 0.0.17 still requires duckdb<2.0.1, so on Python >= 3.11
-# installing [terminology] or [ner] resolves duckdb to 2.0.0, not 2.0.1. That
-# is a supported slot (the .duckdb2_extension bundle loads); it only means
-# the 2.0.1 slot is unused alongside the terminology extras until medterm4ds
-# lifts its cap.
+# NOTE (FHIR4-151): fhir4ds supports DuckDB 1.5.6 and 2.0.1 only. medterm4ds
+# 0.0.17 still requires duckdb<2.0.1, so on Python >= 3.11
+# `pip install fhir4ds-v2[terminology]` or `[ner]` CANNOT resolve until a
+# medterm4ds release widening its range to include 2.0.1 (its PR #34, 0.0.18)
+# is on PyPI. Raise the medterm4ds bound below in the same release that
+# ships this change; until then those two extras are 3.10-only.
 # Both extras are pinned to the same bound so they stay mutually satisfiable;
 # they had drifted apart (terminology <0.0.11, ner <0.0.10) and could not be
 # installed together. Prior bounds, for the record: <0.0.17 (0.0.16 —

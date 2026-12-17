@@ -25,16 +25,19 @@ never disagree.
 Usage
 -----
     python3 scripts/build_extension_bundles.py --verify
-        Check the six bundled files: present, and stamped for their own ABI.
+        Check the bundled files: present, and stamped for their own ABI.
+
+    Since FHIR4-151 the shipped slots are 1.5.6 and 2.0.1 only (two extensions,
+    four binaries), per fhir4ds/extension_bundles.json.
         Fast, no build. Safe in CI and before a release.
 
-    python3 scripts/build_extension_bundles.py --build --abi 2.0.0
-        Rebuild every 2.0 slot from its pinned source and the v2.0.0 submodule.
+    python3 scripts/build_extension_bundles.py --build --abi 2.0.1
+        Rebuild every 2.0.1 slot from source and the v2.0.1 submodule.
 
-    python3 scripts/build_extension_bundles.py --build --abi 1.5.5 --extension cql
+    python3 scripts/build_extension_bundles.py --build --abi 1.5.6 --extension cql
         Rebuild one slot.
 
-    python3 scripts/build_extension_bundles.py --build --abi 2.0.0 --dry-run
+    python3 scripts/build_extension_bundles.py --build --abi 2.0.1 --dry-run
         Print the plan (checks, submodule state, command) without building.
 
 State is always restored: pinned extension sources are checked out back to HEAD,
@@ -257,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--verify", action="store_true", help="check the bundled stamps (default)")
     parser.add_argument("--build", action="store_true", help="rebuild slots")
-    parser.add_argument("--abi", action="append", help="limit to these DuckDB ABIs (e.g. --abi 2.0.0)")
+    parser.add_argument("--abi", action="append", help="limit to these DuckDB ABIs (e.g. --abi 2.0.1)")
     parser.add_argument("--extension", action="append", help="limit to these extensions (cql, fhirpath)")
     parser.add_argument("--dry-run", action="store_true", help="with --build: print the plan only")
     args = parser.parse_args(argv)

@@ -4,15 +4,17 @@ Hatchling build hook: optionally bundle compiled C++ DuckDB extensions.
 Searches for pre-compiled FHIRPath and CQL extension binaries and copies them
 into the wheel under their respective package directories:
 
-- fhir4ds/fhirpath/duckdb/extensions/fhirpath.duckdb_extension
-- fhir4ds/cql/duckdb/extensions/cql.duckdb_extension
+- fhir4ds/fhirpath/duckdb/extensions/fhirpath.duckdb156_extension  (DuckDB 1.5.6)
+- fhir4ds/cql/duckdb/extensions/cql.duckdb156_extension
+- fhir4ds/fhirpath/duckdb/extensions/fhirpath.duckdb201_extension (DuckDB 2.0.1)
+- fhir4ds/cql/duckdb/extensions/cql.duckdb201_extension
 
 At runtime, registration functions check for these bundled files before
 falling back to the Python UDF implementation.
 
 In CI, set DUCKDB_FHIRPATH_EXT / DUCKDB_CQL_EXT to override search paths:
-    DUCKDB_FHIRPATH_EXT=/build/fhirpath.duckdb_extension pip wheel .
-    DUCKDB_CQL_EXT=/build/cql.duckdb_extension pip wheel .
+    DUCKDB_FHIRPATH_EXT=/build/fhirpath.duckdb156_extension pip wheel .
+    DUCKDB_CQL_EXT=/build/cql.duckdb156_extension pip wheel .
 """
 
 from __future__ import annotations
@@ -34,28 +36,26 @@ PLATFORMS = [
 
 EXTENSIONS = [
     {
+        # DuckDB 1.5.6 — the only supported 1.5.x patch (FHIR4-151).
         "name": "fhirpath",
-        "filename": "fhirpath.duckdb_extension",
+        "filename": "fhirpath.duckdb156_extension",
         "env_var": "DUCKDB_FHIRPATH_EXT",
         "cpp_dir": "extensions/fhirpath",
         "dst_dir": "fhir4ds/fhirpath/duckdb/extensions",
-        # DuckDB 1.5.x build line only (never grab a v2.* build).
         "version_prefix": "v1.",
     },
     {
         "name": "cql",
-        "filename": "cql.duckdb_extension",
+        "filename": "cql.duckdb156_extension",
         "env_var": "DUCKDB_CQL_EXT",
         "cpp_dir": "extensions/cql",
         "dst_dir": "fhir4ds/cql/duckdb/extensions",
         "version_prefix": "v1.",
     },
     {
-        # DuckDB 2.0.x build line (second bundle; OPTIONAL until the 2.0
-        # build lands — a wheel without it still builds and works on 1.x;
-        # the runtime selection warns on 2.x without it, per the design).
+        # DuckDB 2.0.1 — the only supported 2.0.x patch (FHIR4-151).
         "name": "fhirpath",
-        "filename": "fhirpath.duckdb2_extension",
+        "filename": "fhirpath.duckdb201_extension",
         "env_var": "DUCKDB_FHIRPATH_EXT2",
         "cpp_dir": "extensions/fhirpath",
         "dst_dir": "fhir4ds/fhirpath/duckdb/extensions",
@@ -63,7 +63,7 @@ EXTENSIONS = [
     },
     {
         "name": "cql",
-        "filename": "cql.duckdb2_extension",
+        "filename": "cql.duckdb201_extension",
         "env_var": "DUCKDB_CQL_EXT2",
         "cpp_dir": "extensions/cql",
         "dst_dir": "fhir4ds/cql/duckdb/extensions",
@@ -97,13 +97,12 @@ def _discover_versions(repo_dir: Path, prefix: str | None = None) -> list[str]:
 def _pinned_duckdb_floor() -> str | None:
     """The duckdb version floor from the MAIN dependency pin (``duckdb>=X.Y.Z,<2``).
 
-    The default-named extension slots (``*.duckdb_extension``) must be built
-    for the duckdb version a clean ``pip install`` actually resolves first —
-    the pin's floor. The runtime dispatches newer/2.0 duckdb installs onto the
-    ``*.duckdb156_extension`` / ``*.duckdb2_extension`` variant bundles.
+    X.Y.Z is the only supported 1.5.x patch (FHIR4-151), so the 1.5 slot
+    (``*.duckdb156_extension``) must be built for exactly that release. The
+    2.0 slot (``*.duckdb201_extension``) is likewise one patch only.
 
     Returns ``None`` when the pin cannot be parsed (guard disabled; the
-    hook then falls back to newest-v1-wins with a warning).
+    hook then falls back to newest-v1.x-wins with a warning).
     """
     import re
 
@@ -140,7 +139,7 @@ class CustomBuildHook(BuildHookInterface):
         repo_dir = Path(ext_cfg["cpp_dir"]) / "build" / "release" / "repository"
         versions = _discover_versions(repo_dir, ext_cfg.get("version_prefix"))
 
-        # ABI guard (v0.0.22): the DEFAULT slots (v1-prefixed entries) must
+        # ABI guard (v0.0.22, FHIR4-151): the v1 slots
         # ship a binary built for the pyproject duckdb pin's FLOOR — a newer
         # build in the tree (e.g. v1.5.6 while the pin floors at 1.5.5)
         # silently ships an unloadable default binary on clean installs.
@@ -153,9 +152,9 @@ class CustomBuildHook(BuildHookInterface):
                 if wanted in versions:
                     if versions[0] != wanted:
                         guard_note = (
-                            f"[fhir4ds] ABI guard: default slot pinned to {wanted} "
+                            f"[fhir4ds] ABI guard: slot pinned to {wanted} "
                             f"(pyproject duckdb>={floor}); ignoring newer build "
-                            f"{versions[0]} — build it for the *156/*2 variant slots instead."
+                            f"{versions[0]} — only the pinned patch is shipped."
                         )
                     versions = [wanted]
                 else:

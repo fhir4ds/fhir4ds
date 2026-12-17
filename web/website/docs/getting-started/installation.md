@@ -46,11 +46,34 @@ pip install "fhir4ds-v2[mcp]"            # MCP stdio server
 ### DuckDB 2.0 (default on Python 3.11+)
 
 New installs pick the DuckDB line automatically: **Python 3.11+ gets
-DuckDB 2.0.x** (measurably faster at population scale — up to ~10× on
+DuckDB 2.0.1** (measurably faster at population scale — up to ~10× on
 large measures — with the validated planner tuning that
-`fhir4ds.register()` applies automatically); **Python 3.10 gets the 1.5.x
-line** (DuckDB 2.x wheels are cp311+ only). The correct native extension
-for whichever DuckDB is installed loads at runtime.
+`fhir4ds.register()` applies automatically); **Python 3.10 gets DuckDB
+1.5.6** (DuckDB 2.x wheels are cp311+ only).
+
+**Supported DuckDB versions: 1.5.6 and 2.0.1 only** (since 0.0.31). The
+native C++ engine is built per DuckDB release, and fhir4ds ships the latest
+patch of each supported minor series. `pip` keeps you on a supported version
+because the package's own requirement excludes the others.
+
+If you run fhir4ds against any other DuckDB release, `fhir4ds.register()`
+raises an error that names the supported versions:
+
+```
+RuntimeError: fhir4ds has no native engine for DuckDB 1.5.5: this release
+bundles engines for DuckDB 1.5.6 and 2.0.1 only. ...
+```
+
+The fix is to move DuckDB to a supported version:
+
+```bash
+pip install --upgrade duckdb            # within a series, to its latest patch
+```
+
+To run anyway on the pure-Python engine (much slower), set
+`FHIR4DS_ALLOW_PYTHON_FALLBACK=1`. fhir4ds then warns on every registration
+that the override is active. Use it to debug a suspected native defect, on a
+platform without a native build, or during a half-finished upgrade.
 
 To stay on (or return to) the 1.5.x line on Python 3.11+:
 
