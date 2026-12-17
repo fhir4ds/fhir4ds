@@ -3457,19 +3457,57 @@ class FunctionsMixin:
             if len(combine_args) == 1:
                 return SQLFunctionCall(name="Combine", args=combine_args)
 
-        # Step 7: Fallback — pass through as function call
-        _inlining_lib = getattr(self.context, '_current_inlining_library', None)
-        if _inlining_lib is None:
-            msg = (
-                f"Unknown CQL function '{name}' passed through to SQL verbatim. "
-                "This will likely cause a DuckDB error at execution time. "
-                "Check that the function name is spelled correctly and that all "
-                "required library includes are present."
+        # Step 7: Fallback — a name the translator does not know. It may still be a
+        # function or macro the CONNECTION provides (a CQL macro registered by the
+        # UDF layer, a DuckDB builtin); that is passed through. Otherwise it is an
+        # unresolved invocation: CQL 1.5 Developer's Guide 2.3 "Function Resolution"
+        # — "the invocation must refer to a locally defined function, or a CQL system
+        # function". AMUX-275 #3: such a name used to pass through too and fail at
+        # execution with an opaque `Catalog Error: Scalar Function with name … does
+        # not exist`.
+        if not self._connection_knows_function(name):
+            raise TranslationError(
+                f"Unknown CQL function '{name}'. CQL 1.5 (Developer's Guide 2.3, Function "
+                "Resolution) requires the invocation to refer to a locally defined function "
+                "or a CQL system function. Check the spelling and that every library that "
+                "declares it is included."
             )
-            logger.debug(msg)
-        else:
-            logger.debug("Function '%s' from inlined library '%s' passed through to SQL", name, _inlining_lib)
+        logger.debug("Function '%s' passed through to SQL as a connection-provided function", name)
         return SQLFunctionCall(name=name, args=args)
+
+    def _connection_knows_function(self, name: str) -> bool:
+        """True when the translation connection provides ``name`` as a function or macro.
+
+        True, and the unknown-function check is not applied, unless the connection is a
+        REGISTERED fhir4ds connection: without a connection the names the SQL target will
+        provide cannot be read, and on a bare connection several CQL functions are lowered
+        to a UDF-layer SQL name that only `fhir4ds.register` provides (`Head`, `Latest`,
+        `CalculateAgeInYearsAt`, ...).
+        """
+        wanted = name.lower()
+        known = getattr(self.context, "_sql_function_names", None)
+        if known is None:
+            connection = self.context.connection
+            if connection is None:
+                return True
+            try:
+                known = {
+                    str(row[0]).lower()
+                    for row in connection.execute(
+                        "SELECT DISTINCT lower(function_name) FROM duckdb_functions()"
+                    ).fetchall()
+                }
+            except Exception as exc:  # the probe is best-effort; never fail translation on it
+                logger.debug("Could not read duckdb_functions(): %s", exc)
+                return True
+            # Only a REGISTERED connection can answer: it carries the fhir4ds functions and
+            # macros. A bare connection lacks the UDF layer, and the translator deliberately
+            # passes several CQL functions through to it (`CalculateAgeInYearsAt`, `ToRatio`,
+            # `Skip`, ...); on such a connection the name is passed through as before.
+            if "fhirpath_text" not in known:
+                return True
+            self.context._sql_function_names = known
+        return wanted in known
 
     # ------------------------------------------------------------------
     # Phase 3 (medterm4ds subsumption): closure-aware Descendents(Code).
@@ -3623,6 +3661,33 @@ class FunctionsMixin:
                     )
 
         self._validate_static_aggregate_argument(name, arg)
+
+        # AMUX-275 #1: First/Last/SingletonFrom select ONE element (Appendix B 10.8:
+        # "returns the first element in a list"). An aggregate over a selected element of
+        # a BARE RETRIEVE is the singleton case of the §5.5.1 list promotion (Count is its
+        # null test), never a row aggregate: `Count(First([Observation]))` was `COUNT(_val)`
+        # over the retrieve's rows (a GROUP BY binder error) and the method form
+        # `Count(([Observation]).first())` counted every row. Only a Retrieve argument: a
+        # QUERY argument (`Count(First(from [Observation] O return O.id))`) is answered by
+        # the row-aggregate path below, over the query's `LIMIT 1` subquery.
+        from ...parser.ast_nodes import (
+            MethodInvocation as _MethodInvocation, Query as _CQLQuery, Retrieve as _CQLRetrieve,
+        )
+
+        def _selects_from_a_retrieve(selector_name: str, selected: Any) -> bool:
+            return selector_name in ("first", "last", "singletonfrom") and isinstance(
+                selected, _CQLRetrieve
+            ) and not isinstance(selected, _CQLQuery)
+
+        if (
+            isinstance(arg, FunctionRef)
+            and _selects_from_a_retrieve(arg.name.rsplit(".", 1)[-1].lower(), arg.arguments[0] if arg.arguments else None)
+        ) or (
+            isinstance(arg, _MethodInvocation)
+            and not arg.arguments
+            and _selects_from_a_retrieve(arg.method.lower(), arg.source)
+        ):
+            return None
 
         if name.lower() == "geometricmean":
             usage = ExprUsage.LIST if isinstance(arg, (CQLQuery, FunctionRef)) else ExprUsage.SCALAR
@@ -5265,6 +5330,16 @@ class FunctionsMixin:
         )
 
     @staticmethod
+    def _is_selected_element(node: SQLExpression) -> bool:
+        """True for a subquery (or select) whose single column is a `list_extract`."""
+        inner = node.query if isinstance(node, SQLSubquery) else node
+        if not isinstance(inner, SQLSelect) or len(inner.columns) != 1:
+            return False
+        column = inner.columns[0]
+        column = column.expr if isinstance(column, SQLAlias) else column
+        return isinstance(column, SQLFunctionCall) and column.name.lower() == "list_extract"
+
+    @staticmethod
     def _singleton_count(element: SQLExpression) -> SQLExpression:
         """``Count`` of one value: 0 when it is null, else 1 (§5.5.1 `T -> List<T>` promotion)."""
         return SQLCase(
@@ -5320,9 +5395,16 @@ class FunctionsMixin:
             _indexed = self._indexed_element_navigation(args[0])
             if _indexed is not None:
                 return self._count_navigation(self._coerce_fhirpath_text_to_list(args[0]))
+            # Appendix B 11.4 Count: "If the list is null, the result is 0."
             return SQLFunctionCall(
-                name="array_length",
-                args=[self._coerce_fhirpath_text_to_list(args[0])],
+                name="COALESCE",
+                args=[
+                    SQLFunctionCall(
+                        name="array_length",
+                        args=[self._coerce_fhirpath_text_to_list(args[0])],
+                    ),
+                    SQLLiteral(value=0),
+                ],
             )
 
         use_distinct = False
@@ -5339,6 +5421,11 @@ class FunctionsMixin:
 
         if args and _is_list_returning_sql(args[0]):
             return self._count_navigation(args[0])
+
+        if args and self._is_selected_element(args[0]):
+            # `First(..)`/`Last(..)` over a retrieve is a subquery whose ONE column
+            # is `list_extract(list(..), 1)`: a single element, selected (AMUX-275 #1).
+            return self._singleton_count(args[0])
 
         if args and not use_distinct:
             inner = args[0]

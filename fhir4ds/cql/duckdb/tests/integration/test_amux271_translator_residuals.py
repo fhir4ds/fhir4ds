@@ -91,11 +91,8 @@ _HELPER_ELEM_AT = _HELPER_HEADER + (
 
 # 1. A fluent function called on a BARE retrieve is the function form `f([..])` (CQL 1.5:
 # (An unsorted retrieve has no defined first element, so these assert the element EXISTS, not
-# WHICH element it is. Two pre-existing defects on the same shape are NOT pinned here as
-# correct: `Count(First([Observation]))` is a GROUP BY binder error, and the NULL below for the
-# empty patient should be 0 (CQL: First of an empty list is null, Count of that is 0).
-# `X.f(a)` is `f(X)`). The receiver was translated on its own — the resource-type name —
-# and every call ended in `Referenced column "Observation" not found`.
+# WHICH element it is. (`Count(First([Observation]))` and the NULL for the empty patient were
+# pre-existing on dev and are fixed by AMUX-275, whose referee pins them.)
 @pytest.mark.parametrize("engine", ["python", "c++"])
 @pytest.mark.parametrize(
     ("label", "cql", "includes", "expected"),
@@ -106,9 +103,9 @@ _HELPER_ELEM_AT = _HELPER_HEADER + (
             "body calls a built-in method on the receiver",
             "define fluent function firstObs(xs List<FHIR.Observation>): xs.first()\n" + 'define "R": Count([Observation].firstObs().id)\n',
             None,
-            ["1", "1", "NULL"],
+            ["1", "1", "0"],
         ),
-        ("built-in method directly on a bare retrieve", 'define "R": Count(([Observation]).first().id)\n', None, ["1", "1", "NULL"]),
+        ("built-in method directly on a bare retrieve", 'define "R": Count(([Observation]).first().id)\n', None, ["1", "1", "0"]),
     ],
     ids=lambda x: x if isinstance(x, str) else None,
 )

@@ -47,6 +47,7 @@ from ...parser.ast_nodes import (
 )
 from ...translator.context import ExprUsage, RowShape, DefinitionMeta
 from ...translator.function_inliner import ParameterPlaceholder
+from ...translator.expressions._utils import identifier_binds_a_query_alias
 from ...translator.placeholder import RetrievePlaceholder
 from ...translator.expressions._refstrategy import _RefKind
 from ...translator.types import (
@@ -533,6 +534,101 @@ class PropertyMixin:
         result.scalar_navigation = True
         return result
 
+    def _navigate_retrieve_query_source(self, prop: Property, usage: ExprUsage) -> Optional[SQLExpression]:
+        """`<retrieve query>.path` lowered as that query returning `alias.path`.
+
+        Applies only to the simple shape: ONE source that is a retrieve, a `where`
+        (optional), no let / relationship / `with` / aggregate, and either no return or
+        a return of the alias itself. The source may be written inline or be the body of
+        a library-defined function (function form or fluent form). Anything else returns
+        ``None`` and keeps its previous handling.
+        """
+        from ...parser.ast_nodes import (
+            FunctionRef, Identifier, MethodInvocation, Property as _Property, Query,
+            QuerySource, Retrieve, ReturnClause,
+        )
+
+        simple = self._navigable_retrieve_query(prop.source)
+        if simple is None:
+            return None
+        sources, query, library, alias, returned = simple
+        navigated = Query(
+            source=[sources[0]],
+            where=query.where,
+            return_clause=ReturnClause(
+                expression=_Property(source=Identifier(name=alias), path=prop.path),
+                distinct=returned.distinct if returned is not None else False,
+            ),
+            sort=query.sort,
+        )
+        # Always lowered as the per-patient LIST, whatever usage the caller asked for: a
+        # navigation of a list is a list (Developer's Guide 13.1). Under SCALAR usage the
+        # query lost its patient predicate and every patient read the whole corpus
+        # (`Count([Observation].pick().id)` answered 3/3/3 where the answer is 2/1/0).
+        with self.context.inlined_library(library):
+            return self.translate(navigated, usage=ExprUsage.LIST)
+
+    def _navigable_retrieve_query(self, source: Any) -> Optional[tuple]:
+        """The simple retrieve query a navigation over ``source`` lowers through.
+
+        Returns ``(sources, query, library, alias, return_clause)`` when ``source`` is (or
+        expands to) a simple query over ONE retrieve (``_utils.simple_retrieve_query``).
+        ``_infer_row_shape`` asks the same question of the un-expanded body, so the define
+        is materialised as the per-patient list this lowering produces.
+        """
+        from ...parser.ast_nodes import Query
+        from ._utils import simple_retrieve_query
+
+        query, library = self._query_valued_source(source)
+        if query is not None:
+            query = self._transparent_wrapper_inner_query(query) or query
+        simple = simple_retrieve_query(query)
+        if simple is None:
+            return None
+        sources, alias, returned = simple
+        return sources, query, library, alias, returned
+
+    def _call_is_overloaded(self, name: str, library: Optional[str] = None) -> bool:
+        """True when more than one overload of ``name`` is declared (locally, or in ``library``)."""
+        if library is not None:
+            overloads = (getattr(self.context.includes.get(library), "function_overloads", None) or {}).get(name, [])
+        else:
+            overloads = (getattr(self.context, "_function_overloads", None) or {}).get(name, [])
+        return len(overloads) > 1
+
+    def _query_valued_source(self, source: Any) -> tuple:
+        """``(query_ast, library_alias)`` for a source that is, or expands to, a Query."""
+        from ...parser.ast_nodes import FunctionRef, MethodInvocation, Query, Retrieve
+
+        if isinstance(source, Query):
+            # `(from … return X)` arrives as the parser's transparent wrapper (FHIR4-115);
+            # the clauses are the inner query's.
+            return (self._transparent_wrapper_inner_query(source) or source), None
+        if isinstance(source, FunctionRef):
+            if self._call_is_overloaded(source.name):
+                # An overloaded name is resolved by argument type when the call is lowered
+                # elsewhere; this lowering does not pick an overload, so it stays out.
+                return None, None
+            expanded, library = self._expand_user_function_ast(source)
+            if library is not None and self._call_is_overloaded(source.name, library):
+                return None, None
+            return (expanded, library) if isinstance(expanded, Query) else (None, None)
+        if isinstance(source, MethodInvocation) and isinstance(source.source, Identifier) and (
+            source.source.name in (getattr(self.context, "includes", None) or {})
+        ) and not identifier_binds_a_query_alias(self.context, source.source):
+            # Function form of an included library's function: `Helper.pick([Observation]).id`.
+            expanded, library = self._expand_user_function_ast(source)
+            return (expanded, library) if isinstance(expanded, Query) else (None, None)
+        if isinstance(source, MethodInvocation) and isinstance(source.source, (Retrieve, Query)):
+            overload = self._cql_fluent_overload_on_retrieve(
+                source.method, None, source.arguments, allow_status_filter=True
+            )
+            if overload is not None:
+                expanded = self._expand_fluent_on_retrieve(source, overload)
+                if isinstance(expanded, Query):
+                    return expanded, overload.library_name
+        return None, None
+
     def _translate_property_core(
         self, prop: Property, usage: ExprUsage = ExprUsage.LIST
     ) -> SQLExpression:
@@ -589,6 +685,15 @@ class PropertyMixin:
                 f"translate `([{_union_type}] union ...).{path}`. Rewrite using "
                 f"an explicit query alias over each retrieve."
             )
+
+        # AMUX-275 #2: a navigation over a QUERY-valued source (`(<query>).id`, a
+        # query-bodied function called on a bare retrieve) is the same query returning
+        # the property: CQL 1.5 Developer's Guide 13.1 (Path Traversal) — a property of
+        # a list is the list of that property. The source was translated on its own, as
+        # a SCALAR subquery: "More than one row returned by a subquery".
+        navigated = self._navigate_retrieve_query_source(prop, usage)
+        if navigated is not None:
+            return navigated
 
         # FHIR4-107: `<navigation>.where(<field> = <literal>)` and whatever
         # follows it is ONE FHIRPath navigation on the resource. Lowered step
