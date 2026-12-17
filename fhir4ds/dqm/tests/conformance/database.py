@@ -125,6 +125,15 @@ class BenchmarkDatabase:
                     fhir4ds.register(self.conn)
                 finally:
                     _duckdb.__version__ = saved_version
+        except RuntimeError as exc:
+            # FHIR4-151: a DuckDB release with no bundled engine is a deliberate
+            # hard stop. Printing it would turn it back into the silent Python
+            # downgrade the gate is supposed to be able to see.
+            from fhir4ds import native_slots
+
+            if native_slots.no_slot_outcome(duckdb.__version__) == native_slots.NO_SLOT_ERROR:
+                raise
+            print(f"  Warning: UDF registration failed: {exc}")
         except Exception as exc:  # noqa: BLE001 - report, do not hide
             print(f"  Warning: UDF registration failed: {exc}")
 

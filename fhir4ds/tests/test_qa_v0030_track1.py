@@ -704,6 +704,8 @@ def test_fhirpath_unsupported_version_logs_warning_and_conflict_honors_require_c
 ) -> None:
     """Unsupported DuckDB warns at WARNING; pre-existing function conflict honors FHIR4DS_REQUIRE_CPP=1."""
     monkeypatch.delenv("FHIR4DS_REQUIRE_CPP", raising=False)
+    # FHIR4-151: an unsupported release is an explicit error unless overridden.
+    monkeypatch.setenv("FHIR4DS_ALLOW_PYTHON_FALLBACK", "1")
     monkeypatch.setattr(duckdb, "__version__", "1.4.3")
     con = duckdb.connect()
     try:
@@ -711,7 +713,7 @@ def test_fhirpath_unsupported_version_logs_warning_and_conflict_honors_require_c
             loaded = fp_extension.register_fhirpath(con)
         assert loaded is False
         msgs = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-        assert any("1.4.3" in m and "Python UDF" in m for m in msgs), msgs
+        assert any("1.4.3" in m and "FHIR4DS_ALLOW_PYTHON_FALLBACK" in m for m in msgs), msgs
     finally:
         con.close()
     monkeypatch.undo()

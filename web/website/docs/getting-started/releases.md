@@ -11,6 +11,45 @@ entry follows the same format: **highlights**, **breaking changes** (always
 listed, even when there are none), topic sections, **conformance** (where
 recorded), **known issues**, and **upgrade** notes.
 
+## Version 0.0.31
+*December 2026*
+
+Version 0.0.31 is the **supported-DuckDB-versions** release. fhir4ds now
+supports the latest patch of each DuckDB minor series it builds for, and says
+so loudly when it meets any other version.
+
+### Highlights
+
+- **Two supported DuckDB versions: 1.5.6 and 2.0.1.** The 1.5.5 and 2.0.0
+  native engines are no longer shipped, so the wheel is smaller. Patches are
+  compatible within a minor series; move with one command:
+  `pip install --upgrade duckdb`.
+- **An unsupported DuckDB version is an explicit error.** It used to fall back
+  silently to the much slower Python engine. `register()` now raises
+  `RuntimeError` naming the supported versions.
+- **An explicit override.** `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` runs on the
+  Python engine anyway, with a warning on every registration that the override
+  is active and the engine is slower.
+
+### Breaking changes
+
+- **DuckDB 1.5.5 and 2.0.0 are no longer supported.** The package requirement
+  is now `duckdb>=1.5.6,<2` on Python 3.10 and `duckdb>=2.0.1,<2.0.2` on
+  Python 3.11+ (same for the `[duckdb1]` and `[duckdb2]` extras), so an
+  install pinned to 1.5.5 or 2.0.0 no longer resolves.
+- **A DuckDB version without a bundled engine raises at `register()`** instead
+  of silently running on Python.
+- **The `terminology` and `ner` extras cannot be installed on Python 3.11+**
+  until medterm4ds publishes a release that allows DuckDB 2.0.1; its current
+  release requires `duckdb<2.0.1`.
+
+### Upgrade
+
+- `pip install --upgrade duckdb` if you are on 1.5.5 (stay below 2.0 on
+  Python 3.10) or 2.0.0.
+- If you cannot move DuckDB yet, set `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` and
+  expect slower execution.
+
 ## Version 0.0.30
 *December 2026*
 

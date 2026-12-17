@@ -43,6 +43,11 @@ pip install "fhir4ds-v2[hapi]"
 pip install "fhir4ds-v2[mongo]"
 ```
 
+fhir4ds supports **DuckDB 1.5.6 and 2.0.1** (Python 3.10 resolves 1.5.6,
+Python 3.11+ resolves 2.0.1). Any other DuckDB version makes `register()` raise
+an error naming the supported versions. To run on the much slower pure-Python
+engine instead, set `FHIR4DS_ALLOW_PYTHON_FALLBACK=1`.
+
 ### Unified Connection
 
 The easiest way to get started is the `create_connection` helper, which returns a DuckDB connection with all FHIRPath and CQL UDFs pre-registered.
