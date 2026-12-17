@@ -123,7 +123,11 @@ def test_known_and_profiled_retrieves_still_translate():
         ),
         (
             "qicore_profile",
-            "library L\nusing FHIR version '4.0.1'\ncontext Patient\n"
+            # A model-qualified retrieve resolves only against a model the
+            # library declares (CQL 1.5.3 Developer's Guide 3.2, FHIR4-116), so
+            # the profiled case declares QICore. This fixture predated that rule
+            # and was red on dev with no CI job running this file (FHIR4-153).
+            "library L\nusing FHIR version '4.0.1'\nusing QICore version '4.1.1'\ncontext Patient\n"
             'define "X": exists [QICore.SimpleObservation]\n',
         ),
         (

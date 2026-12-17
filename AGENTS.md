@@ -7512,8 +7512,8 @@ The `testpaths-sweep` job runs `python -m pytest -n auto` with NO path argument,
 so pytest collects `testpaths` in full. It overlaps the curated jobs on purpose:
 nothing may depend on a hand-maintained list. When you add a test directory, it
 is already covered; when a job is given a new explicit list, ask why the sweep
-does not already cover it.
-
-Verification rule for a claim that a commit is clean: run it from a detached
-worktree at that commit with an empty `git status --porcelain` (see "A claim
-about a COMMIT must come from a clean worktree").
+does not already cover it. The sweep installs the `terminology` extra (tests
+binding the in-process medterm4ds adapter fail rather than skip without it) and
+`hatchling` (one test imports the build hook), and it is long: roughly 18,000
+tests, with `test_conformance_baseline.py` running the whole master conformance
+inside pytest.

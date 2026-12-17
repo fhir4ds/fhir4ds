@@ -268,7 +268,10 @@ jobs:
   # fhir4ds/cql/duckdb/tests sat red for a week). This job passes NO path: pytest
   # collects pyproject.toml's `testpaths` in full. It deliberately overlaps the
   # curated jobs; the point is that nothing depends on a hand-maintained list.
-  # `-n auto` caps the workers at the runner's cores.
+  # `-n auto` caps the workers at the runner's cores. It is long: about 18,000
+  # tests, and `fhir4ds/cql/tests/integration/test_conformance_baseline.py` runs
+  # the whole master conformance (run_all.py) inside pytest, which is why the
+  # step initialises every tests/data submodule.
   testpaths-sweep:
     name: Full testpaths sweep (no path list)
     runs-on: ubuntu-latest
@@ -294,10 +297,9 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,measures,serve,mcp]" jsonschema pytest-xdist
-
-      - name: Show what testpaths collects
-        run: python -m pytest --collect-only -q 2>&1 | tail -n 3
+          # terminology: tests that bind the in-process medterm4ds adapter fail rather
+          # than skip without it. hatchling: test_qa_v0029_d10.py imports the build hook.
+          python -m pip install -e ".[dev,measures,serve,mcp,terminology]" jsonschema hatchling pytest-xdist
 
       - name: "Pytest (no paths: all of testpaths)"
         env:

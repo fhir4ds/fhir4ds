@@ -76,8 +76,15 @@ def test_library_search_returns_a_searchset_bundle(client):
     bundle = response.json()
     assert bundle["resourceType"] == "Bundle"
     assert bundle["type"] == "searchset"
-    assert bundle["total"] == len(load_json_directory(LIBRARY_FIXTURES))
-    assert len(bundle["entry"]) == bundle["total"]
+    # The store is shared across this module and earlier tests POST libraries,
+    # so do not assume only the fixtures are there: every fixture must be
+    # returned, once, and `total` must agree with what came back. (Asserting
+    # the fixture count made this test depend on test order; FHIR4-153.)
+    returned_ids = [entry["resource"]["id"] for entry in bundle["entry"]]
+    fixture_ids = {library["id"] for library in load_json_directory(LIBRARY_FIXTURES)}
+    assert fixture_ids <= set(returned_ids)
+    assert len(returned_ids) == len(set(returned_ids))
+    assert bundle["total"] == len(returned_ids)
 
 
 def test_library_search_honours_count_and_offset(client):
