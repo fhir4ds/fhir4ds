@@ -18,7 +18,7 @@ status ``final`` and ``o3`` with ``preliminary``; ``p2`` has ``o4`` ``final``; `
    children". And 2.3 Function Resolution: the dotted form ``X.f(a)`` is ``f(X, a)``.
 3. An unknown function. CQL 1.5 Developer's Guide 2.3 Function Resolution: "if a library name
    is not provided, the invocation must refer to a locally defined function, or a CQL system
-   function." An unresolved name is a translation error, not a raw SQL call.
+   function." With a connection an unresolved name is a translation error, not a raw SQL call.
 """
 
 from __future__ import annotations
@@ -97,7 +97,16 @@ def test_item3_unknown_function_is_a_translation_error(label, expression):
     from fhir4ds.cql.parser import parse_cql
     from fhir4ds.cql.translator.translator import CQLToSQLTranslator
 
+    import duckdb
+
+    # With a connection (every use that executes the SQL) the name is looked up among the
+    # functions and macros the connection provides. Without one the translator cannot tell a
+    # UDF-layer name from a typo and passes the name through, as it always did.
     library = parse_cql(_BASE_HEADER + f'define "R": {expression}\n')
-    translator = CQLToSQLTranslator(connection=None, library_loader=lambda name, version=None: None)
-    with pytest.raises(TranslationError, match="Unknown CQL function"):
-        translator.translate_library(library)
+    connection = duckdb.connect()
+    try:
+        translator = CQLToSQLTranslator(connection=connection, library_loader=lambda name, version=None: None)
+        with pytest.raises(TranslationError, match="Unknown CQL function"):
+            translator.translate_library(library)
+    finally:
+        connection.close()

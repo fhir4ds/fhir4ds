@@ -398,17 +398,6 @@ _CALCULATE_AGE_OPERATORS: dict[str, tuple[str, int, str]] = {
 }
 
 
-# CQL surface functions the translator lowers to a SQL function of the same name that the
-# UDF layer registers on the connection (`fhir4ds.register`). Known without a connection, so
-# `_connection_knows_function` passes them through in translate-only use. A name that is
-# merely unresolvable must never be added here.
-_UDF_LAYER_SQL_FUNCTIONS = frozenset({
-    "descendents",  # CQL 2.0 Descendents(Code): identity macro / closure macro (Phase 3)
-    "latest",       # CQL 2.0 clinical functions
-    "earliest",
-})
-
-
 class FunctionsMixin:
     """Mixin providing function reference, exists, and age translations."""
 
@@ -3487,31 +3476,32 @@ class FunctionsMixin:
         return SQLFunctionCall(name=name, args=args)
 
     def _connection_knows_function(self, name: str) -> bool:
-        """True when the translation connection provides ``name`` as a function or macro."""
+        """True when the translation connection provides ``name`` as a function or macro.
+
+        Without a connection (translate-only use) this is True: the names the SQL target
+        will provide cannot be read, and several CQL functions are lowered to a UDF-layer
+        SQL name that only a registered connection has (`Head`, `Latest`, …). The
+        unknown-function check therefore applies to translation WITH a connection, which is
+        every use that executes the SQL.
+        """
         wanted = name.lower()
         known = getattr(self.context, "_sql_function_names", None)
         if known is None:
             connection = self.context.connection
             if connection is None:
-                # Translation without a connection (translate-only use): the names the
-                # SQL target would provide cannot be read. Only the CQL surface functions
-                # the translator DELIBERATELY lowers to a UDF-layer SQL function are passed
-                # through; any other name the translator does not know is reported rather
-                # than emitted as an unverifiable call.
-                self.context._sql_function_names = set(_UDF_LAYER_SQL_FUNCTIONS)
-            else:
-                try:
-                    known = {
-                        str(row[0]).lower()
-                        for row in connection.execute(
-                            "SELECT DISTINCT lower(function_name) FROM duckdb_functions()"
-                        ).fetchall()
-                    }
-                except Exception as exc:  # the probe is best-effort; never fail translation on it
-                    logger.debug("Could not read duckdb_functions(): %s", exc)
-                    return True
-                self.context._sql_function_names = known
-        return wanted in getattr(self.context, "_sql_function_names")
+                return True
+            try:
+                known = {
+                    str(row[0]).lower()
+                    for row in connection.execute(
+                        "SELECT DISTINCT lower(function_name) FROM duckdb_functions()"
+                    ).fetchall()
+                }
+            except Exception as exc:  # the probe is best-effort; never fail translation on it
+                logger.debug("Could not read duckdb_functions(): %s", exc)
+                return True
+            self.context._sql_function_names = known
+        return wanted in known
 
     # ------------------------------------------------------------------
     # Phase 3 (medterm4ds subsumption): closure-aware Descendents(Code).
