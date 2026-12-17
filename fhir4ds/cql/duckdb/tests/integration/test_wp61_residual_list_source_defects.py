@@ -408,5 +408,5 @@ def test_review_f1_with_alias_read_outside_its_such_that_is_the_outer_alias(engi
             con,
             _BASE_HEADER
             + 'define "R": from [Observation] O where exists (from [Observation] Q with [Observation] O '
-            + "such that O.valueInteger = 10 return O.id) sort by O.id return O.id\\n",
+            + "such that O.valueInteger = 10 return O.id) sort by O.id return O.id\n",
         ) == ["['o1-p1', 'o2-p1', 'o3-p1']", "[]", "[]"], "with alias read outside its such that"
