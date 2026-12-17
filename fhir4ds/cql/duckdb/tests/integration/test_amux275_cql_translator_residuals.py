@@ -173,3 +173,40 @@ def test_review_m1_udf_pass_through_translates_on_a_bare_connection():
         CQLToSQLTranslator(connection=connection, library_loader=lambda name, version=None: None).translate_library(library)
     finally:
         connection.close()
+
+
+# Second review pass: the define's SHAPE must be decided by the same question the lowering
+# asks (one gate), or a define is shaped as rows and read through a column it does not have.
+@pytest.mark.parametrize("engine", ["python", "c++"])
+@pytest.mark.parametrize(
+    ("label", "header", "functions", "expression", "expected"),
+    [
+        (
+            "function form from an included library",
+            _INC_HEADER,
+            "",
+            "Helper.pick([Observation]).id",
+            _FINAL_IDS,
+        ),
+        (
+            "body with a parameter other than the receiver",
+            _BASE_HEADER,
+            "define function ofStatus(s String): from [Observation] O where O.status = s return O\n",
+            "ofStatus('final').id",
+            _FINAL_IDS,
+        ),
+        (
+            "the same, as a define alias",
+            _BASE_HEADER,
+            "define function ofStatus(s String): from [Observation] O where O.status = s return O\n"
+            'define "Q": ofStatus(\'final\').id\n',
+            'Count("Q")',
+            ["2", "1", "0"],
+        ),
+    ],
+    ids=lambda x: x if isinstance(x, str) else None,
+)
+def test_review2_shape_and_lowering_agree(engine, engine_connections, label, header, functions, expression, expected):
+    includes = {"Helper": _HELPER_HEADER + _PICK} if "included" in label else None
+    with _engine(engine, engine_connections) as con:
+        assert _eval_r_sorted(con, header + functions + f'define "R": {expression}\n', includes) == expected, label

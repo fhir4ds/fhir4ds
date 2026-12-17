@@ -1247,6 +1247,13 @@ class FunctionInliner:
         # sees one argument list.
         if receiver_expr is not None and not func_def.fluent:
             args = [receiver_expr, *args]
+        elif func_def.fluent and receiver_expr is None and args:
+            # The same rule the other way round: a FLUENT function called in function form
+            # (`pick([Observation])` for `define fluent function pick(xs List<..>)`) passes
+            # its receiver as the first positional argument. Without this the first
+            # parameter stayed unbound and the body answered NULL (AMUX-275).
+            args = list(args)
+            receiver_expr = args.pop(0)
 
         # Check if this function should use a promoted CTE instead of expanding
         if self._should_use_promoted_cte_expand(func_name, func_def, receiver_expr, args):

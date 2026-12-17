@@ -47,6 +47,7 @@ from ...parser.ast_nodes import (
 )
 from ...translator.context import ExprUsage, RowShape, DefinitionMeta
 from ...translator.function_inliner import ParameterPlaceholder
+from ...translator.expressions._utils import identifier_binds_a_query_alias
 from ...translator.placeholder import RetrievePlaceholder
 from ...translator.expressions._refstrategy import _RefKind
 from ...translator.types import (
@@ -587,6 +588,14 @@ class PropertyMixin:
         sources, alias, returned = simple
         return sources, query, library, alias, returned
 
+    def _call_is_overloaded(self, name: str, library: Optional[str] = None) -> bool:
+        """True when more than one overload of ``name`` is declared (locally, or in ``library``)."""
+        if library is not None:
+            overloads = (getattr(self.context.includes.get(library), "function_overloads", None) or {}).get(name, [])
+        else:
+            overloads = (getattr(self.context, "_function_overloads", None) or {}).get(name, [])
+        return len(overloads) > 1
+
     def _query_valued_source(self, source: Any) -> tuple:
         """``(query_ast, library_alias)`` for a source that is, or expands to, a Query."""
         from ...parser.ast_nodes import FunctionRef, MethodInvocation, Query, Retrieve
@@ -596,6 +605,18 @@ class PropertyMixin:
             # the clauses are the inner query's.
             return (self._transparent_wrapper_inner_query(source) or source), None
         if isinstance(source, FunctionRef):
+            if self._call_is_overloaded(source.name):
+                # An overloaded name is resolved by argument type when the call is lowered
+                # elsewhere; this lowering does not pick an overload, so it stays out.
+                return None, None
+            expanded, library = self._expand_user_function_ast(source)
+            if library is not None and self._call_is_overloaded(source.method, library):
+                return None, None
+            return (expanded, library) if isinstance(expanded, Query) else (None, None)
+        if isinstance(source, MethodInvocation) and isinstance(source.source, Identifier) and (
+            source.source.name in (getattr(self.context, "includes", None) or {})
+        ) and not identifier_binds_a_query_alias(self.context, source.source):
+            # Function form of an included library's function: `Helper.pick([Observation]).id`.
             expanded, library = self._expand_user_function_ast(source)
             return (expanded, library) if isinstance(expanded, Query) else (None, None)
         if isinstance(source, MethodInvocation) and isinstance(source.source, (Retrieve, Query)):

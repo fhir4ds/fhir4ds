@@ -640,45 +640,20 @@ class InferenceMixin:
 
     def _navigation_lowers_as_retrieve_query(self, source: Any) -> bool:
         """True when a navigation over ``source`` is lowered as a simple query returning the
-        property (AMUX-275 #2): ``source`` is such a query, or a call to a function whose
-        BODY is one (the lowered form substitutes the argument; the shape is the body's)."""
-        from .expressions._utils import simple_retrieve_query
-        from ..parser.ast_nodes import Query
+        property (AMUX-275 #2).
 
-        if isinstance(source, Query):
-            inner = getattr(getattr(source, "source", None), "expression", None)
-            if isinstance(inner, Query):
-                source = inner
-            return simple_retrieve_query(source) is not None
-        from ..parser.ast_nodes import Query as _Query, Retrieve as _Retrieve
+        ONE gate: this asks the lowering's own predicate, ``_navigable_retrieve_query``, so
+        the define can never be shaped one way and lowered another. (A separate copy of the
+        conditions here disagreed for a parameterised body and for overloaded calls: the
+        define was row-shaped and read through a ``value`` column that does not exist.)
+        """
+        from .expressions import ExpressionTranslator
 
-        name, argument = None, None
-        if isinstance(source, FunctionRef):
-            name = source.name.rsplit(".", 1)[-1]
-            argument = source.arguments[0] if source.arguments else None
-        elif isinstance(source, MethodInvocation):
-            name, argument = source.method, source.source
-        # The same conditions the lowering has: the argument is a retrieve or a query (a
-        # define identifier is not navigated), and the call is not overloaded (the lowering
-        # resolves overloads by argument type; picking one body here could disagree).
-        if (
-            not name
-            or getattr(self, "_context", None) is None
-            or not isinstance(argument, (_Query, _Retrieve))
-            or len(getattr(self._context, "function_overloads", {}).get(name, []) or []) > 1
-        ):
+        try:
+            return ExpressionTranslator(self._context)._navigable_retrieve_query(source) is not None
+        except Exception as exc:  # shape inference must not break translation
+            _logger.debug("navigation shape inference failed for %r: %s", source, exc)
             return False
-        body = None
-        func_info = self._context.get_function(name)
-        if func_info is not None:
-            body = getattr(func_info, "expression", None)
-        else:
-            for lib_info in (getattr(self._context, "includes", None) or {}).values():
-                candidate = (getattr(lib_info, "functions", None) or {}).get(name)
-                if candidate is not None:
-                    body = getattr(candidate, "expression", None)
-                    break
-        return simple_retrieve_query(body, require_retrieve=False) is not None
 
     def _infer_row_shape(self, ast_node: Any, _visited: set | None = None) -> "RowShape":
         """
