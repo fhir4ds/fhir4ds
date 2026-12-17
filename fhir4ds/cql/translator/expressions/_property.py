@@ -610,7 +610,7 @@ class PropertyMixin:
                 # elsewhere; this lowering does not pick an overload, so it stays out.
                 return None, None
             expanded, library = self._expand_user_function_ast(source)
-            if library is not None and self._call_is_overloaded(source.method, library):
+            if library is not None and self._call_is_overloaded(source.name, library):
                 return None, None
             return (expanded, library) if isinstance(expanded, Query) else (None, None)
         if isinstance(source, MethodInvocation) and isinstance(source.source, Identifier) and (
