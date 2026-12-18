@@ -289,6 +289,5 @@ class TestUnaffectedShapes:
             # The fluent-over-retrieve lowering yields one Boolean PER SOURCE ROW
             # (orthogonal to this card); normalize to "any row said True".
             raw = _eval_r(con, cql)
-            assert [r in ("True", "[True]", "['True']") for r in raw] == [
-                v == "True" for v in _EXPECTED
-            ], raw
+            normalized = [r.replace(" ", "") in ("True", "[True]") for r in raw]
+            assert normalized == [v == "True" for v in _EXPECTED], raw
