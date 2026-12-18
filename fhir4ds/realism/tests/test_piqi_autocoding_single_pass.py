@@ -36,6 +36,7 @@ from pathlib import Path
 from unittest import mock
 
 from fhir4ds.realism import piqi_autocoding as pa
+from fhir4ds.tests.medterm_skip import needs_medterm4ds_engine
 
 
 def _patient(pid: str) -> dict:
@@ -285,6 +286,7 @@ class TestDefaultEndpointIsInProcess(_CorpusCase):
         )
         self.assertIsInstance(endpoint, HTTPTerminologyEndpoint)
 
+    @needs_medterm4ds_engine
     def test_default_run_records_in_process_provenance(self):
         # _make_endpoint is what the default path calls; stub it so the
         # test stays medterm4ds-free while exercising the provenance code.

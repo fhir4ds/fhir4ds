@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from fhir4ds.cql.terminology import CodeRef, SearchResult
+from fhir4ds.tests.medterm_skip import needs_medterm4ds_engine
 
 
 def _install_medterm4ds_stub(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
@@ -135,8 +136,8 @@ def test_search_text_returns_results(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_result.match_grade = "probable"
     fake_result.index_version = "2024-01"
 
-    from medterm4ds.services import search_names as _  # noqa: F401 — warm the import
     import medterm4ds.services.discovery as discovery_mod
+    from medterm4ds.services import search_names as _  # noqa: F401 — warm the import
 
     discovery_mod.search_names = MagicMock(return_value=[fake_result])
 
@@ -525,6 +526,7 @@ def test_in_process_is_healthy_returns_false_without_engine_surface(
         (([{"system": "http://snomed.info/sct", "code": "c"}], True), ["c"]),
     ],
 )
+@needs_medterm4ds_engine
 def test_expand_intensional_accepts_both_medterm4ds_return_shapes(
     monkeypatch: pytest.MonkeyPatch, return_value, expected_codes
 ) -> None:
@@ -562,6 +564,7 @@ def test_expand_intensional_accepts_both_medterm4ds_return_shapes(
     assert adapter._consecutive_failures == 0
 
 
+@needs_medterm4ds_engine
 def test_expand_intensional_positional_count_and_include_retired(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -608,6 +611,7 @@ def test_expand_value_error_escapes_as_capability_error(
     _install_medterm4ds_stub(monkeypatch)
 
     import medterm4ds.apps.fhir_api as fhir_api_mod
+
     from fhir4ds.cql.terminology.errors import TerminologyCapabilityError
 
     fhir_api_mod.expand_url_pattern = MagicMock(
@@ -641,6 +645,7 @@ def test_expand_intensional_value_error_escapes_as_capability_error(
     _install_medterm4ds_stub(monkeypatch)
 
     import medterm4ds.apps.fhir_api as fhir_api_mod
+
     from fhir4ds.cql.terminology.errors import TerminologyCapabilityError
 
     fhir_api_mod.expand_intensional_value_set = MagicMock(
