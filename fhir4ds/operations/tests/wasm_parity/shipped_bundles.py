@@ -78,10 +78,11 @@ def compiled_fingerprint(repo_root: Path, path: str) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if result.returncode != 0:
-        # A path HEAD does not have lists nothing — the fingerprint of an
-        # absent tree, which mismatches any recorded one (correctly stale).
-        pass
+    # A path HEAD does not have fails with empty stdout: the fingerprint of
+    # an absent tree (the empty line set), which mismatches any recorded one —
+    # correctly stale. NOTE (REV-002 boundary): COMPILED_SUFFIXES is an
+    # allowlist; a build-input file type not listed here (e.g. a future
+    # CMakeLists.txt under src/) would evade — extend the set when adding one.
     lines = [
         line
         for line in result.stdout.splitlines()
@@ -186,8 +187,11 @@ def stale_sources(manifest: dict, repo_root: Path = REPO_ROOT) -> dict[str, list
                 continue
             if built_from.startswith(FINGERPRINT_PREFIX):
                 # WP-63: compiled-sources fingerprint — docs under the source
-                # tree do not move it (see compiled_fingerprint).
-                if fingerprints.get(path) != built_from:
+                # tree do not move it (see compiled_fingerprint). A fingerprint
+                # git could not compute must not accuse (fail-open, like the
+                # legacy branch).
+                current = fingerprints.get(path)
+                if current is not None and current != built_from:
                     stale.setdefault(path, []).append(bundle["extension"])
             elif _TREE_HASH.match(built_from):
                 # Legacy whole-tree hash: unchanged comparison.
