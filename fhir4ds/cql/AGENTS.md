@@ -324,7 +324,8 @@
   membership interprets NULL as FALSE (HL7 CQM IG 2.0.0, requirement
   3.10(2.a)). Full audit pre-compute CTEs also carry the nullable value.
   Comparison evidence and predicate evidence remain available through the
-  audit columns. An alias uses the same evidence as the source. A correlated
+  audit columns. Included-definition aliases retain source evidence, while
+  local audit aliases retain their own breadcrumbs. A correlated
   lookup over a guaranteed unique Boolean patient row needs no LIMIT;
   preserve scalar null-test semantics when correlating it. A query with
   multiple result rows uses an existential null-test marker, not a

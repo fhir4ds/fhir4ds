@@ -350,61 +350,19 @@ class ExpressionTranslator(
 
         return registry
 
-    def _is_forward_ref_boolean(self, name: str, _visited: set | None = None) -> bool:
-        """Check if a forward-referenced definition produces a boolean result.
-
-        Inspect the pre-populated CQL ASTs for predicate-shaped Boolean
-        expressions whose CTE will contain a nullable value column.
-        """
-        if _visited is None:
-            _visited = set()
-        if name in _visited:
-            return False
-        _visited.add(name)
-        cql_asts = getattr(self.context, '_definition_cql_asts', {})
-        cql_ast = cql_asts.get(name)
-        if cql_ast is None:
-            return False
-        from ...parser.ast_nodes import (
-            ExistsExpression, BinaryExpression, UnaryExpression, FunctionRef,
-            Identifier as CQLIdentifier,
-        )
-        from ..type_map import _BOOLEAN_RESULT_FUNCTIONS, _BOOLEAN_UNARY_OPERATORS
-        if isinstance(cql_ast, FunctionRef):
-            return cql_ast.name.lower() in _BOOLEAN_RESULT_FUNCTIONS or cql_ast.name.lower() == "toboolean"
-        if isinstance(cql_ast, ExistsExpression):
-            return True
-        if isinstance(cql_ast, UnaryExpression):
-            op = getattr(cql_ast, 'operator', '').lower()
-            if op in _BOOLEAN_UNARY_OPERATORS:
-                return True
-        if isinstance(cql_ast, BinaryExpression):
-            op = getattr(cql_ast, 'operator', '').lower()
-            if op in ('=', '!=', '<>', '<', '>', '<=', '>=',
-                      'and', 'or', 'xor', 'implies',
-                      'on or before', 'on or after', 'before', 'after',
-                      'starts', 'ends', 'during', 'overlaps', 'overlaps before', 'overlaps after', 'in',
-                      '~', '!~', 'equivalent', 'not equivalent',
-                      'same or before', 'same or after',
-                      'includes', 'included in',
-                      'properly includes', 'properly included in',
-                      'meets', 'meets before', 'meets after',
-                      'contains'):
-                return True
-            # Precision-qualified same operators: "same or before month of",
-            # "same month or before", "same day as", etc.
-            if op.startswith('same '):
-                return True
-        # Identifier reference: follow the chain
-        if isinstance(cql_ast, CQLIdentifier):
-            return self._is_forward_ref_boolean(cql_ast.name, _visited)
-        return False
-
     def _is_forward_ref_value_boolean(self, name: str) -> bool:
-        """True when forward-referenced define *name* will be a value-bearing Boolean CTE."""
+        """True when a forward-referenced define will carry a Boolean value."""
         from ._utils import is_value_shaped_boolean_ref
+        from ..type_map import infer_cql_type_compat
 
-        return self._is_forward_ref_boolean(name) or is_value_shaped_boolean_ref(self.context, name)
+        meta = self.context.get_definition_meta(name)
+        if meta is not None:
+            return meta.is_scalar_boolean
+        ast = getattr(self.context, "_definition_cql_asts", {}).get(name)
+        return (
+            infer_cql_type_compat(self.context, ast) == "Boolean"
+            or is_value_shaped_boolean_ref(self.context, name)
+        )
 
     def _is_forward_ref_value_scalar(self, name: str) -> bool:
         """True when forward-referenced define *name* will hold ONE non-Boolean value."""

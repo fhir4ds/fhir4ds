@@ -625,3 +625,64 @@ define Filtered: exists ([Observation] O where P)
             for name in names
         )
         assert actual == values, (patient, actual)
+
+
+@pytest.mark.parametrize("audit_mode,audit_expressions", [(False, False), (True, False), (True, True)])
+def test_included_predicate_alias_preserves_false_and_unknown(audit_mode, audit_expressions):
+    """A local alias of an included predicate has identical membership in all modes."""
+    cql = """
+define IncludedPred: H.P
+define Alias: IncludedPred
+define NullTest: Alias is null
+define NotAlias: not Alias
+define PredIsTrue: IsTrue(Alias)
+define PredIsFalse: IsFalse(Alias)
+"""
+    helper = """library FHIR4104Helper version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define P: Patient.active = true
+"""
+    names = ["IncludedPred", "Alias", "NullTest", "NotAlias", "PredIsTrue", "PredIsFalse"]
+    translator, _, table = _run(
+        cql, names, library=helper,
+        includes="include FHIR4104Helper version '1.0.0' called H",
+        translator_kwargs={"audit_mode": audit_mode, "audit_expressions": audit_expressions},
+    )
+    assert all(translator.get_definition_meta(name).is_scalar_boolean for name in names)
+    expected = {
+        "p1": (True, True, False, False, True, False),
+        "p2": (False, False, False, True, False, True),
+        "p3": (False, False, True, False, False, False),
+    }
+    for patient, values in expected.items():
+        actual = tuple(
+            table[patient][name]["result"]
+            if isinstance(table[patient][name], dict)
+            else table[patient][name]
+            for name in names
+        )
+        assert actual == values, (patient, actual)
+
+
+@pytest.mark.parametrize("audit_mode,audit_expressions", [(False, False), (True, False), (True, True)])
+def test_qualified_boolean_cast_and_coalesce_preserve_null(audit_mode, audit_expressions):
+    cql = """
+define ForwardNull: UnknownPred is null
+define UnknownPred: null as System.Boolean
+define Fallback: Coalesce(UnknownPred, true)
+define UnknownCoalesce: Coalesce(UnknownPred, null)
+define IsUnknown: UnknownCoalesce is null
+define UnknownListCoalesce: Coalesce({null as Boolean, null as Boolean})
+define IsListUnknown: UnknownListCoalesce is null
+"""
+    names = ["ForwardNull", "UnknownPred", "Fallback", "UnknownCoalesce", "IsUnknown",
+             "UnknownListCoalesce", "IsListUnknown"]
+    translator, _, table = _run(
+        cql, names,
+        translator_kwargs={"audit_mode": audit_mode, "audit_expressions": audit_expressions},
+    )
+    assert all(translator.get_definition_meta(name).is_scalar_boolean for name in names)
+    for row in table.values():
+        actual = tuple(row[name]["result"] if isinstance(row[name], dict) else row[name] for name in names)
+        assert actual == (True, False, True, False, True, False, True)

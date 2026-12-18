@@ -568,6 +568,8 @@ class TypeMapBuilder:
             for arg in node.arguments:
                 arg_type = _arg_type(arg)
                 if arg_type.bare_name != "Any":
+                    if len(node.arguments) == 1 and arg_type.bare_name == "List":
+                        return arg_type.element_type
                     return arg_type
             return ANY_TYPE
 
@@ -1351,6 +1353,18 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
         func_name = ast_node.name.lower() if hasattr(ast_node, 'name') else ''
         if func_name in _BOOLEAN_RESULT_FUNCTIONS:
             return "Boolean"
+        if func_name == 'coalesce':
+            # Boolean Coalesce is scalar, including the one-list overload.
+            # Infer only when all non-null arguments are known Booleans.
+            arg_types = [
+                infer_cql_type_compat(context, arg)
+                for arg in ast_node.arguments
+                if not (isinstance(arg, Literal) and arg.value is None)
+            ]
+            if arg_types == ["List<Boolean>"] and len(ast_node.arguments) == 1:
+                return "Boolean"
+            if arg_types and all(t == "Boolean" for t in arg_types):
+                return "Boolean"
         if func_name == 'count':
             return "Integer"
         elif func_name == 'indexof':
@@ -1553,7 +1567,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                         return source_type
                     if bare_type == "Vocabulary" and source_type in {"ValueSet", "CodeSystem"}:
                         return source_type
-                    return type_name
+                    return "Boolean" if type_name == "System.Boolean" else type_name
             elif isinstance(ts, Identifier):
                 bare_type = ts.name.split(".")[-1]
                 source_type = infer_cql_type_compat(context, ast_node.left)
@@ -1561,7 +1575,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                     return source_type
                 if bare_type == "Vocabulary" and source_type in {"ValueSet", "CodeSystem"}:
                     return source_type
-                return ts.name
+                return "Boolean" if ts.name == "System.Boolean" else ts.name
         if op == 'convert':
             from ..parser.ast_nodes import NamedTypeSpecifier
             ts = ast_node.right
@@ -1572,12 +1586,12 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                     bare_type = type_name.split(".")[-1]
                     if bare_type == "Any":
                         return source_type
-                    return type_name
+                    return "Boolean" if type_name == "System.Boolean" else type_name
             elif isinstance(ts, Identifier):
                 bare_type = ts.name.split(".")[-1]
                 if bare_type == "Any":
                     return source_type
-                return ts.name
+                return "Boolean" if ts.name == "System.Boolean" else ts.name
 
     # Unary NOT returns Boolean; "singleton from" extracts element type
     if isinstance(ast_node, UnaryExpression):
@@ -1652,7 +1666,8 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
             return meta.cql_type
         param_info = context.parameters.get(ast_node.name)
         if param_info and getattr(param_info, "cql_type", None):
-            return str(param_info.cql_type)
+            param_type = str(param_info.cql_type)
+            return "Boolean" if param_type == "System.Boolean" else param_type
         # Forward ref: check CQL AST for type hints.
         # The cql_ast represents the EXPRESSION of the definition, so infer
         # its type directly (it already represents the full definition type,
