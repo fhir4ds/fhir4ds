@@ -1022,8 +1022,13 @@ class ListsMixin:
             return None
         if not isinstance(argument, MethodInvocation):
             return None
+        # AMUX-282c: same receiver-type overload resolution as _query_valued_source —
+        # None made the last-declared overload's body win and drop its where clause.
+        _receiver_type = None
+        if isinstance(argument.source, (Retrieve, Query)):
+            _receiver_type = self._fluent_receiver_resource_type(argument.source)
         overload = self._cql_fluent_overload_on_retrieve(
-            argument.method, None, argument.arguments, allow_status_filter=True
+            argument.method, _receiver_type, argument.arguments, allow_status_filter=True
         )
         if overload is None:
             return None

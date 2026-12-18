@@ -632,14 +632,42 @@ class PropertyMixin:
             expanded, library = self._expand_user_function_ast(source)
             return (expanded, library) if isinstance(expanded, Query) else (None, None)
         if isinstance(source, MethodInvocation) and isinstance(source.source, (Retrieve, Query)):
+            # AMUX-282c: resolve the overload with the RECEIVER's resource type. The
+            # main method path (_translate_method_invocation) passes it; passing None
+            # here made `get_function` skip overload matching entirely, so the
+            # LAST-DECLARED overload's body won (`[Observation].len().id` ran the
+            # List<FHIR.Patient> body over the observations and DROPPED the
+            # Observation overload's where clause — a silent wrong answer).
             overload = self._cql_fluent_overload_on_retrieve(
-                source.method, None, source.arguments, allow_status_filter=True
+                source.method,
+                self._fluent_receiver_resource_type(source.source),
+                source.arguments,
+                allow_status_filter=True,
             )
             if overload is not None:
                 expanded = self._expand_fluent_on_retrieve(source, overload)
                 if isinstance(expanded, Query):
                     return expanded, overload.library_name
         return None, None
+
+    def _fluent_receiver_resource_type(self, receiver: Any) -> Optional[str]:
+        """The resource type name of a fluent receiver that is a Retrieve (or a simple
+        query over one), for overload resolution (`_match_overload`'s declared
+        receiver-type pass). None when it cannot be determined statically."""
+        from ...parser.ast_nodes import Query, Retrieve
+        from ._utils import simple_retrieve_query
+
+        node = receiver
+        if isinstance(node, Query):
+            node = self._transparent_wrapper_inner_query(node) or node
+            simple = simple_retrieve_query(node)
+            if simple is None:
+                return None
+            sources, _alias, _returned = simple
+            node = sources[0].expression if sources else None
+        if isinstance(node, Retrieve):
+            return getattr(node, "type", None)
+        return None
 
     def _translate_property_core(
         self, prop: Property, usage: ExprUsage = ExprUsage.LIST
