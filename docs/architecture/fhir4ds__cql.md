@@ -251,7 +251,7 @@ Packaged read-only data under `fhir4ds/cql/resources`, always accessed via `fhir
 - Scalar Boolean definition CTEs carry typed nullable values. Internal reads preserve three-valued
   logic and retain patient correlation. Full audit pre-compute CTEs carry the same values, and the
   population projection maps null membership aliases to false. Other output aliases preserve
-  nullable values. Boolean builtin type inference follows declared overload dispatch. See [ADR 0006](../adr/0006-nullable-scalar-boolean-definition-ctes.md)
+  nullable values. Boolean builtin type inference follows declared overload dispatch. See [ADR 0010](../adr/0010-nullable-scalar-boolean-definition-ctes.md)
   and [FHIR4-143 invariants](../reference/invariants-fhir4ds__cql.md#FHIR4-143).
 - Audit macros are flattened, never nested: textual macro substitution made a 7-level chain expand a leaf 4096 times and hang the DuckDB planner (`fhir4ds/cql/translator/cte_manager.py:49-63`).
 - `_expr_contains_aggregate` must not descend into nested `SQLSelect`; counting a subquery aggregate broke every `Encounter.claimDiagnosis()` define (`fhir4ds/cql/translator/cte_manager.py:216-225`).

@@ -1,7 +1,7 @@
 # FHIR4-143 verification record — 2026-12-18
 
 Draft [PR #90](https://github.com/fhir4ds/fhir4ds/pull/90) implements
-[ADR 0006](../adr/0006-nullable-scalar-boolean-definition-ctes.md). Product commit
+[ADR 0010](../adr/0010-nullable-scalar-boolean-definition-ctes.md). Product commit
 `582cbe0dbf9`, final test-pin commit `54f19dc3e76`. The recorded comparison baseline
 was `dev` at `ddaa512a879`. After synchronization with `dev` at `ccec899c166`,
 commit `afb7b1a1ae9` repaired the WASM source-provenance false positive described

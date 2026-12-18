@@ -1,4 +1,4 @@
-# 0006. Preserve nullable scalar Boolean definition CTE values
+# 0010. Preserve nullable scalar Boolean definition CTE values
 
 **Status:** implemented, pending conductor review (FHIR4-143, PR #90)
 

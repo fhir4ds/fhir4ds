@@ -1300,7 +1300,7 @@ Fresh CQL-05 EXPLORER rerun (2026-05-30) added two recursive/inlining guardrails
 - `$cql` serialization respects `List<Boolean>` metadata when decoding Boolean/null JSON text.
   Keep Python, native and no-Python behavior aligned.
 
-The implementation decision is [ADR 0006](../adr/0006-nullable-scalar-boolean-definition-ctes.md).
+The implementation decision is [ADR 0010](../adr/0010-nullable-scalar-boolean-definition-ctes.md).
 The main regression pins are `test_fhir4_104_single_element_boolean_null.py`,
 `test_definition_ref_parity.py`, and `test_fhir_server_serializer.py` under `fhir4ds/cql/`.
 The earlier row-presence encoding described in the historical root log is superseded.
