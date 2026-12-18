@@ -69,6 +69,24 @@ it meets any other version.
   expect slower execution.
 
 
+### Known limitations
+
+- The in-process terminology tests (they need a UMLS-built medterm4ds
+  database) never run on CI; they are skipped there and pass only on a machine
+  that has the database.
+- CQL leaves the order of a query result without `sort by` undefined; results
+  that look reordered between runs are not a changed answer.
+
+### Conformance
+
+- Official CQL: 2226 of 2226 cells the engine owes.
+- DQM QI-Core 2025: 47 of 47 measures, 11,762 cells.
+- DQM US-Core 2025: 74 of 74 measures, 22,145 cells.
+- Both DQM suites reproduce the release reference digests
+  (`6c67fb5cc626f2bff8eeafe9569a8b2b` and `e6769ae4292ada8f2e250fb1c0255d4a`).
+- The full testpaths sweep (the CI job `Full testpaths sweep (no path list)`)
+  is green on the release commit.
+
 ## Version 0.0.30
 *December 2026*
 
