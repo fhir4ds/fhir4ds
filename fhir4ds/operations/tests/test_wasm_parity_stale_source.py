@@ -89,6 +89,51 @@ class TestStaleSources:
         assert shipped_bundles.stale_sources(_frozen(repo), repo) == {}
         assert "STALE_WASM_SOURCE" not in shipped_bundles.observe(_frozen(repo), repo)
 
+    def test_agent_guidance_does_not_stale_build_inputs(self, repo: Path) -> None:
+        for path in ("extensions/cql/src", "extensions/fhirpath/src", "extensions/common"):
+            (repo / path / "AGENTS.md").write_text("# Working notes\n")
+        nested = repo / "extensions/cql/src/nested"
+        nested.mkdir()
+        (nested / "AGENTS.md").write_text("# Nested guidance\n")
+        _commit_all(repo, "add documentation to source directories")
+        assert shipped_bundles.stale_sources(_frozen(repo), repo) == {}
+
+        (repo / "extensions/cql/src/lib.cpp").write_text("// cql, fixed\n")
+        _commit_all(repo, "change a compiler input as well")
+        assert shipped_bundles.stale_sources(_frozen(repo), repo) == {"extensions/cql/src": ["cql"]}
+
+    @pytest.mark.parametrize("record_inputs", [False, True])
+    def test_documentation_only_change_in_a_shallow_checkout(
+        self, repo: Path, tmp_path_factory: pytest.TempPathFactory, record_inputs: bool,
+    ) -> None:
+        guidance = repo / "extensions/cql/src/AGENTS.md"
+        if record_inputs:
+            guidance.write_text("# Build-time guidance\n")
+            _commit_all(repo, "guidance before build")
+            manifest = _manifest(repo)
+            for bundle in manifest["bundles"]:
+                source = bundle["source"]
+                for key in (f"{bundle['extension']}_source", "common_source"):
+                    source[f"{key}_inputs"] = shipped_bundles.source_input_tree(repo, source[key])
+            (repo / "manifest.json").write_text(json.dumps(manifest))
+            _commit_all(repo, "record build inputs")
+        guidance.write_text("# Updated guidance\n")
+        _commit_all(repo, "guidance only")
+
+        checkout = tmp_path_factory.mktemp("shallow") / "repo"
+        _git(repo, "clone", "--depth=1", repo.as_uri(), str(checkout))
+        historical_tree = _frozen(checkout)["bundles"][0]["source"]["cql_source"]
+        assert subprocess.run(
+            ["git", "cat-file", "-e", historical_tree], cwd=checkout, capture_output=True,
+        ).returncode != 0
+        assert shipped_bundles.stale_sources(_frozen(checkout), checkout) == {}
+
+        (repo / "extensions/cql/src/lib.cpp").write_text("// cql, fixed\n")
+        _commit_all(repo, "native source change")
+        changed = tmp_path_factory.mktemp("shallow_changed") / "repo"
+        _git(repo, "clone", "--depth=1", repo.as_uri(), str(changed))
+        assert shipped_bundles.stale_sources(_frozen(changed), changed) == {"extensions/cql/src": ["cql"]}
+
     def test_a_changed_extension_tree_stales_only_its_bundle(self, repo: Path) -> None:
         (repo / "extensions/cql/src/lib.cpp").write_text("// cql, fixed\n")
         _commit_all(repo, "cql fix without a wasm rebuild")

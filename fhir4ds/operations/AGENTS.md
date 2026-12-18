@@ -218,8 +218,11 @@ Code: `fhir4ds/operations/tests/wasm_parity/`. Plan:
   are one known set (`fhir4ds/wasm_extension_bundles.json`,
   `scripts/build_wasm_extensions.py --verify`) AND were built from the C++ at `HEAD` —
   `shipped_bundles.stale_sources` compares the manifest's source-tree hashes
-  (`source.<name>_source`, `source.common_source`) with `git ls-tree HEAD`; a changed
-  `extensions/common` stales both bundles; `STALE_WASM_SOURCE` cannot be registered (it is
+  (`source.<name>_source`, `source.common_source`) with `git ls-tree HEAD`, then checks
+  unequal trees for build-input differences while excluding `AGENTS.md` guidance.
+  The builder also records filtered input-tree digests, which support shallow
+  checkouts without changing the original build provenance. A changed build
+  input in `extensions/common` stales both bundles; `STALE_WASM_SOURCE` cannot be registered (it is
   not a ledger kind), the only remedy is the rebuild, and git that cannot answer never
   accuses; the reference file is byte-identical to
   the generator output and every overlay statement is a registered gap (T8).

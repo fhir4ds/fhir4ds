@@ -74,6 +74,81 @@ def head_trees(repo_root: Path, paths: list[str]) -> dict[str, str] | None:
     return {path: found.get(path, "") for path in paths}
 
 
+def source_input_tree(repo_root: Path, tree: str) -> str | None:
+    """Git-compatible SHA-1 of a source tree with agent guidance excluded.
+
+    Reconstruct the tree from its committed entries without writing Git objects.
+    A shallow checkout can compare this digest with build provenance even when
+    the historical tree object is absent.
+    """
+    import subprocess
+
+    empty_tree = hashlib.sha1(b"tree 0\0", usedforsecurity=False).hexdigest()
+
+    def filtered_hash(oid: str) -> str:
+        result = subprocess.run(
+            ["git", "ls-tree", "-z", oid],
+            cwd=repo_root, capture_output=True, timeout=120, check=True,
+        )
+        entries = []
+        for entry in result.stdout.split(b"\0"):
+            if not entry:
+                continue
+            metadata, name = entry.split(b"\t", 1)
+            mode, kind, object_id = metadata.split()
+            if name == b"AGENTS.md":
+                continue
+            if kind == b"tree":
+                filtered = filtered_hash(object_id.decode("ascii"))
+                if filtered == empty_tree:
+                    continue
+                object_id = filtered.encode("ascii")
+            entries.append(
+                mode.lstrip(b"0") + b" " + name + b"\0" + bytes.fromhex(object_id.decode("ascii"))
+            )
+        payload = b"".join(entries)
+        header = b"tree " + str(len(payload)).encode("ascii") + b"\0"
+        return hashlib.sha1(header + payload, usedforsecurity=False).hexdigest()
+
+    try:
+        return filtered_hash(tree)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _source_tree_changed(repo_root: Path, built_from: str, current: str) -> bool:
+    """Compare build inputs while excluding agent guidance in source directories.
+
+    Keep the original manifest tree hashes as build provenance. If Git cannot
+    establish equivalence, an unequal tree remains stale.
+    """
+    if current == built_from:
+        return False
+    if not current:
+        return True
+
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            [
+                "git", "diff", "--quiet", "--no-ext-diff", "--no-renames",
+                built_from, current, "--", ":(exclude,glob)**/AGENTS.md",
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return source_input_tree(repo_root, current) != built_from
+    if result.returncode in (0, 1):
+        return result.returncode == 1
+    # Legacy manifests recorded the raw tree. Shallow checkouts may lack
+    # that object, but a matching filtered tree still proves equivalence.
+    return source_input_tree(repo_root, current) != built_from
+
+
 def stale_sources(manifest: dict, repo_root: Path = REPO_ROOT) -> dict[str, list[str]]:
     """``extensions/<path> -> bundles`` built from a different tree than ``HEAD``.
 
@@ -101,7 +176,15 @@ def stale_sources(manifest: dict, repo_root: Path = REPO_ROOT) -> dict[str, list
         source = bundle.get("source") or {}
         for path, key in ((SOURCE_PATHS[bundle["extension"]], f"{bundle['extension']}_source"), (COMMON_PATH, "common_source")):
             built_from = source.get(key)
-            if isinstance(built_from, str) and _TREE_HASH.match(built_from) and trees.get(path) != built_from:
+            if not isinstance(built_from, str) or not _TREE_HASH.match(built_from):
+                continue
+            current = trees.get(path, "")
+            build_inputs = source.get(f"{key}_inputs")
+            if isinstance(build_inputs, str) and _TREE_HASH.match(build_inputs):
+                changed = not current or source_input_tree(repo_root, current) != build_inputs
+            else:
+                changed = _source_tree_changed(repo_root, built_from, current)
+            if changed:
                 stale.setdefault(path, []).append(bundle["extension"])
     return {path: sorted(set(extensions)) for path, extensions in stale.items()}
 
