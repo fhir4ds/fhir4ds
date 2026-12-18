@@ -1,320 +1,111 @@
-# Serve Layer Agent Notes (`fhir4ds/serve/`)
+# fhir4ds/serve — working notes
 
-FHIR R4 HTTP surface that projects the engine as a FHIR API: the SQL-on-FHIR v2
-operations `$sqlquery-run` and `$viewdefinition-run`/`$run`, the Library and
-ViewDefinition registries that back them, a derived CapabilityStatement, the CQL
-`$cql` conformance facade and container image (phase 2), and (phase 3) a
-FHIR-native **write** surface over a versioned append-only log that publishes to
-the `fhir4ds/bulk-publish-demo-data` dataset.
+Architecture page: [docs/architecture/fhir4ds__serve.md](../../docs/architecture/fhir4ds__serve.md).
 
-Design doc: `docs/design/serve-layer.md`. Container assets:
-`deploy/docker/fhir4ds-serve/`.
+## Where things are
 
-## Structure
+- App assembly and boot: `fhir4ds/serve/app.py` (`create_app` is the
+  composition root); config/context in `fhir4ds/serve/config.py`.
+- HTTP routes: `fhir4ds/serve/routes/` (registry CRUD and operations);
+  generic `/{type}` write routes live in `fhir4ds/serve/writes.py`.
+- Operation pipeline: `fhir4ds/serve/execution.py` (validate → format →
+  cap → run under lock), `fhir4ds/serve/parameters.py`,
+  `fhir4ds/serve/formats.py`, `fhir4ds/serve/sources.py`.
+- Versioning and storage: `fhir4ds/serve/versioning.py` (base table +
+  latest-wins view), `fhir4ds/serve/store.py` (registry + publish stores),
+  `fhir4ds/serve/hf_store.py`, `fhir4ds/serve/rehydrate.py`.
+- Publication and feed: `fhir4ds/serve/flusher.py`,
+  `fhir4ds/serve/bulk_publish.py`.
+- Errors: `fhir4ds/serve/errors.py` — build every failure with its helpers
+  (`bad_request`, `not_found`, `unprocessable`, `unsupported`), never raise
+  bare HTTP exceptions.
 
-| Module | Responsibility |
-| --- | --- |
-| `app.py` | `create_app(ServeConfig, connection=...)` — builds the FastAPI app, one shared DuckDB connection + `threading.Lock`, error handlers, conditional `$cql` mount |
-| `config.py` | `ServeConfig` (host/port/database/source_table/sources/max_rows/data_root/cql_facade/cql_max_request_bytes), `ServeContext` (runtime bundle incl. `loaded_sources`), `context_for(request)` |
-| `routes/health.py` | `GET /health` |
-| `routes/capability.py` | `GET /metadata` (serves the derived document) |
-| `routes/library.py` | Library CRUD + `$sqlquery-run` at instance/type/system level |
-| `routes/viewdefinition.py` | ViewDefinition CRUD + `$run` at instance/type level |
-| `routes/cql.py` | `POST /fhir/$cql` — the facade mount, its raw-body middleware, and its capability declaration |
-| `sources.py` | `source` resolution: configured names, data-root paths (loaded once), dataset URIs (400) |
-| `versioning.py` | **The versioning model, and the only place it lives**: `resources_base` (append-only), the latest-wins `resources` view, `_history`/vread reads, legacy-table migration, patient-ref extraction |
-| `writes.py` | FHIR write surface: `POST /{type}`, `PUT`, `DELETE` tombstone, `GET`, `_history`, vread, `POST /Bundle`, `/admin/flush`, `/$bulk-publish`; `ResourceWriter` assigns `_seq` and `meta.versionId` |
-| `store.py` | also holds the phase-3 publish store: `PublishStore` protocol, `TreeStore` (part naming, `meta/state.json`, dirty tracking), `LocalDirStore` |
-| `hf_store.py` | `HfDatasetStore`: `snapshot_download` at boot, one `create_commit` per flush, one retry on a `409` parent conflict |
-| `flusher.py` | `FlushManager`: pending buffer, 30 s / 50-row cadence, forced flush, health counters |
-| `bulk_publish.py` | `$bulk-publish` feed: the SMART Scheduling Links manifest, the per-type NDJSON stream (its own DuckDB connection), dataset README and definition files. Path constants |
-| `metadata.py` | `RouteSpec`, `cap_interaction`, `cap_operation`, `build_capability_statement` |
-| `parameters.py` | FHIR `Parameters` body parsing → typed bag; `ParameterSpec` declarations |
-| `execution.py` | Operation pipeline: validate → negotiate format → cap `_limit` → run under lock → serialize |
-| `formats.py` | `json`/`ndjson`/`csv`/`parquet`/`fhir` encoders, format negotiation, `value[x]` encoding |
-| `store.py` | `ResourceStore` (DuckDB table `serve_resource_registry`), canonical resolution, dependency resolver |
-| `resources.py` | CRUD helpers (body validation, `searchset` Bundle, `_count`/`_offset`) |
-| `errors.py` | `ServeError`, `Issue`, `OperationOutcome` builders, `DiagnosticCode` → HTTP status |
-| `__main__.py` | `python -m fhir4ds.serve` — the slim entry point (no pandas) |
+## Rules to keep
 
-Capabilities live in `fhir4ds/operations/capabilities/`
-(`sqlquery.py`, `viewdefinition_run.py`, shared `tabular.py`); the CLI entry is
-`fhir4ds/cli/serve.py` (`fhir4ds serve`).
+- Handlers are plain `def`, never `async def` — DuckDB is synchronous
+  (`fhir4ds/serve/app.py:5-6`).
+- All connection work goes through `context.run_locked`
+  (`fhir4ds/serve/config.py:247-280`); `ResourceStore` must never take the
+  lock itself (`fhir4ds/serve/store.py:18-20`).
+- Registering a new router? Update `ROUTERS` in
+  `fhir4ds/serve/routes/__init__.py:12-18` and re-check precedence: fixed
+  `$`-paths and registry routes must beat generic `/{type}` routes.
+- Capability decorators go BELOW the `@router.*` decorator
+  (`fhir4ds/serve/metadata.py:77-84`).
+- Keep heavy imports lazy: no FastAPI at package import
+  (`fhir4ds/serve/__init__.py:36-41`); `duckdb`/`huggingface_hub`/`pyarrow`
+  only inside functions (`fhir4ds/serve/bulk_publish.py:250`,
+  `fhir4ds/serve/formats.py:267-269`).
+- A new search parameter must be added to `parse_search` AND `condition_sql`
+  together (`fhir4ds/serve/search.py:14`) — unknown filters are a 400, never
+  ignored (`fhir4ds/serve/search.py:66-71`).
+- Seq is global, writer-assigned, never reused; after rehydration call
+  `ResourceWriter.advance_to` (`fhir4ds/serve/writes.py:118-128`).
+- Publish-store implementations must report `pending_files`/`retry_publish`
+  honestly or upload retries double-publish
+  (`fhir4ds/serve/store.py:399-410`).
+- Parquet part paths passed to DuckDB must be absolute
+  (`fhir4ds/serve/bulk_publish.py:201-215`).
 
-## Rules
+## Traps
 
-- **Adapter only.** No engine logic here: translation/execution belongs to
-  `fhir4ds.sqlquery` / `fhir4ds.viewdef`. If a change is needed there, change it
-  there (with its own tests) rather than working around it in a route.
-- **Every handler is a plain `def`.** DuckDB is synchronous; `async def` would
-  block the event loop. All connection work goes through
-  `ServeContext.run_locked`, which holds the one connection lock for the whole
-  call.
-- **`ResourceStore` never takes the lock.** Callers hold it. The SQLQuery
-  runner resolves dependencies *while* holding it, so an internal lock would
-  deadlock (`threading.Lock` is not reentrant).
-- **Parameters are bound, never interpolated.** Values reach DuckDB only through
-  the runner's prepared statements. Table names from config are validated as
-  identifiers (`require_identifier`); column identifiers are never built from
-  request data.
-- **Errors are `OperationOutcome`s.** Raise `ServeError` (or a capability
-  envelope with diagnostics); never return a bare `{"detail": ...}`. Status
-  comes from `errors.STATUS_BY_DIAGNOSTIC_CODE`, issue codes from
-  `ISSUE_CODE_BY_DIAGNOSTIC_CODE`.
-- **No message-string matching.** Failure classification branches on exception
-  types; a resolver miss is detected by walking `__cause__` for `LookupError`.
-- **`/metadata` stays derived.** Declare a route's FHIR role with
-  `@cap_interaction` / `@cap_operation` (below the `@router.*` decorator — the
-  attribute must exist on the function before FastAPI registers it). Never
-  hand-write operations into the document.
-- **One copy of the IG's type table.** `SQL_TO_FHIR_VALUE_TYPE`
-  (`operations/capabilities/tabular.py`); `formats.py` reads
-  `ResultColumn.fhir_type` instead of re-deriving it.
-- **The `$cql` facade is used, never re-implemented.** `routes/cql.py` calls
-  `fhir4ds.cql.fhir_server.handle_cql_operation` and serializes with that
-  package's `dumps_fhir_json`. `fhir4ds/cql/fhir_server/**` must stay
-  byte-identical: it is the surface `cqframework/cql-tests-runner` drives, and
-  `tests/test_cql_facade.py` compares both servers' status **and** body for ten
-  request shapes. Never "fix" a facade behavior from this side.
-- **The `$cql` route declares no body parameter on purpose.** FastAPI parses
-  `application/*+json` bodies itself (and answers malformed JSON in its own
-  words), which breaks byte parity with `fhir4ds cql-server`. `RawBodyCapture`
-  buffers the raw body for that one path into `scope["state"]` and the handler
-  decodes it. Adding `body: dict = Body(...)` back would silently restore the
-  divergence.
-- **Anything that touches the connection happens under `ServeContext.lock`,
-  including constructors.** `FHIRDataLoader.__init__` issues SQL (table +
-  `resolve()` macro); building it outside the lock deadlocks concurrent
-  path-source requests inside DuckDB. Found by
-  `test_concurrent_path_source_requests_load_once` — keep that test.
-- **`source` paths are confined to `--data-root`.** `sources.py` resolves and
-  re-checks containment (`..` included) before touching the filesystem; a
-  request may only name a path the deployment exposed. Dataset URIs (`hf://`)
-  are a typed 400, not a crash and not a silent empty query.
+- Registry-owned types (`Library`, `ViewDefinition`) are refused on generic
+  routes and inside bundles (`fhir4ds/serve/writes.py`).
+- Create on a tombstoned id is allowed and 201; existence checks must branch
+  on `deleted` (`fhir4ds/serve/writes.py:143`,
+  `fhir4ds/serve/versioning.py:168`).
+- Conditional create/update must match and write in ONE `run_locked` section
+  (`fhir4ds/serve/writes.py:870-879`).
+- Three different `RESOURCE_TYPE_PATTERN` constants exist
+  (`writes.py:430`, `search.py:28`, `bulk_publish.py:88`) — not one shared
+  definition.
+- `extract_patient_ref` has three near-copies in the repo
+  (`fhir4ds/serve/versioning.py:220-243`,
+  `fhir4ds/cql/loader/fhir_loader.py:418`); a doctrine change must touch all.
+- The `$cql` facade must stay byte-identical to `fhir4ds cql-server`; do not
+  add a FastAPI body parameter (`fhir4ds/serve/routes/cql.py:12-22`).
+- The health endpoint must stay lock-free (`fhir4ds/serve/routes/health.py:3-5`).
+- The admin key is immutable at runtime; the persisted key snapshot wins
+  over env bootstrap keys (`fhir4ds/serve/auth.py:78`,
+  `fhir4ds/serve/auth.py:299`).
+- `manage_keys` swallows key-state persistence failure deliberately
+  (`fhir4ds/serve/writes.py:795-796`) — read the comment before "fixing".
+- Interrupt detection matches the `"InterruptException"` type name by string
+  (`fhir4ds/serve/execution.py:307`) — renaming the class silently breaks
+  the 408 mapping.
+- Route strings and media types in `parameters.py` are prose, not symbols;
+  don't backtick-quote them into new docs.
 
-## Rules (phase 3)
+## Testing and procedures
 
-- **One versioning model.** `versioning.py` owns the base table, the view and the
-  history queries. Reads, writes and the SQL-on-FHIR path all go through the
-  `resources` **view**; do not add a second "latest" query anywhere, and never
-  write to `resources` directly (it is a view).
-- **`_seq` is assigned by the writer and never reused.** It resumes at
-  `max(local log max(_seq), published meta/state.json seq)`. A buffered-but-unknown
-  row leaves a gap, which is correct; renumbering is not.
-- **Writes hold the connection lock; the flush loop does not.** `ResourceWriter`
-  methods and `apply_bundle` run inside `ServeContext.run_locked`. `FlushManager`
-  only touches its own buffer lock and the store's files/network, so a Hub
-  round-trip never blocks a request.
-- **A transaction bundle is one DuckDB transaction.** `apply_bundle` wraps the
-  entries in `BEGIN`/`COMMIT`/`ROLLBACK`; publish rows are handed to the flusher
-  only after `COMMIT`, so an aborted bundle publishes nothing.
-- **Generic resource routes are registered last.** FastAPI matches in
-  registration order; `/Library/{id}`, `/ViewDefinition/{id}` and the operations
-  must keep winning over `/{type}/{id}`. `POST /Bundle`, `/$bulk-publish` and
-  `/admin/flush` are registered before `/{type}` for the same reason.
-- **Status codes are FHIR's** (`201`/`200`/`204`/`410`/`412`/`415`), not `202`.
-  The brief's `202 {accepted, pending}` would contradict its own FHIR surface
-  table; buffer state rides `X-Pending-Commits`, `/health` and `/admin/flush`.
-  See `docs/design/serve-writes.md` decisions 1-6.
-- **The token is never in this package.** `HfDatasetStore` passes `token=None`
-  and lets `huggingface_hub` read `HF_TOKEN`; nothing logs or stores it, and the
-  unit suite must pass with no token at all (`LocalDirStore`).
-- **Search is an explicit subset and refuses the rest.** `search.py` supports
-  `_id`, `identifier` plus the non-filter `_count`/`_offset`/`_format`; any
-  other parameter is `400 not-supported`. Never "just ignore" an unknown
-  *filter* — an unfiltered answer that looks filtered is the worst failure mode
-  here. `_format` is the deliberate exception (representation, not result set;
-  every client sends it). A new parameter must land in `parse_search` **and**
-  `condition_sql` together.
-- **Conditional create/update decide and act inside ONE `run_locked` section.**
-  Splitting the match check from the write is a check-then-act race under
-  concurrent requests (sync handlers interleave between lock acquisitions);
-  `test_conditional_create_is_atomic_under_concurrency` pins it.
-- **Bundle `entry.request.ifMatch` is a STRING** (FHIR form). A non-string is a
-  400, never silently dropped — the first implementation ignored the
-  precondition entirely and its own test encoded the wrong shape.
-- **`DELETE` takes no Content-Type** (no body). Only `POST`/`PUT` enforce 415.
-- **Generic writes refuse registry-owned types.** `Library`/`ViewDefinition`
-  are `400 not-supported` on the generic routes; the registry owns their
-  canonical handling. Do not "helpfully" route them into the log.
-- **Publish only to `fhir4ds/bulk-publish-demo-data`.** Other `fhir4ds/*` and
-  `joelmontavon/*` repositories belong to other teams. The demo repository is
-  **private today**: its Hub API and every `resolve` URL answer `401` to an
-  anonymous client (that is why the dataset's own manifest copy could never be
-  a working feed). Data must stay synthetic regardless — the repository could
-  be made public without a history rewrite, and published resource bodies are
-  permanent.
-- **`$bulk-publish` is SMART Scheduling Links 1.0.0, not Bulk Data `$export`.**
-  The manifest is `{transactionTime, request (URL **string**), output[], error[]}`
-  with one `output` entry **per resource type** naming
-  `/bulk-publish/<Type>.ndjson`; there is no `requiresAccessToken`. Files carry
-  no `$` in the path, are public (§sched-9) and `Accept`-independent
-  (§sched-2/§sched-3), and both routes send `Cache-Control: max-age` (§sched-5)
-  plus `Vary: X-Forwarded-Proto, Host` (RFC 9111 §4.1: the advertised URLs
-  depend on those headers, and the response is cacheable).
-  The type file streams the store's local snapshot over its OWN DuckDB
-  connection — never the server lock. Before the body starts it runs
-  `count(*) … WHERE resourceType = ?` over the whole `read_parquet(...)` list
-  (`bulk_publish.count_published_rows`): that reading scan opens every part's
-  footer and the payload column's validity, so an unreadable part is a status
-  code instead of a truncated `200`, and its count answers the type's `404` in
-  the same pass. `LIMIT 0` does **not** work here — it short-circuits the plan
-  and reads no file at all (REV-65-001). The stream is then OPENED before the
-  response too (`iter_type_ndjson` fetches its first batch eagerly), which
-  closes the window between the count and the first `fetchmany`; a part that
-  disappears *during* the body is still a truncated `200`, and that is
-  unavoidable while streaming (no in-repo path deletes a part: the store is
-  append-only and the snapshot root is stable, so it needs an external actor;
-  REV-005). Parts are listed once and that list
-  feeds the stream. Advertised types go through the same
-  `RESOURCE_TYPE_PATTERN` the route enforces (log-and-skip the rest), so the
-  manifest never names a URL the route answers `400` for; a type name is
-  percent-encoded into the path. A non-type name is a 400, an absent type a 404,
-  unreadable parts a 422 whose body says only that (the paths and SQL go to the
-  log — both routes are public), and a manifest whose *every* part is unreadable
-  is a 422, never a `200` with an empty `output`. The dataset carries **no**
-  manifest: it could not be a working feed (private repo, parquet parts), and a
-  document named `$bulk-publish` that is not a manifest misleads clients. The
-  store only adds files, so a dataset published by an older release may still
-  hold a stale `$bulk-publish`; the README says so instead of claiming it does
-  not exist. Tests name their clause: `tests/test_bulk_publish_files.py`.
-
-
-## Known Fragile Areas
-
-- **FastAPI/Starlette route enumeration.** Starlette ≥1.6 wraps included
-  routers in `_IncludedRouter`, so `app.routes` is *not* flat; older versions
-  are. `metadata.collect_route_specs` walks the tree and unwraps
-  `original_router`, with `DECLARED_ROUTE_SPECS` as a fallback so `/metadata`
-  can never silently empty out. Re-check this when bumping FastAPI: a version
-  that changes the wrapper shape must not break discovery.
-- **`$` in path segments.** `/Library/$sqlquery-run` and
-  `/Library/{id}/$sqlquery-run` coexist because they differ in segment count.
-  Do not add a `/{id}/...` route that could shadow a fixed `$` path.
-- **Request bodies must stay tolerant.** FastAPI decodes
-  `application/json`/`application/fhir+json` bodies to a dict but hands raw
-  bytes for other content types, so handlers type the body as
-  `Optional[Any] = Body(default=None)` and `parameters.decode_json_body`
-  normalizes bytes | str | dict | None. Tightening that annotation to `dict`
-  breaks curl-style clients.
-- **URL router order matters for `{id}` vs `$op`.** Register fixed operation
-  paths from the same router as their resource routes; FastAPI matches in
-  registration order.
-- **`ServeConfig.max_rows` capping is silent** (IG: returning fewer rows is not
-  an error). Never turn a cap into a 4xx.
-- **`_format=fhir` is a 422 minefield.** A column whose SQL type has no
-  `value[x]` mapping must 422 *even when every value is NULL* (`to_parameters`
-  checks columns first, not values), and duplicate column names 422 for
-  parquet. Flat formats tolerate both.
-- **`to_parquet` declares the schema from the cursor types**, not from the
-  values: values are normalized (tz-aware datetimes → UTC, string fallback for
-  exotic types). A new DuckDB scalar type will silently land in the string
-  fallback — add it to `_arrow_type` if that matters.
-- **Instance-level operations must reject the type-level parameters**
-  (`queryReference`/`queryResource`, `viewReference`/`viewResource`) with 400;
-  the path identifies the resource.
-- **`resource` / `patient` / `group` / `_since` are declared
-  `supported=False`.** They 400 with `not-supported` so clients are never left
-  believing a filter was applied. Remove the flag only when the filter is
-  implemented.
-- **`source` only routes to configured tables** (`ServeConfig.sources`,
-  `NAME=TABLE` on the CLI). A fixture SQLView that hardcodes `resources` will
-  ignore it — documented, not a bug.
-- **`getResourceKey()` columns must declare `type: "string"`.** Declaring `id`
-  trips the viewdef runtime type guard (`type().name` for a computed string is
-  `String`). The fixture views show the working form.
-- **The `fhir4ds` console script cannot serve a `[serve]`-only install.**
-  `fhir4ds/cli/main.py` imports every subcommand, and `dqm` needs pandas (the
-  `[measures]` extra). The container therefore runs
-  `python -m fhir4ds.serve` (`__main__.py`), which builds the same parser and
-  calls the same `run()`. `tests/test_slim_entrypoint.py` pins that pandas is
-  never imported by that path — do not "simplify" it back to the console script.
-- **`RawBodyCapture` replays the body once, then answers `http.disconnect`** to
-  anything that keeps reading. That matches Starlette's own buffering
-  middleware contract; a hand-written loop that echoes `receive()` afterwards
-  can hang on an exhausted stream.
-- **uvicorn logs to stderr by default.** The image passes
-  `--log-config /app/uvicorn-log.json` (uvicorn's default config with handlers
-  pointed at `sys.stdout`) so `docker logs` shows a single unbuffered stream.
-  Do not drop that flag while "simplifying" the CMD.
-- **A flush failure after the local commit is an UPLOAD retry, not a re-buffer.**
-  `FlushManager._handle_failure` checks `store.current_seq()` before re-prepending
-  rows: rows already written to the tree stay there and only `retry_publish()`
-  is retried. Re-buffering them would write a second part and double-publish
-  once new rows join the batch (`test_upload_failure_does_not_double_publish`).
-  Any new store must implement `pending_files()`/`retry_publish()` honestly.
-- **Version ids are global `_seq`, not per-resource counters.** A second version
-  of the third resource is `W/"4"`, not `W/"2"`; tests that assume per-resource
-  numbering are wrong (one did).
-- **`GET /{type}` is registered before `GET /{type}/{id}`** but after every
-  phase-1/2 router: `/Library`, `/ViewDefinition`, `/metadata`, `/health`,
-  `/openapi.json`, `/docs` all keep winning by registration order. Adding a new
-  single-segment route means checking that list.
-- **The latest-wins view introduces no row order.** `row_number()` decides
-  *which* row survives, not the order rows come back in, so ViewDefinition and
-  SQLQuery output order can differ from insertion order. Tests must assert
-  membership, never position (three phase-1 tests were order-dependent and were
-  corrected in phase 3).
-- **Migration runs once, at boot.** `ensure_schema` folds a legacy plain
-  `resources` table into `resources_base` and drops it. If a future change makes
-  `resources` a table again (e.g. a loader call on a fresh connection), the next
-  boot re-migrates with fresh `_seq` values — fine, but never delete
-  `resources_base` while a dataset holds later versions.
-- **`apply_bundle` opens a DuckDB transaction.** Anything that nests a bundle
-  inside another transaction (or holds the lock while calling it) will fail
-  loudly; do not call it from inside another `run_locked`-held helper.
-- **`FHIR4DS_HF_INTEGRATION=1` + `HF_TOKEN` is the only live-Hub path.**
-  `test_store_hf.py` stubs `huggingface_hub` for the retry semantics (they run
-  everywhere) and skips the publish otherwise. The live test writes to the
-  public demo repo — keep its data synthetic and its ids run-scoped.
-- **Path-source tables are cached per app, not per connection.**
-  `ServeContext.loaded_sources` maps `serve_source_<digest>` → path; two apps
-  over one connection each re-load once (the loader's delete-before-insert makes
-  that idempotent). Do not move the cache to module scope: tests and the CLI
-  rely on per-app isolation.
-
-## NOT A BUG Registry
-
-- **Dangling dependency is 404, not 422.** The store resolver raises
-  `LookupError`; the capability maps that to `NOT_FOUND`. A dependency that
-  exists but fails to materialize remains 422 `processing`.
-- **`POST /Library` returns 201, not 200.** Create-or-replace upsert; the
-  response body is the stored resource (with a generated `id` when omitted).
-- **`GET /Library` totals are the whole collection, not the page**
-  (`Bundle.total` = matched resources; `_count` limits `entry` only).
-- **Empty ndjson is an empty body**, not `{}` or a newline. Empty `json` is
-  `[]`; empty `fhir` is `{"resourceType": "Parameters"}`; empty `csv` is just
-  the header row (when `header=true`).
-- **`valueInteger64` is encoded as a JSON string**, per FHIR's `integer64`
-  representation, even though the SQL column is a BIGINT.
-- **`valueDecimal` from REAL/FLOAT/DOUBLE is a JSON number** — the IG itself
-  warns that binary→decimal conversion may introduce representation artefacts.
-- **`header` only affects `csv`.** Supplying it with another `_format` is
-  accepted and ignored (IG: "Applies only when csv output is requested").
-- **A duplicate recipient for an unknown `Accept`** (e.g. `application/xml`)
-  falls back to the default ndjson rather than 406: the IG only says servers
-  MAY honour `Accept`.
-- **Serving a ViewDefinition whose `resourceType` is the canonical URL works**;
-  the FHIR spelling `"ViewDefinition"` is normalized away only where the engine
-  parses it, so `GET` still round-trips the resource verbatim.
-- **The registry is not transactional with execution.** `CREATE OR REPLACE
-  VIEW` materialization is idempotent, so re-running an operation is safe; a
-  failed run may leave dependency views behind (the runner documents this).
-
-## Validation
-
-```bash
-python3 -m pytest fhir4ds/serve/tests -q          # 324 tests, ~2.6min (1 skipped)
+```
+python3 -m pytest fhir4ds/serve/tests -q
 python3 -m pytest fhir4ds/cql/tests/unit -q       # the facade's own suite, unchanged
 python3 -m ruff check fhir4ds/serve fhir4ds/operations/capabilities/ fhir4ds/cli/
 python3 fhir4ds/serve/tests/container_smoke.py    # docker build + run + 24 probes
-FHIR4DS_HF_INTEGRATION=1 HF_TOKEN=... \
-  python3 -m pytest fhir4ds/serve/tests/test_store_hf.py -q   # live Hub publish
 ```
 
-The container smoke needs a Docker daemon and a few minutes; it is a script, not
-a pytest module, so unit runs never depend on Docker.
+The container smoke needs a Docker daemon and is a script, not a pytest module; the live Hub publish test (`test_store_hf.py`) runs only with `FHIR4DS_HF_INTEGRATION=1` and `HF_TOKEN` (SV007).
 
-`fhir4ds/operations/capabilities/measure.py` and `translate.py` carry
-pre-existing Ruff findings unrelated to this package; scope lint checks to the
-files you touch.
+## Where to look
+
+The full text of every rule, procedure and record of this package now lives under `docs/`; nothing below is loaded into an agent's context unless it is opened.
+
+| Need | Page |
+|---|---|
+| Architecture overview | [docs/architecture/fhir4ds__serve.md](../../docs/architecture/fhir4ds__serve.md) |
+| Package invariants and doctrine | [invariants-fhir4ds__serve.md](../../docs/reference/invariants-fhir4ds__serve.md) |
+| Rules a maintainer must keep (3 sections) | [docs/reference/rules-fhir4ds__serve.md](../../docs/reference/rules-fhir4ds__serve.md) |
+| Procedures and commands (2 sections) | [docs/reference/procedures-fhir4ds__serve.md](../../docs/reference/procedures-fhir4ds__serve.md) |
+| Behaviours verified correct (NOT A BUG) (1 section) | [docs/reference/not-a-bug-fhir4ds__serve.md](../../docs/reference/not-a-bug-fhir4ds__serve.md) |
+| Known fragile areas (1 section) | [docs/reference/fragile-areas-fhir4ds__serve.md](../../docs/reference/fragile-areas-fhir4ds__serve.md) |
+
+Every `rule` and `procedure` section of the old file, condensed to one line; the link opens the verbatim text at its id.
+
+| id | what it says | full text |
+|---|---|---|
+| (SV001) | Title and intro: what the serve layer is (SQL-on-FHIR v2 operations, registries, CapabilityStatement, $cql facade, write surface) and where its design doc and container assets are. | [text](../../docs/reference/procedures-fhir4ds__serve.md#SV001) |
+| (SV002) | Structure: module-by-module responsibility table of fhir4ds/serve (app, config, routes, versioning, writes, stores, flusher, bulk_publish, execution, formats, errors, __main__) and where the capabilities live. | [text](../../docs/reference/rules-fhir4ds__serve.md#SV002) |
+| (SV003) | Rules: adapter only, plain def handlers under ServeContext.run_locked, ResourceStore never takes the lock, parameters bound never interpolated, OperationOutcome errors, no message-string matching, /metadata stays derived, one … | [text](../../docs/reference/rules-fhir4ds__serve.md#SV003) |
+| (SV004) | Rules (phase 3): one versioning model, _seq never reused, writes hold the lock and the flush loop does not, bundle is one transaction, route registration order, FHIR status codes, token never in this package, search refuses … | [text](../../docs/reference/rules-fhir4ds__serve.md#SV004) |
+| (SV007) | Validation commands: pytest over serve tests and the cql facade suite, ruff on touched files, the container smoke script, the live Hub publish test. | [text](../../docs/reference/procedures-fhir4ds__serve.md#SV007) |
