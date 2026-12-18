@@ -1,5 +1,4 @@
 # web.dev-server — architecture
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 Part of: [fhir4ds](../../../../AGENTS.md).
 
 ## Purpose
@@ -317,3 +316,4 @@ the transport or direct /api endpoints.
   (viewing-room, cql-clinic, cql-cleanroom, wasm-demo) was flagged as not
   determinable from main.tsx alone (web/dev-server/src/main.tsx notes,
   Open questions).
+

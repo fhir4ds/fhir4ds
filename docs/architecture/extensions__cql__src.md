@@ -1,5 +1,4 @@
 # extensions.cql.src — architecture
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 Part of: [fhir4ds](../../../AGENTS.md).
 
 ## Purpose
@@ -129,3 +128,4 @@ UDFs directly (`web/shared/valuesetBridge.ts` seeds `g_valueset_cache`).
 - The exact semantics of `ParsedQuantity::precision` (digits after the decimal point vs authored precision) and whether `canonicalize_url`/`has_not_done_valueset` (`extensions/cql/src/cql/valueset.hpp`) have production callers — not established (`quantity.hpp.md`, `valueset.cpp#L501-964.md`).
 - Whether the drift between the shared UCUM table and its claimed canonical source in duckdb-fhirpath-cpp exists, and whether `fhir::ConvertToBaseUnit` has any non-test caller (`ucum_units.hpp.md`).
 - Exact NULL/empty-list semantics deferred to implementations in the notes: empty-vector behavior for `statistical_*` header-only reading, all-null/empty-list results for the logical helpers, and `ratio_compare`'s accepted operator strings (`aggregate.hpp.md`, `logical.hpp.md`, `ratio.hpp.md`) — resolved by the corresponding `.cpp` notes where they exist.
+

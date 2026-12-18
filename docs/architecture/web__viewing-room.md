@@ -1,5 +1,4 @@
 # web.viewing-room — architecture
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 Part of: [fhir4ds](../../../AGENTS.md).
 
 ## Purpose
@@ -130,3 +129,4 @@ Out: `web/website/src/components/ViewingRoomWC.tsx` consumes the built web compo
 - Whether a release checklist requires re-running the CMS125 sample generator after Cleanroom workspace changes is not shown (raised in notes file build_compose_cms125_sample.py.md).
 - Whether wrapper scripts set `PLAYWRIGHT_PORT`/`PLAYWRIGHT_REUSE_SERVER`/`PLAYWRIGHT_CHROMIUM_PATH`, or vitest with extra CLI flags, was not confirmed (raised in notes file playwright.config.ts.md, notes file vitest.config.ts.md).
 - Whether the sibling apps' vite configs are intentional near-duplicates or headed for a shared skeleton is not decidable from these notes (raised in notes file vite.config.ts.md).
+

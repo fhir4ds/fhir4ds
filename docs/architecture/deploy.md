@@ -1,5 +1,4 @@
 # deploy — architecture
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 Part of: [fhir4ds](../../../AGENTS.md).
 
 ## Purpose
@@ -116,3 +115,4 @@ Open questions). Environment: `ADMIN_KEY`.
   package (`deploy/hf-space/` support files such as `deploy/hf-space/Dockerfile` and
   `start.sh`, and the `deploy/docker/` directory) was not covered by the
   notes and is not described here.
+

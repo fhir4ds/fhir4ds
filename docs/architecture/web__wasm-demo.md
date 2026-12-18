@@ -1,5 +1,4 @@
 # web.wasm-demo — architecture
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 Part of: [fhir4ds](../../../AGENTS.md).
 
 ## Purpose
@@ -161,3 +160,4 @@ Pure/data modules (`sample-*`, `sdc-samples`, `scenarios`, `narrative`, `cql-mac
 - Whether the `AuthState.phase === "loading"` state in `SMARTLaunch` is dead or set in the undocumented JSX tail (`SMARTLaunch.tsx#L1-500` notes).
 - What exactly `fixMonacoInputArea` patches (its own module documents it; the app AGENTS.md does not name it) and why SQL highlighting was chosen over a CQL grammar (`CQLEditor.tsx` notes).
 - No BLOCKED unit files were present in this package's notes directory.
+

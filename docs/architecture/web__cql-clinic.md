@@ -1,5 +1,4 @@
 # web.cql-clinic — architecture
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 Part of: [fhir4ds](../../../AGENTS.md).
 
 ## Purpose
@@ -348,3 +347,4 @@ step or fixtures drift from browser output.
 - Whether `PatientDataViewer`'s `executeQuery` prop guarantees
   `{ rows: any[][] }` shape without parameterization is defined by the parent
   and not visible in the notes (notes: `PatientDataViewer.tsx.md`).
+

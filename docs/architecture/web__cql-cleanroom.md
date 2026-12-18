@@ -1,5 +1,4 @@
 # web.cql-cleanroom — architecture
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 Part of: [fhir4ds](../../../AGENTS.md).
 
 ## Purpose
@@ -181,3 +180,4 @@ The worker owns both runtimes: Pyodide (fhir4ds wheel, stateless CQL ops) and du
 - The stale AGENTS.md guidance to preview on :5176 contradicts `playwright.config.ts` (default 5190, self-hosted) (`playwright.config.ts.md`).
 - Per-app duplicated files (`asset-base.ts`, `duckdb-wasm.ts`, `monaco-setup.ts`, `monaco-shadow-fix.ts`, `executor.ts`) drift independently; whether unification is desired is a design question the code does not answer (`asset-base.ts.md`, `duckdb-wasm.ts.md`).
 - `umlsApiKey` is persisted in terminology settings but its consumption point was not established from the notes (`terminologyRuntime.ts.md`).
+
