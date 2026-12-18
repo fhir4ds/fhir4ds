@@ -111,7 +111,26 @@ Each rule is the short form; the linked page is authoritative.
   `fhir4ds/fhirpath/tests/unit/`, registration in `fhir4ds/fhirpath/duckdb/udf.py`; CQL goes in
   `fhir4ds/cql/translator/functions.py`, `fhir4ds/cql/duckdb/udf/`, `fhir4ds/cql/duckdb/extension.py`. ([S009](docs/procedures/S009-development-workflow.md))
 
-## How this file is maintained
+## Keeping the documentation current
 
-This file holds rules only, no logs. A new dated record (iteration, review, launch) goes to `docs/history/`.
-A new decision goes to `docs/adr/`; a new repository-wide rule gets a page in `docs/procedures/` and a line here.
+When you change code, update the documents that describe it, in the same PR:
+
+- **A behaviour change in a package:** that package's `AGENTS.md` (the rule or trap) and its page
+  under `docs/architecture/` (module map, invariants).
+- **A design decision:** a new file in `docs/adr/` (context, decision, consequences). Do not leave
+  it in a commit message or a log.
+- **A new repository-wide rule:** a page in `docs/procedures/` and one line in this file.
+- **A package rule or verified doctrine:** `docs/reference/invariants-<area>.md`.
+- **A dated record** (iteration, review, launch, audit): `docs/history/`. Never add it to an
+  `AGENTS.md`.
+- **User-facing documentation** (website, notebooks): update it with the release it ships in.
+
+Every `AGENTS.md` in this repository follows the same shape: short, present tense, rules and
+traps only; link to the longer page instead of copying it. Put paths, symbols and commands in
+backticks so they can be checked mechanically.
+
+The pages under `docs/architecture/` were generated from the code. Correct them by hand for a
+small fix; for a large change ask for them to be regenerated for the files that changed.
+
+This file itself holds rules only, no logs. A new dated record goes to `docs/history/`, a new
+decision to `docs/adr/`, a new repository-wide rule to `docs/procedures/` with a line here.
