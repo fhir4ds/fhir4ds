@@ -1,191 +1,157 @@
 # fhir4ds.fhirpath — architecture
 Part of: [fhir4ds](../../../AGENTS.md).
 
-The FHIRPath evaluation package. It contains two parallel evaluation stacks —
-the Python fallback engine (`fhir4ds/fhirpath/engine/`) and the DuckDB integration layer
-(`fhir4ds/fhirpath/duckdb/`) — plus the ANTLR-based parser (`fhir4ds/fhirpath/parser/`) and R4 model JSON data
-(`fhir4ds/fhirpath/models/r4/`). Native↔fallback parity with the C++ extension is an explicit
-recurring contract in the code comments.
-
 ## Purpose
 
-Implements FHIRPath parsing and evaluation over FHIR resource dicts, exposed
-to SQL through DuckDB scalar UDFs, SQL macros, and an optional compiled C++
-extension binary that is preferred when loadable.
+`fhir4ds/fhirpath` implements FHIRPath expression evaluation for fhir4ds. It has three cooperating layers:
+
+- a **pure-Python engine** (`fhir4ds/fhirpath/engine`) that parses expressions into a dict AST (via an ANTLR listener) and evaluates them against FHIR resource data, with its own value types (`FP_Quantity`, `FP_Date`/`FP_DateTime`/`FP_Time`, `ResourceNode`, `TypeInfo`);
+- a **DuckDB integration** (`fhir4ds/fhirpath/duckdb`) that exposes evaluation as SQL: it first tries to load a bundled compiled C++ DuckDB extension, and falls back to vectorised/scalar Python UDFs plus SQL macros;
+- an **explicit parity contract** with the native C++ evaluator (`extensions/fhirpath/src/fhirpath/evaluator.cpp`, outside this package): output shapes, error families and edge-case verdicts are pinned fixture-by-fixture, and several code comments mark behaviour that must not be "fixed" because native does it that way.
+
+The Python engine is also the fallback evaluator used by the DuckDB layer, which re-uses engine helpers (equality, regex machinery, choice-type filtering) rather than duplicating semantics everywhere.
 
 ## Module map
 
-### `fhir4ds/fhirpath/parser/`
+### `fhir4ds/fhirpath/parser`
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/fhirpath/parser/ASTPathListener.py` | ANTLR parse-tree listener that builds a plain-dict AST with a parent stack while generated listener callbacks fire | `ASTPathListener`, `has_node_type_text` |
+| `ASTPathListener.py` | ANTLR parse-tree listener that builds a plain-dict AST (with `type`/`text`/`terminalNodeText` keys) via a parent-stack, wrapping all enter/exit callbacks through `__getattribute__` | `ASTPathListener`, `has_node_type_text` |
 
-The listener wraps every enter/exit callback dynamically via `__getattribute__`,
-pushing dict nodes onto a parent stack; the parser package consumes the finished
-dict AST. (No notes cover `fhir4ds/fhirpath/parser/__init__.py` itself.)
+The listener is the only documented file here; `fhir4ds/fhirpath/parser/__init__.py` consumes it (retrieves the listener after the walk) but has no notes in this package's set. Every attribute access on the listener goes through a dynamic wrapper (ASTPathListener.py:41-55), which is why this file is high-risk to edit.
 
-### `fhir4ds/fhirpath/engine/`
-
-The Python fallback engine core: dispatch, values, type metadata, errors.
+### `fhir4ds/fhirpath/engine`
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/fhirpath/engine/__init__.py` | Recursive AST evaluator dispatcher, function-invocation dispatch, argument type checks, type-specifier resolution | `do_eval`, `doInvoke`, `infix_invoke`, `make_param`, `type_specifier`, `param_check_table` |
-| `fhir4ds/fhirpath/engine/errors.py` | Canonical FHIRPath exception hierarchy plus Levenshtein-based field-name suggestions | `FHIRPathError`, `FHIRPathSyntaxError`, `FHIRPathTypeError`, `FHIRPathEvaluationError`, `suggest_field_name` |
-| `fhir4ds/fhirpath/engine/nodes.py` | Value node classes (temporal literals, Quantity, resource wrappers, type info) and R4 model JSON loading | `FP_Quantity`, `FP_Date`, `FP_DateTime`, `FP_Time`, `FP_TimeBase`, `ResourceNode`, `TypeInfo`, `_load_json` |
-| `fhir4ds/fhirpath/engine/util.py` | Shared value unwrapping/coercion and collection helpers | `get_data`, `parse_value`, `is_true`, `arraify`, `is_empty`, `is_number`, `set_paths` |
+| `__init__.py` | Core runtime: argument type-checking, the recursive AST evaluator dispatcher, function/operator invocation dispatch, type-specifier resolution | `do_eval`, `doInvoke`, `infix_invoke`, `make_param`, `type_specifier`, `param_check_table` |
+| `errors.py` | Canonical FHIRPath exception hierarchy plus Levenshtein-based field-name suggestions, kept here so parser and duckdb layers import from one place | `FHIRPathError`, `FHIRPathSyntaxError`, `FHIRPathTypeError`, `FHIRPathNotFoundError`, `FHIRPathEvaluationError`, `FHIRPathFunctionError`, `FHIRPathResourceError`, `suggest_field_name` |
+| `nodes.py` | Value model: Quantity/temporal literal types with UCUM and calendar conversion tables, resource-node wrapper with layered type inference, type-metadata holder; loads R4 model JSON at import time | `FP_Type`, `FP_Quantity`, `FP_TimeBase`, `FP_Date`, `FP_Time`, `FP_DateTime`, `ResourceNode`, `TypeInfo`, `_load_json` |
+| `util.py` | Shared helpers: value unwrapping/coercion, singleton-Boolean evaluation, Quantity-shape parsing, collection utilities, user-invocation-table wrapping | `get_data`, `parse_value`, `is_number`, `is_empty`, `is_true`, `arraify`, `flatten`, `set_paths`, `process_user_invocation_table` |
 
-These four cooperate as the spine: `do_eval` dispatches AST nodes to evaluators;
-evaluators produce `ResourceNode`/`FP_*` values described by `nodes.py`; `util.py`
-normalizes values at every boundary; `errors.py` is the one error vocabulary both
-engines import. `nodes.py` loads `fhir4ds/fhirpath/models/r4/` JSON at import time.
+`__init__.py` imports `evaluators` and `invocation_registry` from the subpackages below and converts `RecursionError` to `FHIRPathEvaluationError` at the dispatcher level (engine/__init__.py:63-67). `nodes.py` is the substrate everything else builds on: its conversion tables (UCUM base reduction, calendar duration factors) are the semantic authority for quantity math.
 
-### `fhir4ds/fhirpath/engine/evaluators/`
+### `fhir4ds/fhirpath/engine/evaluators`
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/fhirpath/engine/evaluators/__init__.py` | One evaluator per ANTLR node type (literals, invocations, operators) plus the terminal dispatch dict; shared FHIRPath string unescaping; member-access closure resolving choice types and primitive extensions | `evaluators` (dict), `member_invocation`, `invocation_expression`, `create_reduce_member_invocation`, `_unescape_fhirpath_string`, `polarity_expression` |
+| `__init__.py` | One evaluator per ANTLR node type (literals, invocations, operators, member access), plus the terminal `evaluators` dispatch dict consumed by `do_eval`; also strict-mode member validation and the shared string-unescape helper | `evaluators` (dict), `do_eval` callers, `member_invocation`, `invocation_expression`, `number_literal`, `_unescape_fhirpath_string`, `create_reduce_member_invocation`, `polarity_expression` |
 
-Each function handles one node-type string and is looked up from the `evaluators`
-dispatch dict by the engine's `do_eval`; member access goes through the reduce
-factory that resolves choice-type arms from the model's declared arms.
+Evaluators are looked up by node-type string; the dispatch dict is defined at the end of the file. Choice-type resolution and primitive-extension "shadow" handling live in the member-access closure factory (`create_reduce_member_invocation`).
 
-### `fhir4ds/fhirpath/engine/invocations/`
-
-FHIRPath functions and operators, one module per spec section, registered by
-name (with arity tables) in `fhir4ds/fhirpath/engine/invocations/__init__.py`.
+### `fhir4ds/fhirpath/engine/invocations`
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/fhirpath/engine/invocations/aggregate.py` | `aggregate()` fold with sentinel-based scope save/restore | `aggregate_macro` |
-| `fhir4ds/fhirpath/engine/invocations/collections.py` | `sort()`, `comparable()`, `contains`/`in` membership operators | `sort_fn`, `comparable`, `contains`, `inn`, `DescendingSortMarker` |
-| `fhir4ds/fhirpath/engine/invocations/combining.py` | union (`|`, `union()`), `combine()`, `exclude()` | `union_op`, `combine_fn`, `exclude_fn` |
-| `fhir4ds/fhirpath/engine/invocations/constants.py` | Pinned UTC system clock and per-evaluation constants (today/now/timeOfDay) | `SystemTime`, `Constants` |
-| `fhir4ds/fhirpath/engine/invocations/datetime.py` | `lowBoundary()`/`highBoundary()`/`precision()` and memoized `now()`/`today()`/`timeOfDay()` | `lowBoundary`, `highBoundary`, `precision`, `now`, `today`, `timeOfDay` |
-| `fhir4ds/fhirpath/engine/invocations/equality.py` | §6.1 equality/§6.2 equivalence tri-state semantics, Quantity unit conversion, ordering comparisons | `equality`, `equivalence`, `typecheck`, `_compare`, `lt`, `gt`, `lte`, `gte`, `equal`, `unequal`, `equival`, `unequival` |
-| `fhir4ds/fhirpath/engine/invocations/existence.py` | §5.1 existence/quantifier functions, subsetOf/supersetOf, distinct, hasValue/getValue | `empty_fn`, `count_fn`, `exists_macro`, `all_macro`, `distinct_fn`, `subset_of`, `has_value_fn`, `get_value_fn` |
-| `fhir4ds/fhirpath/engine/invocations/filtering.py` | §5.2 where/select/repeat/repeatAll/ofType/extension plus subsetting helpers | `where_macro`, `select_macro`, `repeat_macro`, `repeat_all_macro`, `of_type_fn`, `extension`, `single_fn` |
-| `fhir4ds/fhirpath/engine/invocations/logic.py` | §6.5 three-valued or/and/xor/implies truth tables | `or_op`, `and_op`, `xor_op`, `implies_op`, `_singleton_boolean` |
-| `fhir4ds/fhirpath/engine/invocations/math.py` | §5.7 math functions and arithmetic with quantity-aware rounding | `ceiling`, `floor`, `rround`, `sqrt`, `power`, `exp`, `ln`, `log`, `truncate` |
-| `fhir4ds/fhirpath/engine/invocations/misc.py` | `iif`, `trace`, `defineVariable`, §5.5 scalar conversions, `convertsTo*` family, `conformsTo` | `iif_macro`, `trace_fn`, `define_variable`, `to_integer`, `to_string`, `to_date_time`, `to_quantity`, `create_converts_to_fn`, `conforms_to` |
-| `fhir4ds/fhirpath/engine/invocations/navigation.py` | §5.8 children/descendants/resolve and SQL-on-FHIR key helpers | `children`, `descendants`, `resolve`, `create_reduce_children`, `get_resource_key`, `get_reference_key` |
-| `fhir4ds/fhirpath/engine/invocations/strings.py` | §5.6 string functions plus regex-safety/PCRE-translation machinery | `matches`, `replace_matches`, `_compile_regex`, `_validate_regex`, `_translate_named_groups`, `index_of`, `substring`, `length` |
-| `fhir4ds/fhirpath/engine/invocations/subsetting.py` | §5.3.8 `intersect()` | `intersect_fn` |
-| `fhir4ds/fhirpath/engine/invocations/types.py` | §6.3 `type()`/`is()`/`as()` reflection and choice-primitive assertions | `type_fn`, `is_fn`, `as_fn`, `_is_any_type`, `_matches_unqualified_choice_primitive` |
+| `aggregate.py` | `aggregate()` fold with sentinel-based scope save/restore | `aggregate_macro` |
+| `collections.py` | `sort()`, `comparable()`, `contains`/`in` membership operators | `sort_fn`, `comparable`, `contains`, `inn`, `DescendingSortMarker` |
+| `combining.py` | `union`/`|`, `combine`, `exclude` | `union_op`, `combine_fn`, `exclude_fn` |
+| `constants.py` | Pinned UTC system clock and per-evaluation constants (today/now/timeOfDay) | `SystemTime`, `Constants` |
+| `datetime.py` | `lowBoundary`/`highBoundary`/`precision`, memoized `now()`/`today()`/`timeOfDay()` | `lowBoundary`, `highBoundary`, `precision`, `now`, `today`, `timeOfDay` |
+| `equality.py` | §6.1 equality (`=`) and equivalence (`~`), quantity unit conversion, ordering operators | `equality`, `equivalence`, `equal`, `unequal`, `equival`, `unequival`, `typecheck`, `_compare`, `lt`, `gt`, `lte`, `gte` |
+| `existence.py` | §5.1 existence/quantifier functions, `distinct`/`subsetOf`/`supersetOf`, FHIR `hasValue`/`getValue` | `exists_macro`, `all_macro`, `distinct_fn`, `subset_of_fn`, `superset_of_fn`, `has_value_fn`, `get_value_fn` |
+| `filtering.py` | §5.2 `where`/`select`/`repeat`/`repeatAll`/`ofType`/`extension` plus subsetting helpers | `where_macro`, `select_macro`, `repeat_macro`, `repeat_all_macro`, `of_type_fn`, `single_fn`, `first_fn` |
+| `logic.py` | §6.5 three-valued Boolean operators | `or_op`, `and_op`, `xor_op`, `implies_op` |
+| `math.py` | §5.7/§6.6 arithmetic and math functions, Quantity-aware, with native-parity float/Decimal regimes | `ceiling`, `floor`, `rround` (as `round`), `power`, `sqrt`, `exp`, `ln`, `log`, `truncate` |
+| `misc.py` | `iif`, `trace`, `defineVariable`, the §5.5 scalar conversion family (`toInteger`/`toString`/`toQuantity`/…), `conformsTo` | `iif_macro`, `trace_fn`, `define_variable`, `to_integer`, `to_string`, `to_quantity`, `to_date`, `create_converts_to_fn`, `conforms_to` |
+| `navigation.py` | §5.8 `children`/`descendants`/`resolve` and SQL-on-FHIR `getResourceKey`/`getReferenceKey` | `resolve`, `create_reduce_children`, `children`, `descendants`, `get_resource_key`, `get_reference_key` |
+| `strings.py` | §5.6 string manipulation plus the regex-safety/PCRE-translation machinery reused by the DuckDB layer | `matches`, `replace_matches`, `substring`, `join`, `split`, `encode`, `decode`, `_compile_regex`, `_translate_named_groups`, `_translate_pcre_ascii_classes` |
+| `subsetting.py` | §5.3.8 `intersect()` | `intersect_fn` |
+| `types.py` | §6.3 `type()`/`is()`/`as()` with choice-primitive special cases | `type_fn`, `is_fn`, `as_fn`, `_is_any_type`, `_matches_unqualified_choice_primitive` |
 
-Every module exposes plain functions registered by the invocation table; modules
-cross-call each other lazily (e.g. equality is imported inside combining,
-existence, filtering, navigation, subsetting) to avoid circular imports.
+All of these are registered by name and arity in `fhir4ds/fhirpath/engine/invocations/__init__.py` (the dispatch tables the notes reference throughout, e.g. invocations/__init__.py:111-164). The registry file itself has no notes in this set. Macros (`where`, `select`, `aggregate`, `iif`, `repeat`) receive evaluated-or-raw argument ASTs via `make_param` and mutate/restore the shared `ctx` (`$this`, `$index`, `vars`, `_chain_defined_vars`) in `finally` blocks.
 
-### `fhir4ds/fhirpath/duckdb/`
-
-The DuckDB integration layer: a second Python evaluator, vectorized UDFs,
-macros, and native-extension loading.
+### `fhir4ds/fhirpath/duckdb`
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/fhirpath/duckdb/extension.py` | Registers FHIRPath UDFs/macros, preferring a bundled C++ extension binary; staging cache and strict mode | `register_fhirpath`, `_try_load_bundled_cpp_extension`, `_is_cpp_extension_loaded`, `set_debug_logging` |
-| `fhir4ds/fhirpath/duckdb/evaluator.py` | `FHIRPathEvaluator`: literal prechecks, compilation, fhirpathpy-based evaluation with built-in let/variable fallback | `FHIRPathEvaluator`, `compile`, `evaluate`, `_has_out_of_range_integer_literal`, `_strip_comments_for_precheck` |
-| `fhir4ds/fhirpath/duckdb/udf.py` | Arrow/PyArrow UDF layer: validity prechecks, recursion budgets, choice-type rescues, row-resilient scalar/typed UDFs, repeat traversal | `fhirpath_scalar`, `fhirpath_is_valid_udf`, `_get_compiled_evaluator`, `_eval_with_recursion_budget`, `_resolve_choice_type_assertion_any`, `fhirpath_repeat_udf` |
-| `fhir4ds/fhirpath/duckdb/collection.py` | DuckDB-layer collection semantics: list-backed collection, empty sentinel, propagation helpers | `FHIRPathCollection`, `EmptyCollectionSentinel`, `EMPTY`, `wrap_as_collection` |
-| `fhir4ds/fhirpath/duckdb/context.py` | Evaluation context dataclass with scoped variable/environment lookup | `EvaluationContext`, `create_context` |
-| `fhir4ds/fhirpath/duckdb/errors.py` | Re-exports the engine error hierarchy for the DuckDB layer | `FHIRPathError`, `FHIRPathSyntaxError`, `FHIRPathEvaluationError` |
-| `fhir4ds/fhirpath/duckdb/fhir_model.py` | Builds the fhirpathpy model dict (choice types, path2Type, hierarchy) as a thread-safe singleton | `build_fhir_model`, `get_fhir_model` |
-| `fhir4ds/fhirpath/duckdb/operators.py` | DuckDB-layer operator helpers over `FHIRPathCollection` with registry dicts | `equals`, `equivalent`, `membership`, `contains`, `ALL_OPERATORS` |
-| `fhir4ds/fhirpath/duckdb/types.py` | FHIRPathType enum, Arrow↔FHIRPath type mapping, `Resource` wrapper | `FHIRPathType`, `TypeInfo`, `Resource`, `infer_fhirpath_type` |
-| `fhir4ds/fhirpath/duckdb/functions/conversion.py` | Pure-Python type-system helpers and scalar converters (separate surface from engine misc) | `is_type`, `as_type`, `to_string`, `to_integer`, `to_date_time`, `to_quantity` |
-| `fhir4ds/fhirpath/duckdb/functions/datetime.py` | Precision-tracking temporal value classes, literal parsers, duration arithmetic, comparisons | `FHIRDate`, `FHIRDateTime`, `FHIRTime`, `FHIRDuration`, `DateTimeLiteral`, `DateTimeArithmetic`, `DateTimeComparisons` |
-| `fhir4ds/fhirpath/duckdb/functions/existence.py` | Direct §5.1 existence helpers over collections | `empty`, `exists`, `all_true`, `any_true`, `count`, `distinct`, `EXISTENCE_FUNCTIONS` |
-| `fhir4ds/fhirpath/duckdb/functions/filter.py` | Direct §5.2/§5.3 filtering/projection/subsetting helpers | `where`, `select`, `repeat`, `repeat_all`, `first`, `tail`, `of_type` |
-| `fhir4ds/fhirpath/duckdb/functions/math.py` | Direct math helper surface plus `MATH_FUNCTIONS`/`MATH_OPERATORS` registries | `add`, `divide`, `div`, `mod`, `sum_fn`, `round_fn`, `MathFunctions`, `MATH_FUNCTIONS` |
-| `fhir4ds/fhirpath/duckdb/functions/string.py` | Direct §5.6 string helpers with ReDoS guards and registry | `matches`, `replace_matches`, `split`, `join`, `concatenate`, `STRING_FUNCTIONS` |
-| `fhir4ds/fhirpath/duckdb/functions/typecheck.py` | DuckDB-layer `is()`/`as()`/`type()` helpers over generated type metadata | `is_type`, `as_type`, `type_fn`, `resolve_polymorphic_field` |
-| `fhir4ds/fhirpath/duckdb/macros/conversion.py` | Tier-1 SQL macros for conversion functions (plain CASTs) | `register_conversion_macros` |
-| `fhir4ds/fhirpath/duckdb/macros/logical.py` | Tier-1/2 SQL macros for logical operators | `register_logical_macros` |
-| `fhir4ds/fhirpath/duckdb/macros/math.py` | Tier-1 SQL macros for math functions wrapping DuckDB builtins | `register_math_macros` |
-| `fhir4ds/fhirpath/duckdb/macros/string.py` | Tier-1 SQL macros for string functions (0-based→1-based conversion) | `register_string_macros` |
+| `extension.py` | Registers the FHIRPath SQL surface: loads the bundled C++ extension or falls back to Python UDFs + macros; extension-bundle staging | `register_fhirpath`, `_try_load_bundled_cpp_extension`, `_is_cpp_extension_loaded`, `_staged_load_path`, `set_debug_logging` |
+| `udf.py` | The 3573-line Python-fallback UDF layer: literal/arity prechecks, recursion budgets, JSON depth handling, choice-type rescue, scalar/typed UDFs, `fhirpath_is_valid`, SQL-on-FHIR `repeat` | `fhirpath_scalar`, `fhirpath_is_valid_udf`, `fhirpath_udf`, `fhirpath_number_udf`, `fhirpath_json_udf`, `fhirpath_repeat_udf`, `_get_compiled_evaluator`, `_eval_with_recursion_budget`, `_has_invalid_math_literal_operands`, `_resolve_choice_type_assertion_any`, `_is_valid_empty_result_error` |
+| `evaluator.py` | `FHIRPathEvaluator`: literal prechecks, compile/evaluate, fhirpathpy/in-repo parser routing, let-expression and `$var`/`%var` fallback evaluation | `FHIRPathEvaluator`, `compile`, `evaluate`, `_has_invalid_timezone_literal`, `_has_out_of_range_integer_literal`, `_strip_comments_for_precheck` |
+| `collection.py` | FHIRPath collection value type with empty-propagation sentinel for the direct-helper layer | `FHIRPathCollection`, `EMPTY`, `EmptyCollectionSentinel`, `wrap_as_collection` |
+| `context.py` | Evaluation context dataclass (resource/variable/environment/iteration state, parent scopes) | `EvaluationContext`, `create_context` |
+| `fhir_model.py` | Builds the FHIR model dict (choice types, path2Type, hierarchy) consumed by the fhirpathpy fallback path; thread-safe singleton | `build_fhir_model`, `get_fhir_model`, `reset_model_cache` |
+| `operators.py` | Direct-helper operator surface (boolean/comparison/collection ops) with registries | `equals`, `equivalent`, `membership`, `contains`, `union`, `ALL_OPERATORS` |
+| `types.py` | FHIRPath type enum, `TypeInfo` dataclass (unrelated to the engine's same-named class), `Resource` wrapper, PyArrow↔FHIRPath type mapping | `FHIRPathType`, `TypeInfo`, `Resource`, `infer_fhirpath_type`, `arrow_to_fhirpath_type` |
 
-The duckdb layer cooperates in two tiers: `extension.py` tries the native C++
-binary first and falls back to Python UDFs from `udf.py` (which drive
-`evaluator.py` and lazily call into the engine invocations) plus the macros/ SQL macros; the functions/ modules are a parallel direct-helper surface re-exported
-through `fhir4ds/fhirpath/duckdb/functions/__init__.py`, largely mirroring engine
-implementations (several notes could not find non-test production callers for them).
+`errors.py` here re-exports the engine exception hierarchy; it has no dedicated notes. `extension.py` is the entry point — `fhir4ds/core.py` wraps `register_fhirpath` as the public API.
 
-### `fhir4ds/fhirpath/models/r4/`
+### `fhir4ds/fhirpath/duckdb/functions`
 
-Data-only: `choiceTypePaths.json`, `type2Parent.json`, `fhir_type_hierarchy.json`,
-`fhir_path_to_type.json`, `valid_fhir_types.json`, `path2Type.json`,
-`pathsDefinedElsewhere.json` — loaded at import time by `nodes.py` and `fhir_model.py`.
+A "direct helper" surface: pure-Python per-domain helpers re-exported via `fhir4ds/fhirpath/duckdb/functions/__init__.py`. The notes repeatedly found **no non-test production callers** for these beyond the barrel re-export — see Open questions.
+
+| file | responsibility | key symbols |
+|---|---|---|
+| `conversion.py` | §5.5 scalar conversions and `is`/`as`/`ofType`/`type()` over Python values | `to_string`, `to_integer`, `to_decimal`, `to_date_time`, `to_date`, `to_time`, `to_boolean`, `to_quantity`, `is_type`, `as_type` |
+| `datetime.py` | Precision-tracking temporal value classes, `@`-literal parsing, duration arithmetic, component extraction and §6.1/§6.2 comparisons | `FHIRDate`, `FHIRDateTime`, `FHIRTime`, `FHIRDuration`, `DateTimeLiteral`, `DateTimeDuration`, `DateTimeArithmetic`, `DateTimeFunctions`, `DateTimeComparisons` |
+| `existence.py` | §5.1 existence/quantifier helpers with an `EXISTENCE_FUNCTIONS` registry | `empty`, `exists`, `all_true`, `any_true`, `count`, `distinct`, `EXISTENCE_FUNCTIONS` |
+| `filter.py` | §5.2/§5.3 filtering and subsetting over `FHIRPathCollection` | `where`, `select`, `repeat`, `repeat_all`, `first`, `tail`, `take`, `skip`, `FHIR_TYPE_MAP` |
+| `math.py` | Arithmetic operators and §5.7 math helpers as standalone functions with registries | `add`, `divide`, `div`, `mod`, `sum_fn`, `min_fn`, `power`, `round_fn`, `MATH_FUNCTIONS`, `MATH_OPERATORS` |
+| `string.py` | §5.6 string helpers with ReDoS guards and a `STRING_FUNCTIONS` registry | `length`, `substring`, `matches`, `replace_matches`, `split`, `join`, `concatenate`, `STRING_FUNCTIONS` |
+| `typecheck.py` | `is()`/`as()`/`type()` helpers over generated FHIR type metadata | `is_type`, `as_type`, `type_fn`, `get_fhir_type`, `resolve_polymorphic_field` |
+
+### `fhir4ds/fhirpath/duckdb/macros`
+
+| file | responsibility | key symbols |
+|---|---|---|
+| `logical.py` | DuckDB SQL macros for And/Or/Not/Coalesce/Xor/Implies (three-valued implies is a CASE) | `register_logical_macros` |
+| `math.py` | SQL macros for math functions wrapping `system.`-qualified built-ins | `register_math_macros` |
+| `string.py` | SQL macros for string functions, with 0-based→1-based index conversion | `register_string_macros` |
+| `conversion.py` | SQL macros for the conversion functions as plain CASTs | `register_conversion_macros` |
+
+Each module issues `CREATE MACRO IF NOT EXISTS` statements on the connection; registration is wired together by `fhir4ds/fhirpath/duckdb/macros/__init__.py` (no dedicated notes).
 
 ## How it fits together
 
-1. Registration: `register_fhirpath` (in `fhir4ds/fhirpath/duckdb/extension.py`) first tries to LOAD the bundled C++ extension for the running DuckDB version; if unavailable it registers Python UDFs from `fhir4ds/fhirpath/duckdb/udf.py` and SQL macros from `fhir4ds/fhirpath/duckdb/macros/`.
-2. Compile: a UDF call goes through the LRU-cached `_get_compiled_evaluator` (`fhir4ds/fhirpath/duckdb/udf.py:499`), which runs static literal/arity/regex prechecks then compiles via `FHIRPathEvaluator.compile` (`fhir4ds/fhirpath/duckdb/evaluator.py`).
-3. Parse: the evaluator prefers the in-repo parser package, whose `ASTPathListener` (`fhir4ds/fhirpath/parser/ASTPathListener.py`) builds a dict AST; a fhirpathpy fallback covers bare-variable forms.
-4. Evaluate: `do_eval` (`fhir4ds/fhirpath/engine/__init__.py`) dispatches each AST node via the `evaluators` dict (`fhir4ds/fhirpath/engine/evaluators/__init__.py`); functions dispatch through `doInvoke` to the invocation registry in `fhir4ds/fhirpath/engine/invocations/__init__.py`.
-5. Values: navigation and member access produce `ResourceNode`s (`fhir4ds/fhirpath/engine/nodes.py`); temporal/quantity literals are `FP_Date`/`FP_DateTime`/`FP_Time`/`FP_Quantity` with unit-aware equality and conversion.
-6. Semantics: operators and functions implement tri-state equality (`fhir4ds/fhirpath/engine/invocations/equality.py`), three-valued logic (`logic.py`), and empty-propagation throughout; scopes (`$this`, `$index`, `vars`) are saved/restored in `finally` blocks by the macros (`filtering.py`, `existence.py`, `aggregate.py`, `misc.py`).
-7. Result: UDF wrappers serialize results to JSON/text (`fhir4ds/fhirpath/duckdb/udf.py`), apply choice-type rescues only when the engine result is falsy, and swallow data-dependent errors unless `FHIRPATH_STRICT_MODE` is set (row resilience).
+1. **Registration.** A caller (usually `fhir4ds/core.py`) calls `register_fhirpath` on a DuckDB connection. `fhir4ds/fhirpath/duckdb/extension.py` probes for the already-loaded C++ extension (`fhirpath_predicate`), stages and `LOAD`s the bundled binary matching the running DuckDB version, or — on any benign failure — registers the Python fallback: scalar UDFs from `udf.py` plus the SQL macros from `fhir4ds/fhirpath/duckdb/macros`.
+2. **Query time.** SQL invokes `fhirpath(resource, expression)` → `fhirpath_scalar` (or a typed wrapper such as `fhirpath_number_udf`). Validity questions go through `fhirpath_is_valid_udf`, which runs ~15 static prechecks (literal ranges, arity, literal unions, regex literals, delimiters) before compiling and evaluating against a minimal Patient.
+3. **Prechecks and budgets.** `udf.py` masks strings/identifiers/comments before regex-based static analysis, sizes a Python recursion budget from JSON nesting depth plus expression nesting depth, and short-circuits row-resiliently on statically invalid literals. The math-literal-operand scan is memoized because the naive recursion is exponential.
+4. **Compile.** `FHIRPathEvaluator.compile` (in `evaluator.py`) runs its own literal prechecks (comments, timezone, week dates, INT32/INT64 ranges), normalizes `10'mg'`-style quantities, and compiles — preferring the in-repo parser, optionally falling back to fhirpathpy, or to a built-in dot-path evaluator for `let`/`$var` forms fhirpathpy cannot parse. The in-repo parser builds the AST with `ASTPathListener`.
+5. **Evaluate.** `engine.do_eval` dispatches AST nodes by type string through the `evaluators` dict; function and operator nodes go through `doInvoke`/`infix_invoke`, which resolve names against the invocation registry (user tables override it), enforce arity, and apply nullable-input/empty-propagation semantics.
+6. **Semantics.** Invocation modules implement the FHIRPath function surface on top of `nodes.py` value types: quantity math and unit conversion (`FP_Quantity`), tri-state equality/equivalence, temporal precision-aware comparison, choice-type member access, and scope-saving macros (`where`, `select`, `repeat`, `aggregate`, `iif`).
+7. **Back to SQL.** UDF wrappers serialize results to Arrow/string shapes (booleans as `true`/`false`, Decimals with forced `.0`, dicts as JSON), apply the choice-type "rescue" ladder when the engine returned falsy, and enforce **row resilience**: data-dependent errors become empty/NULL per row unless `FHIRPATH_STRICT_MODE=1`; `FHIRPathSyntaxError` and `NotImplementedError` propagate per documented policy.
 
 ## Dependencies
 
-**In (repo):** the package is consumed by the DuckDB extension registration path
-(`fhir4ds/fhirpath/duckdb/extension.py` is called from core registration code)
-and by conformance tooling (per notes, `register_fhirpath` is also called by
-conformance scripts). `fhir4ds/fhirpath/engine/errors.py` is deliberately placed
-so parser and duckdb layers can import errors without upward dependencies.
+**Into the package** (who consumes it): `fhir4ds/core.py` (wraps `register_fhirpath`), `fhir4ds/realism/piqi_autocoding.py` and `fhir4ds/realism/benchmark.py`, and conformance runner scripts such as `conformance/scripts/run_fhirpath.py` — per extension.py notes, callers of `register_fhirpath`. Within the package, `duckdb` depends on `engine` (lazy imports of `fhir4ds/fhirpath/engine/invocations/equality.py`, `fhir4ds/fhirpath/engine/invocations/strings.py` regex helpers, `fhir4ds/fhirpath/engine/invocations/filtering.py` `of_type_fn`, `fhir4ds/fhirpath/engine/__init__.py` `type_specifier`, `fhir4ds/fhirpath/engine/nodes.py` value types) to avoid circular imports.
 
-**Out (repo-internal):** engine modules import from `fhir4ds/fhirpath/engine/nodes.py`
-and `fhir4ds/fhirpath/engine/util.py`; duckdb modules lazily import engine
-invocations (equality, strings, filtering) to avoid circular imports;
-`fhir4ds/fhirpath/duckdb/fhir_model.py` reads generated data in
-`fhir4ds/fhirpath/duckdb/fhir_types_generated.py` and the models/r4 JSON.
-
-**External:** `antlr4` (parser runtime), `duckdb`, `pyarrow`, `orjson`, `dateutil`
-(`relativedelta`), optional `fhirpathpy` fallback.
+**Out of the package**: `antlr4` (parser runtime), `duckdb`, `pyarrow`/`pyarrow.compute` and `orjson` (udf.py), `python-dateutil` (`nodes.py`, duckdb datetime arithmetic), optional `fhirpathpy` (fallback evaluator), `pytz` (warned-for on DuckDB 2.x). The native engine it mirrors lives in `extensions/fhirpath/src/fhirpath/evaluator.cpp` (outside this package).
 
 ## Resources
 
-- Model JSON data under `fhir4ds/fhirpath/models/r4/` — read at **import time** by `fhir4ds/fhirpath/engine/nodes.py:24` and `fhir4ds/fhirpath/duckdb/fhir_model.py:38`.
-- Bundled extension binaries under `fhir4ds/fhirpath/duckdb/extensions/` — selected by DuckDB version (`fhir4ds/fhirpath/duckdb/extension.py:215`) and staged into a content-addressed temp cache (`fhir4ds/fhirpath/duckdb/extension.py:156`).
-- `choiceTypePaths.json` read via `nodes._load_json` by the evaluators module (FHIR4-120).
-- Environment variables: `FHIRPATH_STRICT_MODE` (read once at `fhir4ds/fhirpath/duckdb/udf.py:42`), `FHIR4DS_REQUIRE_CPP` (checked in four separate native-load failure paths in `fhir4ds/fhirpath/duckdb/extension.py`), `FHIRPATH_DEBUG`.
+- R4 model JSON under `fhir4ds/fhirpath/models/r4/` (`valid_fhir_types.json`, `type2Parent.json`, `fhir_type_hierarchy.json`, `fhir_path_to_type.json`, `choiceTypePaths.json`), loaded at import time by `nodes.py` and `fhir_model.py` — a missing file fails the import, not first use.
+- Bundled C++ extension binaries under `fhir4ds/fhirpath/duckdb/extensions/` (`fhirpath.duckdb<N>_extension`, selected by DuckDB version); staged copies under `<tempdir>/fhir4ds-ext-cache/`.
+- Environment variables: `FHIRPATH_DEBUG` (debug logging), `FHIRPATH_STRICT_MODE` (raise instead of row-resilient empty; read once at import in `udf.py`), `FHIR4DS_REQUIRE_CPP=1` (make native-load failures fatal).
+- Generated metadata module `fhir4ds/fhirpath/duckdb/fhir_types_generated.py` (`CHOICE_TYPES` etc., generated by scripts such as `scripts/build_fhirpath_choice_arms.py` per evaluator notes).
 
 ## Invariants and traps
 
-- Native↔fallback shape parity is a hard contract: `now()` strips microseconds and `timeOfDay()` forces ".000" to match the C++ output shape (`fhir4ds/fhirpath/engine/invocations/datetime.py:459`, `fhir4ds/fhirpath/engine/invocations/datetime.py:483`).
-- Tri-state equality: `None` means empty/indeterminate, never `False`; callers compare `is True` / `is None` (`fhir4ds/fhirpath/engine/invocations/equality.py:48`). Mixed calendar-vs-UCUM year/month equality is deliberately `None`, pinned by official R4 fixtures (`fhir4ds/fhirpath/engine/nodes.py:495`).
-- Bool must be checked before int everywhere (`isinstance(True, int)` is True): `fhir4ds/fhirpath/engine/__init__.py:14`, `fhir4ds/fhirpath/engine/util.py:71`, `fhir4ds/fhirpath/duckdb/types.py:205`, `fhir4ds/fhirpath/duckdb/functions/math.py:785`.
-- Integer literals are 32-bit per FHIRPath: out-of-range raises in the engine (`fhir4ds/fhirpath/engine/evaluators/__init__.py` number_literal, FP-18) and prechecks allow `-(2147483648)` only in unary-minus context (`fhir4ds/fhirpath/duckdb/evaluator.py:256`).
-- The regex ASCII rule: literal regexes must use `[0-9]` and `\Z` anchors — Python `$` matches before a trailing newline and `\d` is Unicode-aware, both diverging from native (`fhir4ds/fhirpath/engine/invocations/misc.py:16`).
-- Scope mutation discipline: `where`/`select`/`repeat`/`aggregate`/`all`/`trace` mutate the shared ctx and restore it in `finally` blocks; callers holding references into `ctx["vars"]` see a mutated view (`fhir4ds/fhirpath/engine/invocations/filtering.py:40`).
-- repeat/repeatAll infinite-loop guards raise FHIRPathError with messages that must match native exactly and must NOT be added to the UDF `_is_valid_empty_result_error` allowlist (`fhir4ds/fhirpath/engine/invocations/filtering.py:121`, `fhir4ds/fhirpath/duckdb/udf.py:2748`).
-- The math-literal-operand validity scan must stay memoized: unmemoized it is exponential and SIGSEGV'd the fallback `fhirpath_is_valid` UDF (`fhir4ds/fhirpath/duckdb/udf.py:1316`).
-- Recursion budgets: all UDF evaluation routes through `_eval_with_recursion_budget`; budgets above 20000 must run on a dedicated worker thread with sized stack, never raised in-place on CPython ≤3.10 (`fhir4ds/fhirpath/duckdb/udf.py:263`).
-- `conv_duration_to_spec` must be tried before `conv_unit_to` — reordering changes year/month conversion factors (spec table: 1 year = 365 d, 1 month = 30 d) (`fhir4ds/fhirpath/duckdb/functions/conversion.py:676`, `fhir4ds/fhirpath/engine/invocations/misc.py:518`).
-- `exp`/`ln`/`log`/`sqrt` return raw floats deliberately (shortest-round-trip text per FP-11); do not re-wrap in Decimal (`fhir4ds/fhirpath/engine/invocations/math.py:525`).
-- `round` normalizes negative zero to positive zero; `-0.0` must never leak (`fhir4ds/fhirpath/engine/invocations/math.py:647`).
-- `type2Parent.json` merge order is load-bearing: canonical R4 first, legacy generated hierarchy after — reversing it reintroduces the FP-15 bug (`fhir4ds/fhirpath/duckdb/fhir_model.py:131`, `fhir4ds/fhirpath/engine/nodes.py:2435`).
-- Choice arms resolve only from the model's *declared* arms; a name-prefix heuristic misfires on ordinary elements like birthDate (FHIR4-120, `fhir4ds/fhirpath/engine/evaluators/__init__.py:442`). Choice-type rescues in the UDF layer must return None (defer to engine) rather than clobber correct results (`fhir4ds/fhirpath/duckdb/udf.py:2074`).
-- Children projection mangles element names containing underscores anywhere (`fullPath.replace("_", "")`), not just primitive-extension prefixes (`fhir4ds/fhirpath/engine/invocations/navigation.py:147`).
-- `_iterative_canonical_json` must stay iterative — the recursive version it replaced caused RecursionError on ~500-deep resources (`fhir4ds/fhirpath/engine/invocations/navigation.py:264`).
-- `FHIRPathCollection` shares the caller's list by reference when constructed from a plain list; only `to_list` copies (`fhir4ds/fhirpath/duckdb/collection.py:77`).
-- Macro registration uses `CREATE MACRO IF NOT EXISTS`: editing a macro body does not take effect on a reused connection that already registered the old definition (`fhir4ds/fhirpath/duckdb/macros/conversion.py:21`).
-- SQL macros shadowing builtins must qualify with `system.` or they recurse infinitely (`fhir4ds/fhirpath/duckdb/macros/math.py:23`); FHIRPath 0-based indices need +1 conversion in SQL macros (`fhir4ds/fhirpath/duckdb/macros/string.py:53`).
-- `_function_exists` must fully drain DuckDB results (fetchall) or DuckDB 2.0 blocks `create_function` with ResourceInUse (`fhir4ds/fhirpath/duckdb/extension.py:310`).
-- `SystemTime` pins UTC deliberately to mirror native `gmtime_r`; do not "fix" to local time (`fhir4ds/fhirpath/engine/invocations/constants.py:16`).
-- `FHIRPathTypeError`'s constructor has expression as the *fourth* positional parameter, unlike the base class — passing expression second silently sets expected_type (`fhir4ds/fhirpath/engine/errors.py:78`).
-- The engine has three different "failure" shapes in one ordering function: raise / None / empty (`fhir4ds/fhirpath/engine/invocations/equality.py:780`).
+- **bool-before-int everywhere.** Python `bool` subclasses `int`; integer checks must reject bool first (engine/__init__.py:14, `nodes.py` equality guards, duckdb/types.py:205, duckdb/functions/math.py:785, udf.py:3154). Reordering silently misclassifies booleans.
+- **Tri-state equality.** `equality` returns True/False/None; None means empty/indeterminate, never False, and callers compare `is True`/`is None` (equality.py:48-59). Mixed calendar-vs-UCUM year/month quantity equality is pinned to None by official fixtures (nodes.py:495-496, equality.py:87-89) — do not make it a boolean.
+- **Shared-ctx mutation with finally-restore.** Macros (`where`/`select`/`repeat`/`aggregate`/`iif`/`trace`/`defineVariable`) mutate `ctx` (`$this`, `$index`, `vars`, `_chain_defined_vars`) and must restore in `finally`; `doInvoke`'s `AnyAtRoot` path leaks `ctx["$this"]` deliberately-differently from the `Expr` branch (engine/__init__.py:201-214, filtering.py:40, aggregate.py:17-31, misc.py:347-363).
+- **Recursion safety.** Deep JSON/expressions have repeatedly blown the Python stack: all UDF evaluation routes through `_eval_with_recursion_budget` (udf.py), `descendants` dedup uses an explicit-stack canonical JSON serializer that must stay iterative (navigation.py:264-279), and `do_eval` converts `RecursionError` to `FHIRPathEvaluationError` (engine/__init__.py:63-67).
+- **Memoization is load-bearing.** `_has_invalid_math_literal_operands` is exponential without its memo (~20 operators hung the validity UDF; ≥60 SIGSEGV'd) — udf.py:1316-1323; the pre-memoization provisional `False` is only safe because the recursion is acyclic.
+- **Native-parity pins (do not "fix").** `exp`/`ln`/`log`/`sqrt` return raw floats so `toString` uses shortest-round-trip text (math.py:525-533); `now()` strips microseconds and `timeOfDay()` forces `.000` (datetime.py:459-490); the system clock is pinned UTC like native `gmtime_r` (constants.py:16); literal regexes are ASCII `[0-9]` and `\Z`-anchored (misc.py:16-30, 455-465); `is()` empty-input behaviour must stay in lockstep with the C++ `fn_isType` (types.py:73-78); duration conversions route `conv_duration_to_spec` before UCUM tables (misc.py:518-537, conversion.py:676-679).
+- **Row-resilience error families.** `_is_valid_empty_result_error` classifies spec-valid-but-empty outcomes by message shape; repeat/repeatAll "infinite loop detected" messages must NOT be added to the allowlist (filtering.py:121-122, udf.py:2748-2753), concat-operator cardinality errors stay invalid, and §6.7 temporal unit violations stay invalid (udf.py:2821-2830).
+- **Quantity arithmetic may return `[]`.** `FP_Quantity` division by zero returns the empty collection rather than raising (nodes.py:734-735, 769-770) — callers cannot assume an `FP_Quantity` result type.
+- **Temporal constructors return None on invalid input** instead of raising; callers must None-check (nodes.py:1707-1729, 1812-1835, 1983-1999). `FP_TimeBase.plus` raises bare `ValueError` for bad units, which `udf.py` converts to `FHIRPathError` (nodes.py:1484-1489, udf.py:487-495).
+- **Empty-string vs empty-collection asymmetry.** `substring` returns `''` for length ≤ 0 but `[]` for out-of-range start (strings.py:220-229, duckdb/functions/string.py:232-242); `join` of an empty collection returns empty, not `''` (strings.py:341-345).
+- **Type-hierarchy merge order is load-bearing.** `type2Parent.json` must layer over the legacy hierarchy or `Account is Resource` regresses (fhir_model.py:131-135, nodes.py:2435-2442).
+- **`ASTPathListener.__getattribute__` intercepts every attribute access** and must fall through to `object.__getattribute__` for non-listener names; any change here is high-risk (ASTPathListener.py:41-55). New grammar rules needing `text` in the AST must be added to `has_node_type_text` (ASTPathListener.py:8-14).
+- **DuckDB extension loading.** `_function_exists` must fully drain results (`fetchall`) or DuckDB 2.x blocks later `create_function` (extension.py:264-276); existing `fhirpath*` function names force the Python-UDF path; staged bundles are digest-validated and published atomically (extension.py:102-145).
+- **Choice-type rescues defer to the engine.** Every rescue in `udf.py` returns None/[] ("guard-on-empty") rather than clobbering a correct engine result (udf.py:1951, 2074-2095); the rescue ladder only fires on falsy engine results — note that a falsy result like `0` is silently replaceable (udf.py:3118-3128).
+- **Three parallel implementations of many functions exist** — engine invocations, duckdb/functions direct helpers, and duckdb/macros SQL — with deliberately different strictness; the duckdb `to_quantity` returns a dict while the engine's returns an `FP_Quantity` (conversion.py:711-722 vs misc.py:469).
 
 ## Open questions
 
-- Which dispatcher (if any) consumes the DuckDB direct-helper registries at runtime — `ALL_OPERATORS` (`fhir4ds/fhirpath/duckdb/operators.py:641`), `MATH_FUNCTIONS`/`MATH_OPERATORS`, `STRING_FUNCTIONS`, `EXISTENCE_FUNCTIONS` — had no non-test callers found in the notes; these surfaces may be test/parity-only (raised across `fhir4ds/fhirpath/duckdb/operators.py`, `fhir4ds/fhirpath/duckdb/functions/math.py`, `fhir4ds/fhirpath/duckdb/functions/string.py`, `fhir4ds/fhirpath/duckdb/functions/existence.py` notes).
-- Whether the engine's `is_fn` empty-input `[]` was superseded by the FP-15 "missing is Integer → false" change described in the package AGENTS.md; the code as noted still returns `[]` (`fhir4ds/fhirpath/engine/invocations/types.py:78` note).
-- `escape()`/`unescape()`/`matchesFull()` are not in FHIRPath v2.0.0 §5.6; whether they are project extensions or target a future spec version is not established (`fhir4ds/fhirpath/engine/invocations/strings.py` note).
-- Why `combine_fn` compares `preserve_order` to `[]` rather than falsiness — possibly historical; no caller exercises that value (`fhir4ds/fhirpath/engine/invocations/combining.py:13` note).
-- Whether `Constants.reset`/`SystemTime.reset` is called between evaluations in production, or `eval_constants` is reused, is not established (`fhir4ds/fhirpath/engine/invocations/constants.py` note).
-- The relationship between `fhir4ds/fhirpath/duckdb/extension.py`'s `register_fhirpath` and the separate `duckdb_fhirpath_py` package's own implementation (duplicate vs re-export) could not be established (`fhir4ds/fhirpath/duckdb/extension.py` note).
-- `FHIRPathTypeError`, `FHIRPathNotFoundError`, `FHIRPathResourceError` have no non-test raiser found; reserved-for-future or dynamically raised is unknown (`fhir4ds/fhirpath/engine/errors.py` note).
-- Whether the C++ native extension mirrors the exact error classes/messages of `fhir4ds/fhirpath/engine/errors.py` was not established from the notes.
+- Several `fhir4ds/fhirpath/duckdb/functions` and `fhir4ds/fhirpath/duckdb/operators.py` helper surfaces have **no non-test production caller** beyond the barrel re-export in `fhir4ds/fhirpath/duckdb/functions/__init__.py` — whether they are a public API, a parity-test surface, or vestigial is unresolved (notes: filter.py#L1-500.md, math.py#L501-1000.md, string.py#L1-500.md, operators.py#L501-670.md, typecheck.py.md, existence.py#L1-500.md, datetime.py#L501-1000.md, collection.py.md).
+- The `is_fn` empty-input behaviour in `fhir4ds/fhirpath/engine/invocations/types.py` returns `[]`, while the package AGENTS.md FP-15 HISTORIAN entry records a change to return false for missing paths after type-specifier validation — possible divergence to check (notes: types.engine_invocations.py.md).
+- `combine_fn` compares its `preserve_order` parameter against `[]` (an empty list) — dead/odd logic; whether the dispatcher can ever pass `[]` was not established (notes: combining.py.md).
+- Whether `escape`/`unescape`/`matchesFull` belong to a FHIRPath spec version or are project extensions is unknown (notes: strings.py#L1-500.md).
+- Who consumes the finished AST dict from `ASTPathListener` downstream, and the full semantics of the `nullable_input` vs `nullable` invocation keys, live in files without notes (notes: ASTPathListener.py.md, __init__.py.md).
+- The lifecycle of `Constants.reset`/`SystemTime.reset` between evaluations (no non-test caller found) is not established (notes: constants.py.md).
+- `resolve()` has no arity entry in the invocation table, unlike its siblings — intentional or not is unknown (notes: navigation.py.md).
+- Several files referenced everywhere were **not documented** by any notes file in this set: `fhir4ds/fhirpath/__init__.py` (the package entry point that `util.py` and `constants.py` notes reference), `fhir4ds/fhirpath/engine/invocations/__init__.py` (the invocation/operator registry), `fhir4ds/fhirpath/duckdb/__init__.py`, `fhir4ds/fhirpath/duckdb/errors.py`, `fhir4ds/fhirpath/duckdb/functions/__init__.py`, `fhir4ds/fhirpath/duckdb/macros/__init__.py`, and `fhir4ds/fhirpath/duckdb/fhir_types_generated.py`. Their contents are known only from references in other notes.
+- Partially covered files (tail slices had no notes): `fhir4ds/fhirpath/duckdb/extension.py` (lines 501-510), `fhir4ds/fhirpath/duckdb/functions/filter.py` (lines 501-636, including `of_type`/`infer_fhir_type`), `fhir4ds/fhirpath/duckdb/functions/typecheck.py` is complete but `conversion.py`'s `to_date` signature start (line ~494-501) was skipped, and `fhir4ds/fhirpath/engine/evaluators/__init__.py`'s reduce-factory head (lines ~440-500) was not read (notes: extension.py#L1-500.md, filter.py#L1-500.md, conversion.py#L1-500.md, __init__.py#L1-500.md).
 

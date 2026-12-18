@@ -1,43 +1,73 @@
 # scripts — working notes
 
-Working rules for anyone editing `scripts/`. Architecture overview: [docs/architecture/scripts.md](../docs/architecture/scripts.md).
+Standalone run-as-script tooling; nothing here is library code. See
+[docs/architecture/scripts.md](../docs/architecture/scripts.md) for the full picture.
 
 ## Where things live
 
-- Top level `scripts/*.py` — one CLI tool per file, each with a `main()` and `if __name__ == "__main__"`; no cross-imports between them.
-- `scripts/hapi/` — HAPI/DQM materialization tooling (`load_2025_measure.py`, `smoke_2025_materialization.py`, `export_materialization_results.py`).
-- `scripts/mongo/` — Mongo source smoke test; `scripts/nocore/` — `sitecustomize.py` core-dump suppression used by `scripts/capped.sh`.
-- Outputs land outside the package: generated module `fhir4ds/fhirpath/duckdb/fhir_types_generated.py`, golden fixtures under the matching/dedup test trees, workspaces under `examples/`, bundles per the JSON manifests (`fhir4ds/extension_bundles.json`, `fhir4ds/wasm_extension_bundles.json`).
+- Golden-corpus generators (repo root): `scripts/gen_matching_golden.py` (AMUX-134 matching),
+  `scripts/gen_dedup_golden.py` (AMUX-142 dedup), `scripts/gen_example_workspaces.py`
+  (cleanroom example workspaces), plus the one-shot fixture fixer `scripts/fix_upstream_data.py`.
+- Name-embedding pipeline (FHIR4-20): `scripts/train_name_embedding.py` →
+  `scripts/calibrate_name_embedding.py` → `scripts/bench_name_embedding.py`.
+- Build/verify gates: `scripts/build_extension_bundles.py` (native), `scripts/build_wasm_extensions.py`
+  (WASM), `scripts/build_fhir_types.py` and `scripts/build_fhirpath_choice_arms.py` (generated tables),
+  `scripts/serve_cleanroom_wasm.py` (local WASM dev server).
+- `scripts/hapi/` — HAPI materialization smoke and export tools;
+  `scripts/mongo/` — Mongo source smoke; `scripts/nocore/` — core-dump suppression used by
+  `scripts/capped.sh`.
 
 ## Rules to keep
 
-- Determinism first: never change a seed, hyperparameter, sort order, or export timestamp format without expecting artifact/corpus bytes to change (`scripts/train_name_embedding.py:29-32`, `scripts/gen_dedup_golden.py:781-782`). NPZ export must go through `_savez_deterministic` (`scripts/train_name_embedding.py:490-493`).
-- Keep generator self-checks strict and ordered: selfcheck runs BEFORE the output write and aborts on any false merge/miss; never loosen this, and treat `--no-selfcheck` output as unverified (`scripts/gen_dedup_golden.py:737-777`).
-- Generator discipline: adjust the generator, never the engine, when a scenario is indistinguishable (`scripts/gen_dedup_golden.py:35-38`).
-- Treat the manifests as the single source of truth for extension slots and WASM bundles; verify (`--verify`, the default) after any build (`scripts/build_extension_bundles.py:21-23`, `scripts/build_wasm_extensions.py:4-8`).
-- Regenerate after editing generator inputs: runtime consumers import the generated module, not this script — editing `scripts/build_fhir_types.py` constants has no effect until re-run (`fhir4ds/fhirpath/duckdb/fhir_model.py:20`). Run `scripts/build_fhirpath_choice_arms.py --check` to detect native-table drift.
-- Ask before widening RNG choice lists in corpus generators: minute offsets are bounded to stay inside/outside merge windows; widening them pushes cases across boundaries (`scripts/gen_dedup_golden.py:269` and `scripts/gen_dedup_golden.py:285`).
+- Generators are deterministic and self-verifying: fixed seeds, and labeled duplicates must be
+  catchable / negatives must not be; when a scenario is indistinguishable, adjust the generator,
+  never the engine (`scripts/gen_matching_golden.py:14-20`, `scripts/gen_dedup_golden.py:35-38`).
+  Self-check runs before any output file is written; `--no-selfcheck` is for special cases only.
+- Never hand-edit generated artifacts: the FHIR type tables and the native choice-arm blob come from
+  `build_fhir_types.py` and `build_fhirpath_choice_arms.py` (use its `--check` in CI-style workflows).
+- Extension bundles must be verified against their manifests
+  (`build_extension_bundles.py --verify`, `build_wasm_extensions.py --verify`) before release.
+- Determinism in the embedding pipeline is contractual (artifact bytes): fixed seed, one torch
+  thread, deterministic algorithms, `_savez_deterministic` for exports
+  (`scripts/train_name_embedding.py:29-32`).
+- Keep the dirty-tree refusal in `build_extension_bundles.py` BEFORE its `try` block — moving it
+  inside let `finally` destroy uncommitted work once (`scripts/build_extension_bundles.py:180-189`).
+- Never install `scripts/nocore/sitecustomize.py` on a global path; it changes core-dump behavior
+  machine-wide (`scripts/nocore/sitecustomize.py:5-6`).
+- Run repo-rooted scripts from the repo root: several use relative paths or `sys.path` bootstrap
+  (`scripts/fix_upstream_data.py:5`).
 
 ## Traps
 
-- Silent no-ops: `put_resource` drops resources missing `resourceType`/`id`; `_copy_valuesets` skips unmatched value-set URLs; `fix_upstream_data.py` uses a RELATIVE `BASE_DIR` (run from repo root or it silently does nothing) and has no dry-run (`scripts/hapi/smoke_2025_materialization.py:305-309`, `scripts/gen_example_workspaces.py:88-89`, `scripts/fix_upstream_data.py:5`).
-- Path depth assumptions: HAPI scripts walk `config.test_dir.parents[3]`; `build_fhirpath_choice_arms.py` hardcodes repo-relative model/source paths — layout changes break them silently (`scripts/hapi/smoke_2025_materialization.py:703-721`, `scripts/build_fhirpath_choice_arms.py:27-29`).
-- Builds mutate git state: extension/WASM builds checkout sources and the duckdb submodule and restore them in `finally`; keep the dirty-tree refusal before the `try`, and install before cache restore (`scripts/build_extension_bundles.py:177-186`, `scripts/build_wasm_extensions.py:162-196`).
-- WASM builds: do not "upgrade" emsdk — a newer SDK silently produced a wasm missing `fhirpath_*` (`scripts/build_wasm_extensions.py:81-91`).
-- Regex patching: `calibrate_name_embedding.py --apply` rewrites `BAND_EDGES`/`BAND_U_VALUES` by regex with no match check — changed declaration shape silently does nothing (`scripts/calibrate_name_embedding.py:258-266`).
-- Deliberate private imports from the matching and DQM packages (`_FAMILY_POOL`, `_NICKNAME_GROUPS`, `_discover_measures`) are fragile against internal refactors (`scripts/bench_name_embedding.py:57`, `scripts/hapi/smoke_2025_materialization.py:32`).
-- Never install `scripts/nocore/sitecustomize.py` globally; `-S` interpreters skip it, and only glibc is supported (`scripts/nocore/sitecustomize.py:5-6`, `scripts/nocore/sitecustomize.py:27-28`, `scripts/nocore/sitecustomize.py:50-53`).
-- Importing most scripts mutates `sys.path` at import time (`scripts/gen_dedup_golden.py:59`).
+- `calibrate_name_embedding.py --apply` rewrites `fhir4ds/matching/rules.py` and the NPZ artifact in
+  place via shape-sensitive regexes; a changed literal shape silently fails to patch
+  (`scripts/calibrate_name_embedding.py:258-266`).
+- WASM builds: emsdk choice is not newest-wins — a newer SDK silently dropped exported symbols
+  (`scripts/build_wasm_extensions.py:81-91`); `--build` rewrites the manifest and mutates the
+  duckdb submodule.
+- `bench_name_embedding.py --skip-onc` breaks the verdict path (`KeyError` in `decide`),
+  and its documented `--quick` flag does not exist (`scripts/bench_name_embedding.py:24`, `scripts/bench_name_embedding.py:281`).
+- `fix_upstream_data.py` has no CLI or dry-run and applies every fix unconditionally; count fixes
+  fire only on an exact old-count match and the CMS157 fix blanket-replaces 2026→2025
+  (`scripts/fix_upstream_data.py:64`, `scripts/fix_upstream_data.py:117-121`, `scripts/fix_upstream_data.py:134-140`).
+- `put_resource` in `scripts/hapi/` silently skips resources missing `resourceType`/`id`; artifact
+  paths assume a fixed `tests/` directory depth and break silently otherwise
+  (`scripts/hapi/smoke_2025_materialization.py:305-309`, `scripts/hapi/smoke_2025_materialization.py:347`).
+- Dedup corpus semantics encode engine conventions: naive datetime = fold=0, survivorship ranks in
+  expected survivors, hard negatives sit on exact merge-window edges — widening offset choice lists
+  can push cases across windows (`scripts/gen_dedup_golden.py:95`, `scripts/gen_dedup_golden.py:269`,
+  `scripts/gen_dedup_golden.py:285`, `scripts/gen_dedup_golden.py:537-538`).
+- Example workspaces: CQL valueset declarations are the authoritative superset; `_copy_valuesets`
+  skips unmatched refs silently; non-Patient ids get sha1-tag prefixes; nested Bundle entries win on
+  duplicate ids (`scripts/gen_example_workspaces.py:46-54`, `scripts/gen_example_workspaces.py:88-89`,
+  `scripts/gen_example_workspaces.py:97-136`, `scripts/gen_example_workspaces.py:166-186`).
 
 ## Tests
 
-Run the package test suites (do not treat scripts as a package with its own suite):
-
-```
-python3 -m pytest fhir4ds/matching/tests -q
-python3 -m pytest fhir4ds/dedup/tests -q
-python3 -m pytest fhir4ds/operations/tests/wasm_parity -q
-```
-
-Generators verify themselves via `selfcheck`; extension bundles verify via `scripts/build_extension_bundles.py --verify` and `scripts/build_wasm_extensions.py --verify`; native drift via `scripts/build_fhirpath_choice_arms.py --check`.
+This package has no tests directory of its own under `scripts/` (verified against the repo). Coverage lives in the
+packages the scripts feed, e.g. `fhir4ds/sqlquery/tests/test_example_workspace_zips.py` (imports
+`scripts/gen_example_workspaces.py`) and `fhir4ds/operations/tests/wasm_parity/`. Run those suites
+with `python3 -m pytest fhir4ds/sqlquery/tests -q` and
+`python3 -m pytest fhir4ds/operations/tests -q`; the scripts themselves are exercised by running
+them directly with their `--verify`/`--dry-run` modes where available.
 
