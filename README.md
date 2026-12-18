@@ -134,7 +134,7 @@ The unified engine is rigorously tested against official specifications.
 | `fhir4ds.sqlquery` | ✅ Passing | SQL-on-FHIR Analytics Layer Library profile validation (no official corpus) |
 | `fhir4ds.dqm` | ✅ Passing | 47/47 measures, 11,762 cells DQM QI-Core 2025; 74/74 measures, 22,145 cells DQM US-Core 2025 (100%) |
 
-These are the v0.0.30 gate results: 3,616 of 3,616 across the suites, counting
+These are the v0.0.31 gate results: 3,616 of 3,616 across the suites, counting
 each DQM measure as one entry (its cell counts are in the table). The CQL row
 moved from 2039/2043 to 2226/2226 because the official corpus was refreshed to
 2,230 cells and its four fixtures that predate CQL 2.0 are now tracked in an
