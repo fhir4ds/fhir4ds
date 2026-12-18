@@ -344,8 +344,17 @@ def _emit(state: _State, text: str) -> None:
     config = _CONFIG
     manager = config.pluginmanager.getplugin("capturemanager") if config is not None else None
     if manager is not None:
+        # FHIR4-156: suspend() / resume(), NOT suspend_global_capture(). The test
+        # being watched may hold an active fixture capture (``capsys``). pytest's
+        # capture manager says so itself: "Need to undo local capsys-et-al if it
+        # exists before disabling global capture" - that is what the pair below
+        # does. Lifting only the global capture with in_=True swapped the test's
+        # ``sys.stdout`` for another object and never put it back, so everything
+        # a test printed AFTER the banner was lost to its own capsys.readouterr().
+        # Any test running past --stall-warn lost its tail: a 4-minute digest test
+        # saw 3 of its 5 attempts and failed on the count.
         try:
-            manager.suspend_global_capture(in_=True)
+            manager.suspend()
         except Exception:  # noqa: BLE001 - printing must never raise into the watchdog
             manager = None
         else:
@@ -357,7 +366,7 @@ def _emit(state: _State, text: str) -> None:
                     pass
             finally:
                 try:
-                    manager.resume_global_capture()
+                    manager.resume()
                 except Exception:  # noqa: BLE001 - the run is being abandoned
                     pass
             return
