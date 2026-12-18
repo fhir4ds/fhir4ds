@@ -236,12 +236,21 @@ def extract_codes_from_valueset_resource(valueset: dict[str, Any]) -> list[dict[
     seen: set[tuple[Any, Any]] = set()
 
     # FHIR JSON parsing treats null members as absent (FHIR R4 json.html);
-    # "expansion": null must not crash extraction.
-    expansion_contains = (valueset.get("expansion") or {}).get("contains") or []
-    if not isinstance(expansion_contains, list):
-        raise TypeError("ValueSet.expansion.contains must be a list")
-    if expansion_contains:
-        _collect_expansion_codes(expansion_contains, codes, seen, strict=True)
+    # "expansion": null falls through to compose, whereas a present expansion
+    # object (even with contains: [] or omitted) is authoritative per FHIR R4
+    # and MUST NOT fall through to compose (QA-D12-001). Non-dict truthy
+    # expansion values raise TypeError instead of leaking AttributeError (QA-D12-002).
+    expansion = valueset.get("expansion")
+    if expansion is not None:
+        if not isinstance(expansion, dict):
+            raise TypeError("ValueSet.expansion must be an object")
+        expansion_contains = expansion.get("contains")
+        if expansion_contains is None:
+            expansion_contains = []
+        if not isinstance(expansion_contains, list):
+            raise TypeError("ValueSet.expansion.contains must be a list")
+        if expansion_contains:
+            _collect_expansion_codes(expansion_contains, codes, seen, strict=True)
         return codes
 
     compose = valueset.get("compose") or {}

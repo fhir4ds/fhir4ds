@@ -29,12 +29,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # duckdb pinned to a single ABI so the bundled C++ extension load is
-# deterministic. v0.0.26 defaults py3.11 to duckdb 2.0.x (capped <2.0.1);
-# the image is python:3.11-slim, so pin 2.0.0 (the .duckdb2_extension bundle ships
-# in the wheel and loads automatically).
-ARG DUCKDB_VERSION=2.0.0
+# deterministic. The wheel ships 1.5.5 / 1.5.6 / 2.0.0 / 2.0.1 slots; this
+# image is python:3.11-slim, so pin the newest 2.0.x slot the wheel bundles
+# (.duckdb201_extension). Do not move past a bundled slot: DuckDB matches the
+# extension's build stamp exactly and a newer client silently falls back to
+# the much slower Python UDFs.
+ARG DUCKDB_VERSION=2.0.1
 RUN python -m pip install --no-cache-dir \
-        "fhir4ds-v2[serve,hf]==0.0.29" \
+        "fhir4ds-v2[serve,hf]==0.0.30" \
         "duckdb==${DUCKDB_VERSION}"
 # Hugging Face runs the container as UID 1000; create it before any COPY so
 # the application files are owned by the runtime user.

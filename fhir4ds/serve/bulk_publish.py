@@ -87,13 +87,21 @@ FEED_MAX_AGE_SECONDS = 60
 #: type and can never steer the route at a file.
 RESOURCE_TYPE_PATTERN = re.compile(r"^[A-Z][A-Za-z0-9]+$")
 
-#: ``resourceType`` values of every published part, tombstones excluded.
+#: ``resourceType`` values of every published part whose latest ``_seq`` per
+#: ``(resourceType, id)`` is live (tombstones excluded).
 TYPES_QUERY = """
 SELECT DISTINCT resourceType
-FROM read_parquet(?)
-WHERE resource IS NOT NULL
-  AND coalesce(_deleted, false) = false
-  AND resourceType IS NOT NULL
+FROM (
+    SELECT resourceType,
+           resource,
+           row_number() OVER (PARTITION BY resourceType, id ORDER BY _seq DESC) AS _rn,
+           coalesce(_deleted, false) AS _del
+    FROM read_parquet(?)
+    WHERE resourceType IS NOT NULL
+) AS latest
+WHERE _rn = 1
+  AND NOT _del
+  AND resource IS NOT NULL
 ORDER BY resourceType
 """
 
@@ -112,28 +120,32 @@ FROM (
            coalesce(_deleted, false) AS _del
     FROM read_parquet(?)
     WHERE resourceType = ?
-      AND resource IS NOT NULL
 ) AS latest
-WHERE _rn = 1 AND NOT _del
+WHERE _rn = 1
+  AND NOT _del
+  AND resource IS NOT NULL
 ORDER BY _seq
 """
 
-#: Does this type have published rows, and can every part be read?
+#: Does this type have live published rows, and can every part be read?
 #:
 #: ``LIMIT 0`` short-circuits the plan — DuckDB answers without opening a single
 #: file — so it cannot tell readable parts from damaged ones. This aggregate
-#: does: it reads every part's footer *and* the ``resource`` column's validity,
-#: so a truncated, corrupt or schema-mismatched part raises here, before the
-#: response starts. It also answers "is this type published at all", which is the
-#: ``404`` question, so one scan serves both. Measured on 40 000 rows in four
-#: parts: ~4 ms, against ~11 ms for the same count through the stream's window
-#: function and ~31 ms for the full stream (2026-12-07).
+#: opens every part and resolves latest ``_seq`` per id (matching ``STREAM_QUERY``)
+#: before filtering tombstones, so deleting every resource of a type makes the
+#: count drop to 0 and the route answer ``404`` instead of an empty ``200``.
 TYPE_COUNT_QUERY = """
 SELECT count(*)
-FROM read_parquet(?)
-WHERE resourceType = ?
+FROM (
+    SELECT resource,
+           row_number() OVER (PARTITION BY id ORDER BY _seq DESC) AS _rn,
+           coalesce(_deleted, false) AS _del
+    FROM read_parquet(?)
+    WHERE resourceType = ?
+) AS latest
+WHERE _rn = 1
+  AND NOT _del
   AND resource IS NOT NULL
-  AND coalesce(_deleted, false) = false
 """
 
 #: What a client is told when the published parts cannot be read. The detail
@@ -296,13 +308,12 @@ def published_resource_types(root: Path | str) -> list[str]:
                 len(parts),
                 exc,
             )
-        types: set[str] = set()
+        readable_parts: list[str] = []
         failures = 0
         for part in parts:
             try:
-                types.update(
-                    str(row[0]) for row in connection.execute(TYPES_QUERY, [[part]]).fetchall()
-                )
+                connection.execute(TYPES_QUERY, [[part]]).fetchall()
+                readable_parts.append(part)
             except Exception as exc:  # noqa: BLE001 - skip this part, keep the rest
                 failures += 1
                 logger.warning("skipping published part %s: %s", part, exc)
@@ -313,7 +324,8 @@ def published_resource_types(root: Path | str) -> list[str]:
                 len(parts),
             )
             raise unprocessable(UNREADABLE_PARTS_DIAGNOSTIC) from None
-        return _servable_types(types)
+        rows = connection.execute(TYPES_QUERY, [readable_parts]).fetchall()
+        return _servable_types(row[0] for row in rows)
     finally:
         connection.close()
 

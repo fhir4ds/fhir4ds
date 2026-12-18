@@ -6,12 +6,7 @@ import { join } from "node:path";
 import { REPO_DIR } from "../../../shared/e2eRepo";
 
 const PORT = 19041;
-<<<<<<< HEAD
 const WORKTREE = REPO_DIR;
-const WORKTREE = REPO_DIR;
-=======
-const WORKTREE = REPO_DIR;
->>>>>>> maint/spec-comp-20261012
 
 let server: ChildProcess | null = null;
 let dir: string | null = null;

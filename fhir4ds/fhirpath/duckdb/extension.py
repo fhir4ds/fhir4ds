@@ -8,11 +8,17 @@ with a DuckDB connection.
 from __future__ import annotations
 
 import logging
-import orjson
 import os
 from typing import TYPE_CHECKING
 
-import duckdb
+import orjson
+
+from fhir4ds import native_slots
+
+try:
+    import duckdb
+except ImportError:  # pragma: no cover - Pyodide / duckdb-free translation env
+    duckdb = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
     pass
@@ -57,39 +63,14 @@ def is_debug_logging() -> bool:
 
 
 def _bundled_extension_filename() -> str | None:
-    """D2 dual-support: pick the bundled binary for the RUNNING DuckDB.
+    """The bundled binary for the RUNNING DuckDB, or None when none matches.
 
-    Extensions are ABI-locked to the DuckDB ``major.minor`` they were
-    built against (a 1.5 binary will not load in 2.0 and vice versa), so
-    the wheel ships one binary per supported line and this selector maps
-    the running version to the right file. Any UNSUPPORTED line (1.4,
-    1.6, 2.1, dev builds of unreleased lines) returns None → the caller
-    falls back to Python UDFs rather than attempting an ABI-mismatched
-    LOAD (FEATURE_DUCKDB2_DUAL_SUPPORT §3.2).
-
-    The 1.5 line is ABI-locked at PATCH level as of 1.5.6 (the v1.5.5
-    binary refuses to load in a 1.5.6 client), so the wheel bundles both:
-    ``.duckdb_extension`` (v1.5.5 ABI) and ``.duckdb156_extension``
-    (v1.5.6 ABI). Unsupported 1.5.x patches (1.5.0-1.5.4, 1.5.7+) keep
-    the legacy v1.5.5 selection and fall back on load failure.
+    DuckDB rejects an extension built for any other release, so the wheel
+    carries one binary per supported DuckDB version and this returns its
+    filename only on an exact match (``fhir4ds.native_slots.SUPPORTED_SLOTS``).
     """
-    import re
-
-    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", duckdb.__version__ or "")
-    if not m:
-        return None
-    key = (int(m.group(1)), int(m.group(2)))
-    patch = int(m.group(3)) if m.group(3) else None
-    if key == (1, 5) and patch == 6:
-        return "fhirpath.duckdb156_extension"
-    # The 2.0 line is patch-locked the same way: a v2.0.0 binary is
-    # refused by a 2.0.1 client.
-    if key == (2, 0) and patch == 1:
-        return "fhirpath.duckdb201_extension"
-    return {
-        (1, 5): "fhirpath.duckdb_extension",
-        (2, 0): "fhirpath.duckdb2_extension",
-    }.get(key)
+    suffix = native_slots.suffix_for(duckdb.__version__ or "")
+    return None if suffix is None else "fhirpath" + suffix
 
 
 def _file_digest(path: "Path") -> str:
@@ -121,7 +102,7 @@ _STAGED_DIGEST_CACHE: dict = {}
 def _staged_load_path(ext_path: "Path") -> "Path":
     """DuckDB 2.x enforces the `.duckdb_extension` suffix at LOAD.
 
-    The wheel bundles the 2.0 binary as `<name>.duckdb2_extension`
+    Version-suffixed bundles (e.g. `<name>.duckdb201_extension`)
     (distinct suffix so a 1.5-only environment can never LOAD the 2.0
     binary by accident, per D2). DuckDB rejects loading files with any
     other suffix, so stage the bundle into a content-addressed cache
@@ -182,41 +163,25 @@ def _try_load_bundled_cpp_extension(con: "duckdb.DuckDBPyConnection") -> bool:
 
     Returns True if the C++ extension was loaded, False otherwise.
     """
-    # D2 dual-support: select the binary for the RUNNING DuckDB line
-    # (extensions are ABI-locked to major.minor). Unsupported lines and
-    # missing bundles fall back to Python UDFs; a strict mode (env
-    # FHIR4DS_REQUIRE_CPP=1) turns the missing-bundle case into a loud
-    # error for wheel installs that need the native engine.
+    # Select the binary for the RUNNING DuckDB version. A version with no
+    # bundled binary is an explicit error unless FHIR4DS_ALLOW_PYTHON_FALLBACK
+    # is set (fhir4ds.native_slots); a missing bundle file falls back to the
+    # Python UDFs, and FHIR4DS_REQUIRE_CPP=1 makes that fatal too.
     from pathlib import Path
 
     _duckdb_version = duckdb.__version__
     filename = _bundled_extension_filename()
     if filename is None:
-        msg = (
-            "fhir4ds C++ extension unavailable for DuckDB %s: this build "
-            "bundles binaries for the 1.5.x and 2.0.x lines only, so the "
-            "Python UDF fallback will be used. Install a fhir4ds build "
-            "matching your DuckDB line (extras: fhir4ds-v2[duckdb1] for "
-            "1.5.x, fhir4ds-v2[duckdb2] for 2.0.x on Python >= 3.11) or run "
-            "a supported DuckDB version."
-        ) % _duckdb_version
-        # Strict mode covers BOTH failure shapes (unsupported DuckDB line and
-        # missing/mismatched bundle file); see the CQL twin.
-        if os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
-            raise RuntimeError(msg)
-        _logger.info("duckdb_fhirpath_py: %s", msg)
-        return False
+        return native_slots.resolve_no_matching_slot(_logger, _duckdb_version, "duckdb_fhirpath_py")
 
     ext_path = Path(__file__).parent / "extensions" / filename
     if not ext_path.exists():
         msg = (
-            "fhir4ds C++ extension bundle mismatch: SUPPORTED RANGE "
-            "DuckDB 1.5.x / 2.0.x, DETECTED DuckDB %s — this install does "
+            "fhir4ds C++ extension bundle mismatch: SUPPORTED DUCKDB "
+            f"{native_slots.required_versions_text()}, DETECTED DuckDB %s — this install does "
             "not bundle the %s binary for the detected version. The Python "
             "UDF fallback will be used. To get the native engine, install "
-            "a fhir4ds build matching your DuckDB version (extras: "
-            "fhir4ds-v2[duckdb1] for the 1.5.x line, fhir4ds-v2[duckdb2] "
-            "for the 2.0.x line on Python >= 3.11), or set "
+            "a fhir4ds build matching your DuckDB version, or set "
             "FHIR4DS_REQUIRE_CPP=1 to make this mismatch fatal."
         ) % (_duckdb_version, filename)
         if os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
@@ -350,6 +315,12 @@ def register_fhirpath(con: duckdb.DuckDBPyConnection) -> bool:
         The resource parameter accepts JSON strings representing FHIR resources.
         Returns a list of matching values following FHIRPath collection semantics.
     """
+    if duckdb is None:
+        raise ImportError(
+            "duckdb is not available in this environment. "
+            "Install fhir4ds-v2 in a standard Python environment to use "
+            "connection-dependent features."
+        )
     if _is_cpp_extension_loaded(con):
         return True
 
@@ -378,10 +349,14 @@ def register_fhirpath(con: duckdb.DuckDBPyConnection) -> bool:
     # Try the bundled C++ extension first, unless a user-defined function would
     # make DuckDB's extension initialization fail with a catalog conflict.
     if cpp_conflicts:
-        _logger.debug(
-            "Skipping bundled FHIRPath C++ extension because functions already exist: %s",
-            ", ".join(cpp_conflicts),
+        conflict_msg = (
+            "duckdb_fhirpath_py: skipping bundled FHIRPath C++ extension because "
+            "functions already exist on this connection: %s. Falling back to Python UDFs."
+            % ", ".join(cpp_conflicts)
         )
+        if os.environ.get("FHIR4DS_REQUIRE_CPP") == "1":
+            raise RuntimeError(conflict_msg)
+        _logger.warning("%s", conflict_msg)
     elif _try_load_bundled_cpp_extension(con):
         return True
 
@@ -410,9 +385,9 @@ def register_fhirpath(con: duckdb.DuckDBPyConnection) -> bool:
 
     from .evaluator import FHIRPathEvaluator
     from .udf import (
-        fhirpath_scalar,
-        fhirpath_is_valid_udf,
         _get_compiled_evaluator,
+        fhirpath_is_valid_udf,
+        fhirpath_scalar,
     )
 
     # Register the main fhirpath UDF (delegates to shared implementation in udf.py)
@@ -434,9 +409,9 @@ def register_fhirpath(con: duckdb.DuckDBPyConnection) -> bool:
         fhirpath_date_udf,
         fhirpath_json_udf,
         fhirpath_number_udf,
+        fhirpath_quantity_udf,
         fhirpath_text_udf,
         fhirpath_timestamp_udf,
-        fhirpath_quantity_udf,
     )
 
     # Register convenience UDFs with SPECIAL null handling

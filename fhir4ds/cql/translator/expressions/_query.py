@@ -275,6 +275,49 @@ def _extract_code_ref_name(expr) -> Optional[str]:
     return None
 
 
+def _validate_retrieve_list_terminology(
+    list_expr: ListExpression,
+    resource_type: Optional[str],
+    context,
+) -> None:
+    """Validate elements of a list literal in a retrieve terminology slot, then reject it.
+
+    QA-D08-006 (v0.0.30): inspect each element first so unresolvable canonical
+    URLs / empty strings / profile canonicals surface the specific WP-56
+    diagnostic, then raise a typed ``TranslationError`` rather than falling
+    through to ``str(list_expr)`` and leaking Python AST ``repr()`` into SQL.
+    """
+    for elem in list_expr.elements or []:
+        if isinstance(elem, CodeSelector):
+            _resolve_retrieve_code_selector(
+                elem, context, resource_type=resource_type
+            )
+        elif isinstance(elem, Literal) and isinstance(elem.value, str):
+            _validate_unresolved_retrieve_terminology(
+                elem.value, resource_type, context, is_string_literal=True
+            )
+        else:
+            elem_name = _extract_code_ref_name(elem)
+            if elem_name is None:
+                raise TranslationError(
+                    f"Unsupported element {type(elem).__name__} in retrieve "
+                    f"terminology list for [{resource_type or 'Resource'}]: "
+                    "use a declared valueset, code, or codesystem identifier."
+                )
+            if (
+                elem_name not in context.valuesets
+                and elem_name not in context.codes
+            ):
+                _validate_unresolved_retrieve_terminology(
+                    elem_name, resource_type, context
+                )
+    raise TranslationError(
+        f"Inline list literal in retrieve terminology position for "
+        f"[{resource_type or 'Resource'}] is not supported: declare a "
+        f"`valueset` or `code` and reference it by its quoted identifier."
+    )
+
+
 def resolve_retrieve_terminology(
     terminology,
     context,
@@ -318,26 +361,7 @@ def resolve_retrieve_terminology(
     elif isinstance(terminology, QualifiedIdentifier) and terminology.parts:
         valueset_name = terminology.parts[-1]
     elif isinstance(terminology, ListExpression):
-        for elem in terminology.elements or []:
-            if isinstance(elem, CodeSelector):
-                _resolve_retrieve_code_selector(
-                    elem, context, resource_type=resource_type
-                )
-            elif isinstance(elem, Literal) and isinstance(elem.value, str):
-                _validate_unresolved_retrieve_terminology(
-                    elem.value, resource_type, context, is_string_literal=True
-                )
-            else:
-                elem_name = _extract_code_ref_name(elem)
-                if (
-                    elem_name is not None
-                    and elem_name not in context.valuesets
-                    and elem_name not in context.codes
-                ):
-                    _validate_unresolved_retrieve_terminology(
-                        elem_name, resource_type, context
-                    )
-        valueset_name = str(terminology)
+        _validate_retrieve_list_terminology(terminology, resource_type, context)
     elif isinstance(terminology, BinaryExpression) and terminology.operator in (
         "in",
         "~",
@@ -403,8 +427,14 @@ def resolve_retrieve_terminology(
                 valueset_name = right.path
             elif isinstance(right, QualifiedIdentifier) and right.parts:
                 valueset_name = right.parts[-1]
+            elif isinstance(right, ListExpression):
+                _validate_retrieve_list_terminology(right, resource_type, context)
             else:
-                valueset_name = str(right)
+                raise TranslationError(
+                    f"Unsupported terminology operand {type(right).__name__} in "
+                    f"retrieve [{resource_type or 'Resource'}]: expected a declared "
+                    "valueset, code, codesystem, or Code selector."
+                )
             # QA-019 (iter 3, 2026-09-28): right operand naming a declared
             # CODESYSTEM means the LEFT operand is the code VALUE — resolve to
             # direct-code membership instead of the in_valueset path.
@@ -426,7 +456,11 @@ def resolve_retrieve_terminology(
                         code_property = None
                         valueset_name = None
     else:
-        valueset_name = str(terminology)
+        raise TranslationError(
+            f"Unsupported retrieve terminology expression {type(terminology).__name__} "
+            f"in [{resource_type or 'Resource'}]: expected a declared valueset, code, "
+            "codesystem, Code selector, or `<path> in/~/=/contains <terminology>` filter."
+        )
 
     if valueset is None and valueset_name is not None:
         if is_string_literal:
@@ -497,8 +531,14 @@ def resolve_additional_retrieve_filter(
             getattr(operand, "source", None), Identifier
         ):
             name = operand.path
+        elif isinstance(operand, ListExpression):
+            _validate_retrieve_list_terminology(operand, resource_type, context)
         else:
-            name = str(operand)
+            raise TranslationError(
+                f"Unsupported additional retrieve terminology operand "
+                f"{type(operand).__name__} in [{resource_type or 'Resource'}]: "
+                "expected a declared valueset, code, or Code selector."
+            )
         code_info = None if is_string_literal else context.codes.get(name)
         if code_info:
             cs_name = code_info.get("codesystem", "")
@@ -4904,6 +4944,17 @@ class QueryMixin:
                         expr=SQLIdentifier(name=cte_name, quoted=True),
                         alias="_slv",
                     ),
+                    # AMUX-271 #6: the stored list belongs to ONE patient. Without this
+                    # predicate the query iterated every patient's elements
+                    # (`("Names") N return N.family` answered with the whole corpus's
+                    # families for each patient).
+                    where=SQLBinaryOp(
+                        operator="=",
+                        left=SQLQualifiedIdentifier(parts=["_slv", "patient_id"]),
+                        right=SQLQualifiedIdentifier(
+                            parts=[self._correlation_patient_alias(include_resource_alias=False), "patient_id"]
+                        ),
+                    ),
                 )),
                 alias=alias,
             ),
@@ -6743,7 +6794,118 @@ class QueryMixin:
             (SQLCast(expression=resource, target_type="VARCHAR"), "ASC NULLS LAST"),
         ]
 
+    @staticmethod
+    def _query_declared_aliases(node) -> set:
+        """The aliases a query's own SOURCE and `with`/`without` clauses declare."""
+        from ...parser.ast_nodes import Query as _QueryAST, QuerySource, WithClause
+
+        sources = node.source if isinstance(node.source, list) else [node.source]
+        names = {
+            alias
+            for source in sources
+            if isinstance(source, QuerySource)
+            for alias in [getattr(source, "alias", None)]
+            if alias
+        }
+        for clause in getattr(node, "with_clauses", None) or []:
+            if isinstance(clause, WithClause) and getattr(clause, "alias", None):
+                names.add(clause.alias)
+        return names
+
+    def _isolate_nested_query_aliases(self, node):
+        """WP-61 item 7: an inner query's aliases do not overwrite an outer query's.
+
+        CQL scopes a query's aliases to that query. Translated in one symbol
+        scope, `from [Observation] X where exists(from {1, 2} X where X = 2)`
+        re-registered `X` for the inner query and the outer `X.id` then read the
+        inner list element (`fhirpath_text(STRUCT(...), ...)` — a binder error).
+        When an alias of THIS query is already bound by an ENCLOSING query, the
+        inner alias is renamed here, in the clauses that are evaluated inside it
+        (where / let / such that / return / sort / aggregate). The source
+        EXPRESSIONS are left alone: they are evaluated in the enclosing scope,
+        where the outer alias is the one they mean.
+        """
+        from ...parser.ast_nodes import Identifier, Query as _QueryAST, QuerySource, WithClause
+
+        stack = getattr(self, "_query_alias_stack", None)
+        if not stack:
+            return node
+        enclosing = set().union(*stack) if stack else set()
+        declared = self._query_declared_aliases(node)
+        colliding = {name for name in declared if name in enclosing}
+        if not colliding:
+            return node
+
+        used = set(enclosing) | set(declared)
+        renames = {}
+        for name in sorted(colliding):
+            n = 2
+            while f"{name}__{n}" in used or self.context.is_alias(f"{name}__{n}"):
+                n += 1
+            renames[name] = f"{name}__{n}"
+            used.add(f"{name}__{n}")
+
+        import copy
+
+        node = copy.deepcopy(node)
+        sources = node.source if isinstance(node.source, list) else [node.source]
+        # A `with … such that` alias is in scope ONLY inside its own `such that`
+        # (CQL 1.5 §Query with). Elsewhere in the query the same name means the
+        # ENCLOSING query's alias, so it must not follow the rename (AMUX-271 #4:
+        # renaming it made `return O.id` reference a `with` alias no FROM table
+        # ever had — `Referenced column "O__2"`).
+        _with_only = {
+            clause.alias
+            for clause in node.with_clauses or []
+            if isinstance(clause, WithClause)
+        } - {source.alias for source in sources if isinstance(source, QuerySource)}
+        for source in sources:
+            if isinstance(source, QuerySource) and source.alias in renames:
+                source.alias = renames[source.alias]
+        for clause in node.with_clauses or []:
+            if isinstance(clause, WithClause) and clause.alias in renames:
+                clause.alias = renames[clause.alias]
+
+        def _rename(expr, _names=renames) -> None:
+            if expr is None or isinstance(expr, (str, int, float, bool)):
+                return
+            if isinstance(expr, (list, tuple)):
+                for item in expr:
+                    _rename(item, _names)
+                return
+            if not hasattr(expr, "__dict__"):
+                return
+            if isinstance(expr, _QueryAST) and expr is not node:
+                # A deeper query that declares the same name shadows it completely.
+                if self._query_declared_aliases(expr) & set(renames):
+                    return
+            if isinstance(expr, Identifier) and expr.name in _names:
+                expr.name = _names[expr.name]
+            for value in list(vars(expr).values()):
+                _rename(value, _names)
+
+        _outside_with = {name: new for name, new in renames.items() if name not in _with_only}
+        for attr in ("where", "let_clauses", "relationships", "return_clause", "sort", "aggregate"):
+            _rename(getattr(node, attr, None), _outside_with)
+        # A `with [..] A such that <cond>` declares A here too: its condition is
+        # evaluated inside this query and must follow the rename (PR #93 review).
+        # Only `such_that` — the clause's source EXPRESSION is the enclosing scope's.
+        for clause in node.with_clauses or []:
+            if isinstance(clause, WithClause):
+                _rename(getattr(clause, "such_that", None))
+        return node
+
     def _translate_query(self, node, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:
+        """Entry point: alias isolation (WP-61 item 7) around the query lowering."""
+        node = self._isolate_nested_query_aliases(node)
+        stack = self.__dict__.setdefault("_query_alias_stack", [])
+        stack.append(self._query_declared_aliases(node))
+        try:
+            return self._translate_query_body(node, usage)
+        finally:
+            stack.pop()
+
+    def _translate_query_body(self, node, usage: ExprUsage = ExprUsage.LIST) -> SQLExpression:
         """
         Handle CQL Query expressions:
         - [Condition: "Diabetes"] D where D.status = 'confirmed'

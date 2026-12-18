@@ -10,6 +10,7 @@ import struct
 import threading
 import time
 import urllib.request
+from enum import Enum, auto
 
 import pytest
 
@@ -56,8 +57,19 @@ def server(tmp_path_factory):
     srv.shutdown()
 
 
+class _Read(Enum):
+    """What `read_frame` returns when it did not get a whole frame."""
+
+    EOF = auto()  # the server closed the socket
+    TIMEOUT = auto()  # nothing arrived before the read timeout
+
+
+_EOF = _Read.EOF
+_TIMEOUT = _Read.TIMEOUT
+
+
 class WsClient:
-    def __init__(self):
+    def __init__(self, read_delay: float = 0.0):
         self.sock = socket.create_connection(("127.0.0.1", PORT), timeout=10)
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall(
@@ -67,11 +79,20 @@ class WsClient:
                 f"Sec-WebSocket-Version: 13\r\n\r\n"
             ).encode()
         )
+        if read_delay:
+            time.sleep(read_delay)  # stand in for a client the scheduler delays
         resp = b""
         while b"\r\n\r\n" not in resp:
             resp += self.sock.recv(4096)
-        assert b"101" in resp.split(b"\r\n")[0]
-        self.buffer = bytearray()
+        head, _, trailing = resp.partition(b"\r\n\r\n")
+        assert b"101" in head.split(b"\r\n")[0], head
+        # FHIR4-154: the server writes the 101 response and then the
+        # `{"kind":"connected"}` frame in two separate writes. Whenever this
+        # client is slow to reach its recv (under a parallel test run), both
+        # are already in the socket and arrive in ONE read. The frame bytes
+        # that trail the headers are frames, not headers: keep them.
+        self.buffer = bytearray(trailing)
+        self.seen: list[str] = []
 
     def send(self, obj):
         data = json.dumps(obj).encode()
@@ -87,7 +108,7 @@ class WsClient:
             header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
         )
 
-    def read_frame(self, timeout=30):
+    def read_frame(self, timeout: float = 30.0) -> tuple[int, str] | _Read:
         self.sock.settimeout(timeout)
         try:
             while True:
@@ -108,22 +129,37 @@ class WsClient:
                         return op, payload.decode(errors="replace")
                 chunk = self.sock.recv(4096)
                 if not chunk:
-                    return None
+                    return _EOF
                 self.buffer.extend(chunk)
         except socket.timeout:
-            return None
+            return _TIMEOUT
 
-    def until(self, kinds, deadline=45):
-        """Skip frames until one of `kinds` arrives; return it."""
+    def until(self, kinds: set[str], deadline: float = 45) -> dict | None:
+        """Skip frames until one of `kinds` arrives; return it, else None.
+
+        A read timeout is not failure: keep waiting until the deadline. Only
+        EOF (the server closed the socket) ends the wait early. Whatever was
+        seen on the way is kept in `self.seen` for the failure message."""
         end = time.time() + deadline
         while time.time() < end:
             f = self.read_frame(timeout=max(1, end - time.time()))
-            if f is None:
+            if f is _EOF:
+                self.seen.append(f"<eof, {len(self.buffer)} bytes left in a partial frame>")
                 return None
+            if f is _TIMEOUT:
+                continue
+            if f[0] != 0x1:  # only TEXT frames carry protocol messages
+                self.seen.append(f"<opcode {f[0]} frame, {len(f[1])} bytes>")
+                continue
             try:
                 msg = json.loads(f[1])
             except ValueError:
+                self.seen.append(f"<unparseable {len(f[1])} bytes>")
                 continue
+            if not isinstance(msg, dict):
+                self.seen.append(f"<non-object {type(msg).__name__}>")
+                continue
+            self.seen.append(str(msg.get("kind")))
             if msg.get("kind") in kinds:
                 return msg
         return None
@@ -132,13 +168,37 @@ class WsClient:
         self.sock.close()
 
 
+def _wait_for(client, kinds, what, deadline=45):
+    """`client.until` with a message that says what was awaited and what came."""
+    started = time.time()
+    msg = client.until(kinds, deadline=deadline)
+    assert msg is not None, (
+        f"{what}: no {sorted(kinds)} frame within {time.time() - started:.1f}s "
+        f"on port {PORT}. Frames seen: {client.seen or 'none'}. "
+        "An empty list after the handshake means the server sent nothing at all."
+    )
+    return msg
+
+
 @pytest.fixture()
 def ws(server):
     client = WsClient()
-    connected = client.until({"connected"})
-    assert connected is not None
+    _wait_for(client, {"connected"}, "websocket handshake")
     yield client
     client.close()
+
+
+def test_handshake_keeps_the_connected_frame_when_it_arrives_with_the_headers(server):
+    """FHIR4-154. The server sends the 101 response and the `connected` frame in
+    two writes. A client that reaches its recv a moment late gets both in ONE
+    read; the old client discarded everything after the HTTP headers and then
+    waited 45s for a frame it had already received, which is why three tests
+    errored at setup under the full testpaths sweep and passed alone."""
+    slow = WsClient(read_delay=0.05)
+    try:
+        _wait_for(slow, {"connected"}, "handshake with a slow-reading client", deadline=5)
+    finally:
+        slow.close()
 
 
 def test_run_cell_auto_closure_and_result(ws):
@@ -148,7 +208,7 @@ def test_run_cell_auto_closure_and_result(ws):
     ws.send({"kind": "sync", "library": "Demo", "text": CQL})
     time.sleep(0.2)
     ws.send({"kind": "run", "library": "Demo", "cell": "Male", "mode": "cell"})
-    msg = ws.until({"result", "cellerror", "runerror"})
+    msg = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
     assert msg is not None and msg["kind"] == "result"
     # Male has no cell deps (Patient is context-filtered) -> closure is itself.
     assert msg["cells"] == ["Male"]
@@ -167,10 +227,10 @@ def test_run_bare_cell_includes_prior_dep_results(ws):
     ws.send({"kind": "sync", "library": "Demo", "text": text})
     time.sleep(0.2)
     ws.send({"kind": "run", "library": "Demo", "cell": "IsMale", "mode": "cell"})
-    first = ws.until({"result"})
+    first = _wait_for(ws, {"result"}, "result")
     assert first is not None and first["kind"] == "result"
     ws.send({"kind": "run", "library": "Demo", "cell": "MaleCount", "mode": "cell"})
-    msg = ws.until({"result", "cellerror", "runerror"})
+    msg = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
     assert msg is not None and msg["kind"] == "result"
     assert set(msg["cells"]) == {"IsMale", "MaleCount"}
     # The target AND the refreshed dep both carry per-cell slices.
@@ -187,7 +247,7 @@ def test_run_cell_only_strict_mode(ws):
     ws.send({"kind": "sync", "library": "Demo", "text": text})
     time.sleep(0.2)
     ws.send({"kind": "run", "library": "Demo", "cell": "MaleCount", "mode": "cell_only"})
-    msg = ws.until({"result", "cellerror", "runerror"})
+    msg = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
     # Strict compose of MaleCount alone dangles IsMale -> engine failure,
     # cleanly attributed (cellerror naming the requesting cell).
     assert msg is not None and msg["kind"] == "cellerror"
@@ -206,7 +266,7 @@ def test_run_bare_cell_missing_dep_clean_runerror(ws):
     ws.send({"kind": "sync", "library": "Demo", "text": text})
     time.sleep(0.2)
     ws.send({"kind": "run", "library": "Demo", "cell": "Boom", "mode": "cell"})
-    msg = ws.until({"result", "cellerror", "runerror"})
+    msg = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
     assert msg is not None and msg["kind"] == "runerror"
     assert "references Missing" in msg["message"]
     assert "run or define" in msg["message"]
@@ -221,7 +281,7 @@ def test_run_cell_deps_composes_closure(ws):
     ws.send({"kind": "sync", "library": "Demo", "text": text})
     time.sleep(0.2)
     ws.send({"kind": "run", "library": "Demo", "cell": "MaleCount", "mode": "cell_deps"})
-    msg = ws.until({"result", "cellerror", "runerror"})
+    msg = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
     assert msg is not None and msg["kind"] == "result"
     assert set(msg["cells"]) == {"IsMale", "MaleCount"}
 
@@ -230,7 +290,7 @@ def test_run_unknown_cell_runerror(ws):
     ws.send({"kind": "sync", "library": "Demo", "text": CQL})
     time.sleep(0.2)
     ws.send({"kind": "run", "library": "Demo", "cell": "Nope", "mode": "cell"})
-    msg = ws.until({"runerror"})
+    msg = _wait_for(ws, {"runerror"}, "run error")
     assert msg is not None and "Nope" in msg["message"]
 
 
@@ -248,7 +308,7 @@ def test_closure_error_attributes_to_requesting_cell(ws):
     ws.send({"kind": "sync", "library": "Demo", "text": text})
     time.sleep(0.2)
     ws.send({"kind": "run", "library": "Demo", "cell": "Top", "mode": "cell_deps"})
-    msg = ws.until({"result", "cellerror", "runerror"})
+    msg = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
     assert msg is not None and msg["kind"] == "cellerror"
     # The error names the REQUESTING cell; the whole split set is listed.
     assert msg["cell"] == "Top"
@@ -267,7 +327,7 @@ def test_closure_dangling_ref_is_clean_runerror(ws):
     ws.send({"kind": "sync", "library": "Demo", "text": text})
     time.sleep(0.2)
     ws.send({"kind": "run", "library": "Demo", "cell": "Top", "mode": "cell_deps"})
-    msg = ws.until({"result", "cellerror", "runerror"})
+    msg = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
     assert msg is not None and msg["kind"] == "runerror"
     assert "references Missing" in msg["message"]
 
@@ -283,7 +343,7 @@ def test_deleted_cell_drop_condition(ws):
     ws.send({"kind": "sync", "library": "Demo", "text": text})
     time.sleep(0.2)
     ws.send({"kind": "run", "library": "Demo", "cell": "UsesBase", "mode": "cell_deps"})
-    ok = ws.until({"result"})
+    ok = _wait_for(ws, {"result"}, "result")
     assert ok is not None and ok["kind"] == "result"
     # Delete Base; UsesBase now dangles.
     text2 = text.replace(
@@ -294,7 +354,7 @@ def test_deleted_cell_drop_condition(ws):
     # Hotfix: bare Run auto-includes closure; with Base deleted the dep is
     # missing everywhere -> CLEAN runerror naming Base (not raw Binder).
     ws.send({"kind": "run", "library": "Demo", "cell": "UsesBase", "mode": "cell"})
-    err = ws.until({"result", "cellerror", "runerror"})
+    err = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
     assert err is not None and err["kind"] == "runerror"
     assert "references Base" in err["message"]
 
@@ -303,7 +363,7 @@ def test_run_with_inline_text_overrides(ws):
     """run-with-text: the buffer text is authoritative (Apply doctrine)."""
     edited = CQL.replace("'male'", "'MALE'")
     ws.send({"kind": "run", "library": "Demo", "cell": "Male", "mode": "cell", "text": edited})
-    msg = ws.until({"result", "cellerror", "runerror"})
+    msg = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
     assert msg is not None and msg["kind"] == "result"
     rows = msg["per_cell"]["Male"]["rows"]
     # 'MALE' never matches -> all False (engine lowercases nothing).
@@ -330,7 +390,7 @@ class TestCollectionLiteralClosureApi:
     def test_cell_deps_composes_collection_literal_closure(self, server, ws):
         ws.send({"kind": "run", "library": "Demo", "cell": "MaleCount",
                  "mode": "cell_deps", "text": self._LIB})
-        msg = ws.until({"result", "cellerror", "runerror"})
+        msg = _wait_for(ws, {"result", "cellerror", "runerror"}, "run result")
         assert msg is not None and msg["kind"] == "result"
         assert set(msg["cells"]) == {"IsMale", "MaleCount"}
         rows = msg["per_cell"]["MaleCount"]["rows"]

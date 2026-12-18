@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .errors import BCDAConfigError
+from .errors import BCDAConfigError, BCDAJobError
 
 __all__ = [
     "BCDACredentials",
@@ -69,7 +69,7 @@ KNOWN_RESOURCE_TYPES: tuple[str, ...] = ("ExplanationOfBenefit", "Patient", "Cov
 DEFAULT_RESOURCE_TYPES: tuple[str, ...] = KNOWN_RESOURCE_TYPES
 
 #: FHIR ``ResourceType`` lexical space (e.g. ``Patient``, ``ExplanationOfBenefit``).
-_RESOURCE_TYPE_RE = re.compile(r"^[A-Z][A-Za-z0-9]+$")
+_RESOURCE_TYPE_RE = re.compile(r"\A[A-Z][A-Za-z0-9]+\Z")
 
 
 def validate_resource_types(resource_types: Sequence[str]) -> tuple[str, ...]:
@@ -191,13 +191,29 @@ class ExportManifest:
     @classmethod
     def from_response(cls, payload: Mapping[str, Any]) -> ExportManifest:
         if not isinstance(payload, Mapping):
-            raise ValueError("export manifest must be a JSON object")
+            raise BCDAJobError("export manifest must be a JSON object")
 
         def _entries(key: str) -> tuple[Mapping[str, Any], ...]:
-            entries = []
-            for entry in payload.get(key) or ():
-                if isinstance(entry, Mapping) and isinstance(entry.get("url"), str):
-                    entries.append(entry)
+            raw = payload.get(key)
+            if raw is None:
+                return ()
+            if not isinstance(raw, list):
+                raise BCDAJobError(
+                    f"export manifest '{key}' must be a JSON array, got {type(raw).__name__}"
+                )
+            entries: list[Mapping[str, Any]] = []
+            for index, entry in enumerate(raw):
+                if not isinstance(entry, Mapping):
+                    raise BCDAJobError(
+                        f"export manifest {key}[{index}] must be a JSON object, "
+                        f"got {type(entry).__name__}"
+                    )
+                url = entry.get("url")
+                if not isinstance(url, str) or not url.strip():
+                    raise BCDAJobError(
+                        f"export manifest {key}[{index}] must have a non-empty string 'url'"
+                    )
+                entries.append(entry)
             return tuple(entries)
 
         requires = payload.get("requiresAccessToken")

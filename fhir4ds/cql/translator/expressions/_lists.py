@@ -49,7 +49,8 @@ from ...parser.ast_nodes import (
     UnaryExpression,
 )
 from ...translator.context import ExprUsage, RowShape, DefinitionMeta
-from ...translator.function_inliner import ParameterPlaceholder
+from ...translator.function_inliner import FunctionDef, ParameterPlaceholder
+from ...parser.ast_nodes import Identifier, ReturnClause
 from ...translator.placeholder import RetrievePlaceholder
 from ...translator.types import (
     PRECEDENCE,
@@ -942,6 +943,129 @@ class ListsMixin:
         symbol = self.context.resolve_symbol(node.name)
         return symbol is None or symbol.symbol_type != "alias"
 
+    def _cql_fluent_overload_on_retrieve(
+        self, method: str, resource_type: Optional[str], argument_asts: list, *, allow_status_filter: bool = False
+    ) -> Optional[object]:
+        """The CQL-bodied fluent overload a call on a bare retrieve expands through.
+
+        Resolved like ``FluentFunctionTranslator.translate_fluent_call`` resolves it
+        (the library's own declaration first, then the included libraries), and only
+        when nothing else owns the call: a body of CQL (not a template or a stub) and
+        no dynamic status filter, which has its own AST builder.
+        """
+        fluent_translator = self.context.fluent_translator
+        func = self.context.get_function(
+            method, resource_type=resource_type, argument_nodes=argument_asts
+        )
+        library_name = None
+        if func is None or not getattr(func, "is_fluent", False):
+            func = None
+            for lib_alias in self.context.includes.keys():
+                lib_func = self.context.resolve_library_function(
+                    lib_alias, method, resource_type=resource_type
+                )
+                if lib_func and getattr(lib_func, "is_fluent", False):
+                    func, library_name = lib_func, lib_alias
+                    break
+        if not (func and getattr(func, "is_fluent", False) and func.expression):
+            return None
+        if not allow_status_filter and fluent_translator._has_dynamic_status_filter(method, self.context, func):
+            return None
+        if fluent_translator._cql_body_has_unsupported_construct(func.expression):
+            return None
+        parameters = []
+        for param in func.parameters or []:
+            param_type = getattr(param, "type", None)
+            param_type = getattr(param_type, "name", None) or (
+                repr(param_type) if param_type is not None else None
+            )
+            parameters.append((param.name, param_type))
+        return FunctionDef(
+            name=func.name,
+            library_name=library_name,
+            parameters=parameters,
+            return_type=func.return_type,
+            body=func.expression,
+            fluent=True,
+        )
+
+    def _expand_fluent_on_retrieve(self, expr: MethodInvocation, overload) -> Optional[Any]:
+        """The CQL AST of a fluent call on a bare retrieve, expanded with the receiver."""
+
+        from ...parser.ast_nodes import Query, Retrieve
+
+        if self.context.function_inliner is None or not isinstance(expr.source, (Retrieve, Query)):
+            return None
+        return self.context.function_inliner.expand_function(
+            expr.method, expr.source, expr.arguments, overload=overload
+        )
+
+    def _query_valued_navigable_call(self, argument: Any) -> Optional[Any]:
+        """The QUERY an argument stands for, when it is a query-valued fluent call on a bare
+        retrieve (AMUX-271 review) or a NAVIGATION over one (AMUX-275 review H2:
+        `Count([Observation].pick().id)`); else None."""
+        from ...parser.ast_nodes import MethodInvocation, Property, Query
+
+        if isinstance(argument, Property):
+            simple = self._navigable_retrieve_query(argument.source)
+            if simple is not None:
+                sources, _query, library, alias, returned = simple
+                return Query(
+                    source=[sources[0]],
+                    where=_query.where,
+                    return_clause=ReturnClause(
+                        expression=Property(source=Identifier(name=alias), path=argument.path),
+                        distinct=returned.distinct if returned is not None else False,
+                    ),
+                    sort=_query.sort,
+                )
+            return None
+        if not isinstance(argument, MethodInvocation):
+            return None
+        overload = self._cql_fluent_overload_on_retrieve(
+            argument.method, None, argument.arguments, allow_status_filter=True
+        )
+        if overload is None:
+            return None
+        expanded = self._expand_fluent_on_retrieve(argument, overload)
+        return expanded if isinstance(expanded, Query) else None
+
+    def _expand_query_valued_fluent_args(self, func: FunctionRef) -> FunctionRef:
+        """Replace a QUERY-valued fluent call on a bare retrieve inside a function's
+        arguments by its expansion.
+
+        Independent review of this branch: `Count([Observation].big())`, where `big` is
+        `xs O where … return O`, was lowered to the ROW select of the expanded query, which
+        Count's row-count branch read WITHOUT the patient predicate — every patient got the
+        whole corpus's count (4,4,4; right is 3,1,0). The same query written inline
+        (`Count(from [Observation] O where … return O)`) takes the aggregate's own query
+        path and is correlated. Substituting the expanded QUERY as the argument sends the
+        call down that path. Only a QUERY-valued body is substituted; a scalar body keeps
+        the method path. A status-filter function is included: its own AST builder answers
+        the method form without the patient predicate in exactly the same way.
+        """
+        from ...parser.ast_nodes import FunctionRef as _FunctionRef
+
+        if not func.arguments:
+            return func
+        arguments = list(func.arguments)
+        changed = False
+        for index, argument in enumerate(arguments):
+            if not isinstance(argument, (MethodInvocation, Property)):
+                continue
+            expanded = self._query_valued_navigable_call(argument)
+            if expanded is not None:
+                # AMUX-281: mark the substituted node so a SCALAR consumer of the
+                # argument can tell the substituted navigation apart from a query
+                # the AUTHOR wrote (see `_translate_scalar_function_argument`).
+                try:
+                    expanded._fhir4ds_substituted_navigation = True
+                except AttributeError:  # pragma: no cover - frozen/extended AST
+                    pass
+                arguments[index] = expanded
+                changed = True
+        return _FunctionRef(name=func.name, arguments=arguments) if changed else func
+
     def _translate_method_invocation(self, expr: MethodInvocation, boolean_context: bool = False) -> SQLExpression:
         """Translate a CQL method invocation to SQL."""
         # Check if this is a library-qualified function call (e.g., QICoreCommon.ToInterval(X))
@@ -1110,8 +1234,12 @@ class ListsMixin:
                 _fused is None
                 and not _library_first
                 and _method_lower in {"first", "last"}
-                and isinstance(expr.source, Query)
+                and isinstance(expr.source, (Query, Retrieve))
             ):
+                # AMUX-271 #1: a BARE RETRIEVE receiver (`[Observation].first()`) is the
+                # same function form. Translated on its own the retrieve is a
+                # resource-type placeholder, and `list_extract("Observation", 1)` is
+                # `Referenced column "Observation" not found`.
                 # WP-44: a QUERY receiver (`(from … N where … return N).first()`) IS the function form
                 # `First(from …)` (CQL 1.5: `X.f()` is `f(X)`). Translated as a LIST the query is a bare
                 # select, and `list_extract(<select>, 1)` made DuckDB read a SCALAR subquery: a binder
@@ -1340,6 +1468,29 @@ class ListsMixin:
         # functions that are not promoted above.
         fluent_translator = self.context.fluent_translator
 
+        # A CQL-DEFINED fluent function called on a BARE retrieve (`[Observation].elemAt(0)`,
+        # `[Observation].pick()`) is the function form `elemAt([Observation], 0)` (CQL 1.5:
+        # `X.f(a)` is `f(X)`), expanded on the CQL AST so the receiver stays a real list.
+        # The fluent translator below is handed the receiver translated on its own — the
+        # resource-type name — and emitted `Referenced column "Observation"`.
+        # Only functions WITHOUT a dedicated handling take this route: registry AST builders
+        # and status-filter functions keep theirs (routing Status.cql's filters here regressed
+        # CMS137, PR #93). The overload is resolved as the fluent translator resolves it;
+        # a by-NAME lookup takes the first overload registered under that name.
+        if (
+            isinstance(expr.source, Retrieve)
+            and self.context.function_inliner is not None
+            and fluent_translator is not None
+            and method not in fluent_translator.registry.functions
+            and f"{resource_type}_{method}" not in fluent_translator.registry.functions
+        ):
+            _overload = self._cql_fluent_overload_on_retrieve(method, resource_type, expr.arguments)
+            if _overload is not None:
+                _expanded_on_retrieve = self._expand_fluent_on_retrieve(expr, _overload)
+                if _expanded_on_retrieve is not None:
+                    with self.context.inlined_library(_overload.library_name):
+                        return self.translate(_expanded_on_retrieve)
+
         # Check if this is a known fluent function with a dedicated AST builder
         if fluent_translator.is_fluent_function(method, resource_type, self.context):
             try:
@@ -1418,7 +1569,19 @@ class ListsMixin:
                 return self._translate_age_at_function(method, args, birth_date=_birth_date)
             return self._translate_age_function(method, [], birth_date=_birth_date)
 
-        # Default: treat as fluent function call (fallback to function call)
+        # Default: the name is not a CQL method, a declared fluent function nor an
+        # inlinable call. Pass it through only when the connection provides it
+        # (AMUX-275 #3: `[Observation].elemAt(1)` with no such function was a raw
+        # `elemat(...)` call and an opaque Catalog Error at execution).
+        if not self._connection_knows_function(method):
+            from ...errors import TranslationError as _TE
+
+            raise _TE(
+                f"Unknown CQL function or method '{method}'. CQL 1.5 (Developer's Guide 2.3, "
+                "Function Resolution) requires the invocation to refer to a locally defined "
+                "function or a CQL system function; the dotted form X.f(a) is f(X, a). Check "
+                "the spelling and that every library that declares it is included."
+            )
         return SQLFunctionCall(name=method, args=[source] + args)
 
     def _try_promoted_function_lookup(self, func_name: str, source_ast) -> Optional[SQLExpression]:
@@ -1864,6 +2027,12 @@ class ListsMixin:
                 return self._translate_distinct_expression(
                     DistinctExpression(source=_exp_dist)
                 )
+
+        # AMUX-275 review H2: a navigation over a query-valued call is that query returning
+        # the property; `distinct [Observation].pick().id` read the whole corpus otherwise.
+        _exp_nav = self._query_valued_navigable_call(node.source)
+        if _exp_nav is not None:
+            return self._translate_distinct_expression(DistinctExpression(source=_exp_nav))
 
         # WP-32 / WP-59 Item 2b: the CTE path below reads `FROM "<name>"`, which
         # exists for a local or included DEFINE (never for a list PARAMETER).

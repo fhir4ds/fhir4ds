@@ -45,7 +45,7 @@
             },
             {
               "name": "dose_number",
-              "path": "resource.recommendation.doseNumberPositiveInt"
+              "path": "resource.recommendation.doseNumberPositiveInt.first()"
             }
           ]
         }

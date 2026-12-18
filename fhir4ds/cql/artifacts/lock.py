@@ -173,7 +173,7 @@ def lock_from_text(text: str) -> LockFile:
     """
     try:
         payload = json.loads(text)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError, UnicodeDecodeError) as exc:
         raise ArtifactLockSchemaError(f"lock is not valid JSON: {exc}") from exc
     if not isinstance(payload, Mapping):
         raise ArtifactLockSchemaError(
@@ -189,6 +189,12 @@ def lock_from_mapping(payload: Mapping[str, Any]) -> LockFile:
     one: a lock whose digest does not describe its own identity is corrupt and
     must not be used to verify anything (its verdicts would be meaningless).
     """
+    if not isinstance(payload, Mapping):
+        # QA-D08-007 (v0.0.30): a non-mapping (None, a list, a string) is a
+        # schema fault, not a raw AttributeError.
+        raise ArtifactLockSchemaError(
+            f"lock must be a JSON object, got {type(payload).__name__}"
+        )
     schema = payload.get("schema")
     if schema != LOCK_SCHEMA:
         raise ArtifactLockSchemaError(
@@ -202,7 +208,14 @@ def lock_from_mapping(payload: Mapping[str, Any]) -> LockFile:
     if not isinstance(digest, str) or not digest:
         raise ArtifactLockSchemaError("lock has no 'digest' string")
 
-    recomputed = digest_of(_normalise_identity(identity))
+    try:
+        normalised = _normalise_identity(identity)
+    except (AttributeError, TypeError, RecursionError) as exc:
+        raise ArtifactLockSchemaError(
+            f"lock 'identity' is malformed: {exc}"
+        ) from exc
+
+    recomputed = digest_of(normalised)
     if recomputed != digest:
         raise ArtifactLockSchemaError(
             "lock digest does not describe its own identity "
@@ -211,6 +224,15 @@ def lock_from_mapping(payload: Mapping[str, Any]) -> LockFile:
 
     provenance_raw = payload.get("provenance") or {}
     producer = provenance_raw.get("producer") if isinstance(provenance_raw, Mapping) else None
+    packages_provenance = provenance_raw.get("packages") if isinstance(provenance_raw, Mapping) else None
+    libraries_provenance = provenance_raw.get("libraries") if isinstance(provenance_raw, Mapping) else None
+    for label, value in (("packages", packages_provenance), ("libraries", libraries_provenance)):
+        if value is not None and not isinstance(value, (list, tuple)):
+            # A string would be iterated character by character into the
+            # provenance rows; a dict/number would not iterate at all.
+            raise ArtifactLockSchemaError(
+                f"lock provenance.{label} must be a list, got {type(value).__name__}"
+            )
     provenance = LockProvenance(
         generated_at=provenance_raw.get("generated_at")
         if isinstance(provenance_raw, Mapping)
@@ -221,17 +243,17 @@ def lock_from_mapping(payload: Mapping[str, Any]) -> LockFile:
         producer_version=(producer or {}).get("version")
         if isinstance(producer, Mapping)
         else None,
-        packages=tuple(provenance_raw.get("packages") or ())
+        packages=tuple(packages_provenance or ())
         if isinstance(provenance_raw, Mapping)
         else (),
-        libraries=tuple(provenance_raw.get("libraries") or ())
+        libraries=tuple(libraries_provenance or ())
         if isinstance(provenance_raw, Mapping)
         else (),
     )
     return LockFile(
         schema=schema,
         digest=digest,
-        identity=_normalise_identity(identity),
+        identity=normalised,
         provenance=provenance,
     )
 
@@ -242,17 +264,42 @@ def _normalise_identity(identity: Mapping[str, Any]) -> dict[str, Any]:
     Sorting here (rather than trusting the writer) is what makes the digest
     independent of the order a walk happened to discover things in.
     """
+    raw_root = identity.get("root")
+    if raw_root is None:
+        root_dict: dict[str, Any] = {}
+    elif isinstance(raw_root, Mapping):
+        root_dict = dict(raw_root)
+    else:
+        raise TypeError(f"identity.root must be a mapping, got {type(raw_root).__name__}")
+
+    raw_packages = identity.get("packages")
+    if raw_packages is None:
+        raw_packages = []
+    elif not isinstance(raw_packages, (list, tuple)):
+        raise TypeError(f"identity.packages must be a list, got {type(raw_packages).__name__}")
+    for entry in raw_packages:
+        if not isinstance(entry, Mapping):
+            raise TypeError(f"identity.packages entries must be mappings, got {type(entry).__name__}")
     packages = [
         dict(p)
         for p in sorted(
-            (identity.get("packages") or []),
+            raw_packages,
             key=lambda r: (str(r.get("id")), str(r.get("version"))),
         )
     ]
+
+    raw_libraries = identity.get("libraries")
+    if raw_libraries is None:
+        raw_libraries = []
+    elif not isinstance(raw_libraries, (list, tuple)):
+        raise TypeError(f"identity.libraries must be a list, got {type(raw_libraries).__name__}")
+    for entry in raw_libraries:
+        if not isinstance(entry, Mapping):
+            raise TypeError(f"identity.libraries entries must be mappings, got {type(entry).__name__}")
     libraries = [
         dict(lib)
         for lib in sorted(
-            (identity.get("libraries") or []),
+            raw_libraries,
             key=lambda r: (
                 str(r.get("name")),
                 str(r.get("version")),
@@ -262,18 +309,33 @@ def _normalise_identity(identity: Mapping[str, Any]) -> dict[str, Any]:
         )
     ]
     for lib in libraries:
+        raw_includes = lib.get("includes")
+        if raw_includes is None:
+            raw_includes = []
+        elif not isinstance(raw_includes, (list, tuple)):
+            raise TypeError(f"identity.libraries[].includes must be a list, got {type(raw_includes).__name__}")
+        for inc in raw_includes:
+            if not isinstance(inc, Mapping):
+                raise TypeError(f"identity.libraries[].includes entries must be mappings, got {type(inc).__name__}")
         lib["includes"] = [
             dict(i)
             for i in sorted(
-                (lib.get("includes") or []),
+                raw_includes,
                 key=lambda i: (str(i.get("path")), str(i.get("version") or ""), str(i.get("alias") or "")),
             )
         ]
+
+    raw_valuesets = identity.get("valuesets")
+    if raw_valuesets is None:
+        raw_valuesets = []
+    elif not isinstance(raw_valuesets, (list, tuple)):
+        raise TypeError(f"identity.valuesets must be a list, got {type(raw_valuesets).__name__}")
+
     return {
-        "root": dict(identity.get("root") or {}),
+        "root": root_dict,
         "packages": packages,
         "libraries": libraries,
-        "valuesets": sorted({str(v) for v in (identity.get("valuesets") or [])}),
+        "valuesets": sorted({str(v) for v in raw_valuesets}),
     }
 
 

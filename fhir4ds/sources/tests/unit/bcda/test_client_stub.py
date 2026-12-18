@@ -554,3 +554,344 @@ def test_poll_wraps_non_object_json_manifest_as_job_error():
     )
     with pytest.raises(BCDAJobError, match="not a valid manifest|JSON object"):
         client.poll(job)
+
+
+# ---------------------------------------------------------------------------
+# v0.0.30 Track 4 remediation regressions
+# ---------------------------------------------------------------------------
+
+
+def test_decode_body_decompresses_multi_member_gzip_stream():
+    """QA-D06-003: RFC 1952 §2.2 multi-member gzip streams must be fully decompressed."""
+    import gzip
+
+    from fhir4ds.sources.bcda.client import HttpResponse, decode_body
+
+    part1 = b'{"resourceType":"Patient","id":"p1"}\n'
+    part2 = b'{"resourceType":"Patient","id":"p2"}\n'
+    part3 = b'{"resourceType":"Patient","id":"p3"}\n'
+    wire = gzip.compress(part1) + gzip.compress(part2) + gzip.compress(part3)
+    resp = HttpResponse(
+        status=200,
+        headers={"content-encoding": "gzip", "content-length": str(len(wire))},
+        body=wire,
+    )
+    assert decode_body(resp, url="https://sandbox.bcda.cms.gov/data/1/p.ndjson") == (
+        part1 + part2 + part3
+    )
+
+
+def test_decode_body_rejects_gzip_member_boundary_truncation_and_trailing_garbage():
+    """QA-D06-003: Content-Length checked before gzip decode; corrupt/truncated member 2 fails."""
+    import gzip
+
+    from fhir4ds.sources.bcda.client import HttpResponse, decode_body
+
+    m1 = gzip.compress(b'{"resourceType":"Patient","id":"p1"}\n')
+    m2 = gzip.compress(b'{"resourceType":"Patient","id":"p2"}\n')
+    full_len = len(m1) + len(m2)
+
+    # Truncated cleanly at member 1 boundary, Content-Length declares full 2-member size
+    truncated_at_boundary = HttpResponse(
+        status=200,
+        headers={"content-encoding": "gzip", "content-length": str(full_len)},
+        body=m1,
+    )
+    with pytest.raises(BCDATransportError, match="Content-Length"):
+        decode_body(truncated_at_boundary, url="https://sandbox.bcda.cms.gov/data/1/p.ndjson")
+
+    # Truncated mid-member 2 (no Content-Length)
+    truncated_m2 = HttpResponse(
+        status=200,
+        headers={"content-encoding": "gzip"},
+        body=m1 + m2[:10],
+    )
+    with pytest.raises(BCDATransportError, match="gzip"):
+        decode_body(truncated_m2, url="https://sandbox.bcda.cms.gov/data/1/p.ndjson")
+
+    # Trailing garbage after valid member 1
+    garbage_tail = HttpResponse(
+        status=200,
+        headers={"content-encoding": "gzip"},
+        body=m1 + b"not-gzip-bytes",
+    )
+    with pytest.raises(BCDATransportError, match="corrupt gzip"):
+        decode_body(garbage_tail, url="https://sandbox.bcda.cms.gov/data/1/p.ndjson")
+
+    # Empty body with gzip encoding
+    empty_gzip = HttpResponse(status=200, headers={"content-encoding": "gzip"}, body=b"")
+    with pytest.raises(BCDATransportError, match="truncated gzip"):
+        decode_body(empty_gzip, url="https://sandbox.bcda.cms.gov/data/1/p.ndjson")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        "not-an-object",
+        {"output": 123},
+        {"error": "bad"},
+        {"output": ["not-a-dict"]},
+        {"output": [{}]},
+        {"output": [{"type": "Patient", "url": ""}]},
+        {"output": [{"type": "Patient", "url": "   "}]},
+        {"output": [{"type": "Patient", "url": 42}]},
+        {"error": [{"type": "OperationOutcome"}]},
+        {"error": [None]},
+    ],
+)
+def test_export_manifest_and_poll_reject_malformed_entries_with_job_error(payload):
+    """QA-D06-004 / REV-004: malformed manifest entries must raise BCDAJobError, never drop."""
+    import json as _json
+
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.types import BCDAJob, ExportManifest
+
+    with pytest.raises(BCDAJobError):
+        ExportManifest.from_response(payload)  # type: ignore[arg-type]
+
+    transport = _RecordingTransport(body=_json.dumps(payload).encode())
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport
+    )
+    job = BCDAJob(job_id="7", status_url=f"{client.base_url}/api/v3/jobs/7")
+    with pytest.raises(BCDAJobError):
+        client.poll(job)
+
+
+@pytest.mark.parametrize("raw_body", [b"[]", b"null", b"42", b'{"entry": 123}', b'{"entry": "bad"}'])
+def test_list_jobs_rejects_malformed_bundle_shape_with_job_error(raw_body):
+    """QA-D06-004 / QA-D08-005: non-dict bundle or non-list entry raises BCDAJobError."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+
+    transport = _RecordingTransport(body=raw_body)
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport
+    )
+    with pytest.raises(BCDAJobError):
+        client.list_jobs()
+
+
+@pytest.mark.parametrize(
+    "raw_line",
+    [
+        b"[]\n",
+        b'"fatal"\n',
+        b"42\n",
+        b'{"resourceType": "OperationOutcome"}\n',
+        b'{"resourceType": "OperationOutcome", "issue": []}\n',
+        b'{"resourceType": "OperationOutcome", "issue": "bad"}\n',
+        b'{"resourceType": "OperationOutcome", "issue": [123]}\n',
+    ],
+)
+def test_fetch_error_report_rejects_malformed_outcomes_with_job_error(raw_line):
+    """QA-D06-004 / QA-D08-005: malformed error files must never be read as 0 blocking issues."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.types import ExportManifest
+
+    transport = _RecordingTransport(body=raw_line)
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport
+    )
+    manifest = ExportManifest(
+        job_id="9",
+        transaction_time=None,
+        request=None,
+        requires_access_token=True,
+        output=(),
+        error=({"type": "OperationOutcome", "url": f"{client.base_url}/data/9/error-0.ndjson"},),
+    )
+    with pytest.raises(BCDAJobError):
+        client.fetch_error_report(manifest)
+
+
+def test_fetch_error_report_tolerates_utf8_bom():
+    """QA-D06-004: error NDJSON starting with a UTF-8 BOM parses cleanly."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.types import ExportManifest
+
+    bom_line = (
+        b"\xef\xbb\xbf"
+        b'{"resourceType":"OperationOutcome","issue":[{"severity":"error","code":"not-found","diagnostics":"missing"}]}\n'
+    )
+    transport = _RecordingTransport(body=bom_line)
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport
+    )
+    manifest = ExportManifest(
+        job_id="9",
+        transaction_time=None,
+        request=None,
+        requires_access_token=True,
+        output=(),
+        error=({"type": "OperationOutcome", "url": f"{client.base_url}/data/9/error-0.ndjson"},),
+    )
+    report = client.fetch_error_report(manifest)
+    assert report.has_blocking_errors
+    assert report.issue_counts == {("error", "not-found"): 1}
+
+
+@pytest.mark.parametrize("bad_id", [None, 4242, True, "4242\n", "4242\r\n", "\n4242"])
+def test_validate_job_id_rejects_non_string_and_newlines(bad_id):
+    """QA-D08-003 / QA-D06-009: None/int/newline job ids raise BCDAConfigError with 0 HTTP calls."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.errors import BCDAConfigError
+
+    transport = _RecordingTransport()
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport
+    )
+    with pytest.raises(BCDAConfigError):
+        client.cancel(bad_id)  # type: ignore[arg-type]
+    assert transport.calls == []
+
+
+def test_start_export_resolves_relative_content_location_and_strips_query():
+    """QA-D06-005: RFC 9110 relative Content-Location resolves via urljoin; query stripped from job_id."""
+    from fhir4ds.sources.bcda.client import BCDAClient, HttpResponse
+
+    class _RelativeLocationTransport:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def request(self, method, url, *, headers, body=None, timeout=None):
+            self.calls.append((method, url))
+            if url.endswith("/auth/token"):
+                return HttpResponse(200, {}, b'{"access_token":"tok","expires_in":"1200"}')
+            if "$export" in url:
+                return HttpResponse(
+                    202,
+                    {"content-location": "/api/v3/jobs/90724?audit=1"},
+                    b"",
+                )
+            return HttpResponse(200, {}, b'{"JobID": 90724, "output": [], "error": []}')
+
+    transport = _RelativeLocationTransport()
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"), transport=transport
+    )
+    job = client.start_export()
+    assert job.job_id == "90724"
+    assert job.status_url == "https://sandbox.bcda.cms.gov/api/v3/jobs/90724?audit=1"
+    status, manifest, _ = client.poll(job)
+    assert status == 200 and manifest is not None and manifest.job_id == "90724"
+
+
+def test_require_trusted_url_normalizes_case_and_default_ports():
+    """QA-D06-005: case-variant hosts and explicit default :443/:80 ports are same-origin."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+
+    transport = _RecordingTransport()
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"),
+        base_url_override="HTTPS://SANDBOX.BCDA.CMS.GOV",
+        transport=transport,
+    )
+    client._require_trusted_url("https://sandbox.bcda.cms.gov/api/v3/jobs/1")
+    client._require_trusted_url("https://sandbox.bcda.cms.gov:443/data/1/p.ndjson")
+    client._require_trusted_url("HTTPS://Sandbox.BCDA.CMS.gov:443/data/1/p.ndjson")
+    with pytest.raises(BCDATransportError):
+        client._require_trusted_url("https://sandbox.bcda.cms.gov:8443/data/1/p.ndjson")
+    with pytest.raises(BCDATransportError):
+        client._require_trusted_url("http://sandbox.bcda.cms.gov/data/1/p.ndjson")
+
+
+def test_wait_for_job_honors_retry_after_on_202_and_parses_http_date():
+    """QA-D06-006: 202 Retry-After is honoured and retry_after_seconds parses RFC 9110 HTTP-date."""
+    from datetime import datetime, timezone
+    from email.utils import format_datetime
+
+    from fhir4ds.sources.bcda.client import BCDAClient, HttpResponse, retry_after_seconds
+    from fhir4ds.sources.bcda.types import BCDAJob
+
+    from ._stub import FakeClock
+
+    # RFC 9110 HTTP-date parsing
+    base_dt = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+    future_45 = format_datetime(datetime(2026, 12, 13, 12, 0, 45, tzinfo=timezone.utc), usegmt=True)
+    past = format_datetime(datetime(2026, 12, 13, 11, 59, 0, tzinfo=timezone.utc), usegmt=True)
+    far_future = format_datetime(datetime(2026, 12, 13, 14, 0, 0, tzinfo=timezone.utc), usegmt=True)
+    assert retry_after_seconds(future_45, 1, now_epoch=base_dt.timestamp()) == 45.0
+    assert retry_after_seconds(past, 1, now_epoch=base_dt.timestamp()) == 0.0
+    assert retry_after_seconds(far_future, 1, now_epoch=base_dt.timestamp()) == 300.0
+
+    # wait_for_job honors Retry-After on 202 Accepted
+    responses = [
+        HttpResponse(202, {"x-progress": "In Progress (10%)", "retry-after": "17"}, b""),
+        HttpResponse(202, {"x-progress": "In Progress (50%)"}, b""),
+        HttpResponse(200, {}, b'{"JobID": 9, "output": [], "error": []}'),
+    ]
+
+    class _PollTransport:
+        def request(self, method, url, *, headers, body=None, timeout=None):
+            if url.endswith("/auth/token"):
+                return HttpResponse(200, {}, b'{"access_token":"tok","expires_in":"1200"}')
+            return responses.pop(0)
+
+    clock = FakeClock()
+    client = BCDAClient(
+        credentials=BCDACredentials(client_id="id", client_secret="s"),
+        transport=_PollTransport(),
+        sleep=clock.sleep,
+        clock=clock.time,
+        poll_interval=2.0,
+    )
+    job = BCDAJob(job_id="9", status_url=f"{client.base_url}/api/v3/jobs/9")
+    manifest = client.wait_for_job(job)
+    assert manifest.job_id == "9"
+    # Poll 1 honoured Retry-After: 17; Poll 2 fell back to poll_interval (2.0)
+    assert clock.sleeps == [17.0, 2.0]
+
+
+def test_write_private_tightens_existing_mode_and_loops_on_short_writes(tmp_path, monkeypatch):
+    """QA-D06-007 / REV-016: existing loose 0644 file is tightened to 0600 and short writes loop."""
+    import os
+    import stat
+
+    from fhir4ds.sources.bcda.client import write_private
+
+    target = tmp_path / "claims.ndjson"
+    target.write_bytes(b"old")
+    os.chmod(target, 0o644)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+    real_write = os.write
+    write_calls = 0
+
+    def short_write(fd, buf):
+        nonlocal write_calls
+        write_calls += 1
+        return real_write(fd, bytes(buf)[:3])
+
+    monkeypatch.setattr(os, "write", short_write)
+    payload = b'{"resourceType":"Patient","id":"p1"}\n'
+    write_private(str(target), payload)
+
+    assert target.read_bytes() == payload
+    assert write_calls > 1
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"credentials": None},
+        {"base_url_override": 123},
+        {"base_url_override": "   "},
+        {"max_attempts": True},
+        {"max_attempts": "3"},
+        {"timeout": False},
+        {"timeout": 0},
+        {"poll_interval": -1},
+        {"job_timeout": float("nan")},
+    ],
+)
+def test_client_constructor_validates_types_with_bcda_config_error(kwargs):
+    """QA-D08-005: malformed BCDAClient constructor arguments raise BCDAConfigError."""
+    from fhir4ds.sources.bcda.client import BCDAClient
+    from fhir4ds.sources.bcda.errors import BCDAConfigError
+
+    creds = BCDACredentials(client_id="id", client_secret="s")
+    params = {"credentials": creds, **kwargs}
+    with pytest.raises(BCDAConfigError):
+        BCDAClient(**params)

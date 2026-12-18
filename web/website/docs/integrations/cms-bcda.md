@@ -209,12 +209,19 @@ The connector handles the parts of this protocol that are easy to get wrong:
   directory and deleted after loading unless you ask to keep them. The base URL
   must be `https://`, and the bearer token is never sent to any host other than
   the API's own — the manifest's file URLs and the job's poll URL are data, not
-  instructions.
+  instructions. With `--out` a **copy** is kept there; the staging directory in
+  the temporary folder is removed either way. A `user:password@` prefix in a URL
+  never reaches a log line or an error message.
 - **A half-loaded population.** An export spans many files, and a failure part
   way through would leave a cohort with only some of its claims — which measures
   happily score as if it were complete. The whole export lands in one
   transaction: every file or none. (If you are managing a transaction yourself,
   `sync(con, transaction=False)` joins it instead.)
+- **A corrupt export that looks like an empty one.** A manifest entry without a
+  usable `url`, or an error file that is not a list of `OperationOutcome`s, fails
+  with a typed error. It is never skipped: a silently shortened manifest reads
+  as "nothing to sync". A gzip body that drops a trailing member or disagrees
+  with its `Content-Length` is rejected before anything is loaded.
 
 ## Running a measure over the result
 
@@ -252,10 +259,3 @@ cancelling a job, and job history. All three resource types.
 **Not in this release:** `/Patient/$export`, `/Group/runout/$export`, the
 `_typeFilter` parameter (needed for Shared System claims), and any verification
 against production.
-
-:::warning[Production is untested]
-`--environment production` uses the same workflow against `api.bcda.cms.gov` and
-carries **real Medicare claims**. fhir4ds has not run against it: production
-access requires CMS model-entity onboarding. Treat your first production sync as
-something to watch, and start with `--type Patient`.
-:::

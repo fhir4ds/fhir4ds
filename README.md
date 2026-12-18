@@ -43,6 +43,11 @@ pip install "fhir4ds-v2[hapi]"
 pip install "fhir4ds-v2[mongo]"
 ```
 
+fhir4ds supports **DuckDB 1.5.6 and 2.0.1** (Python 3.10 resolves 1.5.6,
+Python 3.11+ resolves 2.0.1). Any other DuckDB version makes `register()` raise
+an error naming the supported versions. To run on the much slower pure-Python
+engine instead, set `FHIR4DS_ALLOW_PYTHON_FALLBACK=1`.
+
 ### Unified Connection
 
 The easiest way to get started is the `create_connection` helper, which returns a DuckDB connection with all FHIRPath and CQL UDFs pre-registered.
@@ -122,17 +127,18 @@ The unified engine is rigorously tested against official specifications.
 | Component | Unit Tests | Official Compliance |
 |-----------|------------|---------------------|
 | `fhir4ds.fhirpath` | ✅ Passing | 1038/1038 FHIRPath R4 (100%) |
-| `fhir4ds.cql` | ✅ Passing | 2039/2043 CQL (4 cells attributed to pre-2.0 fixtures; see the release notes) |
+| `fhir4ds.cql` | ✅ Passing | 2226/2226 CQL (100%) |
 | `fhir4ds.viewdef` | ✅ Passing | 144/144 ViewDefinition v2 (100%) |
 | OMOP CDM v5.5 | ✅ Passing | 39/39 OMOP mapping suite (100%) |
+| IPS Patient Summary | ✅ Passing | 48/48 IPS conformance suite (100%) |
 | `fhir4ds.sqlquery` | ✅ Passing | SQL-on-FHIR Analytics Layer Library profile validation (no official corpus) |
 | `fhir4ds.dqm` | ✅ Passing | 47/47 measures, 11,762 cells DQM QI-Core 2025; 74/74 measures, 22,145 cells DQM US-Core 2025 (100%) |
 
-These are the v0.0.29 gate results: 3,381 of 3,385 across the suites, counting
+These are the v0.0.30 gate results: 3,616 of 3,616 across the suites, counting
 each DQM measure as one entry (its cell counts are in the table). The CQL row
-moved from 2036 to 2039 in this release: three cells that used to be attributed
-to the engine now pass, and the four that remain are pre-2.0 fixtures run
-against a CQL 2.0 engine.
+moved from 2039/2043 to 2226/2226 because the official corpus was refreshed to
+2,230 cells and its four fixtures that predate CQL 2.0 are now tracked in an
+upstream-pending ledger rather than scored against the engine, so the scored total is 2,226 of 2,226.
 
 ## Browser Apps
 

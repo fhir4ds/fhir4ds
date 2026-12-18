@@ -29,6 +29,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -190,35 +191,17 @@ class UrllibTransport:
 def decode_body(response: HttpResponse, *, url: str) -> bytes:
     """Return the decoded body, refusing a truncated one (design D-003).
 
-    ``read()`` can return short on a dropped connection without raising. For gzip
-    we require the stream's end-of-file flag; for an identity body we compare
-    against ``Content-Length`` when the server sent one.
+    ``read()`` can return short on a dropped connection without raising.
+    ``Content-Length`` is checked against the raw wire bytes first (catching
+    member-boundary truncation of multi-member gzip as well as identity bodies);
+    for gzip we decompress every RFC 1952 §2.2 member in a loop over
+    ``unused_data`` and require each member's end-of-file flag.
     """
     raw = response.body
-    encoding = (response.header("content-encoding") or "").lower()
-    is_gzip = "gzip" in encoding
-
-    if is_gzip:
-        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        try:
-            data = decomp.decompress(raw)
-            data += decomp.flush()
-        except zlib.error as exc:
-            raise BCDATransportError(
-                f"GET {redact_url(url)} returned a corrupt gzip body: {exc}"
-            ) from None
-        if not decomp.eof:
-            raise BCDATransportError(
-                f"GET {redact_url(url)} returned a truncated gzip body "
-                f"({len(raw)} compressed bytes; the stream did not end cleanly); "
-                "refusing to use a partial file"
-            )
-        return data
-
     declared = response.header("content-length")
     if declared is not None:
         try:
-            expected = int(declared)
+            expected = int(declared.strip())
         except ValueError:
             expected = -1
         if expected >= 0 and len(raw) != expected:
@@ -226,6 +209,38 @@ def decode_body(response: HttpResponse, *, url: str) -> bytes:
                 f"GET {redact_url(url)} body is {len(raw)} bytes but Content-Length "
                 f"declares {expected}; refusing to use a partial file"
             )
+
+    encoding = (response.header("content-encoding") or "").lower()
+    is_gzip = "gzip" in encoding
+
+    if is_gzip:
+        if not raw:
+            raise BCDATransportError(
+                f"GET {redact_url(url)} returned a truncated gzip body "
+                "(0 compressed bytes; the stream did not end cleanly); "
+                "refusing to use a partial file"
+            )
+        chunks: list[bytes] = []
+        remaining = raw
+        while remaining:
+            decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                chunk = decomp.decompress(remaining)
+                chunk += decomp.flush()
+            except zlib.error as exc:
+                raise BCDATransportError(
+                    f"GET {redact_url(url)} returned a corrupt gzip body: {exc}"
+                ) from None
+            if not decomp.eof:
+                raise BCDATransportError(
+                    f"GET {redact_url(url)} returned a truncated gzip body "
+                    f"({len(raw)} compressed bytes; the stream did not end cleanly); "
+                    "refusing to use a partial file"
+                )
+            chunks.append(chunk)
+            remaining = decomp.unused_data
+        return b"".join(chunks)
+
     return raw
 
 
@@ -235,10 +250,20 @@ def write_private(dest: str, data: bytes) -> None:
     In production the bytes are real Medicare claims. A plain ``open()`` yields
     ``0664`` under the usual umask; the claims file must not be group- or
     world-readable even inside a private directory, because ``--out`` can move it.
+    Existing files are tightened to ``0600`` via ``fchmod`` and writes loop until
+    every byte has landed.
     """
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, data)
+        os.chmod(fd, 0o600)
+        view = memoryview(data)
+        written = 0
+        total = len(view)
+        while written < total:
+            count = os.write(fd, view[written:])
+            if count <= 0:
+                raise OSError(f"short write to {dest!r} ({written}/{total} bytes written)")
+            written += count
     finally:
         os.close(fd)
 
@@ -248,7 +273,7 @@ def write_private(dest: str, data: bytes) -> None:
 #: ``90747``) and CMS also issues UUIDs. The point of the shape check is that the
 #: id is interpolated into a URL PATH, so a value containing ``/`` or ``..`` would
 #: address a different endpoint than the one intended.
-_JOB_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_JOB_ID = re.compile(r"\A[A-Za-z0-9_-]{1,128}\Z")
 
 
 def _validate_job_id(job_id: str) -> str:
@@ -257,30 +282,31 @@ def _validate_job_id(job_id: str) -> str:
     Raises ``BCDAConfigError``: a bad job id is a caller/argument mistake, not a
     transport failure, and the CLI maps it to exit 2 with a configuration message.
     """
-    value = str(job_id)
-    if not _JOB_ID.match(value):
+    if not isinstance(job_id, str) or not _JOB_ID.match(job_id):
         raise BCDAConfigError(
-            f"{value!r} is not a valid BCDA job id (expected letters, digits, '-' or "
-            "'_'; a job id is used as a URL path segment)"
+            f"{job_id!r} is not a valid BCDA job id (expected a string of letters, "
+            "digits, '-' or '_'; a job id is used as a URL path segment)"
         )
-    return value
+    return job_id
 
 class _AuthRejected(Exception):
     """Internal: an authenticated request answered 400/401.
 
-    ``token`` is the bearer token that was rejected. Under concurrent downloads
-    several threads can be rejected on the SAME superseded token; remembering
-    which one lets exactly one refresh happen per token generation
-    (``_refresh_after_rejection``).
+    Under concurrent downloads several threads can be rejected on the SAME
+    superseded token; remembering ``generation`` lets exactly one refresh happen
+    per token generation (``_refresh_after_rejection``) without holding the raw
+    bearer token on the exception object.
     """
 
-    def __init__(self, response: HttpResponse, token: str, generation: int) -> None:
+    def __init__(self, response: HttpResponse, generation: int) -> None:
         super().__init__(f"HTTP {response.status}")
         self.status = response.status
         self.body = response.body
-        self.token = token
         #: the token generation that was refused
         self.generation = generation
+
+    def __repr__(self) -> str:
+        return f"_AuthRejected(status={self.status!r}, generation={self.generation!r})"
 
 
 class _RateLimited(Exception):
@@ -335,17 +361,57 @@ class BCDAClient:
     _token_generation: int = field(default=0, repr=False)
 
     def __post_init__(self) -> None:
-        if self.environment not in ENVIRONMENTS:
+        if not isinstance(self.credentials, BCDACredentials):
+            raise BCDAConfigError(
+                "credentials must be a BCDACredentials instance, "
+                f"got {type(self.credentials).__name__}"
+            )
+        if not isinstance(self.environment, str) or self.environment not in ENVIRONMENTS:
             raise BCDAConfigError(
                 f"unknown BCDA environment {self.environment!r}; expected one of "
                 f"{sorted(ENVIRONMENTS)}"
             )
         if self.transport is None:
             self.transport = UrllibTransport()
-        if self.max_attempts < 1:
-            raise BCDAConfigError("max_attempts must be >= 1")
+        if (
+            isinstance(self.max_attempts, bool)
+            or not isinstance(self.max_attempts, int)
+            or self.max_attempts < 1
+        ):
+            raise BCDAConfigError(
+                f"max_attempts must be an integer >= 1, got {self.max_attempts!r}"
+            )
+        if (
+            isinstance(self.timeout, bool)
+            or not isinstance(self.timeout, (int, float))
+            or not math.isfinite(self.timeout)
+            or self.timeout <= 0
+        ):
+            raise BCDAConfigError(f"timeout must be a positive number, got {self.timeout!r}")
+        if (
+            isinstance(self.poll_interval, bool)
+            or not isinstance(self.poll_interval, (int, float))
+            or not math.isfinite(self.poll_interval)
+            or self.poll_interval < 0
+        ):
+            raise BCDAConfigError(
+                f"poll_interval must be a non-negative number, got {self.poll_interval!r}"
+            )
+        if (
+            isinstance(self.job_timeout, bool)
+            or not isinstance(self.job_timeout, (int, float))
+            or not math.isfinite(self.job_timeout)
+            or self.job_timeout < 0
+        ):
+            raise BCDAConfigError(
+                f"job_timeout must be a non-negative number, got {self.job_timeout!r}"
+            )
         if self.base_url_override is not None:
-            self.base_url_override = self.base_url_override.rstrip("/")
+            if not isinstance(self.base_url_override, str) or not self.base_url_override.strip():
+                raise BCDAConfigError(
+                    f"base_url_override must be a non-empty URL string, got {self.base_url_override!r}"
+                )
+            self.base_url_override = self.base_url_override.strip().rstrip("/")
             _require_secure_base_url(self.base_url_override)
 
     # -- introspection ----------------------------------------------------------
@@ -361,7 +427,8 @@ class BCDAClient:
 
     def __repr__(self) -> str:
         return (
-            f"BCDAClient(environment={self.environment!r}, base_url={self.base_url!r}, "
+            f"BCDAClient(environment={self.environment!r}, "
+            f"base_url={redact_url(self.base_url)!r}, "
             f"client_id={self.credentials.client_id!r})"
         )
 
@@ -482,7 +549,7 @@ class BCDAClient:
         if response.status in (400, 401):
             # CMS answers a bad or expired bearer token with 400 (measured) and a
             # spec-conformant server with 401. Both mean "this token is no good".
-            raise _AuthRejected(response, token, generation)
+            raise _AuthRejected(response, generation)
         if response.status == 429:
             raise _RateLimited(response.header("retry-after"))
         return response
@@ -498,14 +565,35 @@ class BCDAClient:
         behaviour is that CMS serves both the API and its data files from one
         host, which is also what the scheme below enforces.
         """
-        trusted = urllib.parse.urlsplit(self.base_url)
-        candidate = urllib.parse.urlsplit(url)
-        if (candidate.scheme, candidate.netloc) != (trusted.scheme, trusted.netloc):
+        try:
+            trusted = urllib.parse.urlsplit(self.base_url)
+            candidate = urllib.parse.urlsplit(url)
+            trusted_origin = _normalized_origin(self.base_url)
+            candidate_origin = _normalized_origin(url)
+        except ValueError:
+            # Second code review (v0.0.30): a malformed URL (e.g. an invalid
+            # IPv6 literal, "https://[::1/x") makes urlsplit raise ValueError.
+            # It must still be a REFUSAL with this function's typed error, not
+            # a bare ValueError that the CLI reports without context.
+            raise BCDATransportError(
+                "refusing to send the BCDA bearer token to a malformed URL "
+                f"({redact_url(url)})."
+            ) from None
+        userinfo_mismatch = (
+            (candidate.username is not None and candidate.username != trusted.username)
+            or (candidate.password is not None and candidate.password != trusted.password)
+        )
+        if (
+            not candidate_origin[0]
+            or not candidate_origin[1]
+            or candidate_origin != trusted_origin
+            or userinfo_mismatch
+        ):
             raise BCDATransportError(
                 "refusing to send the BCDA bearer token to a host it was not "
-                f"issued for: {redact_url(url)} (the API is {trusted.scheme}://"
-                f"{trusted.netloc}). CMS serves export files from the API host; a "
-                "manifest naming another host is not one this client will follow."
+                f"issued for: {redact_url(url)} (the API is {redact_url(self.base_url)}). "
+                "CMS serves export files from the API host; a manifest naming another "
+                "host is not one this client will follow."
             )
 
     def _request(
@@ -585,15 +673,55 @@ class BCDAClient:
                 status=response.status,
             )
         location = response.header("content-location")
-        if not location:
+        if not location or not location.strip():
             raise BCDAJobError(
                 "BCDA accepted the export but sent no Content-Location header",
                 status=response.status,
             )
+        status_url = urllib.parse.urljoin(url, location.strip())
+        parsed_status = urllib.parse.urlsplit(status_url)
+        job_id = parsed_status.path.rstrip("/").rsplit("/", 1)[-1]
+        if not job_id:
+            raise BCDAJobError(
+                f"BCDA Content-Location {redact_url(status_url)!r} carries no job id",
+                status=response.status,
+            )
         return BCDAJob(
-            job_id=location.rstrip("/").rsplit("/", 1)[-1],
-            status_url=location,
+            job_id=job_id,
+            status_url=status_url,
             request=url,
+        )
+
+    def _poll_with_retry_after(
+        self, job: BCDAJob
+    ) -> tuple[int, ExportManifest | None, str | None, str | None]:
+        response = self._request("GET", job.status_url)
+        progress = response.header("x-progress")
+        if response.status == 200:
+            try:
+                payload = json.loads(decode_body(response, url=job.status_url))
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise BCDAJobError(
+                    f"BCDA job {job.job_id} manifest is not valid JSON: {exc}",
+                    status=response.status,
+                    job_id=job.job_id,
+                ) from None
+            try:
+                manifest = ExportManifest.from_response(payload)
+            except BCDAJobError as exc:
+                raise BCDAJobError(
+                    f"BCDA job {job.job_id} manifest is not a valid manifest: {exc}",
+                    status=response.status,
+                    job_id=job.job_id,
+                ) from None
+            return 200, manifest, None, None
+        if response.status == 202:
+            return 202, None, progress, response.header("retry-after")
+        raise BCDAJobError(
+            f"BCDA job {job.job_id} status request answered HTTP {response.status}: "
+            f"{body_excerpt(response.body)}",
+            status=response.status,
+            job_id=job.job_id,
         )
 
     def poll(self, job: BCDAJob) -> tuple[int, ExportManifest | None, str | None]:
@@ -602,32 +730,15 @@ class BCDAClient:
         ``progress`` is passed through as the opaque string CMS sends (measured:
         ``In Progress (25%)``); no behaviour depends on its punctuation.
         """
-        response = self._request("GET", job.status_url)
-        progress = response.header("x-progress")
-        if response.status == 200:
-            try:
-                payload = json.loads(decode_body(response, url=job.status_url))
-                manifest = ExportManifest.from_response(payload)
-            except ValueError as exc:
-                raise BCDAJobError(
-                    f"BCDA job {job.job_id} manifest is not valid JSON: {exc}"
-                ) from None
-            return 200, manifest, None
-        if response.status == 202:
-            return 202, None, progress
-        raise BCDAJobError(
-            f"BCDA job {job.job_id} status request answered HTTP {response.status}: "
-            f"{body_excerpt(response.body)}",
-            status=response.status,
-            job_id=job.job_id,
-        )
+        status, manifest, progress, _ = self._poll_with_retry_after(job)
+        return status, manifest, progress
 
     def wait_for_job(self, job: BCDAJob) -> ExportManifest:
-        """Poll until ``200``, backing off between polls, within ``job_timeout``."""
+        """Poll until ``200``, honouring ``Retry-After`` on ``202`` or backing off."""
         deadline = self.clock() + self.job_timeout
         interval = self.poll_interval
         while True:
-            status, manifest, progress = self.poll(job)
+            status, manifest, progress, retry_after = self._poll_with_retry_after(job)
             if status == 200 and manifest is not None:
                 return manifest
             if self.clock() >= deadline:
@@ -638,8 +749,13 @@ class BCDAClient:
                     status=status,
                     job_id=job.job_id,
                 )
-            self.sleep(interval)
-            interval = min(interval * 2, MAX_POLL_INTERVAL_SECONDS)
+            hint = _parse_retry_after_delay(retry_after)
+            if hint is not None:
+                wait = hint
+            else:
+                wait = interval
+                interval = min(interval * 2, MAX_POLL_INTERVAL_SECONDS)
+            self.sleep(wait)
 
     def cancel(self, job_id: str) -> int:
         """``DELETE /api/v3/jobs/{id}``; returns the status CMS answered with."""
@@ -664,10 +780,28 @@ class BCDAClient:
             )
         try:
             bundle = json.loads(decode_body(response, url=f"{self.base_url}/api/v3/jobs"))
-        except ValueError as exc:
-            raise BCDAJobError(f"BCDA job history is not valid JSON: {exc}") from None
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise BCDAJobError(
+                f"BCDA job history is not valid JSON: {exc}",
+                status=response.status,
+            ) from None
+        if not isinstance(bundle, Mapping):
+            raise BCDAJobError(
+                f"BCDA job history must be a JSON object, got {type(bundle).__name__}",
+                status=response.status,
+            )
+        raw_entries = bundle.get("entry")
+        if raw_entries is None:
+            entries: Sequence[Any] = ()
+        elif isinstance(raw_entries, list):
+            entries = raw_entries
+        else:
+            raise BCDAJobError(
+                f"BCDA job history 'entry' must be a JSON array, got {type(raw_entries).__name__}",
+                status=response.status,
+            )
         rows: list[dict[str, Any]] = []
-        for entry in bundle.get("entry") or ():
+        for entry in entries:
             # Job history is a convenience view, and CMS is entitled to add or
             # reshape elements. A malformed entry yields a blank row rather than
             # an AttributeError that would take down `fhir4ds bcda jobs`.
@@ -681,6 +815,8 @@ class BCDAClient:
             identifier_value = (
                 identifier.get("value") if isinstance(identifier, dict) else None
             )
+            raw_inputs = task.get("input")
+            inputs = raw_inputs if isinstance(raw_inputs, list) else ()
             rows.append(
                 {
                     "job_id": str(identifier_value or "") or str(period.get("start") or ""),
@@ -690,7 +826,7 @@ class BCDAClient:
                     "request": next(
                         (
                             inp.get("valueString")
-                            for inp in task.get("input") or ()
+                            for inp in inputs
                             if isinstance(inp, dict) and inp.get("valueString")
                         ),
                         None,
@@ -750,7 +886,7 @@ class BCDAClient:
             "GET", url, headers=merged, body=None, timeout=self.timeout
         )
         if response.status in (400, 401):
-            raise _AuthRejected(response, token, generation)
+            raise _AuthRejected(response, generation)
         if response.status == 429:
             raise _RateLimited(response.header("retry-after"))
         if response.status == 404:
@@ -777,8 +913,17 @@ class BCDAClient:
         """
         files: list[str] = []
         issues: list[ErrorIssue] = []
-        for entry in manifest.error:
-            url = str(entry["url"])
+        for index, entry in enumerate(manifest.error):
+            if not isinstance(entry, Mapping):
+                raise BCDAJobError(
+                    f"export manifest error[{index}] must be a JSON object, "
+                    f"got {type(entry).__name__}"
+                )
+            url = entry.get("url")
+            if not isinstance(url, str) or not url.strip():
+                raise BCDAJobError(
+                    f"export manifest error[{index}] must have a non-empty string 'url'"
+                )
             response = self._request(
                 "GET", url, headers={"Accept": "*/*", "Accept-Encoding": "gzip"}
             )
@@ -788,7 +933,9 @@ class BCDAClient:
                     f"(HTTP {response.status}): {redact_url(url)}"
                 )
             data = decode_body(response, url=url)
-            for line in data.decode("utf-8", errors="replace").splitlines():
+            for line_no, line in enumerate(
+                data.decode("utf-8-sig", errors="replace").splitlines(), 1
+            ):
                 line = line.strip()
                 if not line:
                     continue
@@ -796,9 +943,30 @@ class BCDAClient:
                     outcome = json.loads(line)
                 except ValueError as exc:
                     raise BCDATransportError(
-                        f"error file {redact_url(url)} holds a line that is not JSON: {exc}"
+                        f"error file {redact_url(url)} holds a line that is not JSON "
+                        f"(line {line_no}): {exc}"
                     ) from None
-                for issue in (outcome.get("issue") or ()) if isinstance(outcome, dict) else ():
+                if not isinstance(outcome, dict):
+                    raise BCDAJobError(
+                        f"error file {redact_url(url)} line {line_no} must be a JSON "
+                        f"OperationOutcome object, got {type(outcome).__name__}",
+                        job_id=manifest.job_id,
+                    )
+                raw_issues = outcome.get("issue")
+                if not isinstance(raw_issues, list) or not raw_issues:
+                    raise BCDAJobError(
+                        f"error file {redact_url(url)} line {line_no} OperationOutcome "
+                        "must carry a non-empty 'issue' array",
+                        job_id=manifest.job_id,
+                    )
+                for issue_idx, issue in enumerate(raw_issues):
+                    if not isinstance(issue, dict):
+                        raise BCDAJobError(
+                            f"error file {redact_url(url)} line {line_no} "
+                            f"issue[{issue_idx}] must be a JSON object, "
+                            f"got {type(issue).__name__}",
+                            job_id=manifest.job_id,
+                        )
                     issues.append(
                         ErrorIssue(
                             severity=str(issue.get("severity") or "unknown"),
@@ -814,6 +982,23 @@ class BCDAClient:
         return ErrorReport(files=tuple(files), issues=tuple(issues))
 
 
+def _normalized_origin(url: str) -> tuple[str, str, int | None]:
+    """Return ``(scheme, host, effective_port)`` with case and default-port normalization."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        return ("", "", None)
+    if port is None:
+        if scheme == "https":
+            port = 443
+        elif scheme == "http":
+            port = 80
+    return (scheme, host, port)
+
+
 def _require_secure_base_url(base_url: str) -> None:
     """Refuse a base URL a bearer token would travel over in plaintext.
 
@@ -825,30 +1010,64 @@ def _require_secure_base_url(base_url: str) -> None:
     from urllib.parse import urlsplit
 
     parts = urlsplit(base_url)
+    scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
-    if parts.scheme == "https":
+    if scheme == "https" and host:
         return
-    if parts.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+    if scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
         return
     raise BCDATransportError(
-        f"base_url_override must be an https:// URL, got {parts.scheme}://{host or '?'}: "
+        f"base_url_override must be an https:// URL, got {scheme}://{host or '?'}: "
         "a bearer token must never travel over plaintext http"
     )
 
 
-def retry_after_seconds(value: str | None, attempt: int) -> float:
+def _parse_retry_after_delay(
+    value: str | None, *, now_epoch: float | None = None
+) -> float | None:
+    """Parse RFC 9110 §10.2.3 ``Retry-After`` (delay-seconds or HTTP-date) in seconds."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        asked = float(text)
+    except ValueError:
+        asked = None
+    if asked is not None:
+        if math.isfinite(asked) and asked >= 0:
+            return min(asked, MAX_RETRY_AFTER_SECONDS)
+        return None
+
+    from datetime import timezone
+    from email.utils import parsedate_to_datetime
+
+    try:
+        target = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if target is None:
+        return None
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=timezone.utc)
+    now = time.time() if now_epoch is None else now_epoch
+    delay = target.timestamp() - now
+    return min(max(0.0, delay), MAX_RETRY_AFTER_SECONDS)
+
+
+def retry_after_seconds(
+    value: str | None, attempt: int, *, now_epoch: float | None = None
+) -> float:
     """The seconds to wait before retrying a ``429``.
 
-    Honours ``Retry-After`` verbatim up to ``MAX_RETRY_AFTER_SECONDS``; a missing,
-    malformed or oversized header falls back to exponential backoff.
+    Honours ``Retry-After`` (delay-seconds or RFC 9110 HTTP-date) verbatim up to
+    ``MAX_RETRY_AFTER_SECONDS``; a missing or malformed header falls back to
+    exponential backoff.
     """
-    if value is not None:
-        try:
-            asked = float(value.strip())
-        except ValueError:
-            asked = -1.0
-        if asked >= 0:
-            return min(asked, MAX_RETRY_AFTER_SECONDS)
+    parsed = _parse_retry_after_delay(value, now_epoch=now_epoch)
+    if parsed is not None:
+        return parsed
     return min(2.0**attempt, MAX_RETRY_AFTER_SECONDS)
 
 

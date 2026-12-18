@@ -171,6 +171,14 @@ def main() -> None:
     configs = {c.id: c for c in _discover_measures("2025")}
 
     db = BenchmarkDatabase()
+    # Refuse to time the Python fallback under a native label (same rule as
+    # run_comparison.py): BenchmarkDatabase.is_cpp is True only when BOTH
+    # bundled extensions loaded natively.
+    if not getattr(db, "is_cpp", False):
+        raise SystemExit(
+            "refusing to benchmark: native extensions did not load; timings would "
+            "measure the Python fallback. See the registration banner above."
+        )
     db.conn.execute("SET threads=32")
     db.conn.execute(f"SET memory_limit='{args.memory_limit}'")
     db.conn.execute("SET scalar_subquery_error_on_multiple_rows=false")
@@ -252,6 +260,22 @@ def main() -> None:
         ).fetchall()
     )
 
+    # One definition of the environment record, shared with run_comparison.py,
+    # so the two benchmarks cannot drift in what they record.
+    sys.path.insert(0, str(BENCHMARKS_DIR))
+    from run_comparison import _engine_provenance
+
+    provenance = _engine_provenance()
+    provenance["native_extensions"] = {"fhirpath_cpp": True, "cql_cpp": True}
+    provenance["duckdb_threads"] = 32
+    print(
+        f"environment: duckdb {provenance['duckdb_version']}, "
+        f"python {provenance['python_version']}, "
+        f"fhir4ds {provenance['fhir4ds_version']} @ {provenance['git_commit']}, "
+        f"native extensions: both loaded (is_cpp=True)",
+        flush=True,
+    )
+
     record = {
         "rung": args.rung,
         "requested_patients": args.rung,
@@ -266,6 +290,7 @@ def main() -> None:
         "rss_abort_mb": args.rss_abort_mb,
         "mp": [MP_START, MP_END],
         "measures": {},
+        "environment": provenance,
     }
 
     # Translate + execute each measure

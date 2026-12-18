@@ -90,6 +90,7 @@ class CompiledGroup:
     audit_mode: AuditMode
     prepared_name: str | None = None
     prepared: bool = False
+    patient_scope: str = "literal"
 
 
 @dataclass
@@ -450,7 +451,11 @@ class MeasureEvaluator:
 
         if compiled.audit_mode != AuditMode.NONE:
             for i, gdf in enumerate(group_dfs):
-                group_dfs[i] = self._prune_population_evidence(gdf, compiled.pop_map)
+                group_dfs[i] = self._prune_population_evidence(
+                    gdf,
+                    compiled.pop_map,
+                    group=compiled.pop_map.groups[i] if i < len(compiled.pop_map.groups) else None,
+                )
 
         if len(group_dfs) == 1:
             result_df = group_dfs[0].drop(columns=["_group_id"])
@@ -495,11 +500,20 @@ class MeasureEvaluator:
 
     def invalidate_prepared_statements(self) -> None:
         """
-        Force cached compiled measures to execute raw SQL on their next run.
+        Drop any prepared-statement handle on cached compiled measures.
 
         Materialization workers recreate the ``resources`` view for source-level
-        patient pushdown. DuckDB prepared statements may keep a stale view plan,
-        so workers call this after changing the source view.
+        patient pushdown and call this after changing the source view.
+
+        Since v0.0.30 (QA-D09-001) compiled measures are executed as raw SQL,
+        never through a reused DuckDB ``PREPARE``d statement: a prepared plan
+        kept stale statistics across mutations of ``resources`` and the
+        target-patient table, dropping newly inserted resource types and
+        padding ``patient_id`` values. So there is no prepared plan left to
+        invalidate, and this only resets the per-group flags; the compiled SQL
+        cache is untouched. The method is kept because the workers call it, and
+        ``prepared_count`` remains in the materialization tables' column layout
+        (it now always reads 0).
         """
         for compiled in self._compiled_measure_cache.values():
             for group in compiled.groups:
@@ -598,15 +612,29 @@ class MeasureEvaluator:
 
         overall = _summary_for_df(df, sole_group if "_group_id" not in df.columns else None)
 
-        # Multi-group: add per-group breakdowns
+        # Multi-group: add per-group breakdowns.
+        # QA-D04-003 (v0.0.30): preserve every declared group in summary["groups"]
+        # even when filter_to_ip=True leaves 0 rows for that group, so
+        # to_measure_report() never falls back to the overall summary and copies
+        # another group's counts/score onto an empty group.
         if "_group_id" in df.columns:
             group_summaries: dict[str, dict] = {}
-            for gid in df["_group_id"].unique():
-                gdf = df[df["_group_id"] == gid]
+            ordered_gids: list[str] = []
+            if pop_map is not None:
+                for g in pop_map.groups:
+                    if g.group_id not in ordered_gids:
+                        ordered_gids.append(g.group_id)
+            for gid in df["_group_id"].dropna().unique():
+                gid_str = str(gid)
+                if gid_str not in ordered_gids:
+                    ordered_gids.append(gid_str)
+            group_id_col = df["_group_id"].astype(str)
+            for gid_str in ordered_gids:
+                gdf = df[group_id_col == gid_str]
                 # Drop _group_id so it doesn't interfere with patient counts
-                group_summaries[str(gid)] = _summary_for_df(
+                group_summaries[gid_str] = _summary_for_df(
                     gdf.drop(columns=["_group_id"]),
-                    group_by_id.get(str(gid)),
+                    group_by_id.get(gid_str),
                 )
             overall["groups"] = group_summaries
 
@@ -988,6 +1016,13 @@ class MeasureEvaluator:
         contained_lists: list[dict[str, Any]] = []
         for gi, group in enumerate(pop_map.groups):
             group_summary = group_summaries.get(group.group_id, summary)
+            # QA-D04-006 / QA-D09-005 (v0.0.30): slice multi-group frames to the
+            # current group before extracting individual supportingEvidence so
+            # len(group_df) == 1 holds for multi-group single-patient reports.
+            if report_type == "individual" and "_group_id" in df.columns:
+                group_df = df[df["_group_id"].astype(str) == group.group_id]
+            else:
+                group_df = df
             populations = []
             for pop in group.populations:
                 col_name = self._col_name(pop.population_code)
@@ -1023,7 +1058,7 @@ class MeasureEvaluator:
                         "valueString": pop.source_population_id,
                     }]
                 if report_type == "individual":
-                    support = self._supporting_evidence_extensions(df, pop)
+                    support = self._supporting_evidence_extensions(group_df, pop)
                     if support:
                         population_report.setdefault("extension", []).extend(support)
                 if report_type == "subject-list":
@@ -1154,22 +1189,26 @@ class MeasureEvaluator:
             })
         return extensions
 
+    @staticmethod
+    def _null_value_extension(url: str = "value") -> dict[str, Any]:
+        return {
+            "url": url,
+            "extension": [
+                {
+                    "url": "http://hl7.org/fhir/StructureDefinition/data-absent-reason",
+                    "valueCode": "unknown",
+                },
+                {
+                    "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+                    "valueString": "System.Any",
+                },
+            ],
+        }
+
     def _supporting_evidence_value_extensions(self, value: Any) -> list[dict[str, Any]]:
         value = self._normalize_evidence_value(value)
         if self._is_null_like(value):
-            return [{
-                "url": "value",
-                "extension": [
-                    {
-                        "url": "http://hl7.org/fhir/StructureDefinition/data-absent-reason",
-                        "valueCode": "unknown",
-                    },
-                    {
-                        "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
-                        "valueString": "System.Any",
-                    },
-                ],
-            }]
+            return [self._null_value_extension("value")]
         if isinstance(value, (list, tuple, np.ndarray)):
             if len(value) == 0:
                 return [{
@@ -1193,6 +1232,8 @@ class MeasureEvaluator:
 
     def _supporting_evidence_single_value(self, value: Any) -> dict[str, Any]:
         value = self._normalize_evidence_value(value)
+        if self._is_null_like(value):
+            return self._null_value_extension("value")
         if isinstance(value, bool):
             return {"url": "value", "valueBoolean": value}
         if isinstance(value, int) and not isinstance(value, bool):
@@ -1618,14 +1659,19 @@ class MeasureEvaluator:
                 raise DQMError(f"Compilation failed for group '{group.group_id}': {e}") from e
             raise
         prepared_name = (
-            "fhir4ds_compiled_"
-            f"{hashlib.sha256(f'{cache_key}:{group_index}'.encode()).hexdigest()[:24]}"
+            None
+            if patient_scope == "target_table"
+            else (
+                "fhir4ds_compiled_"
+                f"{hashlib.sha256(f'{cache_key}:{group_index}'.encode()).hexdigest()[:24]}"
+            )
         )
         return CompiledGroup(
             group=group,
             sql=sql,
             audit_mode=audit_mode,
             prepared_name=prepared_name,
+            patient_scope=patient_scope,
         )
 
     def _execute_compiled_group(self, compiled_group: CompiledGroup) -> pd.DataFrame:
@@ -1653,24 +1699,18 @@ class MeasureEvaluator:
         return df
 
     def _execute_prepared_or_sql(self, compiled_group: CompiledGroup) -> Any:
-        """Use a DuckDB prepared statement when supported, falling back to raw SQL."""
-        if compiled_group.prepared_name:
-            if not compiled_group.prepared:
-                try:
-                    self.conn.execute(
-                        f"PREPARE {compiled_group.prepared_name} AS {compiled_group.sql}"
-                    )
-                    compiled_group.prepared = True
-                    self._compiled_measure_metrics.prepared_count += 1
-                except duckdb.Error:
-                    logger.debug(
-                        "DuckDB PREPARE failed for compiled measure; falling back",
-                        exc_info=True,
-                    )
-                    compiled_group.prepared_name = None
-                    self._compiled_measure_metrics.prepared_fallback_count += 1
-            if compiled_group.prepared_name and compiled_group.prepared:
-                return self.conn.execute(f"EXECUTE {compiled_group.prepared_name}")
+        """Execute compiled SQL directly against the live table state.
+
+        QA-D09-001 (v0.0.30): DuckDB ``PREPARE``/``EXECUTE`` bakes table
+        zone-maps and string-length statistics from the tables at prepare time
+        into the cached physical plan. Reusing a prepared statement across
+        mutations to ``_fhir4ds_target_patients`` or ``resources`` silently
+        drops newly inserted resource types and NUL-corrupts longer
+        ``patient_id`` values (e.g. ``'p-zero'`` -> ``'p-z\\x00\\x00\\x00'``).
+        The compiled SQL string itself remains cached in
+        ``_compiled_measure_cache`` so CQL translation is still reused, while
+        DuckDB plans against current table statistics on each execution.
+        """
         return self.conn.execute(compiled_group.sql)
 
     def _populate_target_patient_table(self, patient_ids: list[str]) -> None:
@@ -1739,43 +1779,12 @@ class MeasureEvaluator:
         for group in groups:
             def _population_mask(col_name: str) -> pd.Series:
                 if col_name not in df.columns:
-                    return pd.Series(False, index=df.index)
-
-                def _truthy(value: Any) -> bool:
-                    if isinstance(value, dict):
-                        return bool(value.get("result", False))
-                    # numpy arrays (and other array-likes) have ambiguous
-                    # truth values; bool() warns today and raises on newer
-                    # numpy. Use Python sequence semantics instead:
-                    # non-empty -> True.
-                    if hasattr(value, "__len__") and not isinstance(
-                        value, (str, bytes, dict)
-                    ):
-                        # QA-021 (iter 4): LIST()-encoded cells from raw
-                        # Boolean CQL defines carry the Boolean result
-                        # ([true]/[false]); presence is only a valid
-                        # membership signal for resource-referencing
-                        # populations. Element truthiness keeps
-                        # ['Encounter/e1'] truthy while [false] is a
-                        # definitive negative per FHIR CQM semantics.
-                        # QA-027 (iter 28): the live shape is STRING
-                        # booleans ('true'/'false' via from_json VARCHAR
-                        # projection) — boolean-string elements use element
-                        # truthiness; other strings keep presence semantics.
-                        def _bool_str(v: Any) -> bool:
-                            return isinstance(v, str) and v.strip().lower() in (
-                                "true",
-                                "false",
-                            )
-
-                        if all(_bool_str(v) for v in value):
-                            return any(
-                                v.strip().lower() == "true" for v in value
-                            )
-                        return any(bool(v) for v in value)
-                    return bool(value)
-
-                return df[col_name].apply(_truthy)
+                    return pd.Series(False, index=df.index, dtype=bool)
+                # QA-D04-001 / QA-D09-002 (v0.0.30): reuse _audit_cell_is_true
+                # (the single truthiness authority) so nullable Boolean columns
+                # containing SQL NULL (pd.NA) evaluate to False instead of
+                # raising TypeError: boolean value of NA is ambiguous.
+                return df[col_name].apply(_audit_cell_is_true).astype(bool)
 
             population_masks = self._population_masks(_population_mask)
 
@@ -1799,6 +1808,11 @@ class MeasureEvaluator:
                     elif (
                         col_name == "numerator_exclusion"
                         and {"initial_population", "denominator", "numerator"} <= available
+                    ):
+                        effective_mask = population_masks.get(col_name)
+                    elif (
+                        col_name == "measure_population_exclusion"
+                        and {"initial_population", "measure_population"} <= available
                     ):
                         effective_mask = population_masks.get(col_name)
 
@@ -1847,7 +1861,7 @@ class MeasureEvaluator:
                         effective_result = (
                             bool(mask.loc[idx])
                             if persona == AuditPersona.EXCLUSION and mask is not None
-                            else bool(cell.get("result", False))
+                            else _audit_cell_is_true(cell.get("result", False))
                         )
                         if persona == AuditPersona.EXCLUSION and not effective_result:
                             pruned = []
@@ -1925,13 +1939,15 @@ class MeasureEvaluator:
         # even when concrete resource evidence was present.
         if isinstance(val, dict):
             evidence = val.get("evidence", [])
-            is_satisfied = val.get("effective_result", val.get("result", False))
+            is_satisfied = _audit_cell_is_true(
+                val.get("effective_result", val.get("result", False))
+            )
             ev_dicts = [e if isinstance(e, dict) else {} for e in evidence]
             evidence_captured = bool(ev_dicts) or audit_mode == AuditMode.FULL
             return self._narrative.generate(population_code, ev_dicts, is_satisfied,
                                             evidence_captured=evidence_captured)
         evidence_captured = audit_mode == AuditMode.FULL
-        return self._narrative.generate(population_code, [], bool(val),
+        return self._narrative.generate(population_code, [], _audit_cell_is_true(val),
                                         evidence_captured=evidence_captured)
 
     def _make_library_loader(self, artifact_resolver: ArtifactResolver, parse_cql: Any):
@@ -2012,20 +2028,30 @@ def _audit_cell_is_true(value: Any) -> bool:
         value = value.get("result", False)
     if value is None:
         return False
+    # Second code review (v0.0.30): a bare Boolean STRING is the same
+    # Boolean result the list branches below already decode, with the LIST()
+    # wrapper removed. The old fallback was bool('false') == True, so a
+    # population cell holding 'false' counted the patient as a member.
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
     if isinstance(value, np.ndarray):
         # QA-027 (iter 28): LIVE cells from LIST()-projected raw-Boolean
         # defines arrive as object-dtype ndarrays of 'true'/'false' strings
-        # (pandas wraps the SQL list). A singleton boolean-string element
-        # carries the Boolean RESULT — element truthiness, not presence.
+        # (pandas wraps the SQL list). Boolean / boolean-string elements
+        # carry the Boolean RESULT — element truthiness, not presence.
         # Other ndarray content (audit struct arrays = resource evidence)
         # keeps size>0 presence.
-        if value.size == 1:
-            el = value.reshape(-1)[0]
-            if isinstance(el, str) and el.strip().lower() in ("true", "false"):
-                return el.strip().lower() == "true"
-            if isinstance(el, (bool, np.bool_)):
-                return bool(el)
-        return value.size > 0
+        if value.size == 0:
+            return False
+        flat = value.reshape(-1).tolist()
+        if all(isinstance(el, (bool, np.bool_)) for el in flat):
+            return any(bool(el) for el in flat)
+        if all(
+            isinstance(el, str) and el.strip().lower() in ("true", "false")
+            for el in flat
+        ):
+            return any(el.strip().lower() == "true" for el in flat)
+        return True
     if isinstance(value, (list, tuple, set)):
         # QA-021 (iter 4): LIST()-encoded cells from raw Boolean CQL defines
         # carry the Boolean RESULT ([true]/[false]); presence-encoding is

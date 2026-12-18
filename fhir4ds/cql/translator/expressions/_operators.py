@@ -863,6 +863,65 @@ def _synthesize_target_from_resource_select(
     if _c3 is not None:
         return _c3
 
+    # Case 3b (QA-D09-003/004): COUNT(*) over a row-level set operation
+    # (`SELECT COUNT(*) FROM (<SQLUnion|SQLIntersect|SQLExcept>) AS _agg_src
+    # WHERE _agg_src.patient_id = _pt.patient_id`) emitted by `_functions.py`
+    # for inline `Count(A union/except/intersect B)`. When the set operation
+    # produces resource rows (patient_id, resource), synthesize the winning
+    # resource ids from `_agg_src.resource`.
+    if (
+        isinstance(col, SQLFunctionCall)
+        and col.name.upper() == "COUNT"
+        and isinstance(select.from_clause, SQLAlias)
+        and isinstance(select.from_clause.expr, (SQLUnion, SQLIntersect, SQLExcept))
+    ):
+        from ..ast_utils import collect_cte_references as _collect_refs
+
+        _set_refs = _collect_refs(select.from_clause.expr)
+        _has_non_resource_cte = False
+        if context is not None:
+            for _ref_name in _set_refs:
+                _ref_meta = getattr(context, "definition_meta", {}).get(_ref_name)
+                if _ref_meta is not None and not getattr(_ref_meta, "has_resource", False):
+                    _has_non_resource_cte = True
+                    break
+        if not _has_non_resource_cte:
+            _set_id_expr = _build_resource_id_expr(
+                SQLQualifiedIdentifier(parts=[select.from_clause.alias, "resource"])
+            )
+            return SQLSubquery(
+                query=SQLSelect(
+                    columns=[
+                        SQLFunctionCall(
+                            name="NULLIF",
+                            args=[
+                                SQLFunctionCall(
+                                    name="COALESCE",
+                                    args=[
+                                        SQLFunctionCall(
+                                            name="array_to_string",
+                                            args=[
+                                                SQLFunctionCall(
+                                                    name="list_sort",
+                                                    args=[SQLFunctionCall(name="list_distinct", args=[
+                                                        SQLFunctionCall(name="list", args=[_set_id_expr]),
+                                                    ])],
+                                                ),
+                                                SQLLiteral(value=","),
+                                            ],
+                                        ),
+                                        SQLCast(expression=SQLNull(), target_type="VARCHAR"),
+                                    ],
+                                ),
+                                SQLLiteral(value=""),
+                            ],
+                        ),
+                    ],
+                    from_clause=select.from_clause,
+                    where=select.where,
+                )
+            )
+
     # Case 1: directly selecting 'resource' column
     if isinstance(col, SQLQualifiedIdentifier) and col.parts[-1] == "resource":
         resource_ref = col
@@ -1861,17 +1920,18 @@ class OperatorsMixin:
                             # InferenceMixin; infer primitive Property defines
                             # straight from FHIR schema metadata so Boolean
                             # elements validate (CQL-04 EXPLORER QA-003).
-                            # Guard (CMS-DEF-06): the schema lookup needs a
-                            # NAMED source (Identifier). A Property whose
-                            # source is a QuerySource (return-clause element
-                            # over an aliased query, CMS129) has no .name —
-                            # fall through to the define's stored cql_type
-                            # instead of crashing.
-                            _src = ast_def.source
-                            if isinstance(_src, Identifier):
-                                element_type = infer_fhir_property_type_str(
-                                    self.context, _src.name, ast_def.path
-                                )
+                            # Guard (CMS-DEF-06 / QA-D03-001): the schema lookup
+                            # applies ONLY to Property ASTs with a NAMED source
+                            # (Identifier). A FunctionRef (e.g. `ToChars('aab')`)
+                            # has no `.source`, and a Property over a QuerySource
+                            # has no `.name` — fall through to the define's
+                            # stored cql_type instead of crashing.
+                            if isinstance(ast_def, Property):
+                                _src = ast_def.source
+                                if isinstance(_src, Identifier):
+                                    element_type = infer_fhir_property_type_str(
+                                        self.context, _src.name, ast_def.path
+                                    )
                         if element_type not in ("Any", None):
                             return element_type
                 return meta.cql_type
@@ -1904,6 +1964,7 @@ class OperatorsMixin:
                 "allfalse": "Boolean",
                 "anyfalse": "Boolean",
                 "tostring": "String",
+                "tochars": "List<String>",
                 "tointeger": "Integer",
                 "tolong": "Long",
                 "todecimal": "Decimal",
@@ -7891,7 +7952,15 @@ class OperatorsMixin:
                 new_operands.append(sql_op)
                 continue
             materialized = full_list(ast_node)
-            if materialized is None or isinstance(materialized, _rows_types):
+            # QA-D03-007 (v0.0.30): `_share_define_list` returns a correlated
+            # value-CTE lookup (`SQLSubquery` tagged with `result_type="List<Any>"`).
+            # That IS a per-patient list VALUE, not a row collection — rejecting
+            # every `SQLSubquery` here silently dropped the materialized list and
+            # sent the raw scalar JSON lookup into `CQLListExceptEq`.
+            if materialized is None or (
+                isinstance(materialized, _rows_types)
+                and not _is_list_returning_sql(materialized)
+            ):
                 return left, right
             new_operands.append(materialized)
         return new_operands[0], new_operands[1]

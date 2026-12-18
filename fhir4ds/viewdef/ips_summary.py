@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import logging
 import re
 import threading
 import weakref
@@ -42,6 +43,8 @@ from functools import lru_cache
 from typing import Any
 
 from .ips_runner import IPS_DIR
+
+logger = logging.getLogger(__name__)
 
 SUMMARY_DIR = IPS_DIR / "summary"
 GROUPING_CQL = SUMMARY_DIR / "grouping.cql"
@@ -145,7 +148,7 @@ def _translated_grouping(cql_text: str) -> str:
     return CQLToSQLTranslator().translate_library_to_sql(parse_cql(cql_text))
 
 
-def _assignment_sql() -> str:
+def _assignment_sql(*, patient_scoped: bool = False) -> str:
     """One view: (patient_id, section_code, resource_key) for every section.
 
     The translated library is a ``WITH`` holding one CTE per define, each yielding rows with
@@ -155,10 +158,37 @@ def _assignment_sql() -> str:
     missing date is not evidence that something is out of range. Partial FHIR dates (``YYYY``
     or ``YYYY-MM``) on either the resource or the period expand to their inclusive calendar
     bounds so a partial event overlaps a day-precision window and a day-precision event falls
-    inside a partial window.
+    inside a partial window. Spanning Period resources (``effectivePeriod``,
+    ``performedPeriod``) overlap the window if their start..end range intersects it.
     """
     sql = _translated_grouping(GROUPING_CQL.read_text())
-    head = sql[: sql.rfind("SELECT * FROM")].rstrip()
+    final_select_idx = sql.rfind("SELECT * FROM")
+    if final_select_idx == -1:
+        raise IPSSummaryError(
+            "translated IPS grouping SQL missing trailing 'SELECT * FROM' anchor"
+        )
+    head = sql[:final_select_idx].rstrip()
+    if patient_scoped:
+        if not head.startswith("WITH "):
+            raise IPSSummaryError("translated IPS grouping SQL missing leading 'WITH ' clause")
+        if "FROM resources r WHERE " not in head:
+            raise IPSSummaryError(
+                "translated IPS grouping SQL missing 'FROM resources r WHERE ' anchor"
+            )
+        scoped_body = head[len("WITH "):].replace(
+            "FROM resources r WHERE ", "FROM _ips_src r WHERE "
+        )
+        if "FROM resources " in scoped_body:
+            raise IPSSummaryError(
+                "translated IPS grouping SQL retained unscoped 'FROM resources ' reference"
+            )
+        scoped_cte = (
+            "WITH _ips_src AS MATERIALIZED (\n"
+            "SELECT id, resourceType, resource, patient_ref FROM resources "
+            "WHERE patient_ref = $patient_id\n"
+            "),\n"
+        )
+        head = scoped_cte + scoped_body
     period_cte = (
         ",\n_ips_period(period_low, period_high) AS (\n"
         "SELECT\n"
@@ -173,6 +203,11 @@ def _assignment_sql() -> str:
         ")\n"
     )
     coalesce = ", ".join(f"json_extract_string(resource, '{p}')" for p in DATE_PATHS)
+    period_end_coalesce = (
+        "COALESCE(json_extract_string(resource, '$.effectivePeriod.end'), "
+        "json_extract_string(resource, '$.performedPeriod.end'), "
+        f"COALESCE({coalesce}))"
+    )
     parts = []
     for code, defines in SECTION_DEFINES.items():
         for define, resource_type in defines:
@@ -182,17 +217,18 @@ def _assignment_sql() -> str:
                 parts.append(
                     f"SELECT patient_id, '{code}' AS section_code, {key} AS resource_key\n"
                     f"FROM (SELECT patient_id, resource,"
-                    f" split_part(COALESCE({coalesce}), 'T', 1) AS event_day"
+                    f" split_part(COALESCE({coalesce}), 'T', 1) AS event_start_day,"
+                    f" split_part({period_end_coalesce}, 'T', 1) AS event_end_day"
                     f' FROM "{define}")\n'
                     "CROSS JOIN _ips_period\n"
-                    "WHERE event_day IS NULL OR ("
-                    "(CASE WHEN length(event_day) = 4 THEN event_day || '-12-31'"
-                    " WHEN length(event_day) = 7 THEN event_day || '-31'"
-                    " ELSE substr(event_day, 1, 10) END) >= _ips_period.period_low"
+                    "WHERE event_start_day IS NULL OR ("
+                    "(CASE WHEN length(event_end_day) = 4 THEN event_end_day || '-12-31'"
+                    " WHEN length(event_end_day) = 7 THEN event_end_day || '-31'"
+                    " ELSE substr(event_end_day, 1, 10) END) >= _ips_period.period_low"
                     " AND "
-                    "(CASE WHEN length(event_day) = 4 THEN event_day || '-01-01'"
-                    " WHEN length(event_day) = 7 THEN event_day || '-01'"
-                    " ELSE substr(event_day, 1, 10) END) <= _ips_period.period_high)"
+                    "(CASE WHEN length(event_start_day) = 4 THEN event_start_day || '-01-01'"
+                    " WHEN length(event_start_day) = 7 THEN event_start_day || '-01'"
+                    " ELSE substr(event_start_day, 1, 10) END) <= _ips_period.period_high)"
                 )
             else:
                 parts.append(
@@ -313,7 +349,8 @@ _WARMED_VALUESET_CONNECTIONS: weakref.WeakKeyDictionary[Any, frozenset[str]] = (
 )
 
 
-def _shipped_valuesets() -> list[Any]:
+@lru_cache(maxsize=1)
+def _shipped_valuesets() -> tuple[Any, ...]:
     from ..cql.dependency.types import ResolvedValueSet
 
     document = json.loads(VALUESET_BUNDLE.read_text())
@@ -331,7 +368,7 @@ def _shipped_valuesets() -> list[Any]:
             ],
             provenance="local_file",
         ))
-    return resolved
+    return tuple(resolved)
 
 
 def load_ips_valuesets(con: Any) -> int:
@@ -349,37 +386,51 @@ def load_ips_valuesets(con: Any) -> int:
     """
     resolved = _shipped_valuesets()
     shipped_urls = frozenset(vs.url for vs in resolved)
-    loader = fhir_data_loader()(con)
-
-    existing_urls: set[str] = set()
-    if loader.valueset_table_exists():
-        placeholders = ", ".join("?" for _ in shipped_urls)
-        url_list = sorted(shipped_urls)
-        rows = con.execute(
-            f"SELECT DISTINCT valueset_url FROM valueset_codes WHERE valueset_url IN ({placeholders})",
-            url_list,
-        ).fetchall()
-        existing_urls = {row[0] for row in rows}
 
     with _WARMED_VALUESET_LOCK:
+        weakref_supported = True
         try:
             warmed = _WARMED_VALUESET_CONNECTIONS.get(con, frozenset())
-        except TypeError:
+        except TypeError as exc:
+            logger.debug(
+                "Connection %s is not weak-referenceable for IPS valueset warmup cache: %s",
+                type(con).__name__,
+                exc,
+            )
+            weakref_supported = False
             warmed = frozenset()
 
-    missing = [vs for vs in resolved if vs.url not in existing_urls]
-    loaded = loader.load_valuesets(missing) if missing else 0
-    newly_loaded_urls = {vs.url for vs in missing}
-    to_warm = sorted((shipped_urls - warmed) - newly_loaded_urls)
-    if to_warm:
-        loader._refresh_in_valueset_udf("valueset_codes", urls=to_warm)
+        if weakref_supported and shipped_urls <= warmed:
+            return 0
 
-    with _WARMED_VALUESET_LOCK:
-        try:
-            _WARMED_VALUESET_CONNECTIONS[con] = warmed | shipped_urls
-        except TypeError:
-            pass
-    return loaded
+        loader = fhir_data_loader()(con)
+        existing_urls: set[str] = set()
+        if loader.valueset_table_exists():
+            placeholders = ", ".join("?" for _ in shipped_urls)
+            url_list = sorted(shipped_urls)
+            rows = con.execute(
+                f"SELECT DISTINCT valueset_url FROM valueset_codes WHERE valueset_url IN ({placeholders})",
+                url_list,
+            ).fetchall()
+            existing_urls = {row[0] for row in rows}
+
+        missing = [vs for vs in resolved if vs.url not in existing_urls]
+        loaded = loader.load_valuesets(missing) if missing else 0
+        newly_loaded_urls = {vs.url for vs in missing}
+        to_warm = sorted((shipped_urls - warmed) - newly_loaded_urls)
+        if to_warm:
+            loader._refresh_in_valueset_udf("valueset_codes", urls=to_warm)
+
+        if weakref_supported:
+            try:
+                _WARMED_VALUESET_CONNECTIONS[con] = warmed | shipped_urls
+            except TypeError as exc:
+                logger.debug(
+                    "Connection %s could not be stored in IPS valueset warmup cache: %s",
+                    type(con).__name__,
+                    exc,
+                )
+        return loaded
 
 
 def ips_valueset_cache() -> dict[str, set[tuple[str, str]]]:
@@ -417,14 +468,25 @@ def _normalize_period_bound(name: str, value: str, *, end: bool) -> str:
 # ------------------------------------------------------------------------------- compose
 
 
-def prepare(con: Any, *, period_start: str | None = None, period_end: str | None = None) -> None:
+def prepare(
+    con: Any,
+    *,
+    period_start: str | None = None,
+    period_end: str | None = None,
+    patient_id: str | None = None,
+) -> None:
     """Materialize ``ips_summary.assignment`` (a table) over ``resources`` on this connection.
 
     Args:
         con: A connection with the fhir4ds UDFs and a ``resources`` table.
         period_start, period_end: inclusive FHIR dates (``YYYY``, ``YYYY-MM`` or
             ``YYYY-MM-DD``) bounding the event-dated sections.
+        patient_id: optional single-patient scope; when supplied, only that patient's rows
+            are scanned from ``resources``.
     """
+    explicit_both = period_start is not None and period_end is not None
+    raw_start = period_start
+    raw_end = period_end
     if period_start is None or period_end is None:
         end = datetime.now(timezone.utc)
         start = end - timedelta(days=DEFAULT_PERIOD_YEARS * 365.25)
@@ -434,11 +496,33 @@ def prepare(con: Any, *, period_start: str | None = None, period_end: str | None
             period_start = start.date().isoformat()
     norm_start = _normalize_period_bound("period_start", period_start, end=False)
     norm_end = _normalize_period_bound("period_end", period_end, end=True)
+    if explicit_both and norm_start > norm_end:
+        raise IPSSummaryError(
+            f"period_start ({raw_start!r}) must not be after period_end ({raw_end!r})"
+        )
+    if not explicit_both and norm_start > norm_end:
+        if raw_end is None:
+            norm_end = norm_start
+        else:
+            norm_start = norm_end
     con.execute(f"CREATE SCHEMA IF NOT EXISTS {ASSIGNMENT_SCHEMA}")
-    sql, values = _bind(_assignment_sql(), period_start=norm_start, period_end=norm_end)
+    bind_params: dict[str, str] = {"period_start": norm_start, "period_end": norm_end}
+    if patient_id is not None:
+        bind_params["patient_id"] = patient_id
+    sql, values = _bind(
+        _assignment_sql(patient_scoped=patient_id is not None), **bind_params
+    )
     # A TABLE, not a view: a view definition cannot take bound parameters, and the period is
     # bound rather than spliced into the SQL as text.
     con.execute(f"CREATE OR REPLACE TABLE {ASSIGNMENT_SCHEMA}.assignment AS {sql}", values)
+
+
+_COMPOSER_CALL_ANCHOR = (
+    "WHERE r.resourceType = 'Patient'\n"
+    "      AND COALESCE(r.patient_ref, r.id) IS NOT NULL"
+)
+_COMPOSER_SCOPED_ANCHOR = "WHERE resourceType NOT IN ('Patient', 'Composition')"
+_COMPOSER_GROUP_ANCHOR = "GROUP BY c.patient_id, cp.resource"
 
 
 def compose(
@@ -456,13 +540,36 @@ def compose(
     The source table must already hold the patient's resources; this never fetches anything.
     The same input and the same ``timestamp`` give byte-identical documents.
     """
-    prepare(con, period_start=period_start, period_end=period_end)
+    if not isinstance(language, str) or not language.strip():
+        raise IPSSummaryError(f"language must be a non-empty string; got {language!r}")
+    if not isinstance(title, str) or not title.strip():
+        raise IPSSummaryError(f"title must be a non-empty string; got {title!r}")
+    # QA-D05-004: ensure the shipped IPS ValueSets (Pregnancy EDD & Outcome) are warmed
+    # before running grouping.cql. Fast-path no-op once warmed on this connection.
+    load_ips_valuesets(con)
+    prepare(con, period_start=period_start, period_end=period_end, patient_id=patient_id)
     sql = _composer_sql()
-    sql = sql.replace(
-        "GROUP BY c.patient_id, cp.resource",
-        ("WHERE c.patient_id = $patient_id\n" if patient_id is not None else "")
-        + "GROUP BY c.patient_id, cp.resource",
-    )
+    if sql.count(_COMPOSER_GROUP_ANCHOR) != 1:
+        raise IPSSummaryError(
+            f"IPS composer SQL drifted: expected exactly 1 {_COMPOSER_GROUP_ANCHOR!r} anchor"
+        )
+    if patient_id is not None:
+        if sql.count(_COMPOSER_CALL_ANCHOR) != 1:
+            raise IPSSummaryError("IPS composer SQL drifted: missing patient call anchor")
+        if sql.count(_COMPOSER_SCOPED_ANCHOR) != 1:
+            raise IPSSummaryError("IPS composer SQL drifted: missing scoped_resources anchor")
+        sql = sql.replace(
+            _COMPOSER_CALL_ANCHOR,
+            _COMPOSER_CALL_ANCHOR + "\n      AND COALESCE(r.patient_ref, r.id) = $patient_id",
+        )
+        sql = sql.replace(
+            _COMPOSER_SCOPED_ANCHOR,
+            _COMPOSER_SCOPED_ANCHOR + "\n      AND (patient_ref IS NULL OR patient_ref = $patient_id)",
+        )
+        sql = sql.replace(
+            _COMPOSER_GROUP_ANCHOR,
+            "WHERE c.patient_id = $patient_id\n" + _COMPOSER_GROUP_ANCHOR,
+        )
     parameters = {"timestamp": timestamp or now_timestamp(), "language": language, "title": title}
     if patient_id is not None:
         parameters["patient_id"] = patient_id
@@ -477,15 +584,21 @@ def now_timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@lru_cache(maxsize=1)
 def _composer_sql() -> str:
-    """The composer's SQL, read from its Library and validated as a SQLQuery."""
+    """The composer's SQL, decoded directly from its static Library asset."""
     import base64
 
-    from ..sqlquery.parser import parse_sqlquery
-
     library = json.loads(COMPOSER_LIBRARY.read_text())
-    parse_sqlquery(library)
-    content = library["content"][0]
-    if content["contentType"] != "application/sql":
+    if library.get("resourceType") != "Library":
+        raise IPSSummaryError("the IPS composer asset must be a FHIR Library")
+    contents = library.get("content")
+    if not isinstance(contents, list) or not contents:
+        raise IPSSummaryError("the IPS composer Library must hold a content attachment")
+    content = contents[0]
+    if content.get("contentType") != "application/sql":
         raise IPSSummaryError("the IPS composer Library must hold application/sql")
-    return base64.b64decode(content["data"]).decode()
+    data = content.get("data")
+    if not isinstance(data, str) or not data:
+        raise IPSSummaryError("the IPS composer Library must carry base64 SQL data")
+    return base64.b64decode(data).decode()

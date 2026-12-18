@@ -52,12 +52,7 @@ test.beforeAll(async () => {
   server = spawn(
     "/usr/bin/python3",
     ["-m", "fhir4ds.cli", "dev", dir, "--port", String(PORT), "--no-open"],
-<<<<<<< HEAD
     { cwd: dir, env: { PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" }, stdio: "ignore" },
-    { cwd: dir, env: { PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" }, stdio: "ignore" },
-=======
-    { cwd: dir, env: { PYTHONPATH: REPO_DIR, PATH: process.env.PATH ?? "" }, stdio: "ignore" },
->>>>>>> maint/spec-comp-20261012
   );
   for (let i = 0; i < 120; i++) {
     try {

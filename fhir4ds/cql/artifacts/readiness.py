@@ -32,6 +32,7 @@ from .types import (
 
 __all__ = [
     "build_readiness_report",
+    "readiness_json",
     "readiness_to_csv",
     "readiness_to_dict",
     "status_for_reference",

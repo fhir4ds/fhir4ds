@@ -14,6 +14,7 @@ from typing import Iterator
 
 import duckdb
 
+from fhir4ds import native_slots
 from fhir4ds.cql.duckdb.macros import register_all_macros
 from fhir4ds.cql.duckdb.tests.extension_staging import staged_extension_path
 from fhir4ds.cql.translator import translate_cql
@@ -45,16 +46,12 @@ def bundled_extension_paths() -> list[Path]:
     root = repo_root()
     version = duckdb.__version__
 
-    def suffix() -> str:
-        if version.startswith("2.0.1"):
-            return ".duckdb201_extension"
-        if version.startswith("2."):
-            return ".duckdb2_extension"
-        if version.startswith("1.5.6"):
-            return ".duckdb156_extension"
-        return ".duckdb_extension"  # 1.5.5 and other 1.5.x
-
-    sfx = suffix()
+    sfx = native_slots.suffix_for(version)
+    if sfx is None:
+        raise AssertionError(
+            f"no bundled extension slot for duckdb {version}; supported: "
+            f"{native_slots.required_versions_text()}"
+        )
     paths = [
         root / "fhir4ds" / "fhirpath" / "duckdb" / "extensions" / f"fhirpath{sfx}",
         root / "fhir4ds" / "cql" / "duckdb" / "extensions" / f"cql{sfx}",
@@ -120,7 +117,7 @@ def load_extensions(con: duckdb.DuckDBPyConnection) -> None:
     """LOAD every ABI-matched C++ bundle, staging ABI-suffixed files once.
 
     DuckDB only LOADs files named ``*.duckdb_extension``, so an ABI-suffixed
-    bundle (``.duckdb156_extension``, ``.duckdb2_extension``) must be presented
+    bundle (``.duckdb156_extension``, ``.duckdb201_extension``) must be presented
     under the canonical basename — and the basename drives the entrypoint, so
     keep ``<name>.duckdb_extension``.
 

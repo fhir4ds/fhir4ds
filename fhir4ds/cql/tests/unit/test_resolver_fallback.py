@@ -624,6 +624,29 @@ def test_amux115_review_explicit_body_wins_over_a_different_local_file(
     assert (vs.version, vs.source_path) == ("9.9.9", None)
 
 
+def test_v0030_review_explicit_body_is_not_shadowed_without_an_endpoint(
+    tmp_path: Path, caplog
+) -> None:
+    """Second code review: with NO terminology endpoint an explicit value_set=
+    body cannot be served, and the resolver used to return the indexed local
+    file's codes in its place - silently shadowing the caller's definition of
+    record. It returns None (unresolved) and warns instead."""
+    url = "http://example.org/ValueSet/ShadowedNoEndpoint"
+    local = _intensional_body(url)
+    (tmp_path / "ShadowedNoEndpoint.json").write_text(json.dumps(local))
+    explicit = _intensional_body(url)
+    explicit["version"] = "9.9.9"
+    resolver = DependencyResolver(paths=[tmp_path])  # no endpoint
+    assert resolver.resolve_valueset(url) is not None  # the local file alone still resolves
+    with caplog.at_level("WARNING"):
+        vs = resolver.resolve_valueset(url, value_set=explicit)
+    assert vs is None
+    assert any(
+        "cannot be used without a terminology endpoint" in rec.getMessage()
+        for rec in caplog.records
+    ), [rec.getMessage() for rec in caplog.records]
+
+
 def test_amux115_review_bare_stub_without_endpoint_keeps_local_behaviour(
     tmp_path: Path,
 ) -> None:

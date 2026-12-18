@@ -1,8 +1,11 @@
 """``BCDASource`` — a fhir4ds source adapter for CMS BCDA v3 (FHIR4-138).
 
 Unlike the zero-ETL adapters, this one MATERIALIZES: BCDA is a push API with
-nothing to query lazily, so ``register()`` runs (or reuses) an export and lands
-the FHIR R4 NDJSON in DuckDB through the **existing** ``FHIRDataLoader``.
+nothing to query lazily, so ``sync()`` runs an export and lands the FHIR R4
+NDJSON in DuckDB through the **existing** ``FHIRDataLoader``, while
+``register()`` mounts the ``resources`` view locally without network calls
+(unless ``sync_on_register=True`` is explicitly requested and the backing table
+does not yet exist).
 
 Reusing that loader is not a shortcut. *(measured)* The real sandbox export —
 707 resources — loads through ``FHIRDataLoader.load_ndjson(strict=True)`` with
@@ -39,9 +42,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..base import quote_identifier, validate_schema
-from .client import BCDAClient
-from .errors import BCDAConfigError, BCDAPartialError
+from ..base import SchemaValidationError, quote_identifier, validate_schema
+from .client import BCDAClient, _validate_job_id
+from .errors import BCDAConfigError, BCDAError, BCDAPartialError
 from .types import (
     DEFAULT_RESOURCE_TYPES,
     ENVIRONMENTS,
@@ -71,10 +74,13 @@ class BCDASource:
     ``BCDA_CLIENT_SECRET``); they are never accepted as command-line arguments,
     so a secret cannot reach the process argv.
 
-    ``register(con)`` creates the backing table if needed, runs one sync when the
-    table is empty (unless ``sync_on_register=False``), mounts the ``resources``
-    view and validates its schema. After a sync, ``last_report`` holds row counts
-    per resource type, the ``transactionTime`` and the parsed error report.
+    ``register(con)`` performs no network calls by default
+    (``sync_on_register=False``): it creates an empty backing table if missing,
+    mounts the ``resources`` view, and validates its schema. Call ``sync(con)``
+    to run an export, or opt in with ``sync_on_register=True`` to run one export
+    automatically when the backing table does not yet exist. After a sync,
+    ``last_report`` holds row counts per resource type, the ``transactionTime``
+    and the parsed error report.
     """
 
     credentials: BCDACredentials
@@ -89,7 +95,7 @@ class BCDASource:
     on_partial_error: str = "raise"
     resume_job_id: str | None = None
     max_workers: int = DEFAULT_MAX_WORKERS
-    keep_files_dir: Path | None = None
+    keep_files_dir: Path | str | None = None
     client: BCDAClient | None = None
     #: Whether ``register()`` may run an export. OFF by default (review R-138-02):
     #: ``fhir4ds.create_connection(source=...)`` is a local mount for every other
@@ -100,12 +106,20 @@ class BCDASource:
     _production_warned: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.environment not in ENVIRONMENTS:
+        if not isinstance(self.credentials, BCDACredentials):
+            raise BCDAConfigError(
+                "credentials must be a BCDACredentials instance, "
+                f"got {type(self.credentials).__name__}"
+            )
+        if not isinstance(self.environment, str) or self.environment not in ENVIRONMENTS:
             raise BCDAConfigError(
                 f"unknown BCDA environment {self.environment!r}; expected one of "
                 f"{sorted(ENVIRONMENTS)}"
             )
-        if self.on_partial_error not in ON_PARTIAL_ERROR_POLICIES:
+        if (
+            not isinstance(self.on_partial_error, str)
+            or self.on_partial_error not in ON_PARTIAL_ERROR_POLICIES
+        ):
             raise BCDAConfigError(
                 f"on_partial_error must be one of {ON_PARTIAL_ERROR_POLICIES}, "
                 f"got {self.on_partial_error!r} (there is no 'ignore': an error file "
@@ -115,21 +129,61 @@ class BCDASource:
             raise BCDAConfigError(
                 f"table_name must be a valid SQL identifier, got {self.table_name!r}"
             )
-        if self.table_name == "resources":
+        if self.table_name.lower() == "resources":
             raise BCDAConfigError(
-                "table_name must not be 'resources': that name is the VIEW this adapter "
-                "mounts over the backing table (DuckDB cannot replace a table with a "
-                "view). Use any other identifier; queries always read 'resources'."
+                "table_name must not be 'resources' (case-insensitive): that name is "
+                "the VIEW this adapter mounts over the backing table (DuckDB cannot "
+                "replace a table with a view). Use any other identifier; queries "
+                "always read 'resources'."
             )
         self.resource_types = validate_resource_types(self.resource_types)
-        if self.max_workers < 1:
-            raise BCDAConfigError("max_workers must be >= 1")
+        if (
+            isinstance(self.max_workers, bool)
+            or not isinstance(self.max_workers, int)
+            or self.max_workers < 1
+        ):
+            raise BCDAConfigError(
+                f"max_workers must be an integer >= 1, got {self.max_workers!r}"
+            )
+        if not isinstance(self.sync_on_register, bool):
+            raise BCDAConfigError(
+                f"sync_on_register must be a bool, got {type(self.sync_on_register).__name__}"
+            )
+        if self.keep_files_dir is not None:
+            if isinstance(self.keep_files_dir, str):
+                if not self.keep_files_dir.strip():
+                    raise BCDAConfigError("keep_files_dir must be a non-empty path or None")
+                self.keep_files_dir = Path(self.keep_files_dir).expanduser()
+            elif isinstance(self.keep_files_dir, os.PathLike):
+                self.keep_files_dir = Path(self.keep_files_dir).expanduser()
+            else:
+                raise BCDAConfigError(
+                    "keep_files_dir must be a Path, str, or None, "
+                    f"got {type(self.keep_files_dir).__name__}"
+                )
+        if self.resume_job_id is not None:
+            self.resume_job_id = _validate_job_id(self.resume_job_id)
         if self.client is None:
             self.client = BCDAClient(
                 credentials=self.credentials, environment=self.environment
             )
+        elif not isinstance(self.client, BCDAClient):
+            raise BCDAConfigError(
+                f"client must be a BCDAClient instance or None, got {type(self.client).__name__}"
+            )
 
     # -- SourceAdapter contract --------------------------------------------------
+
+    def _table_exists(self, con: Any) -> bool:
+        return (
+            con.execute(
+                "SELECT count(*) FROM duckdb_tables() "
+                "WHERE database_name = current_database() "
+                "AND schema_name = current_schema() AND lower(table_name) = lower(?)",
+                [self.table_name],
+            ).fetchone()[0]
+            > 0
+        )
 
     def register(self, con: Any) -> None:
         """Mount the ``resources`` view over the backing table. No network by default.
@@ -144,13 +198,7 @@ class BCDASource:
         reconnect because of it would be a surprise network call. To refresh,
         call :meth:`sync`.
         """
-        exists = con.execute(
-            "SELECT count(*) FROM duckdb_tables() "
-            "WHERE database_name = current_database() "
-            "AND schema_name = current_schema() AND table_name = ?",
-            [self.table_name],
-        ).fetchone()[0] > 0
-        if not exists:
+        if not self._table_exists(con):
             if self.sync_on_register:
                 self.sync(con)
             else:
@@ -204,7 +252,14 @@ class BCDASource:
             # whose `output` is empty when nothing changed. The error policy has
             # ALREADY run above, so an error file in this manifest still stops a
             # load under the default policy; what remains is genuinely "nothing
-            # new", and the table is left exactly as it was.
+            # new". If the backing table does not yet exist (e.g. an empty
+            # initial export via `register(sync_on_register=True)`), create the
+            # empty table with the contract schema so the `resources` view can
+            # mount cleanly; an existing table is left untouched.
+            if not self._table_exists(con):
+                from ...cql import FHIRDataLoader
+
+                FHIRDataLoader(con, table_name=self.table_name)
             _logger.info(
                 "BCDA export job %s returned no files: nothing changed since %s "
                 "(the table was not modified)",
@@ -229,22 +284,26 @@ class BCDASource:
         try:
             files = self._download_all(manifest, temp_dir)
             rows = self._load_files(con, files, transaction=transaction)
+            report = BCDASyncReport(
+                job_id=manifest.job_id,
+                transaction_time=manifest.transaction_time,
+                request=manifest.request,
+                environment=self.environment,
+                resumed=resumed,
+                rows_by_type=rows,
+                total_rows=sum(rows.values()),
+                files=tuple(Path(f.path).name for f in files),
+                error_report=error_report,
+            )
+            self.last_report = report
+            if self.keep_files_dir is not None:
+                self._persist_kept_files(files, report)
         finally:
-            if self.keep_files_dir is None:
-                shutil.rmtree(temp_dir, ignore_errors=True)
+            # Always clean up the private temp directory, even when
+            # `keep_files_dir` is set (kept files were copied there) or when
+            # loading/copying raised, so PHI never leaks in $TMPDIR (QA-D06-001).
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
-        report = BCDASyncReport(
-            job_id=manifest.job_id,
-            transaction_time=manifest.transaction_time,
-            request=manifest.request,
-            environment=self.environment,
-            resumed=resumed,
-            rows_by_type=rows,
-            total_rows=sum(rows.values()),
-            files=tuple(Path(f.path).name for f in files),
-            error_report=error_report,
-        )
-        self.last_report = report
         _logger.info("%s", report)
         return report
 
@@ -320,7 +379,6 @@ class BCDASource:
         """
         from ...cql import FHIRDataLoader
 
-        loader = FHIRDataLoader(con, table_name=self.table_name)
         rows: dict[str, int] = {}
         if transaction:
             try:
@@ -337,19 +395,62 @@ class BCDASource:
                     ) from None
                 raise
         try:
+            # Create the backing table INSIDE the transaction so a failure on a
+            # fresh connection rolls back table creation too instead of leaving
+            # an empty committed table that blocks future sync_on_register=True
+            # retries (QA-D06-002).
+            loader = FHIRDataLoader(con, table_name=self.table_name)
             for downloaded in files:
                 resource_type = downloaded.resource_type or "Unknown"
                 rows[resource_type] = rows.get(resource_type, 0) + loader.load_ndjson(
                     downloaded.path, strict=True
                 )
-        except BaseException:
+        except BaseException as primary_exc:
             if transaction:
-                con.execute("ROLLBACK")
+                try:
+                    con.execute("ROLLBACK")
+                except Exception as rollback_exc:
+                    _logger.warning(
+                        "ROLLBACK after failed BCDA load also failed "
+                        "(preserving primary error): %s",
+                        rollback_exc,
+                    )
+                    # Second code review (v0.0.30): the operator is told "load
+                    # failed" while the transaction may still be open. Attach
+                    # that to the PRIMARY error (never replace it); on 3.11+
+                    # a note keeps the message intact, on 3.10 append to it.
+                    _note = (
+                        f"ROLLBACK also failed ({rollback_exc}); the "
+                        "transaction may still be open"
+                    )
+                    if hasattr(primary_exc, "add_notes"):
+                        primary_exc.add_notes([_note])
+                    else:
+                        try:
+                            primary_exc.args = (
+                                f"{primary_exc.args[0] if primary_exc.args else primary_exc} "
+                                f"({_note})",
+                            ) + tuple(primary_exc.args[1:])
+                        except Exception:  # noqa: BLE001 - never mask the primary error
+                            pass
             raise
         if transaction:
             con.execute("COMMIT")
-        if self.keep_files_dir is not None:
-            kept_dir = self.keep_files_dir
+        return rows
+
+    def _persist_kept_files(
+        self, files: Sequence[DownloadedFile], report: BCDASyncReport
+    ) -> None:
+        """Copy downloaded PHI files into ``keep_files_dir`` with ``0700``/``0600`` modes.
+
+        Runs AFTER the DuckDB transaction commits and ``self.last_report`` is
+        recorded; an I/O error here raises a distinct ``BCDAError`` stating that
+        rows were already committed so operators never mistake a post-commit
+        archive failure for a rolled-back load (REV-006).
+        """
+        assert isinstance(self.keep_files_dir, Path)
+        kept_dir = self.keep_files_dir
+        try:
             kept_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             # ``mkdir(mode=...)`` only applies when we create the directory and is
             # subject to the umask, so an existing looser directory would stay
@@ -358,18 +459,45 @@ class BCDASource:
             os.chmod(kept_dir, 0o700)
             for downloaded in files:
                 destination = kept_dir / Path(downloaded.path).name
-                # copyfile + an explicit chmod, NOT shutil.copy: inherited mode is
-                # an implementation detail and these are Medicare claims.
-                shutil.copyfile(downloaded.path, destination)
-                os.chmod(destination, 0o600)
-        return rows
+                _copy_private(downloaded.path, destination)
+        except OSError as exc:
+            raise BCDAError(
+                f"BCDA export job {report.job_id} committed {report.total_rows} row(s) "
+                f"into {self.table_name!r}, but copying downloaded files to "
+                f"{kept_dir} failed: {exc}"
+            ) from exc
 
     def _create_view(self, con: Any) -> None:
         table = quote_identifier(self.table_name)
-        con.execute(
-            f"CREATE OR REPLACE VIEW resources AS "
-            f"SELECT id, resourceType, resource, patient_ref FROM {table}"
-        )
+        try:
+            con.execute(
+                f"CREATE OR REPLACE VIEW resources AS "
+                f"SELECT id, resourceType, resource, patient_ref FROM {table}"
+            )
+        except Exception as exc:
+            import duckdb
+
+            if isinstance(exc, duckdb.BinderException):
+                raise SchemaValidationError(
+                    f"{self.__class__.__name__}: existing backing table "
+                    f"{self.table_name!r} does not conform to the required "
+                    f"resources schema (id, resourceType, resource, patient_ref): {exc}"
+                ) from exc
+            raise
+
+
+def _copy_private(src: str, dst: Path) -> None:
+    """Copy ``src`` to ``dst`` with mode ``0600`` from creation (and tighten existing)."""
+    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as out_handle:
+            fd = -1  # ownership transferred to out_handle
+            with open(src, "rb") as in_handle:
+                shutil.copyfileobj(in_handle, out_handle)
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 

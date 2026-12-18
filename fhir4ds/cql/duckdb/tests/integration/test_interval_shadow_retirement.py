@@ -102,3 +102,82 @@ def test_includes_and_interval_contains_preserve_precision_uncertainty(connectio
         "SELECT intervalIncludes(?, ?), intervalContains(?, ?), intervalIncludes(?, ?)",
         [millisecond, second, millisecond, second, _interval("1", "5"), _interval("2", "4")],
     ).fetchone() == (None, None, True)
+
+
+# FHIR4-147: a precision-qualified inclusion must compare the other interval's
+# EFFECTIVE bounds (CQL 1.5 9.14 Start / 9.15 End). The native
+# contains_interval(other, prec) tested the raw bound, so an interval with an
+# open bound did not include itself at any precision.
+
+
+@pytest.mark.parametrize("precision", ["year", "month", "day", "hour", "minute", "second", "millisecond"])
+def test_precise_inclusion_of_an_interval_with_an_open_bound(connection, precision):
+    open_low = _interval(1, 5, low_closed=False)
+    open_high = _interval(1, 5, high_closed=False)
+    open_both = _interval(1, 5, False, False)
+    assert connection.execute(
+        "SELECT intervalIncludesPrecise(?, ?, ?), intervalContainsPrecise(?, ?, ?), "
+        "intervalIncludedInPrecise(?, ?, ?), "
+        "intervalIncludesPrecise(?, ?, ?), intervalIncludedInPrecise(?, ?, ?), "
+        "intervalIncludesPrecise(?, ?, ?), intervalIncludedInPrecise(?, ?, ?)",
+        [open_low, open_low, precision, open_low, open_low, precision, open_low, open_low, precision,
+         open_high, open_high, precision, open_high, open_high, precision,
+         open_both, open_both, precision, open_both, open_both, precision],
+    ).fetchone() == (True,) * 7
+
+
+def test_precise_inclusion_applies_the_open_bound_not_the_raw_bound(connection):
+    # (1, 5] does not contain the point 1, so it does not include [1, 4]; it does include [2, 4].
+    open_low = _interval(1, 5, low_closed=False)
+    assert connection.execute(
+        "SELECT intervalIncludesPrecise(?, ?, 'day'), intervalIncludesPrecise(?, ?, 'day'), "
+        "intervalIncludedInPrecise(?, ?, 'day'), intervalContainsPrecise(?, ?, 'day')",
+        [open_low, _interval(1, 4), open_low, _interval(2, 4), _interval(1, 4), open_low, open_low, _interval(1, 4)],
+    ).fetchone() == (False, True, False, False)
+
+
+def test_precise_inclusion_of_an_interval_with_an_open_temporal_bound(connection):
+    # The same defect on DateTime operands, at a precision COARSER than the
+    # successor step. The raw open bound 08:00:00.000 and the effective start
+    # 08:00:00.001 both truncate to 08:00:00 at `second`, so comparing the raw
+    # bound rejected the interval for being open. Both sides are normalised.
+    def t(seconds, low_closed=True, high_closed=True):
+        return _interval(f"2024-01-01T08:00:{seconds}", "2024-01-01T08:00:02.000", low_closed, high_closed)
+
+    open_low = t("00.000", low_closed=False)
+    open_high = t("00.000", high_closed=False)
+    open_both = t("00.000", False, False)
+    assert connection.execute(
+        "SELECT intervalIncludesPrecise(?, ?, 'second'), intervalIncludedInPrecise(?, ?, 'minute'), "
+        "intervalIncludesPrecise(?, ?, 'hour'), intervalIncludesPrecise(?, ?, 'day'), "
+        "intervalContainsPrecise(?, ?, 'second')",
+        [open_low, open_low, open_low, open_low, open_high, open_high, open_both, open_both, open_low, open_low],
+    ).fetchone() == (True,) * 5
+
+
+# Expected values are the Python authority's answers (udf/interval.py), which
+# is what desktop shipped. An open bound stands for its successor / predecessor
+# (CQL 1.5 9.14 Start / 9.15 End), so (0, 4] has the effective start 1 and IS
+# included in [1, 5].
+@pytest.mark.parametrize(
+    "container, other, expected",
+    [
+        (_interval(1, 5), _interval(1, 4, low_closed=False), True),
+        (_interval(1, 5), _interval(0, 4, low_closed=False), True),
+        (_interval(1, 5), _interval(1, 6, high_closed=False), True),
+        (_interval(1, 5), _interval(0, 6, False, False), True),
+        (_interval(1, 5, low_closed=False), _interval(2, 4), True),
+        (_interval(1, 5, low_closed=False), _interval(1, 4), False),
+        (_interval(1, 5, low_closed=False), _interval(5, 5), True),
+        (_interval(1, 5, high_closed=False), _interval(4, 5), False),
+        (_interval(1, None), _interval(2, 5), True),
+        (_interval(None, 5), _interval(2, 5), True),
+        (_interval(1, 5), _interval(2, None), False),
+        (_interval(1, 5), _interval(None, None), False),
+        (_interval(None, None), _interval(1, 5), True),
+    ],
+)
+def test_precise_inclusion_follows_effective_bounds_on_both_sides(connection, container, other, expected):
+    assert connection.execute(
+        "SELECT intervalIncludesPrecise(?, ?, 'day')", [container, other]
+    ).fetchone() == (expected,)

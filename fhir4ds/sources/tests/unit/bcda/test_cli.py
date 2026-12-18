@@ -189,6 +189,55 @@ def test_sync_trims_valid_comma_separated_types(monkeypatch):
         assert server.state.last_start_query["_type"] == ["Patient,Coverage"]
 
 
+def test_sync_expands_tilde_writes_json_atomically_0600_and_returns_exit_2_on_io_error(
+    monkeypatch, capsys, tmp_path
+):
+    """REV-017: ~ expansion on --db/--out/--json, atomic 0600 JSON report, exit 2 on I/O errors."""
+    import stat
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with BCDAStubServer() as server:
+        _stub_environment(monkeypatch, server.base)
+        code = main(
+            [
+                "bcda", "sync",
+                "--on-partial-error", "warn",
+                "--db", "~/claims.duckdb",
+                "--out", "~/kept",
+                "--json", "~/reports/sync-report.json",
+            ]
+        )
+        assert code == 0
+
+    db_file = tmp_path / "claims.duckdb"
+    kept_dir = tmp_path / "kept"
+    report_file = tmp_path / "reports" / "sync-report.json"
+    assert db_file.exists()
+    assert kept_dir.is_dir() and stat.S_IMODE(kept_dir.stat().st_mode) == 0o700
+    assert report_file.exists()
+    assert stat.S_IMODE(report_file.stat().st_mode) == 0o600
+    assert list((tmp_path / "reports").glob("*.tmp")) == []
+    payload = json.loads(report_file.read_text(encoding="utf-8"))
+    assert payload["total_rows"] > 0
+
+    # Non-BCDA operational failure (directory passed as --json file) exits 2 with no traceback
+    bad_json_target = tmp_path / "dir-as-json"
+    bad_json_target.mkdir()
+    with BCDAStubServer() as server:
+        _stub_environment(monkeypatch, server.base)
+        code = main(
+            [
+                "bcda", "sync",
+                "--on-partial-error", "warn",
+                "--json", str(bad_json_target),
+            ]
+        )
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "BCDA ERROR:" in err
+    assert "Traceback" not in err
+
+
 def _args(tmp_path):
     import argparse
 

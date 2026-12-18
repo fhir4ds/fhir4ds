@@ -417,10 +417,19 @@ class ASTHelpersMixin:
 
         # Generate JOINs for each tracked CTE reference
         new_joins = list(select.joins or [])
+        used_aliases = self._referenced_qualifiers(select)
 
         for _key, ref in cte_refs.items():
             # Skip if this CTE is already the FROM clause of the SELECT
             if from_cte_name is not None and from_cte_name == ref.cte_name.strip('"'):
+                continue
+
+            # WP-61 item 8: a reference whose alias nothing reads was NOT converted into a
+            # column reference — it is still evaluated inside its own (already patient-
+            # correlated) subquery. Its LEFT JOIN would only multiply the row: once per
+            # matching resource of the referenced CTE. One row per patient is a contract of
+            # the population SQL, so such an orphan join is not emitted.
+            if ref.alias not in used_aliases:
                 continue
 
             # Create LEFT JOIN for this CTE
@@ -449,6 +458,50 @@ class ASTHelpersMixin:
                 distinct_on=select.distinct_on,
             limit=select.limit,
         )
+
+    @staticmethod
+    def _referenced_qualifiers(expr: "SQLExpression", _visited: Optional[Set[int]] = None) -> Set[str]:
+        """Collect every table/alias qualifier that ``expr`` reads (``j1.resource`` -> ``j1``).
+
+        Walks every child field generically (same discipline as ``_collect_defined_aliases``:
+        a hand-maintained attribute list silently misses nodes).
+        """
+        from ..translator.types import SQLQualifiedIdentifier
+
+        if _visited is None:
+            _visited = set()
+        eid = id(expr)
+        if eid in _visited:
+            return set()
+        _visited.add(eid)
+
+        found: Set[str] = set()
+        if isinstance(expr, SQLQualifiedIdentifier) and expr.parts:
+            found.add(expr.parts[0])
+
+        def _walk(node) -> None:
+            if node is None:
+                return
+            if isinstance(node, (list, tuple, set)):
+                for item in node:
+                    _walk(item)
+                return
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    _walk(key)
+                    _walk(value)
+                return
+            if hasattr(node, "to_sql"):
+                found.update(ASTHelpersMixin._referenced_qualifiers(node, _visited))
+                return
+            fields = getattr(node, "__dict__", None)
+            if isinstance(fields, dict):
+                for value in fields.values():
+                    _walk(value)
+
+        for value in list(getattr(expr, "__dict__", {}).values()):
+            _walk(value)
+        return found
 
     def _convert_scalar_subqueries_to_joins_ast(
         self,

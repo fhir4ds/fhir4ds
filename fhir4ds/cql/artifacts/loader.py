@@ -88,27 +88,40 @@ class PackageLibraryLoader:
         versions actually present) is an error rather than a pick: the seam
         cannot express which one was meant.
         """
+        if not isinstance(name, str):
+            raise ArtifactResolutionError(
+                f"include name must be a str, got {type(name).__name__}",
+                edge_url=str(name),
+                available=sorted(self._by_name),
+            )
         direct = self._by_name.get(name)
         if direct:
-            if len({n.version for n in direct}) > 1:
-                raise ArtifactAmbiguityError(
-                    f"include {name!r} names {len(direct)} libraries in the closure "
-                    f"({', '.join(sorted(str(n.version) for n in direct))}) and the "
-                    "library-loader seam carries no version; resolve a closure whose "
-                    "edges pin one of them",
-                    url=name,
-                    candidates=[n.url for n in direct],
-                )
-            return name
+            return self._unique_version(name, direct)
         short = name.rsplit(".", 1)[-1]
         if short != name and short in self._by_name:
-            return short
+            # QA-D11-001 (v0.0.30): a dotted include (`Pkg.Helper`) lands on the
+            # same nodes as the short name, so the multi-version ambiguity check
+            # applies here too — the seam carries no version either way.
+            return self._unique_version(short, self._by_name[short])
         raise ArtifactResolutionError(
             f"include {name!r} is not in the resolved closure "
             f"(closure holds: {', '.join(sorted(self._by_name)) or 'no libraries'})",
             edge_url=name,
             available=sorted(self._by_name),
         )
+
+    def _unique_version(self, name: str, nodes: list[LibraryNode]) -> str:
+        """Refuse a name whose nodes disagree on version; return the name."""
+        if len({n.version for n in nodes}) > 1:
+            raise ArtifactAmbiguityError(
+                f"include {name!r} names {len(nodes)} libraries in the closure "
+                f"({', '.join(sorted(str(n.version) for n in nodes))}) and the "
+                "library-loader seam carries no version; resolve a closure whose "
+                "edges pin one of them",
+                url=name,
+                candidates=[n.url for n in nodes],
+            )
+        return name
 
     @property
     def names(self) -> Mapping[str, list[LibraryNode]]:

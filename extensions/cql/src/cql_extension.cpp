@@ -1728,12 +1728,6 @@ static bool IntervalAfterUncertain(const cql::Interval &left, const cql::Interva
 	return PrecisionPairUncertain(right.high, left.low, precision);
 }
 
-static bool IntervalIncludesUncertain(const cql::Interval &left, const cql::Interval &right,
-                                      cql::DateTimeValue::Precision precision) {
-	return PrecisionPairUncertain(left.low, right.low, precision) ||
-	       PrecisionPairUncertain(left.high, right.high, precision);
-}
-
 static bool IntervalOverlapsUncertain(const cql::Interval &left, const cql::Interval &right,
                                       cql::DateTimeValue::Precision precision) {
 	return PrecisionPairUncertain(right.high, left.low, precision) ||
@@ -1751,13 +1745,6 @@ static bool IntervalOverlapsAfterUncertain(const cql::Interval &left, const cql:
 	return IntervalOverlapsBeforeUncertain(right, left, precision);
 }
 
-static bool IntervalContainsUncertain(const cql::Interval &interval, const cql::BoundValue &point,
-                                      cql::DateTimeValue::Precision precision) {
-	cql::Optional<cql::BoundValue> point_value(point);
-	return PrecisionPairUncertain(interval.low, point_value, precision) ||
-	       PrecisionPairUncertain(interval.high, point_value, precision);
-}
-
 static bool PrecisionIntervalUncertainFor(const char *func_name, const cql::Interval &left,
                                           const cql::Interval &right,
                                           cql::DateTimeValue::Precision precision) {
@@ -1767,9 +1754,6 @@ static bool PrecisionIntervalUncertainFor(const char *func_name, const cql::Inte
 	}
 	if (name == "IntervalAfterPreciseFunc") {
 		return IntervalAfterUncertain(left, right, precision);
-	}
-	if (name == "IntervalIncludesPreciseFunc") {
-		return IntervalIncludesUncertain(left, right, precision);
 	}
 	if (name == "IntervalOverlapsPreciseFunc") {
 		return IntervalOverlapsUncertain(left, right, precision);
@@ -1818,8 +1802,15 @@ static bool PrecisionIntervalUncertainFor(const char *func_name, const cql::Inte
 				result_mask.SetInvalid(i);                                                                               \
 				continue;                                                                                                \
 			}                                                                                                            \
-			if (guard_open_null && iv1 && iv2 && interval_open_null_uncertain(*iv1) && method_call) {                    \
-				result_mask.SetInvalid(i);                                                                               \
+			if (guard_open_null && iv1 && iv2) {                                                                          \
+				/* FHIR4-149: three-valued containment. A definitely-violated boundary is FALSE even when the other */ \
+				/* boundary is UNKNOWN; NULL only when nothing is violated and something is unknown. */                 \
+				auto verdict = iv1->includes_precise_nullable(*iv2, *prec);                                           \
+				if (!verdict.has_value() || (*verdict && interval_open_null_uncertain(*iv1))) {                      \
+					result_mask.SetInvalid(i);                                                                           \
+					continue;                                                                                            \
+				}                                                                                                        \
+				result_data[i] = *verdict;                                                                              \
 				continue;                                                                                                \
 			}                                                                                                            \
 			result_data[i] = (iv1 && iv2) ? method_call : false;                                                         \
@@ -1861,18 +1852,16 @@ static void IntervalIncludedInPreciseFunc(DataChunk &args, ExpressionState &stat
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		if (IntervalIncludesUncertain(*iv2, *iv1, *prec)) {
+		// FHIR4-42 / FHIR4-149: `iv2` is the CONTAINER for `included in`. Its OPEN
+		// null bound is UNKNOWN (so a would-be TRUE becomes SQL NULL) and the
+		// containment is three-valued: FALSE when a boundary is definitely
+		// violated, NULL only when nothing is violated and something is unknown.
+		auto verdict = iv2->includes_precise_nullable(*iv1, *prec);
+		if (!verdict.has_value() || (*verdict && interval_open_null_uncertain(*iv2))) {
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		// FHIR4-42: `iv2` is the CONTAINER for `included in`; its OPEN null bound
-		// is UNKNOWN, so a determinate FALSE still decides (see the Python
-		// intervalIncludesPrecise delegation to intervalContainsPrecise).
-		if (interval_open_null_uncertain(*iv2) && iv2->includes(*iv1, *prec)) {
-			result_mask.SetInvalid(i);
-			continue;
-		}
-		result_data[i] = iv2->includes(*iv1, *prec);
+		result_data[i] = *verdict;
 	}
 }
 
@@ -1928,36 +1917,29 @@ static void IntervalContainsPreciseFunc(DataChunk &args, ExpressionState &state,
 		auto open_null_container = interval_open_null_uncertain(*iv);
 		if (cql::is_json_interval(pt_str)) {
 			auto pt_iv = cql::Interval::parse(pt_str);
-			if (pt_iv && IntervalIncludesUncertain(*iv, *pt_iv, *prec)) {
-				result_mask.SetInvalid(i);
-				continue;
-			}
 			if (!pt_iv) {
 				result_data[i] = false;
 				continue;
 			}
-			bool contained = iv->contains_interval(*pt_iv, *prec);
-			if (open_null_container && contained) {
+			// FHIR4-149: three-valued containment (see IntervalIncludesPreciseFunc).
+			auto verdict = iv->includes_precise_nullable(*pt_iv, *prec);
+			if (!verdict.has_value() || (*verdict && open_null_container)) {
 				result_mask.SetInvalid(i);
 				continue;
 			}
-			result_data[i] = contained;
+			result_data[i] = *verdict;
 		} else {
 			auto pt = ParsePointValueForPrecision(pt_str);
-			if (pt && IntervalContainsUncertain(*iv, *pt, *prec)) {
-				result_mask.SetInvalid(i);
-				continue;
-			}
 			if (!pt) {
 				result_data[i] = false;
 				continue;
 			}
-			bool contained = iv->contains_point(*pt, *prec);
-			if (open_null_container && contained) {
+			auto verdict = iv->contains_point_precise_nullable(*pt, *prec);
+			if (!verdict.has_value() || (*verdict && open_null_container)) {
 				result_mask.SetInvalid(i);
 				continue;
 			}
-			result_data[i] = contained;
+			result_data[i] = *verdict;
 		}
 	}
 }

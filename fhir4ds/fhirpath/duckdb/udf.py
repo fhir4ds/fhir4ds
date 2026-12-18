@@ -1963,44 +1963,55 @@ def _resolve_choice_type_assertion(resource_dict: dict, expression: str) -> list
             # When the resource has no populated choice-type field, the input
             # collection to `is` is empty -> result must be empty.
             # See FP-15 HISTORIAN iteration 1 (2026-06-29) QA-002.
-            has_any_choice_value = any(
-                resource_dict.get(field_name) is not None
-                for field_name in field_names
-            )
-            if not has_any_choice_value:
+            if not _has_choice_arm(resource_dict, field_names):
                 return []
-            for field_name in field_names:
-                if (
-                    resource_dict.get(field_name) is not None
+            return [
+                any(
+                    _choice_arm_present(resource_dict, field_name)
                     and _choice_field_is_type(base_name, field_name, match.group("type"))
-                ):
-                    return [True]
-            return [False]
+                    for field_name in field_names
+                )
+            ]
         return []
 
     if op == "is":
         # §6.3.1: empty input collection must propagate as empty, not false.
         # See FP-15 HISTORIAN iteration 1 (2026-06-29) QA-002.
-        has_any_choice_value = any(
-            resource_dict.get(field_name) is not None
-            for field_name in field_names
-        )
-        if not has_any_choice_value:
+        if not _has_choice_arm(resource_dict, field_names):
             return []
-        for field_name in field_names:
-            if (
-                resource_dict.get(field_name) is not None
+        return [
+            any(
+                _choice_arm_present(resource_dict, field_name)
                 and _choice_field_is_type(base_name, field_name, match.group("type"))
-            ):
-                return [True]
-        return [False]
+                for field_name in field_names
+            )
+        ]
     val = resource_dict.get(target_field)
     if val is None:
+        # QA-D01-005 (v0.0.30): an arm carried only by its primitive shadow
+        # (`_valueString`) is still a populated choice element, but it has no
+        # value here to hand back for `as`; defer to the engine instead of
+        # returning an empty list that would clobber its result.
+        if resource_dict.get("_" + target_field) is not None:
+            return None
         # FP-15 HISTORIAN (2026-08-18) guard-on-empty: the target arm is not
         # populated; an empty [] here must not clobber a correct non-empty
         # engine subtype result for `as` (§6.3 "type or subclass").
         return None
     return [val]
+
+
+def _choice_arm_present(resource_dict: dict, field_name: str) -> bool:
+    """A choice arm counts as present when its value OR its primitive
+    shadow (``_valueString`` etc., FHIR4-117) is populated."""
+    return (
+        resource_dict.get(field_name) is not None
+        or resource_dict.get("_" + field_name) is not None
+    )
+
+
+def _has_choice_arm(resource_dict: dict, field_names) -> bool:
+    return any(_choice_arm_present(resource_dict, field_name) for field_name in field_names)
 
 
 def _resolve_trailing_choice_type_assertion(resource_dict: dict, expression: str) -> list | None:
@@ -2909,6 +2920,12 @@ def _normalize_fhir_date_string(value: str) -> str | None:
         # A DateTime can be exposed as a date only when a full date exists.
         if len(date_part) != 10:
             return None
+        # QA-D01-004 (v0.0.30): the whole value must be a valid DateTime, so a
+        # garbage time tail (`2024-01-01Tbad`) is not a date either.
+        from ..engine.nodes import FP_DateTime
+
+        if FP_DateTime(value) is None:
+            return None
     else:
         date_part = value
 
@@ -2916,6 +2933,9 @@ def _normalize_fhir_date_string(value: str) -> str | None:
     if len(parts) not in (1, 2, 3):
         return None
     if len(parts[0]) != 4 or not parts[0].isdigit():
+        return None
+    # QA-D01-004 (v0.0.30): FHIR/ISO-8601 have no year 0000.
+    if int(parts[0]) == 0:
         return None
 
     if len(parts) == 1:

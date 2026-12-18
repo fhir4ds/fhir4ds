@@ -154,61 +154,52 @@ def test_division_and_decimal_surfaces() -> None:
     con.close()
 
 
-def test_pin_widening_atomicity() -> None:
-    """Joel ruling 2026-10-29 (HARD CONSTRAINT): the base duckdb pin may
-    widen past <2 ONLY in a release whose wheel bundles the DuckDB 2.0
-    extension binaries. This guard fails the build when pyproject allows
-    duckdb 2.x while the .duckdb2_extension bundles are absent (or vice
-    versa: bundles present but pin still <2 would also be a packaging
-    miss — though harmless, so only the dangerous direction raises)."""
+def test_pin_matches_bundled_slots() -> None:
+    """FHIR4-151: the bundled binaries and the patch-level pins must agree.
+
+    Every bundled engine must be admitted by a pin (a slot no pin can reach is
+    dead weight in the wheel), and a pin capped at a patch boundary that admits
+    exactly one release must admit a slot. The OPEN-ENDED 1.5 pin (`>=1.5.6,<2`)
+    deliberately also admits a future 1.5.x; that tail is covered by the
+    runtime error, pinned in test_native_slots_fhir4_151.py."""
     import re
     from pathlib import Path as P
 
+    from fhir4ds import native_slots
+
     repo = P(__file__).resolve().parents[2]
     pyproject = (repo / "pyproject.toml").read_text()
-    pins = re.findall(r"duckdb>=([\d.]+)(?:,<(\d+))?(?:;[^\"]*)?", pyproject)
-    assert pins, "duckdb pin not found in pyproject.toml"
-    # v0.0.25 (Joel ruling 2026-11-18): the base pins are python-version
-    # scoped — 3.10 gets >=1.5.5,<2; 3.11+ defaults to >=2.0.0,<2.1.
-    pin_allows_2x = any(u is not None and int(u) > 2 for _, u in pins) or any(
-        lo.split(".")[0] == "2" for lo, _ in pins
-    )
+    pins = re.findall(r'"duckdb>=([\d.]+)(?:,<([\d.]+))?', pyproject)
+    assert len(pins) == 4, pins  # base 1.5 line, base 2.0 line, [duckdb1], [duckdb2]
 
-    bundles = [
-        repo / "fhir4ds" / "fhirpath" / "duckdb" / "extensions" / "fhirpath.duckdb2_extension",
-        repo / "fhir4ds" / "cql" / "duckdb" / "extensions" / "cql.duckdb2_extension",
-    ]
-    bundled = all(b.exists() for b in bundles)
+    def _triple(text: str) -> tuple[int, int, int]:
+        parts = [int(x) for x in text.split(".")]
+        while len(parts) < 3:
+            parts.append(0)
+        return (parts[0], parts[1], parts[2])
 
-    if pin_allows_2x:
-        assert bundled, (
-            "ATOMICITY VIOLATION: pyproject duckdb pin allows 2.x but the "
-            "wheel would not bundle the DuckDB 2.0 extension binaries "
-            "(fhirpath.duckdb2_extension / cql.duckdb2_extension). Per the "
-            "2026-10-29 ruling the pin must stay <2 until the bundles ship "
-            "in the same release."
+    for version, suffix in native_slots.SUPPORTED_SLOTS.items():
+        admitted = any(
+            _triple(lower) <= _triple(version) and (upper is None or _triple(version) < _triple(upper))
+            for lower, upper in pins
         )
+        assert admitted, f"DuckDB {version} has a bundled engine but no pin admits it"
+        for extension in ("fhirpath", "cql"):
+            bundle = repo / "fhir4ds" / extension / "duckdb" / "extensions" / f"{extension}{suffix}"
+            assert bundle.exists(), f"pin admits DuckDB {version} but {bundle.name} is not bundled"
 
-    # Patch-level analog (2026-10-31, DuckDB 1.5.6 support): the 1.5.x pin
-    # resolves 1.5.6 for a plain `pip install fhir4ds`, and DuckDB 1.5.6
-    # rejects the v1.5.5-ABI bundle — so a pin that allows 1.5.6 MUST bundle
-    # the v1.5.6 binaries or installs silently fall back to Python UDFs.
-    lower = pins[0][0]
-    pin_allows_156 = [
-        int(x) for x in lower.split(".")[:3] + ["0"] * (3 - min(3, len(lower.split("."))))
-    ] <= [1, 5, 6]
-    if pin_allows_156:
-        bundles156 = [
-            repo / "fhir4ds" / "fhirpath" / "duckdb" / "extensions" / "fhirpath.duckdb156_extension",
-            repo / "fhir4ds" / "cql" / "duckdb" / "extensions" / "cql.duckdb156_extension",
-        ]
-        assert all(b.exists() for b in bundles156), (
-            "ATOMICITY VIOLATION: pyproject duckdb pin allows 1.5.6 but the "
-            "wheel does not bundle the v1.5.6-ABI extension binaries "
-            "(fhirpath.duckdb156_extension / cql.duckdb156_extension) — a "
-            "1.5.6 install would silently run Python UDFs instead of the "
-            "gated native engine."
-        )
+    # A pin capped at a patch boundary admits exactly one release when its
+    # floor is the patch below the cap: that release must be a slot.
+    for lower, upper in pins:
+        if upper is None or upper.count(".") < 2:
+            continue  # "<2" / "<2.0.2"-style series caps: covered above
+        cap = _triple(upper)
+        only = (cap[0], cap[1], cap[2] - 1)
+        if _triple(lower) == only:
+            assert f"{only[0]}.{only[1]}.{only[2]}" in native_slots.SUPPORTED_SLOTS, (
+                f"pin >={lower},<{upper} admits only DuckDB {'.'.join(map(str, only))}, "
+                "which has no bundled engine"
+            )
 
 
 class TestV2BundleSuffixStaging:
@@ -219,7 +210,7 @@ class TestV2BundleSuffixStaging:
     def test_staged_load_path_renames_suffix(self, tmp_path):
         from fhir4ds.fhirpath.duckdb.extension import _staged_load_path
 
-        bundle = tmp_path / "fhirpath.duckdb2_extension"
+        bundle = tmp_path / "fhirpath.duckdb201_extension"
         bundle.write_bytes(b"payload-1")
         staged = _staged_load_path(bundle)
         # Content-keyed staged name: loadable suffix + per-bundle key so
@@ -233,7 +224,7 @@ class TestV2BundleSuffixStaging:
     def test_staged_load_path_restages_on_content_change(self, tmp_path):
         from fhir4ds.fhirpath.duckdb.extension import _staged_load_path
 
-        bundle = tmp_path / "fhirpath.duckdb2_extension"
+        bundle = tmp_path / "fhirpath.duckdb201_extension"
         bundle.write_bytes(b"payload-1")
         first = _staged_load_path(bundle)
         assert first.read_bytes() == b"payload-1"
@@ -250,7 +241,7 @@ class TestV2BundleSuffixStaging:
         native code with NO warning and no re-stage."""
         from fhir4ds.fhirpath.duckdb.extension import _staged_load_path
 
-        bundle = tmp_path / "fhirpath.duckdb2_extension"
+        bundle = tmp_path / "fhirpath.duckdb201_extension"
         payload = bytes(range(256)) * 64  # 16 KiB
         bundle.write_bytes(payload)
         staged = _staged_load_path(bundle)
@@ -272,7 +263,7 @@ class TestV2BundleSuffixStaging:
 
         from fhir4ds.fhirpath.duckdb import extension as fp_ext
 
-        bundle = tmp_path / "fhirpath.duckdb2_extension"
+        bundle = tmp_path / "fhirpath.duckdb201_extension"
         bundle.write_bytes(b"payload-atomic" * 1024)
 
         renames: list[str] = []
@@ -287,18 +278,19 @@ class TestV2BundleSuffixStaging:
         assert staged.read_bytes() == b"payload-atomic" * 1024
         assert renames, "staged copy must be published via atomic os.replace"
 
-    def test_v2_bundle_filename_selector(self):
-        from fhir4ds.fhirpath.duckdb.extension import _bundled_extension_filename
+    def test_bundle_filename_selector(self):
+        """FHIR4-151: an exact supported release gets its bundle; every other
+        release (dropped patches, newer patches, other lines) gets None."""
+        from fhir4ds import native_slots
+        from fhir4ds.cql.duckdb.extension import _bundled_extension_filename as cql_name
+        from fhir4ds.fhirpath.duckdb.extension import _bundled_extension_filename as fp_name
 
-        key = _major_minor()
-        expected = {(1, 5): "fhirpath.duckdb_extension", (2, 0): "fhirpath.duckdb2_extension"}
-        # 1.5.6 is ABI-distinct from the v1.5.5 bundle (patch-level lock)
-        if duckdb.__version__.startswith("1.5.6"):
-            expected[(1, 5)] = "fhirpath.duckdb156_extension"
-        # 2.0.1 is ABI-distinct from the v2.0.0 bundle in the same way
-        if duckdb.__version__.startswith("2.0.1"):
-            expected[(2, 0)] = "fhirpath.duckdb201_extension"
-        assert _bundled_extension_filename() == expected.get(key)
+        assert native_slots.suffix_for(duckdb.__version__) is not None, (
+            f"the running DuckDB {duckdb.__version__} has no bundled engine; this test "
+            "suite must run on a supported release"
+        )
+        assert fp_name() == "fhirpath" + native_slots.suffix_for(duckdb.__version__)
+        assert cql_name() == "cql" + native_slots.suffix_for(duckdb.__version__)
 
     @pytest.mark.skipif(_major_minor() != (2, 0), reason="DuckDB 2.x made x / 0 and x % 0 raise")
     def test_cql_register_restores_cql_division_by_zero_semantics(self):

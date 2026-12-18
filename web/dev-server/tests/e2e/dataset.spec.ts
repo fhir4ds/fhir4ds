@@ -70,12 +70,7 @@ function spawnServer(cwd: string): ChildProcess {
     cwd,
     env: {
       ...process.env,
-<<<<<<< HEAD
       PYTHONPATH: REPO_DIR,
-      PYTHONPATH: REPO_DIR,
-=======
-      PYTHONPATH: REPO_DIR,
->>>>>>> maint/spec-comp-20261012
       PATH: process.env.PATH ?? "",
     },
     stdio: "ignore",

@@ -144,7 +144,10 @@ def _successor(value: Any) -> Any:
         return _decimal_step(value, 1)
     if _is_quantity_bound(value):
         numeric = _quantity_numeric(value)
-        return _quantity_bound_with_numeric(value, numeric + 1e-8) if numeric is not None else None
+        # QA-D03-002 (v0.0.30): step Quantity bounds with exact Decimal
+        # arithmetic (`_decimal_step`), not float `numeric + 1e-8`, so
+        # `(1.0 'mg', 1.00000002 'mg')` collapses to `[1.00000001, 1.00000001]`.
+        return _quantity_bound_with_numeric(value, _decimal_step(numeric, 1)) if numeric is not None else None
     if isinstance(value, datetime):
         return value + timedelta(milliseconds=1)
     if isinstance(value, date) and not isinstance(value, datetime):
@@ -172,7 +175,7 @@ def _predecessor(value: Any) -> Any:
         return _decimal_step(value, -1)
     if _is_quantity_bound(value):
         numeric = _quantity_numeric(value)
-        return _quantity_bound_with_numeric(value, numeric - 1e-8) if numeric is not None else None
+        return _quantity_bound_with_numeric(value, _decimal_step(numeric, -1)) if numeric is not None else None
     if isinstance(value, datetime):
         return value - timedelta(milliseconds=1)
     if isinstance(value, date) and not isinstance(value, datetime):
@@ -2086,6 +2089,50 @@ def intervalAfterPrecise(interval1: str | None, interval2: str | None, precision
     return intervalBeforePrecise(interval2, interval1, precision)
 
 
+def _contains_point_precise(iv: dict, pt: Any, precision: str) -> bool | None:
+    """Precision-aware containment of one parsed point in one parsed interval.
+
+    Shared by ``intervalContainsPrecise`` (a point argument) and
+    ``intervalIncludesPrecise`` (each bound of the inner interval), so a
+    bound never round-trips through text: a Quantity bound is a parsed
+    object, and its Python ``repr`` is not a point (FHIR4-149).
+
+    Three-valued AND over the two boundary comparisons: a definitely-false
+    side decides FALSE even when the other side is UNKNOWN (FALSE AND
+    UNKNOWN is FALSE); the result is NULL only when no side is false and at
+    least one is unknown.
+    """
+    # FHIR4-42: an OPEN null bound is an UNKNOWN boundary at EVERY precision
+    # (§9.14/§9.15 Start/End return null for it), so it contributes an UNKNOWN
+    # operand; a CLOSED null bound is the point-type extremum and keeps
+    # satisfying its side. ``intervalIncludesPrecise`` /
+    # ``intervalIncludedInPrecise`` share this core, so they agree with plain
+    # ``intervalIncludes`` on an open-null container.
+    low_ok: bool | None = True
+    if iv["low"] is not None:
+        cmp = _compare_bound_at_precision(_interval_bound(iv, "low", "low_raw"), pt, precision)
+        if cmp is None:
+            low_ok = None
+        elif cmp > 0 or (cmp == 0 and not iv["low_closed"]):
+            low_ok = False
+    elif not iv["low_closed"]:
+        low_ok = None
+    high_ok: bool | None = True
+    if iv["high"] is not None:
+        cmp = _compare_bound_at_precision(_interval_bound(iv, "high", "high_raw"), pt, precision)
+        if cmp is None:
+            high_ok = None
+        elif cmp < 0 or (cmp == 0 and not iv["high_closed"]):
+            high_ok = False
+    elif not iv["high_closed"]:
+        high_ok = None
+    if low_ok is False or high_ok is False:
+        return False
+    if low_ok is None or high_ok is None:
+        return None
+    return True
+
+
 def intervalContainsPrecise(interval: str | None, point: str | None, precision: str | None) -> bool | None:
     """Precision-aware CQL interval contains point/interval."""
     if interval is None:
@@ -2098,39 +2145,18 @@ def intervalContainsPrecise(interval: str | None, point: str | None, precision: 
     stripped = point.strip()
     if stripped.startswith("{"):
         try:
-            obj = orjson.loads(stripped)
-            if isinstance(obj, dict) and (
-                "low" in obj or "high" in obj or "lowClosed" in obj
-                or "start" in obj or "end" in obj
-            ):
-                return intervalIncludesPrecise(interval, point, precision)
+           	obj = orjson.loads(stripped)
         except (JSONDecodeError, TypeError):
-            pass
+            obj = None
+        if isinstance(obj, dict) and (
+            "low" in obj or "high" in obj or "lowClosed" in obj
+            or "start" in obj or "end" in obj
+        ):
+            return intervalIncludesPrecise(interval, point, precision)
     pt = point if _is_temporal_string(point) else _parse_point(point)
     if pt is None:
         return False
-    # FHIR4-42: an OPEN null bound is an UNKNOWN boundary at EVERY precision
-    # (§9.14/§9.15 Start/End return null for it), so it contributes an UNKNOWN
-    # operand; a CLOSED null bound is the point-type extremum and keeps
-    # satisfying its side. ``intervalIncludesPrecise`` /
-    # ``intervalIncludedInPrecise`` delegate their bound checks here, so they
-    # inherit this and finally agree with plain ``intervalIncludes`` (which
-    # already answered null for the same open-null container).
-    low_ok: bool | None = True
-    if iv["low"] is not None:
-        cmp = _compare_bound_at_precision(_interval_bound(iv, "low", "low_raw"), pt, str(precision))
-        if cmp is None or cmp > 0 or (cmp == 0 and not iv["low_closed"]):
-            return None if cmp is None else False
-    elif not iv["low_closed"]:
-        low_ok = None
-    high_ok: bool | None = True
-    if iv["high"] is not None:
-        cmp = _compare_bound_at_precision(_interval_bound(iv, "high", "high_raw"), pt, str(precision))
-        if cmp is None or cmp < 0 or (cmp == 0 and not iv["high_closed"]):
-            return None if cmp is None else False
-    elif not iv["high_closed"]:
-        high_ok = None
-    return _and3(low_ok, high_ok)
+    return _contains_point_precise(iv, pt, str(precision))
 
 
 def intervalOverlapsPrecise(interval1: str | None, interval2: str | None, precision: str | None) -> bool | None:
@@ -2267,30 +2293,37 @@ def intervalIncludesPrecise(interval1: str | None, interval2: str | None, precis
     iv2 = _parse_interval(interval2)
     if not iv1 or not iv2:
         return False
-    if iv2["low"] is None and iv1["low"] is not None:
-        return False
-    if iv2["high"] is None and iv1["high"] is not None:
-        return False
-    if iv2["low"] is not None:
-        low_contains = intervalContainsPrecise(
-            interval1,
-            str(_interval_bound(iv2, "low", "low_raw")),
-            precision,
+    # An inner bound that is itself the typed-null sentinel is the point-type
+    # extremum (CQL 1.5 9.14/9.15), so the outer bound at that side satisfies it
+    # unless the outer bound is finite (a finite bound cannot include an
+    # extremum) or is an OPEN null, which is an UNKNOWN boundary (FHIR4-42) and
+    # makes that side unknown rather than satisfied. An unknown side is combined
+    # below, so a definitely-false other side still decides FALSE.
+    low_ok: bool | None = True
+    if iv2["low"] is None:
+        if iv1["low"] is not None:
+            low_ok = False
+        elif not iv1["low_closed"]:
+            low_ok = None
+    else:
+        low_ok = _contains_point_precise(
+            iv1, _interval_bound(iv2, "low", "low_raw"), str(precision)
         )
-        if low_contains is None:
-            return None
-        if not low_contains:
-            return False
-    if iv2["high"] is not None:
-        high_contains = intervalContainsPrecise(
-        interval1,
-            str(_interval_bound(iv2, "high", "high_raw")),
-            precision,
+    high_ok: bool | None = True
+    if iv2["high"] is None:
+        if iv1["high"] is not None:
+            high_ok = False
+        elif not iv1["high_closed"]:
+            high_ok = None
+    else:
+        high_ok = _contains_point_precise(
+            iv1, _interval_bound(iv2, "high", "high_raw"), str(precision)
         )
-        if high_contains is None:
-            return None
-        if not high_contains:
-            return False
+    # FALSE AND UNKNOWN is FALSE; NULL only when no side is false
+    if low_ok is False or high_ok is False:
+        return False
+    if low_ok is None or high_ok is None:
+        return None
     return True
 
 

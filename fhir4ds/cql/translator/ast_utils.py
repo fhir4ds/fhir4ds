@@ -9,7 +9,7 @@ Design principle: Enable AST-based decision making instead of string-based SQL i
 """
 
 import re
-from typing import Optional, Set, Any
+from typing import Iterator, Optional, Set, Any
 from ..translator.types import (
     SQLExpression,
     SQLSelect,
@@ -583,152 +583,109 @@ def ast_references_name(expr: SQLExpression, name: str, _visited: Optional[Set[i
 
 def collect_cte_references(expr: SQLExpression, _visited: Optional[Set[int]] = None) -> Set[str]:
     """
-    # Initialize visited set for cycle detection
-    if _visited is None:
-        _visited = set()
-    
-    # Check for cycles
-    expr_id = id(expr)
-    if expr_id in _visited:
-        return set()
-    _visited.add(expr_id)
-    
     Walk the AST tree and collect all quoted SQLIdentifier names that are
     CTE (Common Table Expression) references.
-    
+
     CTE references are typically quoted identifiers that match CTE names defined
     in WITH clauses. This function identifies potential CTE references by finding
     quoted identifiers in the expression tree.
-    
+
     Args:
         expr: The root expression to search
-        
+
     Returns:
         A set of CTE names (quoted identifiers) found in the tree
-        
+
     Examples:
-        WITH cte1 AS (...) SELECT * FROM "cte1"        → {"cte1"}
-        SELECT * FROM "cte1" JOIN "cte2"                → {"cte1", "cte2"}
-        SELECT * FROM resource WHERE id IN ("id_ref")   → {"id_ref"} (note: named ref)
-        SELECT resource, patient_id FROM t1             → {} (unquoted, not CTE ref)
-        
+        WITH cte1 AS (...) SELECT * FROM "cte1"        -> {"cte1"}
+        SELECT * FROM "cte1" JOIN "cte2"                -> {"cte1", "cte2"}
+        SELECT * FROM resource WHERE id IN ("id_ref")   -> {"id_ref"} (note: named ref)
+        SELECT resource, patient_id FROM t1             -> {} (unquoted, not CTE ref)
+
     Note:
         Only quoted identifiers are considered CTE references because:
         - CTE names in ANSI SQL may require quoting when they conflict with keywords
         - The presence of quotes indicates they are intentional references
         - Unquoted identifiers are typically table names or columns
+
+    The walk is FIELD-DRIVEN, not a hand-kept list of node types. The included
+    library's topological sort reads this to emit a dependency before its
+    dependents, and a node type missing from the list is a reference the sort
+    cannot see: `SQLCase`, `SQLCast` and `SQLExists` were missing, so
+    `"Helper.IncBool"` was emitted before the `"Helper.Target"` it reads inside a
+    CASE and DuckDB raised `CatalogException` (QA-D03-005). A new node type is
+    covered by construction - every child that is an ``SQLExpression`` is visited.
     """
     cte_refs: Set[str] = set()
-    
-    # Direct quoted identifier
+    if expr is None:
+        return cte_refs
+
+    # Cycle detection. Two definitions may share one AST subtree and a
+    # hand-built node may point back at its parent; without this the walk
+    # never terminates on that shape.
+    if _visited is None:
+        _visited = set()
+    expr_id = id(expr)
+    if expr_id in _visited:
+        return cte_refs
+    _visited.add(expr_id)
+
     if isinstance(expr, SQLIdentifier):
         if expr.quoted:
             cte_refs.add(expr.name)
         return cte_refs
-    
-    # Qualified identifier: check parts that are quoted
+
     if isinstance(expr, SQLQualifiedIdentifier):
-        # In qualified identifiers, if parts are quoted, collect them
-        # Usually the first part would be the CTE reference if it's a CTE
-        if expr.parts:
-            # For qualified identifiers, typically the first part might be a CTE
-            # But we need to look at the actual structure
-            # Add all parts that look like they could be CTEs
-            for part in expr.parts:
-                # Note: SQLQualifiedIdentifier doesn't track per-part quoting
-                # So we collect based on context
-                pass
+        # A qualified name is a COLUMN of a scope (`sub.value`); the table it
+        # belongs to is named in the FROM clause, which is visited on its own.
         return cte_refs
-    
-    # Recursively check function call arguments and ordered-aggregate ORDER BY
-    if isinstance(expr, SQLFunctionCall):
-        if expr.args:
-            for arg in expr.args:
-                cte_refs.update(collect_cte_references(arg, _visited))
-        if expr.order_by:
-            for ob in expr.order_by:
-                ob_expr = ob[0] if isinstance(ob, tuple) else ob
-                cte_refs.update(collect_cte_references(ob_expr, _visited))
-        return cte_refs
-    
-    # Recursively check aliased expressions
-    if isinstance(expr, SQLAlias):
-        return collect_cte_references(expr.expr, _visited)
-    
-    # Recursively check SELECT statements
-    if isinstance(expr, SQLSelect):
-        # Check columns
-        if expr.columns:
-            for col in expr.columns:
-                if isinstance(col, tuple):
-                    cte_refs.update(collect_cte_references(col[0], _visited))
-                else:
-                    cte_refs.update(collect_cte_references(col, _visited))
-        
-        # Check FROM clause (this is where CTE refs appear)
-        if expr.from_clause:
-            cte_refs.update(collect_cte_references(expr.from_clause, _visited))
-        
-        # Check WHERE clause
-        if expr.where:
-            cte_refs.update(collect_cte_references(expr.where, _visited))
-        
-        # Check JOINs
-        if expr.joins:
-            for join in expr.joins:
-                if join.table:
-                    cte_refs.update(collect_cte_references(join.table, _visited))
-                if join.on_condition:
-                    cte_refs.update(collect_cte_references(join.on_condition, _visited))
-        
-        # Check GROUP BY
-        if expr.group_by:
-            for gb in expr.group_by:
-                cte_refs.update(collect_cte_references(gb, _visited))
-        
-        # Check HAVING
-        if expr.having:
-            cte_refs.update(collect_cte_references(expr.having, _visited))
-        
-        # Check ORDER BY
-        if expr.order_by:
-            for ob in expr.order_by:
-                if isinstance(ob, tuple):
-                    cte_refs.update(collect_cte_references(ob[0], _visited))
-                else:
-                    cte_refs.update(collect_cte_references(ob, _visited))
-        
-        return cte_refs
-    
-    # Recursively check EXISTS/subqueries
-    from ..translator.types import SQLExists, SQLSubquery
-    if isinstance(expr, SQLExists):
-        if expr.subquery:
-            return collect_cte_references(expr.subquery, _visited)
-        return cte_refs
-    
-    if isinstance(expr, SQLSubquery):
-        if expr.query:
-            return collect_cte_references(expr.query, _visited)
-        return cte_refs
-    
-    # Recursively check binary operations
-    if hasattr(expr, 'left') and hasattr(expr, 'right'):
-        cte_refs.update(collect_cte_references(expr.left, _visited))
-        cte_refs.update(collect_cte_references(expr.right, _visited))
-        return cte_refs
-    
-    # Recursively check unary operations
-    if hasattr(expr, 'operand'):
-        return collect_cte_references(expr.operand, _visited)
-    
-    # Recursively check n-ary operations (UNION, etc.)
-    if hasattr(expr, 'operands'):
-        for operand in expr.operands:
-            cte_refs.update(collect_cte_references(operand, _visited))
-        return cte_refs
-    
+
+    # Visit every child field that holds an SQLExpression (directly or nested
+    # in a list/tuple: SELECT clauses, JOINs, CASE when/else/operand, CAST
+    # expression, EXISTS subquery, SQLSubquery query, function args/order_by,
+    # binary/unary/n-ary operands, arrays, lists, intervals, windows, lambdas,
+    # audit structs).
+    for value in _child_expressions(expr):
+        cte_refs.update(collect_cte_references(value, _visited))
     return cte_refs
+
+
+def _child_expressions(expr: Any) -> Iterator[SQLExpression]:
+    """Yield every direct child of ``expr`` that is an ``SQLExpression``.
+
+    Field-driven on purpose (the same lesson as ``_collect_defined_aliases``):
+    a list of attribute names is a list that goes stale when a node gains a
+    field. A string field (an alias, a function name, a literal's value) is
+    never an expression, so it cannot be mistaken for a reference.
+    """
+    for field_value in _field_values(expr):
+        if isinstance(field_value, SQLExpression):
+            yield field_value
+        elif isinstance(field_value, (list, tuple)):
+            for item in field_value:
+                if isinstance(item, SQLExpression):
+                    yield item
+                elif isinstance(item, (list, tuple)):
+                    # an ORDER BY entry `(expr, 'ASC')`, a CASE pair, an IN list
+                    for sub in item:
+                        if isinstance(sub, SQLExpression):
+                            yield sub
+
+
+def _field_values(expr: Any) -> Iterator[Any]:
+    """Yield the values of an AST node's fields, in declaration order."""
+    if not isinstance(expr, SQLExpression):
+        return
+    fields = getattr(expr, "__dataclass_fields__", None)
+    if fields:
+        for name in fields:
+            yield getattr(expr, name, None)
+        return
+    # Not a dataclass (a duck-typed node): the historical attribute probe.
+    for name in ("left", "right", "operand", "operands", "expr", "query", "subquery"):
+        value = getattr(expr, name, None)
+        if value is not None:
+            yield value
 
 
 def is_fhirpath_call(expr: SQLExpression) -> bool:

@@ -74,7 +74,7 @@ def test_cql_register_returns_engine_status(
 
 
 def test_a_fallback_downgrade_warns_with_the_remedy(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A Python fallback is a WARNING naming the fix — never a silent downgrade.
 
@@ -86,6 +86,9 @@ def test_a_fallback_downgrade_warns_with_the_remedy(
     #                                    an INFO-only message cannot pass
     original = duckdb.__version__
     duckdb.__version__ = "1.4.3"
+    # FHIR4-151: without the override this release is an explicit error; with
+    # it the downgrade happens and must still be a WARNING naming the fix.
+    monkeypatch.setenv("FHIR4DS_ALLOW_PYTHON_FALLBACK", "1")
     con = duckdb.connect()
     try:
         result = cql_extension.register(con, include_fhirpath=False)
@@ -97,9 +100,9 @@ def test_a_fallback_downgrade_warns_with_the_remedy(
     messages = _fhir4ds_warnings(caplog)
     assert messages, "a silent Python fallback: no fhir4ds record at WARNING+"
     joined = " ".join(messages)
-    assert "Python UDF" in joined
-    # The remedy is the point: name the supported lines / extras.
-    assert re.search(r"duckdb1|duckdb2|1\.5\.x", joined), joined
+    # The remedy is the point: name the supported versions and the override.
+    assert "FHIR4DS_ALLOW_PYTHON_FALLBACK" in joined and "slower" in joined, joined
+    assert "1.5.6" in joined and "2.0.1" in joined, joined
 
 
 def test_the_real_downgrade_warns_too(
@@ -190,7 +193,7 @@ class _RecordingApp:
 
 @pytest.mark.parametrize(
     "filename",
-    ["fhirpath.duckdb2_extension", "cql.duckdb2_extension"],
+    ["fhirpath.duckdb201_extension", "cql.duckdb201_extension"],
 )
 def test_a_committed_bundle_is_reported_as_shipped(
     filename: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -214,7 +217,7 @@ def test_a_committed_bundle_is_reported_as_shipped(
 
     assert committed.read_bytes() == b"committed-bundle-placeholder", "the committed bundle was clobbered"
     joined = " ".join(hook.app.infos)
-    assert "Python UDF fallback will be used at runtime" not in joined, joined
+    assert "raise at runtime" not in joined, joined
     assert "package data" in joined and filename in joined, joined
 
 
@@ -224,13 +227,13 @@ def test_an_absent_bundle_still_announces_the_fallback(
     """The truthful half: with no bundle anywhere, the fallback message is right."""
     import hatch_build
 
-    cfg = next(c for c in hatch_build.EXTENSIONS if c["filename"] == "cql.duckdb2_extension")
+    cfg = next(c for c in hatch_build.EXTENSIONS if c["filename"] == "cql.duckdb201_extension")
     monkeypatch.chdir(tmp_path)
     hook = _hook_with_app(_RecordingApp(), hatch_build)
     hook._bundle_extension(cfg, {})
 
     joined = " ".join(hook.app.infos)
-    assert "Python UDF fallback will be used at runtime" in joined, joined
+    assert "will raise at runtime" in joined and "FHIR4DS_ALLOW_PYTHON_FALLBACK" in joined, joined
 
 
 # ---------------------------------------------------------------------------
@@ -268,3 +271,28 @@ def test_missing_pandas_names_the_measures_extra() -> None:
     message = proc.stdout.split("IMPORTERROR:", 1)[1]
     assert "fhir4ds-v2[measures]" in message, message
     assert "ModuleNotFoundError" not in message, message
+
+
+def test_the_hook_takes_a_fresh_build_from_the_slots_own_release_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FHIR4-151 review: the build tree names its output `<name>.duckdb_extension`
+    inside `repository/v<release>/`; the hook must pick that up for the slot's
+    release and copy it under the slot's bundled filename — and must never take
+    a binary built for another release."""
+    import hatch_build
+
+    cfg = next(c for c in hatch_build.EXTENSIONS if c["filename"] == "fhirpath.duckdb201_extension")
+    assert cfg["duckdb"] == "2.0.1"
+    monkeypatch.chdir(tmp_path)
+    for release, payload in (("v2.0.0", b"built-for-2.0.0"), ("v2.0.1", b"built-for-2.0.1")):
+        built = tmp_path / cfg["cpp_dir"] / "build" / "release" / "repository" / release / "linux_amd64"
+        built.mkdir(parents=True)
+        (built / "fhirpath.duckdb_extension").write_bytes(payload)
+    committed = tmp_path / cfg["dst_dir"] / cfg["filename"]
+    committed.parent.mkdir(parents=True)
+    committed.write_bytes(b"committed-bundle-placeholder")
+
+    _hook_with_app(_RecordingApp(), hatch_build)._bundle_extension(cfg, {})
+
+    assert committed.read_bytes() == b"built-for-2.0.1"

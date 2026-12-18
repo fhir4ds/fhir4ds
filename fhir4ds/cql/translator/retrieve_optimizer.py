@@ -963,6 +963,25 @@ def _merge_raw_alias_mapping(
     return merged
 
 
+_NUMERIC_PRECOMPUTED_SQL_TYPES = frozenset({"DOUBLE", "FLOAT", "INTEGER", "BIGINT", "DECIMAL"})
+
+
+def _precomputed_column_compatible(func_name: str, column_info: ColumnInfo) -> bool:
+    """Return True when a precomputed column's SQL type satisfies ``func_name``.
+
+    QA-D04-002 (v0.0.30): ``fhirpath_bool(O.resource, 'value')`` must NEVER be
+    substituted with a precomputed ``VARCHAR`` column (e.g. ``O.value``), or
+    ``O.value as Boolean`` returns string ``'false'`` instead of SQL ``BOOLEAN``
+    ``FALSE``. Mirrors the ``fhirpath_number`` numeric-type guard.
+    """
+    col_type = column_info.sql_type.upper()
+    if func_name == "fhirpath_number":
+        return col_type in _NUMERIC_PRECOMPUTED_SQL_TYPES
+    if func_name == "fhirpath_bool":
+        return col_type == "BOOLEAN"
+    return True
+
+
 def _optimize_raw_fhirpath_resource_calls(
     raw_sql: str,
     registry: ColumnRegistry,
@@ -991,10 +1010,7 @@ def _optimize_raw_fhirpath_resource_calls(
                 break
         if not column_info:
             return match.group(0)
-        if (
-            func_name == "fhirpath_number"
-            and column_info.sql_type.upper() not in {"DOUBLE", "FLOAT", "INTEGER", "BIGINT", "DECIMAL"}
-        ):
+        if not _precomputed_column_compatible(func_name, column_info):
             return match.group(0)
         return f"{alias}.{column_info.column_name}"
 
@@ -1189,11 +1205,7 @@ def _try_optimize_fhirpath_call(
             break
     column_name = column_info.column_name if column_info else None
     if column_name:
-        if (
-            call.name == "fhirpath_number"
-            and column_info
-            and column_info.sql_type.upper() not in {"DOUBLE", "FLOAT", "INTEGER", "BIGINT", "DECIMAL"}
-        ):
+        if column_info and not _precomputed_column_compatible(call.name, column_info):
             return None
         # Found a precomputed column - return a reference to it
         return SQLQualifiedIdentifier(parts=[alias, column_name])
@@ -1267,10 +1279,7 @@ def _try_optimize_scalar_subquery_fhirpath_call(
             break
     if not column_info:
         return None
-    if (
-        func_name == "fhirpath_number"
-        and column_info.sql_type.upper() not in {"DOUBLE", "FLOAT", "INTEGER", "BIGINT", "DECIMAL"}
-    ):
+    if not _precomputed_column_compatible(func_name, column_info):
         return None
 
     projected = SQLSubquery(

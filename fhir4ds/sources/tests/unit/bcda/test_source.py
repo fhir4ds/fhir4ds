@@ -459,7 +459,14 @@ def test_a_failing_file_rolls_back_the_whole_export():
         source = _source(server)
         with pytest.raises(ValueError):
             source.sync(con)
-    assert _rows(con) == 0, "a failed batch must not leave the earlier files loaded"
+    assert (
+        con.execute(
+            "SELECT count(*) FROM duckdb_tables() "
+            "WHERE database_name = current_database() "
+            "AND schema_name = current_schema() AND table_name = 'bcda_resources'"
+        ).fetchone()[0]
+        == 0
+    ), "a failed initial batch must roll back table creation too, not leave an empty table"
 
 
 def test_a_failed_batch_keeps_the_rows_that_were_already_there():
@@ -541,3 +548,196 @@ def test_register_checks_table_existence_in_current_schema_only():
         "AND schema_name = current_schema() AND table_name = 'bcda_resources'"
     ).fetchone()[0] == 1
     assert con.execute("SELECT count(*) FROM resources").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------------------
+# v0.0.30 Track 4 remediation regressions
+# ---------------------------------------------------------------------------
+
+
+def test_temp_dir_is_cleaned_up_even_when_keep_files_dir_is_set(tmp_path, monkeypatch):
+    """QA-D06-001: PHI temp directories must never leak in TMPDIR when keep_files_dir is set."""
+    import tempfile
+
+    scratch_tmp = tmp_path / "tmpdir"
+    scratch_tmp.mkdir()
+    keep = tmp_path / "kept"
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch_tmp))
+
+    # Success path
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        _source(server, keep_files_dir=keep).sync(con)
+    assert list(scratch_tmp.glob("fhir4ds-bcda-*")) == []
+    assert list(keep.iterdir()), "kept files were copied to keep_files_dir"
+
+    # Failure path (corrupt NDJSON triggers rollback)
+    broken = StubScript(outputs={"Patient": [["not valid json"]]})
+    with BCDAStubServer(broken) as server:
+        con = duckdb.connect()
+        with pytest.raises(ValueError):
+            _source(server, keep_files_dir=keep).sync(con)
+    assert list(scratch_tmp.glob("fhir4ds-bcda-*")) == []
+
+
+def test_empty_initial_export_with_sync_on_register_mounts_valid_empty_view():
+    """QA-D06-002(a): output: [] on initial register(sync_on_register=True) creates an empty table."""
+    with BCDAStubServer(StubScript(empty_output=True, polls_in_progress=0)) as server:
+        con = duckdb.connect()
+        source = _source(server, sync_on_register=True)
+        source.register(con)
+        assert con.execute("SELECT count(*) FROM resources").fetchone()[0] == 0
+        assert source.last_report is not None and source.last_report.total_rows == 0
+        assert server.state.start_requests == 1
+        # Second register sees the empty backing table and does not re-sync
+        source.register(con)
+        assert server.state.start_requests == 1
+
+
+def test_failed_initial_sync_on_register_does_not_block_retry():
+    """QA-D06-002(b): rolling back a failed initial sync leaves no table so retry succeeds."""
+    broken = StubScript(outputs={"Patient": [PATIENT_LINES], "Coverage": [["bad json"]]})
+    con = duckdb.connect()
+    with BCDAStubServer(broken) as server:
+        with pytest.raises(ValueError):
+            _source(server, sync_on_register=True).register(con)
+    assert (
+        con.execute(
+            "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'bcda_resources'"
+        ).fetchone()[0]
+        == 0
+    )
+
+    with BCDAStubServer() as server:
+        source = _source(server, sync_on_register=True)
+        source.register(con)
+        assert server.state.start_requests == 1
+        assert con.execute("SELECT count(*) FROM resources").fetchone()[0] > 0
+
+
+def test_rollback_failure_does_not_mask_primary_load_error(monkeypatch, caplog):
+    """REV-005 / QA-D08-004: secondary ROLLBACK failure must never replace primary load error."""
+    from fhir4ds.cql import FHIRDataLoader
+
+    con = duckdb.connect()
+    original_load = FHIRDataLoader.load_ndjson
+
+    def fail_and_close(self, path, *, strict=True):
+        self.con.close()
+        raise ValueError("primary load failure sentinel")
+
+    monkeypatch.setattr(FHIRDataLoader, "load_ndjson", fail_and_close)
+    try:
+        with BCDAStubServer() as server:
+            source = _source(server)
+            with caplog.at_level(logging.WARNING, logger="fhir4ds.sources.bcda.source"):
+                with pytest.raises(ValueError, match="primary load failure sentinel") as exc_info:
+                    source.sync(con)
+    finally:
+        monkeypatch.setattr(FHIRDataLoader, "load_ndjson", original_load)
+    assert any("ROLLBACK" in msg for msg in caplog.messages)
+    # Second code review (v0.0.30): the OPERATOR is told the load failed, so
+    # the raised error itself must say the transaction may still be open.
+    primary = exc_info.value
+    carried = " ".join([str(primary), *getattr(primary, "__notes__", [])])
+    assert "ROLLBACK also failed" in carried, carried
+    assert "transaction may still be open" in carried, carried
+    # The primary message is preserved (the note is additive, not a replacement).
+    assert "primary load failure sentinel" in str(primary)
+
+
+@pytest.mark.parametrize("bad_name", ["resources", "RESOURCES", "Resources"])
+def test_table_name_rejects_case_variants_of_resources(bad_name):
+    """QA-D06-008: DuckDB identifiers are case-insensitive; all casings of 'resources' fail."""
+    creds = BCDACredentials(client_id="id", client_secret="secret")
+    with pytest.raises(BCDAConfigError, match="must not be 'resources'"):
+        BCDASource(credentials=creds, table_name=bad_name)
+
+
+def test_register_wraps_wrong_schema_existing_table_as_schema_validation_error():
+    """QA-D06-008: incompatible pre-existing backing table raises SchemaValidationError."""
+    from fhir4ds.sources.base import SchemaValidationError
+
+    creds = BCDACredentials(client_id="id", client_secret="secret")
+    con = duckdb.connect()
+    con.execute("CREATE TABLE bcda_resources (wrong_col INT)")
+    source = BCDASource(credentials=creds, sync_on_register=False)
+    with pytest.raises(SchemaValidationError, match="bcda_resources"):
+        source.register(con)
+
+
+def test_keep_files_dir_string_is_coerced_to_path_and_persists(tmp_path):
+    """QA-D11-003: passing keep_files_dir as str coerces to Path at construction."""
+    import stat
+
+    keep_str = str(tmp_path / "kept-from-str")
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server, keep_files_dir=keep_str)
+        assert str(source.keep_files_dir) == keep_str
+        report = source.sync(con)
+    assert report.total_rows > 0
+    assert source.last_report is report
+    kept_dir = tmp_path / "kept-from-str"
+    assert stat.S_IMODE(kept_dir.stat().st_mode) == 0o700
+    assert {stat.S_IMODE(p.stat().st_mode) for p in kept_dir.iterdir()} == {0o600}
+
+
+def test_post_commit_keep_files_failure_reports_committed_rows(tmp_path, monkeypatch):
+    """REV-006: post-commit keep_files_dir copy failure reports committed rows and cleans temp_dir."""
+    import tempfile
+
+    from fhir4ds.sources.bcda.errors import BCDAError
+
+    scratch_tmp = tmp_path / "tmpdir"
+    scratch_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch_tmp))
+
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("file blocking mkdir", encoding="utf-8")
+
+    with BCDAStubServer() as server:
+        con = duckdb.connect()
+        source = _source(server, keep_files_dir=blocker)
+        with pytest.raises(BCDAError, match=r"committed \d+ row\(s\).*copying downloaded files"):
+            source.sync(con)
+        assert source.last_report is not None and source.last_report.total_rows > 0
+        assert _rows(con) == source.last_report.total_rows
+    assert list(scratch_tmp.glob("fhir4ds-bcda-*")) == []
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"credentials": None},
+        {"max_workers": True},
+        {"max_workers": False},
+        {"max_workers": "4"},
+        {"max_workers": 0},
+        {"keep_files_dir": ""},
+        {"keep_files_dir": 123},
+        {"sync_on_register": "yes"},
+        {"client": 123},
+        {"resume_job_id": "../bad"},
+        {"resume_job_id": 4242},
+        {"environment": 123},
+        {"on_partial_error": None},
+    ],
+)
+def test_source_constructor_validates_argument_types_with_bcda_config_error(kwargs):
+    """QA-D08-005 / QA-D11-003: malformed constructor arguments raise BCDAConfigError."""
+    creds = BCDACredentials(client_id="id", client_secret="secret")
+    params = {"credentials": creds, **kwargs}
+    with pytest.raises(BCDAConfigError):
+        BCDASource(**params)
+
+
+def test_source_docstrings_match_sync_on_register_false_default():
+    """QA-D11-004: docstrings must match sync_on_register=False default and not-exists trigger."""
+    import fhir4ds.sources.bcda.source as source_mod
+
+    creds = BCDACredentials(client_id="id", client_secret="secret")
+    assert BCDASource(credentials=creds).sync_on_register is False
+    assert "unless ``sync_on_register=False``" not in (BCDASource.__doc__ or "")
+    assert "sync_on_register=False" in (BCDASource.__doc__ or "")
+    assert "register()`` runs (or reuses)" not in (source_mod.__doc__ or "")

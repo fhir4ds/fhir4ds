@@ -47,6 +47,7 @@ from ...parser.ast_nodes import (
 )
 from ...translator.context import ExprUsage, RowShape, DefinitionMeta
 from ...translator.function_inliner import ParameterPlaceholder
+from ...translator.expressions._utils import identifier_binds_a_query_alias
 from ...translator.placeholder import RetrievePlaceholder
 from ...translator.expressions._refstrategy import _RefKind
 from ...translator.types import (
@@ -533,6 +534,113 @@ class PropertyMixin:
         result.scalar_navigation = True
         return result
 
+    def _navigate_retrieve_query_source(self, prop: Property, usage: ExprUsage) -> Optional[SQLExpression]:
+        """`<retrieve query>.path` lowered as that query returning `alias.path`.
+
+        Applies only to the simple shape: ONE source that is a retrieve, a `where`
+        (optional), no let / relationship / `with` / aggregate, and either no return or
+        a return of the alias itself. The source may be written inline or be the body of
+        a library-defined function (function form or fluent form). Anything else returns
+        ``None`` and keeps its previous handling.
+        """
+        from ...parser.ast_nodes import (
+            FunctionRef, Identifier, MethodInvocation, Property as _Property, Query,
+            QuerySource, Retrieve, ReturnClause,
+        )
+
+        simple = self._navigable_retrieve_query(prop.source)
+        if simple is None:
+            return None
+        sources, query, library, alias, returned = simple
+        navigated = Query(
+            source=[sources[0]],
+            where=query.where,
+            return_clause=ReturnClause(
+                expression=_Property(source=Identifier(name=alias), path=prop.path),
+                distinct=returned.distinct if returned is not None else False,
+            ),
+            sort=query.sort,
+        )
+        # Always lowered as the per-patient LIST, whatever usage the caller asked for: a
+        # navigation of a list is a list (Developer's Guide 13.1). Under SCALAR usage the
+        # query lost its patient predicate and every patient read the whole corpus
+        # (`Count([Observation].pick().id)` answered 3/3/3 where the answer is 2/1/0).
+        with self.context.inlined_library(library):
+            translated = self.translate(navigated, usage=ExprUsage.LIST)
+        if usage == ExprUsage.SCALAR and translated is not None:
+            # AMUX-281 (R3): a SCALAR consumer of the navigation (a comparison operand,
+            # Coalesce, ...) lowered the query to an UNCORRELATED scalar subquery, so
+            # `[Observation].one().status = 'final'` read whichever row the whole corpus
+            # held — TRUE for every patient, including patients with no such observation.
+            # Developer's Guide 4.8 (Promotion and Demotion): an operation that expects a
+            # singleton and is passed a list demotes it "using singleton from" — the rows
+            # branch here adds the patient correlation (`_add_patient_id_correlation_to_
+            # exists`) and yields null for 0 elements, the element for exactly 1, and the
+            # pinned NULL adjudication for >1 (see `_apply_singleton_from`).
+            return self._apply_singleton_from(translated)
+        return translated
+
+    def _navigable_retrieve_query(self, source: Any) -> Optional[tuple]:
+        """The simple retrieve query a navigation over ``source`` lowers through.
+
+        Returns ``(sources, query, library, alias, return_clause)`` when ``source`` is (or
+        expands to) a simple query over ONE retrieve (``_utils.simple_retrieve_query``).
+        ``_infer_row_shape`` asks the same question of the un-expanded body, so the define
+        is materialised as the per-patient list this lowering produces.
+        """
+        from ...parser.ast_nodes import Query
+        from ._utils import simple_retrieve_query
+
+        query, library = self._query_valued_source(source)
+        if query is not None:
+            query = self._transparent_wrapper_inner_query(query) or query
+        simple = simple_retrieve_query(query)
+        if simple is None:
+            return None
+        sources, alias, returned = simple
+        return sources, query, library, alias, returned
+
+    def _call_is_overloaded(self, name: str, library: Optional[str] = None) -> bool:
+        """True when more than one overload of ``name`` is declared (locally, or in ``library``)."""
+        if library is not None:
+            overloads = (getattr(self.context.includes.get(library), "function_overloads", None) or {}).get(name, [])
+        else:
+            overloads = (getattr(self.context, "_function_overloads", None) or {}).get(name, [])
+        return len(overloads) > 1
+
+    def _query_valued_source(self, source: Any) -> tuple:
+        """``(query_ast, library_alias)`` for a source that is, or expands to, a Query."""
+        from ...parser.ast_nodes import FunctionRef, MethodInvocation, Query, Retrieve
+
+        if isinstance(source, Query):
+            # `(from … return X)` arrives as the parser's transparent wrapper (FHIR4-115);
+            # the clauses are the inner query's.
+            return (self._transparent_wrapper_inner_query(source) or source), None
+        if isinstance(source, FunctionRef):
+            if self._call_is_overloaded(source.name):
+                # An overloaded name is resolved by argument type when the call is lowered
+                # elsewhere; this lowering does not pick an overload, so it stays out.
+                return None, None
+            expanded, library = self._expand_user_function_ast(source)
+            if library is not None and self._call_is_overloaded(source.name, library):
+                return None, None
+            return (expanded, library) if isinstance(expanded, Query) else (None, None)
+        if isinstance(source, MethodInvocation) and isinstance(source.source, Identifier) and (
+            source.source.name in (getattr(self.context, "includes", None) or {})
+        ) and not identifier_binds_a_query_alias(self.context, source.source):
+            # Function form of an included library's function: `Helper.pick([Observation]).id`.
+            expanded, library = self._expand_user_function_ast(source)
+            return (expanded, library) if isinstance(expanded, Query) else (None, None)
+        if isinstance(source, MethodInvocation) and isinstance(source.source, (Retrieve, Query)):
+            overload = self._cql_fluent_overload_on_retrieve(
+                source.method, None, source.arguments, allow_status_filter=True
+            )
+            if overload is not None:
+                expanded = self._expand_fluent_on_retrieve(source, overload)
+                if isinstance(expanded, Query):
+                    return expanded, overload.library_name
+        return None, None
+
     def _translate_property_core(
         self, prop: Property, usage: ExprUsage = ExprUsage.LIST
     ) -> SQLExpression:
@@ -590,6 +698,15 @@ class PropertyMixin:
                 f"an explicit query alias over each retrieve."
             )
 
+        # AMUX-275 #2: a navigation over a QUERY-valued source (`(<query>).id`, a
+        # query-bodied function called on a bare retrieve) is the same query returning
+        # the property: CQL 1.5 Developer's Guide 13.1 (Path Traversal) — a property of
+        # a list is the list of that property. The source was translated on its own, as
+        # a SCALAR subquery: "More than one row returned by a subquery".
+        navigated = self._navigate_retrieve_query_source(prop, usage)
+        if navigated is not None:
+            return navigated
+
         # FHIR4-107: `<navigation>.where(<field> = <literal>)` and whatever
         # follows it is ONE FHIRPath navigation on the resource. Lowered step
         # by step, the criterion became a bare SQL column (alias-less
@@ -642,6 +759,39 @@ class PropertyMixin:
                         and self._is_component_filter_query_no_return(inner_q)):
                     return self._translate_component_filter_with_outer_path(
                         inner_q, path)
+
+        # WP-61 item 3: navigation directly off a stored-list define of complex elements
+        # (`define "Names": Patient.name` + `"Names".family`, local or included). The
+        # define's one-row lookup holds the element list (`VARCHAR[]`); it was handed to
+        # `fhirpath` as if it were one JSON document (`fhirpath(VARCHAR[], STRING)` — a
+        # binder error). CQL navigates every element, so the list is re-serialised as JSON
+        # array TEXT (the form `fhirpath` takes) and the navigation runs over it.
+        _stored_list_name = (
+            self._stored_list_define_name(source)
+            if isinstance(source, (Identifier, Property)) and not self.context.is_alias(getattr(source, "name", None))
+            else None
+        )
+        if _stored_list_name is not None:
+            from ...translator.context import RowShape as _RowShapeForList
+            from ._utils import _json_array_text_from_list_values, _navigation_tail_is_multi_valued
+
+            _sl_meta = self.context.definition_meta.get(_stored_list_name)
+            _sl_type = str(getattr(_sl_meta, "cql_type", "") or "")
+            _sl_elem = _sl_type[5:-1] if _sl_type.startswith("List<") and _sl_type.endswith(">") else ""
+            _sl_complex = _sl_elem not in {"", "String", "Integer", "Long", "Decimal", "Boolean", "Date", "DateTime", "Time"}
+            _tail_scalar = _navigation_tail_is_multi_valued(self.context, prop, getattr(self, "_infer_cql_type", None)) is False
+            if _sl_complex:
+                _list_value = self.translate(source, usage=ExprUsage.SCALAR)
+                _navigated = SQLFunctionCall(
+                    name="fhirpath_bool" if boolean_context else "fhirpath",
+                    args=[
+                        _json_array_text_from_list_values(_list_value),
+                        SQLLiteral(value=path),
+                    ],
+                )
+                if boolean_context or _tail_scalar:
+                    return _navigated
+                return SQLFunctionCall(name="from_json", args=[_navigated, SQLLiteral(value='["VARCHAR"]')])
 
         # Handle choice types (value[x], effective[x], onset[x], etc.)
         is_choice_type = path.endswith("[x]") or self._is_choice_type_path(path)

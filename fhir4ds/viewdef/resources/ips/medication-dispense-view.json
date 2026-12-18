@@ -72,6 +72,14 @@
               "path": "resource.authoredOn"
             },
             {
+              "name": "when_handed_over",
+              "path": "resource.whenHandedOver"
+            },
+            {
+              "name": "when_prepared",
+              "path": "resource.whenPrepared"
+            },
+            {
               "name": "dosage_text",
               "path": "resource.dosage.text",
               "collection": true

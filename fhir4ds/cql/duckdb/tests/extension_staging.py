@@ -1,7 +1,7 @@
 """Stage the bundled C++ extensions ONCE per process (FHIR4-121).
 
 DuckDB only ``LOAD``s a file named ``*.duckdb_extension``, while the shipped
-bundles carry an ABI suffix (``.duckdb156_extension``, ``.duckdb2_extension``),
+bundles carry an ABI suffix (``.duckdb156_extension``, ``.duckdb201_extension``),
 so a test loading the bundle has to present it under the canonical basename.
 
 ``LOAD`` is also NOT free to repeat: DuckDB keeps every loaded extension for the
@@ -38,7 +38,7 @@ from pathlib import Path
 _STAGE_DIR: Path | None = None
 _STAGED: dict[tuple[str, int, int], Path] = {}
 
-_ABI_SUFFIXES = (".duckdb201_extension", ".duckdb2_extension", ".duckdb156_extension")
+_ABI_SUFFIXES = (".duckdb201_extension", ".duckdb156_extension")
 
 
 def staged_extension_path(src: Path) -> Path:

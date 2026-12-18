@@ -91,7 +91,12 @@ def load_run_config(path: str | Path) -> DQMRunConfig:
     config_path = Path(path)
     if not config_path.exists():
         raise FileNotFoundError(f"DQM config not found: {config_path}")
-    text = config_path.read_text()
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise DQMConfigError(
+            f"Invalid UTF-8 in DQM config {config_path}: {exc}"
+        ) from exc
     suffix = config_path.suffix.lower()
     if suffix == ".json":
         try:

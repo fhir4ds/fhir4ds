@@ -5,12 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_DIR } from "../../../shared/e2eRepo";
 
-<<<<<<< HEAD
 const WORKTREE = REPO_DIR;
-const WORKTREE = REPO_DIR;
-=======
-const WORKTREE = REPO_DIR;
->>>>>>> maint/spec-comp-20261012
 const PORT = 19081;
 const BASE = `http://127.0.0.1:${PORT}`;
 

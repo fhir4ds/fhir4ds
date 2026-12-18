@@ -1740,3 +1740,31 @@ def _coerce_json_list_source(node, element_type=None):
             ),
         ],
     )
+
+
+def simple_retrieve_query(query, require_retrieve: bool = True):
+    """The ``(sources, alias, return_clause)`` of a SIMPLE query, else ``None``.
+
+    Simple: ONE source, at most a `where`, no let / relationship / `with` / aggregate, and
+    no return or a return of the alias itself. With ``require_retrieve`` the source
+    expression must be a Retrieve (the expanded call); without it the source may still be
+    a function parameter (the un-expanded body).
+    """
+    from ...parser.ast_nodes import Identifier, Query, QuerySource, Retrieve
+
+    if not isinstance(query, Query):
+        return None
+    if query.let_clauses or query.relationships or query.with_clauses or query.aggregate:
+        return None
+    sources = query.source if isinstance(query.source, list) else [query.source]
+    if len(sources) != 1 or not isinstance(sources[0], QuerySource):
+        return None
+    if require_retrieve and not isinstance(sources[0].expression, Retrieve):
+        return None
+    alias = sources[0].alias
+    returned = query.return_clause
+    if returned is not None and not (
+        isinstance(returned.expression, Identifier) and returned.expression.name == alias
+    ):
+        return None
+    return sources, alias, returned

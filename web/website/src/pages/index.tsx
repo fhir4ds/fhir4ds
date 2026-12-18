@@ -8,14 +8,14 @@ import Layout from '@theme/Layout';
 import Heading from '@theme/Heading';
 import styles from './index.module.css';
 
-const PRODUCT_VERSION = '0.0.29';
-// Per-patient figures: DuckDB 2.0.0 (recommended), cqframework 2025 QI-Core test bundles.
-const SQL_EXECUTION_MEDIAN_ALL_MEASURES = '~6.9ms';
-const SQL_EXECUTION_MEDIAN_SHARED_MEASURES = '~6.9ms';
-const JAVA_EXECUTION_MEDIAN_SHARED_MEASURES = '~575ms';
-const SPEEDUP_MEDIAN_SHARED_MEASURES = '~83×';
-const TOTAL_CONFORMANCE_TESTS = '3,568';
-const CQL_CONFORMANCE_TESTS = '2,226 of 2,230';
+const PRODUCT_VERSION = '0.0.30';
+// Per-patient figures: DuckDB 2.0.1 (recommended), cqframework 2025 QI-Core test bundles.
+const SQL_EXECUTION_MEDIAN_ALL_MEASURES = '~6.0ms';
+const SQL_EXECUTION_MEDIAN_SHARED_MEASURES = '~6.1ms';
+const JAVA_EXECUTION_MEDIAN_SHARED_MEASURES = '~599ms';
+const SPEEDUP_MEDIAN_SHARED_MEASURES = '~99×';
+const TOTAL_CONFORMANCE_TESTS = '3,616 of 3,616';
+const CQL_CONFORMANCE_TESTS = '2,226 of 2,226';
 const FHIRPATH_CONFORMANCE_TESTS = '1,038';
 const VIEWDEF_CONFORMANCE_TESTS = '144';
 const ECQM_MEASURES = '47/47 + 74/74';
@@ -26,7 +26,7 @@ function StatsBar() {
   const stats = [
     {value: SQL_EXECUTION_MEDIAN_ALL_MEASURES, label: 'SQL median / patient'},
     {value: 'Zero', label: 'Server infrastructure'},
-    {value: TOTAL_CONFORMANCE_TESTS, label: 'Tests passing'},
+    {value: TOTAL_CONFORMANCE_TESTS, label: 'Conformance tests passing'},
     {value: 'Full', label: 'Audit Evidence'},
   ];
   return (
@@ -185,7 +185,7 @@ const FEATURES: Feature[] = [
     title: 'Standards Compliant',
     description: (
       <ul style={{listStyleType: 'none', padding: 0, margin: '0.5rem 0 0', fontSize: '0.88rem'}}>
-        <li><strong style={{color: 'rgb(95, 237, 131)'}}>CQL</strong> {CQL_CONFORMANCE_TESTS} cells (4 awaiting upstream fixture fixes)</li>
+        <li><strong style={{color: 'rgb(95, 237, 131)'}}>100%</strong> CQL ({CQL_CONFORMANCE_TESTS} scored cells; 4 cells excluded pending upstream fixture fixes)</li>
         <li><strong style={{color: 'rgb(95, 237, 131)'}}>100%</strong> FHIRPath ({FHIRPATH_CONFORMANCE_TESTS} tests)</li>
         <li><strong style={{color: 'rgb(95, 237, 131)'}}>100%</strong> SQL-on-FHIR v2 ({VIEWDEF_CONFORMANCE_TESTS} tests)</li>
         <li><strong style={{color: 'rgb(95, 237, 131)'}}>{ECQM_MEASURES}</strong> eCQM measures (2025 QI-Core + 2025 US-Core suites)</li>
@@ -275,8 +275,8 @@ function ComparisonSection() {
             </thead>
             <tbody>
               {[
-                ['Cohort execution at scale (5,000 patients, Synthea)', '0.045 – 1.1 ms/patient', 'per-patient cost unchanged at scale', true],
-                ['Speedup at scale (5,000 patients, extrapolated)', '~23× to ~16,000× per measure', 'baseline', true],
+                ['Cohort execution at scale (5,000 patients, Synthea)', '0.048 – 0.51 ms/patient', 'per-patient cost unchanged at scale', true],
+                ['Speedup at scale (5,000 patients, extrapolated)', '~44× to ~15,000× per measure', 'baseline', true],
                 ['SQL execution per patient, median (all 47 measures)', SQL_EXECUTION_MEDIAN_ALL_MEASURES, 'N/A', true],
                 ['SQL execution per patient, median (46 shared measures)', SQL_EXECUTION_MEDIAN_SHARED_MEASURES, JAVA_EXECUTION_MEDIAN_SHARED_MEASURES, true],
                 ['Speedup, median (46 shared measures)', `${SPEEDUP_MEDIAN_SHARED_MEASURES} faster`, 'baseline', true],
