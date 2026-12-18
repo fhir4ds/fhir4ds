@@ -28,12 +28,13 @@ import unittest.mock as mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from fhir4ds.realism.benchmark import run_benchmark as run_realism_benchmark
 from fhir4ds.realism.corrupt import (
     CorruptionConfig,
     inject_duplicates,
     realisticize_names,
 )
-from fhir4ds.realism.benchmark import run_benchmark as run_realism_benchmark
+from fhir4ds.tests.medterm_skip import needs_medterm4ds_engine
 
 
 def _named_patient(pid: str) -> dict:
@@ -117,9 +118,10 @@ class TestHarnessToleratesLoaderToleratedShapes(unittest.TestCase):
 class TestMinMatchGradePropagation(unittest.TestCase):
     """QA-D6H-002: the auto-coding leg passes the requested strictness arm."""
 
+    @needs_medterm4ds_engine
     def test_autocoding_leg_passes_min_match_grade(self):
-        import fhir4ds.realism.piqi_autocoding as pa
         import fhir4ds.cql.terminology.in_process_adapter as ipa_mod
+        import fhir4ds.realism.piqi_autocoding as pa
 
         def fake_run_autocoder(resources, endpoint,
                                min_match_grade="certain",

@@ -262,3 +262,52 @@ jobs:
         env:
           FHIR4DS_REQUIRE_WASM_PARITY: "1"
         run: python -m pytest -n auto ${{ matrix.args }} -q
+
+  # FHIR4-153: every other job passes an explicit path list, so a directory
+  # nobody listed could be red on dev without CI noticing (two stale tests in
+  # fhir4ds/cql/duckdb/tests sat red for a week). This job passes NO path: pytest
+  # collects pyproject.toml's `testpaths` in full. It deliberately overlaps the
+  # curated jobs; the point is that nothing depends on a hand-maintained list.
+  # `-n auto` caps the workers at the runner's cores. It is long: about 18,000
+  # tests, and `fhir4ds/cql/tests/integration/test_conformance_baseline.py` runs
+  # the whole master conformance (run_all.py) inside pytest, which is why the
+  # step initialises every tests/data submodule.
+  testpaths-sweep:
+    name: Full testpaths sweep (no path list)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout test fixtures
+        run: git submodule update --init --recursive tests/data
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # terminology: so the in-process medterm4ds adapter is importable. Its
+          # terminology DATABASE cannot exist on a runner (it needs a UMLS licence),
+          # so the tests that build the real engine SKIP on CI via
+          # fhir4ds/tests/medterm_skip.py instead of erroring at setup. That means
+          # those tests NEVER RUN on CI: a regression in the in-process adapter is
+          # only caught on a machine with the database built.
+          # hatchling: fhir4ds/tests/test_qa_v0029_d10.py imports the build hook.
+          python -m pip install -e ".[dev,measures,serve,mcp,terminology]" jsonschema hatchling pytest-xdist
+
+      - name: "Pytest (no paths: all of testpaths)"
+        env:
+          FHIR4DS_REQUIRE_WASM_PARITY: "1"
+        run: python -m pytest -n auto -q -p no:cacheprovider
+

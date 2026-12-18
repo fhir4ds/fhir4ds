@@ -74,6 +74,9 @@ class TestHttpAdapterProtocolTypeGuards:
 class TestInProcessAdapterProtocolTypeGuards:
     @pytest.fixture()
     def ep(self):
+        from fhir4ds.tests.medterm_skip import skip_unless_medterm4ds_engine
+
+        skip_unless_medterm4ds_engine()
         from fhir4ds.cql.terminology.in_process_adapter import (
             InProcessTerminologyEndpoint,
         )

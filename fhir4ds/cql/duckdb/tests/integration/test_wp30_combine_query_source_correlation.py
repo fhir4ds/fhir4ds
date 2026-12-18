@@ -62,11 +62,20 @@ EXPECTED: dict[str, dict[str, object]] = {
     # patient yields the same joined string, so the patient's list holds it ONCE — and that
     # element names only the patient's own observations. (One element per ROW was the
     # unde-duplicated expectation this pin used to carry.)
+    #
+    # The elements of that one joined string are a SET, not a fixed spelling. The inner
+    # query `(from [Observation] X return X.id)` has no sort clause, and the CQL 1.5
+    # Author's Guide (Sorting) says: "If no sort clause is provided, the order of the
+    # result is undefined and may vary by implementation." Measured (FHIR4-156): the same
+    # population SQL on this data returns `o4|o5` about 11 runs in 12 and `o5|o4` the
+    # rest, on both engines, because the list is an unordered scan under 32 threads. The
+    # exact strings this pin used to carry made it fail about one run in twelve under
+    # parallel load, which is the "order-dependent" whole-suite failure.
     "NestedObsIds": {
-        "p1": ["o1|o2"],
-        "p2": [],
-        "p3": ["o4|o5"],
-        "p4": ["o6"],
+        "p1": {"o1", "o2"},
+        "p2": set(),
+        "p3": {"o4", "o5"},
+        "p4": {"o6"},
     },
     "NestedWhere": {"p1": False, "p2": False, "p3": True, "p4": False},
 }
@@ -117,13 +126,18 @@ def _population(con) -> tuple[dict[str, dict[str, object]], str]:
     translator = CQLToSQLTranslator(connection=con, library_loader=lambda *args: None)
     translator.translate_library(library)
     sql = translator.translate_library_to_population_sql(library=library, output_columns=COLUMNS)
+    return _answers(con, sql), sql
+
+
+def _answers(con, sql: str) -> dict[str, dict[str, object]]:
+    """Patient -> value, per requested column, for one execution of the population SQL."""
     cursor = con.execute(sql)
     names = [column[0] for column in cursor.description]
     answers: dict[str, dict[str, object]] = {column: {} for column in COLUMNS}
     for row in cursor.fetchall():
         for column in COLUMNS:
             answers[column][str(row[0])] = row[names.index(column)]
-    return answers, sql
+    return answers
 
 
 def _as_set(value: object) -> set[str]:
@@ -159,9 +173,41 @@ def test_a_nested_query_source_names_only_the_enclosing_patients_rows() -> None:
     """
     for label, con in _engines():
         answers, _ = _population(con)
-        assert answers["NestedObsIds"] == EXPECTED["NestedObsIds"], (
-            f"[{label}] NestedObsIds: {answers['NestedObsIds']!r}"
+        assert_nested_obs_ids(label, answers["NestedObsIds"])
+
+
+def assert_nested_obs_ids(label: str, got: dict[str, object]) -> None:
+    """One element per patient, and its joined elements are exactly that patient's own."""
+    for patient_id, expected in EXPECTED["NestedObsIds"].items():
+        elements = got[patient_id]
+        assert isinstance(elements, list) and len(elements) == (1 if expected else 0), (
+            f"[{label}] NestedObsIds for {patient_id}: expected one element, got {elements!r}"
         )
+        if expected:
+            assert _as_set(elements[0]) == expected, (
+                f"[{label}] NestedObsIds for {patient_id}: {elements[0]!r} does not name "
+                f"exactly {sorted(expected)}"
+            )
+
+
+def test_the_nested_joined_elements_do_not_depend_on_scan_order() -> None:
+    """FHIR4-156 regression for the cause. The unsorted inner query may return its rows
+    in either order from run to run (CQL 1.5 Author's Guide: undefined without a sort
+    clause), so the answer is asserted as elements, not as a spelling, and must hold on
+    EVERY run. With the old exact-string expectation this fails within a few dozen runs
+    (about 1 in 12 on a 32-thread box). The spellings seen are reported for the record."""
+    spellings: set[str] = set()
+    # 24 runs per engine: with about one run in twelve deviating from the common
+    # spelling, the old exact-string expectation fails this about 96 times in 100.
+    runs = 24
+    for label, con in _engines():
+        # Translate once; the nondeterminism is in EXECUTING the same SQL again.
+        _, sql = _population(con)
+        for _ in range(runs):
+            answers = _answers(con, sql)
+            assert_nested_obs_ids(label, answers["NestedObsIds"])
+            spellings.add(f"{label}:{answers['NestedObsIds']['p3'][0]}")
+    print(f"\nNestedObsIds spellings for p3 over {runs} runs: {sorted(spellings)}")
 
 
 def test_the_query_source_is_correlated_to_the_patient_it_is_answered_for() -> None:

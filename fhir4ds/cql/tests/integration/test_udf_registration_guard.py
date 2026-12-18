@@ -123,7 +123,11 @@ def test_known_and_profiled_retrieves_still_translate():
         ),
         (
             "qicore_profile",
-            "library L\nusing FHIR version '4.0.1'\ncontext Patient\n"
+            # A model-qualified retrieve resolves only against a model the
+            # library declares (CQL 1.5.3 Developer's Guide 3.2, FHIR4-116), so
+            # the profiled case declares QICore. This fixture predated that rule
+            # and was red on dev with no CI job running this file (FHIR4-153).
+            "library L\nusing FHIR version '4.0.1'\nusing QICore version '4.1.1'\ncontext Patient\n"
             'define "X": exists [QICore.SimpleObservation]\n',
         ),
         (
@@ -136,6 +140,17 @@ def test_known_and_profiled_retrieves_still_translate():
         lib = parse_cql(cql)
         sql = CQLToSQLTranslator(lib).translate_library_to_population_sql(lib)
         assert sql, name
+
+    # ...and the rule the profiled case above relies on: the same model-qualified
+    # retrieve in a library that does NOT declare the model is a typed error.
+    from fhir4ds.cql.errors import TranslationError
+
+    undeclared = parse_cql(
+        "library L\nusing FHIR version '4.0.1'\ncontext Patient\n"
+        'define "X": exists [QICore.SimpleObservation]\n'
+    )
+    with pytest.raises(TranslationError, match="QICore"):
+        CQLToSQLTranslator(undeclared).translate_library_to_population_sql(undeclared)
 
 
 # --- BUGFIX-004/U3: unknown criteria name -> typed error (0.0.15 campaign) ---
