@@ -1,9 +1,21 @@
-# fhir4ds/cql — architecture
+# fhir4ds.cql — architecture
+> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 Part of: [fhir4ds](../../../AGENTS.md).
 
 ## Purpose
 
-`fhir4ds/cql` converts CQL (Clinical Quality Language) libraries into DuckDB SQL. It contains a CQL lexer/parser producing an AST, the CQL-to-SQL translator (retrieve CTEs, expression/query/operator lowerings, fluent-function inlining, retrieve optimization), the DuckDB runtime layer that registers the SQL macros and Python UDFs the generated SQL calls, terminology adapters that resolve value sets, a FHIR data loader, a FHIR-package artifact distribution subsystem, and an HTTP `$cql` facade (`fhir4ds/cql/fhir_server/app.py`, `fhir4ds/cql/fhir_server/operations.py`).
+`fhir4ds/cql` implements the CQL (Clinical Quality Language) engine: it parses CQL
+libraries, resolves library includes and dependencies, translates CQL expressions into
+DuckDB-flavored SQL, and executes that SQL against loaded FHIR data with full CQL
+semantics (temporal operators, intervals, quantities, terminology, nullology) supplied
+by DuckDB macros and Python UDFs. It also ships a `$cql` FHIR facade over HTTP, an
+artifact packaging/distribution subpackage, and a notes-to-FHIR auto-coding loader pipeline.
+
+The top-level surface (translate-and-run in one call) is re-exported from
+`fhir4ds/cql/__init__.py`; the translator facade itself is
+`fhir4ds/cql/translator/__init__.py`, which exports `CQLToSQLTranslator`,
+`translate_cql`, `translate_library` and `translate_library_to_sql`, plus deprecated
+legacy classes behind a lazy `__getattr__` (`fhir4ds/cql/translator/__init__.py:262-292`).
 
 ## Module map
 
@@ -11,264 +23,377 @@ Part of: [fhir4ds](../../../AGENTS.md).
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/cql/__init__.py` | package facade; re-exports translator classes and convenience functions | `translate_cql`, `get_resource_path` |
-| `fhir4ds/cql/errors.py` | typed exception hierarchy for the CQL pipeline (lexing, parsing, translation, includes, unsupported features) | `CQLError`, `TranslationError`, `CircularIncludeError` |
-| `fhir4ds/cql/paths.py` | package-root and packaged-resource path resolution | `get_package_root`, `get_resource_path` |
-| `fhir4ds/cql/valueset_codes.py` | turns a FHIR ValueSet resource into an enumerable `{system, code, display}` member list | `iter_expansion_codes`, `extract_codes_from_valueset_resource`, `ValueSetExpansionError` |
+| `fhir4ds/cql/__init__.py` | package facade re-exporting the translator entry points | (see translator facade below) |
+| `fhir4ds/cql/errors.py` | typed exception hierarchy for the whole pipeline (lexer → parse → translate) | `CQLError`, `LexerError`, `ParseError`, `TranslationError`, `CircularIncludeError`, `unsupported_feature` |
+| `fhir4ds/cql/paths.py` | tiny helpers resolving the installed package root and its packaged resources directory, WASM-safe | `get_package_root`, `get_resource_path` |
+| `fhir4ds/cql/valueset_codes.py` | single source of truth for enumerating `{system, code, display}` members of a ValueSet resource | `iter_expansion_codes`, `extract_codes_from_valueset_resource`, `ValueSetExpansionError` |
+| `fhir4ds/cql/resources/` | read-only packaged data: FHIR R4 schema JSON, US Core/QI-Core profiles, CQL libraries, terminology config | subdirectories `fhir4ds/cql/resources/fhir/r4`, `schema`, `terminology`, `profiles`, `cql`, `artifact` |
+| `fhir4ds/cql/tests/` | package test suite | — |
 
-The root is a thin surface: `__init__` re-exports the translator entry points and the single resource-path resolver, `errors.py` carries the exception vocabulary used by every stage, and `valueset_codes.py` is the shared value-set enumeration used by the loader and the dependency resolver. One rule the notes pin: a present ValueSet `expansion` IS the membership — `compose` is never re-read on top of it (`fhir4ds/cql/valueset_codes.py:243-256`).
+The root keeps only shared plumbing; every stage lives in its own subpackage. The
+`resources` directory is the data twin of the code: config loaders (see below) read JSON
+from it once at import time.
 
-### `fhir4ds/cql/parser/`
-
-| file | responsibility | key symbols |
-|---|---|---|
-| `fhir4ds/cql/parser/lexer.py` | CQL tokenizer: keywords, multi-word keywords, literals, datetime literals, comments | `Lexer`, `KEYWORDS`, `MULTI_WORD_KEYWORDS`, `tokenize_cql` |
-| `fhir4ds/cql/parser/parser.py` | recursive-descent parser for CQL R1.5 into the AST (4116 lines) | `CQLParser`, `parse_library`, `parse_expression`, `parse_query`, `parse_primary_expression` |
-| `fhir4ds/cql/parser/ast_nodes.py` | dataclass AST nodes for CQL 1.5/2.0 (plain data containers) | `Library`, `Query`, `FunctionRef`, `BinaryExpression`, `Retrieve` |
-| `fhir4ds/cql/parser/annotations.py` | text-level scanner for CQL comment annotation tags and CQL 2.0 parameter constraints | `parse_library_tags`, `extract_parameter_constraints`, `AnnotationTag` |
-
-Lexer and parser cooperate as a classic pair: the lexer skips comments, so annotation tags are recovered by a separate text scan (`fhir4ds/cql/parser/annotations.py`) and attached by `parse_cql` (`fhir4ds/cql/parser/parser.py:4063-4067`). `ast_nodes.py` is deliberately pure data; `Library.parameter_constraints` is typed `List[Any]` only to avoid an import cycle with the annotations scanner (`fhir4ds/cql/parser/ast_nodes.py:132-136`).
-
-### `fhir4ds/cql/translator/` (core orchestration and SQL assembly)
+### `fhir4ds/cql/parser/` — CQL text to AST
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/cql/translator/__init__.py` | translator package facade; re-exports, aliases, lazy deprecated legacy classes | `CQLToSQLTranslator`, `translate_cql`, `translate_library_to_sql`, `_DEPRECATED_LEGACY` |
-| `fhir4ds/cql/translator/translator.py` | the orchestrator (4984 lines): library setup, definition translation, population SQL, function-CTE promotion, cycle detection | `CQLToSQLTranslator`, `translate_library`, `translate_library_to_sql`, `translate_library_to_population_sql`, `translate_definition` |
-| `fhir4ds/cql/translator/context.py` | per-translation mutable state: scopes, symbols, parameters, patient context, measurement period | `SQLTranslationContext`, `ExprUsage`, `RowShape`, `DefinitionMeta`, `SymbolInfo` |
-| `fhir4ds/cql/translator/types.py` | SQL expression AST (3599 lines): node hierarchy, precedence, SQLFragment with CTE post-passes | `SQLExpression`, `SQLFragment`, `SQLRetrieveCTE`, `SQLUnion`, `SQLEvidenceItem`, `PRECEDENCE` |
-| `fhir4ds/cql/translator/cte_builder.py` | builds retrieve CTEs with precomputed property columns and multi-filter string encodings | `build_patient_demographics_cte`, `extract_retrieve_resource_type`, `decode_retrieve_filters` |
-| `fhir4ds/cql/translator/cte_manager.py` | shapes definition SQL into per-patient CTEs (scalar/rows/value forms), rewrites CTE references (2904 lines) | `CTEManagerMixin`, `_wrap_definition_cte`, `_rewrite_cte_references_impl`, `generate_function_cte_name` |
-| `fhir4ds/cql/translator/placeholder.py` | retrieve-placeholder mechanism: phase 1 emits `RetrievePlaceholder`s, resolved later to CTEs | `RetrievePlaceholder`, `resolve_placeholders`, `find_all_placeholders` |
-| `fhir4ds/cql/translator/retrieve_optimizer.py` | three-phase retrieve optimization: property scan, CTE build, resolve + FHIRPath-call rewrite (2100 lines) | `run_optimization_phases`, `scan_definition_for_properties`, `optimize_rendered_property_access`, `derived_alias_refs` |
-| `fhir4ds/cql/translator/derived_alias_refs.py` | phase-3 post-pass rewriting optimizer column substitutions back for derived-table FROMs | `fix_derived_alias_column_refs` |
-| `fhir4ds/cql/translator/column_generation.py` | maps FHIRPath paths to precomputed column names/types for translator CTEs | `property_to_column_name`, `resolve_component_column_name`, `is_choice_type_column` |
-| `fhir4ds/cql/translator/column_registry.py` | per-CTE registry of precomputed columns for reuse | `ColumnRegistry`, `ColumnInfo` |
-| `fhir4ds/cql/translator/property_scanner.py` | walks a SQL AST collecting `fhirpath_*` calls for precompute planning | property-collection walker |
-| `fhir4ds/cql/translator/include_handler.py` | processes CQL `include` statements: loading, cycle detection, included-define CTEs, CQL 2.0 `bind` | `IncludeHandlerMixin`, `_process_includes`, `_prefix_intra_library_refs` |
-| `fhir4ds/cql/translator/library_resolver.py` | registers libraries and computes function-inlining order | `get_inlining_order`, `_extract_function_dependencies` |
-| `fhir4ds/cql/translator/inference.py` | definition type/cardinality inference for navigation defines | `InferenceMixin`, `FHIR_TYPE_TO_CQL_TYPE`, `_infer_cardinality` |
-| `fhir4ds/cql/translator/type_map.py` | post-translation static type map (CQL AST → CQL types, 1720 lines) | `TypeMapBuilder`, `infer_cql_type_compat` |
+| `fhir4ds/cql/parser/lexer.py` | tokenizer for CQL R1.5; keyword tables, multi-word keywords, string/datetime/quoted-identifier readers | `TokenType`, `Lexer`, `KEYWORDS`, `MULTI_WORD_KEYWORDS`, `tokenize_cql` |
+| `fhir4ds/cql/parser/parser.py` | recursive-descent parser building the AST from tokens (4116 lines) | `CQLParser`, `parse_library`, `parse_expression`, `parse_query`, `parse_retrieve` |
+| `fhir4ds/cql/parser/ast_nodes.py` | dataclass AST node definitions for CQL R1.5/2.0 parse trees | `Library`, `Retrieve`, `Query`, `BinaryExpression`, `FunctionRef`, `ParameterDefinition` |
+| `fhir4ds/cql/parser/annotations.py` | text-level scanner for CQL comment annotation tags and CQL 2.0 parameter constraints | `AnnotationTag`, `parse_annotation_tags`, `parse_library_tags`, `extract_parameter_constraints` |
+
+The lexer feeds tokens to the parser, which constructs `ast_nodes` dataclasses;
+`annotations.py` runs ahead of/alongside lexing because comment tags are skipped as
+tokens (`fhir4ds/cql/parser/parser.py:215-216` in the notes' words: comment tokens are
+advanced past, not consumed).
+
+### `fhir4ds/cql/dependency/` and `fhir4ds/cql/library/` — include resolution
+
+| file | responsibility | key symbols |
+|---|---|---|
+| `fhir4ds/cql/dependency/cache.py` | in-memory cache of parsed dependency-resolution results, re-validated by file hash on every get | `DependencyCache` |
+| `fhir4ds/cql/dependency/resolver.py` | resolves libraries and ValueSets across a set of paths | `DependencyResolver`, `resolve_library`, `resolve_valueset` |
+| `fhir4ds/cql/library/resolver.py` | placeholder stub — `LibraryResolver` is named in `__all__` but not defined, importing it raises ImportError | `LibraryResolver` (declared only) |
+
+### `fhir4ds/cql/translator/` — CQL AST to SQL (the core)
+
+| file | responsibility | key symbols |
+|---|---|---|
+| `fhir4ds/cql/translator/__init__.py` | facade: re-exports translator class, convenience functions, SQL types; lazy deprecated legacy re-exports | `CQLToSQLTranslator`, `translate_cql`, `translate_library`, `translate_library_to_sql`, `DEFAULT_CQL_VERSION` |
+| `fhir4ds/cql/translator/translator.py` | the translator core (4984 lines): library entry points, population SQL assembly, function-CTE promotion pre-scan | `CQLToSQLTranslator`, `translate_library_to_population_sql`, `_select_promoted_functions`, `_setup_context` |
+| `fhir4ds/cql/translator/context.py` | per-translation state: scopes, symbols, aliases, parameters, valuesets, definitions, CTE names | `SQLTranslationContext`, `Scope`, `SymbolInfo`, `LibraryInfo`, `push_scope`, `lookup_symbol` |
+| `fhir4ds/cql/translator/types.py` | the SQL AST: dataclasses for every SQL construct plus rendering (`to_sql`), precedence, CTE materialization | `SQLExpression`, `SQLSelect`, `SQLCast`, `CTEDefinition`, `SQLFragment`, `PRECEDENCE`, `SQLUnion` |
+| `fhir4ds/cql/translator/type_map.py` | static CQL type inference: structural `CQLTypeRef`s per define and a legacy-compatible inference facade | `TypeMapBuilder`, `attach`, `type_of`, `infer_cql_type_compat` |
+| `fhir4ds/cql/translator/inference.py` | type/shape inference mixin used during lowering (row shapes, list element types, FHIR property types) | `InferenceMixin`, `_infer_row_shape`, `_navigation_list_element_type` |
 | `fhir4ds/cql/translator/argument_types.py` | static typing of function-call arguments for overload resolution | `argument_type`, `argument_types` |
-| `fhir4ds/cql/translator/overload.py` | overload resolution authority: CQL type parsing, conversion ranking, least-converting rule | `parse_cql_type`, `conversion_rank`, `choose_overload` |
-| `fhir4ds/cql/translator/overload_call.py` | call-site overload selection when argument static types are known | conservative least-converting picker |
-| `fhir4ds/cql/translator/function_inliner.py` | inlines CQL library function bodies into call sites (SQL and CQL-AST variants), cycle detection, promoted CTEs | `FunctionInliner`, `inline_function`, `ParameterPlaceholder`, `PromotedFunctionRef` |
-| `fhir4ds/cql/translator/function_registry.py` | registry plumbing for function-translation strategies | `FunctionTranslationRegistry`, `SimpleRename`, `PreTranslateStrategy` |
-| `fhir4ds/cql/translator/fluent_functions.py` | translates CQL fluent function calls (`Condition.verified()`) by inlining library definitions (2655 lines) | `FluentFunctionRegistry`, `FluentFunctionTranslator`, `DeferredTemplateSubstitution` |
-| `fhir4ds/cql/translator/fluent_function_loader.py` | discovers and parses standard `.cql` libraries, registers fluent functions | `FluentFunctionLoader`, `load_default_libraries` |
-| `fhir4ds/cql/translator/status_filter_extractor.py` | extracts status-filter configs from fluent function bodies | `extract_status_filter`, `extract_all_status_filters` |
-| `fhir4ds/cql/translator/terminology.py` | CQL Code/ValueSet/Concept literals and references to SQL | `TerminologyTranslator`, `CodeLiteral` |
-| `fhir4ds/cql/translator/code_resolver.py` | tiny shim resolving code refs | code-ref resolution helper |
+| `fhir4ds/cql/translator/overload.py` | single authority for choosing among declared function overloads (CQL 1.5 function resolution) | `choose_overload`, `resolve_least_converting`, `conversion_rank` |
+| `fhir4ds/cql/translator/overload_call.py` | call-site overload selection when argument static types are known | `choose_call_overload`, `ResolvedOverload` |
+| `fhir4ds/cql/translator/expressions/` (package) | the live expression translator: a facade class composed of mixins (see next table) | `ExpressionTranslator`, `BINARY_OPERATOR_MAP`, `UNARY_OPERATOR_MAP` |
+| `fhir4ds/cql/translator/cte_builder.py` | builds retrieve CTEs from placeholders: filters, temporal bound columns, profile suffixes | `build_retrieve_cte`, `encode_retrieve_filter`, `build_patient_demographics_cte` |
+| `fhir4ds/cql/translator/cte_manager.py` | wraps definition/function/let CTEs with `patient_id`, dedup, audit pre-compute CTEs (2904 lines) | `CTEManagerMixin`, `_wrap_definition_cte`, `generate_function_cte_name` |
+| `fhir4ds/cql/translator/retrieve_optimizer.py` | three-phase retrieve optimization: scan property usage, build CTEs, resolve placeholders and rewrite fhirpath calls | `run_optimization_phases`, `scan_definition_for_properties`, `Phase1Result`, `Phase2Result` |
+| `fhir4ds/cql/translator/placeholder.py` | retrieve-placeholder mechanism: Phase 1 emits placeholders in SQL, a later pass resolves them to CTEs | `RetrievePlaceholder`, `resolve_placeholders`, `find_all_placeholders` |
+| `fhir4ds/cql/translator/derived_alias_refs.py` | optimizer post-pass rewriting column references after alias→CTE rebinding | `fix_derived_alias_column_refs` |
+| `fhir4ds/cql/translator/correlate_counts.py` | post-pass fixing cross-patient correlation of flattened `Count` subqueries | `correlate_count_subqueries` |
+| `fhir4ds/cql/translator/correlation.py` | patient-ID correlation mixin: wraps ASTs so every row set correlates on `patient_id` | `CorrelationMixin`, `_correlate_exists_ast`, `_correlate_scalar_subquery` |
+| `fhir4ds/cql/translator/include_handler.py` | processes `include` statements: loads included libraries, prefixes refs, builds included-definition CTEs | `IncludeHandlerMixin`, `_process_includes`, `_prefix_intra_library_refs` |
+| `fhir4ds/cql/translator/function_inliner.py` | macro-style inlining of CQL function bodies, with cycle detection and depth guard; both CQL-AST and SQL sides | `FunctionInliner`, `expand_function`, `detect_cycles`, `inline_function` |
+| `fhir4ds/cql/translator/fluent_functions.py` | translates fluent function calls (`Condition.verified()`) via a registry and template substitution | `FluentFunctionRegistry`, `FluentFunctionTranslator`, `resolve_fluent_function` |
+| `fhir4ds/cql/translator/fluent_function_loader.py` | discovers CQL library files and registers their fluent definitions with the inliner | `FluentFunctionLoader`, `load_default_libraries` |
+| `fhir4ds/cql/translator/status_filter_extractor.py` | extracts status-filter configs from parsed fluent bodies (replaces a hardcoded table) | `extract_status_filter`, `extract_all_status_filters` |
+| `fhir4ds/cql/translator/ast_helpers.py` | AST inspection/manipulation mixin: alias collection, scalar-subquery-to-join conversion, audit injection | `ASTHelpersMixin`, `_collect_defined_aliases`, `_convert_scalar_subqueries_to_joins_ast` |
+| `fhir4ds/cql/translator/ast_utils.py` | pure SQL-AST introspection helpers (column/star checks, CTE reference collection, alias replacement) | `select_has_column`, `collect_cte_references`, `replace_qualified_alias`, `camel_to_snake` |
+| `fhir4ds/cql/translator/column_generation.py` | maps FHIRPath property paths to precomputed CTE column names/types | `property_to_column_name`, `resolve_component_column_name` |
+| `fhir4ds/cql/translator/column_registry.py` | tracks precomputed columns available per CTE for reuse | `ColumnRegistry`, `ColumnInfo` |
+| `fhir4ds/cql/translator/component_codes.py` | loads blood-pressure LOINC component code mappings from packaged JSON once per process | `get_component_code_mapping` |
+| `fhir4ds/cql/translator/query_builder.py` | join-tracking helpers: records CTE references so scalar subqueries can become joins | `SQLQueryBuilder`, `CTEReference`, `track_cte_reference` |
+| `fhir4ds/cql/translator/ordered_lookups.py` | SQL-tree optimizations sharing/re-ranking repeated ordered lookups | `share_ordered_let_lookups`, `rank_repeated_lookups` |
+| `fhir4ds/cql/translator/resource_unions.py` | deduplicates identical population-statement resource-union CTE bodies | `render_shared_resource_unions` |
+| `fhir4ds/cql/translator/terminology.py` | terminology translator: valueset/codesystem/code refs and `in ValueSet` membership SQL | `TerminologyTranslator`, `CodeLiteral`, `translate_in_valueset` |
+| `fhir4ds/cql/translator/cql_version.py` | CQL spec-version policy (2.0 default changes successor/predecessor Decimal steps) | `DEFAULT_CQL_VERSION`, `uses_minimum_precision_ordinals` |
 | `fhir4ds/cql/translator/directives.py` | CQL 2.0 `#DefaultComparisonPrecision` directive interpretation | `parse_comparison_precision_directive`, `resolve_effective_comparison_precision` |
-| `fhir4ds/cql/translator/cql_version.py` | CQL spec-version policy (successor/predecessor Decimal step changes at 2.0) | `DEFAULT_CQL_VERSION`, `uses_minimum_precision_ordinals` |
-| `fhir4ds/cql/translator/ast_helpers.py` | ASTHelpersMixin: alias collection, JOIN generation, scalar-subquery conversion, audit evidence (1967 lines) | `ASTHelpersMixin`, `_collect_defined_aliases`, `_inject_audit_evidence` |
-| `fhir4ds/cql/translator/ast_utils.py` | pure SQL-AST introspection: CTE-reference collection, qualified-alias replacement, evidence filters | `collect_cte_references`, `replace_qualified_alias`, `extract_population_evidence_filters` |
-| `fhir4ds/cql/translator/query_builder.py` | join-tracking helpers rewriting correlated scalar subqueries as LEFT JOINs | `SQLQueryBuilder`, `CTEReference` |
-| `fhir4ds/cql/translator/ordered_lookups.py` | shares identical ordered first-resource lookups across let CTEs; ranks repeated lookups | `share_ordered_let_lookups`, `rank_repeated_lookups` |
-| `fhir4ds/cql/translator/resource_unions.py` | dedups identical resource-union population CTEs | `render_shared_resource_unions` |
-| `fhir4ds/cql/translator/correlation.py` | correlates EXISTS/scalar subqueries to the patient | `_correlate_exists_ast`, `_correlate_scalar_subquery` |
-| `fhir4ds/cql/translator/correlate_counts.py` | count-correlation pass | count-correlation lowering |
-| `fhir4ds/cql/translator/retrieve_config.py` | import-time terminology retrieve defaults from packaged JSON | `CODESYSTEM_PREFIXES`, `TERMINOLOGY_PROPERTY_DEFAULTS`, `VALUESET_PREFIX_CONFIG` |
-| `fhir4ds/cql/translator/model_config.py` | schema version config (FHIR R4 / US Core / QI Core directories) | `ModelConfig`, `DEFAULT_MODEL_CONFIG` |
-| `fhir4ds/cql/translator/fhir_schema.py` | FHIR R4 schema registry from StructureDefinition JSON | `FHIRSchemaRegistry`, `FHIRElement`, `FHIRResource` |
-| `fhir4ds/cql/translator/profile_registry.py` | FHIR profile resolution from JSON config (equivalences, extension paths) | `ProfileRegistry`, `ExtensionInfo` |
-| `fhir4ds/cql/translator/datatype_cardinality.py` | first-level element cardinality for datatype elements | cardinality table loader |
-| `fhir4ds/cql/translator/component_codes.py` | blood-pressure LOINC component code mappings (JSON-backed) | BP component loader |
-| `fhir4ds/cql/translator/fhirpath_builder.py` | fluent FHIRPath string builder with escaping | `FHIRPathBuilder`, `escape_fhirpath_string_literal` |
-| `fhir4ds/cql/translator/warnings.py` | translation warning model and collection | `TranslationWarnings`, `WarningCategory` |
-| `fhir4ds/cql/translator/parser_shims.py` | (see `fhir4ds/cql/parser/`) | type-specifier renderer |
-| `fhir4ds/cql/translator/operators.py` | LEGACY operator translator, re-exported only with DeprecationWarning (AMUX-123) | `OperatorTranslator`, `_ensure_audit_struct` |
-| `fhir4ds/cql/translator/functions.py` | LEGACY function translator (string/math/conversion/clinical/age handlers) | `FunctionTranslator` |
-| `fhir4ds/cql/translator/queries.py` | LEGACY query translator, superseded by `fhir4ds/cql/translator/expressions/` | `QueryTranslator` |
+| `fhir4ds/cql/translator/warnings.py` | translation warning model (categories, collection, filtering) | `TranslationWarnings`, `WarningCategory` |
+| `fhir4ds/cql/translator/fhir_schema.py` | FHIR R4 schema registry: element/column mappings, choice-type prefixes, UDF mapping per element | `FHIRSchemaRegistry`, `DEFAULT_RESOURCE_TYPES`, `is_valid_element` |
+| `fhir4ds/cql/translator/model_config.py` | schema version configuration (FHIR R4 / US Core / QI-Core directories) | `ModelConfig`, `DEFAULT_MODEL_CONFIG` |
+| `fhir4ds/cql/translator/profile_registry.py` | FHIR profile registry backing profile-qualified retrieves | `ProfileRegistry`, `ExtensionInfo` |
+| `fhir4ds/cql/translator/datatype_cardinality.py` | first-level element cardinality for FHIR datatypes (None = unknown, keep list) | `datatype_element_cardinality` |
+| `fhir4ds/cql/translator/fhirpath_builder.py` | immutable fluent FHIRPath string builder | `FHIRPathBuilder`, `escape_fhirpath_string_literal` |
+| `fhir4ds/cql/translator/function_registry.py` | data-driven dispatch registry mapping function name+arity to SQL strategies | `FunctionTranslationRegistry`, `FunctionStrategy` |
+| `fhir4ds/cql/translator/property_scanner.py` | walks a SQL AST collecting `fhirpath_*` property accesses for precompute | `scan_ast_for_properties`, `PropertyAccess` |
+| `fhir4ds/cql/translator/parser_shims.py` | CQL 2.0 type-specifier shims kept off translator.py's hot import path | `type_specifier_to_cql_string` |
+| `fhir4ds/cql/translator/code_resolver.py` | deprecated lazy import shim pointing at the terminology package | `resolve_code_ref_for_library` |
+| `fhir4ds/cql/translator/retrieve_config.py` | import-time constants for terminology-bearing retrieves, loaded from packaged JSON | `TERMINOLOGY_PROPERTY_DEFAULTS`, `CODESYSTEM_PREFIXES` |
 
-The core directory is the orchestration hub: `translator.py` drives library setup (`_setup_context`, parameter processing, terminology registration) and per-definition translation; definitions lower through the expression mixins, emits `RetrievePlaceholder`s that `cte_builder.py`/`cte_manager.py` materialize into per-patient CTEs, and `retrieve_optimizer.py` precomputes FHIRPath property columns between phases. `types.py` is the SQL AST everything assembles into, with `SQLFragment` running the closing post-passes (CTE pruning, promotion-lookup join rewrite, lateral dedup). The three LEGACY modules (`operators.py`, `functions.py`, `queries.py`) are reachable only through the lazy `_DEPRECATED_LEGACY` map in `__init__.py` and are scheduled for removal (AMUX-123).
+Legacy, deprecated modules kept only behind lazy re-exports (AMUX-123, see
+`fhir4ds/cql/translator/__init__.py:262-265`): `fhir4ds/cql/translator/operators.py`,
+`fhir4ds/cql/translator/functions.py`, `fhir4ds/cql/translator/queries.py`,
+`fhir4ds/cql/translator/library_resolver.py`, and the whole
+`fhir4ds/cql/translator/patterns` package (`aggregation.py`, `joins.py`, `quantity.py`,
+`retrieve.py`, `temporal.py`, `interval.py`). The notes repeatedly find no non-test
+callers for these; the live lowerings are in `fhir4ds/cql/translator/expressions/` and
+the modules above.
 
-### `fhir4ds/cql/translator/expressions/`
-
-| file | responsibility | key symbols |
-|---|---|---|
-| `fhir4ds/cql/translator/expressions/__init__.py` | defines `ExpressionTranslator` from mixins; function registry and definition-ref classification | `ExpressionTranslator`, `translate`, `_classify_definition_ref` |
-| `fhir4ds/cql/translator/expressions/_core.py` | CoreMixin: literals, identifiers, parameter bindings, clinical literals (1771 lines) | `CoreMixin`, `_translate_literal`, `_translate_identifier`, `_parameter_binding_expression` |
-| `fhir4ds/cql/translator/expressions/_operators.py` | OperatorsMixin: binary/unary operators, comparisons, membership, set ops, equivalence, closure-aware code ops (12801 lines) | `OperatorsMixin`, `_translate_binary_expression`, `_translate_in_op`, `_translate_equivalence_op` |
-| `fhir4ds/cql/translator/expressions/_functions.py` | FunctionsMixin: FunctionRef dispatch, aggregates, arithmetic, conversions, ages (7182 lines) | `FunctionsMixin`, `_translate_function_ref`, `_translate_aggregate_pre`, `_wrap_list_aggregate` |
-| `fhir4ds/cql/translator/expressions/_lists.py` | ListsMixin: list/collection/interval-literal/method lowering, First/Last windows, exists (4307 lines) | `ListsMixin`, `_translate_first_last_with_window`, `_translate_exists_expression` |
-| `fhir4ds/cql/translator/expressions/_query.py` | QueryMixin: retrieve translation, query lowering, let-CTE promotion, aggregate fold, static inlining (10317 lines) | `QueryMixin`, `_translate_query`, `_promote_let_to_cte`, `resolve_additional_retrieve_filter` |
-| `fhir4ds/cql/translator/expressions/_property.py` | PropertyMixin: FHIR property navigation, primitive `.value` stripping, choice-type COALESCE (2200 lines) | `PropertyMixin`, `_strip_primitive_value_segments`, `_flatten_fhirpath_source` |
-| `fhir4ds/cql/translator/expressions/_temporal.py` | composition facade combining the five temporal sub-mixins | `TemporalMixin` |
-| `fhir4ds/cql/translator/expressions/_temporal_comparisons.py` | temporal comparison operators (same/same-or-after/before/within, precision-aware) | `TemporalComparisonMixin`, `_translate_on_or_after_operator`, `_translate_within_operator` |
-| `fhir4ds/cql/translator/expressions/_temporal_components.py` | temporal constructors and component extraction (Time/DateTime constructors, `year from X`) | `DateComponentMixin` |
-| `fhir4ds/cql/translator/expressions/_temporal_duration.py` | duration/difference lowerings | duration helpers |
-| `fhir4ds/cql/translator/expressions/_temporal_intervals.py` | interval operations: overlap decomposition, typed-list helpers, bound extraction (1260 lines) | `IntervalMixin`, `_try_decompose_interval_overlaps`, `_extract_interval_bounds` |
-| `fhir4ds/cql/translator/expressions/_temporal_utils.py` | shared temporal utilities: precision truncation, operator-string parsing | `TemporalUtilsMixin`, `_truncate_to_precision`, `_parse_within_operator` |
-| `fhir4ds/cql/translator/expressions/_utils.py` | shared private helpers: operator maps, fold accumulator typing, rows-to-list coercion (1742 lines) | `BINARY_OPERATOR_MAP`, `UNARY_OPERATOR_MAP`, `_coerce_query_rows_to_list` |
-| `fhir4ds/cql/translator/expressions/_refstrategy.py` | shared definition-reference resolution strategy types (avoids import cycles) | `_RefKind`, `_RefStrategy` |
-
-`__init__.py` composes the mixins into `ExpressionTranslator` and owns the function-name dispatch registry (plain handlers plus pre-translate hooks). Each `_*.py` is a topical mixin over the same SQL AST; the temporal sub-mixins are combined by `_temporal.py`. Shared state flows through `SQLTranslationContext` (`fhir4ds/cql/translator/context.py`).
-
-### `fhir4ds/cql/translator/patterns/`
+The `fhir4ds/cql/translator/expressions/` subpackage splits the live lowering across mixins composed into
+`ExpressionTranslator`:
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/cql/translator/patterns/aggregation.py` | pattern generators for First/Last/exists/aggregates (live lowerings live in expressions/) | `AggregationTranslator`, `AGGREGATE_FUNCTIONS` |
-| `fhir4ds/cql/translator/patterns/joins.py` | with/without relationship clauses → EXISTS/NOT EXISTS patterns | `JoinTranslator` |
-| `fhir4ds/cql/translator/patterns/retrieve.py` | retrieve → SQL subquery over the shared resources table | `RetrieveTranslator` |
-| `fhir4ds/cql/translator/patterns/temporal.py` | temporal operator pattern helpers | `TemporalTranslator`, `PRECISION_LEVELS` |
-| `fhir4ds/cql/translator/patterns/interval.py` | interval pattern lowering + module-level convenience functions | `IntervalTranslator`, `translate_collapse`, `translate_expand` |
-| `fhir4ds/cql/translator/patterns/quantity.py` | quantity arithmetic pattern helpers | `QuantityTranslator` |
+| `fhir4ds/cql/translator/expressions/__init__.py` | facade class; camel-to-snake dispatch to `_translate_*` methods; lazy function registry with pre-translate hooks | `ExpressionTranslator`, `_classify_definition_ref`, `_build_function_registry` |
+| `fhir4ds/cql/translator/expressions/_core.py` | literals, identifier/definition-reference resolution, parameter binding | `CoreMixin`, `_translate_identifier`, `_translate_qualified_identifier` |
+| `fhir4ds/cql/translator/expressions/_functions.py` | built-in function refs, aggregates, exists/empty, age operators (7182 lines) | `_translate_function_ref`, `_translate_aggregate_pre`, `_translate_coalesce` |
+| `fhir4ds/cql/translator/expressions/_lists.py` | list expression lowering: first/last/skip/take/distinct, component filters, exists | `ListsMixin`, `_translate_first_last_with_window`, `_translate_exists_expression` |
+| `fhir4ds/cql/translator/expressions/_operators.py` | binary/unary operator dispatch: arithmetic, comparison, equivalence, membership, intervals (12801 lines) | `OperatorsMixin`, `_translate_binary_expression`, `_translate_equivalence_op`, `_translate_contains_op` |
+| `fhir4ds/cql/translator/expressions/_property.py` | property/navigation access: scalar navigation, choice types, tuple fields, filtered navigation | `PropertyMixin`, `_translate_property_core`, `_translate_choice_type_property` |
+| `fhir4ds/cql/translator/expressions/_query.py` | CQL query lowering: sources, let/where/return/sort/with/aggregate clauses (10317 lines) | `QueryMixin`, `_translate_query`, `_translate_retrieve`, `_fold_sql` |
+| `fhir4ds/cql/translator/expressions/_refstrategy.py` | shared types for definition-reference resolution strategies | `_RefKind`, `_RefStrategy` |
+| `fhir4ds/cql/translator/expressions/_temporal.py` | composition facade for the temporal mixins (MRO order matters) | `TemporalMixin` |
+| `fhir4ds/cql/translator/expressions/_temporal_comparisons.py` | temporal comparison operators (same/on-or-before/within, precision-aware UDF loops) | `TemporalComparisonMixin`, `_translate_within_operator` |
+| `fhir4ds/cql/translator/expressions/_temporal_components.py` | temporal constructors and component extraction (date/time from X) | `DateComponentMixin`, `_translate_date_constructor` |
+| `fhir4ds/cql/translator/expressions/_temporal_duration.py` | duration/difference operator lowerings | `DurationMixin`, `_translate_duration_between` |
+| `fhir4ds/cql/translator/expressions/_temporal_intervals.py` | interval-vs-list operand classification and interval operator routing | `IntervalMixin`, `_extract_interval_bounds` |
+| `fhir4ds/cql/translator/expressions/_temporal_utils.py` | shared temporal helpers (target types, casts, operator-string parsing) | `TemporalUtilsMixin`, `_ensure_date_cast`, `_truncate_to_precision` |
+| `fhir4ds/cql/translator/expressions/_utils.py` | shared SQL-AST helpers: JSON-array re-serialization, fold typing, owner-type inference | `BINARY_OPERATOR_MAP`, `UNARY_OPERATOR_MAP`, `_json_array_text_from_fhirpath` |
 
-The notes repeatedly could not find non-test callers for these pattern classes and flag them as possibly dead or legacy-facing (the live lowerings live in `fhir4ds/cql/translator/expressions/`); see Open questions.
-
-### `fhir4ds/cql/duckdb/` (runtime layer)
-
-| file | responsibility | key symbols |
-|---|---|---|
-| `fhir4ds/cql/duckdb/extension.py` | registers the bundled C++ extension and Python supplements; C++/Python conflict policy (634 lines) | `_try_load_bundled_cpp_extension`, `_register_python_supplements`, `_PYTHON_PREFERRED_CPP_CONFLICTS` |
-| `fhir4ds/cql/duckdb/macros/audit.py` | audit-mode SQL macros propagating `(result, evidence)` structs through boolean connectives | `register_audit_macros`, `AUDIT_MACROS_SQL` |
-| `fhir4ds/cql/duckdb/macros/list.py` | Tier 1 SQL macros for CQL list operators (766 lines) | `registerListMacros`, `First`, `Last`, `Skip`, `Take` |
-| `fhir4ds/cql/duckdb/macros/math.py` | Tier 1 math macros plus the `cqlDivide` Python UDF | `cqlDivide` |
-| `fhir4ds/cql/duckdb/macros/conversion.py` | Tier 1 type-conversion macros (ToString/ToInteger/ToDate/…) | `registerConversionMacros` |
-| `fhir4ds/cql/duckdb/macros/datetime.py` | Tier 1 datetime macros | datetime macro registration |
-| `fhir4ds/cql/duckdb/macros/aggregate.py` | aggregate SQL macros | aggregate macro registration |
-| `fhir4ds/cql/duckdb/macros/valueset.py` | no-Python `ExpandValueSet` macro + `valueset_codes` backing table | `registerValuesetMacros`, `ExpandValueSet` |
-| `fhir4ds/cql/duckdb/udf/interval.py` | CQL interval operator UDFs: parsing, relationship predicates, except/collapse/expand (4530 lines) | `registerIntervalUdfs`, `intervalOverlaps`, `collapse_intervals`, `intervalExcept` |
-| `fhir4ds/cql/duckdb/udf/datetime.py` | CQL date/time arithmetic, difference, uncertain arithmetic, comparison UDFs (2652 lines) | `registerDatetimeUdfs`, `differenceInYears`, `cqlSameAsP`, `dateAddQuantity` |
-| `fhir4ds/cql/duckdb/udf/quantity.py` | Quantity semantics: UCUM/pint conversion, comparison, arithmetic, ToQuantity (1901 lines) | `registerQuantityUdfs`, `quantityCompare`, `quantityDivide`, `toQuantity` |
-| `fhir4ds/cql/duckdb/udf/math.py` | DEPRECATED math UDF layer (string-in/string-out), retained for compatibility (1130 lines) | `successorOf`, `predecessorOf`, `highBoundary` |
-| `fhir4ds/cql/duckdb/udf/string.py` | DEPRECATED string UDFs; the regex UDFs still back Tier 1 macros | `cqlRegexMatches`, `_compile_cql_regex` |
-| `fhir4ds/cql/duckdb/udf/list.py` | SingletonFrom/ElementAt/jsonConcat/children/descendants UDFs | `registerListUdfs`, `singletonFrom_scalar` |
-| `fhir4ds/cql/duckdb/udf/logical.py` | Coalesce/Implies/AllTrue/AnyTrue/AllFalse/AnyFalse UDFs | `registerLogicalUdfs`, `logicalCoalesce` |
-| `fhir4ds/cql/duckdb/udf/clinical.py` | Latest/Earliest and Claim principal diagnosis/procedure UDFs | `latest_scalar`, `earliest_scalar` |
-| `fhir4ds/cql/duckdb/udf/age.py` | CQL age operator family via the duration engine | `_age_with_uncertainty` |
-| `fhir4ds/cql/duckdb/udf/ratio.py` | FHIR Ratio value extraction and comparison UDFs | `ratioCompare`, `RatioToString` |
-| `fhir4ds/cql/duckdb/udf/valueset.py` | code-extraction and valueset-membership UDFs (Python mirrors of the C++ extension) | `extractAllCodes`, membership factories |
-| `fhir4ds/cql/duckdb/udf/conversion.py` | ConvertsTo*/To* conversion-check UDFs | `registerConversionCheckUdfs` |
-| `fhir4ds/cql/duckdb/udf/variable.py` | per-connection CQL variable store exposed as `setvariable`/`getvariable` macros | `registerVariableUdfs` |
-| `fhir4ds/cql/duckdb/udf/system_resolver.py` | FHIR code-system identifier normalization (OID↔URL, SNOMED suffixes) | `SystemResolver` |
-
-`extension.py` is the composition point: it loads the bundled C++ extension when present and registers Python supplements around it, with Python shadowing C++ by SQL macro rather than re-registration. UDF modules implement the CQL semantic surface the generated SQL calls; several carry explicit Python/C++ lockstep requirements (see Invariants).
-
-### `fhir4ds/cql/terminology/`
+### `fhir4ds/cql/duckdb/` — SQL execution semantics
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/cql/terminology/endpoint.py` | structural `TerminologyEndpoint` Protocol shared by all adapters | `TerminologyEndpoint` |
-| `fhir4ds/cql/terminology/factory.py` | env-driven adapter factory (`FHIR4DS_TERMINOLOGY_*`) | `get_terminology_endpoint` |
-| `fhir4ds/cql/terminology/http_adapter.py` | HTTP FHIR terminology adapter with circuit breaker (809 lines) | `HTTPTerminologyEndpoint` |
-| `fhir4ds/cql/terminology/in_process_adapter.py` | in-process medterm4ds-backed adapter (1190 lines) | `InProcessTerminologyEndpoint`, `prefer_terminology_layout` |
-| `fhir4ds/cql/terminology/vsac_adapter.py` | VSAC (NLM Value Set Authority Center) FHIR adapter | `VCACTerminologyEndpoint` |
-| `fhir4ds/cql/terminology/umls_adapter.py` | UMLS UTS adapter for value-set building (search only) | `UMLSTerminologyEndpointError` |
-| `fhir4ds/cql/terminology/closure.py` | populates the `terminology_closure` table for subsumption operators | `build_closure_table`, `ClosureReport` |
-| `fhir4ds/cql/terminology/code_refs.py` | static code-reference resolution for the closure builder | code-info resolution helpers |
-| `fhir4ds/cql/terminology/system_mappings.py` | UMLS/medterm4ds source mnemonic → FHIR canonical URL table | `_SOURCE_MNEMONIC_TO_URL` |
+| `fhir4ds/cql/duckdb/extension.py` | loads the bundled C++ extension and registers Python supplements; Python shadows C++ by SQL macro, not re-registration | `_try_load_bundled_cpp_extension`, `_register_python_supplements` |
+| `fhir4ds/cql/duckdb/macros/` | Tier-1 CQL functions as native DuckDB SQL macros (zero Python overhead): `aggregate.py`, `audit.py`, `conversion.py`, `datetime.py`, `list.py`, `math.py`, `valueset.py` | `registerAggregateMacros`, `register_audit_macros`, `registerListMacros`, `registerDateTimeMacros`, `ExpandValueSet(vs)` |
+| `fhir4ds/cql/duckdb/udf/interval.py` | Python fallback UDFs for CQL interval operators (4530 lines): parse, successor/predecessor, meets/overlaps, collapse/expand | `intervalFromBounds`, `intervalContains`, `collapse_intervals`, `expand`, `registerIntervalUdfs` |
+| `fhir4ds/cql/duckdb/udf/datetime.py` | Date/Time difference, duration, comparison and arithmetic UDFs with uncertainty support (2652 lines) | `yearsBetween`, `cqlSameOrBefore`, `dateAddQuantity`, `cqlUncertainMax`, `registerDatetimeUdfs` |
+| `fhir4ds/cql/duckdb/udf/quantity.py` | CQL Quantity semantics via pint: comparison, arithmetic, conversion (1901 lines) | `quantityCompare`, `quantityAdd`, `ConvertQuantity`, `registerQuantityUdfs` |
+| `fhir4ds/cql/duckdb/udf/valueset.py` | code extraction from FHIR resources and valueset-membership UDFs (mirrored in the C++ extension) | `extractAllCodes`, `resolveProfileUrl`, `createValuesetMembershipUdf` |
+| `fhir4ds/cql/duckdb/udf/age.py` | CQL age-calculation operator family, scalar and Arrow forms | `ageInYears_scalar`, `CalculateAgeAt` UDFs |
+| `fhir4ds/cql/duckdb/udf/clinical.py` | `Latest`/`Earliest` plus Claim principal diagnosis/procedure helpers | `latest_scalar`, `claim_principal_diagnosis` UDFs |
+| `fhir4ds/cql/duckdb/udf/conversion.py` | `ConvertsTo*` type-check UDFs and `ConvertQuantity` | `registerConversionCheckUdfs`, `ConvertsToDecimal` |
+| `fhir4ds/cql/duckdb/udf/list.py` | `SingletonFrom`, `ElementAt` and JSON-concat list UDFs | `singletonFrom_scalar`, `registerListUdfs` |
+| `fhir4ds/cql/duckdb/udf/logical.py` | `Coalesce`, `Implies`, all/any-true/false UDFs (5-scalar arity contract shared with the translator) | `logicalCoalesce`, `registerLogicalUdfs` |
+| `fhir4ds/cql/duckdb/udf/math.py` | deprecated string-in/string-out arithmetic UDF layer (successor/predecessor/boundaries) | `successorOf`, `predecessorOf`, `highBoundary` |
+| `fhir4ds/cql/duckdb/udf/ratio.py` | FHIR Ratio extraction/comparison UDFs | `ratioValue`, `ratioCompare`, `registerRatioUdfs` |
+| `fhir4ds/cql/duckdb/udf/string.py` | CQL §17 string operators with ReDoS guard | `cqlRegexMatches`, `CQLRegexPatternRejected`, `stringLength` |
+| `fhir4ds/cql/duckdb/udf/system_resolver.py` | stdlib-only code-system URL/OID normalizer (SNOMED module URLs reduce to base) | `SystemResolver`, `normalize`, `to_oid` |
+| `fhir4ds/cql/duckdb/udf/variable.py` | per-connection named variable store behind `setvariable`/`getvariable` macros | `registerVariableUdfs`, `clear_variables` |
 
-Adapters satisfy the Protocol structurally (no inheritance); `factory.py` is the single entry point and returns None in the default (no-terminology) configuration. Capability refusals escalate as `TerminologyCapabilityError`; only transient faults feed the circuit breaker (`fhir4ds/cql/terminology/in_process_adapter.py:535-547`).
-
-### `fhir4ds/cql/loader/`
-
-| file | responsibility | key symbols |
-|---|---|---|
-| `fhir4ds/cql/loader/fhir_loader.py` | FHIR data ingestion into DuckDB: bundles, NDJSON, files, directories, ValueSet ingestion (1551 lines) | `FHIRDataLoader`, `load_bundle`, `load_valuesets` |
-| `fhir4ds/cql/loader/auto_coder.py` | auto-coding of text-only CodeableConcepts via terminology search with a DuckDB cache (941 lines) | `AutoCoder`, `AutoCoderConfig`, `augment_resource` |
-| `fhir4ds/cql/loader/autocoding_extension.py` | the `autocoding` FHIR extension builder/parser carried by auto-coded Codings | `build_autocoding_extension`, `AUTOCODING_EXTENSION_URLS` |
-| `fhir4ds/cql/loader/notes_pipeline.py` | free-text clinical notes → derived FHIR resources via medterm4ds (1070 lines) | `NotesPipeline`, `extract_resources` |
-| `fhir4ds/cql/loader/notes_text_extractor.py` | zero-dependency text-fragment extraction from resource dicts | text-fragment walker |
-| `fhir4ds/cql/loader/derived_resources.py` | medterm4ds `result_type` → FHIR resource type mapping | `resource_type_for`, `RESULT_TYPE_TO_RESOURCE` |
-| `fhir4ds/cql/loader/derived_from_text_extension.py` | provenance extension linking derived resources to source text spans | `build_derived_from_text_extension` |
-| `fhir4ds/cql/loader/category.py` | resource-type → discovery-category mapping (stdlib only) | `resolve_category`, `normalize_text` |
-
-### `fhir4ds/cql/artifacts/`
+### `fhir4ds/cql/loader/` — FHIR data ingestion and auto-coding
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/cql/artifacts/__init__.py` | subpackage facade | re-exports |
-| `fhir4ds/cql/artifacts/registry.py` | registry/feed/tarball location and download for FHIR packages | `RegistryClient`, `PackageSource` |
-| `fhir4ds/cql/artifacts/feed.py` | hardened parser for untrusted FHIR package-feed RSS bytes | `parse_feed`, `FeedParseError` |
-| `fhir4ds/cql/artifacts/store.py` | content-addressed on-disk package store (sha256 blobs) | `Store`, `sha256_bytes` |
-| `fhir4ds/cql/artifacts/closure.py` | pure include-closure walker over package artifacts | `ClosureGraph`, closure walker |
-| `fhir4ds/cql/artifacts/resolve.py` | pipeline locate → download → store → extract → walk → materialise; lock build/verify | `resolve_closure`, `build_lock`, `verify_closure` |
-| `fhir4ds/cql/artifacts/lock.py` | pure lock identity projection: serialize/parse/digest/compare | `read_lock`, `write_lock` siblings live in resolve |
-| `fhir4ds/cql/artifacts/loader.py` | adapts a resolved closure to the translator's `library_loader` seam | `PackageLibraryLoader` |
-| `fhir4ds/cql/artifacts/publisher.py` | builds FHIR packages and deterministic `.tgz` tarballs; compile verdicts | `build_package`, `write_tarball`, `build_feed` |
-| `fhir4ds/cql/artifacts/readiness.py` | terminology readiness reporting (resolved/gated/missing/drifted) | readiness report serialisers |
-| `fhir4ds/cql/artifacts/transport.py` | stdlib HTTP transport with injected-substitute protocol | `Transport`, `UrllibTransport` |
-| `fhir4ds/cql/artifacts/resources.py` | lazy access to packaged artifact data files | `gated_terminology_patterns` |
+| `fhir4ds/cql/loader/fhir_loader.py` | FHIRDataLoader: batch/NDJSON/bundle/directory/URL ingestion into DuckDB, valueset table management | `FHIRDataLoader`, `load_resources`, `load_ndjson`, `load_valuesets` |
+| `fhir4ds/cql/loader/auto_coder.py` | text-only CodeableConcepts sent through terminology search, results cached in DuckDB | `AutoCoder`, `augment_resource`, `AutoCoderConfig` |
+| `fhir4ds/cql/loader/autocoding_extension.py` | builder/parser for the `autocoding` FHIR extension every AutoCoder Coding carries | `build_autocoding_extension`, `parse_autocoding_extension`, `AUTOCODING_EXTENSION_URLS` |
+| `fhir4ds/cql/loader/notes_pipeline.py` | notes-to-FHIR derivation pipeline over the medterm4ds NER engine | `NotesPipeline`, `extract_resources`, `extract_conditions_batch` |
+| `fhir4ds/cql/loader/notes_text_extractor.py` | zero-dependency text fragment extraction from FHIR resources | `extract_note_texts`, `NoteText` |
+| `fhir4ds/cql/loader/derived_resources.py` | maps NER `result_type` values to FHIR resource types and field conventions | `RESULT_TYPE_TO_RESOURCE`, `resource_type_for` |
+| `fhir4ds/cql/loader/derived_from_text_extension.py` | builder/parser for the derived-from-text provenance extension | `build_derived_from_text_extension`, `parse_derived_from_text_extension` |
+| `fhir4ds/cql/loader/category.py` | stdlib-only resource-category mapping for auto-coding | `RESOURCE_TYPE_TO_CATEGORY`, `resolve_category` |
 
-### Other subpackages
+### `fhir4ds/cql/terminology/` — terminology services
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `fhir4ds/cql/dependency/resolver.py` | scans local `.cql`/JSON directories to resolve libraries and value sets | `DependencyResolver`, `resolve_valueset` |
-| `fhir4ds/cql/dependency/cache.py` | content-hash-validated in-memory cache of dependency-resolution results | `DependencyCache` |
-| `fhir4ds/cql/library/resolver.py` | placeholder module — declares `LibraryResolver`, body not implemented | `LibraryResolver` |
-| `fhir4ds/cql/evaluator/context.py` | skeletal evaluation-context hierarchy; `evaluate_expression` raises `NotImplementedError` | `EvaluationContext`, `PatientContext`, `PopulationContext` |
-| `fhir4ds/cql/types/typeref.py` | canonical structural CQL type-name representation | `CQLTypeRef`, `ANY_TYPE` |
-| `fhir4ds/cql/fhir_server/app.py` | dependency-free threaded HTTP server exposing `$cql` | `CQLHTTPServer`, `create_http_server` |
-| `fhir4ds/cql/fhir_server/operations.py` | orchestrates the `$cql` operation: request body → (status, response) | `handle_cql_operation` |
-| `fhir4ds/cql/fhir_server/parameters.py` | parses FHIR `Parameters` request bodies into `CQLRequest` (534 lines) | `parse_cql_request`, `operation_outcome` |
-| `fhir4ds/cql/fhir_server/result_serializer.py` | serializes evaluation results into FHIR Parameters (679 lines) | `serialize_evaluation_result`, `serialize_value` |
-| `fhir4ds/cql/fhir_server/types.py` | frozen contract dataclasses and extension URL constants for the facade | `CQLRequest`, `CQLErrorCategory`, `DATA_ABSENT_REASON_URL` |
-| `fhir4ds/cql/resources/` | packaged read-only data: FHIR R4 StructureDefinitions, versioned schema dirs, terminology defaults, profiles, standard `.cql` libraries | loaded via `fhir4ds/cql/paths.py:10` |
+| `fhir4ds/cql/terminology/endpoint.py` | structural Protocol every terminology adapter satisfies; methods return bounded lists | `TerminologyEndpoint`, `expand`, `search_text` |
+| `fhir4ds/cql/terminology/factory.py` | environment-driven endpoint factory; import must not read env or import adapters | `get_terminology_endpoint` |
+| `fhir4ds/cql/terminology/http_adapter.py` | HTTP adapter over a FHIR terminology sidecar | `HTTPTerminologyEndpoint`, `expand`, `search_batch` |
+| `fhir4ds/cql/terminology/in_process_adapter.py` | in-process adapter over medterm4ds with circuit breaker and capability escalation | `InProcessTerminologyEndpoint`, `prefer_terminology_layout` |
+| `fhir4ds/cql/terminology/vsac_adapter.py` | VSAC (NLM Value Set Authority Center) adapter | `VCACTerminologyEndpoint` |
+| `fhir4ds/cql/terminology/umls_adapter.py` | UMLS API adapter (apiKey as query parameter; never in logs) | `UMLSTerminologyEndpoint` |
+| `fhir4ds/cql/terminology/closure.py` | populates the `terminology_closure` DuckDB table for subsumption (`in`/`~` closure) | `build_closure_table`, `ClosureReport` |
+| `fhir4ds/cql/terminology/code_refs.py` | static code-reference resolution shared with the closure builder | `resolve_code_ref_for_library` |
+| `fhir4ds/cql/terminology/system_mappings.py` | UMLS/medterm4ds mnemonic → canonical URL translation tables | `SOURCE_MNEMONIC_TO_URL`, `category_to_system_param` |
+
+### `fhir4ds/cql/fhir_server/` — the `$cql` HTTP facade
+
+| file | responsibility | key symbols |
+|---|---|---|
+| `fhir4ds/cql/fhir_server/app.py` | dependency-free HTTP server exposing `$cql` | `CQLHTTPServer`, `create_http_server` |
+| `fhir4ds/cql/fhir_server/operations.py` | orchestrates the `$cql` operation (60 lines) | `handle_cql_operation` |
+| `fhir4ds/cql/fhir_server/parameters.py` | parses FHIR `Parameters` request bodies into a typed `CQLRequest` | `parse_cql_request`, `operation_outcome` |
+| `fhir4ds/cql/fhir_server/expression_service.py` | expression-only facade: synthetic library → parse → translate → execute | `evaluate_cql_request` |
+| `fhir4ds/cql/fhir_server/result_serializer.py` | serializes evaluation results into FHIR `Parameters` responses | `serialize_evaluation_result`, `serialize_value` |
+| `fhir4ds/cql/fhir_server/types.py` | frozen dataclasses and URL constants for the facade | `CQLRequest`, `CQLResultMetadata`, `CQLServerConfig` |
+
+### `fhir4ds/cql/artifacts/` — FHIR package distribution
+
+| file | responsibility | key symbols |
+|---|---|---|
+| `fhir4ds/cql/artifacts/closure.py` | pure include-closure walker over `relatedArtifact[depends-on]` graphs | `walk_closure`, `Edge` |
+| `fhir4ds/cql/artifacts/registry.py` | registry/feed/tarball fetching for package resolution | `RegistryClient`, `PackageSource` |
+| `fhir4ds/cql/artifacts/resolve.py` | orchestration: resolve closure, build lock, verify | `resolve_closure`, `build_lock`, `verify_closure` |
+| `fhir4ds/cql/artifacts/lock.py` | pure lock-file serialization/digest/compare (identity projection only) | `lock_to_text`, `lock_from_text`, `digest_of` |
+| `fhir4ds/cql/artifacts/store.py` | content-addressed on-disk package store | `Store`, `Store.put`, `sha256_bytes` |
+| `fhir4ds/cql/artifacts/transport.py` | stdlib-only bounded HTTP transport with injectable protocol | `UrllibTransport`, `Transport` |
+| `fhir4ds/cql/artifacts/feed.py` | hardened RSS package-feed parser (size cap, DOCTYPE rejection) | `parse_feed`, `FeedParseError` |
+| `fhir4ds/cql/artifacts/loader.py` | adapts a resolved closure to the translator's library-loader seam | `PackageLibraryLoader` |
+| `fhir4ds/cql/artifacts/publisher.py` | builds FHIR packages (Library resources + manifest + tarball + feed) | `build_package`, `write_tarball`, `build_feed` |
+| `fhir4ds/cql/artifacts/readiness.py` | terminology readiness reporting (resolved / access_gated / missing / drifted) | `build_readiness_report`, `status_for_reference` |
+| `fhir4ds/cql/artifacts/resources.py` | lazy access to the artifact subsystem's data files | `gated_terminology_patterns`, `DATA_DIR` |
+
+### `fhir4ds/cql/evaluator/`, `fhir4ds/cql/types/`
+
+| file | responsibility | key symbols |
+|---|---|---|
+| `fhir4ds/cql/evaluator/context.py` | abstract evaluation-context hierarchy; `evaluate_expression` is `NotImplementedError` everywhere (planned fhirpath UDF integration) | `EvaluationContext`, `PatientContext`, `PopulationContext` |
+| `fhir4ds/cql/types/typeref.py` | frozen `CQLTypeRef` — the canonical structural representation of a CQL type name | `CQLTypeRef`, `ANY_TYPE`, `CQLTypeRef.parse` |
 
 ## How it fits together
 
-1. A caller invokes `translate_cql` / `translate_library_to_sql` (exported from `fhir4ds/cql/__init__.py` and `fhir4ds/cql/translator/__init__.py`), optionally through `CQLToSQLTranslator.translate_library_to_population_sql` for population shape.
-2. `parse_cql` (`fhir4ds/cql/parser/`) tokenizes and parses the library text into a `Library` AST; annotation tags and parameter constraints are recovered from block comments by `fhir4ds/cql/parser/annotations.py` because the lexer skips comments.
-3. Includes and dependencies resolve: `fhir4ds/cql/translator/include_handler.py` loads included libraries (via a loader seam, possibly `fhir4ds/cql/artifacts/loader.py` for package-resolved content or `fhir4ds/cql/dependency/resolver.py` for local directories), detects cycles, and translates included libraries; `fhir4ds/cql/translator/library_resolver.py` computes function-inlining order.
-4. `CQLToSQLTranslator` (`fhir4ds/cql/translator/translator.py`) prepares the library: `_setup_context` builds the `SQLTranslationContext`, processes parameters (before includes, per `fhir4ds/cql/translator/translator.py:501-1000` notes), registers code systems then value sets, resolves the comparison-precision directive, and runs cycle detection over the definition graph (parameter defaults included, `fhir4ds/cql/translator/translator.py:3105-3115`).
-5. A function-CTE promotion pre-scan (`fhir4ds/cql/translator/translator.py:3501-4500`) selects hot library functions to materialize as CTEs; retrieval retrieves are emitted as `RetrievePlaceholder`s (`fhir4ds/cql/translator/placeholder.py`).
-6. Each definition body lowers through `ExpressionTranslator` (`fhir4ds/cql/translator/expressions/`): literals/identifiers/parameters (`_core.py`), operators and membership (`_operators.py`), functions and aggregates (`_functions.py`), lists and First/Last (`_lists.py`), queries/lets/folds (`_query.py`), property navigation (`_property.py`), and temporal operators (the `_temporal_*.py` mixins). Overloads are chosen by `fhir4ds/cql/translator/overload.py` using argument types from `fhir4ds/cql/translator/argument_types.py`.
-7. `fhir4ds/cql/translator/retrieve_optimizer.py` runs its three phases to build retrieve CTEs with precomputed FHIRPath columns (`fhir4ds/cql/translator/cte_builder.py`, `fhir4ds/cql/translator/column_generation.py`), then `fhir4ds/cql/translator/cte_manager.py` shapes every definition into a per-patient CTE and rewrites CTE references; `fhir4ds/cql/translator/types.py`' `SQLFragment` runs the closing post-passes (CTE dedup/pruning, lateral dedup, promotion-lookup joins).
-8. The generated SQL is executed on DuckDB, where `fhir4ds/cql/duckdb/extension.py` has registered the bundled C++ extension plus the Python UDF/macro supplements in `fhir4ds/cql/duckdb/macros/` and `fhir4ds/cql/duckdb/udf/`. Value-set membership and subsumption are backed by terminology adapters (`fhir4ds/cql/terminology/`) and the `terminology_closure` table built by `fhir4ds/cql/terminology/closure.py`.
-9. Data reaches DuckDB through `fhir4ds/cql/loader/fhir_loader.py` (optionally auto-coded by `fhir4ds/cql/loader/auto_coder.py` and augmented by the notes pipeline). External HTTP consumers use the `$cql` facade: `fhir4ds/cql/fhir_server/app.py` → `operations.py` → `parameters.py` → translation/evaluation → `result_serializer.py`.
+1. **Parse.** CQL text is tokenized by `fhir4ds/cql/parser/lexer.py` and parsed by
+   `fhir4ds/cql/parser/parser.py` into the dataclass tree of
+   `fhir4ds/cql/parser/ast_nodes.py`; annotation tags and parameter constraints are
+   attached by `fhir4ds/cql/parser/annotations.py`.
+2. **Resolve includes and dependencies.** `fhir4ds/cql/dependency/resolver.py` locates
+   included libraries and ValueSet resources across configured paths (cached by
+   `fhir4ds/cql/dependency/cache.py`); at translation time
+   `fhir4ds/cql/translator/include_handler.py` loads included libraries, prefixes
+   intra-library references, and builds included-definition CTEs. For packaged
+   artifacts, `fhir4ds/cql/artifacts/` resolves a closure from registries and
+   `fhir4ds/cql/artifacts/loader.py` adapts it to the translator's library-loader seam.
+3. **Set up context.** `CQLToSQLTranslator` (`fhir4ds/cql/translator/translator.py`)
+   builds a `SQLTranslationContext` (`fhir4ds/cql/translator/context.py`) with scopes,
+   parameters (measurement period defaults, `fhir4ds/cql/translator/context.py:1560-1569`
+   region), valuesets/codesystems/codes, and the schema/profile registries
+   (`fhir4ds/cql/translator/fhir_schema.py`,
+   `fhir4ds/cql/translator/profile_registry.py`). Code systems must be registered
+   before value sets.
+4. **Translate expressions.** Each definition body goes through
+   `ExpressionTranslator` (`fhir4ds/cql/translator/expressions/__init__.py`), which
+   dispatches by camel-to-snake method name to its mixins: queries (`_query.py`),
+   operators (`_operators.py`), functions (`_functions.py`), lists (`_lists.py`),
+   properties (`_property.py`), temporal mixins (`_temporal*.py`). Static types come
+   from `fhir4ds/cql/translator/type_map.py`, `inference.py` and
+   `argument_types.py`; overload choice from `overload.py`/`overload_call.py`.
+5. **Emit SQL AST.** Lowering produces nodes from `fhir4ds/cql/translator/types.py`.
+   Retrieves first appear as `RetrievePlaceholder` placeholders
+   (`fhir4ds/cql/translator/placeholder.py`).
+6. **Optimize retrieves.** `fhir4ds/cql/translator/retrieve_optimizer.py` runs its
+   three phases: scan `fhirpath_*` property usage
+   (`fhir4ds/cql/translator/property_scanner.py`), build retrieve CTEs via
+   `fhir4ds/cql/translator/cte_builder.py`, resolve placeholders and rewrite property
+   calls to precomputed columns (`fhir4ds/cql/translator/column_generation.py`,
+   `column_registry.py`); `derived_alias_refs.py` and `correlate_counts.py` are
+   post-passes.
+7. **Wrap definitions and promote hot functions.** `fhir4ds/cql/translator/cte_manager.py`
+   wraps definition/let/function CTEs with `patient_id`; the promotion pre-scan in
+   `fhir4ds/cql/translator/translator.py` (transitive call counts,
+   `translator.py:3653-3734` region) pre-computes hot function CTEs; fluent functions
+   are inlined by `fhir4ds/cql/translator/function_inliner.py` /
+   `fluent_functions.py`.
+8. **Render.** `SQLFragment.to_sql` (`fhir4ds/cql/translator/types.py:1501-2000`
+   region) materializes AUTO CTEs, prunes unreferenced CTEs, deduplicates
+   resource unions (`fhir4ds/cql/translator/resource_unions.py`) and renders the final
+   statement.
+9. **Execute.** The connection is prepared by `fhir4ds/cql/duckdb/extension.py`
+   (C++ extension + Python supplements), Tier-1 macros from
+   `fhir4ds/cql/duckdb/macros/`, and Python UDFs from `fhir4ds/cql/duckdb/udf/` give
+   every CQL operator DuckDB semantics; terminology closure is loaded by
+   `fhir4ds/cql/terminology/closure.py`.
+10. **Serve.** `fhir4ds/cql/fhir_server/` wraps all of the above behind the FHIR
+    `$cql` operation: request parsing (`parameters.py`), evaluation
+    (`expression_service.py`), and response serialization (`result_serializer.py`).
 
 ## Dependencies
 
-Inward (who uses this package, per the notes' caller columns):
-- `fhir4ds/operations/capabilities/` (`evaluate.py`, `translate.py`, `schema.py`, `schema_tree.py`) call `translate_cql`, `translate_library_to_sql`, `get_resource_path`.
-- `conformance/scripts/run_cql.py`, `benchmarks/scaling/run_measures.py`, `web/cql-clinic/scripts/verify_lessons.py`, `web/wasm-demo/scripts/prepare_cms_data.py` (regex-patches audit SQL).
-- `fhir4ds/dqm/artifacts.py` calls `DependencyResolver.resolve_valueset`; `fhir4ds/piqi/terminology.py` builds terminology endpoints.
-- medterm4ds (external repo) backs the in-process terminology adapter and the notes pipeline.
+**Into the package (from the rest of fhir4ds):**
+- `fhir4ds/operations/capabilities/evaluate.py` and `translate.py` call
+  `translate_library_to_sql` / the translator (per the notes' caller tables).
+- The web dev-server and benchmark scripts construct translators directly.
+- DuckDB itself is an optional dependency at the loader boundary
+  (`fhir4ds/cql/loader/fhir_loader.py:13-15` region); the medterm4ds integration is
+  optional and filesystem-manifest based (`fhir4ds/cql/terminology/in_process_adapter.py`
+  `prefer_terminology_layout`).
 
-Outward (what this package uses, per the notes' Dependencies sections):
-- `duckdb` (connection, UDF registration, macros), stdlib (`http.server` in the facade, `urllib` in `transport.py`, `xml.etree` in `feed.py`), `httpx` (`fhir4ds/cql/terminology/http_adapter.py`), `pint` (quantity units in `fhir4ds/cql/duckdb/udf/quantity.py`), orjson/json for resource parsing, `rx`/regex machinery in the UDF string layer.
-- The optional bundled C++ extension (`extensions/cql`) that Python UDFs must mirror (see Invariants).
-- medterm4ds is imported lazily by `fhir4ds/cql/loader/notes_pipeline.py` and must NOT be imported by `prefer_terminology_layout` (`fhir4ds/cql/terminology/in_process_adapter.py:73-76`).
+**Out of the package:**
+- stdlib only for the artifact subsystem and several loaders (deliberate purity
+  invariant, `fhir4ds/cql/artifacts/closure.py:8-13`);
+- `duckdb` (execution), `pint` (quantities), `httpx` (terminology HTTP adapters);
+- packaged data files under `fhir4ds/cql/resources/` read at import time by
+  `component_codes.py`, `retrieve_config.py`, `column_generation.py`,
+  `datatype_cardinality.py`, and lazily by `fhir4ds/cql/artifacts/resources.py`;
+- the C++ DuckDB extension bundled under `fhir4ds/cql/duckdb/extensions/` (unsigned,
+  requires `allow_unsigned_extensions`, see `fhir4ds/cql/fhir_server/expression_service.py:47-54`
+  region).
 
 ## Resources
 
-- `fhir4ds/cql/resources/` — packaged read-only data resolved by `get_resource_path` (`fhir4ds/cql/paths.py:10`); it must stay inside the installed wheel. Contents: `fhir4ds/cql/resources/fhir/r4` (16 StructureDefinitions + 4 config JSON), `fhir4ds/cql/resources/schema/` (5 versioned model dirs incl. `fhir4ds/cql/resources/schema/fhir-r4-4.0.1`), `fhir4ds/cql/resources/terminology/` (7 config JSON), `fhir4ds/cql/resources/profiles/` (4 JSON), `fhir4ds/cql/resources/cql/` (standard libraries: FHIRHelpers, QICoreCommon, Status, …), `fhir4ds/cql/resources/artifact/` (`gated_terminology_patterns.json`).
-- DuckDB tables created at runtime: `terminology_closure` (`fhir4ds/cql/terminology/closure.py:79-81`), `valueset_codes` (`fhir4ds/cql/duckdb/macros/valueset.py`), the AutoCoder cache table (`AutoCoder.CACHE_TABLE`).
-- Artifact store layout: `<root>/blobs/<sha256>/` plus `<root>/index.json` (`fhir4ds/cql/artifacts/store.py`).
+- `fhir4ds/cql/resources/` — FHIR R4 StructureDefinitions, US Core/QI-Core profiles,
+  FHIRCommon CQL libraries, terminology prefix/component-code JSON config, artifact
+  data. Loaded once per process by import-time caches.
+- `fhir4ds/cql/resources/schema/us-core-6.1.0` and the unversioned `.cql` twins are not
+  always byte-identical to their versioned counterparts (notes,
+  `fhir4ds/cql/resources` unit).
+- The `terminology_closure` and `valueset_codes` DuckDB tables are populated by
+  `fhir4ds/cql/terminology/closure.py` and `FHIRDataLoader.load_valuesets`
+  (`fhir4ds/cql/loader/fhir_loader.py:1095-1098` region) and read live by UDFs.
+- The AutoCoder result cache table (`fhir4ds/cql/loader/auto_coder.py`, `AutoCoder.CACHE_TABLE`)
+  stores full pre-filter results so threshold changes don't invalidate entries.
 
 ## Invariants and traps
 
-- `fhir4ds/cql/translator/__init__.py:262-265` — legacy classes are deliberately excluded from `__all__`; a star-import must neither load legacy modules nor warn.
-- `fhir4ds/cql/translator/cql_version.py:60-67` — `DEFAULT_CQL_VERSION` is `2.0` by policy (conformance fixtures are gated on 2.0 successor/predecessor semantics); changing it shifts the conformance baseline.
-- `fhir4ds/cql/parser/lexer.py:727-734` — there is deliberately NO `properly contains` keyword entry (FHIR-43): pre-tokenizing it once let a non-existent operator reach DuckDB as raw SQL. Do not re-add it.
-- `fhir4ds/cql/translator/cte_manager.py:1528-1534` — already-aliased columns must be unwrapped, not re-aliased, when renaming to `value`; re-aliasing emits `x AS "C" AS "value"` (FHIR4-62, DuckDB parser error).
-- `fhir4ds/cql/translator/cte_manager.py:49-63` — audit macros use TEXTUAL substitution, so nested audit chains must stay flattened (`_flatten_audit_tree`); a 7-level chain expanded each leaf 4096× and hung the planner.
-- `fhir4ds/cql/translator/expressions/_query.py:3566-3589` — let-CTE names must include an occurrence counter; without it a fluent function inlined twice overwrote the first CTE body and silently dropped rows (CMS156).
-- `fhir4ds/cql/translator/expressions/_query.py:120-133` — retrieve CTE names are a data channel (`"<ResourceType>: <terminology>"`); changing the naming convention breaks resource-type recovery.
-- `fhir4ds/cql/translator/expressions/_lists.py:2060-2072` — `Last` must mirror every sort key (direction AND null ordering); DuckDB's `default_null_order` makes `ORDER BY X DESC` alone misread the CQL tail for nullable keys.
-- `fhir4ds/cql/translator/ast_helpers.py:70-77` — alias collection must walk every child node generically; a static attribute list previously emptied Hospice/PalliativeCare defines (CMS347, CMS136).
-- `fhir4ds/cql/translator/function_inliner.py:68` vs `fhir4ds/cql/errors.py:67` — two DIFFERENT `TranslationError` classes exist; catching one does not catch the other.
-- `fhir4ds/cql/duckdb/udf/datetime.py:1616-1617` — the above-seconds truncation in `dateAddQuantity` keys off the quantity unit and must stay before any Time/Date branching; the C++ mirror must stay in lockstep.
-- `fhir4ds/cql/duckdb/udf/valueset.py:184`, `fhir4ds/cql/duckdb/udf/valueset.py:396`, `fhir4ds/cql/duckdb/udf/valueset.py:434` — the Python code-extraction helpers have direct C++ mirrors in `extensions/cql/src/cql/valueset.cpp`; diverging one side silently breaks cross-engine parity.
-- `fhir4ds/cql/duckdb/macros/list.py:9-10` — macro names colliding with DuckDB built-ins must be referenced via the `system.` prefix inside macro bodies, or the macro shadows itself and recurses infinitely.
-- `fhir4ds/cql/translator/argument_types.py:70-75` — if `path2Type.json` fails to load, `_PATH2TYPE` silently becomes empty (WARNING only) and all FHIR navigation stays untyped for overload resolution.
-- `fhir4ds/cql/loader/auto_coder.py:430` — INV-9: `augment_resource` must never raise; the blanket `except Exception` is load-bearing for the load pipeline.
-- `fhir4ds/cql/artifacts/feed.py:73-78` — the feed size cap is checked BEFORE any XML work, and DOCTYPE/ENTITY declarations are rejected on raw bytes because `xml.etree` expands internal entities.
-- `fhir4ds/cql/artifacts/registry.py:10-12` — per-version registry metadata omits dependencies, so closure resolution requires the tarball; a lock is load-bearing, not decorative.
+- The valueset string on a retrieve CTE is a multi-purpose carrier: a leading `~`
+  marks the equivalence CTE vs the exact-match CTE for the same terminology; the
+  promotion pre-scan in the translator must encode multi-filter retrieves onto that key
+  exactly like retrieve translation, or promotion silently falls back
+  (`fhir4ds/cql/translator/translator.py:3583-3604`,
+  `fhir4ds/cql/translator/expressions/_query.py:525-527` region).
+- `exists` on a stored-list define must test the list CONTENT
+  (`COALESCE(list_count(...),0) > 0`), never row presence — a stored-list define is one row
+  per patient even when the list is empty (FHIR4-75,
+  `fhir4ds/cql/translator/expressions/_lists.py:4091-4095` region).
+- DuckDB is 1-based, CQL 0-based: every list index emitted in `_lists.py` shifts by one
+  (`fhir4ds/cql/translator/expressions/_lists.py` indexer lowerings).
+- CQL list equivalence is order-sensitive by doctrine; `CQLListEquivalentEq` joins on
+  `generate_subscripts` position (`fhir4ds/cql/duckdb/macros/list.py:560-570`).
+- De-duplication of aggregate results goes on the LIST, never on the query's inner
+  select (`fhir4ds/cql/translator/expressions/_functions.py:4501-5000` notes).
+- The element-list union path deliberately excludes retrieve operands and resource
+  defines; relaxing `_is_element_list_union_operand` re-shapes resource unions and
+  regressed DQM CMS130/133 (`fhir4ds/cql/translator/translator.py:2501-3000` notes).
+- `_FUNCTION_CTE_PROMOTION_DENYLIST` must keep `lastEstimatedGestationalAge` OUT:
+  re-adding it re-expanded `lastTimeOfDelivery` at every use and cost CMS0334 ~624 s of 640 s
+  (`fhir4ds/cql/translator/translator.py:3720-3734`).
+- `First(from Q sort by ...)` arrives as the parser's transparent wrapper; failing to unwrap
+  drops the sort silently and orders by resource id (FHIR4-115,
+  `fhir4ds/cql/translator/expressions/_lists.py` first/last window notes).
+- CQL temporals travel as VARCHAR ISO-8601 strings; the SQL `DATE` "cast" is really
+  `LEFT(CAST(x AS VARCHAR), 10)` (`fhir4ds/cql/translator/types.py:1092-1098`), and
+  `_ensure_date_cast` silently converts requested DATE targets to VARCHAR
+  (`fhir4ds/cql/translator/expressions/_temporal_utils.py:347-368`).- OPEN vs CLOSED null interval bounds are semantically different (UNKNOWN vs
+  point-type extremum); collapsing the distinction breaks FHIR4-42
+  (`fhir4ds/cql/duckdb/udf/interval.py:2105-2119` region). `_parse_interval` normalizes
+  OPEN discrete bounds to CLOSED, so post-parse `low_closed` lies
+  (`fhir4ds/cql/duckdb/udf/interval.py:553-667`).
+- `Coalesce` scalar arity is capped at 5 and checked on the AUTHORED CQL argument
+  count before list expansion — a contract shared between the translator and the UDF
+  (FHIR4-44, `fhir4ds/cql/translator/expressions/_functions.py:5001-5500` notes and
+  `fhir4ds/cql/duckdb/udf/logical.py`).
+- Macro names colliding with DuckDB built-ins must be called via the `system.` prefix
+  inside macro bodies, or the macro recurses infinitely
+  (`fhir4ds/cql/duckdb/macros/datetime.py`, `fhir4ds/cql/duckdb/macros/math.py`).
+- Import-time config caches (`component_codes.py:14`, `retrieve_config.py:54-55`,
+  `column_generation.py:77`, `_PATH2TYPE` in `argument_types.py`) never invalidate:
+  editing the JSON after import is invisible to a running process.
+- `Loader` layer contract: `augment_resources` and `extract_conditions_batch` must
+  NEVER raise (INV-9 / INV-3); the blanket `except Exception` at
+  `fhir4ds/cql/loader/auto_coder.py:430` is load-bearing.
+- Legacy modules (`fhir4ds/cql/translator/operators.py`, `functions.py`, `queries.py`,
+  `library_resolver.py`, `fhir4ds/cql/translator/patterns`) are deprecated (AMUX-123) and excluded from
+  `__all__`; several notes found no non-test callers — do not route new behavior
+  through them, and note that `_AUDIT_MACRO_NAMES`/`_ensure_audit_struct` drift between
+  `operators.py` and `fhir4ds/cql/translator/expressions/_operators.py`.
+- `fhir4ds/cql/library/resolver.py` exports a name it never defines: importing
+  `LibraryResolver` from it raises ImportError today (stub, notes for that file).
+- The deprecated lazy re-export machinery warns only on first access per process
+  (`fhir4ds/cql/translator/__init__.py:277-292`).
 
 ## Open questions
 
-- The `fhir4ds/cql/translator/patterns/` classes (`AggregationTranslator`, `TemporalTranslator`, `JoinTranslator`, `RetrieveTranslator`, `IntervalTranslator`, `QuantityTranslator`) had no non-test callers found in the notes; whether they are a retained public pattern API or dead code is unresolved (raised across `fhir4ds/cql/translator/patterns/aggregation.py`, `temporal.py`, `joins.py` notes).
-- Removal plan and current importability of the LEGACY translator modules behind `_DEPRECATED_LEGACY` (`operators.py`, `functions.py`, `queries.py`, `library_resolver` legacy names) — removal tracked as AMUX-123, modules not inspected (`fhir4ds/cql/translator/__init__.py` notes).
-- `fhir4ds/cql/evaluator/context.py` is skeletal: both `PatientContext.evaluate_expression` and `PopulationContext.evaluate_expression` raise `NotImplementedError` and no code constructs these classes; the intended consumer does not yet exist.
-- `fhir4ds/cql/library/resolver.py` is an unimplemented placeholder (declares `LibraryResolver`, body is a comment).
-- Which of the unversioned vs versioned `.cql` copies under `fhir4ds/cql/resources/cql/` `FluentFunctionLoader` prefers, and whether the unversioned copies differ semantically from their versioned twins (per the packaged-resources notes file).
-- Whether `audit_or` vs `audit_or_all` selection (audit strategy) is configured purely through the translator (`fhir4ds/cql/duckdb/macros/audit.py` notes could not see the configuration site).
-- Whether `fhir4ds/cql/translator/types.py`' promotion-rewrite debug globals (`_PJ_DEBUG` etc.) and `SQLFragment.to_sql` single-call assumption interact safely with union-rendered bodies (`fhir4ds/cql/translator/types.py` notes).
-- Several symbols had "no non-test caller found" in the notes (e.g. `fhir4ds/cql/translator/inference.py` `_infer_cardinality`, `fhir4ds/cql/translator/overload.py` `choose_overload`, `fhir4ds/cql/translator/query_builder.py` `CTEReference` fields); whether they are dead, test-only, or reached dynamically was not established.
-- No notes file in this set was flagged as a BLOCKED unit by the parent; if any unit was skipped upstream, it was not documented here.
-
+- `fhir4ds/cql/__init__.py` (the package root facade) has no notes file in this
+  documentation run — it was not documented; only the translator facade
+  (`fhir4ds/cql/translator/__init__.py`) was.
+- Several files the notes reference had no dedicated notes either:
+  `fhir4ds/cql/dependency/types.py` (mentioned via a name-collision comment at line 81
+  of the translator facade notes),
+  `fhir4ds/cql/duckdb/macros/clinical.py`, `fhir4ds/cql/duckdb/macros/logical.py`,
+  `fhir4ds/cql/duckdb/macros/string.py`, and `fhir4ds/cql/duckdb/udf/aggregate.py`.
+  These were not documented.
+- The notes repeatedly mark translator helpers with "no non-test caller found"
+  (`_replace_retrieves_with_cte_refs`, `_try_method_invocation_list_source`,
+  `_promotions_rewrite_select`, `JoinTranslator`, the whole
+  `fhir4ds/cql/translator/patterns` package). The
+  notes cannot settle whether these are dead, `getattr`-dispatched, or exported public
+  API for external consumers.
+- Which module ultimately flips `closure_table_loaded` in production was not
+  established by the `fhir4ds/cql/terminology/closure.py` notes.
+- Whether the intended `LibraryResolver` in `fhir4ds/cql/library/resolver.py` was meant
+  to supersede `fhir4ds/operations/library_sources.py` or the deprecated
+  `fhir4ds/cql/translator/library_resolver.py` is unanswered by the notes.
+- The lifetime/clearing policy of `_FHIRPATH_OPT_MEMO` in
+  `fhir4ds/cql/translator/retrieve_optimizer.py` (who clears it between translations)
+  is not established.
+- Whether the second `import duckdb` under `TYPE_CHECKING` in
+  `fhir4ds/cql/duckdb/macros/math.py` has a purpose could not be established.
+- The notes disagree on nothing major, but several units end mid-method (chunked reads); e.g. the population-SQL assembly
+  method in `fhir4ds/cql/translator/translator.py` (lines 1001-1500 unit) has no confirmed
+  entry-point name — treat method-boundary claims in the notes as provisional.
