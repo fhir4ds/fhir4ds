@@ -6913,6 +6913,20 @@ class FunctionsMixin:
                 right=SQLQualifiedIdentifier(parts=[outer_alias, "patient_id"]),
             )
 
+        meta = self.context.get_definition_meta(cte_name)
+        if (meta and meta.is_scalar_boolean) or (
+            meta is None and self._is_forward_ref_value_boolean(cte_name)
+        ):
+            correlation_where = SQLBinaryOp(
+                operator="AND",
+                left=correlation_where,
+                right=SQLBinaryOp(
+                    operator="IS NOT",
+                    left=SQLQualifiedIdentifier(parts=["sub", "value"]),
+                    right=SQLNull(),
+                ),
+            )
+
         # Use SQLAlias for the FROM clause to enable correlation detection
         # Note: No LIMIT 1 - EXISTS stops at first match anyway
         exists_select = SQLSelect(

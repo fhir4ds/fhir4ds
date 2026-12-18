@@ -91,6 +91,7 @@ from ..translator.types import (
     SQLJoin,
     SQLSelect,
     SQLSubquery,
+    SQLStructFieldAccess,
     SQLUnion,
     SQLWindowFunction,
     deduplicate_retrieve_ctes,
@@ -656,7 +657,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if self._context.audit_mode and self._context.audit_expressions and not isinstance(ast, SQLAuditStruct):
                 meta = self._context.definition_meta.get(name)
                 is_scalar = meta is None or meta.is_scalar if meta else True
-                if meta is not None and meta.cql_type == "Boolean" and not meta.is_row_presence_boolean:
+                if meta is not None and meta.cql_type == "Boolean" and not meta.is_predicate_boolean:
                     # FHIR4-104: a value-bearing Boolean define's `value` column is
                     # a plain TRUE/FALSE/NULL, never an audit struct.
                     is_scalar = False
@@ -1970,34 +1971,28 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if shape == RowShape.PATIENT_SCALAR:
                 # Scalar defines: use LEFT JOIN
                 join_def_names.add(def_name)
-                if meta is not None and meta.cql_type == "Boolean" and not meta.has_resource:  # FHIR4-143 EXPERIMENT
-                    if self._context.audit_mode and self._context.audit_expressions:
+                if meta is not None and meta.is_scalar_boolean:
+                    if self._context.audit_mode and self._context.audit_expressions and meta.is_predicate_boolean:
                         # Full audit mode: the CTE carries _audit_result (a struct with
                         # {result: bool, evidence: [...]}) built by cte_manager.py.
-                        expr = SQLFunctionCall(
-                            name="COALESCE",
-                            args=[
-                                SQLQualifiedIdentifier(parts=[quoted, "_audit_result"]),
-                                SQLAuditStruct(
-                                    result_expr=SQLLiteral(value=False),
-                                    evidence_expr=SQLArray(),
-                                ),
-                            ],
+                        audit_result = SQLQualifiedIdentifier(parts=[quoted, "_audit_result"])
+                        expr = SQLAuditStruct(
+                            result_expr=SQLFunctionCall(name="COALESCE", args=[
+                                SQLStructFieldAccess(expr=audit_result, field_name="result"),
+                                SQLLiteral(value=False),
+                            ]),
+                            evidence_expr=SQLFunctionCall(name="COALESCE", args=[
+                                SQLStructFieldAccess(expr=audit_result, field_name="evidence"),
+                                SQLArray(),
+                            ]),
                         )
-                    elif self._context.audit_mode:
+                    elif self._context.audit_mode and meta.is_predicate_boolean:
                         # Population-only audit: no expression wrapping, but still
-                        # build a result+evidence struct from row presence + retrieve CTEs.
-                        bool_result = SQLCase(
-                            when_clauses=[(
-                                SQLBinaryOp(
-                                    operator="IS NOT",
-                                    left=SQLQualifiedIdentifier(parts=[quoted, "patient_id"]),
-                                    right=SQLNull(),
-                                ),
-                                SQLLiteral(value=True),
-                            )],
-                            else_clause=SQLLiteral(value=False),
-                        )
+                        # build a result+evidence struct from the value and retrieve CTEs.
+                        bool_result = SQLFunctionCall(name="COALESCE", args=[
+                            SQLQualifiedIdentifier(parts=[quoted, meta.value_column or "value"]),
+                            SQLLiteral(value=False),
+                        ])
                         # Collect evidence from resource CTEs referenced by this definition
                         evidence_parts = self._collect_population_evidence(def_name)
                         if evidence_parts:
@@ -2012,11 +2007,11 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                                 evidence_expr=SQLArray(),
                             )
                     else:
-                        # Normal mode: emit TRUE/FALSE based on row presence
+                        # Interpret NULL as FALSE at population membership (CQM IG 3.10).
                         expr = SQLFunctionCall(name="COALESCE", args=[
                             SQLQualifiedIdentifier(parts=[quoted, meta.value_column or "value"]),
                             SQLLiteral(value=False),
-                        ])  # FHIR4-143 EXPERIMENT: null -> false at the membership boundary
+                        ])
                 else:
                     # Non-boolean scalar: return .value_column (NULL if no row)
                     col_name = meta.value_column if meta and meta.value_column else "value"
@@ -2656,14 +2651,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # alias as a rows source and measured a list (`Length(<alias of X[0]>)` = 1
             # while `Length(<inline>)` = 2). Type it here, from the element's own type.
             _single_element_type = self._single_element_cql_type(definition.expression)
-            # FHIR4-104: which VALUE-shaped expressions may carry `cql_type == "Boolean"`
-            # without falling into the row-presence (predicate) CTE encoding.
-            # Row-presence CTEs have no value column and collapse CQL null to FALSE
-            # — right for a measure predicate, wrong for a define that merely
-            # NAMES or SELECTS one Boolean value (a single-element selector, a
-            # single-valued navigation leaf, or an alias of either). This is the
-            # single choke point: it reads the FINAL (shape, cql_type), so it does
-            # not matter which inference route produced the type.
+            # FHIR4-104: distinguish selectors and navigation from predicates.
+            # Both now carry nullable Boolean values (FHIR4-143), but selectors
+            # need value-specific lowering and predicates carry audit evidence.
             from .expressions._utils import (
                 _navigation_source_is_single_element as _is_single_elem_ast,
             )
@@ -2871,6 +2861,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # Only RESOURCE_ROWS shape produces CTEs with resource columns.
             # PATIENT_SCALAR produces CTEs with only patient_id (and optionally value).
             from ..translator.context import RowShape
+            if shape == RowShape.UNKNOWN and cql_type == "Boolean":
+                shape = RowShape.PATIENT_SCALAR
+                _is_value_shaped_define = True
             if shape == RowShape.UNKNOWN:
                 _logger.debug(
                     "Could not determine row shape for definition '%s' — "
@@ -2898,10 +2891,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     value_column = "resource"
                     has_resource = True
 
-            # FHIR4-104: decide the encoding from the FINAL type. Only a
-            # value-shaped Boolean define projects a nullable `value` column.
+            # Keep the selector/navigation lowering flag based on the final type.
+            # Predicate Boolean defines also project a nullable value.
             _definition_projects_value = bool(_is_value_shaped_define and cql_type == "Boolean")
-            _is_boolean_scalar_define = bool(cql_type == "Boolean" and not has_resource and shape == RowShape.PATIENT_SCALAR)  # FHIR4-143 EXPERIMENT
             if (
                 _definition_projects_value
                 and isinstance(result, SQLFunctionCall)

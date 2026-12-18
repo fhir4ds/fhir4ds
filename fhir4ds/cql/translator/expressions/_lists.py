@@ -1843,7 +1843,6 @@ class ListsMixin:
             if (
                 _sb_meta is not None
                 and _sb_meta.cql_type == "Boolean"
-                and not _sb_meta.is_row_presence_boolean
                 and not _sb_meta.has_resource
                 and not getattr(_sb_meta, "stores_list_value", False)
                 and _sb_body is None

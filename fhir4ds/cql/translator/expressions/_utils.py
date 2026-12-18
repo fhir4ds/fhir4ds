@@ -386,7 +386,7 @@ def _is_value_shaped_ref(
     if meta is not None:
         if meta.has_resource or getattr(meta, "stores_list_value", False):
             return False
-        if meta.is_row_presence_boolean or meta.shape not in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN):
+        if meta.shape not in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN):
             return False
         if str(meta.cql_type) in ("", "Any"):
             return False

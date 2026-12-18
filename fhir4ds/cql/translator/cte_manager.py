@@ -760,7 +760,7 @@ class CTEManagerMixin:
         from ..translator.types import (
             SQLSelect, SQLAlias, SQLIdentifier, SQLQualifiedIdentifier,
             SQLBinaryOp, SQLJoin, SQLUnion, SQLIntersect, SQLExcept,
-            SQLStructFieldAccess, SQLSubquery
+            SQLStructFieldAccess, SQLSubquery, SQLCase, SQLAuditStruct, SQLArray
         )
 
         # Generate JOINs for any CTE references tracked during translation
@@ -768,7 +768,7 @@ class CTEManagerMixin:
 
         if meta.shape == RowShape.PATIENT_SCALAR:
             # Scalar values need to be wrapped with patient_id from _patients
-            if meta.is_row_presence_boolean:
+            if meta.is_predicate_boolean:
                 from ..translator.types import SQLFunctionCall, SQLRaw
                 # audit_and/or/not/leaf/or_all are already-complete audit struct trees —
                 # skip the pre-compute CTE and use them directly (they carry their own
@@ -873,25 +873,48 @@ class CTEManagerMixin:
                             precte_query = SQLSelect(
                                 columns=[
                                     SQLQualifiedIdentifier(parts=["_inner", "patient_id"]),
-                                    SQLQualifiedIdentifier(parts=["_inner", "_cmp_result"]),
+                                    SQLAlias(
+                                        expr=SQLCase(
+                                            when_clauses=[(
+                                                SQLStructFieldAccess(
+                                                    expr=SQLQualifiedIdentifier(parts=["_inner", "_cmp_result"]),
+                                                    field_name="result",
+                                                ),
+                                                SQLQualifiedIdentifier(parts=["_inner", "_cmp_result"]),
+                                            )],
+                                            else_clause=SQLAuditStruct(
+                                                result_expr=SQLStructFieldAccess(
+                                                    expr=SQLQualifiedIdentifier(parts=["_inner", "_cmp_result"]),
+                                                    field_name="result",
+                                                ),
+                                                evidence_expr=SQLArray(),
+                                            ),
+                                        ),
+                                        alias="_cmp_result",
+                                    ),
+                                    SQLAlias(
+                                        expr=SQLStructFieldAccess(
+                                            expr=SQLQualifiedIdentifier(parts=["_inner", "_cmp_result"]),
+                                            field_name="result",
+                                        ),
+                                        alias="value",
+                                    ),
                                 ],
                                 from_clause=SQLAlias(
                                     expr=SQLSubquery(query=inner_select),
                                     alias="_inner",
                                 ),
-                                where=SQLStructFieldAccess(
-                                    expr=SQLQualifiedIdentifier(parts=["_inner", "_cmp_result"]),
-                                    field_name="result",
-                                ),
                             )
                         else:
                             precte_query = SQLSelect(
-                                columns=[SQLQualifiedIdentifier(parts=["_pt", "patient_id"])],
+                                columns=[
+                                    SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
+                                    SQLAlias(expr=where_expr, alias="value"),
+                                ],
                                 from_clause=SQLAlias(
                                     expr=SQLIdentifier(name="_patients"),
                                     alias="_pt",
                                 ),
-                                where=where_expr,
                                 joins=list(joins) if joins else None,
                             )
                         precte_query = self._rewrite_cte_references(
@@ -933,9 +956,9 @@ class CTEManagerMixin:
                                 f')'
                             )
                         else:
-                            # Main audit CTE: simple EXISTS lookup on the pre-compute result
+                            # Main audit CTE: read the nullable pre-compute value.
                             lookup = SQLRaw(
-                                f'EXISTS (SELECT 1 FROM "{precte_name}" AS __pre'
+                                f'(SELECT __pre.value FROM "{precte_name}" AS __pre'
                                 f' WHERE __pre.patient_id = _pt.patient_id)'
                             )
                             # S22f-promotion (design seam A): when the
@@ -979,8 +1002,7 @@ class CTEManagerMixin:
                         else:
                             # Compound boolean definitions (is_already_audit=True) that skipped
                             # the pre-compute path still need a pre-compute CTE so that
-                            # downstream non-boolean CTEs referencing them via EXISTS can filter
-                            # to True-only patients (the audit CTE returns ALL patients).
+                            # downstream CTEs can consume the same nullable Boolean value.
                             if hasattr(self, '_pending_precte'):
                                 from ..translator.expressions._query import _demote_audit_struct_to_bool
                                 from ..translator.types import CTEDefinition
@@ -989,12 +1011,14 @@ class CTEManagerMixin:
                                 safe_name = name.replace('"', '').replace(' ', '_').replace('.', '_')[:60]
                                 precte_name = f'__pre_{safe_name}'
                                 precte_select = SQLSelect(
-                                    columns=[SQLQualifiedIdentifier(parts=["_pt", "patient_id"])],
+                                    columns=[
+                                        SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
+                                        SQLAlias(expr=demoted_where, alias="value"),
+                                    ],
                                     from_clause=SQLAlias(
                                         expr=SQLIdentifier(name="_patients"),
                                         alias="_pt",
                                     ),
-                                    where=demoted_where,
                                     joins=list(joins) if joins else None,
                                 )
                                 precte_select = self._rewrite_cte_references(
@@ -1078,6 +1102,7 @@ class CTEManagerMixin:
                         return SQLSelect(
                             columns=[
                                 SQLIdentifier(name="patient_id"),
+                                SQLAlias(expr=SQLRaw("ANY_VALUE(struct_extract(_ev._audit_result, 'result'))"), alias="value"),
                                 SQLAlias(
                                     expr=SQLRaw(
                                         "struct_pack("
@@ -1096,7 +1121,7 @@ class CTEManagerMixin:
                             ),
                             group_by=[SQLIdentifier(name="patient_id")],
                         )
-                    return SQLSelect(
+                    audit_select = SQLSelect(
                         columns=[
                             SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
                             SQLAlias(expr=audit_expr, alias="_audit_result"),
@@ -1107,6 +1132,14 @@ class CTEManagerMixin:
                         ),
                         joins=all_joins if all_joins else None,
                     )
+                    return SQLSelect(
+                        columns=[
+                            SQLQualifiedIdentifier(parts=["_ev", "patient_id"]),
+                            SQLAlias(expr=SQLStructFieldAccess(expr=SQLQualifiedIdentifier(parts=["_ev", "_audit_result"]), field_name="result"), alias="value"),
+                            SQLQualifiedIdentifier(parts=["_ev", "_audit_result"]),
+                        ],
+                        from_clause=SQLAlias(expr=SQLSubquery(query=audit_select), alias="_ev"),
+                    )
 
                 # In POPULATION audit mode, compute source resource CTEs for evidence collection
                 if self._context.audit_mode:
@@ -1114,8 +1147,7 @@ class CTEManagerMixin:
                     if src:
                         meta.source_resource_ctes = sorted(src)
 
-                # Normal mode: Boolean: SELECT p.patient_id FROM _patients AS p WHERE <expr>
-                # Process the WHERE expression to convert subqueries to EXISTS
+                # Correlate predicate subqueries before projecting the Boolean value.
                 where_expr = self._correlate_exists_ast(sql_ast, outer_alias="_pt")
                 # Audit macros and audit_comparison return structs — extract .result for WHERE clause
                 from ..translator.expressions._query import _demote_audit_struct_to_bool
@@ -1150,25 +1182,15 @@ class CTEManagerMixin:
                         for _cte, _flt in _cnt_filters.items():
                             _cur[_cte] = _flt
                         meta.population_evidence_filters = _cur
-                if not meta.projects_value:  # FHIR4-143 EXPERIMENT: predicate -> value
-                    return SQLSelect(
-                        columns=[
-                            SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
-                            SQLAlias(expr=where_expr, alias="value"),
-                        ],
-                        from_clause=SQLAlias(
-                            expr=SQLIdentifier(name="_patients"),
-                            alias="_pt",
-                        ),
-                        joins=joins if joins else None,
-                    )
                 return SQLSelect(
-                    columns=[SQLQualifiedIdentifier(parts=["_pt", "patient_id"])],
+                    columns=[
+                        SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
+                        SQLAlias(expr=where_expr, alias="value"),
+                    ],
                     from_clause=SQLAlias(
                         expr=SQLIdentifier(name="_patients"),
                         alias="_pt",
                     ),
-                    where=where_expr,
                     joins=joins if joins else None,
                 )
             else:
@@ -2153,6 +2175,29 @@ class CTEManagerMixin:
         meta = self._context.definition_meta.get(name)
 
         if meta is not None:
+            # Preserve the identity passthrough for included Boolean defines.
+            # Local aliases in audit mode need their own wrapper to retain
+            # the definition's evidence breadcrumbs.
+            if meta.is_scalar_boolean:
+                from .expressions._utils import resolve_definition_ref_name
+
+                source_ast = self._context._definition_cql_asts.get(name)
+                target_name = resolve_definition_ref_name(source_ast, self._context)
+                target_meta = self._context.get_definition_meta(target_name) if target_name else None
+                if (
+                    target_name in existing_ctes
+                    and target_meta is not None
+                    and target_meta.is_scalar_boolean
+                    and target_meta.is_predicate_boolean == meta.is_predicate_boolean
+                    and (
+                        not self._context.audit_mode
+                        or any(target_name.startswith(f"{alias}.") for alias in self._context.includes)
+                    )
+                ):
+                    return (
+                        SQLSelect(from_clause=SQLIdentifier(name=target_name, quoted=True)),
+                        False,
+                    )
             # Gap 15: Identity definition passthrough
             # If this definition references exactly one other definition CTE
             # with the same shape, emit SELECT * FROM "target_cte" instead of
@@ -2172,7 +2217,7 @@ class CTEManagerMixin:
                     target_meta = self._context.definition_meta.get(target_name)
                     if (
                         target_meta is None
-                        or target_meta.is_row_presence_boolean == meta.is_row_presence_boolean
+                        or target_meta.is_predicate_boolean == meta.is_predicate_boolean
                     ):
                         identity_select = SQLSelect(
                             from_clause=SQLIdentifier(name=target_name, quoted=True),
@@ -2199,7 +2244,7 @@ class CTEManagerMixin:
                     # meta.shape is UNKNOWN (stale from prior translate_library call)
                     shapes_compatible = (
                         target_meta
-                        and target_meta.is_row_presence_boolean == meta.is_row_presence_boolean
+                        and target_meta.is_predicate_boolean == meta.is_predicate_boolean
                         and (
                             target_meta.shape == meta.shape
                             or meta.shape == RowShape.UNKNOWN
@@ -2256,15 +2301,14 @@ class CTEManagerMixin:
             # WHERE/CASE WHEN conditions from global expression translation.
             # Strip them for all shapes EXCEPT PATIENT_SCALAR Boolean (which
             # intentionally carries audit structs as its output column).
-            _is_boolean_scalar = meta.is_row_presence_boolean
+            _is_boolean_scalar = meta.is_predicate_boolean
             if self._context.audit_mode and not _is_boolean_scalar:
                 from ..translator.expressions._query import _deep_demote_audit_in_sql
                 wrapped_ast = _deep_demote_audit_in_sql(
                     wrapped_ast, demote_projections=bool(meta.projects_value)
                 )
-                # Non-boolean CTEs that reference boolean definitions via EXISTS
-                # must point at the pre-compute CTE (only True patients) instead
-                # of the audit CTE (all patients).
+                # Non-audit expressions can read Boolean values from the
+                # value-bearing pre-compute CTE without materializing evidence.
                 precte_map = getattr(self, '_precte_name_map', {})
                 if precte_map:
                     wrapped_ast = self._rewrite_cte_references(wrapped_ast, precte_map)

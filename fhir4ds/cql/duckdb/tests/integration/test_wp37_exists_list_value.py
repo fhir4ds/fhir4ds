@@ -248,7 +248,7 @@ def test_exists_reads_a_list_value_by_its_content(case: str, spelling: str) -> N
         assert "IS NOT NULL" not in define_sql, f"{context}: the list was tested for null"
         if case in _FOLDS_TO_NULL_LIST:
             # Nothing to count: the literal FALSE, with no runtime test.
-            assert "WHERE FALSE )" in define_sql, f"{context}: {define_sql}"
+            assert "FALSE AS value" in define_sql, f"{context}: {define_sql}"
             assert "list_count(" not in define_sql, f"{context}: {define_sql}"
         else:
             assert "list_count(" in define_sql, f"{context}: the list was not counted"
@@ -291,7 +291,7 @@ def test_exists_of_a_source_that_folds_to_null_is_the_literal_false(case: str, s
         answers, define_sql = _run(con, expression)
         context = f"[{label}] {case}: {expression}"
         _assert_patients(answers, (p1, p2), context)
-        assert "WHERE FALSE )" in define_sql, f"{context}: {define_sql}"
+        assert "FALSE AS value" in define_sql, f"{context}: {define_sql}"
         assert "IS NOT" not in define_sql, f"{context}: {define_sql}"
 
 

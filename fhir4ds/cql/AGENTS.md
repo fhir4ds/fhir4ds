@@ -317,6 +317,21 @@
 
 ## Known Fragile Areas
 
+- **Scalar Boolean CTEs retain CQL three-valued logic (FHIR4-143).**
+  Each patient-scalar Boolean definition projects `patient_id, value`.
+  Use the value for references, including forward and included-library
+  aliases, null tests, Coalesce and logical negation. Only population
+  membership interprets NULL as FALSE (HL7 CQM IG 2.0.0, requirement
+  3.10(2.a)). Full audit pre-compute CTEs also carry the nullable value.
+  Comparison evidence and predicate evidence remain available through the
+  audit columns. An alias uses the same evidence as the source. A correlated
+  lookup over a guaranteed unique Boolean patient row needs no LIMIT;
+  preserve scalar null-test semantics when correlating it. A query with
+  multiple result rows uses an existential null-test marker, not a
+  multi-row scalar subquery. Postfix null tests must parenthesize logical
+  operands according to SQL precedence. Keep the membership, expression
+  and audit tests together when modifying these paths.
+
 - **Repeated ordered lookups over an intersection preserve resource rows.**
   Keep the patient and complete resource as the lookup key, the caller's
   original rank ordering, and a left join for an empty scalar lookup.

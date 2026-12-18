@@ -171,7 +171,7 @@ _PRECEDENCE: dict[str, tuple[str, tuple[bool, bool, bool], str]] = {
         "Patient.gender = 'female' and 1 is not String", (True, False, False), " AND NOT ",
     ),
     "X is not T and A": (
-        "1 is not String and Patient.gender = 'female'", (True, False, False), "WHERE NOT ",
+        "1 is not String and Patient.gender = 'female'", (True, False, False), ", NOT ",
     ),
     "the false half decides": (
         "Patient.gender = 'female' and 1 is not Integer", (False, False, False), " AND NOT ",
@@ -315,9 +315,9 @@ def test_is_not_binds_tighter_than_and(case: str) -> None:
         assert raised is None, f"{context}: raised {raised!r}"
         _assert_patients(answers, expected, context)
         assert fragment in sql, f"{context}: SQL is {sql}"
-        # An `and` chain keeps BOTH conjuncts at the top level of the WHERE.
+        # The Boolean CTE projects the complete conjunction as its value.
         if " and " in expression and not expression.startswith("not "):
-            assert " AND " in sql.split("WHERE ", 1)[1], f"{context}: SQL is {sql}"
+            assert " AND " in sql and "AS value" in sql, f"{context}: SQL is {sql}"
 
 
 @pytest.mark.parametrize("case", sorted(_UNCHANGED))

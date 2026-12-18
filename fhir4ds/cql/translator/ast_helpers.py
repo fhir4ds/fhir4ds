@@ -1702,7 +1702,7 @@ class ASTHelpersMixin:
             # Boolean defs that carry audit_and/or trees).  The sub-definition's
             # evidence items already have via chains from their own injection pass,
             # so the parent's via append extends the chain naturally.
-            if meta is not None and meta.is_row_presence_boolean:
+            if meta is not None and meta.is_predicate_boolean:
                 precte_map = getattr(self, '_precte_name_map', {})
                 comparison_prectes = getattr(self, '_comparison_prectes', set())
                 if cte_name in precte_map and precte_map[cte_name] in comparison_prectes:

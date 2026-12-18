@@ -69,11 +69,26 @@ _TO_FUNCTION_TYPES = {
     "toconcept": "Concept",
 }
 
+_BOOLEAN_RESULT_FUNCTIONS = frozenset({
+    "empty", "exists", "istrue", "isfalse", "isnull", "isnotnull",
+    "alltrue", "anytrue", "allfalse", "anyfalse",
+    "startswith", "endswith", "matches", "contains",
+    "canconvertquantity", "convertstoboolean", "convertstodate",
+    "convertstodatetime", "convertstodecimal", "convertstointeger",
+    "convertstolong", "convertstoquantity", "convertstoratio",
+    "convertstostring", "convertstotime",
+})
+
+_BOOLEAN_UNARY_OPERATORS = frozenset({
+    "not", "is null", "is not null", "is true", "is false",
+    "is not true", "is not false", "is empty", "is not empty",
+})
+
 _COMPARISON_OPERATORS = frozenset({
     '=', '!=', '<>', '<', '>', '<=', '>=',
     'and', 'or', 'xor', 'implies',
     'on or before', 'on or after', 'before', 'after',
-    'starts', 'ends', 'during', 'overlaps', 'in',
+    'starts', 'ends', 'during', 'overlaps', 'overlaps before', 'overlaps after', 'in',
     '~', '!~', 'equivalent', 'not equivalent',
     'same or before', 'same or after',
     'includes', 'included in',
@@ -393,8 +408,7 @@ class TypeMapBuilder:
 
     def _unary_type(self, node: Any) -> CQLTypeRef:
         op = str(getattr(node, "operator", "") or "").lower()
-        if op in ("not", "is null", "is not null", "is true", "is false",
-                  "is not true", "is not false"):
+        if op in _BOOLEAN_UNARY_OPERATORS:
             return _shared_simple("Boolean")
         if op == "singleton from":
             return self._unwrap_list(self.type_of(node.operand))
@@ -465,7 +479,7 @@ class TypeMapBuilder:
 
         if func_name in ("count", "indexof"):
             return _shared_simple("Integer")
-        if func_name == "empty":
+        if func_name in _BOOLEAN_RESULT_FUNCTIONS:
             return _shared_simple("Boolean")
 
         if func_name in _TO_FUNCTION_TYPES:
@@ -1335,6 +1349,8 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
     # Function calls
     if isinstance(ast_node, FunctionRef):
         func_name = ast_node.name.lower() if hasattr(ast_node, 'name') else ''
+        if func_name in _BOOLEAN_RESULT_FUNCTIONS:
+            return "Boolean"
         if func_name == 'count':
             return "Integer"
         elif func_name == 'indexof':
@@ -1479,7 +1495,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
         if op in ('=', '!=', '<>', '<', '>', '<=', '>=',
                   'and', 'or', 'xor', 'implies',
                   'on or before', 'on or after', 'before', 'after',
-                  'starts', 'ends', 'during', 'overlaps', 'in',
+                  'starts', 'ends', 'during', 'overlaps', 'overlaps before', 'overlaps after', 'in',
                   '~', '!~', 'equivalent', 'not equivalent',
                   'same or before', 'same or after',
                   'includes', 'included in',
@@ -1566,7 +1582,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
     # Unary NOT returns Boolean; "singleton from" extracts element type
     if isinstance(ast_node, UnaryExpression):
         op = getattr(ast_node, 'operator', '').lower()
-        if op in ('not', 'is null', 'is not null', 'is empty', 'is not empty'):
+        if op in _BOOLEAN_UNARY_OPERATORS:
             return "Boolean"
         if op in ('+', '-', 'predecessor of', 'successor of'):
             return infer_cql_type_compat(context, ast_node.operand)

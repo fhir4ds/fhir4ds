@@ -699,9 +699,13 @@ class SQLUnaryOp(SQLExpression):
             self.precedence = PRECEDENCE["UNARY_MINUS"]
         elif op_upper == "+":
             self.precedence = PRECEDENCE["UNARY_PLUS"]
+        elif op_upper in ("IS NULL", "IS NOT NULL"):
+            self.precedence = PRECEDENCE["IS"]
 
     def to_sql(self, parent_precedence: int = 0) -> str:
-        operand_sql = self.operand.to_sql(self.precedence)
+        # Postfix null tests bind more tightly than logical operators.
+        # Parenthesize comparison operands as well to preserve CQL grouping.
+        operand_sql = self.operand.to_sql(self.precedence + (0 if self.prefix else 1))
 
         if self.prefix:
             result = f"{self.operator} {operand_sql}"
