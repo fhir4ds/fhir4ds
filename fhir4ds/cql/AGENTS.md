@@ -317,21 +317,9 @@
 
 ## Known Fragile Areas
 
-- **Scalar Boolean CTEs retain CQL three-valued logic (FHIR4-143).**
-  Each patient-scalar Boolean definition projects `patient_id, value`.
-  Use the value for references, including forward and included-library
-  aliases, null tests, Coalesce and logical negation. Only population
-  membership interprets NULL as FALSE (HL7 CQM IG 2.0.0, requirement
-  3.10(2.a)). Full audit pre-compute CTEs also carry the nullable value.
-  Comparison evidence and predicate evidence remain available through the
-  audit columns. Included-definition aliases retain source evidence, while
-  local audit aliases retain their own breadcrumbs. A correlated
-  lookup over a guaranteed unique Boolean patient row needs no LIMIT;
-  preserve scalar null-test semantics when correlating it. A query with
-  multiple result rows uses an existential null-test marker, not a
-  multi-row scalar subquery. Postfix null tests must parenthesize logical
-  operands according to SQL precedence. Keep the membership, expression
-  and audit tests together when modifying these paths.
+- **Scalar Boolean CTEs retain CQL three-valued logic.** Read their nullable `value` column.
+  Apply null-to-false at population membership. Preserve audit evidence and patient correlation.
+  See [FHIR4-143 invariants](../../docs/reference/invariants-fhir4ds__cql.md#FHIR4-143).
 
 - **Repeated ordered lookups over an intersection preserve resource rows.**
   Keep the patient and complete resource as the lookup key, the caller's
@@ -1338,7 +1326,7 @@
   the body type too. A no-start fold that answers null is CORRECT when the body does not
   normalise the null: it equals the same fold with `starting (null as T)`. Do not "fix"
   that to zero-init, and do not pin the population-surface reading of it (a null
-  accumulator reads FALSE at a Boolean define, by the standing null→FALSE encoding).
+  accumulator reads FALSE at Boolean population membership, by the standing null→FALSE rule).
   Tests: `duckdb/tests/integration/test_fhir4_84_no_start_fold.py` (every case asserts
   the VALUE and the with-start control).
 - **A retrieve that appears only inside a fold gets its CTE (FHIR4-82, 2026-11-27)**:
@@ -7253,9 +7241,9 @@ engine modes (content + dedup conformant) — observation, not a bug.
   `cqlUncertainCompare` — `age in Interval[a,b]` must lower to the
   uncertain-compare conjunction in `_operators.py` (interval-`in` branch),
   NOT raw SQL BETWEEN (VARCHAR vs INTEGER_LITERAL BinderException; broke 11
-  DQM measures when missed). Population-mode boolean defines are
-  filter-based, so uncertain (NULL) comparisons surface as False at the
-  define boundary — expected representational convention.
+  DQM measures when missed). Uncertain (NULL) Boolean comparisons stay nullable in their
+  definition CTE and surface as false at population membership. See
+  [FHIR4-143 invariants](../../docs/reference/invariants-fhir4ds__cql.md#FHIR4-143).
 - After ANY cql_extension.cpp / age.cpp edit, rebuild
   (`cmake --build extensions/cql/build/release`) and deploy the binary to
   the repo bundle AND site-packages, and clear `~/.duckdb/extensions` —
