@@ -714,11 +714,20 @@ define function "CanConvertQuantity"(X String): X
 define function "IsNull"(X Integer, Y Integer): X + Y
 define function "IsTrue"(X Integer, Y Integer): X * Y
 define function "ConvertsToRatio"(X Integer, Y Integer): X - Y
+define function "ConvertsToString"(X Integer): X + 1
+define function "ConvertsToString"(X List<Integer>): 4
+define function "AllTrue"(X Observation): 7
+define function FirstObservation(): First([Observation])
 define NumericResult: "CanConvertQuantity"(5)
 define TextResult: "CanConvertQuantity"('abc')
 define SumResult: "IsNull"(5, 6)
 define ProductResult: "IsTrue"(5, 6)
 define DifferenceResult: "ConvertsToRatio"(5, 6)
+define StringConversionResult: "ConvertsToString"(5)
+define UnsupportedConversionResult: "ConvertsToString"({5})
+define AggregateResult: "AllTrue"(First([Observation]))
+define ExpandedAggregateResult: "AllTrue"(FirstObservation())
+define BuiltinAggregate: AllTrue({true, false})
 define BuiltinResult: ConvertsToInteger('5')
 """
     expected = {
@@ -727,6 +736,11 @@ define BuiltinResult: ConvertsToInteger('5')
         "SumResult": (11, "Integer"),
         "ProductResult": (30, "Integer"),
         "DifferenceResult": (-1, "Integer"),
+        "StringConversionResult": (6, "Integer"),
+        "UnsupportedConversionResult": (False, "Boolean"),
+        "AggregateResult": (7, "Integer"),
+        "ExpandedAggregateResult": (7, "Integer"),
+        "BuiltinAggregate": (False, "Boolean"),
         "BuiltinResult": (True, "Boolean"),
     }
     translator, _, rows = _run(cql, list(expected))

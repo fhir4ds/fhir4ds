@@ -83,21 +83,17 @@ _BOOLEAN_RESULT_FUNCTIONS = frozenset({
 def _declared_boolean_name_function(context: Any, node: Any) -> Any:
     """Resolve declarations that can override a Boolean-named builtin.
 
-    The expression translator handles registry strategies before the function
-    inliner. The other names reach the inliner before the builtin fallback.
-    Match its overload selection so the inferred result describes the body
-    that is actually lowered.
+    Match the expression translator's registry and pre-translation dispatch,
+    choosing the same body as the inliner when those strategies defer.
     """
-    name = node.name
+    name = str(getattr(node, "name", "") or "")
     lower = name.lower()
     if lower not in _BOOLEAN_RESULT_FUNCTIONS:
         return None
+    arguments = node.arguments or []
     if lower in {"exists", "startswith", "endswith", "contains"}:
         return None
-    arguments = node.arguments or []
-    if lower in {"empty", "convertstostring"} and len(arguments) == 1:
-        return None
-    if lower in {"alltrue", "anytrue", "allfalse", "anyfalse"} and arguments:
+    if lower == "empty" and len(arguments) == 1:
         return None
 
     getter = getattr(context, "get_function", None)
@@ -106,13 +102,42 @@ def _declared_boolean_name_function(context: Any, node: Any) -> Any:
         from .overload_call import choose_call_overload
 
         resolved = choose_call_overload(context, name, arguments)
-        return resolved.function if resolved is not None else function
-    # The inliner also supports unqualified calls to included functions.
-    for library in (getattr(context, "includes", None) or {}).values():
-        function = library.functions.get(name)
-        if function is not None:
-            return function
-    return None
+        if resolved is not None:
+            function = resolved.function
+    else:
+        # The inliner also supports unqualified calls to included functions.
+        for library in (getattr(context, "includes", None) or {}).values():
+            function = library.functions.get(name)
+            if function is not None:
+                break
+    if function is None or getattr(function, "expression", None) is None:
+        return None
+
+    # Conditional early strategies can fall through to the declared body.
+    # Reuse their AST predicates only on calls with a competing declaration.
+    if lower == "convertstostring" and len(arguments) == 1:
+        from .expressions import ExpressionTranslator
+        from .expressions._operators import _static_type_supports_string_conversion
+
+        translator = ExpressionTranslator(context)
+        argument = translator._as_scalar_navigation(arguments[0]) or arguments[0]
+        argument = translator._list_cast_source(argument) or argument
+        source_type = translator._static_structural_type_name(argument)
+        if not _static_type_supports_string_conversion(source_type):
+            return None
+    if lower in {"alltrue", "anytrue", "allfalse", "anyfalse"} and arguments:
+        from .expressions import ExpressionTranslator
+        from .expressions._functions import _selects_from_bare_retrieve
+
+        translator = ExpressionTranslator(context)
+        argument = translator._as_scalar_navigation(arguments[0]) or arguments[0]
+        argument = translator._list_cast_source(argument) or argument
+        argument = translator._parameter_list_reference_ast(argument) or argument
+        expanded, _ = translator._expand_user_function_ast(argument)
+        if not _selects_from_bare_retrieve(expanded if expanded is not None else argument):
+            return None
+    return function
+
 
 _BOOLEAN_UNARY_OPERATORS = frozenset({
     "not", "is null", "is not null", "is true", "is false",
