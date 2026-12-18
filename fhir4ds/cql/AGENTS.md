@@ -10849,3 +10849,11 @@ query scope. Keep this cache local to one CTE and record absence during the
 same walk that visits nested SELECTs. Use the established alias visibility
 and visit order for every subtree that can contain a scope. The later
 scope-repair pass can modify the tree, so start fresh for the next CTE.
+
+## IndexOf over a query is per-patient and order-unsafe to assert (AMUX-282b)
+
+`IndexOf` is in the retrieve-shaped list-operator family (`_translate_function_ref`):
+an authored inline query as its first argument is materialized as the CORRELATED
+per-patient element list, never the corpus-wide one. IndexOf is order-dependent and an
+unsorted retrieve has no defined element order — tests assert only order-independent
+needles (an absent element, or a patient whose list is a singleton).
