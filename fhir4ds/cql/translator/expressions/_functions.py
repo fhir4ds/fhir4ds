@@ -2831,7 +2831,7 @@ class FunctionsMixin:
         if name.lower() in {"istrue", "isfalse"} and len(arg_nodes) == 1:
             args = [self._translate_boolean_test_operand(arg_nodes[0])]
         elif (
-            bare_lower in {"tail", "skip", "take", "head", "length", "singletonfrom"}
+            bare_lower in {"tail", "skip", "take", "head", "length", "singletonfrom", "indexof"}
             and arg_nodes
             and (
                 self._is_list_typed_ast(arg_nodes[0])
