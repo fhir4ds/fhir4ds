@@ -18,7 +18,9 @@ def test_skips_when_the_engine_cannot_be_built(monkeypatch):
 
     class _NoDatabase:
         def __init__(self, *args, **kwargs):
-            raise RuntimeError("medterm4ds terminology database unavailable: UMLS API key required")
+            raise adapter.TerminologyDatabaseUnavailable(
+                "medterm4ds terminology database unavailable: UMLS API key required"
+            )
 
     monkeypatch.setattr(adapter, "InProcessTerminologyEndpoint", _NoDatabase)
     with pytest.raises(pytest.skip.Exception, match="cannot be built here.*UMLS API key required"):
@@ -50,7 +52,7 @@ def test_the_decorator_skips_the_whole_test_before_it_runs(monkeypatch):
 
     class _NoDatabase:
         def __init__(self, *args, **kwargs):
-            raise RuntimeError("database unavailable")
+            raise adapter.TerminologyDatabaseUnavailable("database unavailable")
 
     monkeypatch.setattr(adapter, "InProcessTerminologyEndpoint", _NoDatabase)
     ran = []
@@ -62,3 +64,31 @@ def test_the_decorator_skips_the_whole_test_before_it_runs(monkeypatch):
     with pytest.raises(pytest.skip.Exception):
         _test()
     assert ran == []
+
+
+def test_any_other_engine_failure_is_still_an_error(monkeypatch):
+    """A broken engine must fail the test. Only the database condition skips."""
+    import fhir4ds.cql.terminology.in_process_adapter as adapter
+
+    class _Broken:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("index corrupted")
+
+    monkeypatch.setattr(adapter, "InProcessTerminologyEndpoint", _Broken)
+    with pytest.raises(RuntimeError, match="index corrupted"):
+        medterm_skip.skip_unless_medterm4ds_engine()
+
+
+def test_the_adapter_raises_its_own_type_for_a_missing_database(monkeypatch):
+    """The guard keys on a typed exception the adapter itself raises."""
+    import medterm4ds
+
+    import fhir4ds.cql.terminology.in_process_adapter as adapter
+
+    def _connect(*args, **kwargs):
+        raise RuntimeError("UMLS API key required to build lookup.duckdb.")
+
+    monkeypatch.setattr(medterm4ds, "connect", _connect)
+    with pytest.raises(adapter.TerminologyDatabaseUnavailable, match="FHIR4DS_TERMINOLOGY_DB") as exc:
+        adapter.InProcessTerminologyEndpoint()
+    assert isinstance(exc.value, RuntimeError)

@@ -156,6 +156,16 @@ def _build_expand_capability_error(valueset_url: str, e: Exception) -> Terminolo
     )
 
 
+class TerminologyDatabaseUnavailable(RuntimeError):
+    """The in-process engine could not be built because medterm4ds has no usable
+    terminology database (none built, or the configured path is missing).
+
+    A ``RuntimeError``, so existing callers that catch that are unaffected. It is
+    its own type so callers can tell this configuration condition apart from any
+    other engine failure: a test suite should SKIP on it, never on other errors.
+    """
+
+
 class InProcessTerminologyEndpoint:
     """Terminology adapter that calls ``medterm4ds`` in-process.
 
@@ -297,7 +307,7 @@ class InProcessTerminologyEndpoint:
             # fix — surface a hint instead of the raw message.
             # factory.py intentionally leaves adapter errors uncaught,
             # so this re-raise IS the user-facing error.
-            raise RuntimeError(
+            raise TerminologyDatabaseUnavailable(
                 f"medterm4ds terminology database unavailable: {e}. "
                 "Check FHIR4DS_TERMINOLOGY_DB (must point to a DuckDB "
                 "file built by medterm4ds). Remediation: build one via "

@@ -20,17 +20,27 @@ _T = TypeVar("_T", bound=Callable)
 def skip_unless_medterm4ds_engine() -> None:
     """Skip the current test unless the in-process medterm4ds engine can be built.
 
+    Only the one condition a runner cannot satisfy makes the test skip:
+    ``TerminologyDatabaseUnavailable`` (medterm4ds has no terminology database;
+    building one needs a UMLS licence) and a missing ``medterm4ds`` package.
+    Any OTHER failure while building the engine still raises: a broken engine is
+    a failed test, not a skipped one.
+
     Building the engine is the check itself: it is exactly what the test is about
-    to do, and it reports the real reason (package missing, database not built).
-    The engine built here is only probed and dropped.
+    to do. The engine built here is only probed and dropped.
     """
     pytest.importorskip("medterm4ds")
-    from fhir4ds.cql.terminology.in_process_adapter import InProcessTerminologyEndpoint
+    from fhir4ds.cql.terminology.in_process_adapter import (
+        InProcessTerminologyEndpoint,
+        TerminologyDatabaseUnavailable,
+    )
 
     try:
         InProcessTerminologyEndpoint()
-    except (RuntimeError, ImportError) as exc:
+    except TerminologyDatabaseUnavailable as exc:
         pytest.skip(f"the in-process medterm4ds engine cannot be built here: {exc}")
+    except ImportError as exc:
+        pytest.skip(f"medterm4ds cannot be imported here: {exc}")
 
 
 def needs_medterm4ds_engine(fn: _T) -> _T:
