@@ -654,7 +654,6 @@ class PropertyMixin:
         """The resource type name of a fluent receiver that is a Retrieve (or a simple
         query over one), for overload resolution (`_match_overload`'s declared
         receiver-type pass). None when it cannot be determined statically."""
-        from ...parser.ast_nodes import Query, Retrieve
         from ._utils import simple_retrieve_query
 
         node = receiver

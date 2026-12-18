@@ -182,7 +182,7 @@ _S1_INLINE = (
 @pytest.mark.xfail(
     reason="AMUX-282c S1: a fluent receiver that is an inline query or another fluent "
     "call lowers to an uncorrelated scalar subquery (cross-patient leak)",
-    strict=False,
+    strict=True,
 )
 @pytest.mark.parametrize("engine", ["python", "c++"])
 def test_gap_s1_chained_fluent_call_stays_inside_the_patient(engine, gap_connections):
@@ -192,7 +192,7 @@ def test_gap_s1_chained_fluent_call_stays_inside_the_patient(engine, gap_connect
 
 @pytest.mark.xfail(
     reason="AMUX-282c S1: fluent over an inline query receiver (same root)",
-    strict=False,
+    strict=True,
 )
 @pytest.mark.parametrize("engine", ["python", "c++"])
 def test_gap_s1_fluent_over_an_inline_query(engine, gap_connections):
@@ -203,7 +203,7 @@ def test_gap_s1_fluent_over_an_inline_query(engine, gap_connections):
 @pytest.mark.xfail(
     reason="AMUX-282c C1: a query whose source is a fluent call — 'Referenced table X "
     "not found' (the AMUX-275 query-over-a-query-source family)",
-    strict=False,
+    strict=True,
 )
 @pytest.mark.parametrize("engine", ["python", "c++"])
 def test_gap_c1_query_source_is_a_fluent_call(engine, gap_connections):
@@ -217,7 +217,7 @@ def test_gap_c1_query_source_is_a_fluent_call(engine, gap_connections):
 @pytest.mark.xfail(
     reason="AMUX-282c C2: the method-form (fluent).first() — multi-row scalar subquery "
     "error (the function form First(...) is correct)",
-    strict=False,
+    strict=True,
 )
 @pytest.mark.parametrize("engine", ["python", "c++"])
 def test_gap_c2_method_form_first_over_a_fluent_call(engine, gap_connections):
@@ -230,7 +230,7 @@ def test_gap_c2_method_form_first_over_a_fluent_call(engine, gap_connections):
 
 @pytest.mark.xfail(
     reason="AMUX-282c C5: union over a fluent call — list_concat type error",
-    strict=False,
+    strict=True,
 )
 @pytest.mark.parametrize("engine", ["python", "c++"])
 def test_gap_c5_union_over_a_fluent_call(engine, gap_connections):
@@ -244,7 +244,7 @@ def test_gap_c5_union_over_a_fluent_call(engine, gap_connections):
 @pytest.mark.xfail(
     reason="AMUX-282c G1: a multi-level navigation in a query return truncates to the "
     "first element (scalar fhirpath_text lowering; needs the multiplicity-aware typing)",
-    strict=False,
+    strict=True,
 )
 @pytest.mark.parametrize("engine", ["python", "c++"])
 def test_gap_g1_multi_level_navigation_keeps_every_element(engine, gap_connections):
