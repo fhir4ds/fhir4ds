@@ -23,15 +23,32 @@ it meets any other version.
 
 - **Two supported DuckDB versions: 1.5.6 and 2.0.1.** The 1.5.5 and 2.0.0 native
   engines are no longer shipped, so the wheel is smaller. Patches are compatible
-  within a minor series; move with one command: `pip install --upgrade duckdb`.
+  within a minor series; move with one command: `pip install --upgrade duckdb`
+  (PR #99).
 - **An unsupported DuckDB version is an explicit error.** It used to fall back
   silently to the much slower Python engine. `register()` now raises
-  `RuntimeError` naming the supported versions.
+  `RuntimeError` naming the supported versions (PR #99).
 - **An explicit override.** `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` runs on the Python
   engine anyway, with a warning on every registration that the override is
-  active and the engine is slower.
+  active and the engine is slower (PR #99).
 - **Quality findings reports.** Measure-independent PIQI quality findings can be
   reported (PR #92).
+- **A full testpaths sweep in CI.** Every test directory under `testpaths` now
+  runs on each PR with no path list, so a test that is red on `dev` cannot hide
+  (PR #98).
+
+### Breaking changes
+
+- **DuckDB 1.5.5 and 2.0.0 are no longer supported.** The package requirement is
+  now `duckdb>=1.5.6,<2` on Python 3.10 and `duckdb>=2.0.1,<2.0.2` on Python
+  3.11+. The `[duckdb1]` extra pins `duckdb>=1.5.6,<2`; the `[duckdb2]` extra
+  pins `>=2.0.1,<2.0.2` on Python 3.11+ and adds nothing on 3.10 (PR #99). An
+  install pinned to 1.5.5 or 2.0.0 no longer resolves.
+- **A DuckDB version without a bundled engine raises at `register()`** instead
+  of silently running on Python (PR #99).
+- **The `terminology` and `ner` extras cannot be installed on Python 3.11+**
+  until medterm4ds publishes a release that allows DuckDB 2.0.1; its current
+  release, 0.0.17, requires `duckdb<2.0.1`.
 
 ### Fixes you may notice
 
@@ -45,37 +62,8 @@ it meets any other version.
   alias and overload defects; a navigation or query argument that must stay
   inside the patient now does; `IndexOf` over an authored retrieve query is
   correlated to the patient; a fluent overload of a navigation resolves by the
-  receiver's resource type.
-- The in-process `fhirpath(NULL)` receiver family is pinned per patient
-  (PR #103).
-
-### Breaking changes
-
-- **DuckDB 1.5.5 and 2.0.0 are no longer supported.** The package requirement is
-  now `duckdb>=1.5.6,<2` on Python 3.10 and `duckdb>=2.0.1,<2.0.2` on Python
-  3.11+ (the same for the `[duckdb1]` and `[duckdb2]` extras), so an install
-  pinned to 1.5.5 or 2.0.0 no longer resolves.
-- **A DuckDB version without a bundled engine raises at `register()`** instead
-  of silently running on Python.
-- **The `terminology` and `ner` extras cannot be installed on Python 3.11+**
-  until medterm4ds publishes a release that allows DuckDB 2.0.1; its current
-  release, 0.0.17, requires `duckdb<2.0.1`.
-
-### Upgrade
-
-- `pip install --upgrade duckdb` if you are on 1.5.5 (stay below 2.0 on
-  Python 3.10) or 2.0.0.
-- If you cannot move DuckDB yet, set `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` and
-  expect slower execution.
-
-
-### Known limitations
-
-- The in-process terminology tests (they need a UMLS-built medterm4ds
-  database) never run on CI; they are skipped there and pass only on a machine
-  that has the database.
-- CQL leaves the order of a query result without `sort by` undefined; results
-  that look reordered between runs are not a changed answer.
+  receiver's resource type. The in-process `fhirpath(NULL)` receiver family is
+  correlated per patient (PR #100) and pinned by regression tests (PR #103).
 
 ### Conformance
 
@@ -84,8 +72,24 @@ it meets any other version.
 - DQM US-Core 2025: 74 of 74 measures, 22,145 cells.
 - Both DQM suites reproduce the release reference digests
   (`6c67fb5cc626f2bff8eeafe9569a8b2b` and `e6769ae4292ada8f2e250fb1c0255d4a`).
-- The full testpaths sweep (the CI job `Full testpaths sweep (no path list)`)
-  is green on the release commit.
+- The full testpaths sweep (the CI job `Full testpaths sweep (no path list)`,
+  PR #98) is green on the release commit.
+
+### Known issues
+
+- The in-process terminology tests (they need a UMLS-built medterm4ds
+  database) never run on CI; they are skipped there and pass only on a machine
+  that has the database.
+- CQL leaves the order of a query result without `sort by` undefined; results
+  that look reordered between runs are not a changed answer (PR #104).
+
+### Upgrade
+
+- `pip install --upgrade duckdb` if you are on 1.5.5 (stay below 2.0 on
+  Python 3.10) or 2.0.0.
+- If you cannot move DuckDB yet, set `FHIR4DS_ALLOW_PYTHON_FALLBACK=1` and
+  expect slower execution.
+
 
 ## Version 0.0.30
 *December 2026*
