@@ -37,11 +37,10 @@ import json
 
 import pytest
 
-from .test_wp59_list_resource_query_sources import (  # noqa: F401  (re-exported fixture)
+from .test_wp59_list_resource_query_sources import (  # noqa: F401  (re-exported harness)
     _BASE_HEADER,
     _engine,
     _eval_r,
-    engine_connections,
 )
 from .wasm_runtime_helpers import no_python_connection
 
@@ -104,7 +103,9 @@ def pin_connections():
 @pytest.mark.parametrize(
     ("label", "functions", "expression", "expected"),
     [
-        # A scalar read of the navigation (AMUX-281's demotion).
+        # A scalar read of the navigation (AMUX-281's demotion). "False" for p1/p3 is the
+        # documented population-surface collapse of a null Boolean define (expression-level
+        # 3VL is null there, pinned in test_amux281's Tuple case) — do not "fix" the pin.
         (
             "the demoted singleton under =",
             _ONE,
