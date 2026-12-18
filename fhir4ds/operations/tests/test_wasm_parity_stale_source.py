@@ -187,6 +187,15 @@ class TestCompiledFingerprint:
 
         assert shipped_bundles.stale_sources(frozen, repo) == {"extensions/common": ["cql", "fhirpath"]}
 
+    def test_a_build_configuration_file_under_the_source_tree_stales(self, repo: Path) -> None:
+        """A CMakeLists.txt under src/ steers the build despite its .txt
+        suffix — it must stale (conductor review boundary note)."""
+        frozen = self._frozen_fp(repo)
+        (repo / "extensions/cql/src/CMakeLists.txt").write_text("add_definitions(-DCHANGED)\n")
+        _commit_all(repo, "build config change")
+
+        assert shipped_bundles.stale_sources(frozen, repo) == {"extensions/cql/src": ["cql"]}
+
     def test_legacy_whole_tree_hash_entries_keep_their_old_semantics(self, repo: Path) -> None:
         """A legacy 40-hex tree-hash entry still compares the WHOLE tree, so a
         docs-only change stales it (the pre-WP-63 behaviour, kept for manifests

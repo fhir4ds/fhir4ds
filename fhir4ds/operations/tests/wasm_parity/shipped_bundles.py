@@ -53,7 +53,22 @@ _TREE_HASH = re.compile(r"^[0-9a-f]{40}$")
 COMPILED_SUFFIXES = frozenset(
     {".cpp", ".cc", ".cxx", ".c", ".hpp", ".hh", ".hxx", ".h", ".inc", ".inl"}
 )
+# Build-configuration inputs: a CMakeLists.txt under src/ would steer the
+# build even though its suffix is .txt. None exist under the fingerprinted
+# trees today, so including them changes no recorded fingerprint — it only
+# closes the hole for the day one lands (conductor review boundary note).
+BUILD_CONFIG_NAMES = frozenset({"CMakeLists.txt"})
+COMPILED_EXTRA_SUFFIXES = frozenset({".cmake", ".def"})
 FINGERPRINT_PREFIX = "files-sha256:"
+
+
+def _is_build_input(relpath: str) -> bool:
+    name = relpath.rpartition("/")[2]
+    return (
+        name in BUILD_CONFIG_NAMES
+        or any(name.endswith(sfx) for sfx in COMPILED_EXTRA_SUFFIXES)
+        or Path(relpath).suffix in COMPILED_SUFFIXES
+    )
 
 
 def compiled_fingerprint(repo_root: Path, path: str) -> str | None:
@@ -80,13 +95,10 @@ def compiled_fingerprint(repo_root: Path, path: str) -> str | None:
         return None
     # A path HEAD does not have fails with empty stdout: the fingerprint of
     # an absent tree (the empty line set), which mismatches any recorded one —
-    # correctly stale. NOTE (REV-002 boundary): COMPILED_SUFFIXES is an
-    # allowlist; a build-input file type not listed here (e.g. a future
-    # CMakeLists.txt under src/) would evade — extend the set when adding one.
+    # correctly stale. (REV-002 resolved: build-configuration inputs
+    # (CMakeLists.txt / *.cmake / *.def) are included via _is_build_input.)
     lines = [
-        line
-        for line in result.stdout.splitlines()
-        if Path(line.rpartition("\t")[2]).suffix in COMPILED_SUFFIXES
+        line for line in result.stdout.splitlines() if _is_build_input(line.rpartition("\t")[2])
     ]
     digest = hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()
     return FINGERPRINT_PREFIX + digest
@@ -111,9 +123,7 @@ def _tree_fingerprint(repo_root: Path, tree_ish: str) -> str | None:
     if result.returncode != 0:
         return None
     lines = [
-        line
-        for line in result.stdout.splitlines()
-        if Path(line.rpartition("\t")[2]).suffix in COMPILED_SUFFIXES
+        line for line in result.stdout.splitlines() if _is_build_input(line.rpartition("\t")[2])
     ]
     digest = hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()
     return FINGERPRINT_PREFIX + digest
