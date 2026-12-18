@@ -1080,6 +1080,17 @@ class CoreMixin:
             # REV-009: an alias symbol is in scope but a QUOTED reference cannot
             # bind it, so fall through to the library-definition lookup below.
             symbol = None
+            # WP-62: the quoted spelling may name a library PARAMETER — the
+            # in-scope alias hid it from lookup_symbol's scope walk, so retry
+            # the parameter table explicitly (same shape lookup_symbol itself
+            # uses after the scope chain).
+            param = getattr(self.context, "parameters", {}).get(name)
+            if param is not None:
+                from ...translator.context import SymbolInfo
+
+                symbol = SymbolInfo(
+                    name=name, symbol_type="parameter", cql_type=param.cql_type
+                )
         if symbol:
             if symbol.symbol_type == "parameter":
                 # CQL 2.0 include `bind` clause (FHIR-33126): the bound

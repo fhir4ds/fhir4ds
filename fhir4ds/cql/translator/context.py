@@ -1251,13 +1251,27 @@ class SQLTranslationContext:
         function body the inliner expanded: the inliner marks the library only while it
         EXPANDS the body, and the caller translates the result afterwards. `None` leaves
         the current library in place.
+
+        WP-62: this also pushes a BARRIER scope for the duration — the caller's
+        query aliases are not in the function body's lexical scope (CQL 1.5.3
+        Developer's Guide §Identifier Resolution: identifier hiding is lexical;
+        a query alias hides an identifier "from the scope of the query", a
+        function operand "from the body of the function"), so a caller alias
+        must never capture a bare identifier inside the expanded body. Aliases
+        introduced by queries WITHIN the body still resolve (they live inside
+        the barrier). Without the barrier, a caller query alias sharing a name
+        with a library-level code/parameter captured the body's reference and
+        silently compared against the aliased row instead of the declaration.
         """
         previous = getattr(self, "_current_inlining_library", None)
         if library is not None:
             self._current_inlining_library = library
+        self.push_scope()
+        self.scopes[-1].barrier = True
         try:
             yield
         finally:
+            self.pop_scope()
             self._current_inlining_library = previous
 
     def clear_resource_context(self) -> None:
