@@ -28,7 +28,7 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple, TYPE_CHECKING
 
 _logger = logging.getLogger(__name__)
 
@@ -933,6 +933,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         patient_ids: Optional[List[str]] = None,
         patient_scope: str = "literal",
         resource_output: str = "reference",
+        *,
+        membership_columns: Optional[Collection[str]] = None,
     ) -> str:
         """
         Translate a CQL library to population-first SQL.
@@ -966,6 +968,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                            ``"target_table"`` reads patient IDs from the
                            temporary ``_fhir4ds_target_patients`` table so the
                            generated SQL can be reused across batches.
+            membership_columns: Output aliases that represent population membership.
+                                None treats all Boolean outputs as membership.
+                                Other Boolean outputs preserve CQL null values.
 
         Returns:
             Complete SQL query string for population evaluation.
@@ -1487,7 +1492,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         # 6. Build final SELECT with LEFT JOINs
         final_select_ast = self._build_population_final_select(
-            column_mapping, output_definition_names, resource_output=resource_output
+            column_mapping, output_definition_names, resource_output=resource_output,
+            membership_columns=membership_columns,
         )
 
         # Assemble the complete SQL using AST - call to_sql() only here at final assembly
@@ -1919,6 +1925,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         column_mapping: Dict[str, str],
         output_definition_names: List[str],
         resource_output: str = "reference",
+        *,
+        membership_columns: Optional[Collection[str]] = None,
     ) -> SQLSelect:
         """
         Build the final SELECT statement for population evaluation.
@@ -1931,6 +1939,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             column_mapping: Mapping of output column name to definition name.
             output_definition_names: List of definition names to include.
             resource_output: "reference" for ResourceType/id strings, "json" for full JSON.
+            membership_columns: Output aliases that interpret null Boolean as false.
 
         Returns:
             SQLSelect AST node for the final SELECT.
@@ -1972,46 +1981,39 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                 # Scalar defines: use LEFT JOIN
                 join_def_names.add(def_name)
                 if meta is not None and meta.is_scalar_boolean:
-                    if self._context.audit_mode and self._context.audit_expressions and meta.is_predicate_boolean:
-                        # Full audit mode: the CTE carries _audit_result (a struct with
-                        # {result: bool, evidence: [...]}) built by cte_manager.py.
+                    is_membership = membership_columns is None or output_col in membership_columns
+                    bool_result: SQLExpression = SQLQualifiedIdentifier(
+                        parts=[quoted, meta.value_column or "value"]
+                    )
+                    full_audit = (
+                        self._context.audit_mode
+                        and self._context.audit_expressions
+                        and meta.is_predicate_boolean
+                    )
+                    if full_audit:
                         audit_result = SQLQualifiedIdentifier(parts=[quoted, "_audit_result"])
+                        bool_result = SQLStructFieldAccess(expr=audit_result, field_name="result")
+                    if is_membership:
+                        # CQM IG 3.10 interprets null as false for population membership.
+                        bool_result = SQLFunctionCall(name="COALESCE", args=[
+                            bool_result, SQLLiteral(value=False),
+                        ])
+                    if full_audit:
                         expr = SQLAuditStruct(
-                            result_expr=SQLFunctionCall(name="COALESCE", args=[
-                                SQLStructFieldAccess(expr=audit_result, field_name="result"),
-                                SQLLiteral(value=False),
-                            ]),
+                            result_expr=bool_result,
                             evidence_expr=SQLFunctionCall(name="COALESCE", args=[
                                 SQLStructFieldAccess(expr=audit_result, field_name="evidence"),
                                 SQLArray(),
                             ]),
                         )
                     elif self._context.audit_mode and meta.is_predicate_boolean:
-                        # Population-only audit: no expression wrapping, but still
-                        # build a result+evidence struct from the value and retrieve CTEs.
-                        bool_result = SQLFunctionCall(name="COALESCE", args=[
-                            SQLQualifiedIdentifier(parts=[quoted, meta.value_column or "value"]),
-                            SQLLiteral(value=False),
-                        ])
-                        # Collect evidence from resource CTEs referenced by this definition
                         evidence_parts = self._collect_population_evidence(def_name)
-                        if evidence_parts:
-                            evidence_sql = " || ".join(evidence_parts)
-                            expr = SQLAuditStruct(
-                                result_expr=bool_result,
-                                evidence_expr=SQLRaw(evidence_sql),
-                            )
-                        else:
-                            expr = SQLAuditStruct(
-                                result_expr=bool_result,
-                                evidence_expr=SQLArray(),
-                            )
+                        expr = SQLAuditStruct(
+                            result_expr=bool_result,
+                            evidence_expr=SQLRaw(" || ".join(evidence_parts)) if evidence_parts else SQLArray(),
+                        )
                     else:
-                        # Interpret NULL as FALSE at population membership (CQM IG 3.10).
-                        expr = SQLFunctionCall(name="COALESCE", args=[
-                            SQLQualifiedIdentifier(parts=[quoted, meta.value_column or "value"]),
-                            SQLLiteral(value=False),
-                        ])
+                        expr = bool_result
                 else:
                     # Non-boolean scalar: return .value_column (NULL if no row)
                     col_name = meta.value_column if meta and meta.value_column else "value"

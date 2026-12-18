@@ -1289,6 +1289,11 @@ Fresh CQL-05 EXPLORER rerun (2026-05-30) added two recursive/inlining guardrails
   HL7 CQM IG 2.0.0 requirement 3.10(2.a). Full audit pre-compute CTEs preserve the nullable
   value and evidence. Included-definition aliases retain source evidence, and local audit
   aliases retain their own breadcrumbs. The final audit membership result also maps null to false.
+  `membership_columns` identifies output aliases at the population translator boundary; `None`
+  retains the measure-oriented default for all Boolean columns. Explicit non-membership outputs
+  preserve null, even when they reference the same definition as a membership alias.
+- Boolean builtin result inference follows the expression translator's dispatch order and declared
+  overload selection. An inlined function named like a Boolean builtin retains its own return type.
 - Postfix SQL null tests retain authored logical expression grouping. A null test of an element-row
   or resource-row definition uses an existential nullable marker to avoid a multi-row scalar
   subquery.

@@ -250,7 +250,8 @@ Packaged read-only data under `fhir4ds/cql/resources`, always accessed via `fhir
 - Deprecated modules (`fhir4ds/cql/translator/operators.py`, `fhir4ds/cql/translator/queries.py`, `fhir4ds/cql/translator/functions.py`, `fhir4ds/cql/translator/library_resolver.py`, `fhir4ds/cql/translator/patterns/retrieve.py`) are re-exported with warnings (AMUX-123); the live lowering lives in the expressions sub-package — wiring new code to the legacy modules is dead-code risk.
 - Scalar Boolean definition CTEs carry typed nullable values. Internal reads preserve three-valued
   logic and retain patient correlation. Full audit pre-compute CTEs carry the same values, and the
-  population projection maps null membership to false. See [ADR 0006](../adr/0006-nullable-scalar-boolean-definition-ctes.md)
+  population projection maps null membership aliases to false. Other output aliases preserve
+  nullable values. Boolean builtin type inference follows declared overload dispatch. See [ADR 0006](../adr/0006-nullable-scalar-boolean-definition-ctes.md)
   and [FHIR4-143 invariants](../reference/invariants-fhir4ds__cql.md#FHIR4-143).
 - Audit macros are flattened, never nested: textual macro substitution made a 7-level chain expand a leaf 4096 times and hang the DuckDB planner (`fhir4ds/cql/translator/cte_manager.py:49-63`).
 - `_expr_contains_aggregate` must not descend into nested `SQLSelect`; counting a subquery aggregate broke every `Encounter.claimDiagnosis()` define (`fhir4ds/cql/translator/cte_manager.py:216-225`).

@@ -23,6 +23,10 @@ Institutional memory for the DQM (Digital Quality Measure) sub-package.
 
 ## Population attribution model
 
+- Pass explicit membership aliases to the population SQL translator. Boolean stratifiers and
+  supporting evidence retain nullable CQL values in every audit mode. See
+  [DQM invariants](../../docs/reference/invariants-fhir4ds__dqm.md#FHIR4-143).
+
 `MeasureEvaluator._population_masks(population_mask)` is the SINGLE AUTHORITY
 for attribution. It builds:
 - `denom_after_excl_mask = denom_mask & ~denom_excl_mask`

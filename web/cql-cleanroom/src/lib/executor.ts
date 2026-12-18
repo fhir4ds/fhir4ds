@@ -248,11 +248,18 @@ export function caseValue(
   output_columns: Record<string, string> | null,
 ): unknown {
   const target = c.population ?? c.define ?? "";
-  if (target in row) return row[target];
-  for (const [col, define] of Object.entries(output_columns ?? {})) {
-    if (define === target) return row[col];
+  let value: unknown;
+  if (target in row) {
+    value = row[target];
+  } else {
+    for (const [col, define] of Object.entries(output_columns ?? {})) {
+      if (define === target && col in row) {
+        value = row[col];
+        break;
+      }
+    }
   }
-  return null;
+  return c.population != null && value === null ? false : value;
 }
 
 export function buildVerifyEnvelope(
@@ -281,7 +288,7 @@ export function buildVerifyEnvelope(
       continue;
     }
     const actualRaw = caseValue(row, c, args.output_columns ?? null);
-    if (actualRaw === null || actualRaw === undefined) {
+    if (actualRaw === undefined) {
       failures.push({
         patient: c.patient,
         target: c.population ?? c.define ?? "",
@@ -291,7 +298,7 @@ export function buildVerifyEnvelope(
       });
       continue;
     }
-    const actual = Boolean(actualRaw);
+    const actual = actualRaw === null ? null : Boolean(actualRaw);
     if (actual !== c.expect) {
       failures.push({
         patient: c.patient,
@@ -368,20 +375,25 @@ export function buildEvidenceEnvelope(
   const row = rows[0];
   const populations: Record<string, boolean> = {};
   const evidenceByCol: Record<string, unknown[]> = {};
+  const definitionResults: Record<string, boolean | null> = {};
+  const columnTypes = mapColumnTypes(args.column_types, columns, args.output_columns ?? null);
   for (const col of columns) {
     if (col === "patient_id") continue;
     const value = row[col];
-    if (typeof value === "boolean") {
-      populations[col] = value;
+    if (typeof value === "boolean" || (value === null && columnTypes[col] === "Boolean")) {
+      populations[col] = value === true;
+      definitionResults[col] = value;
     } else if (value && typeof value === "object" && "result" in (value as object)) {
       const v = value as { result: unknown; evidence?: unknown[] };
-      populations[col] = Boolean(v.result);
+      populations[col] = v.result === true;
+      definitionResults[col] = typeof v.result === "boolean" ? v.result : null;
       evidenceByCol[col] = Array.isArray(v.evidence) ? v.evidence.map(namedEvidence) : [];
     } else if (Array.isArray(value) && value.length === 2) {
       // duckdb-wasm materializes STRUCT(result, evidence) as a 2-tuple
       // array [result, evidence] — decode with named fields (parity with
       // the Python dict shape from evaluate_measure).
-      populations[col] = Boolean(value[0]);
+      populations[col] = value[0] === true;
+      definitionResults[col] = typeof value[0] === "boolean" ? value[0] : null;
       const ev = value[1];
       evidenceByCol[col] = Array.isArray(ev) ? ev.map(namedEvidence) : [];
     }
@@ -393,7 +405,7 @@ export function buildEvidenceEnvelope(
     populations,
     definitions: Object.entries(evidenceByCol).map(([column, evidence]) => ({
       column,
-      result: populations[column] ?? null,
+      result: definitionResults[column] ?? null,
       evidence,
     })),
   };

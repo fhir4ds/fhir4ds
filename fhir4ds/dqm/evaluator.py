@@ -1626,6 +1626,7 @@ class MeasureEvaluator:
             self._col_name(p.population_code): p.cql_expression
             for p in group.populations
         }
+        membership_columns = set(output_columns)
         for strat_index, stratifier in enumerate(group.stratifiers):
             if stratifier.cql_expression:
                 output_columns[self._stratifier_col(strat_index)] = stratifier.cql_expression
@@ -1646,6 +1647,7 @@ class MeasureEvaluator:
                 parameters=parameters,
                 patient_ids=patient_ids,
                 patient_scope=patient_scope,
+                membership_columns=membership_columns,
             )
         except (DQMError, KeyboardInterrupt):
             raise

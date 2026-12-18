@@ -82,6 +82,10 @@ This is a pure data tree: the datatype snapshots are FULL by policy, deliberatel
 
 ## Invariants and traps
 
+- Arbitrary CQL value output preserves null Booleans. Population tests and the evidence
+  envelope membership fields interpret null as false; audited definition results retain null.
+  See [operation invariants](../reference/invariants-fhir4ds__operations.md#FHIR4-143).
+
 - The WASM parity harness (`fhir4ds/operations/tests/wasm_parity/shipped_bundles.py`) verifies
   committed build-input provenance as part of Step 0. `source_input_tree` excludes agent guidance
   and supports shallow checkouts. Build-input changes still fail the gate.

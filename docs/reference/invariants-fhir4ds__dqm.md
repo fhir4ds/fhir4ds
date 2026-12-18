@@ -10,6 +10,7 @@ original id so it can be cited (`S012`, `K018`). Not auto-loaded into any agent'
 | S115 | A DQM run records what it answered (FHIR4-110, 2026-11-28) |  |
 | S116 | The DQM gate must actually load the shipped extension (2026-11-12) |  |
 | K007 | DQM Population Attribution | resolved |
+| FHIR4-143 | Boolean output roles | implemented |
 
 <a id="S114"></a>
 
@@ -103,3 +104,15 @@ present. This prevents denominator exceptions from being narrated as applied
 for numerator-positive patients and numerator exclusions from being narrated as
 applied outside the numerator.
 
+
+
+<a id="FHIR4-143"></a>
+
+## Boolean output roles
+
+`MeasureEvaluator._compile_group` supplies the population column aliases as `membership_columns`
+to `translate_library_to_population_sql`. The same CQL definition can also be a stratifier or
+supporting evidence expression, where false and unknown are distinct values. Null Boolean
+stratifiers occupy the unknown stratum. Preserve this distinction in normal, population-audit
+and full-audit results. The executable regression is
+`test_nullable_boolean_membership_and_stratifier` in the DQM integration suite.

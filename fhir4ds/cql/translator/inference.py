@@ -725,8 +725,11 @@ class InferenceMixin:
         # Aggregate functions produce scalar
         if isinstance(ast_node, FunctionRef):
             func_name = ast_node.name.lower() if hasattr(ast_node, 'name') else ''
-            from .type_map import _BOOLEAN_RESULT_FUNCTIONS
-            if func_name in _BOOLEAN_RESULT_FUNCTIONS:
+            from .type_map import _BOOLEAN_RESULT_FUNCTIONS, _declared_boolean_name_function
+            if (
+                func_name in _BOOLEAN_RESULT_FUNCTIONS
+                and _declared_boolean_name_function(self.context, ast_node) is None
+            ):
                 return RowShape.PATIENT_SCALAR
             if func_name in ('count', 'sum', 'avg', 'min', 'max', 'allaretrue',
                             'anyistrue', 'allarefalse', 'anyisfalse'):

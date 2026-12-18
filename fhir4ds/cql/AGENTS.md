@@ -318,7 +318,9 @@
 ## Known Fragile Areas
 
 - **Scalar Boolean CTEs retain CQL three-valued logic.** Read their nullable `value` column.
-  Apply null-to-false at population membership. Preserve audit evidence and patient correlation.
+  Apply null-to-false to membership output aliases; preserve nullable stratifier, evidence
+  and arbitrary CQL outputs. Match Boolean builtin inference to declared overload resolution.
+  Preserve audit evidence and patient correlation.
   See [FHIR4-143 invariants](../../docs/reference/invariants-fhir4ds__cql.md#FHIR4-143).
 
 - **Repeated ordered lookups over an intersection preserve resource rows.**

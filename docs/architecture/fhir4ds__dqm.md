@@ -110,7 +110,8 @@ or continuously materialized (HAPI/PostgreSQL and Mongo change queues).
 
 - Patient-based Boolean criteria map null to false at the translator's population-membership
   projection. Internal CQL definitions and full-audit pre-compute values remain nullable.
-  The DQM evaluator consumes the resulting membership and audit evidence. See
+  The DQM evaluator specifies the membership aliases explicitly so Boolean stratifiers and
+  Measure-authored supporting evidence retain nullable values in every audit mode. See
   [ADR 0006](../adr/0006-nullable-scalar-boolean-definition-ctes.md).
 
 - Eager imports in `fhir4ds/dqm/__init__.py` must stay pandas-free or the

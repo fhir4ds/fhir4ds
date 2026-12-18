@@ -205,6 +205,7 @@ def translate_cql(
                 output_columns=output_columns,
                 patient_ids=patient_ids,
                 parameters=parameters,
+                membership_columns=set(),
             )
         else:
             if patient_ids:

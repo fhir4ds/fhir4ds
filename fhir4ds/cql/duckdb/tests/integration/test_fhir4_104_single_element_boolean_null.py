@@ -705,3 +705,37 @@ define IsListUnknown: UnknownListCoalesce is null
     for row in table.values():
         actual = tuple(row[name]["result"] if isinstance(row[name], dict) else row[name] for name in names)
         assert actual == (True, False, True, False, True, False, True, False, True, False, True)
+
+
+def test_declared_functions_with_boolean_builtin_names_keep_their_result_types():
+    cql = """
+define function "CanConvertQuantity"(X Integer): X + 1
+define function "CanConvertQuantity"(X String): X
+define function "IsNull"(X Integer, Y Integer): X + Y
+define function "IsTrue"(X Integer, Y Integer): X * Y
+define function "ConvertsToRatio"(X Integer, Y Integer): X - Y
+define NumericResult: "CanConvertQuantity"(5)
+define TextResult: "CanConvertQuantity"('abc')
+define SumResult: "IsNull"(5, 6)
+define ProductResult: "IsTrue"(5, 6)
+define DifferenceResult: "ConvertsToRatio"(5, 6)
+define BuiltinResult: ConvertsToInteger('5')
+"""
+    expected = {
+        "NumericResult": (6, "Integer"),
+        "TextResult": ("abc", "String"),
+        "SumResult": (11, "Integer"),
+        "ProductResult": (30, "Integer"),
+        "DifferenceResult": (-1, "Integer"),
+        "BuiltinResult": (True, "Boolean"),
+    }
+    translator, _, rows = _run(cql, list(expected))
+    from fhir4ds.cql.translator.type_map import TypeMapBuilder
+    TypeMapBuilder(translator.context).attach()
+    for name, (value, type_name) in expected.items():
+        for row in rows.values():
+            assert row[name] == value
+            assert type(row[name]) is type(value)
+        meta = translator.context.definition_meta[name]
+        assert meta.cql_type == type_name
+        assert meta.cql_type_ref.bare_name == type_name

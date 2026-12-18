@@ -57,7 +57,9 @@ npx playwright test        # e2e (needs vite preview on :5176, see below)
 - `src/lib/executor.ts` — exact-SQL executor (translated SQL runs
   VERBATIM; no client-side SQL rewriting, ever); Arrow rows materialize
   with DECIMAL rescale (typeId 7 + field scale); positional audit structs
-  decode to named evidence dicts.
+  decode to named evidence dicts. Preserve null Boolean definition results and interpret
+  null population membership as false. See
+  [operation invariants](../../docs/reference/invariants-fhir4ds__operations.md#FHIR4-143).
 - `src/lib/resourceForm.ts` / `graphToCql.ts` — pure helpers with vitest
   round-trip invariants (no silent data loss; deterministic emission).
 - Share links (`src/lib/share.ts`) carry libraries/cases/params ONLY —

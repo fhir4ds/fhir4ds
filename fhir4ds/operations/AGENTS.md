@@ -82,11 +82,11 @@ FDD: `fhir4ds-private/docs/architecture/plans/FEATURE_OPERATIONS_LAYER.md` (v3.2
 - `evaluate.py:_evaluate` materializes inline libraries to a temp dir
   because `evaluate_measure` is path-based; `dataset=None` means "use
   the connection's loaded state" (MCP post-load flow).
-- `explain_patient` unwraps audit-dict population values
-  (`{'result': bool, 'evidence': [...]}`) — audit_mode="full" shape.
-- `run_tests` resolves case targets through output_columns THEN raw
-  column names THEN define-name columns; unknown patient/define is a
-  case failure with `reason`, never a crash.
+- Arbitrary CQL evaluation preserves nullable Boolean values. `explain_patient` reports
+  Boolean population membership and nullable definition evidence results. `run_tests`
+  resolves output aliases and distinguishes a missing column from a null value; a null
+  population criterion has false membership. Keep the browser executor aligned. See
+  [operation invariants](../../docs/reference/invariants-fhir4ds__operations.md#FHIR4-143).
 - The capability-matrix test
   (`operations/tests/test_capability_matrix.py`) is the parity
   definition: CLI subprocess vs in-process MCP client vs the browser

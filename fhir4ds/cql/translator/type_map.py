@@ -79,6 +79,41 @@ _BOOLEAN_RESULT_FUNCTIONS = frozenset({
     "convertstostring", "convertstotime",
 })
 
+
+def _declared_boolean_name_function(context: Any, node: Any) -> Any:
+    """Resolve declarations that can override a Boolean-named builtin.
+
+    The expression translator handles registry strategies before the function
+    inliner. The other names reach the inliner before the builtin fallback.
+    Match its overload selection so the inferred result describes the body
+    that is actually lowered.
+    """
+    name = node.name
+    lower = name.lower()
+    if lower not in _BOOLEAN_RESULT_FUNCTIONS:
+        return None
+    if lower in {"exists", "startswith", "endswith", "contains"}:
+        return None
+    arguments = node.arguments or []
+    if lower in {"empty", "convertstostring"} and len(arguments) == 1:
+        return None
+    if lower in {"alltrue", "anytrue", "allfalse", "anyfalse"} and arguments:
+        return None
+
+    getter = getattr(context, "get_function", None)
+    function = getter(name) if getter is not None else None
+    if function is not None:
+        from .overload_call import choose_call_overload
+
+        resolved = choose_call_overload(context, name, arguments)
+        return resolved.function if resolved is not None else function
+    # The inliner also supports unqualified calls to included functions.
+    for library in (getattr(context, "includes", None) or {}).values():
+        function = library.functions.get(name)
+        if function is not None:
+            return function
+    return None
+
 _BOOLEAN_UNARY_OPERATORS = frozenset({
     "not", "is null", "is not null", "is true", "is false",
     "is not true", "is not false", "is empty", "is not empty",
@@ -489,7 +524,8 @@ class TypeMapBuilder:
 
         if func_name in ("count", "indexof"):
             return _shared_simple("Integer")
-        if func_name in _BOOLEAN_RESULT_FUNCTIONS:
+        declared_function = _declared_boolean_name_function(self._context, node)
+        if func_name in _BOOLEAN_RESULT_FUNCTIONS and declared_function is None:
             return _shared_simple("Boolean")
 
         if func_name in _TO_FUNCTION_TYPES:
@@ -587,7 +623,7 @@ class TypeMapBuilder:
         # function's parameters bound to their declared types.
         raw_name = str(getattr(node, "name", "") or "")
         if raw_name and raw_name not in self._visiting_functions:
-            func_info = self._context_get_function(raw_name)
+            func_info = declared_function or self._context_get_function(raw_name)
             if func_info is not None and getattr(func_info, "expression", None) is not None:
                 param_scope: Dict[str, Any] = {}
                 for pdef in getattr(func_info, "parameters", []) or []:
@@ -1362,7 +1398,8 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
     # Function calls
     if isinstance(ast_node, FunctionRef):
         func_name = ast_node.name.lower() if hasattr(ast_node, 'name') else ''
-        if func_name in _BOOLEAN_RESULT_FUNCTIONS:
+        declared_function = _declared_boolean_name_function(context, ast_node)
+        if func_name in _BOOLEAN_RESULT_FUNCTIONS and declared_function is None:
             return "Boolean"
         if func_name == 'coalesce':
             # Boolean Coalesce is scalar, including the one-list overload.
@@ -1473,7 +1510,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                 "toconcept": "Concept",
             }[func_name]
         else:
-            func_info = context.get_function(ast_node.name)
+            func_info = declared_function or context.get_function(ast_node.name)
             if func_info and func_info.expression is not None:
                 # WP-59: bind the function's formal parameters while inspecting its body
                 # so a parameter named like a library define (`define "A": Id(5);

@@ -23,7 +23,11 @@ interprets a null population criterion as false.
 - Convert null to false at population membership with `COALESCE(value, FALSE)`.
   Keep the nullable value in full audit pre-compute CTEs and preserve evidence through
   the final audit projection. Included aliases retain source evidence and local aliases
-  retain their evidence breadcrumbs.
+  retain their evidence breadcrumbs. The population SQL API accepts `membership_columns`,
+  a collection of output aliases. The default treats every Boolean output as a membership
+  criterion. DQM supplies its actual population aliases, and arbitrary CQL evaluation supplies
+  an empty collection. A definition may serve both roles in a single query. Stratifiers,
+  supporting evidence and arbitrary CQL values retain null in normal and audit output.
 - Keep independent existence semantics for list and resource-row definitions. Preserve
   patient correlation across set operations and distinguish scalar null tests from
   multi-row existential checks.

@@ -138,6 +138,10 @@ The worker owns both runtimes: Pyodide (fhir4ds wheel, stateless CQL ops) and du
 
 ## Invariants and traps
 
+- The executor distinguishes nullable CQL Boolean values from population membership,
+  including null audit results and case-test column resolution. Mirror the
+  [operations contract](../reference/invariants-fhir4ds__operations.md#FHIR4-143).
+
 - **INV-3**: population-role semantics come ONLY from the Measure; never reintroduce a hardcoded output-column alias map — `web/cql-cleanroom/src/App.tsx:198-204`.
 - **INV-4**: run history is local-only and never enters zips or share links — `web/cql-cleanroom/src/state/workspace.ts:38-39`, workspace.ts:485.
 - **INV-C3-2/6**: `validate_resource` is the only validity authority; the committed payload equals the preview (both from the same `draft` memo) — `web/cql-cleanroom/src/components/ResourceBuilderPane.tsx:208-210` and `web/cql-cleanroom/src/components/ResourceBuilderPane.tsx:194-206`.
