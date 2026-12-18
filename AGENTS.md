@@ -341,8 +341,9 @@ remain in effect. Post-remediation status (2026-Q2):
   aliases (First(A2) returned the whole list); (3) includes/included-in
   singleton overload must route to the contains macro (null elements equal);
   list-list typed-null operands return SQLNull at the expression level — the
-  Boolean-define population boundary flattens null→false by presence-encoding
-  (INTENDED; verify null via non-Boolean contexts like `{ (expr) }`);
+  Boolean population membership maps null→false at the final projection.
+  FHIR4-143 preserves nullable Boolean CTE values for CQL consumers such as
+  `is null`, `Coalesce`, and logical negation;
   (4) inline chained list operators require `_is_single_list_expr` to
   recognize list-producing SQL (set-op macros, flatten, list_value,
   list_slice) and `_promote_list_setop_scalar_operands` to promote scalar
@@ -4681,15 +4682,12 @@ Chunk CQL-04 (CQL 1.5 And/Or/Not/Xor/Implies) SKEPTIC audit — dual-path
 
 - **NOT A BUG Registry — Boolean define population-surface null collapse.**
   `translate_library_to_population_sql` reports a Boolean define that
-  evaluates to CQL null as FALSE (final projection `CASE WHEN
-  "Def".patient_id IS NOT NULL THEN TRUE ELSE FALSE`). This is intentional:
-  measure population membership treats null criteria as not-in-population
-  (null ≡ false for membership), and boolean define CTEs are row-presence
-  based (`_wrap_expression_in_select`, cte_manager.py; referenced via EXISTS
-  throughout the translator — do NOT add value columns to boolean CTEs
-  without reworking every EXISTS reference). Expression-level 3VL is fully
-  spec-correct: lowered SQL preserves SQL NULL (Kleene tables verified for
-  all 9 operand combinations per operator). Pinning regression:
+  evaluates to CQL null as FALSE (final projection `COALESCE("Def".value,
+  FALSE)`). Measure population membership interprets null criteria as false
+  under HL7 CQM IG 2.0.0 requirement 3.10(2.a). FHIR4-143 migrated scalar
+  Boolean CTEs to nullable `(patient_id, value)` projections, including
+  full-audit pre-compute CTEs. CQL consumers must read the value and preserve
+  three-valued logic. Pinning regression:
   `test_cql_logical_null_propagates_in_lowered_sql_and_collapses_to_false_at_population_surface`
   in `fhir4ds/cql/duckdb/tests/integration/test_logical_parity.py`.
 - **Implies truth table note.** CQL 1.5 spec (Appendix B / Table 9-A1):
