@@ -8,7 +8,7 @@ import Layout from '@theme/Layout';
 import Heading from '@theme/Heading';
 import styles from './index.module.css';
 
-const PRODUCT_VERSION = '0.0.30';
+const PRODUCT_VERSION = '0.0.31';
 // Per-patient figures: DuckDB 2.0.1 (recommended), cqframework 2025 QI-Core test bundles.
 const SQL_EXECUTION_MEDIAN_ALL_MEASURES = '~6.0ms';
 const SQL_EXECUTION_MEDIAN_SHARED_MEASURES = '~6.1ms';
