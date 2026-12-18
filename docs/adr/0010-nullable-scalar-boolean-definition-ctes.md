@@ -1,6 +1,6 @@
 # 0010. Preserve nullable scalar Boolean definition CTE values
 
-**Status:** implemented, pending conductor review (FHIR4-143, PR #90)
+**Status:** implemented, independent review complete, pending merge approval (FHIR4-143, PR #90)
 
 ## Context
 

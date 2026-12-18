@@ -89,7 +89,7 @@ This is a pure data tree: the datatype snapshots are FULL by policy, deliberatel
 - The WASM parity harness (`fhir4ds/operations/tests/wasm_parity/shipped_bundles.py`) verifies
   committed build-input provenance as part of Step 0. `source_input_tree` excludes agent guidance
   and supports shallow checkouts. Build-input changes still fail the gate.
-  See [ADR 0007](../adr/0007-wasm-build-input-provenance.md).
+  See [ADR 0011](../adr/0011-wasm-build-input-provenance.md).
 
 - Failure doctrine is total: capabilities convert every `Exception` into a diagnostic envelope and never re-raise (`fhir4ds/operations/capabilities/sqlquery.py:137`, `fhir4ds/operations/capabilities/viewdefinition_run.py:116`, `fhir4ds/operations/capabilities/translate.py:226`, `fhir4ds/operations/capabilities/measure.py:356-360`); callers must check `ok`, not expect exceptions.
 - `ok` vs `passed` are different axes: `ok` means execution succeeded, `passed` means assertions held. `compare_evidence` sets `passed=False` with `ok=True` on non-empty diffs (`fhir4ds/operations/capabilities/compare.py:206-211`); a loader `ValueError` in `validate_resource` sets `valid=False` while `ok` stays True (`fhir4ds/operations/capabilities/validate.py:70-71`).

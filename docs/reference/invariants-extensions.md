@@ -236,6 +236,6 @@ shared-header changes still require a rebuild, as does removing a source tree.
 `STALE_WASM_SOURCE` cannot be registered in the gap ledger. A changed common build input
 stales both bundles.
 
-See [ADR 0007](../adr/0007-wasm-build-input-provenance.md), the
+See [ADR 0011](../adr/0011-wasm-build-input-provenance.md), the
 [WASM parity procedure](../procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md),
 and `fhir4ds/operations/tests/test_wasm_parity_stale_source.py` for full and shallow-checkout pins.

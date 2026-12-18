@@ -44,7 +44,7 @@ The two extension builders are structurally similar — manifest as source of tr
 
 The WASM builder records both original Git source-tree hashes and filtered build-input hashes
 via `shipped_bundles.source_input_tree`. The filtered hashes omit `AGENTS.md` guidance and
-support shallow checkouts. See [ADR 0007](../adr/0007-wasm-build-input-provenance.md).
+support shallow checkouts. See [ADR 0011](../adr/0011-wasm-build-input-provenance.md).
 
 
 ### `scripts/hapi/` (HAPI materialization smoke and tooling)
