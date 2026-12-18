@@ -3,6 +3,8 @@
 Moved verbatim from the repository root `AGENTS.md` (section S103).
 Edit here when the rule changes; the root file links to this page.
 
+> **Superseded in part on 2026-12-18 by PR #82, commit `e7bff2e2e2f` (FHIR4-142, 2026-12-12), and PR #98, commit `bb33062eff9` (FHIR4-153, 2026-12-17): PR CI now runs all of `fhir4ds/cql/duckdb/tests/integration` (job `cql-duckdb-integration`) and a `testpaths-sweep` job with no path list. The clean-worktree rule is unchanged; only the sentence saying CI does not run that tree is out of date.**
+
 <a id="S103"></a>
 
 ## A claim about a COMMIT must come from a clean worktree at that commit (2026-11-26)

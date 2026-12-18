@@ -3,6 +3,8 @@
 Moved verbatim from the repository root `AGENTS.md` (section S008).
 Edit here when the rule changes; the root file links to this page.
 
+> **Superseded in part on 2026-12-18 by the FHIR4-135 tree, commit `ce85eed5bce` (2026-12-10), and the upstream-pending ledger, commit `dfabeec68dc`: the master run is ViewDefinition 144 + FHIRPath R4 1038 + CQL 2226 + DQM qi-core-2025 47 + DQM us-core-2025 74 + OMOP 39 = 3568/3568, and `run_all.py` also runs IPS and the DQM bind-only sweeps. The pytest rules on this page are unchanged.**
+
 <a id="S008"></a>
 
 # Run all conformance tests (FHIRPath, CQL, ViewDef, DQM)

@@ -25,10 +25,13 @@ Each rule is the short form; the linked page is authoritative.
 
 ### Testing
 
-- **Official conformance:** `python3 conformance/scripts/run_all.py` runs every suite (FHIRPath, CQL,
-  ViewDefinition, DQM, OMOP); reports land in `conformance/reports/`. ([S007](docs/procedures/S007-official-compliance-testing.md), [S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
-- **Release gate:** ViewDefinition 144 + FHIRPath 935 + CQL 1706 + DQM `qi-core-2025` 47 + DQM
-  `us-core-2025` 74 + OMOP 38 = 2944/2944. Suite names carry the release year. ([S113](docs/procedures/S113-conformance-suite-names-qi-core-us-core-2026-11-12.md))
+- **Official conformance:** `python3 conformance/scripts/run_all.py` runs every suite (ViewDefinition,
+  FHIRPath R4, CQL, DQM `qi-core-2025`, DQM `us-core-2025`, OMOP, IPS Patient Summary) plus two DQM
+  bind-only sweeps that add no test counts (`FHIR4DS_BIND_CHECK=0` skips them); reports land in
+  `conformance/reports/`. ([S007](docs/procedures/S007-official-compliance-testing.md), [S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
+- **Release gate:** ViewDefinition 144 + FHIRPath R4 1038 + CQL 2226 + DQM `qi-core-2025` 47 + DQM
+  `us-core-2025` 74 + OMOP 39 = 3568/3568 (master run recorded 2026-12-10); CQL cells awaiting an
+  upstream fixture are ledgered, not counted. Suite names carry the release year. ([S113](docs/procedures/S113-conformance-suite-names-qi-core-us-core-2026-11-12.md))
 - **Pytest:** keep `-p no:benchmark` in `pyproject.toml`; benchmarks have their own scripts. Never use
   `pytest.skip` to hide behavior that should work: use `xfail(raises=...)` for known gaps, and skip
   only for a missing environment or fixture. ([S008](docs/procedures/S008-run-all-conformance-tests-fhirpath-cql-viewdef-dqm.md))
@@ -58,26 +61,39 @@ Each rule is the short form; the linked page is authoritative.
   `--build --abi <abi> [--extension <name>]`. Never hand-run `make release` for a release.
   To pin sources for a build use `git restore --source=<pin> --worktree -- <path>`, never
   `git checkout <rev> -- <path>` (it also stages the pin). ([S107](docs/procedures/S107-rebuilding-the-bundled-extensions-is-now-scripted-2026-11-11.md))
-- **Four ABI slots, one source tree:** `*.duckdb_extension` (1.5.5), `*.duckdb156_extension` (1.5.6),
-  `*.duckdb2_extension` (2.0.0), `*.duckdb201_extension` (2.0.1); the slot manifest is
-  `fhir4ds/extension_bundles.json`. Never `strip` a bundle. ([S105](docs/procedures/S105-bundled-extension-abi-slots-one-source-tree-four-abis-2026-1.md))
+- **Two ABI slots, one source tree:** `*.duckdb156_extension` (1.5.6) and `*.duckdb201_extension`
+  (2.0.1) only; there is no plain `*.duckdb_extension` (1.5.5 and 2.0.0 were dropped on 2026-12-17).
+  A DuckDB release with no slot raises an explicit error from `register()`; `FHIR4DS_ALLOW_PYTHON_FALLBACK=1`
+  is the override. The slot manifest is `fhir4ds/extension_bundles.json`. Never `strip` a bundle.
+  ([S121](docs/procedures/S121-supported-duckdb-versions-are-exactly-the-bundled-slots-fhir.md),
+  build history in [S105](docs/procedures/S105-bundled-extension-abi-slots-one-source-tree-four-abis-2026-1.md))
 - **After any rebuild** check that the artifact md5 changed; a build tree can silently link nothing.
-  Restore the 1.5.5 binary to the harness load path after building another ABI. ([S098](docs/procedures/S098-native-extension-build-provenance-v22-qa-009-2026-11-04.md))
+  Restore a binary stamped for the DuckDB you run to the harness load path after building another ABI.
+  ([S098](docs/procedures/S098-native-extension-build-provenance-v22-qa-009-2026-11-04.md))
+- **Supported DuckDB versions are exactly the bundled slots:** `fhir4ds/native_slots.py` is the
+  authority; move a `pyproject.toml` duckdb bound only together with a slot in the manifest.
+  ([S121](docs/procedures/S121-supported-duckdb-versions-are-exactly-the-bundled-slots-fhir.md))
+
 ### Git and worktrees
 
 - **Merge, never copy** another worktree's files: `git diff` against its base, then `git apply --3way`;
   read failing test names before believing an exit code; ask for the base commit. ([S102](docs/procedures/S102-a-file-lifted-from-a-stale-worktree-silently-reverts-whateve.md))
 - **A claim about a commit** needs a clean detached worktree at that commit (`git status --porcelain`
-  empty). PR CI does not run `fhir4ds/cql/duckdb/tests`; run it locally. ([S103](docs/procedures/S103-a-claim-about-a-commit-must-come-from-a-clean-worktree-at-th.md))
+  empty). CI only started running `fhir4ds/cql/duckdb/tests` on 2026-12-12 (PR #82), so older red tips
+  were invisible; still run the tree locally before claiming a tip is clean. ([S103](docs/procedures/S103-a-claim-about-a-commit-must-come-from-a-clean-worktree-at-th.md))
 - **Submodule pin bumps** need `git -c diff.ignoreSubmodules=none commit`; verify with `git ls-tree HEAD <path>`.
   ([S104](docs/procedures/S104-diff-ignoresubmodules-all-hides-submodule-pin-bumps-from-git.md))
+- **A CI job that passes explicit paths can hide a red directory:** the `testpaths-sweep` job runs
+  pytest with no path so `testpaths` is collected in full; a new explicit list must be justified
+  against it. ([S122](docs/procedures/S122-every-ci-job-that-passes-explicit-paths-can-hide-a-red-direc.md))
 - **Never `git stash`:** the stash stack is shared by every worktree of this clone. ([S109](docs/procedures/S109-an-abort-inside-load-of-the-bundled-extension-has-two-causes.md))
 
 ### Browser (WASM) parity
 
 - **The browser surface is gated like the desktop:** Step 0 (macro bundle and staleness check), Tier A
   (official corpora on a simulated browser), Tier B (real duckdb-wasm in headless chromium), Tier C
-  (real measure SQL on duckdb-wasm). Every gap is registered in `wasm_parity/known_gaps.json` with an
+  (real measure SQL on duckdb-wasm). Every gap is registered in
+  `fhir4ds/operations/tests/wasm_parity/known_gaps.json` with an
   owner and an expiry, or fixed. ([S119](docs/procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md))
 - **After any C++ change** rebuild the wasm bundles too (`scripts/build_wasm_extensions.py --build --extension <name>`),
   and after a macro body change regenerate the macro bundle

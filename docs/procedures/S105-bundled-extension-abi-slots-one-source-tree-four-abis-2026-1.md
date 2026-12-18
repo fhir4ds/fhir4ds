@@ -3,6 +3,8 @@
 Moved verbatim from the repository root `AGENTS.md` (section S105).
 Edit here when the rule changes; the root file links to this page.
 
+> **Superseded in part on 2026-12-18 by PR #99, commit `8583a911d9d` (FHIR4-151, 2026-12-17): only two slots ship now, `*.duckdb156_extension` (1.5.6) and `*.duckdb201_extension` (2.0.1); the 1.5.5 and 2.0.0 slots were dropped and a DuckDB release with no slot raises an explicit error (see S121). The slot table, sizes and failure stories below are historical.**
+
 <a id="S105"></a>
 
 ## Bundled extension ABI slots — one source tree, four ABIs (2026-11-12)

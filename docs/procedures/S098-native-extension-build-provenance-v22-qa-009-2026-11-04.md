@@ -3,6 +3,8 @@
 Moved verbatim from the repository root `AGENTS.md` (section S098).
 Edit here when the rule changes; the root file links to this page.
 
+> **Superseded in part on 2026-12-18 by PR #99, commit `8583a911d9d` (FHIR4-151, 2026-12-17): the 1.5.5 slot was dropped, so there is no 1.5.5 binary to restore. The rule still holds in substance: after building another ABI, put a binary stamped for the DuckDB you run (today 1.5.6 or 2.0.1) back on the harness load path.**
+
 <a id="S098"></a>
 
 ## Native Extension Build Provenance (V22-QA-009, 2026-11-04)
