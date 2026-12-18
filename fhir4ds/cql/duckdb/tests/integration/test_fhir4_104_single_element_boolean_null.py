@@ -674,15 +674,34 @@ define Fallback: Coalesce(UnknownPred, true)
 define UnknownCoalesce: Coalesce(UnknownPred, null)
 define IsUnknown: UnknownCoalesce is null
 define UnknownListCoalesce: Coalesce({null as Boolean, null as Boolean})
+define ConditionalPred: if false then true else null
+define ConditionalUnknown: ConditionalPred is null
+define CasePred: case when false then true else null end
+define CaseUnknown: CasePred is null
 define IsListUnknown: UnknownListCoalesce is null
 """
     names = ["ForwardNull", "UnknownPred", "Fallback", "UnknownCoalesce", "IsUnknown",
-             "UnknownListCoalesce", "IsListUnknown"]
-    translator, _, table = _run(
+             "UnknownListCoalesce", "IsListUnknown", "ConditionalPred", "ConditionalUnknown",
+             "CasePred", "CaseUnknown"]
+    translator, sql, table = _run(
         cql, names,
         translator_kwargs={"audit_mode": audit_mode, "audit_expressions": audit_expressions},
     )
     assert all(translator.get_definition_meta(name).is_scalar_boolean for name in names)
+    # NULL and COALESCE(NULL, NULL) default to INTEGER unless the Boolean CTE
+    # explicitly declares the projection's type. Inspect the actual CTE column.
+    ctes, _, _ = sql.rpartition("\nSELECT _pt.patient_id,")
+    assert ctes
+    con = _cpp_connection()
+    try:
+        _seed(con)
+        for name in ("UnknownPred", "UnknownCoalesce", "UnknownListCoalesce", "ConditionalPred", "CasePred"):
+            physical_type = con.execute(
+                ctes + f'\nSELECT typeof(value) FROM "{name}" LIMIT 1'
+            ).fetchone()[0]
+            assert physical_type == "BOOLEAN", (name, physical_type)
+    finally:
+        con.close()
     for row in table.values():
         actual = tuple(row[name]["result"] if isinstance(row[name], dict) else row[name] for name in names)
-        assert actual == (True, False, True, False, True, False, True)
+        assert actual == (True, False, True, False, True, False, True, False, True, False, True)

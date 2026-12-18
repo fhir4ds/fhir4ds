@@ -163,7 +163,7 @@ _SPECIFIER_KINDS: dict[str, tuple[str, type]] = {
 }
 
 #: label -> (expression, the answer for p1, p2, p3). `is not T` binds like `is T`: tighter than `and`.
-#: label -> (expression, the answer for p1, p2, p3, a fragment the lowered WHERE must contain).
+#: label -> (expression, the answer for p1, p2, p3, a fragment the lowered predicate projection must contain).
 #: The fragment shows WHERE the `not` sits: on the `is` check alone, inside the `and` chain — never on
 #: the whole chain (that would turn `(A and B) is not T`, which is not what the grammar says).
 _PRECEDENCE: dict[str, tuple[str, tuple[bool, bool, bool], str]] = {
@@ -171,7 +171,7 @@ _PRECEDENCE: dict[str, tuple[str, tuple[bool, bool, bool], str]] = {
         "Patient.gender = 'female' and 1 is not String", (True, False, False), " AND NOT ",
     ),
     "X is not T and A": (
-        "1 is not String and Patient.gender = 'female'", (True, False, False), ", NOT ",
+        "1 is not String and Patient.gender = 'female'", (True, False, False), "TRY_CAST(NOT ",
     ),
     "the false half decides": (
         "Patient.gender = 'female' and 1 is not Integer", (False, False, False), " AND NOT ",

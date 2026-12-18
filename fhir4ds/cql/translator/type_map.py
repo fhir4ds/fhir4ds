@@ -282,11 +282,21 @@ class TypeMapBuilder:
         if isinstance(node, N.UnaryExpression):
             return self._unary_type(node)
 
-        if isinstance(node, N.ConditionalExpression):
-            then_type = self.type_of(node.then_expr)
-            else_type = self.type_of(node.else_expr)
-            if then_type == else_type:
-                return then_type
+        if isinstance(node, (N.ConditionalExpression, N.CaseExpression)):
+            branches = (
+                [node.then_expr, node.else_expr]
+                if isinstance(node, N.ConditionalExpression)
+                else [item.then for item in node.case_items] + [node.else_expr]
+            )
+            branch_types = [self.type_of(branch) for branch in branches]
+            if isinstance(node, N.ConditionalExpression) and branch_types[0] == branch_types[1]:
+                return branch_types[0]
+            non_null_types = [
+                branch_type for branch, branch_type in zip(branches, branch_types)
+                if branch is not None and not (isinstance(branch, N.Literal) and branch.value is None)
+            ]
+            if non_null_types and all(t.bare_name == "Boolean" for t in non_null_types):
+                return _shared_simple("Boolean")
             return ANY_TYPE
 
         # ---- identifiers: symbol table + define chains ---------------
@@ -1216,7 +1226,8 @@ def static_source_cql_type(source: Any) -> str:
 # (pre-consolidation). This function feeds ~40 SQL-generation sites via
 # translator.py DefinitionMeta population and MUST preserve the legacy
 # semantics byte-for-byte: Integer DurationBetween, Decimal-only power,
-# no Quantity Sum branch, full dotted as/convert names, the
+# no Quantity Sum branch, dotted as/convert names (System.Boolean is
+# canonicalized by FHIR4-143), the
 # valuesets→codesystems→codes→definition_meta→parameters→forward-ref
 # identifier order, and the Any fallthrough for Property shapes outside
 # the Identifier-source branch. It intentionally DIVERGES from
@@ -1228,7 +1239,7 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
     from ..parser.ast_nodes import (
         Retrieve, ExistsExpression, FunctionRef, Literal,
         BinaryExpression, Property, UnaryExpression, Identifier,
-        FirstExpression, LastExpression, ConditionalExpression,
+        FirstExpression, LastExpression, ConditionalExpression, CaseExpression,
         DurationBetween, DifferenceBetween, Interval, CodeSelector,
         InstanceExpression, ListExpression, Quantity, DateTimeLiteral,
         TimeLiteral, DistinctExpression, TupleExpression,
@@ -1606,12 +1617,22 @@ def infer_cql_type_compat(context: Any, ast_node: Any) -> str:
                 return operand_type[5:-1]
             return operand_type
 
-    # Conditional propagates branch types (if consistent)
-    if isinstance(ast_node, ConditionalExpression):
-        then_type = infer_cql_type_compat(context, ast_node.then_expr)
-        else_type = infer_cql_type_compat(context, ast_node.else_expr)
-        if then_type == else_type:
-            return then_type
+    # Boolean branches with null literals still have a Boolean result type.
+    if isinstance(ast_node, (ConditionalExpression, CaseExpression)):
+        branches = (
+            [ast_node.then_expr, ast_node.else_expr]
+            if isinstance(ast_node, ConditionalExpression)
+            else [item.then for item in ast_node.case_items] + [ast_node.else_expr]
+        )
+        branch_types = [infer_cql_type_compat(context, branch) for branch in branches]
+        if isinstance(ast_node, ConditionalExpression) and branch_types[0] == branch_types[1]:
+            return branch_types[0]
+        non_null_types = [
+            branch_type for branch, branch_type in zip(branches, branch_types)
+            if branch is not None and not (isinstance(branch, Literal) and branch.value is None)
+        ]
+        if non_null_types and all(t == "Boolean" for t in non_null_types):
+            return "Boolean"
         return "Any"
 
     # Property access — resolve library-qualified definition references

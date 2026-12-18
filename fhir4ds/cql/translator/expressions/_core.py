@@ -759,11 +759,14 @@ class CoreMixin:
         subq: SQLExpression,
         meta: Optional["DefinitionMeta"],
     ) -> SQLExpression:
-        """Cast a value-bearing CTE scalar lookup to BOOLEAN under CQL 3VL.
+        """Read a Boolean value from a scalar CTE under CQL 3VL.
 
-        Stored-list defines carry the 0..1 element as a one-element list; unwrap
+        Scalar Boolean producers already project BOOLEAN. Other value sources
+        need a runtime cast. Stored-list defines carry the 0..1 element as a one-element list; unwrap
         element 1 first (empty/absent -> NULL, preserving 3VL).
         """
+        if meta is not None and meta.is_scalar_boolean:
+            return subq
         if meta is not None and getattr(meta, "stores_list_value", False):
             subq = SQLFunctionCall(
                 name="list_extract",

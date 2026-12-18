@@ -760,7 +760,7 @@ class CTEManagerMixin:
         from ..translator.types import (
             SQLSelect, SQLAlias, SQLIdentifier, SQLQualifiedIdentifier,
             SQLBinaryOp, SQLJoin, SQLUnion, SQLIntersect, SQLExcept,
-            SQLStructFieldAccess, SQLSubquery, SQLCase, SQLAuditStruct, SQLArray
+            SQLStructFieldAccess, SQLSubquery, SQLCase, SQLAuditStruct, SQLArray, SQLCast
         )
 
         # Generate JOINs for any CTE references tracked during translation
@@ -893,9 +893,12 @@ class CTEManagerMixin:
                                         alias="_cmp_result",
                                     ),
                                     SQLAlias(
-                                        expr=SQLStructFieldAccess(
-                                            expr=SQLQualifiedIdentifier(parts=["_inner", "_cmp_result"]),
-                                            field_name="result",
+                                        expr=SQLCast(
+                                            expression=SQLStructFieldAccess(
+                                                expr=SQLQualifiedIdentifier(parts=["_inner", "_cmp_result"]),
+                                                field_name="result",
+                                            ),
+                                            target_type="BOOLEAN",
                                         ),
                                         alias="value",
                                     ),
@@ -909,7 +912,14 @@ class CTEManagerMixin:
                             precte_query = SQLSelect(
                                 columns=[
                                     SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
-                                    SQLAlias(expr=where_expr, alias="value"),
+                                    SQLAlias(
+                                        expr=SQLCast(
+                                            expression=where_expr,
+                                            target_type="BOOLEAN",
+                                            try_cast=True,
+                                        ),
+                                        alias="value",
+                                    ),
                                 ],
                                 from_clause=SQLAlias(
                                     expr=SQLIdentifier(name="_patients"),
@@ -1013,7 +1023,14 @@ class CTEManagerMixin:
                                 precte_select = SQLSelect(
                                     columns=[
                                         SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
-                                        SQLAlias(expr=demoted_where, alias="value"),
+                                        SQLAlias(
+                                            expr=SQLCast(
+                                                expression=demoted_where,
+                                                target_type="BOOLEAN",
+                                                try_cast=True,
+                                            ),
+                                            alias="value",
+                                        ),
                                     ],
                                     from_clause=SQLAlias(
                                         expr=SQLIdentifier(name="_patients"),
@@ -1102,7 +1119,13 @@ class CTEManagerMixin:
                         return SQLSelect(
                             columns=[
                                 SQLIdentifier(name="patient_id"),
-                                SQLAlias(expr=SQLRaw("ANY_VALUE(struct_extract(_ev._audit_result, 'result'))"), alias="value"),
+                                SQLAlias(
+                                    expr=SQLCast(
+                                        expression=SQLRaw("ANY_VALUE(struct_extract(_ev._audit_result, 'result'))"),
+                                        target_type="BOOLEAN",
+                                    ),
+                                    alias="value",
+                                ),
                                 SQLAlias(
                                     expr=SQLRaw(
                                         "struct_pack("
@@ -1135,7 +1158,16 @@ class CTEManagerMixin:
                     return SQLSelect(
                         columns=[
                             SQLQualifiedIdentifier(parts=["_ev", "patient_id"]),
-                            SQLAlias(expr=SQLStructFieldAccess(expr=SQLQualifiedIdentifier(parts=["_ev", "_audit_result"]), field_name="result"), alias="value"),
+                            SQLAlias(
+                                expr=SQLCast(
+                                    expression=SQLStructFieldAccess(
+                                        expr=SQLQualifiedIdentifier(parts=["_ev", "_audit_result"]),
+                                        field_name="result",
+                                    ),
+                                    target_type="BOOLEAN",
+                                ),
+                                alias="value",
+                            ),
                             SQLQualifiedIdentifier(parts=["_ev", "_audit_result"]),
                         ],
                         from_clause=SQLAlias(expr=SQLSubquery(query=audit_select), alias="_ev"),
@@ -1185,7 +1217,14 @@ class CTEManagerMixin:
                 return SQLSelect(
                     columns=[
                         SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
-                        SQLAlias(expr=where_expr, alias="value"),
+                        SQLAlias(
+                            expr=SQLCast(
+                                expression=where_expr,
+                                target_type="BOOLEAN",
+                                try_cast=True,
+                            ),
+                            alias="value",
+                        ),
                     ],
                     from_clause=SQLAlias(
                         expr=SQLIdentifier(name="_patients"),
@@ -1220,6 +1259,8 @@ class CTEManagerMixin:
                 if self._can_use_join_for_scalar(meta, sql_ast, joins):
                     # Use JOIN-based column reference instead of scalar subquery
                     value_expr = self._get_join_column_for_scalar(meta, sql_ast)
+                    if meta.is_scalar_boolean:
+                        value_expr = SQLCast(expression=value_expr, target_type="BOOLEAN", try_cast=True)
                     return SQLSelect(
                         columns=[
                             SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
@@ -1329,6 +1370,8 @@ class CTEManagerMixin:
                                     distinct=_inner.distinct,
                                 )
                                 scalar_expr = SQLSubquery(query=trimmed_sel)
+                    if meta.is_scalar_boolean:
+                        scalar_expr = SQLCast(expression=scalar_expr, target_type="BOOLEAN", try_cast=True)
                     return SQLSelect(
                         columns=[
                             SQLQualifiedIdentifier(parts=["_pt", "patient_id"]),
