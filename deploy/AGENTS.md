@@ -1,5 +1,4 @@
 # deploy — working notes
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 
 Architecture page: [docs/architecture/deploy.md](../docs/architecture/deploy.md).
 
@@ -56,3 +55,4 @@ script. To run the repo's Python tests (not deploy-specific):
 ```
 python3 -m pytest deploy -q
 ```
+

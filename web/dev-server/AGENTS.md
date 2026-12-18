@@ -1,5 +1,4 @@
 # web/dev-server — working notes
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 
 Notebook-style React IDE for CQL authoring/evaluation, served by the Python
 dev server. Architecture page: [docs/architecture/web__dev-server.md](../../docs/architecture/web__dev-server.md).
@@ -80,3 +79,4 @@ dev server. Architecture page: [docs/architecture/web__dev-server.md](../../docs
   and build the UI first; there is no webServer block.
 - No pytest suite applies to this TypeScript package; the Python-side
   devserver package owns its own tests.
+

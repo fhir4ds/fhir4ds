@@ -1,5 +1,4 @@
 # extensions/cql/src — working notes
-> **DRAFT: awaiting Joel's review.** Not yet a source of truth.
 
 Architecture page: [docs/architecture/extensions__cql__src.md](../../../docs/architecture/extensions__cql__src.md).
 
@@ -46,3 +45,4 @@ python3 -m pytest extensions/cql/test/python -q
 (Not run while writing these notes.) The native UDFs are also exercised through
 the desktop Python fallback path, so parity breaks usually surface in the
 Python-layer conformance suites.
+
