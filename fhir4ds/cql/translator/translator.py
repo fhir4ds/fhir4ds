@@ -28,7 +28,7 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple, TYPE_CHECKING
 
 _logger = logging.getLogger(__name__)
 
@@ -91,6 +91,7 @@ from ..translator.types import (
     SQLJoin,
     SQLSelect,
     SQLSubquery,
+    SQLStructFieldAccess,
     SQLUnion,
     SQLWindowFunction,
     deduplicate_retrieve_ctes,
@@ -656,7 +657,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if self._context.audit_mode and self._context.audit_expressions and not isinstance(ast, SQLAuditStruct):
                 meta = self._context.definition_meta.get(name)
                 is_scalar = meta is None or meta.is_scalar if meta else True
-                if meta is not None and meta.cql_type == "Boolean" and not meta.is_row_presence_boolean:
+                if meta is not None and meta.cql_type == "Boolean" and not meta.is_predicate_boolean:
                     # FHIR4-104: a value-bearing Boolean define's `value` column is
                     # a plain TRUE/FALSE/NULL, never an audit struct.
                     is_scalar = False
@@ -932,6 +933,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         patient_ids: Optional[List[str]] = None,
         patient_scope: str = "literal",
         resource_output: str = "reference",
+        *,
+        membership_columns: Optional[Collection[str]] = None,
     ) -> str:
         """
         Translate a CQL library to population-first SQL.
@@ -965,6 +968,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                            ``"target_table"`` reads patient IDs from the
                            temporary ``_fhir4ds_target_patients`` table so the
                            generated SQL can be reused across batches.
+            membership_columns: Output aliases that represent population membership.
+                                None treats all Boolean outputs as membership.
+                                Other Boolean outputs preserve CQL null values.
 
         Returns:
             Complete SQL query string for population evaluation.
@@ -1486,7 +1492,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
 
         # 6. Build final SELECT with LEFT JOINs
         final_select_ast = self._build_population_final_select(
-            column_mapping, output_definition_names, resource_output=resource_output
+            column_mapping, output_definition_names, resource_output=resource_output,
+            membership_columns=membership_columns,
         )
 
         # Assemble the complete SQL using AST - call to_sql() only here at final assembly
@@ -1918,6 +1925,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
         column_mapping: Dict[str, str],
         output_definition_names: List[str],
         resource_output: str = "reference",
+        *,
+        membership_columns: Optional[Collection[str]] = None,
     ) -> SQLSelect:
         """
         Build the final SELECT statement for population evaluation.
@@ -1930,6 +1939,7 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             column_mapping: Mapping of output column name to definition name.
             output_definition_names: List of definition names to include.
             resource_output: "reference" for ResourceType/id strings, "json" for full JSON.
+            membership_columns: Output aliases that interpret null Boolean as false.
 
         Returns:
             SQLSelect AST node for the final SELECT.
@@ -1970,60 +1980,40 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             if shape == RowShape.PATIENT_SCALAR:
                 # Scalar defines: use LEFT JOIN
                 join_def_names.add(def_name)
-                if meta is not None and meta.is_row_presence_boolean:
-                    if self._context.audit_mode and self._context.audit_expressions:
-                        # Full audit mode: the CTE carries _audit_result (a struct with
-                        # {result: bool, evidence: [...]}) built by cte_manager.py.
-                        expr = SQLFunctionCall(
-                            name="COALESCE",
-                            args=[
-                                SQLQualifiedIdentifier(parts=[quoted, "_audit_result"]),
-                                SQLAuditStruct(
-                                    result_expr=SQLLiteral(value=False),
-                                    evidence_expr=SQLArray(),
-                                ),
-                            ],
+                if meta is not None and meta.is_scalar_boolean:
+                    is_membership = membership_columns is None or output_col in membership_columns
+                    bool_result: SQLExpression = SQLQualifiedIdentifier(
+                        parts=[quoted, meta.value_column or "value"]
+                    )
+                    full_audit = (
+                        self._context.audit_mode
+                        and self._context.audit_expressions
+                        and meta.is_predicate_boolean
+                    )
+                    if full_audit:
+                        audit_result = SQLQualifiedIdentifier(parts=[quoted, "_audit_result"])
+                        bool_result = SQLStructFieldAccess(expr=audit_result, field_name="result")
+                    if is_membership:
+                        # CQM IG 3.10 interprets null as false for population membership.
+                        bool_result = SQLFunctionCall(name="COALESCE", args=[
+                            bool_result, SQLLiteral(value=False),
+                        ])
+                    if full_audit:
+                        expr = SQLAuditStruct(
+                            result_expr=bool_result,
+                            evidence_expr=SQLFunctionCall(name="COALESCE", args=[
+                                SQLStructFieldAccess(expr=audit_result, field_name="evidence"),
+                                SQLArray(),
+                            ]),
                         )
-                    elif self._context.audit_mode:
-                        # Population-only audit: no expression wrapping, but still
-                        # build a result+evidence struct from row presence + retrieve CTEs.
-                        bool_result = SQLCase(
-                            when_clauses=[(
-                                SQLBinaryOp(
-                                    operator="IS NOT",
-                                    left=SQLQualifiedIdentifier(parts=[quoted, "patient_id"]),
-                                    right=SQLNull(),
-                                ),
-                                SQLLiteral(value=True),
-                            )],
-                            else_clause=SQLLiteral(value=False),
-                        )
-                        # Collect evidence from resource CTEs referenced by this definition
+                    elif self._context.audit_mode and meta.is_predicate_boolean:
                         evidence_parts = self._collect_population_evidence(def_name)
-                        if evidence_parts:
-                            evidence_sql = " || ".join(evidence_parts)
-                            expr = SQLAuditStruct(
-                                result_expr=bool_result,
-                                evidence_expr=SQLRaw(evidence_sql),
-                            )
-                        else:
-                            expr = SQLAuditStruct(
-                                result_expr=bool_result,
-                                evidence_expr=SQLArray(),
-                            )
-                    else:
-                        # Normal mode: emit TRUE/FALSE based on row presence
-                        expr = SQLCase(
-                            when_clauses=[(
-                                SQLBinaryOp(
-                                    operator="IS NOT",
-                                    left=SQLQualifiedIdentifier(parts=[quoted, "patient_id"]),
-                                    right=SQLNull(),
-                                ),
-                                SQLLiteral(value=True),
-                            )],
-                            else_clause=SQLLiteral(value=False),
+                        expr = SQLAuditStruct(
+                            result_expr=bool_result,
+                            evidence_expr=SQLRaw(" || ".join(evidence_parts)) if evidence_parts else SQLArray(),
                         )
+                    else:
+                        expr = bool_result
                 else:
                     # Non-boolean scalar: return .value_column (NULL if no row)
                     col_name = meta.value_column if meta and meta.value_column else "value"
@@ -2663,14 +2653,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # alias as a rows source and measured a list (`Length(<alias of X[0]>)` = 1
             # while `Length(<inline>)` = 2). Type it here, from the element's own type.
             _single_element_type = self._single_element_cql_type(definition.expression)
-            # FHIR4-104: which VALUE-shaped expressions may carry `cql_type == "Boolean"`
-            # without falling into the row-presence (predicate) CTE encoding.
-            # Row-presence CTEs have no value column and collapse CQL null to FALSE
-            # — right for a measure predicate, wrong for a define that merely
-            # NAMES or SELECTS one Boolean value (a single-element selector, a
-            # single-valued navigation leaf, or an alias of either). This is the
-            # single choke point: it reads the FINAL (shape, cql_type), so it does
-            # not matter which inference route produced the type.
+            # FHIR4-104: distinguish selectors and navigation from predicates.
+            # Both now carry nullable Boolean values (FHIR4-143), but selectors
+            # need value-specific lowering and predicates carry audit evidence.
             from .expressions._utils import (
                 _navigation_source_is_single_element as _is_single_elem_ast,
             )
@@ -2878,6 +2863,9 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
             # Only RESOURCE_ROWS shape produces CTEs with resource columns.
             # PATIENT_SCALAR produces CTEs with only patient_id (and optionally value).
             from ..translator.context import RowShape
+            if shape == RowShape.UNKNOWN and cql_type == "Boolean":
+                shape = RowShape.PATIENT_SCALAR
+                _is_value_shaped_define = True
             if shape == RowShape.UNKNOWN:
                 _logger.debug(
                     "Could not determine row shape for definition '%s' — "
@@ -2905,8 +2893,8 @@ class CQLToSQLTranslator(CTEManagerMixin, CorrelationMixin, IncludeHandlerMixin,
                     value_column = "resource"
                     has_resource = True
 
-            # FHIR4-104: decide the encoding from the FINAL type. Only a
-            # value-shaped Boolean define projects a nullable `value` column.
+            # Keep the selector/navigation lowering flag based on the final type.
+            # Predicate Boolean defines also project a nullable value.
             _definition_projects_value = bool(_is_value_shaped_define and cql_type == "Boolean")
             if (
                 _definition_projects_value

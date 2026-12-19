@@ -350,60 +350,19 @@ class ExpressionTranslator(
 
         return registry
 
-    def _is_forward_ref_boolean(self, name: str, _visited: set | None = None) -> bool:
-        """Check if a forward-referenced definition produces a boolean result.
-
-        Uses the pre-populated CQL ASTs to inspect the expression type.
-        Boolean definitions produce CTEs with only ``patient_id`` (no value
-        or resource column), so references must use EXISTS rather than
-        ``SELECT value``.
-        """
-        if _visited is None:
-            _visited = set()
-        if name in _visited:
-            return False
-        _visited.add(name)
-        cql_asts = getattr(self.context, '_definition_cql_asts', {})
-        cql_ast = cql_asts.get(name)
-        if cql_ast is None:
-            return False
-        from ...parser.ast_nodes import (
-            ExistsExpression, BinaryExpression, UnaryExpression,
-            Identifier as CQLIdentifier,
-        )
-        if isinstance(cql_ast, ExistsExpression):
-            return True
-        if isinstance(cql_ast, UnaryExpression):
-            op = getattr(cql_ast, 'operator', '').lower()
-            if op in ('not', 'is null', 'is not null', 'is true', 'is false'):
-                return True
-        if isinstance(cql_ast, BinaryExpression):
-            op = getattr(cql_ast, 'operator', '').lower()
-            if op in ('=', '!=', '<>', '<', '>', '<=', '>=',
-                      'and', 'or', 'xor', 'implies',
-                      'on or before', 'on or after', 'before', 'after',
-                      'starts', 'ends', 'during', 'overlaps', 'in',
-                      '~', '!~', 'equivalent', 'not equivalent',
-                      'same or before', 'same or after',
-                      'includes', 'included in',
-                      'properly includes', 'properly included in',
-                      'meets', 'meets before', 'meets after',
-                      'contains'):
-                return True
-            # Precision-qualified same operators: "same or before month of",
-            # "same month or before", "same day as", etc.
-            if op.startswith('same '):
-                return True
-        # Identifier reference: follow the chain
-        if isinstance(cql_ast, CQLIdentifier):
-            return self._is_forward_ref_boolean(cql_ast.name, _visited)
-        return False
-
     def _is_forward_ref_value_boolean(self, name: str) -> bool:
-        """True when forward-referenced define *name* will be a value-bearing Boolean CTE."""
+        """True when a forward-referenced define will carry a Boolean value."""
         from ._utils import is_value_shaped_boolean_ref
+        from ..type_map import infer_cql_type_compat
 
-        return is_value_shaped_boolean_ref(self.context, name)
+        meta = self.context.get_definition_meta(name)
+        if meta is not None:
+            return meta.is_scalar_boolean
+        ast = getattr(self.context, "_definition_cql_asts", {}).get(name)
+        return (
+            infer_cql_type_compat(self.context, ast) == "Boolean"
+            or is_value_shaped_boolean_ref(self.context, name)
+        )
 
     def _is_forward_ref_value_scalar(self, name: str) -> bool:
         """True when forward-referenced define *name* will hold ONE non-Boolean value."""
@@ -428,8 +387,6 @@ class ExpressionTranslator(
         if ref_name is not None:
             meta = self.context.get_definition_meta(ref_name)
             if meta is not None:
-                if meta.is_row_presence_boolean:
-                    return self.translate(source_node, usage=ExprUsage.BOOLEAN)
                 if (
                     meta.shape == RowShape.PATIENT_SCALAR
                     or (meta.shape == RowShape.UNKNOWN and meta.cql_type == "Boolean")
@@ -458,12 +415,34 @@ class ExpressionTranslator(
         """
         from ._utils import resolve_definition_ref_name
 
+        # FHIR4-143: `X as List<T> is [not] null` is the null test of the LIST, exactly as the
+        # bare reference spells it (WP-20). Translated as the cast, an element-rows define
+        # lowered to a per-ROW value lookup with no LIMIT -- a "More than one row returned by
+        # a subquery" error wherever the test is read as a value.
+        if isinstance(source_node, BinaryExpression) and source_node.operator == "as" and not getattr(
+            source_node, "strict", False
+        ):
+            unwrapped = self._list_cast_source(source_node)
+            if unwrapped is not None:
+                source_node = unwrapped
         null_test_usage = None
         ref_name = resolve_definition_ref_name(source_node, self.context)
         if ref_name is not None:
             meta = self.context.get_definition_meta(ref_name)
             if meta is not None:
-                if not meta.is_row_presence_boolean and (
+                if (
+                    meta.shape in (RowShape.PATIENT_MULTI_VALUE, RowShape.RESOURCE_ROWS)
+                    and not getattr(meta, "stores_list_value", False)
+                ):
+                    # FHIR4-143: an element-rows define is a query value, and the null test of a
+                    # query value is EXISTENTIAL (CQL-08). Emit the EXISTS here, in any position:
+                    # the generic per-row value lookup has no LIMIT and reads as "More than one
+                    # row returned by a subquery" once the test sits in a value projection.
+                    return SQLCase(
+                        when_clauses=[(self._build_correlated_exists(ref_name), SQLLiteral(value=1))],
+                        else_clause=SQLNull(),
+                    )
+                if (
                     meta.shape == RowShape.PATIENT_SCALAR
                     or (meta.shape == RowShape.UNKNOWN and meta.cql_type == "Boolean")
                 ):
@@ -616,65 +595,43 @@ class ExpressionTranslator(
         free to substitute a JOIN-tracked reference (Path B does this for
         LIST-context references when a ``query_builder`` is active).
         """
-        # Determine if this define is "boolean-like": drops rows when false,
-        # so its CTE carries only ``patient_id`` (no value/resource column).
-        # Two ways to learn this: from populated meta, or via forward-ref AST
-        # inspection when meta isn't populated yet.
-        is_boolean_scalar = (
-            meta.is_row_presence_boolean
-            if meta is not None
-            else self._is_forward_ref_boolean(name)
+        scalar_boolean = (
+            meta.is_scalar_boolean if meta is not None
+            else self._is_forward_ref_value_boolean(name)
         )
+        if scalar_boolean and usage != ExprUsage.EXISTS:
+            return _RefStrategy(kind=_RefKind.CORRELATED_SCALAR, column="value")
 
-        # EXISTS usage: EXISTS is the safe form (row-count semantics for
-        # exists() style references).
         if usage == ExprUsage.EXISTS:
             return _RefStrategy(kind=_RefKind.EXISTS)
 
-        # BOOLEAN usage (logical-operator operands): EXISTS is only correct
-        # for row-presence boolean CTEs (is_boolean_scalar), whose CTE drops
-        # rows when false. A value-bearing define (e.g. `define F: Patient
-        # .active` or a value-bearing single-element Boolean define like
-        # `define S: singleton from (... return <bool>)`) keeps one row per
-        # patient with a TRUE/FALSE/NULL value column, so EXISTS would be
-        # always-true and destroy CQL three-valued logic. Contribute the VALUE
-        # instead, via a correlated scalar lookup. The same applies to
-        # stored-list value defines; the caller unwraps element 1 before the
-        # Boolean cast.
+        # Dynamic scalar and stored-list operands retain their value lookup.
         if usage == ExprUsage.BOOLEAN:
-            if not is_boolean_scalar:
-                if meta is None and self._is_forward_ref_value_boolean(name):
-                    return _RefStrategy(kind=_RefKind.CORRELATED_SCALAR, column="value")
-                if meta is not None:
-                    _cql_t = str(meta.cql_type or "")
-                    _is_bool_capable = (
-                        meta.projects_value
-                        or (_cql_t == "Boolean" and meta.shape in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN))
-                        or meta.has_resource
-                        or getattr(meta, "stores_list_value", False)
-                        or (
-                            meta.shape == RowShape.PATIENT_SCALAR
-                            and (
-                                _cql_t in ("", "Any")
-                                or (_cql_t.startswith("Choice<") and "Boolean" in _cql_t)
-                            )
+            if meta is not None:
+                _cql_t = str(meta.cql_type or "")
+                _is_bool_capable = (
+                    meta.projects_value
+                    or (_cql_t == "Boolean" and meta.shape in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN))
+                    or meta.has_resource
+                    or getattr(meta, "stores_list_value", False)
+                    or (
+                        meta.shape == RowShape.PATIENT_SCALAR
+                        and (
+                            _cql_t in ("", "Any")
+                            or (_cql_t.startswith("Choice<") and "Boolean" in _cql_t)
                         )
                     )
-                    if _is_bool_capable:
-                        col = "resource" if meta.has_resource else (meta.value_column or "value")
-                        return _RefStrategy(kind=_RefKind.CORRELATED_SCALAR, column=col)
-            return _RefStrategy(kind=_RefKind.EXISTS)
-
-        # Non-BOOLEAN usage on a boolean-like define: must still use EXISTS,
-        # because the CTE has no value/resource column to project.
-        if is_boolean_scalar:
+                )
+                if _is_bool_capable:
+                    col = "resource" if meta.has_resource else (meta.value_column or "value")
+                    return _RefStrategy(kind=_RefKind.CORRELATED_SCALAR, column=col)
             return _RefStrategy(kind=_RefKind.EXISTS)
 
         # SCALAR or LIST usage on a non-boolean define: correlated subquery.
         # Pick the projection column.
         if meta and meta.has_resource:
             col = "resource"
-        elif meta and not meta.has_resource and not meta.is_row_presence_boolean:
+        elif meta and not meta.has_resource:
             col = meta.value_column or "value"
         else:
             col = self._get_definition_value_column(name)

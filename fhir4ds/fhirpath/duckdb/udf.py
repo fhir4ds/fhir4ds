@@ -43,6 +43,7 @@ _STRICT_MODE = os.environ.get("FHIRPATH_STRICT_MODE") == "1"
 
 _VALID_BOOL_STRINGS = frozenset({"true", "false"})
 _RECURSION_LIMIT_LOCK = threading.RLock()
+_RECURSION_BUDGET_SCOPE = threading.local()
 _MALFORMED_LONG_SUFFIX_RE = re.compile(
     r"(?<![A-Za-z0-9_.])(?P<number>\d+(?:\.\d+)?)(?P<suffix>[A-Za-z_]\w*)"
 )
@@ -241,15 +242,8 @@ def _parse_json(resource: str) -> dict:
         if "recursion depth" not in msg and "depth limit" not in msg:
             raise
 
-        current_limit = sys.getrecursionlimit()
-        needed_limit = max(current_limit, (_json_max_nesting_depth(resource) * 4) + 1000)
-        try:
-            if needed_limit > current_limit:
-                sys.setrecursionlimit(needed_limit)
-            return json.loads(resource)
-        finally:
-            if sys.getrecursionlimit() != current_limit:
-                sys.setrecursionlimit(current_limit)
+        needed_limit = (_json_max_nesting_depth(resource) * 4) + 1000
+        return _run_with_recursion_budget(json.loads, needed_limit, resource)
 
 
 # C-stack-safe ceiling for raising the interpreter recursion limit in-place.
@@ -278,78 +272,85 @@ def _run_with_recursion_budget(func, needed_limit: int, *args):
     consumes native stack for every Python frame and an in-place raise past
     ``_INLINE_RECURSION_LIMIT_MAX`` can overflow the default 8 MB stack.
     """
-    current_limit = sys.getrecursionlimit()
-    if needed_limit <= current_limit:
-        return func(*args)
-
-    if needed_limit <= _INLINE_RECURSION_LIMIT_MAX:
+    def invoke(limit: int):
+        # The logical evaluation owns the lock throughout evaluation and
+        # restoration, including when it delegates to a stack-sized worker.
+        previous_limit = sys.getrecursionlimit()
         try:
-            with _RECURSION_LIMIT_LOCK:
-                sys.setrecursionlimit(needed_limit)
-                return func(*args)
+            if limit > previous_limit:
+                sys.setrecursionlimit(limit)
+            return func(*args)
         finally:
-            with _RECURSION_LIMIT_LOCK:
-                if sys.getrecursionlimit() != current_limit:
-                    sys.setrecursionlimit(current_limit)
+            if sys.getrecursionlimit() != previous_limit:
+                sys.setrecursionlimit(previous_limit)
 
-    # Large budget: provide real native stack instead of over-promising on
-    # the current thread's 8 MB stack. If a worker stack cannot be configured
-    # (platform restriction), degrade to the safe inline ceiling so the worst
-    # outcome is a clean RecursionError, never a segfault.
-    import threading
+    def run_locked():
+        stack_budget = getattr(_RECURSION_BUDGET_SCOPE, "stack_budget", _INLINE_RECURSION_LIMIT_MAX)
+        if needed_limit <= stack_budget:
+            return invoke(needed_limit)
 
-    stack_bytes = min(
-        max(needed_limit * _RECURSION_STACK_BYTES_PER_FRAME, _RECURSION_STACK_MIN),
-        _RECURSION_STACK_MAX,
-    )
-    worker_supported = True
-    previous_stack_size = None
-    try:
-        previous_stack_size = threading.stack_size()
-        threading.stack_size(stack_bytes)
-    except (ValueError, RuntimeError, OverflowError):
-        worker_supported = False
+        # Provide real native stack for a budget beyond this thread's capacity.
+        stack_bytes = min(
+            max(needed_limit * _RECURSION_STACK_BYTES_PER_FRAME, _RECURSION_STACK_MIN),
+            _RECURSION_STACK_MAX,
+        )
+        outcome: dict = {}
+        stack_ready = threading.Event()
+        worker_done = threading.Event()
 
-    if not worker_supported:
-        try:
-            with _RECURSION_LIMIT_LOCK:
-                sys.setrecursionlimit(_INLINE_RECURSION_LIMIT_MAX)
-                return func(*args)
-        finally:
-            with _RECURSION_LIMIT_LOCK:
-                if sys.getrecursionlimit() != current_limit:
-                    sys.setrecursionlimit(current_limit)
-
-    outcome: dict = {}
-
-    def _worker():
-        try:
-            with _RECURSION_LIMIT_LOCK:
-                sys.setrecursionlimit(needed_limit)
+        def worker():
+            stack_ready.wait()
+            # The waiting caller retains the lock. The worker inherits its
+            # logical ownership, including for nested FHIRPath evaluations.
+            _RECURSION_BUDGET_SCOPE.active = True
+            _RECURSION_BUDGET_SCOPE.stack_budget = needed_limit
             try:
-                outcome["value"] = func(*args)
+                outcome["value"] = invoke(needed_limit)
+            except BaseException as exc:  # noqa: BLE001 - re-raised on caller
+                outcome["error"] = exc
             finally:
-                with _RECURSION_LIMIT_LOCK:
-                    if sys.getrecursionlimit() != current_limit:
-                        sys.setrecursionlimit(current_limit)
-        except BaseException as exc:  # noqa: BLE001 - re-raised on caller
-            outcome["error"] = exc
+                del _RECURSION_BUDGET_SCOPE.active
+                del _RECURSION_BUDGET_SCOPE.stack_budget
+                worker_done.set()
 
-    thread = threading.Thread(
-        target=_worker, name="fhirpath-recursion-budget", daemon=True
-    )
-    thread.start()
-    thread.join()
+        try:
+            previous_stack_size = threading.stack_size()
+            threading.stack_size(stack_bytes)
+        except (ValueError, RuntimeError, OverflowError):
+            # A platform without configurable worker stacks uses the caller's safe budget.
+            return invoke(stack_budget)
+        try:
+            thread = threading.Thread(
+                target=worker, name="fhirpath-recursion-budget", daemon=True
+            )
+            thread.start()
+        finally:
+            try:
+                threading.stack_size(previous_stack_size)
+            except (ValueError, RuntimeError, OverflowError):
+                pass
+            finally:
+                # Nested workers can configure their own stacks only after
+                # the parent has restored the process-wide default.
+                stack_ready.set()
+        try:
+            thread.join()
+        finally:
+            # An interrupted join must not release the logical owner while
+            # its worker is still restoring the interpreter recursion limit.
+            worker_done.wait()
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome.get("value")
 
-    try:
-        if previous_stack_size is not None:
-            threading.stack_size(previous_stack_size)
-    except (ValueError, RuntimeError, OverflowError):
-        pass
-
-    if "error" in outcome:
-        raise outcome["error"]
-    return outcome.get("value")
+    if getattr(_RECURSION_BUDGET_SCOPE, "active", False):
+        return run_locked()
+    with _RECURSION_LIMIT_LOCK:
+        _RECURSION_BUDGET_SCOPE.active = True
+        try:
+            return run_locked()
+        finally:
+            del _RECURSION_BUDGET_SCOPE.active
 
 
 def _eval_with_recursion_budget(func, resource: object, expression: str) -> object:
@@ -362,16 +363,12 @@ def _eval_with_recursion_budget(func, resource: object, expression: str) -> obje
     chains) raise ``RecursionError`` which the UDF wrapper would silently
     swallow as empty. See FP-19 EXPLORER QA-001 (2026-06-30).
     """
-    current_limit = sys.getrecursionlimit()
     json_depth = _json_max_nesting_depth(resource) if isinstance(resource, str) else 0
     expr_depth = _expression_max_nesting_depth(expression) if isinstance(expression, str) else 0
     # ~10 frames per AST node for the evaluator's recursive do_eval, plus
     # 4 frames per JSON nesting level for resource traversal, plus a
     # 1000-frame floor for ordinary Python machinery.
-    needed_limit = max(
-        current_limit,
-        (expr_depth * 10) + (json_depth * 4) + 1000,
-    )
+    needed_limit = (expr_depth * 10) + (json_depth * 4) + 1000
     return _run_with_recursion_budget(func, needed_limit, resource)
 
 

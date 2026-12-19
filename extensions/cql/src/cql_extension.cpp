@@ -1155,10 +1155,11 @@ static CqlTriBool DateTimeOverlapsTriState(const cql::Interval &left, const cql:
 
 	auto left_ends_at_or_after_right_start = cql::compare_bounds_nullable(*left.high, *right.low);
 	auto right_ends_at_or_after_left_start = cql::compare_bounds_nullable(*right.high, *left.low);
-	// Like the Python authority, ANY uncertain bound pair makes the whole
-	// relationship uncertain — a known-false side does NOT short-circuit a
-	// still-undecided one (udf/interval.py::intervalOverlaps computes both
-	// comparisons before combining them).
+	// Residual path (operands outside Interval::reference_applies, e.g. a
+	// Date bound beside a DateTime one - a deliberate non-goal, AMUX-287):
+	// ANY uncertain bound pair makes the whole relationship uncertain.  For
+	// finite temporal bounds of one kind the caller has already taken the
+	// CQL 1.5 path, where a known-false side DOES decide a three-valued and.
 	if (!left_ends_at_or_after_right_start || !right_ends_at_or_after_left_start) {
 		return CqlTriBool::Unknown;
 	}
@@ -1345,6 +1346,20 @@ static void IntervalOverlapsFunc(DataChunk &args, ExpressionState &state, Vector
 			continue;
 		}
 		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
+		// AMUX-287: finite temporal bounds use the CQL 1.5 definition - Start
+		// and End (successor/predecessor of an open bound at its own precision,
+		// §9.28/§9.5) compared down to the coarser precision (§8.3), combined
+		// three-valued (§5).  The authored-bound closure rule below stays for
+		// the shapes this does not cover.
+		if (iv1->reference_applies(*iv2)) {
+			auto overlaps = iv1->overlaps_nullable(*iv2);
+			if (!overlaps) {
+				result_mask.SetInvalid(i);
+			} else {
+				result_data[i] = *overlaps;
+			}
+			continue;
+		}
 		auto tri = DateTimeOverlapsTriState(*iv1, *iv2);
 		if (tri == CqlTriBool::Unknown) {
 			result_mask.SetInvalid(i);
@@ -1416,17 +1431,35 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalIncludedInFunc, {
 		continue;
 	}
 		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
-	if (iv1 && iv2 && iv1->low && iv2->low && iv1->low->dt_val && iv2->low->dt_val &&
-	    iv1->low->compare(*iv2->low) == 0 && iv1->low->dt_val->precision != iv2->low->dt_val->precision) {
-		result_mask.SetInvalid(i);
+	// AMUX-287: included in is includes with the arguments swapped, through
+	// the same nullable path.  For finite temporal bounds of one kind that is
+	// the CQL 1.5 §9.13 definition via Start/End and §8.3 comparisons.
+	if (iv1 && iv2 && !iv1->reference_applies(*iv2)) {
+		// Operands outside that path keep the prior behaviour, including
+		// Date-beside-DateTime operands, which are a deliberate non-goal
+		// (Joel 2026-12-18): corresponding bounds that are equal in value but
+		// written to different precisions stay NULL
+		// (CqlIntervalOperatorsTest DateTimeIncludedInNull).
+		if (iv1->low && iv2->low && iv1->low->dt_val && iv2->low->dt_val &&
+		    iv1->low->compare(*iv2->low) == 0 && iv1->low->dt_val->precision != iv2->low->dt_val->precision) {
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		if (iv1->high && iv2->high && iv1->high->dt_val && iv2->high->dt_val &&
+		    iv1->high->compare(*iv2->high) == 0 && iv1->high->dt_val->precision != iv2->high->dt_val->precision) {
+			result_mask.SetInvalid(i);
+			continue;
+		}
+		// ... and so does the boolean tail those operands had.
+		result_data[i] = iv2->includes(*iv1);
 		continue;
 	}
-	if (iv1 && iv2 && iv1->high && iv2->high && iv1->high->dt_val && iv2->high->dt_val &&
-	    iv1->high->compare(*iv2->high) == 0 && iv1->high->dt_val->precision != iv2->high->dt_val->precision) {
+	auto included = iv2->includes_nullable(*iv1);
+	if (included) {
+		result_data[i] = *included;
+	} else {
 		result_mask.SetInvalid(i);
-		continue;
 	}
-	result_data[i] = (iv1 && iv2) ? iv2->includes(*iv1) : false;
 })
 
 DEFINE_TWO_STR_BOOL_UDF(IntervalProperlyIncludesFunc, {
@@ -1494,6 +1527,17 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalOverlapsBeforeFunc, {
 		continue;
 	}
 		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
+		// AMUX-287: finite temporal bounds of one kind follow the CQL 1.5
+		// definition through Start/End (§9.28/§9.5) and §8.3 comparisons.
+		if (iv1->reference_applies(*iv2)) {
+			auto related = iv1->overlaps_before_nullable(*iv2);
+			if (!related) {
+				result_mask.SetInvalid(i);
+			} else {
+				result_data[i] = *related;
+			}
+			continue;
+		}
 	if (iv1 && iv2) {
 		auto tri = DateTimeOverlapsTriState(*iv1, *iv2);
 		if (tri == CqlTriBool::Unknown) {
@@ -1520,6 +1564,17 @@ DEFINE_TWO_STR_BOOL_UDF(IntervalOverlapsAfterFunc, {
 		continue;
 	}
 		if (interval_open_null_uncertain(*iv1) || interval_open_null_uncertain(*iv2)) { result_mask.SetInvalid(i); continue; }
+		// AMUX-287: finite temporal bounds of one kind follow the CQL 1.5
+		// definition through Start/End (§9.28/§9.5) and §8.3 comparisons.
+		if (iv1->reference_applies(*iv2)) {
+			auto related = iv1->overlaps_after_nullable(*iv2);
+			if (!related) {
+				result_mask.SetInvalid(i);
+			} else {
+				result_data[i] = *related;
+			}
+			continue;
+		}
 	if (iv1 && iv2) {
 		auto tri = DateTimeOverlapsTriState(*iv1, *iv2);
 		if (tri == CqlTriBool::Unknown) {

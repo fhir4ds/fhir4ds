@@ -1,0 +1,66 @@
+# extensions/cql/src — working notes
+
+Architecture page: [docs/architecture/extensions__cql__src.md](../../../docs/architecture/extensions__cql__src.md).
+
+## Where things live
+
+- `extensions/cql/src/cql_extension.cpp` — the ~10.6k-line monolith: all UDF callbacks plus the `LoadInternal` registration block (`cql_extension.cpp:9913`). Almost everything else is called from here.
+- `extensions/cql/src/include/cql_extension.hpp` — the DuckDB `Extension` entry class declaration; logic stays in the .cpp.
+- `extensions/cql/src/cql/` — the support library, one operator family per header/.cpp pair: `datetime`, `interval`, `boundary`, `age`, `math`, `quantity`, `ratio`, `valueset`, `clinical`, `aggregate`, `logical`, plus `optional.hpp` (the C++11 optional).
+- `extensions/cql/src/include/shared/ucum_units.hpp` — UCUM table shared with the FHIRPath extension.
+
+## Rules to keep
+
+- **C++11 only** (DuckDB v1.5.2): use `cql::Optional`/`NullOpt` from `extensions/cql/src/cql/optional.hpp`, never `std::optional` or C++17 features. Note `Optional::value()` does not check emptiness — always guard with `has_value()`.
+- **Python parity**: the Python UDF layer (`fhir4ds/cql/duckdb/udf/`) is the semantic authority; changes here must be mirrored there (and vice versa), including byte-level serialization details like `CompactIntegralQuantityValue` and `cqlDateTimeAdd`'s `0001-01-01T` prefix.
+- **Support modules are pure**: string/JSON in, `cql::Optional` out. NullOpt means SQL NULL, not an exception. The sanctioned exception paths are: `intervalWidth`/`intervalSize` throw for DateTime/Time intervals, `intervalFromBounds` throws on inverted bounds, `ValidateCqlDateTimeRange` throws outside years 1..9999, SingletonFrom throws on multi-element lists.
+- **NULL handling**: UDFs are registered via `RegisterSpecialScalar` (SPECIAL_HANDLING), so every callback handles NULL inputs itself. Do not collapse NULL (unknown) into false, and do not unify the deliberately asymmetric NULL defaults (AllTrue/AllFalse NULL→true; AnyTrue/AnyFalse NULL→false).
+- **−2 means incomparable**: `BoundValue::compare` returning −2 is uncertainty, not an ordering; every branch must check it.
+- **Use `_nullable` variants** (`contains_point_nullable`, `equals_nullable`, ...) when CQL three-valued semantics are needed; the plain predicates collapse unknown to false.
+- **Precision-aware comparisons**: use `compare_at_precision`, never the raw operators, for mixed-precision temporal comparisons; `to_epoch_millis` is wall-clock (subtract `tz_offset_minutes` yourself).
+- **age/difference vs duration/difference**: complete units vs boundary crossings — never interchange them.
+- **Duplicated calendar logic** (leap year, days-in-month, inverse Julian) exists in `extensions/cql/src/cql_extension.cpp`, `extensions/cql/src/cql/age.cpp`, `extensions/cql/src/cql/interval.cpp`, `extensions/cql/src/cql/boundary.cpp`, `extensions/cql/src/cql/datetime.cpp` — mirror fixes in all copies.
+- **UCUM temperature** units are sentinel factors (−1/−2 with base `Cel`); special-case F/K in both `to_base` and `from_base`.
+- **List vectors**: PushBack all child values before writing `list_entries`, then `SetListSize` (PushBack can reallocate).
+- **Exact decimals**: divide quantizes half-up at scale 8; quantity add/subtract uses integer 1e-8 unit counts with overflow checks before each ×10; don't reintroduce binary64 paths where exact-text paths exist.
+- Keep snake_case aliases alongside CamelCase UDF registrations — callers use both.
+
+## Traps
+
+- Renaming a `*PreciseFunc` silently disables its uncertainty guard — `PrecisionIntervalUncertainFor` dispatches on the function NAME string (`cql_extension.cpp:1751-1767`).
+- Over-tightening `parse_quantity_json` leniency (>8 fractional digits) regressed CMS832; keep it lenient.
+- The shared UCUM table in `extensions/cql/src/include/shared/ucum_units.hpp` is a copy of an upstream table — edits must be mirrored, and quoted (`'ms'`) + bare spellings must stay in sync.
+- The valueset cache uses a `std::shared_mutex` on purpose (a plain `std::mutex` serialized 32 threads); `FindValuesetCodes` results are valid only while the chunk-level shared lock is held.
+- `QuantityToDays` passes unknown units through as raw day counts — pre-filter with `IsSupportedDateQuantityUnit`.
+- `parse` treats `12-30` as year 12 (time-only detection is `T`-first or colon-without-dash).
+
+## Tests
+
+Run the package tests with:
+
+```
+python3 -m pytest extensions/cql/test/python -q
+```
+
+(Not run while writing these notes.) The native UDFs are also exercised through
+the desktop Python fallback path, so parity breaks usually surface in the
+Python-layer conformance suites.
+
+
+## Interval operators: the reference path (AMUX-287)
+
+- For finite temporal bounds of ONE kind (all bounds Date-only, or all with a
+  time), `Interval::overlaps_nullable`, `includes_nullable_reference` and the
+  `meets_*_nullable_reference` family in `cql/interval.cpp` follow the CQL 1.5
+  reference evaluators: Start/End through successor/predecessor at the bound's
+  OWN precision, comparisons down to the coarser operand's precision, and a
+  three-valued and/or. `reference_applies` is the single gate; a mixed
+  Date/DateTime pair deliberately falls back to the older path.
+- `accessor_string` (intervalStart/intervalEnd) steps an open bound at its
+  authored precision too. The two must stay in step with
+  `fhir4ds/cql/duckdb/udf/interval.py` (`_temporal_bounds` and the `_t_*`
+  helpers); `fhir4ds/cql/duckdb/tests/probes/interval_native_parity_probe.py`
+  exits 1 on any same-type disagreement.
+- Still NOT on the reference path, by owner decision: Date-vs-DateTime operands,
+  offsets combined with differing precision, and `overlaps after` (end-based
+  here, see CMS646).

@@ -103,7 +103,8 @@ _SINGLE_VALUED = {
 }
 
 _SINGLE_VALUED_CONTROLS = {
-    "deceased as Boolean": ("Patient.deceased as Boolean", (None, False, None, None)),
+    "deceased as Boolean": ("Patient.deceased as Boolean", _FALSE),
+    "deceased cast is null": ("(Patient.deceased as Boolean) is null", (True, False, True, True)),
     "deceased is Boolean": ("Patient.deceased is Boolean", (False, True, False, False)),
     "deceased is DateTime": ("Patient.deceased is DateTime", (False, False, True, False)),
     "a by-url .value is a scalar String": (

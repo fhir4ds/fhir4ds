@@ -157,10 +157,8 @@ def test_cross_library_scalar_define_executes_correctly(tmp_path):
         con.close()
 
 
-def test_cross_library_boolean_define_in_case_when_uses_exists(tmp_path):
-    """Boolean cross-library define referenced in CASE WHEN must emit EXISTS,
-    not a value/resource column lookup.
-    """
+def test_cross_library_boolean_define_in_case_when_reads_value(tmp_path):
+    """A CASE WHEN reads the included predicate's nullable Boolean value."""
     (tmp_path / "LibC.cql").write_text(_LIB_C_CQL)
     (tmp_path / "LibD.cql").write_text(_LIB_D_CQL)
 
@@ -168,12 +166,10 @@ def test_cross_library_boolean_define_in_case_when_uses_exists(tmp_path):
     translator = CQLToSQLTranslator(library_loader=_library_loader_factory(tmp_path))
     sql = translator.translate_library_to_population_sql(library)
 
-    assert 'EXISTS' in sql.upper() and '"C.HasHIV"' in sql, (
-        f"Expected EXISTS subquery referencing \"C.HasHIV\"; got:\n{sql}"
-    )
-    assert 'sub.value FROM "C.HasHIV"' not in sql, (
-        f"Cross-library boolean define leaked `sub.value` pattern. SQL:\n{sql}"
-    )
+    assert translator.get_definition_meta("C.HasHIV").is_scalar_boolean
+    assert 'CASE WHEN' in sql.upper()
+    assert 'sub.value FROM "C.HasHIV"' in sql
+    assert 'sub.resource FROM "C.HasHIV"' not in sql
 
 
 def test_cross_library_boolean_define_executes_correctly(tmp_path):
