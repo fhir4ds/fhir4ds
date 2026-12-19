@@ -197,10 +197,16 @@ def build(bundle: dict, manifest: dict, *, dry_run: bool, jobs: int) -> dict:
             print("    restored the previous build cache")
     if dry_run:
         return {}
+    from fhir4ds.operations.tests.wasm_parity.shipped_bundles import compiled_fingerprint
+
+    own_fp = compiled_fingerprint(REPO, f"extensions/{name}/src")
+    common_fp = compiled_fingerprint(REPO, "extensions/common")
     return {
         "commit": _git(REPO, "rev-parse", "HEAD"),
-        f"{name}_source": _git(REPO, "rev-parse", f"HEAD:extensions/{name}/src"),
-        "common_source": _git(REPO, "rev-parse", "HEAD:extensions/common"),
+        # WP-63: compiled-sources fingerprint, not the whole tree hash — docs
+        # under extensions/*/src must not stale the bundles (see shipped_bundles).
+        f"{name}_source": own_fp if own_fp else _git(REPO, "rev-parse", f"HEAD:extensions/{name}/src"),
+        "common_source": common_fp if common_fp else _git(REPO, "rev-parse", "HEAD:extensions/common"),
         "duckdb_tag": f"v{abi}",
         "emsdk": sdk.name,
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
