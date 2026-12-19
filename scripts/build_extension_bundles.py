@@ -202,6 +202,12 @@ def build_one(slot: Slot, dry_run: bool) -> bool:
 
     # Before anything below runs git in the submodule. Nothing has been touched.
     missing = preflight(ext)
+    if missing and dry_run:
+        # A dry run only reports; the plan below is still worth reading.
+        print(f"\n=== {slot.filename}: {ext} for DuckDB {slot.abi}")
+        for problem in missing:
+            print(f"    a real build would be refused: {problem}")
+        missing = []
     if missing:
         print(f"\n=== {slot.filename}: {ext} for DuckDB {slot.abi}")
         for problem in missing:
