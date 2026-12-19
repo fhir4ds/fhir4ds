@@ -26,6 +26,7 @@ Audit Engine) package. Architecture overview:
 
 ## Rules to keep
 
+- Supply explicit population membership aliases to the translator. Boolean stratifiers and evidence retain null in all audit modes. See [DQM invariants](../../docs/reference/invariants-fhir4ds__dqm.md#FHIR4-143).
 - Keep eager imports in `fhir4ds/dqm/__init__.py` pandas-free; anything
   pandas-bound goes through `_LAZY_EXPORTS`, and `_LAZY_EXPORTS` must stay in
   sync with `__all__` (fhir4ds/dqm/__init__.py:39-45). cql imports stay lazy

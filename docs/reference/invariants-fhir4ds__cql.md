@@ -2,7 +2,8 @@
 
 Rules and verified doctrine for this area, moved verbatim from the repository root
 `AGENTS.md` (2026-Q2 architecture audit and later notes). Each entry keeps its
-original id so it can be cited (`S012`, `K018`). Not auto-loaded into any agent's context.
+original id so it can be cited (`S012`, `K018`). Subsequent corrections reflect current code.
+Read the relevant entries when working in this area.
 
 | id | title | status |
 |---|---|---|---|
@@ -20,6 +21,7 @@ original id so it can be cited (`S012`, `K018`). Not auto-loaded into any agent'
 | K017 | CQL Arithmetic Public Surface Parity | resolved |
 | K019 | CQL String Operator Boundaries | resolved |
 | K063 | CQL Structural Type Operators | resolved |
+| FHIR4-143 | Nullable scalar Boolean definitions and population membership | implemented |
 
 <a id="S029"></a>
 
@@ -303,8 +305,9 @@ remain in effect. Post-remediation status (2026-Q2):
   aliases (First(A2) returned the whole list); (3) includes/included-in
   singleton overload must route to the contains macro (null elements equal);
   list-list typed-null operands return SQLNull at the expression level — the
-  Boolean-define population boundary flattens null→false by presence-encoding
-  (INTENDED; verify null via non-Boolean contexts like `{ (expr) }`);
+  Boolean population membership maps null to false in the final projection.
+  Scalar Boolean CTE values remain nullable for CQL consumers, as specified in
+  [FHIR4-143](#FHIR4-143);
   (4) inline chained list operators require `_is_single_list_expr` to
   recognize list-producing SQL (set-op macros, flatten, list_value,
   list_slice) and `_promote_list_setop_scalar_operands` to promote scalar
@@ -1267,3 +1270,37 @@ Fresh CQL-05 SKEPTIC rerun (2026-05-30) added four guardrails: `convert ... to A
 
 Fresh CQL-05 EXPLORER rerun (2026-05-30) added two recursive/inlining guardrails: `Children()`/`Descendants()` translation must recursively wrap nested tuple/list Date, DateTime, Time, and Long values with `__fhir4ds_cql_type` transport markers before handing them to `cqlChildren`/`cqlDescendants`, and all function-inliner `BinaryExpression` cloning paths must preserve `strict=True` so `cast` remains exception-raising inside inlined functions.
 
+
+
+<a id="FHIR4-143"></a>
+
+## Nullable scalar Boolean definitions and population membership
+
+- `DefinitionMeta.is_scalar_boolean` identifies a patient-scalar Boolean definition. Its CTE
+  projects `(patient_id, value BOOLEAN)` with SQL NULL allowed, including predicates, aliases,
+  selectors and all-null expressions. `projects_value` identifies selector/navigation lowering.
+  `is_predicate_boolean` selects predicate wrapping and audit evidence handling.
+- Local, forward and included-library scalar references consume the value, preserving CQL
+  three-valued logic through null tests, comparisons, `Coalesce` and Boolean operators.
+  A lookup over a guaranteed unique patient row can omit `LIMIT 1`. List and resource existence
+  retain their separate semantics. Keep set-operation patient correlation and scalar null tests
+  intact when rewriting subqueries.
+- Population output converts a null Boolean to false with `COALESCE(value, FALSE)` under
+  HL7 CQM IG 2.0.0 requirement 3.10(2.a). Full audit pre-compute CTEs preserve the nullable
+  value and evidence. Included-definition aliases retain source evidence, and local audit
+  aliases retain their own breadcrumbs. The final audit membership result also maps null to false.
+  `membership_columns` identifies output aliases at the population translator boundary; `None`
+  retains the measure-oriented default for all Boolean columns. Explicit non-membership outputs
+  preserve null, even when they reference the same definition as a membership alias.
+- Boolean builtin result inference follows the expression translator's dispatch order and declared
+  overload selection. An inlined function named like a Boolean builtin retains its own return type.
+- Postfix SQL null tests retain authored logical expression grouping. A null test of an element-row
+  or resource-row definition uses an existential nullable marker to avoid a multi-row scalar
+  subquery.
+- `$cql` serialization respects `List<Boolean>` metadata when decoding Boolean/null JSON text.
+  Keep Python, native and no-Python behavior aligned.
+
+The implementation decision is [ADR 0010](../adr/0010-nullable-scalar-boolean-definition-ctes.md).
+The main regression pins are `test_fhir4_104_single_element_boolean_null.py`,
+`test_definition_ref_parity.py`, and `test_fhir_server_serializer.py` under `fhir4ds/cql/`.
+The earlier row-presence encoding described in the historical root log is superseded.

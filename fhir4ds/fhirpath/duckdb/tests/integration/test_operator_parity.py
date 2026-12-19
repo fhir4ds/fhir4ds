@@ -560,3 +560,100 @@ def test_binary_operator_chain_recursion_budget_d7_historian(
     finally:
         cpp.close()
         py.close()
+
+
+def test_concurrent_recursion_budgets_keep_their_own_limit():
+    """A fallback worker must retain its budget while another worker exits."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fhir4ds.fhirpath.duckdb.udf import _run_with_recursion_budget
+
+    original = sys.getrecursionlimit()
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    first_finished = threading.Event()
+    second_started = threading.Event()
+    second_entered = threading.Event()
+    second_limit = original + 50
+
+    def first_body():
+        first_entered.set()
+        assert release_first.wait(timeout=5)
+
+    def first_worker():
+        try:
+            _run_with_recursion_budget(first_body, original + 100)
+        finally:
+            first_finished.set()
+
+    def second_body():
+        second_entered.set()
+        assert first_finished.wait(timeout=5)
+        return sys.getrecursionlimit()
+
+    def second_worker():
+        second_started.set()
+        return _run_with_recursion_budget(second_body, second_limit)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(first_worker)
+            try:
+                assert first_entered.wait(timeout=5)
+                second = pool.submit(second_worker)
+                assert second_started.wait(timeout=5)
+                # With the old fast path the second worker enters while the
+                # first worker's temporary limit is active. The fixed path waits.
+                second_entered.wait(timeout=1)
+            finally:
+                release_first.set()
+            first.result(timeout=5)
+            assert second.result(timeout=5) >= second_limit
+        assert sys.getrecursionlimit() == original
+    finally:
+        sys.setrecursionlimit(original)
+
+
+def test_nested_large_recursion_budget_can_delegate_to_a_worker():
+    """A child budget may exceed its parent's stack without deadlocking."""
+    import subprocess
+
+    # A subprocess bounds the regression even if a worker waits on its parent.
+    subprocess.run(
+        [sys.executable, "-c", """
+import json
+import sys
+import threading
+from fhir4ds.fhirpath.duckdb import udf
+from fhir4ds.fhirpath.duckdb.udf import (
+    _INLINE_RECURSION_LIMIT_MAX, _run_with_recursion_budget,
+)
+original = sys.getrecursionlimit()
+stack_size = threading.stack_size()
+outer_budget = _INLINE_RECURSION_LIMIT_MAX + 100
+inner_budget = outer_budget + 100
+
+def outer():
+    assert sys.getrecursionlimit() >= outer_budget
+    result = _run_with_recursion_budget(sys.getrecursionlimit, inner_budget)
+    assert sys.getrecursionlimit() >= outer_budget
+    return result
+
+result = _run_with_recursion_budget(
+    lambda: _run_with_recursion_budget(outer, outer_budget), original
+)
+assert result >= inner_budget
+assert sys.getrecursionlimit() == original
+assert threading.stack_size() == stack_size
+
+# Force the real repeat UDF to delegate its nested path evaluation without
+# requiring a pathological parser input.
+udf._INLINE_RECURSION_LIMIT_MAX = 1100
+assert udf.fhirpath_repeat_udf('{"item":[]}', json.dumps(["item" + ".item" * 32])) == []
+assert sys.getrecursionlimit() == original
+assert threading.stack_size() == stack_size
+"""],
+        check=True,
+        timeout=20,
+    )

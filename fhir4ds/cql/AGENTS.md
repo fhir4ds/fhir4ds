@@ -17,6 +17,7 @@ Working rules for anyone editing the CQL engine under `fhir4ds/cql`. Full map wi
 
 ## Rules to keep
 
+- Keep scalar Boolean CTE values nullable and use explicit output membership roles. Match builtin typing to declared overload dispatch. See [FHIR4-143 invariants](../../docs/reference/invariants-fhir4ds__cql.md#FHIR4-143).
 - Live lowering goes in `fhir4ds/cql/translator/expressions/`. Every deprecated module's notes say the live translator does not use it.
 - Audit macros must stay flattened, never nested — textual macro substitution once hung the DuckDB planner on a 7-level chain (`fhir4ds/cql/translator/cte_manager.py:49-63`).
 - SQL macros that share a name with a DuckDB built-in must call it via the `system.` prefix, or the macro recurses into itself (`fhir4ds/cql/duckdb/macros/list.py:9-10`).

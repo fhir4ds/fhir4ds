@@ -725,6 +725,12 @@ class InferenceMixin:
         # Aggregate functions produce scalar
         if isinstance(ast_node, FunctionRef):
             func_name = ast_node.name.lower() if hasattr(ast_node, 'name') else ''
+            from .type_map import _BOOLEAN_RESULT_FUNCTIONS, _declared_boolean_name_function
+            if (
+                func_name in _BOOLEAN_RESULT_FUNCTIONS
+                and _declared_boolean_name_function(self.context, ast_node) is None
+            ):
+                return RowShape.PATIENT_SCALAR
             if func_name in ('count', 'sum', 'avg', 'min', 'max', 'allaretrue',
                             'anyistrue', 'allarefalse', 'anyisfalse'):
                 return RowShape.PATIENT_SCALAR
@@ -849,7 +855,7 @@ class InferenceMixin:
             if op in ('=', '!=', '<>', '<', '>', '<=', '>=',
                       'and', 'or', 'xor', 'implies',
                       'on or before', 'on or after', 'before', 'after',
-                      'starts', 'ends', 'during', 'overlaps', 'in',
+                      'starts', 'ends', 'during', 'overlaps', 'overlaps before', 'overlaps after', 'in',
                       '~', '!~', 'equivalent', 'not equivalent',
                       'same or before', 'same or after',
                       'includes', 'included in',
@@ -892,7 +898,8 @@ class InferenceMixin:
         # Unary NOT produces scalar boolean
         if isinstance(ast_node, UnaryExpression):
             op = getattr(ast_node, 'operator', '').lower()
-            if op in ('not', 'is null', 'is not null'):
+            from .type_map import _BOOLEAN_UNARY_OPERATORS
+            if op in _BOOLEAN_UNARY_OPERATORS:
                 return RowShape.PATIENT_SCALAR
 
         # Check if it's an identifier referencing a known definition

@@ -77,7 +77,8 @@ that emits schema:1 envelopes identical to the Python adapters.
 - `src/lib/executor.ts` — exact-SQL executor (translated SQL runs
   VERBATIM; no client-side SQL rewriting, ever); Arrow rows materialize
   with DECIMAL rescale (typeId 7 + field scale); positional audit structs
-  decode to named evidence dicts.
+  decode to named evidence dicts. Preserve nullable definition results and false membership
+  for null population criteria. See [operation invariants](invariants-fhir4ds__operations.md#FHIR4-143).
 - `src/lib/resourceForm.ts` / `graphToCql.ts` — pure helpers with vitest
   round-trip invariants (no silent data loss; deterministic emission).
 - Share links (`src/lib/share.ts`) carry libraries/cases/params ONLY —

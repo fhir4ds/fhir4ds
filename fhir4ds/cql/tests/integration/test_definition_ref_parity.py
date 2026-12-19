@@ -11,8 +11,9 @@ The translator has two parallel paths that resolve a CTE reference:
 
 Both paths answer the same logical question — given a definition's metadata
 and the caller's usage context, what shape of SQL reference is safe? The
-historical bug pattern is that one path learns a lesson (e.g. "boolean
-defines have no value column, use EXISTS") that the other path misses.
+historical bug pattern is that one path learns a definition's physical
+shape while the other path uses stale information. Scalar Boolean definitions
+now project a nullable value (FHIR4-143).
 These tests pin the parity invariants that both paths must satisfy.
 """
 
@@ -29,20 +30,11 @@ def _translate(cql: str) -> tuple[str, CQLToSQLTranslator]:
     return sql, translator
 
 
-def test_forward_ref_boolean_in_scalar_context_uses_exists():
-    """A promoted boolean define referenced in SCALAR context BEFORE its meta
-    is populated must still resolve to EXISTS.
+def test_forward_ref_boolean_in_scalar_context_reads_value():
+    """A promoted forward Boolean reference must read its nullable value.
 
-    Reproduces the parity gap where ``_build_promoted_definition_lookup``
-    lacked the ``_is_forward_ref_boolean`` check that the inline branch had.
-    With the gap, the translator emitted
-    ``SELECT sub.value FROM "ForwardBool" AS sub ... LIMIT 1`` even though
-    the boolean CTE only has ``patient_id`` — same binder error class as
-    the CASE-WHEN bug, just from a different reach-in path.
-
-    Setup: ``ScalarUser`` is defined BEFORE ``ForwardBool``, so during
-    ``ScalarUser``'s body translation, ``ForwardBool``'s meta is ``None``.
-    ``ForwardBool`` is referenced once, so it gets promoted to a global CTE.
+    ScalarUser is declared before ForwardBool, and promotion ensures that
+    the reference path is exercised before the target metadata is populated.
     """
     cql = """
     library ForwardRefScalar version '1.0'
@@ -65,30 +57,14 @@ def test_forward_ref_boolean_in_scalar_context_uses_exists():
         f"Promoted: {translator._context.promoted_definitions}"
     )
 
-    # The buggy emission: SELECT sub.value FROM "ForwardBool" — would binder-fail.
-    assert 'sub.value FROM "ForwardBool"' not in sql, (
-        "Translator emits `sub.value FROM \"ForwardBool\"` for a forward-ref "
-        "boolean define (CTE has no value column). SQL:\n" + sql
-    )
-    # The safe emission: EXISTS (SELECT 1 FROM "ForwardBool" ...).
-    assert 'EXISTS' in sql.upper() and '"ForwardBool"' in sql, (
-        "Expected EXISTS subquery referencing \"ForwardBool\"; got:\n" + sql
-    )
+    assert translator.get_definition_meta("ForwardBool").is_scalar_boolean
+    assert 'sub.value FROM "ForwardBool"' in sql
+    assert 'sub.patient_id = _pt.patient_id' in sql
+    assert 'sub.resource FROM "ForwardBool"' not in sql
 
 
-def test_list_context_over_promoted_boolean_define_does_not_emit_value_or_resource():
-    """A LIST-context reference to a promoted boolean define (whose meta IS
-    populated) must not emit ``SELECT sub.value`` or ``SELECT sub.resource``.
-
-    The boolean CTE has neither column. This pins the behavior that the
-    first CASE-bool fix established for backward references — the parity
-    consolidation must not regress it.
-
-    Setup: ``HasHIV`` is promoted (referenced from ``Wrapped``). ``Wrapped``
-    is NOT a trivial identity define (it has additional structure) so the
-    translator's identity-passthrough optimization doesn't short-circuit
-    before reaching Path A.
-    """
+def test_logical_context_over_promoted_boolean_define_reads_value():
+    """A backward reference to a promoted Boolean uses the same value encoding."""
     cql = """
     library ListRefBool version '1.0'
     using FHIR version '4.0.1'
@@ -108,11 +84,6 @@ def test_list_context_over_promoted_boolean_define_does_not_emit_value_or_resour
         f"Promoted: {translator._context.promoted_definitions}"
     )
 
-    assert 'sub.value FROM "HasHIV"' not in sql, (
-        "Translator emits `sub.value FROM \"HasHIV\"` in LIST context "
-        "(boolean CTE has no value column). SQL:\n" + sql
-    )
-    assert 'sub.resource FROM "HasHIV"' not in sql, (
-        "Translator emits `sub.resource FROM \"HasHIV\"` in LIST context "
-        "(boolean CTE has no resource column). SQL:\n" + sql
-    )
+    assert translator.get_definition_meta("HasHIV").is_scalar_boolean
+    assert 'sub.value FROM "HasHIV"' in sql
+    assert 'sub.resource FROM "HasHIV"' not in sql

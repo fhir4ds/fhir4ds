@@ -963,3 +963,20 @@ Also: `\U0001D400` is NOT a FHIRPath escape (only `\uXXXX` is) — both
 engines treat it as literal ASCII text. Chunk tally: SKEPTIC 1 fix +
 1 LOW INTENDED, HISTORIAN 1 fix + convention-pin correction, EXPLORER clean.
 
+
+
+<a id="FHIR4-143-CI"></a>
+
+## Concurrent fallback recursion budgets
+
+`sys.setrecursionlimit` and `threading.stack_size` affect the process. A logical fallback
+operation owns the recursion-budget lock throughout evaluation and restoration. A stack-sized
+worker inherits that ownership while its caller waits, so a nested evaluation can delegate
+again without waiting for its parent. The worker starts its evaluation after the default
+thread stack size has been restored. Each call saves and restores its recursion limit, and
+an independent DuckDB worker must acquire the lock even when its requested budget fits the
+currently observed process limit. Deep JSON parsing uses the same budget path.
+
+The caller's safe stack capacity decides whether to allocate a worker. The concurrent-budget
+and nested-worker tests in `test_operator_parity.py` exercise restoration, independent calls,
+and nested `fhirpath_repeat_udf` evaluation.

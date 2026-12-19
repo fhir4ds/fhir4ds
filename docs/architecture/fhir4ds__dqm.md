@@ -108,6 +108,12 @@ or continuously materialized (HAPI/PostgreSQL and Mongo change queues).
 
 ## Invariants and traps
 
+- Patient-based Boolean criteria map null to false at the translator's population-membership
+  projection. Internal CQL definitions and full-audit pre-compute values remain nullable.
+  The DQM evaluator specifies the membership aliases explicitly so Boolean stratifiers and
+  Measure-authored supporting evidence retain nullable values in every audit mode. See
+  [ADR 0010](../adr/0010-nullable-scalar-boolean-definition-ctes.md).
+
 - Eager imports in `fhir4ds/dqm/__init__.py` must stay pandas-free or the
   Pyodide browser import path breaks (fhir4ds/dqm/__init__.py:36-38);
   `_LAZY_EXPORTS` and `__all__` must stay in sync (fhir4ds/dqm/__init__.py:39-45).

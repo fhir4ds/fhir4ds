@@ -1038,7 +1038,7 @@ Not auto-loaded into any agent's context; the package `AGENTS.md` links here.
   the body type too. A no-start fold that answers null is CORRECT when the body does not
   normalise the null: it equals the same fold with `starting (null as T)`. Do not "fix"
   that to zero-init, and do not pin the population-surface reading of it (a null
-  accumulator reads FALSE at a Boolean define, by the standing null→FALSE encoding).
+  accumulator reads FALSE at Boolean population membership, by the standing null→FALSE rule).
   Tests: `duckdb/tests/integration/test_fhir4_84_no_start_fold.py` (every case asserts
   the VALUE and the with-start control).
 - **A retrieve that appears only inside a fold gets its CTE (FHIR4-82, 2026-11-27)**:

@@ -14,6 +14,7 @@ Working rules for editing the CQL Cleanroom workbench (`web/cql-cleanroom/`). Ar
 
 ## Rules to keep
 
+- Preserve nullable CQL definition results and apply the membership interpretation to population case tests and evidence envelopes. See [operation invariants](../../docs/reference/invariants-fhir4ds__operations.md#FHIR4-143).
 - **INV-3**: population-role semantics come ONLY from the Measure resource — never add a hardcoded output-column alias map (`web/cql-cleanroom/src/App.tsx:198-204`).
 - **INV-4**: run history never enters workspace zips or share links (`web/cql-cleanroom/src/state/workspace.ts:485`).
 - **EXACT-SQL**: translated SQL runs verbatim on DuckDB-WASM; never regex-patch SQL in the worker (`web/cql-cleanroom/src/workers/cleanroom.worker.ts:11-15`).

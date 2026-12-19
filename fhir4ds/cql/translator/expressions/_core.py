@@ -739,12 +739,12 @@ class CoreMixin:
             )
         )
 
-        # LIMIT 1 whenever the caller wants a scalar OR the underlying define is
-        # patient-scalar shape (one row per patient by construction). The
-        # classifier already route Booleans to EXISTS, so reaching here means
-        # the define genuinely has a value/resource column.
+        # Boolean scalar CTEs guarantee a unique patient row. A LIMIT would
+        # force DuckDB to rank the matching rows for every value lookup.
         is_patient_scalar = meta is not None and meta.shape == RowShape.PATIENT_SCALAR
-        if strategy.kind == _RefKind.CORRELATED_SCALAR or is_patient_scalar:
+        if (strategy.kind == _RefKind.CORRELATED_SCALAR or is_patient_scalar) and not (
+            meta and meta.is_scalar_boolean
+        ):
             select.limit = 1
 
         res = SQLSubquery(query=select)
@@ -759,11 +759,14 @@ class CoreMixin:
         subq: SQLExpression,
         meta: Optional["DefinitionMeta"],
     ) -> SQLExpression:
-        """Cast a value-bearing CTE scalar lookup to BOOLEAN under CQL 3VL.
+        """Read a Boolean value from a scalar CTE under CQL 3VL.
 
-        Stored-list defines carry the 0..1 element as a one-element list; unwrap
+        Scalar Boolean producers already project BOOLEAN. Other value sources
+        need a runtime cast. Stored-list defines carry the 0..1 element as a one-element list; unwrap
         element 1 first (empty/absent -> NULL, preserving 3VL).
         """
+        if meta is not None and meta.is_scalar_boolean:
+            return subq
         if meta is not None and getattr(meta, "stores_list_value", False):
             subq = SQLFunctionCall(
                 name="list_extract",
@@ -790,7 +793,7 @@ class CoreMixin:
                 left=SQLQualifiedIdentifier(parts=["sub", "patient_id"]),
                 right=SQLQualifiedIdentifier(parts=[_outer_pid, "patient_id"]),
             ),
-            limit=1,
+            limit=None if meta and meta.is_scalar_boolean else 1,
         ))
         return self._wrap_boolean_value_lookup(subq, meta)
 
@@ -1135,29 +1138,9 @@ class CoreMixin:
                 strategy = self._classify_definition_ref(name, usage, meta)
 
                 if strategy.kind == _RefKind.EXISTS:
-                    # EXISTS strategy covers both BOOLEAN/EXISTS usage and any
-                    # reference (LIST/SCALAR) to a boolean-like define. When a
-                    # query_builder is active AND the meta says PATIENT_SCALAR
-                    # Boolean, prefer a JOIN with `alias.patient_id IS NOT NULL`
-                    # over a correlated EXISTS subquery — same semantics, lets
-                    # the planner reuse the JOIN for any other reference site.
-                    if (self.context.query_builder
-                            and meta is not None
-                            and meta.is_row_presence_boolean):
-                        alias = self.context.query_builder.track_cte_reference(
-                            name, usage=ExprUsage.BOOLEAN, shape=meta.shape
-                        )
-                        return SQLBinaryOp(
-                            operator="IS NOT",
-                            left=SQLQualifiedIdentifier(parts=[alias, "patient_id"]),
-                            right=SQLNull(),
-                        )
                     return self._build_correlated_exists(name)
 
-                if usage == ExprUsage.SCALAR or (
-                    usage == ExprUsage.BOOLEAN
-                    and strategy.kind == _RefKind.CORRELATED_SCALAR
-                ):
+                if strategy.kind == _RefKind.CORRELATED_SCALAR:
                     # Diagnostic: RESOURCE_ROWS defines referenced as scalars
                     # are almost always a user mistake (no ORDER BY → row choice
                     # is unspecified). Only emitted from this path because
@@ -1181,7 +1164,7 @@ class CoreMixin:
                             left=SQLQualifiedIdentifier(parts=["sub", "patient_id"]),
                             right=SQLQualifiedIdentifier(parts=[_outer_pid_alias, "patient_id"]),
                         ),
-                        limit=1
+                        limit=None if meta and meta.is_scalar_boolean else 1
                     ))
                     if meta and meta.sql_result_type:
                         subq.result_type = meta.sql_result_type
@@ -1302,6 +1285,8 @@ class CoreMixin:
             # CTE with no patient_id column (Binder error end-to-end).
             # Fetch meta here so it's available for LIST context too.
             meta = self.context.definition_meta.get(name)
+            if meta and meta.is_scalar_boolean:
+                return self._build_promoted_definition_lookup(name, usage)
             # For SCALAR/BOOLEAN/EXISTS context, register JOIN with query builder
             if usage in (ExprUsage.SCALAR, ExprUsage.BOOLEAN, ExprUsage.EXISTS):
 
@@ -1322,9 +1307,6 @@ class CoreMixin:
                     # the JOIN is added, but this reference may appear inside nested subqueries
                     # (e.g., WHERE clause of a First/Last query) where the alias is not visible.
                     # Using a subquery is safer and works in all contexts.
-                    # For row-presence boolean definitions (no value column), use EXISTS check
-                    if meta and meta.is_row_presence_boolean:
-                        return self._build_correlated_exists(name)
                     # For CTEs with value column (scalars), select value
                     if meta and not meta.has_resource:
                         return SQLSubquery(query=SQLSelect(
@@ -1356,24 +1338,6 @@ class CoreMixin:
                         limit=1
                     ))
 
-            # Check if the referenced definition uses row-presence boolean encoding.
-            # This handles: define Denominator: "Initial Population"
-            # where Initial Population is row-presence Boolean (no value column).
-            if meta and meta.is_row_presence_boolean:
-                # This definition evaluates to true/false per patient.
-                # Even in LIST/SCALAR context, the right pattern is EXISTS/JOIN.
-                if self.context.query_builder:
-                    alias = self.context.query_builder.track_cte_reference(
-                        name, usage=ExprUsage.BOOLEAN, shape=meta.shape
-                    )
-                    return SQLBinaryOp(
-                        operator="IS NOT",
-                        left=SQLQualifiedIdentifier(parts=[alias, "patient_id"]),
-                        right=SQLNull(),
-                    )
-                else:
-                    return self._build_correlated_exists(name)
-
             # LIST context - track CTE reference for JOIN optimization.
             # Only use the JOIN-alias shortcut when the definition shape is
             # known.  UNKNOWN-shape definitions might be RESOURCE_ROWS with a
@@ -1385,9 +1349,9 @@ class CoreMixin:
                 if ref:
                     if meta.has_resource:
                         return SQLQualifiedIdentifier(parts=[ref.alias, "resource"])
-                    elif not meta.has_resource and not meta.is_row_presence_boolean:
+                    elif not meta.has_resource:
                         return SQLQualifiedIdentifier(parts=[ref.alias, meta.value_column])
-            if meta and not meta.has_resource and not meta.is_row_presence_boolean and meta.shape != _RS.UNKNOWN:
+            if meta and not meta.has_resource and meta.shape != _RS.UNKNOWN:
                 return SQLSubquery(query=SQLSelect(
                     columns=[SQLQualifiedIdentifier(parts=["sub", meta.value_column or "value"])],
                     from_clause=SQLAlias(
@@ -1441,6 +1405,8 @@ class CoreMixin:
 
             # Fetch meta here so it's available for LIST context too.
             meta = self.context.definition_meta.get(name)
+            if meta and meta.is_scalar_boolean:
+                return self._build_promoted_definition_lookup(name, usage)
             # For SCALAR/BOOLEAN/EXISTS context, register JOIN with query builder
             if usage in (ExprUsage.SCALAR, ExprUsage.BOOLEAN, ExprUsage.EXISTS):
 
@@ -1468,9 +1434,6 @@ class CoreMixin:
                     # the JOIN is added, but this reference may appear inside nested subqueries
                     # (e.g., WHERE clause of a First/Last query) where the alias is not visible.
                     # Using a subquery is safer and works in all contexts.
-                    # For row-presence boolean definitions (no value column), use EXISTS check
-                    if meta and meta.is_row_presence_boolean:
-                        return self._build_correlated_exists(name)
                     # For CTEs with value column (scalars), select value
                     if meta and not meta.has_resource:
                         return SQLSubquery(query=SQLSelect(
@@ -1510,11 +1473,11 @@ class CoreMixin:
                 if ref:
                     if meta.has_resource:
                         return SQLQualifiedIdentifier(parts=[ref.alias, "resource"])
-                    elif not meta.has_resource and not meta.is_row_presence_boolean:
+                    elif not meta.has_resource:
                         return SQLQualifiedIdentifier(parts=[ref.alias, meta.value_column])
 
             # For non-resource CTEs with a value column, select only value column
-            if meta and not meta.has_resource and not meta.is_row_presence_boolean and meta.shape != _RS2.UNKNOWN:
+            if meta and not meta.has_resource and meta.shape != _RS2.UNKNOWN:
                 return SQLSubquery(query=SQLSelect(
                     columns=[SQLQualifiedIdentifier(parts=["sub", meta.value_column or "value"])],
                     from_clause=SQLAlias(
@@ -1663,6 +1626,8 @@ class CoreMixin:
                 # Note: must catch BOTH BOOLEAN and EXISTS (the old code used
                 # `boolean_context` which derived True for both).
                 meta = self.context.get_definition_meta(full_name)
+                if meta and meta.is_scalar_boolean:
+                    return self._build_promoted_definition_lookup(full_name, usage)
                 if usage in (ExprUsage.BOOLEAN, ExprUsage.EXISTS):
                     if usage == ExprUsage.BOOLEAN:
                         _strat = self._classify_definition_ref(full_name, usage, meta)
@@ -1680,13 +1645,6 @@ class CoreMixin:
                     if (
                         self.context.query_builder
                         and meta is not None
-                        and (
-                            meta.has_resource
-                            or (
-                                not meta.is_row_presence_boolean
-                                and (meta.is_scalar or not meta.has_resource)
-                            )
-                        )
                     ):
                         alias = self.context.query_builder.track_cte_reference(full_name)
                         if meta.has_resource:

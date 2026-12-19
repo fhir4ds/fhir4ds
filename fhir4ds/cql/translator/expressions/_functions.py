@@ -226,6 +226,25 @@ def _numeric_arg_for_uncertain_helper(expr: SQLExpression) -> SQLExpression:
     return expr
 
 
+def _selects_from_bare_retrieve(node: Any) -> bool:
+    """Whether the aggregate pre-strategy defers a singleton retrieve selector."""
+    selectors = {"first", "last", "singletonfrom"}
+    if isinstance(node, FunctionRef):
+        return (
+            node.name.rsplit(".", 1)[-1].lower() in selectors
+            and bool(node.arguments)
+            and isinstance(node.arguments[0], Retrieve)
+            and not isinstance(node.arguments[0], Query)
+        )
+    return (
+        isinstance(node, MethodInvocation)
+        and not node.arguments
+        and node.method.lower() in selectors
+        and isinstance(node.source, Retrieve)
+        and not isinstance(node.source, Query)
+    )
+
+
 def _static_datetime_component_type(node: Any) -> Optional[str]:
     def _normalize_type_name(name: Optional[str]) -> Optional[str]:
         if name is None:
@@ -3708,23 +3727,7 @@ class FunctionsMixin:
         # `Count(([Observation]).first())` counted every row. Only a Retrieve argument: a
         # QUERY argument (`Count(First(from [Observation] O return O.id))`) is answered by
         # the row-aggregate path below, over the query's `LIMIT 1` subquery.
-        from ...parser.ast_nodes import (
-            MethodInvocation as _MethodInvocation, Query as _CQLQuery, Retrieve as _CQLRetrieve,
-        )
-
-        def _selects_from_a_retrieve(selector_name: str, selected: Any) -> bool:
-            return selector_name in ("first", "last", "singletonfrom") and isinstance(
-                selected, _CQLRetrieve
-            ) and not isinstance(selected, _CQLQuery)
-
-        if (
-            isinstance(arg, FunctionRef)
-            and _selects_from_a_retrieve(arg.name.rsplit(".", 1)[-1].lower(), arg.arguments[0] if arg.arguments else None)
-        ) or (
-            isinstance(arg, _MethodInvocation)
-            and not arg.arguments
-            and _selects_from_a_retrieve(arg.method.lower(), arg.source)
-        ):
+        if _selects_from_bare_retrieve(arg):
             return None
 
         if name.lower() == "geometricmean":
@@ -6911,6 +6914,20 @@ class FunctionsMixin:
                 operator="=",
                 left=SQLQualifiedIdentifier(parts=["sub", "patient_id"]),
                 right=SQLQualifiedIdentifier(parts=[outer_alias, "patient_id"]),
+            )
+
+        meta = self.context.get_definition_meta(cte_name)
+        if (meta and meta.is_scalar_boolean) or (
+            meta is None and self._is_forward_ref_value_boolean(cte_name)
+        ):
+            correlation_where = SQLBinaryOp(
+                operator="AND",
+                left=correlation_where,
+                right=SQLBinaryOp(
+                    operator="IS NOT",
+                    left=SQLQualifiedIdentifier(parts=["sub", "value"]),
+                    right=SQLNull(),
+                ),
             )
 
         # Use SQLAlias for the FROM clause to enable correlation detection

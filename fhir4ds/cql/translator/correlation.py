@@ -378,6 +378,23 @@ class CorrelationMixin:
             joins=joins,
         )
 
+    def _is_scalar_definition_lookup(self, operand: "SQLExpression") -> bool:
+        """Recognize an explicitly scalar lookup or a unique Boolean CTE read."""
+        from .types import SQLAlias, SQLIdentifier, SQLSelect, SQLSubquery
+
+        if not isinstance(operand, SQLSubquery) or not isinstance(operand.query, SQLSelect):
+            return False
+        query = operand.query
+        if query.limit == 1:
+            return True
+        source = query.from_clause
+        if isinstance(source, SQLAlias):
+            source = source.expr
+        if isinstance(source, SQLIdentifier):
+            meta = self._context.definition_meta.get(source.name)
+            return bool(meta and meta.is_scalar_boolean)
+        return False
+
     def _correlate_exists_ast(
         self,
         expr: "SQLExpression",
@@ -500,7 +517,6 @@ class CorrelationMixin:
                     if (
                         _def_meta
                         and _def_meta.shape == RowShape.PATIENT_SCALAR
-                        and not _def_meta.is_row_presence_boolean
                     ):
                         _val_col = _def_meta.value_column or "resource"
                         _not_null = SQLBinaryOp(
@@ -557,6 +573,8 @@ class CorrelationMixin:
                         return SQLUnaryOp(operator="NOT", operand=exists_expr, prefix=True)
                     return exists_expr  # IS NOT NULL → EXISTS
                 if isinstance(operand, SQLSubquery):
+                    if self._is_scalar_definition_lookup(operand):
+                        return expr
                     exists_expr = self._correlate_exists_ast(operand, outer_alias)
                     if expr.operator.upper() == "IS":  # IS NULL → NOT EXISTS
                         return SQLUnaryOp(operator="NOT", operand=exists_expr, prefix=True)
@@ -696,17 +714,8 @@ class CorrelationMixin:
             if not expr.prefix and expr.operator.upper() in ("IS NOT NULL", "IS NULL"):
                 operand = expr.operand
                 
-                # Check if it's a scalar subquery (limit == 1). 
-                # Scalar subqueries must retain their IS NOT NULL semantics because 
-                # EXISTS(SELECT 1 ...) will return True even if the scalar result is NULL.
-                _is_scalar_subquery = False
-                if isinstance(operand, SQLSubquery) and isinstance(operand.query, SQLSelect):
-                    if operand.query.limit == 1:
-                        _is_scalar_subquery = True
-                
-                if _is_scalar_subquery:
-                    # Scalar subqueries are already correlated during their generation (e.g. First(), Last(), or promoted lookups)
-                    # Do not convert them to EXISTS, as that breaks the IS NOT NULL semantics for empty scalar results.
+                # Scalar values can be NULL even when their CTE row exists.
+                if self._is_scalar_definition_lookup(operand):
                     return expr
 
                 if isinstance(operand, SQLSelect):

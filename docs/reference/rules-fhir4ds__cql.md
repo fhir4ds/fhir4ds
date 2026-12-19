@@ -1105,9 +1105,9 @@ composition, and temporal boundary paths all verified correct.
   `cqlUncertainCompare` — `age in Interval[a,b]` must lower to the
   uncertain-compare conjunction in `_operators.py` (interval-`in` branch),
   NOT raw SQL BETWEEN (VARCHAR vs INTEGER_LITERAL BinderException; broke 11
-  DQM measures when missed). Population-mode boolean defines are
-  filter-based, so uncertain (NULL) comparisons surface as False at the
-  define boundary — expected representational convention.
+  DQM measures when missed). Uncertain Boolean comparisons stay nullable in their definition
+  CTE and surface as false at population membership. See
+  [FHIR4-143 invariants](invariants-fhir4ds__cql.md#FHIR4-143).
 - After ANY cql_extension.cpp / age.cpp edit, rebuild
   (`cmake --build extensions/cql/build/release`) and deploy the binary to
   the repo bundle AND site-packages, and clear `~/.duckdb/extensions` —

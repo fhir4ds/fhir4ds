@@ -581,7 +581,7 @@ def run_tests(
             )
             continue
         actual = _case_value(row, case, output_columns)
-        if actual is None:
+        if actual is _MISSING_CASE_VALUE:
             failures.append(
                 {
                     "patient": case.patient,
@@ -592,13 +592,13 @@ def run_tests(
                 }
             )
             continue
-        if bool(actual) != case.expect:
+        if actual is None or bool(actual) != case.expect:
             failures.append(
                 {
                     "patient": case.patient,
                     "target": case.target,
                     "expected": case.expect,
-                    "actual": bool(actual),
+                    "actual": None if actual is None else bool(actual),
                     "reason": None,
                 }
             )
@@ -622,28 +622,24 @@ def run_tests(
     )
 
 
+_MISSING_CASE_VALUE = object()
+
+
 def _case_value(
     row: dict[str, Any], case: Any, output_columns: dict[str, str] | None
 ) -> Any:
-    if case.population is not None:
-        if output_columns and case.population in output_columns:
-            return row.get(case.population)
-        # population name may be a define name used directly as a column
-        if case.population in row:
-            return row.get(case.population)
-        # resolve define -> default column name
+    target = case.population if case.population is not None else case.define
+    if target in row:
+        value = row[target]
+    else:
+        value = _MISSING_CASE_VALUE
         for col, define in (output_columns or {}).items():
-            if define == case.population:
-                return row.get(col)
-        return None
-    if case.define is not None:
-        if case.define in row:
-            return row.get(case.define)
-        for col, define in (output_columns or {}).items():
-            if define == case.define:
-                return row.get(col)
-        return None
-    return None
+            if define == target and col in row:
+                value = row[col]
+                break
+    if case.population is not None and value is None:
+        return False
+    return value
 
 
 def explain_patient(
@@ -686,15 +682,20 @@ def explain_patient(
     populations: dict[str, bool] = {}
     evidence_by_col: dict[str, Any] = {}
     plain_values: dict[str, Any] = {}
+    definition_results: dict[str, Any] = {}
+    boolean_columns = {column[0] for column in relation.description if str(column[1]) == "BOOLEAN"}
     for col in kwargs["columns"]:
         if col == "patient_id":
             continue
         value = row.get(col)
-        if isinstance(value, bool):
-            populations[col] = value
+        if isinstance(value, bool) or (value is None and col in boolean_columns):
+            populations[col] = value is True
+            definition_results[col] = value
         elif isinstance(value, dict) and "result" in value:
-            # audit_mode="full" wraps population values: {result, evidence}
-            populations[col] = bool(value.get("result"))
+            # Membership and the nullable CQL result have distinct roles.
+            result = value.get("result")
+            populations[col] = result is True
+            definition_results[col] = result
             evidence_by_col[col] = value.get("evidence", [])
         else:
             plain_values[col] = value
@@ -726,7 +727,7 @@ def explain_patient(
     definitions = [
         {
             "column": col,
-            "result": populations.get(col, plain_values.get(col)),
+            "result": definition_results.get(col, plain_values.get(col)),
             "evidence": ev,
         }
         for col, ev in evidence_by_col.items()

@@ -16,11 +16,10 @@ Not auto-loaded into any agent's context; the package `AGENTS.md` links here.
 - `evaluate.py:_evaluate` materializes inline libraries to a temp dir
   because `evaluate_measure` is path-based; `dataset=None` means "use
   the connection's loaded state" (MCP post-load flow).
-- `explain_patient` unwraps audit-dict population values
-  (`{'result': bool, 'evidence': [...]}`) — audit_mode="full" shape.
-- `run_tests` resolves case targets through output_columns THEN raw
-  column names THEN define-name columns; unknown patient/define is a
-  case failure with `reason`, never a crash.
+- Arbitrary CQL operations preserve nullable Boolean values. `explain_patient` produces
+  membership fields and nullable audit definition results. `run_tests` resolves aliases and
+  distinguishes missing columns from null values. See
+  [operation invariants](invariants-fhir4ds__operations.md#FHIR4-143).
 - The capability-matrix test
   (`operations/tests/test_capability_matrix.py`) is the parity
   definition: CLI subprocess vs in-process MCP client vs the browser

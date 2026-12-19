@@ -1,37 +1,8 @@
-"""FHIR4-104 — a define that holds one Boolean VALUE keeps CQL null and works as a predicate.
+"""FHIR4-104 and FHIR4-143: Boolean defines preserve nullable values.
 
-The translator encodes a Boolean-typed definition one of two ways, and the two were chosen
-by the same test (``cql_type == "Boolean"`` on a ``PATIENT_SCALAR`` definition):
-
-* row presence — ``SELECT _pt.patient_id FROM _patients AS _pt WHERE <expr>``. No value
-  column; a row means TRUE, no row means FALSE *or NULL*. This is the measure-predicate
-  encoding and the CQL-04 population doctrine (null is not in population).
-* a value column — ``SELECT _pt.patient_id, <expr> AS value FROM _patients AS _pt``: one row
-  per patient holding TRUE / FALSE / NULL.
-
-A define that merely NAMES or SELECTS one Boolean value is not a predicate:
-
-    define S: singleton from ([Observation] O return O.effective overlaps day of Target)
-    define F: First([Observation] O return O.effective overlaps day of Target)
-    define A: Patient.active
-
-Its null is a real answer (``S is null`` asks whether the comparison was uncertain), so the
-row-presence encoding is wrong for it in both directions. Before this card:
-
-* ``F``/``Last(...)``/``X[i]`` were typed Boolean on a ``PATIENT_SCALAR`` shape, landed on
-  row presence, and the uncertain patient answered FALSE instead of NULL;
-* ``S`` kept NULL only because its shape happened to be ``UNKNOWN`` (the card's original
-  exclusion in ``_single_element_cql_type``) — and then every consumer that reads it as a
-  Boolean saw row presence instead of the value: ``if S then 'yes' else 'no'`` answered
-  ``'yes'`` for the uncertain patient, ``S and true`` answered TRUE, ``S is null`` answered
-  FALSE, and ``exists ([Observation] O where S)`` answered TRUE;
-* ``define B: A define N: B is null`` answered FALSE for a patient with no ``active``.
-
-``DefinitionMeta.is_row_presence_boolean`` is now the one predicate every consumer asks;
-``projects_value`` records that a Boolean definition carries a value column.
-
-The row-presence encoding itself is unchanged for real predicates (comparisons, ``exists``,
-logical operators) — giving THOSE a value column is a separate, larger card.
+Selectors, navigation, predicates and aliases produce one Boolean value per
+patient. CQL consumers read TRUE, FALSE or NULL. Subject-based population
+membership is the boundary that interprets NULL as FALSE (QM IG 3.10).
 """
 
 from __future__ import annotations
@@ -185,12 +156,10 @@ _CONSUMERS = {
     "IsTrue": "{s} is true",
     "IsFalse": "{s} is false",
 }
-# The VALUE column and the VALUE-context reads (Coalesce, `if`) keep null. Every
-# consumer that is itself a predicate define (logical operators, comparisons,
-# null tests) is row-presence, so its own null answer reports FALSE at the
-# population surface — the CQL-04 doctrine, unchanged by this card.
+# Population output interprets NULL as FALSE. The IsNull and Coalesce
+# consumers verify that the nullable value survives inside the CQL expression.
 _EXPECTED = {
-    "Value": (None, True, False),
+    "Value": (False, True, False),
     "If": ("no", "yes", "no"),
     "Where": (False, True, False),
     "AndTrue": (False, True, False),
@@ -275,9 +244,9 @@ def test_a_literal_boolean_selector_keeps_null() -> None:
     for pid in ("p1", "p2", "p3"):
         got = {k: _truth(table[pid][k]) for k in names}
         assert got == {
-            "N": None, "T": True, "F": False, "E": None,
+            "N": False, "T": True, "F": False, "E": None,
             "NIsNull": True, "NCoalesce": True, "TNot": False, "FNot": True, "EIsNull": True,
-            "AliasN": None, "AliasNIsNull": True,
+            "AliasN": False, "AliasNIsNull": True,
         }, (pid, got)
 
 
@@ -306,7 +275,7 @@ def test_a_single_valued_navigation_leaf_reads_by_value() -> None:
     active = {"p1": True, "p2": False, "p3": None}
     pids = ("p1", "p2", "p3")
     leaf_expected = {
-        "Value": tuple(active[p] for p in pids),
+        "Value": tuple(active[p] is True for p in pids),
         "If": tuple("yes" if active[p] else "no" for p in pids),
         "AndTrue": tuple(bool(active[p]) for p in pids),
         "OrNull": tuple(active[p] is True for p in pids),
@@ -328,9 +297,8 @@ def test_a_single_valued_navigation_leaf_reads_by_value() -> None:
             assert got == expected, (tag, k, got)
 
 
-def test_an_ordinary_predicate_keeps_the_row_presence_encoding() -> None:
-    """The CQL-04 population doctrine is untouched: a predicate define is still
-    row-presence (no value column) and a null predicate still reports FALSE."""
+def test_an_ordinary_predicate_preserves_null_until_population_membership() -> None:
+    """A predicate keeps NULL for consumers and reports FALSE for membership."""
     translator = CQLToSQLTranslator()
     sql = translator.translate_library_to_population_sql(
         parse_cql(
@@ -339,15 +307,17 @@ def test_an_ordinary_predicate_keeps_the_row_presence_encoding() -> None:
             "define NullLogic: null and true\n"
             "define NotHasObs: not HasObs\n"
             "define Alias: HasObs\n"
+            "define NullIsNull: NullLogic is null\n"
+            "define Coalesced: Coalesce(NullLogic, true)\n"
+            "define Negated: not NullLogic\n"
+            "define NegatedIsNull: Negated is null\n"
         ),
-        output_columns={"HasObs": "HasObs", "NullLogic": "NullLogic", "NotHasObs": "NotHasObs", "Alias": "Alias"},
+        output_columns={name: name for name in ("HasObs", "NullLogic", "NotHasObs", "Alias", "NullIsNull", "Coalesced", "Negated", "NegatedIsNull")},
     )
     meta = translator._context.definition_meta
     for name in ("HasObs", "NullLogic", "NotHasObs", "Alias"):
-        assert meta[name].is_row_presence_boolean is True, name
+        assert meta[name].is_scalar_boolean and not meta[name].is_row_presence_boolean, name
         assert meta[name].projects_value is False, name
-    # the alias of a predicate is NOT value-shaped even though `Alias: A` of a value is
-    assert '"Alias" AS MATERIALIZED (\nSELECT _pt.patient_id FROM _patients AS _pt WHERE' in sql, sql[:4000]
 
     con = _cpp_connection()
     try:
@@ -361,6 +331,11 @@ def test_an_ordinary_predicate_keeps_the_row_presence_encoding() -> None:
     assert [rows[p]["NotHasObs"] for p in ("p1", "p2", "p3")] == [False, False, False]
     assert [rows[p]["Alias"] for p in ("p1", "p2", "p3")] == [True, True, True]
     assert [rows[p]["NullLogic"] for p in ("p1", "p2", "p3")] == [False, False, False]
+    for row in rows.values():
+        assert row["NullIsNull"] is True
+        assert row["Coalesced"] is True
+        assert row["Negated"] is False
+        assert row["NegatedIsNull"] is True
 
 
 _HELPER = """library FHIR4104Helper version '1.0.0'
@@ -401,10 +376,10 @@ def test_an_included_library_value_boolean_reads_by_value() -> None:
     for k in ("Value", "If", "IsNull", "AndTrue", "Not"):
         got = tuple(_cell(k, table[p][f"A_{k}"]) for p in ("p1", "p2", "p3"))
         assert got == _EXPECTED[k], ("alias of H.S", k, got)
-    assert tuple(_truth(table[p]["PA"]) for p in ("p1", "p2", "p3")) == (True, False, None)
+    assert tuple(_truth(table[p]["PA"]) for p in ("p1", "p2", "p3")) == (True, False, False)
     assert tuple(table[p]["PAIf"] for p in ("p1", "p2", "p3")) == ("yes", "no", "no")
     assert tuple(_truth(table[p]["PAIsNull"]) for p in ("p1", "p2", "p3")) == (False, False, True)
-    assert tuple(_truth(table[p]["FA"]) for p in ("p1", "p2", "p3")) == (True, False, None)
+    assert tuple(_truth(table[p]["FA"]) for p in ("p1", "p2", "p3")) == (True, False, False)
     assert tuple(_truth(table[p]["FAIsNull"]) for p in ("p1", "p2", "p3")) == (False, False, True)
     for name in ("H.S", "H.PatAct", "H.FirstAct", "Alias", "PA", "FA"):
         m = translator._context.get_definition_meta(name)
@@ -526,15 +501,13 @@ def test_audit_mode_keeps_a_value_boolean_a_plain_boolean(audit_expressions: boo
     # All observations in fixture omit `status` -> SingCmp is NULL for every patient.
     # SingAnd is (NULL and true)=NULL for p1, (True and true)=True for p2, (False and true)=False for p3.
     pids = ("p1", "p2", "p3")
-    assert tuple(_truth(table[p]["SingCmp"]) for p in pids) == (None, None, None)
-    assert tuple(_truth(table[p]["SingAnd"]) for p in pids) == (None, True, False)
-    assert tuple(_truth(table[p]["S"]) for p in pids) == (None, True, False)
+    assert tuple(_truth(table[p]["SingCmp"]) for p in pids) == (False, False, False)
+    assert tuple(_truth(table[p]["SingAnd"]) for p in pids) == (False, True, False)
+    assert tuple(_truth(table[p]["S"]) for p in pids) == (False, True, False)
     for p in pids:
         assert result(table[p]["IfCmp"]) == "no"
-        # Full audit mode preserves 3VL NULL inside audit_not(NULL).result and
-        # audit_and(NULL, TRUE).result; population-only audit mode collapses
-        # row-presence NULL to False.
-        expected_null_logic = None if audit_expressions else False
+        # Both audit modes interpret NULL at the population membership boundary.
+        expected_null_logic = False
         assert result(table[p]["NotCmp"]) is expected_null_logic, (audit_expressions, p, table[p]["NotCmp"])
         assert result(table[p]["CmpIsNull"]) is True
         assert result(table[p]["CmpAndTrue"]) is expected_null_logic, (audit_expressions, p, table[p]["CmpAndTrue"])
@@ -621,3 +594,162 @@ def test_review_round3_audit_forward_and_index_gaps() -> None:
         assert [table[p][k] for p in ("p1", "p2", "p3")] == [False, False, False], k
     assert [table[p]["S0"] for p in ("p1", "p2", "p3")] == [None, True, False]
     assert [table[p]["S1"] for p in ("p1", "p2", "p3")] == [None, None, None]
+
+@pytest.mark.parametrize("audit_mode,audit_expressions", [(False, False), (True, False), (True, True)])
+def test_predicate_value_consumers_preserve_three_valued_logic(audit_mode, audit_expressions):
+    cql = """
+define Forward: P is null
+define P: Patient.active = true
+define Alias: P
+define Negated: not Alias
+define NegatedIsNull: Negated is null
+define Coalesced: Coalesce(Alias, true)
+define AliasNull: Alias is null
+define Filtered: exists ([Observation] O where P)
+"""
+    names = ["P", "Alias", "Forward", "Negated", "NegatedIsNull", "Coalesced", "AliasNull", "Filtered"]
+    _, _, table = _run(
+        cql, names,
+        translator_kwargs={"audit_mode": audit_mode, "audit_expressions": audit_expressions},
+    )
+    expected = {
+        "p1": (True, True, False, False, False, True, False, True),
+        "p2": (False, False, False, True, False, False, False, False),
+        "p3": (False, False, True, False, True, True, True, False),
+    }
+    for patient, values in expected.items():
+        actual = tuple(
+            table[patient][name]["result"]
+            if isinstance(table[patient][name], dict)
+            else table[patient][name]
+            for name in names
+        )
+        assert actual == values, (patient, actual)
+
+
+@pytest.mark.parametrize("audit_mode,audit_expressions", [(False, False), (True, False), (True, True)])
+def test_included_predicate_alias_preserves_false_and_unknown(audit_mode, audit_expressions):
+    """A local alias of an included predicate has identical membership in all modes."""
+    cql = """
+define IncludedPred: H.P
+define Alias: IncludedPred
+define NullTest: Alias is null
+define NotAlias: not Alias
+define PredIsTrue: IsTrue(Alias)
+define PredIsFalse: IsFalse(Alias)
+"""
+    helper = """library FHIR4104Helper version '1.0.0'
+using FHIR version '4.0.1'
+context Patient
+define P: Patient.active = true
+"""
+    names = ["IncludedPred", "Alias", "NullTest", "NotAlias", "PredIsTrue", "PredIsFalse"]
+    translator, _, table = _run(
+        cql, names, library=helper,
+        includes="include FHIR4104Helper version '1.0.0' called H",
+        translator_kwargs={"audit_mode": audit_mode, "audit_expressions": audit_expressions},
+    )
+    assert all(translator.get_definition_meta(name).is_scalar_boolean for name in names)
+    expected = {
+        "p1": (True, True, False, False, True, False),
+        "p2": (False, False, False, True, False, True),
+        "p3": (False, False, True, False, False, False),
+    }
+    for patient, values in expected.items():
+        actual = tuple(
+            table[patient][name]["result"]
+            if isinstance(table[patient][name], dict)
+            else table[patient][name]
+            for name in names
+        )
+        assert actual == values, (patient, actual)
+
+
+@pytest.mark.parametrize("audit_mode,audit_expressions", [(False, False), (True, False), (True, True)])
+def test_qualified_boolean_cast_and_coalesce_preserve_null(audit_mode, audit_expressions):
+    cql = """
+define ForwardNull: UnknownPred is null
+define UnknownPred: null as System.Boolean
+define Fallback: Coalesce(UnknownPred, true)
+define UnknownCoalesce: Coalesce(UnknownPred, null)
+define IsUnknown: UnknownCoalesce is null
+define UnknownListCoalesce: Coalesce({null as Boolean, null as Boolean})
+define ConditionalPred: if false then true else null
+define ConditionalUnknown: ConditionalPred is null
+define CasePred: case when false then true else null end
+define CaseUnknown: CasePred is null
+define IsListUnknown: UnknownListCoalesce is null
+"""
+    names = ["ForwardNull", "UnknownPred", "Fallback", "UnknownCoalesce", "IsUnknown",
+             "UnknownListCoalesce", "IsListUnknown", "ConditionalPred", "ConditionalUnknown",
+             "CasePred", "CaseUnknown"]
+    translator, sql, table = _run(
+        cql, names,
+        translator_kwargs={"audit_mode": audit_mode, "audit_expressions": audit_expressions},
+    )
+    assert all(translator.get_definition_meta(name).is_scalar_boolean for name in names)
+    # NULL and COALESCE(NULL, NULL) default to INTEGER unless the Boolean CTE
+    # explicitly declares the projection's type. Inspect the actual CTE column.
+    ctes, _, _ = sql.rpartition("\nSELECT _pt.patient_id,")
+    assert ctes
+    con = _cpp_connection()
+    try:
+        _seed(con)
+        for name in ("UnknownPred", "UnknownCoalesce", "UnknownListCoalesce", "ConditionalPred", "CasePred"):
+            physical_type = con.execute(
+                ctes + f'\nSELECT typeof(value) FROM "{name}" LIMIT 1'
+            ).fetchone()[0]
+            assert physical_type == "BOOLEAN", (name, physical_type)
+    finally:
+        con.close()
+    for row in table.values():
+        actual = tuple(row[name]["result"] if isinstance(row[name], dict) else row[name] for name in names)
+        assert actual == (True, False, True, False, True, False, True, False, True, False, True)
+
+
+def test_declared_functions_with_boolean_builtin_names_keep_their_result_types():
+    cql = """
+define function "CanConvertQuantity"(X Integer): X + 1
+define function "CanConvertQuantity"(X String): X
+define function "IsNull"(X Integer, Y Integer): X + Y
+define function "IsTrue"(X Integer, Y Integer): X * Y
+define function "ConvertsToRatio"(X Integer, Y Integer): X - Y
+define function "ConvertsToString"(X Integer): X + 1
+define function "ConvertsToString"(X List<Integer>): 4
+define function "AllTrue"(X Observation): 7
+define function FirstObservation(): First([Observation])
+define NumericResult: "CanConvertQuantity"(5)
+define TextResult: "CanConvertQuantity"('abc')
+define SumResult: "IsNull"(5, 6)
+define ProductResult: "IsTrue"(5, 6)
+define DifferenceResult: "ConvertsToRatio"(5, 6)
+define StringConversionResult: "ConvertsToString"(5)
+define UnsupportedConversionResult: "ConvertsToString"({5})
+define AggregateResult: "AllTrue"(First([Observation]))
+define ExpandedAggregateResult: "AllTrue"(FirstObservation())
+define BuiltinAggregate: AllTrue({true, false})
+define BuiltinResult: ConvertsToInteger('5')
+"""
+    expected = {
+        "NumericResult": (6, "Integer"),
+        "TextResult": ("abc", "String"),
+        "SumResult": (11, "Integer"),
+        "ProductResult": (30, "Integer"),
+        "DifferenceResult": (-1, "Integer"),
+        "StringConversionResult": (6, "Integer"),
+        "UnsupportedConversionResult": (False, "Boolean"),
+        "AggregateResult": (7, "Integer"),
+        "ExpandedAggregateResult": (7, "Integer"),
+        "BuiltinAggregate": (False, "Boolean"),
+        "BuiltinResult": (True, "Boolean"),
+    }
+    translator, _, rows = _run(cql, list(expected))
+    from fhir4ds.cql.translator.type_map import TypeMapBuilder
+    TypeMapBuilder(translator.context).attach()
+    for name, (value, type_name) in expected.items():
+        for row in rows.values():
+            assert row[name] == value
+            assert type(row[name]) is type(value)
+        meta = translator.context.definition_meta[name]
+        assert meta.cql_type == type_name
+        assert meta.cql_type_ref.bare_name == type_name

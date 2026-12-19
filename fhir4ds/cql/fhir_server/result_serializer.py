@@ -107,7 +107,7 @@ def _serialize_known(
 ) -> list[dict[str, Any]]:
     bare = type_ref.bare_name
     if bare == "List":
-        values = _as_python_list(value)
+        values = _as_python_list(value, boolean_transport=type_ref.element_type.bare_name == "Boolean")
         if not values:
             return [empty_list_parameter(name, metadata.cql_type if metadata else type_ref.canonical())]
         result: list[dict[str, Any]] = []
@@ -431,7 +431,7 @@ def _as_json_object(value: Any) -> dict[str, Any]:
     )
 
 
-def _as_python_list(value: Any) -> list[Any]:
+def _as_python_list(value: Any, *, boolean_transport: bool = False) -> list[Any]:
     if isinstance(value, list):
         return value
     if isinstance(value, tuple):
@@ -440,12 +440,33 @@ def _as_python_list(value: Any) -> list[Any]:
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError as exc:
-            raise CQLFacadeError(
-                "CQL result value is not valid JSON for List<T> metadata",
-                category=CQLErrorCategory.SERIALIZER_GAP,
-                status_code=200,
-            ) from exc
+            # DuckDB can render a BOOLEAN[] as text with SQL NULL tokens.
+            # Accept only the closed Boolean token grammar under List<Boolean>
+            # metadata; other list types still require valid JSON.
+            text = value.strip()
+            tokens = [token.strip().lower() for token in text[1:-1].split(",")]
+            if (
+                boolean_transport
+                and text.startswith("[")
+                and text.endswith("]")
+                and all(token in ("true", "false", "null") for token in tokens)
+            ):
+                parsed = json.loads("[" + ",".join(tokens) + "]")
+            else:
+                raise CQLFacadeError(
+                    "CQL result value is not valid JSON for List<T> metadata",
+                    category=CQLErrorCategory.SERIALIZER_GAP,
+                    status_code=200,
+                ) from exc
         if isinstance(parsed, list):
+            if boolean_transport:
+                # Typed JSON text may carry Boolean leaves as JSON strings.
+                # Keep actual Python string lists on the usual type checking path.
+                parsed = [
+                    {"true": True, "false": False}.get(item, item)
+                    if isinstance(item, str) else item
+                    for item in parsed
+                ]
             return parsed
     raise CQLFacadeError(
         "CQL result value is not a list for List<T> metadata",

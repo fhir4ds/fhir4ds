@@ -152,7 +152,7 @@ class IncludeHandlerMixin:
 
             # Use metadata-based wrapping (each section handles unwrapping itself)
             wrapped_ast = self._wrap_definition_cte(name, expr, meta)
-            if self._context.audit_mode and not meta.is_row_presence_boolean:
+            if self._context.audit_mode and not meta.is_predicate_boolean:
                 # Same demotion pass cte_manager applies to local definitions
                 # (FHIR4-104: a value-bearing Boolean CTE's `value` column must
                 # be a plain value, not an audit struct).

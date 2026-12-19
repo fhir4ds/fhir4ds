@@ -1018,6 +1018,9 @@ class PropertyMixin:
                 # - SCALAR: emit correlated scalar subquery + LIMIT 1.
                 # - LIST: preserve legacy SELECT * (query source / identity
                 #   passthrough). Mutating this path regressed DQM (revert 06544fbf).
+                meta = self.context.get_definition_meta(full_name)
+                if meta and meta.is_scalar_boolean:
+                    return self._build_promoted_definition_lookup(full_name, usage)
                 if usage in (ExprUsage.BOOLEAN, ExprUsage.EXISTS):
                     if usage == ExprUsage.BOOLEAN:
                         meta = self.context.get_definition_meta(full_name)

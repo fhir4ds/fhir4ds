@@ -515,6 +515,9 @@ define DynOverlapsBeforeDay:
   singleton from ([Observation] O return O.effective overlaps before day of Target)
 define DynOverlapsAfterDay:
   singleton from ([Observation] O return O.effective overlaps after day of Target)
+define DayUncertain: DynOverlapsDay is null
+define BeforeUncertain: DynOverlapsBeforeDay is null
+define AfterUncertain: DynOverlapsAfterDay is null
 """
     population_sql = CQLToSQLTranslator().translate_library_to_population_sql(
         parse_cql(cql),
@@ -522,6 +525,9 @@ define DynOverlapsAfterDay:
             "overlaps_day": "DynOverlapsDay",
             "overlaps_before_day": "DynOverlapsBeforeDay",
             "overlaps_after_day": "DynOverlapsAfterDay",
+            "day_uncertain": "DayUncertain",
+            "before_uncertain": "BeforeUncertain",
+            "after_uncertain": "AfterUncertain",
         },
     )
     rows = [
@@ -563,9 +569,9 @@ define DynOverlapsAfterDay:
         ),
     ]
     expected = [
-        ("p1", None, None, None),
-        ("p2", True, True, False),
-        ("p3", True, False, True),
+        ("p1", False, False, False, True, True, True),
+        ("p2", True, True, False, False, False, False),
+        ("p3", True, False, True, False, False, False),
     ]
 
     py = _python_only_connection()

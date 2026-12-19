@@ -74,7 +74,7 @@ except ImportError:
 import logging
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union, TYPE_CHECKING
+from typing import Any, Collection, Dict, List, Optional, Union, TYPE_CHECKING
 
 from .paths import get_resource_path
 
@@ -357,6 +357,8 @@ def evaluate_measure(
     closure_loaded: bool = False,
     strict_profiles: bool = True,
     cql_version: str = "2.0",
+    *,
+    membership_columns: Optional[Collection[str]] = None,
 ) -> Any:
     """
     Evaluate a CQL measure against all patients in a single query.
@@ -372,6 +374,9 @@ def evaluate_measure(
                        {"column_name": "CQL definition name"}
                        If None, includes all definitions.
                        If empty dict {}, returns patient_id only.
+        membership_columns: Output aliases representing population membership.
+                       None treats all Boolean outputs as membership. Other Boolean
+                       outputs preserve CQL null values.
         parameters: Runtime parameter values as {"param_name": python_value}.
                    These override default values from CQL parameter definitions.
         patient_ids: Optional list of patient IDs to filter.
@@ -578,6 +583,7 @@ def evaluate_measure(
         output_columns=output_columns,
         parameters=parameters or {},
         patient_ids=patient_ids,
+        membership_columns=membership_columns,
     )
 
     if verbose:

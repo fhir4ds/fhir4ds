@@ -376,6 +376,8 @@ def is_value_shaped_boolean_ref(
 def _is_value_shaped_ref(
     context: Any, name: str, _visited: set, require_boolean: bool
 ) -> bool:
+    from ...translator.context import RowShape
+
     if context is None or not name:
         return False
     if name in _visited:
@@ -386,11 +388,13 @@ def _is_value_shaped_ref(
     if meta is not None:
         if meta.has_resource or getattr(meta, "stores_list_value", False):
             return False
-        if meta.is_row_presence_boolean or meta.shape not in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN):
+        if meta.shape not in (RowShape.PATIENT_SCALAR, RowShape.UNKNOWN):
             return False
         if str(meta.cql_type) in ("", "Any"):
             return False
-        return bool(meta.projects_value and meta.cql_type == "Boolean") or not require_boolean
+        if require_boolean:
+            return bool(meta.projects_value and meta.cql_type == "Boolean")
+        return meta.cql_type != "Boolean"
 
     cql_asts = getattr(context, "_definition_cql_asts", None) or {}
     cql_ast = cql_asts.get(name)
@@ -403,7 +407,6 @@ def _is_value_shaped_ref(
         return _is_value_shaped_ref(context, target_ref, _visited, require_boolean)
 
     from ...parser.ast_nodes import Property as _CQLProperty
-    from ...translator.context import RowShape
     from ..argument_types import argument_type
     from ..overload import NamedType
     from ..type_map import infer_cql_type_compat

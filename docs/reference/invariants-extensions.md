@@ -2,7 +2,8 @@
 
 Rules and verified doctrine for this area, moved verbatim from the repository root
 `AGENTS.md` (2026-Q2 architecture audit and later notes). Each entry keeps its
-original id so it can be cited (`S012`, `K018`). Not auto-loaded into any agent's context.
+original id so it can be cited (`S012`, `K018`). Subsequent corrections reflect current code.
+Read the relevant entries when working in this area.
 
 | id | title | status |
 |---|---|---|---|
@@ -15,6 +16,7 @@ original id so it can be cited (`S012`, `K018`). Not auto-loaded into any agent'
 | K051 | FHIRPath Tree Navigation Nulls and Trace Projection | resolved |
 | K052 | FHIRPath Current-Time Function Determinism | resolved |
 | K062 | FHIRPath Direct Math Helper Semantics | resolved |
+| FHIR4-143-WASM | WASM compiled-source provenance (WP-63) | implemented |
 
 <a id="K009"></a>
 
@@ -213,3 +215,25 @@ test_quantity_arithmetic_value_no_binary64_drift_fp11_skeptic` and
 native changes, rebuild and copy the bundled
 `fhirpath.duckdb_extension` to dev and user install paths.
 
+
+
+<a id="FHIR4-143-WASM"></a>
+
+## WASM compiled-source provenance
+
+`fhir4ds/operations/tests/wasm_parity/shipped_bundles.py::stale_sources` checks committed
+build inputs in `extensions/<name>/src` and `extensions/common` against
+`fhir4ds/wasm_extension_bundles.json`. WP-63 ([PR #112](https://github.com/fhir4ds/fhir4ds/pull/112))
+records `files-sha256:` fingerprints over sorted committed Git tree entries selected by
+`_is_build_input`. Compiled source suffixes and build configuration inputs (`CMakeLists.txt`,
+`*.cmake`, `*.def`) participate. Guidance and other documentation do not. Extend the input
+selection when a new build-input file type is introduced. A changed common input stales both
+bundles. Legacy 40-hex tree hashes keep their whole-tree comparison. If Git cannot compute
+a fingerprint, the check cannot establish staleness. `STALE_WASM_SOURCE` cannot be registered
+in the gap ledger.
+
+`scripts/build_wasm_extensions.py` records fingerprints on builds. The existing manifest was
+migrated after verifying that the old build-source and current compiled fingerprints were
+equal; the bundle bytes and original build commit were retained. See
+[the WASM parity procedure](../procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md)
+and the WP-63 tests in `fhir4ds/operations/tests/test_wasm_parity_stale_source.py`.

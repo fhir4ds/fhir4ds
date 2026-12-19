@@ -1031,16 +1031,15 @@ define R: {expr}
         py, native = _population_rows(cql, ["R"])
         assert py == native, expr
         assert py["p1"][0] == expected, (expr, py["p1"])
-    # List-list overload with a typed-null list lowers to a NULL expression
-    # (rendered False by the boolean population convention).
-    sql = CQLToSQLTranslator().translate_library_to_population_sql(
-        parse_cql(
-            "library T version '1.0.0'\nusing FHIR version '4.0.1'\ncontext Patient\n"
-            "define R: {1,3} includes (null as List<Integer>)\n"
-        ),
-        output_columns={"R": "R"},
+    # A typed-null list propagates uncertainty into CQL consumers.
+    cql = (
+        "library T version '1.0.0'\nusing FHIR version '4.0.1'\ncontext Patient\n"
+        "define R: {1,3} includes (null as List<Integer>)\n"
+        "define Uncertain: R is null\n"
     )
-    assert "WHERE NULL" in sql
+    py, native = _population_rows(cql, ["R", "Uncertain"])
+    assert py == native
+    assert py["p1"] == (False, True)
 
 
 def test_explorer_qa004_first_through_two_alias_levels() -> None:

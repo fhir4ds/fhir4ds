@@ -34,10 +34,10 @@ Flow is strictly linear: lexer tokens feed the parser, which constructs `ast_nod
 | file | responsibility | key symbols |
 |---|---|---|
 | `fhir4ds/cql/translator/translator.py` | The main `CQLToSQLTranslator`: constructor, context/schema wiring, population SQL assembly. | `CQLToSQLTranslator`, `SQLTranslationContext`, `translate_definition` |
-| `fhir4ds/cql/translator/context.py` | Translation-context data layer: symbols, scopes, defines metadata, `ExprUsage`/`RowShape`. | `SQLTranslationContext`, `SymbolInfo`, `Scope`, `RowShape` |
+| `fhir4ds/cql/translator/context.py` | Translation-context data layer: symbols, scopes, definition metadata and scalar Boolean classification. | `SQLTranslationContext`, `DefinitionMeta`, `SymbolInfo`, `Scope`, `RowShape` |
 | `fhir4ds/cql/translator/types.py` | The SQL fragment AST dataclasses (3599 lines) used by every lowering pass. | `SQLExpression`, `SQLSelect`, `SQLFunctionCall`, `SQLLiteral` |
 | `fhir4ds/cql/translator/include_handler.py` | Processes CQL `include` statements: load, cycle detection, cross-library translation cache. | `IncludeHandlerMixin`, `_process_includes` |
-| `fhir4ds/cql/translator/cte_manager.py` | CTE creation helpers: promoted-function CTEs, audit-tree flattening, patient-id fixing. | `CTEManagerMixin`, `generate_function_cte_name`, `_flatten_audit_tree` |
+| `fhir4ds/cql/translator/cte_manager.py` | CTE creation helpers: typed nullable scalar Boolean projections, full-audit pre-compute CTEs, promoted functions, audit-tree flattening and patient correlation. | `CTEManagerMixin`, `_wrap_definition_cte`, `generate_function_cte_name`, `_flatten_audit_tree` |
 | `fhir4ds/cql/translator/cte_builder.py` | Builds retrieve CTEs with precomputed columns; encodes multi-filter/equivalent-terminology variants on the valueset string. | `build_retrieve_cte`, `encode_retrieve_filter`, `decode_retrieve_filters` |
 | `fhir4ds/cql/translator/column_generation.py` | Maps FHIRPath paths to precomputed column names/types for translator-managed CTEs. | `property_to_column_name`, `build_column_definitions`, `is_component_where_pattern` |
 | `fhir4ds/cql/translator/column_registry.py` | Tracks precomputed columns per CTE; answers which column answers a FHIRPath. | `ColumnRegistry`, `ColumnInfo` |
@@ -187,7 +187,7 @@ Adapters do not inherit from the Protocol; `factory.py` lazily imports them so i
 | `fhir4ds/cql/fhir_server/types.py` | Frozen dataclasses for `$cql` requests/results/config and extension-URL constants. | `CQLRequest`, `CQLServerConfig`, `CQLErrorCategory` |
 | `fhir4ds/cql/fhir_server/parameters.py` | Parses FHIR `Parameters` request bodies into a typed `CQLRequest`. | `parse_cql_request` |
 | `fhir4ds/cql/fhir_server/expression_service.py` | Expression-only evaluation: synthetic library → parse → translate → execute. | `evaluate_cql_request` |
-| `fhir4ds/cql/fhir_server/result_serializer.py` | Serializes typed results back into FHIR `Parameters` with rescue semantics. | `serialize_evaluation_result` |
+| `fhir4ds/cql/fhir_server/result_serializer.py` | Serializes typed results back into FHIR `Parameters`, including Boolean/null list text according to CQL result metadata. | `serialize_evaluation_result` |
 | `fhir4ds/cql/fhir_server/operations.py` | Single entry turning an HTTP body into a status/body pair; shared by adapter and tests. | `handle_cql_operation` |
 | `fhir4ds/cql/fhir_server/app.py` | Dependency-free stdlib HTTP server exposing the facade for local conformance testing. | `create_http_server`, `serve` |
 
@@ -248,6 +248,11 @@ Packaged read-only data under `fhir4ds/cql/resources`, always accessed via `fhir
 
 - Dual authority: `SymbolInfo`, `FunctionInfo`, `LibraryInfo`, `PatientContext` and `ParameterBinding` are each defined in more than one module; only `SQLTranslationContext` is canonicalized via alias (`fhir4ds/cql/translator/translator.py:122`, `fhir4ds/cql/translator/translator.py:176`).
 - Deprecated modules (`fhir4ds/cql/translator/operators.py`, `fhir4ds/cql/translator/queries.py`, `fhir4ds/cql/translator/functions.py`, `fhir4ds/cql/translator/library_resolver.py`, `fhir4ds/cql/translator/patterns/retrieve.py`) are re-exported with warnings (AMUX-123); the live lowering lives in the expressions sub-package — wiring new code to the legacy modules is dead-code risk.
+- Scalar Boolean definition CTEs carry typed nullable values. Internal reads preserve three-valued
+  logic and retain patient correlation. Full audit pre-compute CTEs carry the same values, and the
+  population projection maps null membership aliases to false. Other output aliases preserve
+  nullable values. Boolean builtin type inference follows declared overload dispatch. See [ADR 0010](../adr/0010-nullable-scalar-boolean-definition-ctes.md)
+  and [FHIR4-143 invariants](../reference/invariants-fhir4ds__cql.md#FHIR4-143).
 - Audit macros are flattened, never nested: textual macro substitution made a 7-level chain expand a leaf 4096 times and hang the DuckDB planner (`fhir4ds/cql/translator/cte_manager.py:49-63`).
 - `_expr_contains_aggregate` must not descend into nested `SQLSelect`; counting a subquery aggregate broke every `Encounter.claimDiagnosis()` define (`fhir4ds/cql/translator/cte_manager.py:216-225`).
 - `exists` over an empty list must be FALSE; list/selector semantics do not flatten (WP-54) (`fhir4ds/cql/translator/expressions/_lists.py`).
