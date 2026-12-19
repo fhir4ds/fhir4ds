@@ -303,7 +303,12 @@ class TestTheAgentsDoctrineNamesTheDriftGate:
 
     def test_agents_md_says_the_cte_is_rendered_and_names_the_gate(self):
         agents = (OMOP_DIR.parents[1] / "AGENTS.md").read_text()
-        doctrine = agents[agents.index("THE VIEWS EXTRACT AND THE QUERIES MAP"):]
+        reference = "docs/reference/rules-fhir4ds__viewdef.md"
+        assert f"../../{reference}#VD002" in agents, (
+            "AGENTS.md must link maintainers to the OMOP mapping doctrine"
+        )
+        rules = (OMOP_DIR.parents[3] / reference).read_text()
+        doctrine = rules[rules.index("THE VIEWS EXTRACT AND THE QUERIES MAP"):]
         assert "vocabulary.json" in doctrine
         assert "rendered from" in doctrine.lower(), "the CTE's provenance must be stated"
         assert "TestVocabularyJsonIsThePriorityTheQueriesUse" in doctrine, (
