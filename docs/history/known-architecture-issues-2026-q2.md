@@ -85,7 +85,7 @@ uncertainty is preserved: DATE/DATETIME second-vs-millisecond stays NULL
 (DateTimeIncludedInNull), the §Time combined-ms rule (AMUX-171) is untouched,
 and both comparisons are evaluated before combining so a known-false side never
 short-circuits an undecided one (the Python authority's order). Residual known
-gap: the native tri-state still compares AUTHORED bounds with a closure rule
+gap (NARROWED by AMUX-287: finite same-kind temporal bounds now follow the reference path on both engines; this remains true for Date-vs-DateTime operands): the native tri-state still compares AUTHORED bounds with a closure rule
 while Python compares open bounds through their effective successors, so
 open-bound intervals combined with mixed precision can still diverge.
 
