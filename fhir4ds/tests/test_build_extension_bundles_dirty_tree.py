@@ -65,6 +65,10 @@ def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _git(submodule, "init", "-q")
     _configure(submodule)
     (submodule / "CMakeLists.txt").write_text("# duckdb stand-in; no version tags\n")
+    # Untracked build tools, as in a prepared worktree (AMUX-295 preflight).
+    tools = repo / "extensions" / "demo" / "extension-ci-tools" / "makefiles"
+    tools.mkdir(parents=True)
+    (tools / "duckdb_extension.Makefile").write_text("# extension-ci-tools stand-in\n")
     _git(submodule, "add", "-A")
     _git(submodule, "commit", "-q", "-m", "submodule")
 
