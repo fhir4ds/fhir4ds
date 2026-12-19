@@ -1009,15 +1009,13 @@ static Optional<BoundValue> desktop_effective_bound(const Optional<BoundValue> &
 	if (!bound || closed) {
 		return bound;
 	}
-	// On the desktop Start/End and containment surfaces, a partial Date is
-	// padded to its first day before the predecessor or successor is applied.
-	// The precision-qualified timing operators step at their own precision.
-	if (bound->type == BoundType::DateTime && bound->dt_val && !bound->dt_val->has_time &&
-	    bound->dt_val->precision < DateTimeValue::Precision::Day) {
-		auto date = *bound;
-		date.dt_val->precision = DateTimeValue::Precision::Day;
-		return lower ? successor_bound(date) : predecessor_bound(date);
-	}
+	// AMUX-287 (owner ruling 2026-12-18: align where the spec is clear): an
+	// OPEN bound steps at its AUTHORED precision on the containment surfaces
+	// too.  CQL 1.5 §9.28 Start / §9.5 End return the successor/predecessor of
+	// the bound, and §6.18 Successor steps "for the lowest specified precision of
+	// the value", so the start of Interval(@2024-01, ...) is @2024-02.  The
+	// former padding of a partial Date to its first day is what made the
+	// native engine disagree with the Python engine here.
 	return lower ? successor_bound(*bound) : predecessor_bound(*bound);
 }
 
@@ -1322,6 +1320,231 @@ return false; // point >= high
 return true;
 }
 
+// ---------------------------------------------------------------------------
+// AMUX-287: no-precision interval relationships over finite temporal bounds,
+// written the way CQL 1.5 defines them (mirrors the HL7 reference engine's
+// Interval, InEvaluator, IncludedInEvaluator, MeetsEvaluator and
+// OverlapsEvaluator, and udf/interval.py::_temporal_ref in the Python engine):
+//   §9.28 Start / §9.5 End - a closed bound is the bound; an open bound is its
+//                         successor/predecessor at the bound's OWN precision.
+//   §8.3 Before et al.  - compared in order down to the COARSER operand's
+//                         precision (compare_bounds_nullable).
+//   §5 logical operators - three-valued and/or: null AND false is false,
+//                         null OR true is true.
+// ---------------------------------------------------------------------------
+namespace {
+
+bool reference_true(const Optional<bool> &value) {
+	return value && *value;
+}
+
+Optional<bool> reference_and(const Optional<bool> &left, const Optional<bool> &right) {
+	if ((left && !*left) || (right && !*right)) {
+		return Optional<bool>(false);
+	}
+	if (!left || !right) {
+		return NullOpt<bool>();
+	}
+	return Optional<bool>(true);
+}
+
+Optional<bool> reference_or(const Optional<bool> &left, const Optional<bool> &right) {
+	if ((left && *left) || (right && *right)) {
+		return Optional<bool>(true);
+	}
+	if (!left || !right) {
+		return NullOpt<bool>();
+	}
+	return Optional<bool>(false);
+}
+
+// One comparison, one relational reading of it (compare_bounds_nullable gives
+// -1 / 0 / 1, or nothing when the pair is uncertain).
+enum class ReferenceRelation {
+	Before,        // <
+	SameOrBefore,  // <=
+	Same,          // ==
+	SameOrAfter,   // >=
+	After,         // >
+};
+
+// One comparison, one relational reading of it (compare_bounds_nullable gives
+// -1 / 0 / 1, or nothing when the pair is uncertain).
+Optional<bool> reference_relation(const BoundValue &left, const BoundValue &right, ReferenceRelation wanted) {
+	const auto cmp = compare_bounds_nullable(left, right);
+	if (!cmp) {
+		return NullOpt<bool>();
+	}
+	switch (wanted) {
+	case ReferenceRelation::Before:
+		return Optional<bool>(*cmp < 0);
+	case ReferenceRelation::SameOrBefore:
+		return Optional<bool>(*cmp <= 0);
+	case ReferenceRelation::Same:
+		return Optional<bool>(*cmp == 0);
+	case ReferenceRelation::SameOrAfter:
+		return Optional<bool>(*cmp >= 0);
+	case ReferenceRelation::After:
+		return Optional<bool>(*cmp > 0);
+	}
+	return NullOpt<bool>();
+}
+
+Optional<bool> ref_same_as(const BoundValue &a, const BoundValue &b) { return reference_relation(a, b, ReferenceRelation::Same); }
+Optional<bool> ref_before(const BoundValue &a, const BoundValue &b) { return reference_relation(a, b, ReferenceRelation::Before); }
+Optional<bool> ref_after(const BoundValue &a, const BoundValue &b) { return reference_relation(a, b, ReferenceRelation::After); }
+Optional<bool> ref_same_or_before(const BoundValue &a, const BoundValue &b) { return reference_relation(a, b, ReferenceRelation::SameOrBefore); }
+Optional<bool> ref_same_or_after(const BoundValue &a, const BoundValue &b) { return reference_relation(a, b, ReferenceRelation::SameOrAfter); }
+
+// InEvaluator: a boundary-equal point is in; a point definitely outside is
+// not; otherwise start <= point AND point <= end, three-valued.
+Optional<bool> ref_in(const BoundValue &point, const BoundValue &start, const BoundValue &end) {
+	if (reference_true(ref_same_as(point, start)) || reference_true(ref_same_as(point, end))) {
+		return Optional<bool>(true);
+	}
+	if (reference_true(ref_before(point, start)) || reference_true(ref_after(point, end))) {
+		return Optional<bool>(false);
+	}
+	return reference_and(ref_same_or_after(point, start), ref_same_or_before(point, end));
+}
+
+struct ReferenceBounds {
+	BoundValue start;
+	BoundValue end;
+};
+
+bool reference_temporal_type(const BoundValue &bound) {
+	return bound.type == BoundType::DateTime || bound.type == BoundType::Time;
+}
+
+}  // namespace
+
+bool Interval::reference_applies(const Interval &other) const {
+	// Finite temporal bounds of one point type only.  Null bounds keep the
+	// sentinel paths (CQL-16 SKEPTIC), numeric and Quantity bounds keep the
+	// exact-arithmetic paths.
+	if (!low || !high || !other.low || !other.high) {
+		return false;
+	}
+	const BoundType type = low->type;
+	if (!reference_temporal_type(*low) || high->type != type || other.low->type != type ||
+	    other.high->type != type) {
+		return false;
+	}
+	if (type == BoundType::DateTime) {
+		// A Date bound beside a DateTime one is a deliberate non-goal
+		// (AMUX-287, Joel 2026-12-18): the spec does not say whether
+		// ToDateTime raises a Date's precision and no official fixture
+		// states the case, so those operands keep their prior behaviour.
+		const bool has_time = low->dt_val && low->dt_val->has_time;
+		if ((high->dt_val && high->dt_val->has_time) != has_time ||
+		    (other.low->dt_val && other.low->dt_val->has_time) != has_time ||
+		    (other.high->dt_val && other.high->dt_val->has_time) != has_time) {
+			return false;
+		}
+	}
+	// An open bound needs a representable successor/predecessor.
+	if (!low_closed && !successor_bound(*low)) {
+		return false;
+	}
+	if (!high_closed && !predecessor_bound(*high)) {
+		return false;
+	}
+	if (!other.low_closed && !successor_bound(*other.low)) {
+		return false;
+	}
+	if (!other.high_closed && !predecessor_bound(*other.high)) {
+		return false;
+	}
+	return true;
+}
+
+ReferenceBounds reference_bounds(const Interval &iv) {
+	ReferenceBounds bounds{iv.low_closed ? *iv.low : *successor_bound(*iv.low),
+	                        iv.high_closed ? *iv.high : *predecessor_bound(*iv.high)};
+	return bounds;
+}
+
+Optional<bool> Interval::overlaps_nullable(const Interval &other) const {
+	const auto a = reference_bounds(*this);
+	const auto b = reference_bounds(other);
+	return reference_and(ref_same_or_before(a.start, b.end), ref_same_or_before(b.start, a.end));
+}
+
+Optional<bool> Interval::overlaps_before_nullable(const Interval &other) const {
+	// OverlapsBefore: the first starts strictly before the second, and they
+	// overlap - three-valued.
+	const auto a = reference_bounds(*this);
+	const auto b = reference_bounds(other);
+	return reference_and(ref_before(a.start, b.start), overlaps_nullable(other));
+}
+
+Optional<bool> Interval::overlaps_after_nullable(const Interval &other) const {
+	// `overlaps after` compares ENDS here, not starts as the reference engine
+	// does: the measure fixtures settle it (CMS646).  Only the Start/End
+	// comparison and the three-valued `and` follow the reference.
+	const auto a = reference_bounds(*this);
+	const auto b = reference_bounds(other);
+	return reference_and(ref_after(a.end, b.end), overlaps_nullable(other));
+}
+
+Optional<bool> Interval::includes_nullable_reference(const Interval &other) const {
+	// IncludedInEvaluator for the OTHER interval in THIS one: both of its
+	// boundary points inside is true; one of them definitely outside is
+	// false; otherwise the two inequalities, three-valued.
+	const auto a = reference_bounds(other);
+	const auto b = reference_bounds(*this);
+	if (reference_true(reference_and(ref_in(a.start, b.start, b.end), ref_in(a.end, b.start, b.end)))) {
+		return Optional<bool>(true);
+	}
+	if (reference_true(ref_before(a.start, b.start)) || reference_true(ref_after(a.end, b.end))) {
+		return Optional<bool>(false);
+	}
+	return reference_and(ref_same_or_after(a.start, b.start), ref_same_or_before(a.end, b.end));
+}
+
+Optional<bool> ref_meets_operation(const BoundValue &left_end, const BoundValue &right_start) {
+	const auto successor = successor_bound(left_end);
+	if (!successor) {
+		return NullOpt<bool>();
+	}
+	return ref_same_as(*successor, right_start);
+}
+
+Optional<bool> Interval::meets_before_nullable_reference(const Interval &other) const {
+	const auto a = reference_bounds(*this);
+	const auto b = reference_bounds(other);
+	if (reference_true(ref_after(a.start, b.end))) {
+		return Optional<bool>(false);
+	}
+	if (reference_true(ref_in(a.end, b.start, b.end)) || reference_true(ref_in(a.start, b.start, b.end))) {
+		return Optional<bool>(false);
+	}
+	return ref_meets_operation(a.end, b.start);
+}
+
+Optional<bool> Interval::meets_after_nullable_reference(const Interval &other) const {
+	const auto a = reference_bounds(*this);
+	const auto b = reference_bounds(other);
+	if (reference_true(ref_after(b.start, a.end))) {
+		return Optional<bool>(false);
+	}
+	if (reference_true(ref_in(a.end, b.start, b.end)) || reference_true(ref_in(a.start, b.start, b.end)) ||
+	    reference_true(ref_in(b.end, a.start, a.end))) {
+		return Optional<bool>(false);
+	}
+	return ref_meets_operation(b.end, a.start);
+}
+
+Optional<bool> Interval::meets_nullable_reference(const Interval &other) const {
+	const auto a = reference_bounds(*this);
+	const auto b = reference_bounds(other);
+	if (reference_true(ref_in(a.start, b.start, b.end)) || reference_true(ref_in(a.end, b.start, b.end))) {
+		return Optional<bool>(false);
+	}
+	return reference_or(meets_before_nullable_reference(other), meets_after_nullable_reference(other));
+}
+
 Optional<bool> Interval::contains_point_nullable(const BoundValue &point) const {
 	const auto start = desktop_effective_bound(low, low_closed, true);
 	const auto end = desktop_effective_bound(high, high_closed, false);
@@ -1340,6 +1563,9 @@ Optional<bool> Interval::contains_point_nullable(const BoundValue &point) const 
 }
 
 Optional<bool> Interval::includes_nullable(const Interval &other) const {
+	if (reference_applies(other)) {
+		return includes_nullable_reference(other);
+	}
 	if ((!low && !low_closed) || (!high && !high_closed) ||
 	    (!other.low && !other.low_closed) || (!other.high && !other.high_closed)) {
 		return NullOpt<bool>();
@@ -1564,6 +1790,9 @@ Optional<bool> Interval::properly_contains_point_nullable(const BoundValue &poin
 }
 
 Optional<bool> Interval::meets_before_nullable(const Interval &other) const {
+	if (reference_applies(other)) {
+		return meets_before_nullable_reference(other);
+	}
 	auto this_end = sentinel_end_bound(*this);
 	auto other_start = sentinel_start_bound(other);
 	if (!this_end || !other_start) {
@@ -1587,10 +1816,17 @@ Optional<bool> Interval::meets_before_nullable(const Interval &other) const {
 }
 
 Optional<bool> Interval::meets_after_nullable(const Interval &other) const {
+	if (reference_applies(other)) {
+		// Not a mirror of meets-before: the reference guards differ.
+		return meets_after_nullable_reference(other);
+	}
 	return other.meets_before_nullable(*this);
 }
 
 Optional<bool> Interval::meets_nullable(const Interval &other) const {
+	if (reference_applies(other)) {
+		return meets_nullable_reference(other);
+	}
 	auto before = meets_before_nullable(other);
 	if (before && *before) {
 		return Optional<bool>(true);
@@ -1849,10 +2085,14 @@ static std::string accessor_bound_text(const Optional<BoundValue> &bound, bool c
 	if (!bound) {
 		return "";
 	}
-	if (!closed && bound->type == BoundType::DateTime && bound->dt_val && bound->dt_val->has_time) {
-		// An open DateTime boundary is a computed value. The desktop
-		// accessor emits a full ISO timestamp, with six fractional digits
-		// if the computed millisecond is nonzero.
+	if (!closed && bound->type == BoundType::DateTime && bound->dt_val && bound->dt_val->has_time &&
+	    bound->dt_val->precision >= DateTimeValue::Precision::Second) {
+		// An open second- or millisecond-precision DateTime boundary is a
+		// computed value. The desktop accessor emits a full ISO timestamp,
+		// with six fractional digits if the computed millisecond is nonzero.
+		// A boundary written to hour or minute precision keeps that precision
+		// (AMUX-287: the successor of an hour-precision bound stays
+		// hour-precision, as in the Python engine).
 		auto dt = *bound->dt_val;
 		dt.precision = dt.millisecond ? DateTimeValue::Precision::Millisecond : DateTimeValue::Precision::Second;
 		auto text = dt.to_string();
@@ -1878,8 +2118,19 @@ std::string Interval::end_string() const {
 }
 
 std::string Interval::accessor_string(bool want_start) const {
-	return want_start ? accessor_bound_text(desktop_effective_bound(low, low_closed, true), low_closed)
-	                  : accessor_bound_text(desktop_effective_bound(high, high_closed, false), high_closed);
+	// AMUX-287: Start/End step an OPEN bound at its AUTHORED precision (CQL
+	// 1.5 §9.28/§9.5 with §6.18 Successor/Predecessor: "adding/subtracting
+	// a time-unit quantity for the lowest specified precision of the value"),
+	// so start of Interval(@2020-01, ...) is @2020-02.  The desktop padding
+	// of a partial Date to its first day is not applied here.
+	auto effective = [](const Optional<BoundValue> &bound, bool closed, bool lower) {
+		if (!bound || closed) {
+			return bound;
+		}
+		return lower ? successor_bound(*bound) : predecessor_bound(*bound);
+	};
+	return want_start ? accessor_bound_text(effective(low, low_closed, true), low_closed)
+	                  : accessor_bound_text(effective(high, high_closed, false), high_closed);
 }
 
 static void append_bound_json(std::ostringstream &oss, const char *key, const Optional<BoundValue> &bound) {
