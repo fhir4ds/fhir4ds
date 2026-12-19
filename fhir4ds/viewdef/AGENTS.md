@@ -16,6 +16,24 @@ Architecture overview: [docs/architecture/fhir4ds__viewdef.md](../../docs/archit
 
 ## Rules to keep
 
+- THE VIEWS EXTRACT AND THE QUERIES MAP (2026-12-08): a View reshapes a FHIR
+  resource and nothing else — no `%*_uri` vocabulary constant and no OMOP
+  type concept anywhere in the library. Type concepts live in the Queries
+  (a CASE over the union's `src`, or the literal `32810`); vocabulary is the
+  `vocabulary` CTE every reducing Query carries, and it is the priority
+  REDUCTION's second key, not a per-table `source_system IN (...)` filter —
+  crosswalk membership decides first, so a coding the map resolves wins
+  whatever its system. Codings EXPLODE to one row per code, then reduce to
+  one row per event (`ROW_NUMBER() OVER (PARTITION BY the event key)`), and
+  `medication` resolves a `medication[x]` reference to the code it carries.
+  The `vocabulary` CTE is RENDERED FROM `vocabulary.json` — there is no
+  generator, so the five copies are hand-written and the drift gate is
+  `tests/omop/test_manifest_contract.py::TestVocabularyJsonIsThePriorityTheQueriesUse`,
+  which parses the CTEs back out of the SQL and compares them with the file
+  in order. Change a priority on either side without the other and that test
+  is the one that fails; the reducing set it gates is DERIVED from
+  `manifest.sql_queries` ∩ "the SQL has `QUALIFY ROW_NUMBER`" (`reducing_queries()`),
+  so a new reducing table is gated without editing a list.
 - Every error inherits `SQLOnFHIRError`, which inherits `ValueError` on purpose (see `fhir4ds/viewdef/errors.py` lines 11 and 18-23) — callers catching `except ValueError` must keep working. Do not change the base class.
 - Where predicates are strictly `fhirpath_json(...) = '[true]'` (`fhir4ds/viewdef/generator.py:2057`); never reintroduce permissive `fhirpath_bool` truthiness.
 - Built-in FHIRPath variables beat user constants in resolution order (`fhir4ds/viewdef/constants.py:388`); substitution is lexical and skips string literals, backtick identifiers and comments (`constants.py:64-81`).
