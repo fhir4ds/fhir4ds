@@ -128,6 +128,11 @@ const sidebars: SidebarsConfig = {
         },
         {
           type: 'doc',
+          id: 'integrations/claims-ingestion',
+          label: 'Claims Ingestion',
+        },
+        {
+          type: 'doc',
           id: 'integrations/wasm-engine',
           label: 'WASM Engine',
         },

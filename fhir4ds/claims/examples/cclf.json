@@ -1,0 +1,108 @@
+{
+  "mapping_id": "cclf-example",
+  "mapping_version": "1",
+  "source_system": "cclf",
+  "contract_version": "0.1",
+  "delivery_id": "delivery-1",
+  "source": {
+    "type": "csv",
+    "tables": {
+      "beneficiary": "examples/cclf/beneficiary.csv",
+      "eligibility": "examples/cclf/eligibility.csv",
+      "medical_header": "examples/cclf/medical_header.csv",
+      "medical_line": "examples/cclf/medical_line.csv",
+      "diagnosis": "examples/cclf/diagnosis.csv",
+      "pharmacy_claim": "examples/cclf/pharmacy_claim.csv",
+      "payer": "examples/cclf/payer.csv"
+    }
+  },
+  "tables": {
+    "beneficiary": {
+      "beneficiary_id": "BENE_ID",
+      "mbi": "MBI_ID",
+      "birth_date": "DOB_DT",
+      "gender": "GNDR_CD"
+    },
+    "eligibility": {
+      "beneficiary_id": "BENE_ID",
+      "plan_id": "PLAN_ID",
+      "payer_id": "PAYER_ID",
+      "payer_name": "PAYER_NAME",
+      "start_date": "ELIG_START_DT",
+      "end_date": "ELIG_END_DT"
+    },
+    "medical_header": {
+      "claim_id": "CLM_ID",
+      "claim_version": "CLM_VRSN",
+      "adjustment_indicator": "DSEG_IND",
+      "final_action": "FINAL_ACTION_IND",
+      "beneficiary_id": "BENE_ID",
+      "claim_type": "CLM_TYPE",
+      "from_date": "CLM_FROM_DT",
+      "through_date": "CLM_THRU_DT",
+      "admission_date": "CLM_ADMSN_DT",
+      "discharge_date": "CLM_DSCHRG_DT",
+      "billing_provider_npi": "PRNPAR_NPI",
+      "rendering_provider_npi": "SRVC_PRVDR_NPI",
+      "facility_provider_npi": "ORG_NPI_NUM",
+      "payer_id": "PAYER_ID",
+      "total_submitted": "CLM_TOT_CHRG_AMT",
+      "total_paid": "CLM_PMT_AMT",
+      "patient_paid": "CLM_BENE_PMT_AMT"
+    },
+    "medical_line": {
+      "claim_id": "CLM_ID",
+      "line_number": "CLM_LINE_NUM",
+      "code": "HCPCS_CD",
+      "code_system": "HCPCS_SYS",
+      "modifiers": "MDFR_CD1",
+      "service_date": "SRVC_DT",
+      "quantity": "LINE_SRVC_CNT",
+      "charged_amount": "LINE_CHRG_AMT",
+      "paid_amount": "LINE_PMT_AMT",
+      "rendering_provider_npi": "SRVC_PRVDR_NPI",
+      "place_of_service": "PLACE_OF_SRVC_CD",
+      "revenue_code": "REV_CD"
+    },
+    "diagnosis": {
+      "claim_id": "CLM_ID",
+      "sequence": "CLM_DGNS_SEQ",
+      "code": "PRNCPAL_DGNS_CD",
+      "code_system": "DGNS_SYS",
+      "diagnosis_type": "DGNS_TYPE"
+    },
+    "pharmacy_claim": {
+      "claim_id": "PDE_ID",
+      "claim_version": "PDE_VRSN",
+      "beneficiary_id": "BENE_ID",
+      "fill_date": "SRVC_DT",
+      "ndc": "PROD_SRVC_ID",
+      "quantity": "DSPNSG_QTY",
+      "days_supply": "DAYS_SUPLY_NUM",
+      "prescriber_npi": "PRSCRB_NPI",
+      "payer_id": "PAYER_ID",
+      "total_submitted": "TOT_COST_AMT",
+      "total_paid": "PMT_AMT"
+    },
+    "payer": {
+      "payer_id": "PAYER_ID",
+      "name": "PAYER_NAME"
+    }
+  },
+  "claim_type_codings": {
+    "71": {
+      "system": "http://terminology.hl7.org/CodeSystem/claim-type",
+      "code": "institutional",
+      "display": "Institutional"
+    },
+    "72": {
+      "system": "http://terminology.hl7.org/CodeSystem/claim-type",
+      "code": "professional",
+      "display": "Professional"
+    }
+  },
+  "claim_type_bindings": {
+    "71": "institutional",
+    "72": "professional"
+  }
+}

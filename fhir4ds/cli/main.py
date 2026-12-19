@@ -49,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     serve_cmd.configure_parser(serve_parser)
 
     from . import bcda as bcda_cmd
+    from . import claims as claims_cmd
     from . import dev as dev_cmd
     from . import package as package_cmd
 
@@ -62,6 +63,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Sync Medicare claims from the CMS BCDA v3 API into DuckDB (FHIR4-138)",
     )
     bcda_cmd.configure_parser(bcda_parser)
+
+    claims_parser = subparsers.add_parser(
+        "claims",
+        help="Map tabular claims (CSV/Parquet/DuckDB/Postgres) to FHIR R4 (AMUX-314)",
+    )
+    claims_cmd.configure_parser(claims_parser)
 
     package_parser = subparsers.add_parser(
         "package",
@@ -88,6 +95,9 @@ def main(argv: list[str] | None = None) -> int:
         return dev_cmd.run(args)
     if args.command == "bcda":
         return bcda_cmd.run(args)
+
+    if args.command == "claims":
+        return claims_cmd.run(args)
 
     if args.command == "package":
         return package_cmd.run(args)
