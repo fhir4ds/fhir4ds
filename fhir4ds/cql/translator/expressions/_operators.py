@@ -5520,7 +5520,11 @@ class OperatorsMixin:
                 return concept
             return None
         if isinstance(node, Identifier):
-            if self.context.is_alias(node.name):
+            # WP-62: the QUOTED spelling names a library-level declaration and
+            # must not be captured by a caller query alias of the same name.
+            from ._utils import identifier_binds_a_query_alias as _binds_alias
+
+            if _binds_alias(self.context, node):
                 return None
             info = self.context.get_code(node.name)
             if info is None:
@@ -5742,7 +5746,10 @@ class OperatorsMixin:
                 "display": ast.display,
             }
         if isinstance(ast, Identifier):
-            if self.context.is_alias(ast.name):
+            # WP-62: quoted spelling names the library declaration (see above).
+            from ._utils import identifier_binds_a_query_alias as _binds_alias
+
+            if _binds_alias(self.context, ast):
                 return None
             info = self.context.get_code(ast.name)
             if info is not None and not info.get("is_concept"):
@@ -5843,7 +5850,10 @@ class OperatorsMixin:
                     entry["display"] = node.display
                 return [entry]
             if isinstance(node, Identifier):
-                if self.context.is_alias(node.name):
+                # WP-62: quoted spelling names the library declaration (see above).
+                from ._utils import identifier_binds_a_query_alias as _binds_alias
+
+                if _binds_alias(self.context, node):
                     return None
                 info = self.context.get_code(node.name)
                 if info is None:
@@ -10278,8 +10288,13 @@ class OperatorsMixin:
                 system_url = self.context.codesystems.get(operand_ast.system, operand_ast.system)
                 return {"code": operand_ast.code, "codesystem": system_url, "display": operand_ast.display}
             if isinstance(operand_ast, Identifier):
-                # Skip query aliases — they shadow code definitions
-                if self.context.is_alias(operand_ast.name):
+                # Skip query aliases — they shadow code definitions. WP-62: the
+                # QUOTED spelling names a library-level declaration (REV-009
+                # doctrine) and must not be captured by a caller alias inside
+                # an expanded function body.
+                from ._utils import identifier_binds_a_query_alias as _binds_alias
+
+                if _binds_alias(self.context, operand_ast):
                     return None
                 info = self.context.get_code(operand_ast.name)
                 if info is not None:

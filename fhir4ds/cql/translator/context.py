@@ -1251,6 +1251,17 @@ class SQLTranslationContext:
         function body the inliner expanded: the inliner marks the library only while it
         EXPANDS the body, and the caller translates the result afterwards. `None` leaves
         the current library in place.
+
+        WP-62 NOTE: a barrier scope here (hiding caller aliases from the expanded
+        body) is the spec-exact lexical fix for UNQUOTED declarations captured by
+        caller aliases, but it regressed FHIR4-56/FHIR4-60 (method-form receivers
+        and substituted args ARE caller aliases resolved during body
+        translation) and 12 DQM measures. The unquoted capture is therefore
+        pinned xfail in test_wp62_named_code_alias_collision.py; the durable fix
+        needs the inliner to distinguish body-authored identifiers from
+        substituted receiver/arg references before any scope fence. The QUOTED
+        spelling (how real content references codes — CMS146's own ``"C"``) is
+        fixed without the barrier.
         """
         previous = getattr(self, "_current_inlining_library", None)
         if library is not None:

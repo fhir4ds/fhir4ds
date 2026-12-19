@@ -831,10 +831,16 @@ def is_element_list_set_operation(
 
 
 def names_library_definition(context: Any, name: str) -> bool:
-    """True when ``name`` names a definition (or parameter-free statement) of the library.
+    """True when ``name`` names a library-level declaration of the library.
 
-    Used by the REV-009 rule: a QUOTED identifier names a library-level definition, so the
-    answer must not depend on whether a same-named query alias happens to be in scope.
+    Used by the REV-009 rule: a QUOTED identifier names a library-level
+    declaration, so the answer must not depend on whether a same-named query
+    alias happens to be in scope. WP-62 widened this from expression defines
+    to the OTHER library-level named declarations a quoted identifier can name
+    — codes, codesystems, valuesets and parameters — after a caller query
+    alias captured a quoted named code inside an expanded fluent body
+    (``code "X": 'x' from "ST"`` + ``exists([Observation] X where ...)``) and
+    silently compared against the aliased row instead of the code.
     """
     if not name:
         return False
@@ -843,6 +849,16 @@ def names_library_definition(context: Any, name: str) -> bool:
     if name in (getattr(context, "expression_definitions", None) or {}):
         return True
     if name in (getattr(context, "_definition_cql_asts", None) or {}):
+        get_definition = getattr(context, "get_definition", None)
+        if get_definition is None or get_definition(name) is not None:
+            return True
+    if name in (getattr(context, "codes", None) or {}):
+        return True
+    if name in (getattr(context, "codesystems", None) or {}):
+        return True
+    if name in (getattr(context, "valuesets", None) or {}):
+        return True
+    if name in (getattr(context, "parameters", None) or {}):
         return True
     get_definition = getattr(context, "get_definition", None)
     return bool(get_definition is not None and get_definition(name) is not None)
@@ -852,10 +868,13 @@ def identifier_binds_a_query_alias(context: Any, ident: Any) -> bool:
     """True when *ident* is bound by a lexical QUERY ALIAS in scope.
 
     REV-009 (CQL 1.5.3 §Queries / §Lexical): a **double-quoted** identifier names a
-    library-level definition — query aliases are unquoted and shadow only the unquoted
+    library-level declaration — query aliases are unquoted and shadow only the unquoted
     spelling of their own name. So ``define "Obs": [Observation]`` beside an alias
     ``Obs`` leaves ``"Obs"`` pointing at the define, while the unquoted ``Obs`` keeps
     the lexical binding the QA-D08-002 aggregate-accumulator fix relies on.
+    WP-62: the quoted-spelling exemption covers every library-level declaration
+    (see ``names_library_definition``), so a quoted named code/parameter cannot
+    be captured by a caller alias inside an expanded function body either.
     """
     name = getattr(ident, "name", None)
     if not name:
