@@ -173,3 +173,16 @@ def test_prepared_repository_reaches_the_build_and_installs_the_bundle(fake_repo
     assert _git(repo / "extensions/demo/duckdb", "rev-parse", "--short", "HEAD") == _git(
         repo / "extensions/demo/duckdb", "rev-parse", "--short", f"v{SLOT_ABI}"
     )
+
+
+def test_dry_run_reports_the_refusal_and_still_prints_the_plan(fake_repo, capsys):
+    module, repo, submodule, runs, _answer = fake_repo
+    _empty(submodule)
+
+    assert module.build_one(_slot(module), dry_run=True) is True
+
+    out = capsys.readouterr().out
+    assert "a real build would be refused" in out
+    assert "git submodule update --init extensions/demo/duckdb" in out
+    assert "[dry run] no build performed" in out
+    assert not any("checkout" in cmd for cmd in runs), runs
