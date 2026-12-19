@@ -202,16 +202,17 @@ def build_one(slot: Slot, dry_run: bool) -> bool:
 
     # Before anything below runs git in the submodule. Nothing has been touched.
     missing = preflight(ext)
-    if missing and dry_run:
-        # A dry run only reports; the plan below is still worth reading.
-        print(f"\n=== {slot.filename}: {ext} for DuckDB {slot.abi}")
-        for problem in missing:
-            print(f"    a real build would be refused: {problem}")
-        missing = []
     if missing:
         print(f"\n=== {slot.filename}: {ext} for DuckDB {slot.abi}")
+        lead = "a real build would be refused" if dry_run else "refusing to build"
         for problem in missing:
-            print(f"    refusing to build: {problem}")
+            print(f"    {lead}: {problem}")
+        if dry_run:
+            # A dry run only reports; the plan below is still worth reading.
+            if any("submodule checkout" in problem for problem in missing):
+                print(f"    duckdb submodule -> {slot.abi}  (not populated)")
+            print("    [dry run] no build performed")
+            return True
         print("    Nothing was touched.")
         return False
 
@@ -234,7 +235,8 @@ def build_one(slot: Slot, dry_run: bool) -> bool:
     if original_sources_dirty:
         print(
             f"    refusing to build: extensions/{ext}/src has uncommitted changes "
-            f"({len(original_sources_dirty.splitlines())} file(s)); commit or stash first. "
+            f"({len(original_sources_dirty.splitlines())} file(s)); commit it first, never stash it "
+            f"(the stash stack is shared by every worktree). "
             f"Nothing was touched."
         )
         return False
@@ -273,8 +275,10 @@ def build_one(slot: Slot, dry_run: bool) -> bool:
         if result.returncode != 0:
             # The whole tail, not only `error:` lines: a Makefile that stops
             # before the compiler runs prints none (AMUX-295).
-            tail = ((result.stderr or "").splitlines() + (result.stdout or "").splitlines())[-40:]
-            print(f"    build FAILED; last {len(tail)} line(s) of the make log:")
+            # make's own message goes to stderr and the compiler's to stdout; a
+            # real build has thousands of stdout lines, so keep the tails apart.
+            tail = (result.stderr or "").splitlines()[-40:] + (result.stdout or "").splitlines()[-10:]
+            print("    build FAILED; last lines of the make log (make's message, then the compiler's):")
             for line in tail:
                 print("      " + line[:180])
             return False

@@ -147,14 +147,37 @@ def test_failed_make_prints_the_log_tail_even_without_an_error_line(fake_repo, c
     assert module.build_one(_slot(module), dry_run=False) is False
 
     out = capsys.readouterr().out
-    assert "build FAILED; last" in out
+    assert "build FAILED; last lines of the make log" in out
     assert "No rule to make target 'release'" in out  # the line make actually printed
     assert "error:" not in out
+
+
+def test_failed_build_keeps_makes_message_ahead_of_a_long_compiler_log(fake_repo, capsys):
+    module, repo, _submodule, _runs, answer = fake_repo
+    answer["make"] = lambda cmd: subprocess.CompletedProcess(
+        cmd,
+        2,
+        stdout="\n".join(f"[ 12%] Building CXX object x{i}.o" for i in range(200)),
+        stderr="make: *** [release] Error 1\n",
+    )
+
+    assert module.build_one(_slot(module), dry_run=False) is False
+
+    out = capsys.readouterr().out
+    assert "make: *** [release] Error 1" in out  # make's message survives the long stdout
+    assert "Building CXX object x199.o" in out
+    assert "Building CXX object x0.o" not in out
 
 
 def test_prepared_repository_reaches_the_build_and_installs_the_bundle(fake_repo):
     module, repo, _submodule, runs, answer = fake_repo
     slot = _slot(module)
+    # Leave the submodule on a commit that is NOT the build tag, so the restore
+    # is visible.
+    submodule = repo / "extensions/demo/duckdb"
+    (submodule / "second.txt").write_text("2\n")
+    _git(submodule, "add", "-A")
+    _git(submodule, "commit", "-q", "-m", "second")
 
     def make(cmd, *args, **kwargs):
         runs.append([str(part) for part in cmd])
@@ -170,9 +193,7 @@ def test_prepared_repository_reaches_the_build_and_installs_the_bundle(fake_repo
     assert any(cmd[0] == "make" for cmd in runs), runs
     assert slot.path.read_bytes() == b"bundle"
     # The submodule is back on the commit it started from.
-    assert _git(repo / "extensions/demo/duckdb", "rev-parse", "--short", "HEAD") == _git(
-        repo / "extensions/demo/duckdb", "rev-parse", "--short", f"v{SLOT_ABI}"
-    )
+    assert _git(submodule, "log", "-1", "--format=%s") == "second"
 
 
 def test_dry_run_reports_the_refusal_and_still_prints_the_plan(fake_repo, capsys):
@@ -185,4 +206,5 @@ def test_dry_run_reports_the_refusal_and_still_prints_the_plan(fake_repo, capsys
     assert "a real build would be refused" in out
     assert "git submodule update --init extensions/demo/duckdb" in out
     assert "[dry run] no build performed" in out
+    assert "(not populated)" in out
     assert not any("checkout" in cmd for cmd in runs), runs
