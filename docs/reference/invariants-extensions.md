@@ -16,7 +16,7 @@ Read the relevant entries when working in this area.
 | K051 | FHIRPath Tree Navigation Nulls and Trace Projection | resolved |
 | K052 | FHIRPath Current-Time Function Determinism | resolved |
 | K062 | FHIRPath Direct Math Helper Semantics | resolved |
-| FHIR4-143-WASM | WASM source provenance and agent guidance | implemented |
+| FHIR4-143-WASM | WASM compiled-source provenance (WP-63) | implemented |
 
 <a id="K009"></a>
 
@@ -219,23 +219,21 @@ native changes, rebuild and copy the bundled
 
 <a id="FHIR4-143-WASM"></a>
 
-## WASM source provenance and agent guidance
+## WASM compiled-source provenance
 
-`fhir4ds/operations/tests/wasm_parity/shipped_bundles.py::stale_sources` checks the
-committed build inputs in `extensions/<name>/src` and `extensions/common` against
-`fhir4ds/wasm_extension_bundles.json`. `AGENTS.md` files in those trees are guidance and
-are excluded from build-input comparisons. Keep original source-tree hashes and commit
-provenance. `scripts/build_wasm_extensions.py` records additional filtered input-tree
-hashes under `source.<name>_source_inputs` and `source.common_source_inputs` for new builds.
+`fhir4ds/operations/tests/wasm_parity/shipped_bundles.py::stale_sources` checks committed
+build inputs in `extensions/<name>/src` and `extensions/common` against
+`fhir4ds/wasm_extension_bundles.json`. WP-63 ([PR #112](https://github.com/fhir4ds/fhir4ds/pull/112))
+records `files-sha256:` fingerprints over sorted committed Git tree entries selected by
+`_is_build_input`. Compiled source suffixes and build configuration inputs (`CMakeLists.txt`,
+`*.cmake`, `*.def`) participate. Guidance and other documentation do not. Extend the input
+selection when a new build-input file type is introduced. A changed common input stales both
+bundles. Legacy 40-hex tree hashes keep their whole-tree comparison. If Git cannot compute
+a fingerprint, the check cannot establish staleness. `STALE_WASM_SOURCE` cannot be registered
+in the gap ledger.
 
-`source_input_tree` calculates Git-compatible hashes from committed entries without writing
-Git objects. Legacy manifests compare the original and current trees when both are available.
-In shallow checkouts, a matching filtered hash also proves equivalence to a legacy tree hash.
-When equivalence cannot be established, a differing source tree remains stale. Actual C++ or
-shared-header changes still require a rebuild, as does removing a source tree.
-`STALE_WASM_SOURCE` cannot be registered in the gap ledger. A changed common build input
-stales both bundles.
-
-See [ADR 0011](../adr/0011-wasm-build-input-provenance.md), the
-[WASM parity procedure](../procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md),
-and `fhir4ds/operations/tests/test_wasm_parity_stale_source.py` for full and shallow-checkout pins.
+`scripts/build_wasm_extensions.py` records fingerprints on builds. The existing manifest was
+migrated after verifying that the old build-source and current compiled fingerprints were
+equal; the bundle bytes and original build commit were retained. See
+[the WASM parity procedure](../procedures/S119-wasm-parity-gates-the-browser-surface-is-gated-like-the-desk.md)
+and the WP-63 tests in `fhir4ds/operations/tests/test_wasm_parity_stale_source.py`.

@@ -24,7 +24,7 @@ gaps visible and expires every excuse; the infrastructure comes before fixing th
   a different body, a desktop macro the browser lacks, a hand-edited or stale generated
   bundle, a drifted `cql-macros.ts` copy, a shipped `.wasm` that is not one known set, or
   one built from C++ older than `HEAD` (`fhir4ds/wasm_extension_bundles.json` records the
-  source-tree and filtered input hashes. `STALE_WASM_SOURCE` cannot be registered. Rebuild
+  compiled-source fingerprints (WP-63). `STALE_WASM_SOURCE` cannot be registered. Rebuild
   the affected bundle when build inputs change).
 - **Tier A** runs the official corpora through the official comparators on a *simulated*
   browser surface (x86 bundles + the reference macros) — CQL 2,037, ViewDefinition 144, OMOP
@@ -98,7 +98,7 @@ aliases (`unnest(x) AS _cql_contains_u(item)`), not functions.
   the ledger forces the now-stale registrations to be deleted. Since WP-10 (2026-11-25) the
   cheap Python CI job catches it first: Step 0 compares the recorded build inputs with `HEAD`,
   so a C++ merge without a wasm rebuild fails there with `STALE_WASM_SOURCE`. The comparison
-  excludes `AGENTS.md` guidance and preserves the original tree provenance. See
+  includes compiled sources and build configuration inputs (WP-63). See
   [WASM source provenance invariants](../reference/invariants-extensions.md#FHIR4-143-WASM).
 - Tier B and Tier C cannot run under `scripts/capped.sh` (chromium cannot start with a capped
   address space); they are light and run uncapped, and Tier C caps each desktop translation

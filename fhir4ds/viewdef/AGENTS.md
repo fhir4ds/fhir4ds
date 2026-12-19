@@ -16,6 +16,24 @@ Architecture overview: [docs/architecture/fhir4ds__viewdef.md](../../docs/archit
 
 ## Rules to keep
 
+- THE VIEWS EXTRACT AND THE QUERIES MAP (2026-12-08): a View reshapes a FHIR
+  resource and nothing else — no `%*_uri` vocabulary constant and no OMOP
+  type concept anywhere in the library. Type concepts live in the Queries
+  (a CASE over the union's `src`, or the literal `32810`); vocabulary is the
+  `vocabulary` CTE every reducing Query carries, and it is the priority
+  REDUCTION's second key, not a per-table `source_system IN (...)` filter —
+  crosswalk membership decides first, so a coding the map resolves wins
+  whatever its system. Codings EXPLODE to one row per code, then reduce to
+  one row per event (`ROW_NUMBER() OVER (PARTITION BY the event key)`), and
+  `medication` resolves a `medication[x]` reference to the code it carries.
+  The `vocabulary` CTE is RENDERED FROM `vocabulary.json` — there is no
+  generator, so the five copies are hand-written and the drift gate is
+  `tests/omop/test_manifest_contract.py::TestVocabularyJsonIsThePriorityTheQueriesUse`,
+  which parses the CTEs back out of the SQL and compares them with the file
+  in order. Change a priority on either side without the other and that test
+  is the one that fails; the reducing set it gates is DERIVED from
+  `manifest.sql_queries` ∩ "the SQL has `QUALIFY ROW_NUMBER`" (`reducing_queries()`),
+  so a new reducing table is gated without editing a list.
 - Every error inherits `SQLOnFHIRError`, which inherits `ValueError` on purpose (see `fhir4ds/viewdef/errors.py` lines 11 and 18-23) — callers catching `except ValueError` must keep working. Do not change the base class.
 - Where predicates are strictly `fhirpath_json(...) = '[true]'` (`fhir4ds/viewdef/generator.py:2057`); never reintroduce permissive `fhirpath_bool` truthiness.
 - Built-in FHIRPath variables beat user constants in resolution order (`fhir4ds/viewdef/constants.py:388`); substitution is lexical and skips string literals, backtick identifiers and comments (`constants.py:64-81`).
@@ -24,7 +42,7 @@ Architecture overview: [docs/architecture/fhir4ds__viewdef.md](../../docs/archit
 - Reset per-query generator state at the top of `generate()` (`_pending_chain`, `_base_type_filter_in_from`, `_alias_counter`, `_constant_resolver` — `generator.py:3095-3139`); reused instances must not leak state.
 - Columns must stay projected at their defining chain level (carried `__col_<name>` aliases) — outer-level re-evaluation re-parses parent elements per row, a measured 12.6s → 0.19s regression (`generator.py:2368-2381`).
 - unionAll branch validation is full schema equality (names, types, collection flags, order), and duplicate-name checks use only the first branch's schema (`generator.py:1959-1973`, `parser.py:580-609`).
-- The OMOP contract: views extract, queries map. Mapping fixes go in `fhir4ds/viewdef/resources/omop/manifest.json` and the `sqlqueries/*.json` Libraries; vocabulary priorities live in `fhir4ds/viewdef/resources/omop/vocabulary.json` — never in generated SQL. Enforced by `fhir4ds/viewdef/tests/omop/test_no_vocabulary.py:3`. The vocabulary CTE drift gate is described in [the OMOP mapping rules](../../docs/reference/rules-fhir4ds__viewdef.md#VD002).
+- The OMOP contract: views extract, queries map. Mapping fixes go in `fhir4ds/viewdef/resources/omop/manifest.json` and the `sqlqueries/*.json` Libraries; vocabulary priorities live in `fhir4ds/viewdef/resources/omop/vocabulary.json` — never in generated SQL. Enforced by `fhir4ds/viewdef/tests/omop/test_no_vocabulary.py:3`.
 - Do not edit `fhir4ds/viewdef/resources/ips/demo/resources.ndjson` (official CC0 IG examples); corrections go in `resources-synthetic.ndjson` (`fhir4ds/viewdef/resources/ips/demo/README.md`).
 - Adding a FHIR primitive: edit `_FHIR_TYPE_TO_DUCKDB` (`types.py:1343-1347`); adding a known type: refresh `fhir4ds/fhirpath/models/r4/type2Parent.json`, not a list in `metadata.py`. New profile canonicals go into the `*_CANONICALS` frozensets (`metadata.py:14-30`).
 - Adding a modeled ViewDefinition field: update the known-keys frozenset in `parser.py:663-667` or the field silently becomes an "extra".

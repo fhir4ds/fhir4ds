@@ -89,51 +89,6 @@ class TestStaleSources:
         assert shipped_bundles.stale_sources(_frozen(repo), repo) == {}
         assert "STALE_WASM_SOURCE" not in shipped_bundles.observe(_frozen(repo), repo)
 
-    def test_agent_guidance_does_not_stale_build_inputs(self, repo: Path) -> None:
-        for path in ("extensions/cql/src", "extensions/fhirpath/src", "extensions/common"):
-            (repo / path / "AGENTS.md").write_text("# Working notes\n")
-        nested = repo / "extensions/cql/src/nested"
-        nested.mkdir()
-        (nested / "AGENTS.md").write_text("# Nested guidance\n")
-        _commit_all(repo, "add documentation to source directories")
-        assert shipped_bundles.stale_sources(_frozen(repo), repo) == {}
-
-        (repo / "extensions/cql/src/lib.cpp").write_text("// cql, fixed\n")
-        _commit_all(repo, "change a compiler input as well")
-        assert shipped_bundles.stale_sources(_frozen(repo), repo) == {"extensions/cql/src": ["cql"]}
-
-    @pytest.mark.parametrize("record_inputs", [False, True])
-    def test_documentation_only_change_in_a_shallow_checkout(
-        self, repo: Path, tmp_path_factory: pytest.TempPathFactory, record_inputs: bool,
-    ) -> None:
-        guidance = repo / "extensions/cql/src/AGENTS.md"
-        if record_inputs:
-            guidance.write_text("# Build-time guidance\n")
-            _commit_all(repo, "guidance before build")
-            manifest = _manifest(repo)
-            for bundle in manifest["bundles"]:
-                source = bundle["source"]
-                for key in (f"{bundle['extension']}_source", "common_source"):
-                    source[f"{key}_inputs"] = shipped_bundles.source_input_tree(repo, source[key])
-            (repo / "manifest.json").write_text(json.dumps(manifest))
-            _commit_all(repo, "record build inputs")
-        guidance.write_text("# Updated guidance\n")
-        _commit_all(repo, "guidance only")
-
-        checkout = tmp_path_factory.mktemp("shallow") / "repo"
-        _git(repo, "clone", "--depth=1", repo.as_uri(), str(checkout))
-        historical_tree = _frozen(checkout)["bundles"][0]["source"]["cql_source"]
-        assert subprocess.run(
-            ["git", "cat-file", "-e", historical_tree], cwd=checkout, capture_output=True,
-        ).returncode != 0
-        assert shipped_bundles.stale_sources(_frozen(checkout), checkout) == {}
-
-        (repo / "extensions/cql/src/lib.cpp").write_text("// cql, fixed\n")
-        _commit_all(repo, "native source change")
-        changed = tmp_path_factory.mktemp("shallow_changed") / "repo"
-        _git(repo, "clone", "--depth=1", repo.as_uri(), str(changed))
-        assert shipped_bundles.stale_sources(_frozen(changed), changed) == {"extensions/cql/src": ["cql"]}
-
     def test_a_changed_extension_tree_stales_only_its_bundle(self, repo: Path) -> None:
         (repo / "extensions/cql/src/lib.cpp").write_text("// cql, fixed\n")
         _commit_all(repo, "cql fix without a wasm rebuild")
@@ -177,6 +132,79 @@ class TestStaleSources:
             (plain / rel).write_bytes(b"x")
 
         assert shipped_bundles.stale_sources(_manifest_plain(), plain) == {}
+
+
+class TestCompiledFingerprint:
+    """WP-63: the manifest may record a compiled-sources fingerprint
+    (``files-sha256:<hex>``) instead of the whole tree hash — docs under
+    ``extensions/*/src`` must not stale the bundles."""
+
+    def _frozen_fp(self, repo: Path) -> dict:
+        """Manifest variant recorded in the fingerprint format."""
+        manifest = _frozen(repo)
+        for bundle in manifest["bundles"]:
+            extension = bundle["extension"]
+            for key, path in (
+                (f"{extension}_source", f"extensions/{extension}/src"),
+                ("common_source", "extensions/common"),
+            ):
+                value = shipped_bundles.compiled_fingerprint(repo, path)
+                assert value is not None
+                bundle["source"][key] = value
+        return manifest
+
+    def test_unchanged_tree_is_not_stale(self, repo: Path) -> None:
+        assert shipped_bundles.stale_sources(self._frozen_fp(repo), repo) == {}
+
+    def test_a_docs_only_change_under_the_source_tree_does_not_stale(self, repo: Path) -> None:
+        """The PR #109 regression: AGENTS.md landing inside extensions/*/src
+        staled every PR's gate with zero compiled change."""
+        frozen = self._frozen_fp(repo)
+        (repo / "extensions/cql/src/AGENTS.md").write_text("# docs only\n")
+        _commit_all(repo, "docs under the C++ tree")
+
+        assert shipped_bundles.stale_sources(frozen, repo) == {}
+        assert "STALE_WASM_SOURCE" not in shipped_bundles.observe(frozen, repo)
+
+    def test_a_compiled_change_stales_only_its_bundle(self, repo: Path) -> None:
+        frozen = self._frozen_fp(repo)
+        (repo / "extensions/cql/src/lib.cpp").write_text("// cql, fixed\n")
+        _commit_all(repo, "cql fix without a wasm rebuild")
+
+        assert shipped_bundles.stale_sources(frozen, repo) == {"extensions/cql/src": ["cql"]}
+
+    def test_a_docs_only_change_under_common_does_not_stale(self, repo: Path) -> None:
+        frozen = self._frozen_fp(repo)
+        (repo / "extensions/common/AGENTS.md").write_text("# docs only\n")
+        _commit_all(repo, "docs under common")
+
+        assert shipped_bundles.stale_sources(frozen, repo) == {}
+
+    def test_a_common_compiled_change_stales_both_bundles(self, repo: Path) -> None:
+        frozen = self._frozen_fp(repo)
+        (repo / "extensions/common/compat.hpp").write_text("// common, changed\n")
+        _commit_all(repo, "shared header change")
+
+        assert shipped_bundles.stale_sources(frozen, repo) == {"extensions/common": ["cql", "fhirpath"]}
+
+    def test_a_build_configuration_file_under_the_source_tree_stales(self, repo: Path) -> None:
+        """A CMakeLists.txt under src/ steers the build despite its .txt
+        suffix — it must stale (conductor review boundary note)."""
+        frozen = self._frozen_fp(repo)
+        (repo / "extensions/cql/src/CMakeLists.txt").write_text("add_definitions(-DCHANGED)\n")
+        _commit_all(repo, "build config change")
+
+        assert shipped_bundles.stale_sources(frozen, repo) == {"extensions/cql/src": ["cql"]}
+
+    def test_legacy_whole_tree_hash_entries_keep_their_old_semantics(self, repo: Path) -> None:
+        """A legacy 40-hex tree-hash entry still compares the WHOLE tree, so a
+        docs-only change stales it (the pre-WP-63 behaviour, kept for manifests
+        recorded before the format change)."""
+        frozen = _frozen(repo)
+        (repo / "extensions/cql/src/AGENTS.md").write_text("# docs only\n")
+        _commit_all(repo, "docs under the C++ tree")
+
+        assert shipped_bundles.stale_sources(frozen, repo) == {"extensions/cql/src": ["cql"]}
 
 
 def _manifest_plain() -> dict:

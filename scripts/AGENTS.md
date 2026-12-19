@@ -27,7 +27,7 @@ Standalone run-as-script tooling; nothing here is library code. See
   `build_fhir_types.py` and `build_fhirpath_choice_arms.py` (use its `--check` in CI-style workflows).
 - Extension bundles must be verified against their manifests
   (`build_extension_bundles.py --verify`, `build_wasm_extensions.py --verify`) before release.
-- Preserve original WASM build provenance and record filtered input-tree hashes on each build.
+- Preserve WASM build commit provenance and record compiled-source fingerprints on each build.
   See [WASM source provenance invariants](../docs/reference/invariants-extensions.md#FHIR4-143-WASM).
 - Determinism in the embedding pipeline is contractual (artifact bytes): fixed seed, one torch
   thread, deterministic algorithms, `_savez_deterministic` for exports

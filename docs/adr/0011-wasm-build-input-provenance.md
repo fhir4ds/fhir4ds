@@ -1,6 +1,6 @@
 # 0011. Distinguish WASM build inputs from agent guidance
 
-**Status:** implemented, independent review complete, pending merge approval (FHIR4-143, PR #90)
+**Status:** superseded by WP-63 ([PR #112](https://github.com/fhir4ds/fhir4ds/pull/112), merged into dev). This records the approach verified during FHIR4-143 before reconciliation. The current implementation uses compiled-source fingerprints.
 
 ## Context
 

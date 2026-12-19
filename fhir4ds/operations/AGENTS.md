@@ -15,7 +15,7 @@ Where things live, the rules that hold this package together, and how to check y
 ## Rules to keep
 
 - Preserve nullable arbitrary CQL values and interpret null membership as false. Keep desktop and browser envelopes aligned. See [operation invariants](../../docs/reference/invariants-fhir4ds__operations.md#FHIR4-143).
-- WASM provenance compares committed build inputs, ignoring agent guidance files. See [WASM invariants](../../docs/reference/invariants-extensions.md#FHIR4-143-WASM).
+- WASM provenance compares committed compiled sources and build configuration inputs. See [WASM invariants](../../docs/reference/invariants-extensions.md#FHIR4-143-WASM).
 - Adapter-only: capabilities orchestrate engine APIs and change no engine code. Heavy engine imports stay deferred inside function bodies.
 - Failures become diagnostics on `ok=False` envelopes, never raised exceptions — each capability's `except Exception` boundary is deliberate.
 - Every result is a schema-1 envelope built on `_EnvelopeFields` (composition, not inheritance): `ok` = execution succeeded, `passed` = assertions held (set only by test/compare-style results). Keep key order stable in `to_dict`.

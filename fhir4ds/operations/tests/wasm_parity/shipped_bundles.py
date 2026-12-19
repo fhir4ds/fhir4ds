@@ -43,6 +43,91 @@ SOURCE_PATHS = {"cql": "extensions/cql/src", "fhirpath": "extensions/fhirpath/sr
 COMMON_PATH = "extensions/common"
 _TREE_HASH = re.compile(r"^[0-9a-f]{40}$")
 
+# WP-63: the source fingerprint covers COMPILED sources only. The original
+# scheme recorded the whole git TREE hash of extensions/<ext>/src, so a
+# docs-only change landing under those directories (AGENTS.md files, PR #109)
+# flipped every PR's STALE_WASM_SOURCE with zero compiled change. Docs under
+# extensions/*/src are legitimate; the gate's intent (WP-10) is "a C++ merge
+# without a wasm rebuild", so the fingerprint hashes the HEAD-tracked files a
+# rebuild would actually consume.
+COMPILED_SUFFIXES = frozenset(
+    {".cpp", ".cc", ".cxx", ".c", ".hpp", ".hh", ".hxx", ".h", ".inc", ".inl"}
+)
+# Build-configuration inputs: a CMakeLists.txt under src/ would steer the
+# build even though its suffix is .txt. None exist under the fingerprinted
+# trees today, so including them changes no recorded fingerprint — it only
+# closes the hole for the day one lands (conductor review boundary note).
+BUILD_CONFIG_NAMES = frozenset({"CMakeLists.txt"})
+COMPILED_EXTRA_SUFFIXES = frozenset({".cmake", ".def"})
+FINGERPRINT_PREFIX = "files-sha256:"
+
+
+def _is_build_input(relpath: str) -> bool:
+    name = relpath.rpartition("/")[2]
+    return (
+        name in BUILD_CONFIG_NAMES
+        or any(name.endswith(sfx) for sfx in COMPILED_EXTRA_SUFFIXES)
+        or Path(relpath).suffix in COMPILED_SUFFIXES
+    )
+
+
+def compiled_fingerprint(repo_root: Path, path: str) -> str | None:
+    """``files-sha256:<hex>`` over HEAD's COMPILED files under ``path``.
+
+    The fingerprint is the sha256 of the sorted ``git ls-tree -r`` lines
+    (mode, blob hash, path) whose suffix is in ``COMPILED_SUFFIXES`` — the
+    blob hashes carry the content, so any compiled change moves it while a
+    docs-only addition or deletion under the directory does not. ``None``
+    when git cannot answer: a check that cannot look must not accuse.
+    """
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "ls-tree", "-r", f"HEAD:{path}"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # A path HEAD does not have fails with empty stdout: the fingerprint of
+    # an absent tree (the empty line set), which mismatches any recorded one —
+    # correctly stale. (REV-002 resolved: build-configuration inputs
+    # (CMakeLists.txt / *.cmake / *.def) are included via _is_build_input.)
+    lines = [
+        line for line in result.stdout.splitlines() if _is_build_input(line.rpartition("\t")[2])
+    ]
+    digest = hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()
+    return FINGERPRINT_PREFIX + digest
+
+
+def _tree_fingerprint(repo_root: Path, tree_ish: str) -> str | None:
+    """Same fingerprint as :func:`compiled_fingerprint` over an explicit tree
+    (the manifest's recorded legacy tree hash), for migration verification."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "ls-tree", "-r", tree_ish],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    lines = [
+        line for line in result.stdout.splitlines() if _is_build_input(line.rpartition("\t")[2])
+    ]
+    digest = hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()
+    return FINGERPRINT_PREFIX + digest
+
 
 def head_trees(repo_root: Path, paths: list[str]) -> dict[str, str] | None:
     """Tree hashes of ``paths`` at ``HEAD``; ``""`` for a path HEAD does not have.
@@ -74,81 +159,6 @@ def head_trees(repo_root: Path, paths: list[str]) -> dict[str, str] | None:
     return {path: found.get(path, "") for path in paths}
 
 
-def source_input_tree(repo_root: Path, tree: str) -> str | None:
-    """Git-compatible SHA-1 of a source tree with agent guidance excluded.
-
-    Reconstruct the tree from its committed entries without writing Git objects.
-    A shallow checkout can compare this digest with build provenance even when
-    the historical tree object is absent.
-    """
-    import subprocess
-
-    empty_tree = hashlib.sha1(b"tree 0\0", usedforsecurity=False).hexdigest()
-
-    def filtered_hash(oid: str) -> str:
-        result = subprocess.run(
-            ["git", "ls-tree", "-z", oid],
-            cwd=repo_root, capture_output=True, timeout=120, check=True,
-        )
-        entries = []
-        for entry in result.stdout.split(b"\0"):
-            if not entry:
-                continue
-            metadata, name = entry.split(b"\t", 1)
-            mode, kind, object_id = metadata.split()
-            if name == b"AGENTS.md":
-                continue
-            if kind == b"tree":
-                filtered = filtered_hash(object_id.decode("ascii"))
-                if filtered == empty_tree:
-                    continue
-                object_id = filtered.encode("ascii")
-            entries.append(
-                mode.lstrip(b"0") + b" " + name + b"\0" + bytes.fromhex(object_id.decode("ascii"))
-            )
-        payload = b"".join(entries)
-        header = b"tree " + str(len(payload)).encode("ascii") + b"\0"
-        return hashlib.sha1(header + payload, usedforsecurity=False).hexdigest()
-
-    try:
-        return filtered_hash(tree)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-
-
-def _source_tree_changed(repo_root: Path, built_from: str, current: str) -> bool:
-    """Compare build inputs while excluding agent guidance in source directories.
-
-    Keep the original manifest tree hashes as build provenance. If Git cannot
-    establish equivalence, an unequal tree remains stale.
-    """
-    if current == built_from:
-        return False
-    if not current:
-        return True
-
-    import subprocess
-
-    try:
-        result = subprocess.run(
-            [
-                "git", "diff", "--quiet", "--no-ext-diff", "--no-renames",
-                built_from, current, "--", ":(exclude,glob)**/AGENTS.md",
-            ],
-            cwd=repo_root,
-            capture_output=True,
-            timeout=120,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return source_input_tree(repo_root, current) != built_from
-    if result.returncode in (0, 1):
-        return result.returncode == 1
-    # Legacy manifests recorded the raw tree. Shallow checkouts may lack
-    # that object, but a matching filtered tree still proves equivalence.
-    return source_input_tree(repo_root, current) != built_from
-
-
 def stale_sources(manifest: dict, repo_root: Path = REPO_ROOT) -> dict[str, list[str]]:
     """``extensions/<path> -> bundles`` built from a different tree than ``HEAD``.
 
@@ -161,31 +171,42 @@ def stale_sources(manifest: dict, repo_root: Path = REPO_ROOT) -> dict[str, list
     for bundle in manifest["bundles"]:
         source = bundle.get("source") or {}
         own = source.get(f"{bundle['extension']}_source")
-        if isinstance(own, str) and _TREE_HASH.match(own):
+        if isinstance(own, str) and (
+            own.startswith(FINGERPRINT_PREFIX) or _TREE_HASH.match(own)
+        ):
             wanted.setdefault(SOURCE_PATHS[bundle["extension"]], set()).add(own)
         common = source.get("common_source")
-        if isinstance(common, str) and _TREE_HASH.match(common):
+        if isinstance(common, str) and (
+            common.startswith(FINGERPRINT_PREFIX) or _TREE_HASH.match(common)
+        ):
             wanted.setdefault(COMMON_PATH, set()).add(common)
     if not wanted:
         return {}
+    fingerprints: dict[str, str | None] = {}
     trees = head_trees(repo_root, sorted(wanted))
     if trees is None:
         return {}
+    for path in wanted:
+        fingerprints[path] = compiled_fingerprint(repo_root, path)
     stale: dict[str, list[str]] = {}
     for bundle in manifest["bundles"]:
         source = bundle.get("source") or {}
         for path, key in ((SOURCE_PATHS[bundle["extension"]], f"{bundle['extension']}_source"), (COMMON_PATH, "common_source")):
             built_from = source.get(key)
-            if not isinstance(built_from, str) or not _TREE_HASH.match(built_from):
+            if not isinstance(built_from, str):
                 continue
-            current = trees.get(path, "")
-            build_inputs = source.get(f"{key}_inputs")
-            if isinstance(build_inputs, str) and _TREE_HASH.match(build_inputs):
-                changed = not current or source_input_tree(repo_root, current) != build_inputs
-            else:
-                changed = _source_tree_changed(repo_root, built_from, current)
-            if changed:
-                stale.setdefault(path, []).append(bundle["extension"])
+            if built_from.startswith(FINGERPRINT_PREFIX):
+                # WP-63: compiled-sources fingerprint — docs under the source
+                # tree do not move it (see compiled_fingerprint). A fingerprint
+                # git could not compute must not accuse (fail-open, like the
+                # legacy branch).
+                current = fingerprints.get(path)
+                if current is not None and current != built_from:
+                    stale.setdefault(path, []).append(bundle["extension"])
+            elif _TREE_HASH.match(built_from):
+                # Legacy whole-tree hash: unchanged comparison.
+                if trees.get(path) != built_from:
+                    stale.setdefault(path, []).append(bundle["extension"])
     return {path: sorted(set(extensions)) for path, extensions in stale.items()}
 
 

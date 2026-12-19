@@ -178,8 +178,8 @@ Code: `fhir4ds/operations/tests/wasm_parity/`. Plan:
   is in the reference or natively provided; app bundles identical; shipped `.wasm` copies
   are one known set (`fhir4ds/wasm_extension_bundles.json`,
   `scripts/build_wasm_extensions.py --verify`) AND were built from the C++ at `HEAD` —
-  `shipped_bundles.stale_sources` checks committed build inputs, preserving original source
-  provenance and ignoring `AGENTS.md` guidance. Changes to `extensions/common` build inputs
+  `shipped_bundles.stale_sources` checks committed compiled-source and build configuration
+  fingerprints (WP-63). Changes to `extensions/common` build inputs
   stale both bundles. See [WASM source provenance invariants](invariants-extensions.md#FHIR4-143-WASM).
   The reference file is byte-identical to the generator output and every overlay statement
   is a registered gap (T8).

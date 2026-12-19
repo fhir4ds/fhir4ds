@@ -35,16 +35,16 @@ The three run in pipeline order — train produces the artifact, calibrate tunes
 | file | responsibility | key symbols |
 | --- | --- | --- |
 | `build_extension_bundles.py` | Builds or verifies the bundled native DuckDB extension binaries (cql, fhirpath) per ABI slot from `fhir4ds/extension_bundles.json`, refusing hash-stamped or cross-ABI bundles | `load_slots`, `embedded_stamp`, `verify`, `build_one`, `main`, `Slot` |
-| `build_wasm_extensions.py` | Verifies and rebuilds shipped WASM bundles from the manifest, recording original source provenance and filtered build-input hashes. `--verify` is the CI/release gate. | `verify`, `build`, `emsdk_root`, `_commands`, `CONFIGURE_FLAGS` |
+| `build_wasm_extensions.py` | Verifies and rebuilds shipped WASM bundles from the manifest, recording build commit provenance and compiled-source fingerprints. `--verify` is the CI/release gate. | `verify`, `build`, `emsdk_root`, `_commands`, `CONFIGURE_FLAGS` |
 | `build_fhir_types.py` | Code generator emitting the FHIR R4 type tables (primitives, datatypes, resources, choice types, aliases, hierarchy) as a generated Python module | `FHIR_PRIMITIVES`, `FHIR_DATATYPES`, `FHIR_RESOURCES`, `CHOICE_TYPES`, `TYPE_ALIASES`, `generate_python_code`, `build_type_hierarchy`, `main` |
 | `build_fhirpath_choice_arms.py` | Renders the FHIRPath choice-arm table from the engine's model JSON into the native C++ evaluator between BEGIN/END markers; `--check` fails on drift | `build_blob`, `render`, `main`, `MODEL`, `SOURCE`, `BEGIN`, `END` |
 | `serve_cleanroom_wasm.py` | Static file server for the CQL Cleanroom WASM build; redirects bare `/` to `/?example=<name>` and adds COOP/COEP headers required by duckdb-wasm | `make_handler`, `main` |
 
 The two extension builders are structurally similar — manifest as source of truth, park/restore the build cache, pin and restore the duckdb submodule, re-verify after a real build — but they guard different failure modes: the native builder validates the embedded version stamp matches the slot ABI (`scripts/build_extension_bundles.py:102-116`), the WASM builder pins the emscripten SDK because a newer SDK silently dropped exported symbols (`scripts/build_wasm_extensions.py:81-91`). The two generators (`build_fhir_types.py`, `build_fhirpath_choice_arms.py`) exist so generated tables cannot drift from their authorities by hand-editing; both support a check mode or are consumed via generated copies.
 
-The WASM builder records both original Git source-tree hashes and filtered build-input hashes
-via `shipped_bundles.source_input_tree`. The filtered hashes omit `AGENTS.md` guidance and
-support shallow checkouts. See [ADR 0011](../adr/0011-wasm-build-input-provenance.md).
+The WASM builder records compiled-source fingerprints via `shipped_bundles.compiled_fingerprint`.
+The input selection includes compiled files and build configuration. See
+[WASM source provenance invariants](../reference/invariants-extensions.md#FHIR4-143-WASM).
 
 
 ### `scripts/hapi/` (HAPI materialization smoke and tooling)
