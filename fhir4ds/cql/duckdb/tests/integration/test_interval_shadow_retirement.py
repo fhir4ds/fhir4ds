@@ -38,7 +38,17 @@ def test_start_end_with_partial_dates_and_null_bounds(connection):
             _interval(None, "2147483648"),
             _interval("2020-02-01", None, high_closed=False),
         ],
-    ).fetchone() == ("2020-01-02", "2019-12-31", "-9223372036854775808", None)
+    ).fetchone() == ("2020-02", "2019-12", "-9223372036854775808", None)
+    # AMUX-287: the open partial bounds step at their OWN precision.  CQL 1.5
+    # §9.28 Start: "If the low boundary of the interval is open, this operator
+    # returns the successor of the low value of the interval"; §6.18
+    # Successor: "For Date, DateTime and Time values, successor is equivalent
+    # to adding a time-unit quantity for the lowest specified precision of the
+    # value".  So start of Interval(@2020-01, ...) is @2020-02 (it was pinned
+    # as @2020-01-02, one DAY on) and end of Interval[..., @2020-01) is
+    # @2019-12.  The same spec text is why Interval(@2024-01, @2024-01-05]
+    # does not overlap Interval[@2024-01-01, @2024-01-10]: it starts in
+    # February.
 
 
 def test_start_end_preserve_open_bound_utc_and_peer_type(connection):

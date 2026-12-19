@@ -46,3 +46,21 @@ python3 -m pytest extensions/cql/test/python -q
 the desktop Python fallback path, so parity breaks usually surface in the
 Python-layer conformance suites.
 
+
+## Interval operators: the reference path (AMUX-287)
+
+- For finite temporal bounds of ONE kind (all bounds Date-only, or all with a
+  time), `Interval::overlaps_nullable`, `includes_nullable_reference` and the
+  `meets_*_nullable_reference` family in `cql/interval.cpp` follow the CQL 1.5
+  reference evaluators: Start/End through successor/predecessor at the bound's
+  OWN precision, comparisons down to the coarser operand's precision, and a
+  three-valued and/or. `reference_applies` is the single gate; a mixed
+  Date/DateTime pair deliberately falls back to the older path.
+- `accessor_string` (intervalStart/intervalEnd) steps an open bound at its
+  authored precision too. The two must stay in step with
+  `fhir4ds/cql/duckdb/udf/interval.py` (`_temporal_bounds` and the `_t_*`
+  helpers); `fhir4ds/cql/duckdb/tests/probes/interval_native_parity_probe.py`
+  exits 1 on any same-type disagreement.
+- Still NOT on the reference path, by owner decision: Date-vs-DateTime operands,
+  offsets combined with differing precision, and `overlaps after` (end-based
+  here, see CMS646).

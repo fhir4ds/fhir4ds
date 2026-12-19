@@ -71,6 +71,17 @@ struct Interval {
 	Optional<bool> meets_after_nullable(const Interval &other) const;
 	bool includes(const Interval &other) const;
 	Optional<bool> includes_nullable(const Interval &other) const;
+	// AMUX-287: reference-structured relationships for finite temporal bounds.
+	// Callers check reference_applies() first; the *_nullable entry points
+	// below route to these on their own.
+	bool reference_applies(const Interval &other) const;
+	Optional<bool> overlaps_nullable(const Interval &other) const;
+	Optional<bool> overlaps_before_nullable(const Interval &other) const;
+	Optional<bool> overlaps_after_nullable(const Interval &other) const;
+	Optional<bool> includes_nullable_reference(const Interval &other) const;
+	Optional<bool> meets_nullable_reference(const Interval &other) const;
+	Optional<bool> meets_before_nullable_reference(const Interval &other) const;
+	Optional<bool> meets_after_nullable_reference(const Interval &other) const;
 	bool properly_includes(const Interval &other) const;
 	bool overlaps_before(const Interval &other) const;
 	bool overlaps_after(const Interval &other) const;

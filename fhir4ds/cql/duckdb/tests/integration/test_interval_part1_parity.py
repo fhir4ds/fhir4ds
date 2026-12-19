@@ -742,8 +742,12 @@ def test_cql_day_precision_datetime_bounds_preserve_full_day_surface() -> None:
         '{"low":"2026-01-01T00:00:00.000","high":"2026-07-01T00:00:00",'
         '"lowClosed":true,"highClosed":false}'
     )
-    noon_june_30 = (
-        '{"low":"2026-06-30T23:59:59.000+00:00","high":"2026-06-30T23:59:59.000+00:00",'
+    # Mid-month so the point is inside on every host: an offset-bearing point
+    # is compared with a naive bound in the machine's evaluation timezone, and
+    # the old June 30 23:59:59Z point sat ON the open end once the host was
+    # not behind UTC (None under TZ=UTC, False under TZ=Asia/Tokyo).
+    noon_june_15 = (
+        '{"low":"2026-06-15T12:00:00.000+00:00","high":"2026-06-15T12:00:00.000+00:00",'
         '"lowClosed":true,"highClosed":true}'
     )
     quantity = '{"value":6,"unit":"month","system":"http://unitsofmeasure.org"}'
@@ -755,7 +759,7 @@ def test_cql_day_precision_datetime_bounds_preserve_full_day_surface() -> None:
             assert con.execute("SELECT dateAddQuantity('2026-01-01T', ?)", [quantity]).fetchone() == (
                 "2026-07-01T",
             )
-            assert con.execute("SELECT intervalOverlaps(?, ?)", [noon_june_30, first_half_2026]).fetchone() == (
+            assert con.execute("SELECT intervalOverlaps(?, ?)", [noon_june_15, first_half_2026]).fetchone() == (
                 True,
             )
             assert con.execute(
