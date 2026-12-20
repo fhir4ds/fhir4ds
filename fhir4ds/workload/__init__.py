@@ -5,8 +5,9 @@ contract* from authored CQL and its included libraries
 (:func:`extract_workload`). The contract is pure data: no SQL, no patients.
 ``assess_workload`` answers a contract on a snapshot table (one grouped
 DuckDB query per resource type); ``compare_requirements`` compares a contract
-with reviewed expected requirements. ``python -m fhir4ds.workload`` is the
-``fhir4ds workload`` command.
+with reviewed expected requirements; ``render_listing`` renders it for a
+measure author. ``python -m fhir4ds.workload`` is the ``fhir4ds workload``
+command.
 """
 
 from .assess import (
@@ -40,6 +41,7 @@ from .contract import (
     contract_from_dict,
 )
 from .extract import ConservationError, LibraryLoader, extract_workload
+from .listing import LISTING_FORMATS, render_listing
 
 __all__ = [
     "ASSESSMENT_SCHEMA_VERSION",
@@ -54,6 +56,7 @@ __all__ = [
     "Dependency",
     "Disagreement",
     "GapReason",
+    "LISTING_FORMATS",
     "LibraryInfo",
     "LibraryLoader",
     "Match",
@@ -74,4 +77,5 @@ __all__ = [
     "WorkloadInfo",
     "contract_from_dict",
     "extract_workload",
+    "render_listing",
 ]

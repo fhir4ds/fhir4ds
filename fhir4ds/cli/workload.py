@@ -3,11 +3,13 @@
     fhir4ds workload extract LIBRARY.cql --id ID [--version V] [--canonical URL]
                                [--kind measure|library] [--population LABEL=DEF ...]
                                [--include-dir DIR ...] --output CONTRACT.json
+                               [--listing requirements.md [--listing-format markdown|html]]
     fhir4ds workload assess --contract CONTRACT.json [--db FILE] [--source-table NAME]
                                [--valuesets FILE_OR_DIR ...] --output ASSESSMENT.json
 
 ``extract`` is pure: it reads the CQL text and its includes and writes the
-contract (``fhir4ds.workload``). ``assess`` answers the contract on a snapshot
+contract (``fhir4ds.workload``); ``--listing`` additionally renders it for a
+measure author (plan §5.5 "The listing"; generated, never hand-edited). ``assess`` answers the contract on a snapshot
 table (``id, resourceType, resource, patient_id|patient_ref``) with one grouped
 DuckDB query per resource type; the output carries the contract and one
 assessment row per requirement, sorted. The reporting CLI takes it as
@@ -28,6 +30,8 @@ from typing import Any
 
 __all__ = ["configure_parser", "main"]
 
+LISTING_FORMATS = ("markdown", "html")
+
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
     sub = parser.add_subparsers(dest="workload_command", required=True)
@@ -47,6 +51,14 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         help="A directory holding included libraries as `<Name>.cql` (repeatable)",
     )
     extract.add_argument("--output", required=True, type=Path, help="Contract JSON to write")
+    extract.add_argument(
+        "--listing", type=Path, metavar="FILE",
+        help="Also render the contract for a measure author (one section per population)",
+    )
+    extract.add_argument(
+        "--listing-format", choices=LISTING_FORMATS, default="markdown",
+        help="Listing format (default: markdown)",
+    )
 
     assess = sub.add_parser("assess", help="Answer a contract on a snapshot table")
     assess.add_argument("--contract", required=True, type=Path, help="Contract JSON from `extract`")
@@ -96,6 +108,10 @@ def _run_extract(args: argparse.Namespace) -> int:
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(contract.to_json() + "\n", encoding="utf-8")
+    if args.listing is not None:
+        listing = workload.render_listing(contract, format=args.listing_format)
+        args.listing.parent.mkdir(parents=True, exist_ok=True)
+        args.listing.write_text(listing, encoding="utf-8")
     for alias in sorted(set(missing)):
         print(f"warning: include {alias} not found in --include-dir; it is a coverage gap", file=sys.stderr)
     return 0

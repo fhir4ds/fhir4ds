@@ -60,8 +60,12 @@ def test_extract_then_assess_then_report_in_a_temporary_directory(tmp_path):
     assert cli_main.main([
         "workload", "extract", str(main_cql), "--id", "measure-x", "--kind", "measure",
         "--population", "IP=Population", "--include-dir", str(libs), "--output", str(contract_file),
+        "--listing", str(tmp_path / "out" / "requirements.md"),
     ]) == 0
+    listing = (tmp_path / "out" / "requirements.md").read_text()
+    assert "## IP" in listing and 'valueset "Office Visit" (http://x/vs-office)' in listing
     contract = json.loads(contract_file.read_text())
+    assert all(f"requirement `{r['id']}`" in listing for r in contract["requirements"])
     assert contract["schema_version"] == "1"
     assert contract["workload"] == {
         "id": "measure-x", "version": "1.0.0", "canonical": None, "kind": "measure",
