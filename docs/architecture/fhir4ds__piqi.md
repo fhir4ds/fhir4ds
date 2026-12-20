@@ -92,9 +92,18 @@ never hand-edit (staleness guard in `fhir4ds/piqi/tests/test_amux152_batch4.py`)
 7. Reporting — `fhir4ds/piqi/reporting.py`, whose `build_quality_report` runs
    declarative `Check`s as parameterized DuckDB SQL, folds in dedup Linkage
    clusters and PIQI rubric issues (`evaluate_rubric`), and
-   `write_quality_report` emits `findings.csv` + `index.html`; the CLI can
-   also invoke `reporting_notes.py::write_mammography_shadow` for JSONL shadow
-   evidence.
+   `write_quality_report` emits `findings.csv`, `findings.json` + `index.html`;
+   the CLI can also invoke `reporting_notes.py::write_mammography_shadow` for
+   JSONL shadow evidence. With one or more `workload_assessments` (the files
+   `fhir4ds workload assess` writes; see
+   [fhir4ds.workload](fhir4ds__workload.md)) every finding also gains a
+   `workloads` projection — per requirement whether it may matter to that
+   workload (`relevance`: `potential` / `no_matching_record` / `unscoped`) and,
+   when the assessment carries a baseline run, whether the patient is in each
+   population (`membership`: `in_population` / `not_in_population`) — and the
+   report gains `workload_coverage.csv` / `.json` and a "Workload coverage"
+   HTML section. `measure_impacts` (from `fhir4ds workload replay`) fills each
+   finding's `measure_impact` column.
 
 ## Dependencies
 
@@ -132,7 +141,8 @@ re-exports (authoring: `build_view`, `build_rubric`, `build_sam_catalog`,
   `python3 -m fhir4ds.piqi.authoring`, committed, load-only at runtime
   (`fhir4ds/piqi/registry.py` never writes).
 - `fhir4ds/piqi/reporting.py` reads the snapshot table named by
-  `SourceContext.source_table` and writes `findings.csv` / `index.html` to a
+  `SourceContext.source_table` and writes `findings.csv`, `findings.json`,
+  `index.html` (and, with a workload, `workload_coverage.csv` / `.json`) to a
   CLI-provided directory; with `--rubric` it ATTACHes the snapshot database
   read-only as `report_snapshot` on a `:memory:` connection
   (`fhir4ds/piqi/reporting.py:489-498`).
@@ -199,6 +209,19 @@ re-exports (authoring: `build_view`, `build_rubric`, `build_sam_catalog`,
   `fhir4ds/piqi/reporting.py:117-118`, `223`.
 - Reporting CSV writer prefixes cells starting with `=`, `+`, `-`, `@` with an
   apostrophe (formula-injection guard) — `fhir4ds/piqi/reporting.py:429-437`.
+- The workload projection is read-only on findings (INV-7 of the workload plan):
+  `reporting.py` never imports `fhir4ds.workload`, it reads the assessment
+  mappings duck-typed and raises a typed `ValueError` for a malformed one.
+  Without workloads nothing changes: every `finding_id` and every pre-existing
+  `findings.csv` column is identical (INV-4); `Finding.workloads` is the last
+  column and empty then.
+- `relevance == potential` means "same patient, resource type, on or under the
+  requirement's element, and the patient has a record satisfying that ONE
+  requirement"; it is not population membership. Membership is a separate
+  field that exists only with a baseline run and is `None` for a patient the
+  baseline has no row for.
+- Dedup (`duplicate-event`) findings are never matched; resource, profile and
+  context requirements name no element and match nothing.
 - `reporting_notes.py` span offsets are relative to the extracted plain text,
   not the raw FHIR `conclusion` — `fhir4ds/piqi/reporting_notes.py:40`.
 - birthDate/deathDate are deliberately `string` columns (toString preserves
