@@ -1,4 +1,4 @@
-"""Workload contract, schema version 2 — pure data (plan §5.2).
+"""Workload contract, schema version 3 — pure data (plan §5.2).
 
 A :class:`WorkloadContract` states what FHIR data a CQL workload requires. It
 holds no SQL and no patient data (invariant INV-3); every field is derived from
@@ -14,9 +14,13 @@ import typing as _t
 from dataclasses import dataclass
 from enum import Enum
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 #: schema 1 carried a predicate value as CQL text only; schema 2 adds the typed
-#: ``items`` the assessment reads (the text is kept for the listing)
+#: ``items`` the assessment reads (the text is kept for the listing); schema 3
+#: adds ``terminology.library`` and ``predicate.value.library``, the library that
+#: DECLARES a named terminology operand, and ``libraries[].declared_version``.
+#: Schema 2 resolved such a name across every library (main first), so its URLs
+#: cannot be trusted: refused, re-extract.
 SCALAR_KINDS = frozenset({"string", "boolean", "integer", "decimal", "datetime", "time", "null", "symbol"})
 #: the one decimal text of a typed predicate value: the extractors and the
 #: validators read the same pattern
@@ -94,6 +98,11 @@ class TerminologyInfo:
     code: str | None = None
     system: str | None = None
     display: str | None = None
+    #: the library that declares it (CQL 1.5 §2.5: a name resolves in the
+    #: library it is written in, or in the one an ``Alias."name"`` names); a
+    #: name no loaded library declares is kept with ``library`` set to the one
+    #: it was looked for in
+    library: str | None = None
 
 
 @dataclass(frozen=True)
@@ -137,11 +146,12 @@ class PredicateValue:
     ``type`` is the CQL sort of the operand, ``text`` its rendering for the
     listing, and ``items`` the typed values (one for a scalar operand, one per
     element of a list operand; empty for an operand the assessment does not
-    evaluate)."""
+    evaluate). ``library`` is the library that declares a ``symbol`` operand."""
 
     type: str
     text: str
     items: tuple[Scalar, ...] = ()
+    library: str | None = None
 
 
 @dataclass(frozen=True)
@@ -278,6 +288,10 @@ class LibraryInfo:
     version: str | None
     alias: str | None
     path: str
+    #: the version(s) the include statements asked for when the loaded text
+    #: declares another one (``None`` when they agree or none was given); the
+    #: engine evaluates the loaded text and warns, so the contract walks it too
+    declared_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -337,7 +351,8 @@ class WorkloadContract:
                 "library_name": self.workload.library_name,
             },
             "libraries": [
-                {"name": lib.name, "version": lib.version, "alias": lib.alias, "path": lib.path}
+                {"name": lib.name, "version": lib.version, "alias": lib.alias, "path": lib.path,
+                 "declared_version": lib.declared_version}
                 for lib in self.libraries
             ],
             "requirements": [_requirement_dict(r) for r in self.requirements],
@@ -413,6 +428,7 @@ def _terminology_dict(terminology: TerminologyInfo | None) -> dict[str, _t.Any] 
         "code": terminology.code,
         "system": terminology.system,
         "display": terminology.display,
+        "library": terminology.library,
     }
 
 
@@ -429,6 +445,7 @@ def _predicate_value_dict(value: PredicateValue) -> dict[str, _t.Any]:
         "type": value.type,
         "text": value.text,
         "items": [item.to_dict() for item in value.items],
+        "library": value.library,
     }
 
 
@@ -486,7 +503,9 @@ def contract_from_dict(data: _t.Mapping[str, _t.Any]) -> WorkloadContract:
     ``AttributeError``.
     """
     if data.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(f"unsupported contract schema_version {data.get('schema_version')!r}")
+        raise ValueError(
+            f"unsupported contract schema_version {data.get('schema_version')!r}: "
+            f"this fhir4ds reads {SCHEMA_VERSION!r}; re-extract the workload")
     workload = _need(data, "workload")
     coverage = _need(data, "coverage")
     return WorkloadContract(
@@ -496,7 +515,8 @@ def contract_from_dict(data: _t.Mapping[str, _t.Any]) -> WorkloadContract:
             _need(workload, "kind"), _need(workload, "library_name"),
         ),
         tuple(
-            LibraryInfo(_need(lib, "name"), lib.get("version"), lib.get("alias"), _need(lib, "path"))
+            LibraryInfo(_need(lib, "name"), lib.get("version"), lib.get("alias"), _need(lib, "path"),
+                        _need(lib, "declared_version"))
             for lib in _need(data, "libraries")
         ),
         tuple(_requirement_from_dict(item) for item in _need(data, "requirements")),
@@ -527,7 +547,7 @@ def _requirement_from_dict(item: _t.Mapping[str, _t.Any]) -> Requirement:
         terminology=TerminologyInfo(
             TerminologyKind(_need(terminology, "kind")), _need(terminology, "id"),
             terminology.get("url"), terminology.get("version"), terminology.get("code"),
-            terminology.get("system"), terminology.get("display"),
+            terminology.get("system"), terminology.get("display"), _need(terminology, "library"),
         ) if terminology is not None else None,
         element_path=item.get("element_path"),
         predicate=PredicateInfo(
@@ -552,6 +572,7 @@ def _predicate_value_from_dict(value: _t.Mapping[str, _t.Any]) -> PredicateValue
         tuple(
             Scalar(_need(item, "kind"), item.get("value")) for item in _need(value, "items")
         ),
+        _need(value, "library"),
     )
 
 

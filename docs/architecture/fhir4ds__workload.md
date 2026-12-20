@@ -18,7 +18,7 @@ model.
 
 | file | responsibility | key symbols |
 |---|---|---|
-| `contract.py` | Schema version 2 of the contract: requirements, gaps, coverage summary; content-addressed ids; typed predicate values; JSON round trip (a schema-1 file is refused with its version named) | `WorkloadContract`, `Requirement`, `PredicateValue`, `Scalar`, `CoverageGap`, `RequirementKind`, `GapReason`, `Dependency`, `requirement_id`, `contract_from_dict` |
+| `contract.py` | Schema version 3 of the contract: requirements, gaps, coverage summary; content-addressed ids; typed predicate values; JSON round trip (a schema-1 or schema-2 file is refused with its version named) | `WorkloadContract`, `Requirement`, `PredicateValue`, `Scalar`, `CoverageGap`, `RequirementKind`, `GapReason`, `Dependency`, `requirement_id`, `contract_from_dict` |
 | `extract.py` | Pure extractor: CQL sources -> contract. One AST walker dispatched by node class, with function inlining, conservation and determinism checks | `extract_workload`, `ConservationError`, `LibraryLoader` |
 | `assess.py` | Assessment on a snapshot table: one grouped query per resource type, per-requirement status and counts, optional population flags | `assess_workload`, `WorkloadAssessment`, `RequirementAssessment`, `AssessmentStatus`, `InputReason`, `UnavailableInput`, `build_grouped_query` |
 | `compare.py` | Comparison of a contract with the agent-written expected requirements (adjudicated in the loop's `m2_adjudication.md`; human review pending) | `compare_requirements`, `Comparison`, `Match`, `Disagreement` |
@@ -129,6 +129,15 @@ extract|assess|baseline|replay`), `fhir4ds/cli/main.py` (lazy),
 - The requirement id hashes WHAT is required, never the structural path or the
   dependency: the same requirement reached through two definitions is one
   requirement with two dependency paths.
+- A terminology name (value set, code, code system) resolves in the library the
+  expression is written in, or the one an `Alias."name"` names; no other library
+  is searched by name (CQL 1.5 §2.5). The declaring library is part of the
+  terminology (`terminology.library`), of the predicate that names it
+  (`predicate.value.library`) and so of both requirement ids. Schema 3; a schema-2
+  file (names resolved across libraries, main first) is refused.
+- An include whose loaded text declares another version than the `include`
+  statement is walked (the engine evaluates it and warns) and listed with
+  `declared_version`.
 - Two extractions of the same inputs are byte-identical (`sort_keys=True`),
   and so are two assessments of the same inputs.
 - A predicate row is "records satisfying this requirement ALONE". It is not

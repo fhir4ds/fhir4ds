@@ -40,6 +40,19 @@ Decision: [ADR 0012](../../docs/adr/0012-the-workload-contract-is-separate-from-
   and `PREDICATE_VALUE_FORMS` keeps both in step.
 - No silent defaults: an unresolvable thing is a `CoverageGap` with a fixed
   `GapReason`, or the run raises (`ConservationError`, `ParseError`, `ValueError`).
+- A value set / code / code system NAME resolves in ONE library: the one the
+  expression is written in (the walk's current library, also inside an inlined
+  function body) or the one an `Alias."name"` names (`_terminology_name`). Never
+  search other libraries by name (PR119-R02): two same-named declarations are two
+  terminologies. `TerminologyInfo.library` and `PredicateValue.library` carry the
+  declaring library into the contract and into the requirement id, and the
+  assessment binds a predicate to its terminology by `(library, name)`.
+- An include whose loaded text declares another version than the `include` is
+  walked all the same (the engine evaluates it and warns) and
+  `libraries[].declared_version` says what was asked for. A loader that returns a
+  library with another identifier is a `ValueError`.
+- Contract schema is 3 (`contract.SCHEMA_VERSION`): a schema-1 or schema-2 file is
+  refused with its version named (`contract_from_dict`, the one read path).
 
 ## Traps
 

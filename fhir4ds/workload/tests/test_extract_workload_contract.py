@@ -498,7 +498,7 @@ def test_coverage_summary_counts():
 def test_contract_serialises_with_schema_version_and_plain_types():
     c = extract('define "A": [Encounter] E')
     d = c.to_dict()
-    assert d["schema_version"] == SCHEMA_VERSION == "2"
+    assert d["schema_version"] == SCHEMA_VERSION == "3"
     assert d["workload"] == {
         "id": "org.example:test", "version": "1", "canonical": None,
         "kind": "library", "library_name": "Main",

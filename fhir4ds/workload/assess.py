@@ -277,16 +277,17 @@ def _predicate_expr(
     named input (the value set) is missing.
 
     A value set / code operand is named in the predicate by its declaration
-    name; ``terms`` (the contract's terminology requirements by name) supplies
-    the URL or the code.
+    name AND the library that declares it; ``terms`` (the contract's terminology
+    requirements by ``(library, name)``) supplies the URL or the code. A name
+    no requirement declares under that library is not evaluated: it is never
+    looked up under another library's same-named declaration.
     """
     if not predicate_is_evaluable(predicate):
         return None
     operator, value = predicate.operator, predicate.value
     items = value.items
     if value.type in ("valueset", "code"):
-        # the operand is named in the contract by its declaration name
-        term = terms.get(str(items[0].value))
+        term = terms.get((value.library, str(items[0].value)))
         if term is None or term.kind.value != value.type:
             return None
         codings = columns.of(_codings_expr(_RESOURCE, element_path))
@@ -596,8 +597,9 @@ def assess_workload(
     vs_table = quote_identifier(valueset_table)
     patient_column = _patient_column(connection, source_table)
     urls = _valueset_urls(connection, valueset_table) | set(loaded_valuesets)
+    # by declaring library AND name: two libraries may declare the same name
     terms = {
-        requirement.terminology.id: requirement.terminology
+        (requirement.terminology.library, requirement.terminology.id): requirement.terminology
         for requirement in contract.requirements
         if requirement.terminology is not None
     }

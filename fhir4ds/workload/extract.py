@@ -12,6 +12,7 @@ import dataclasses
 import typing as _t
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from fhir4ds.cql.parser import parse_cql
 from fhir4ds.cql.parser.ast_nodes import ASTNode
@@ -190,7 +191,20 @@ class _Binding:
         return (self.prefix,) + self.alternatives
 
 
-@dataclass(frozen=True)
+class _TermRef(NamedTuple):
+    """A terminology reference and the library that declares it (§2.5)."""
+
+    name: str
+    #: the declaring library; ``None`` when the qualifier names an include that did not load
+    library: str | None
+    alias: str | None
+
+
+#: an alias the current library does not declare (not a library reference)
+_UNDECLARED_ALIAS = object()
+
+
+@dataclass
 class _Loc:
     """The statement a visited node belongs to."""
 
@@ -402,6 +416,10 @@ class _Extractor:
         #: function bodies the walk entered (overloads are distinct objects)
         self._walked_functions: list[CqlNode] = []
         self._missing_includes: dict[tuple[str, str], set[str]] = {}
+        #: ``(including library, alias) -> declared version`` of an include whose
+        #: loaded text declares another version (walked all the same: that is
+        #: the text the engine evaluates)
+        self._other_declared: dict[tuple[str, str], str] = {}
         self._accounted: dict[str, list[str | None]] = {}
         self._pending: dict[str, list[tuple[str, str]]] = {}
         self._requirements: dict[str, _Accumulated] = {}
@@ -436,11 +454,20 @@ class _Extractor:
                 target = self._libs[name].aliases[alias]
                 if target is None or target in self._libs:
                     continue
-                text = self._loader(target, self._declared_version(name, alias))
+                declared = self._declared_version(name, alias)
+                text = self._loader(target, declared)
                 if text is None:
                     self._libs[name].aliases[alias] = None
                     continue
                 lib = parse_cql(text)
+                if lib.identifier != target:
+                    # the loader was asked for one library and returned another
+                    raise ValueError(
+                        f"include {target!r} (alias {alias!r} of library {name!r}) resolved to a "
+                        f"library named {lib.identifier!r}"
+                    )
+                if declared is not None and str(lib.version) != declared:
+                    self._other_declared[(name, alias)] = declared
                 self._libs[lib.identifier] = _Lib(lib, self._alias_map(lib))
                 queue.append(lib.identifier)
 
@@ -840,11 +867,15 @@ class _Extractor:
         return _union(root_ids, [self._gap(ctx, path, f"property over {self._text(root)}",
                                            GapReason.UNSUPPORTED_EXPRESSION)]), False
 
+    def _include_gap(self, ctx: _WalkContext, path: str, alias: str) -> str:
+        """The gap for a reference into an include that did not load."""
+        return self._gap(ctx, path, f"include '{alias}'", GapReason.INCLUDE_MISSING)
+
     def _qualified(self, ctx: _WalkContext, alias: str, name: str, path: str) -> list[str]:
         """``Alias."name"``: a reference into an included library."""
         target = self._libs[ctx.library].aliases[alias]
         if target is None:
-            return [self._gap(ctx, path, f"include '{alias}'", GapReason.INCLUDE_MISSING)]
+            return [self._include_gap(ctx, path, alias)]
         if (target, name) in self._definitions:
             self._def_refs.append(((ctx.root.library, ctx.root.definition), (target, name)))
             if ctx.collector is not None:
@@ -1134,8 +1165,8 @@ class _Extractor:
         """A declared value set or code named as a comparison value is itself a requirement."""
         if _class_name(other) != "Identifier":
             return []
-        info = self._terminology_info(other, allow_undeclared=False)
-        if info is None:
+        info = self._terminology_info(other, ctx, allow_undeclared=False)
+        if info is None or info.library is None:
             return []
         resource = _Resource(
             str(req.resource_type), req.resource_type, req.profile.model if req.profile else None,
@@ -1146,7 +1177,7 @@ class _Extractor:
     def _value_is_partial(self, other: CqlNode, ctx: _WalkContext) -> bool:
         if _class_name(other) != "Identifier":
             return False
-        info = self._terminology_info(other, allow_undeclared=False)
+        info = self._terminology_info(other, ctx, allow_undeclared=False)
         return info is not None and info.url is None and info.system is None
 
     # retrieves
@@ -1228,20 +1259,24 @@ class _Extractor:
         element_ids = self._prefix_elements(_Binding((resource,), tuple(element_path.split("."))),
                                              path, {}, ctx)
         _union(ids, element_ids)
+        # the node that names the compared value set / code (right of ``type in``)
+        value_node = operand.right if _class_name(operand) == "BinaryExpression" else operand
         for rid in element_ids if operator is not None else ():
             entry = self._requirements.get(rid)
             if entry is None or entry.requirement.element_path is None:
                 continue
+            first_segment = entry.requirement.element_path.split(".")[0]
+            predicate = PredicateInfo(_predicate_kind(first_segment), operator, value)
             partial = (
                 entry.requirement.status is RequirementStatus.PARTIAL
-                or self._value_is_partial(operand, ctx)
+                or self._value_is_partial(value_node, ctx)
+                or not predicate_is_evaluable(predicate)  # the same rule as ``_predicate_for``
             )
-            first_segment = entry.requirement.element_path.split(".")[0]
             ids.append(self._requirement(
                 RequirementKind.PREDICATE, ctx, path, resource_type=base_type,
                 profile=resource.profile,
                 element_path=entry.requirement.element_path,
-                predicate=PredicateInfo(_predicate_kind(first_segment), operator, value),
+                predicate=predicate,
                 status=RequirementStatus.PARTIAL if partial else RequirementStatus.SUPPORTED,
             ))
         return ids
@@ -1258,10 +1293,13 @@ class _Extractor:
             )
             self._account(ctx.loc, path, right_ids)
             return right_ids
-        if cname != "Identifier":
+        ref = self._terminology_name(operand, ctx)
+        if ref is None:
             return [self._gap(ctx, path, f"terminology {self._text(operand)}",
                               GapReason.VALUESET_UNRESOLVED)]
-        info = self._terminology_info(operand, allow_undeclared=True)
+        if ref.library is None:
+            return [self._include_gap(ctx, path, str(ref.alias))]
+        info = self._terminology_info(operand, ctx, allow_undeclared=True)
         if info is None:  # unreachable: allow_undeclared always answers for an identifier
             raise TypeError(f"no terminology info for {operand.name!r}")
         partial = info.url is None and info.system is None
@@ -1278,29 +1316,54 @@ class _Extractor:
             status=RequirementStatus.PARTIAL if partial else RequirementStatus.SUPPORTED,
         )]
 
+    def _terminology_name(self, operand: CqlNode, ctx: _WalkContext) -> _TermRef | None:
+        """Where a terminology reference is declared.
+
+        ``"V"`` is declared in the library the expression is written in (the
+        walk's current library); ``Alias."V"`` in the library the alias names
+        (``library`` ``None`` when that include did not load). ``None`` for a
+        node that is not a name, or a qualifier the current library does not
+        declare. No other library is ever searched (CQL 1.5 §2.5: a name is
+        resolved in the library it appears in, or the one the qualifier names).
+        """
+        cname = _class_name(operand)
+        if cname == "Identifier":
+            return _TermRef(operand.name, ctx.library, None)
+        if cname == "Property" and _class_name(operand.source) == "Identifier":
+            alias = operand.source.name
+            target = self._libs[ctx.library].aliases.get(alias, _UNDECLARED_ALIAS)
+            if target is _UNDECLARED_ALIAS:
+                return None
+            return _TermRef(operand.path, target, alias)
+        return None
+
     def _terminology_info(
-        self, operand: CqlNode, *, allow_undeclared: bool,
+        self, operand: CqlNode, ctx: _WalkContext, *, allow_undeclared: bool,
     ) -> TerminologyInfo | None:
-        """A named value set / code / code system, with the version from its declaration."""
-        if _class_name(operand) != "Identifier":
+        """A named value set / code / code system, with the version from its
+        declaration in the library that owns the reference (``_terminology_name``)."""
+        ref = self._terminology_name(operand, ctx)
+        if ref is None:
             return None
-        name = operand.name
-        for lib_name in self._library_order():
+        name, lib_name = ref.name, ref.library
+        if lib_name is not None:
             lib = self._libs[lib_name].library
             for vs in lib.valuesets:
                 if vs.name == name:
-                    return TerminologyInfo(TerminologyKind.VALUESET, name, vs.id, vs.version)
+                    return TerminologyInfo(TerminologyKind.VALUESET, name, vs.id, vs.version,
+                                           library=lib_name)
             for code in lib.codes:
                 if code.name == name:
                     system = next((cs.id for cs in lib.codesystems if cs.name == code.codesystem), None)
                     return TerminologyInfo(TerminologyKind.CODE, name, None, None, code.code,
-                                           system, code.display)
+                                           system, code.display, lib_name)
             for cs in lib.codesystems:
                 if cs.name == name:
-                    return TerminologyInfo(TerminologyKind.CODESYSTEM, name, cs.id, cs.version)
-        # no declaration in any loaded library (plan §5.3: kept, url null, partial)
+                    return TerminologyInfo(TerminologyKind.CODESYSTEM, name, cs.id, cs.version,
+                                           library=lib_name)
+        # no declaration in the owning library (plan §5.3: kept, url null, partial)
         if allow_undeclared:
-            return TerminologyInfo(TerminologyKind.VALUESET, name, None, None)
+            return TerminologyInfo(TerminologyKind.VALUESET, name, None, None, library=lib_name)
         return None
 
     # calls
@@ -1358,7 +1421,7 @@ class _Extractor:
             _union(ids, arg_ids)
         gid: str | None = None
         if status == "missing":
-            gid = self._gap(ctx, path, f"include '{alias}'", GapReason.INCLUDE_MISSING)
+            gid = self._include_gap(ctx, path, alias)
         elif status == "unresolved":
             gid = self._gap(ctx, path, name, GapReason.FUNCTION_UNRESOLVED)
         elif status == "arity":
@@ -1681,6 +1744,10 @@ class _Extractor:
             return PredicateValue("datetime", f"@{node.value}", (Scalar("datetime", str(node.value)),))
         if cname == "TimeLiteral":
             return PredicateValue("time", f"@{node.value}", (Scalar("time", str(node.value)),))
+        info = self._terminology_info(node, ctx, allow_undeclared=False)
+        if info is not None:  # a declared value set / code / code system
+            return PredicateValue(info.kind.value, self._text(node),
+                                  (Scalar("symbol", str(info.id)),), info.library)
         if cname == "Identifier":
             return PredicateValue(self._symbol_type(node, ctx), self._text(node),
                                   (Scalar("symbol", str(node.name)),))
@@ -1725,15 +1792,12 @@ class _Extractor:
         return cname
 
     def _symbol_type(self, node: CqlNode, ctx: _WalkContext) -> str:
+        info = self._terminology_info(node, ctx, allow_undeclared=False)
+        if info is not None:
+            return info.kind.value
+        if _class_name(node) != "Identifier":
+            return "other"
         name = node.name
-        for lib_name in self._library_order():
-            lib = self._libs[lib_name].library
-            if any(vs.name == name for vs in lib.valuesets):
-                return "valueset"
-            if any(cd.name == name for cd in lib.codes):
-                return "code"
-            if any(cs.name == name for cs in lib.codesystems):
-                return "codesystem"
         if any(p.name == name for lib in self._libs.values() for p in lib.library.parameters):
             return "parameter"
         if any((lib, name) in self._definitions for lib in self._libs):
@@ -1832,12 +1896,16 @@ class _Extractor:
 
         main = self._libs[self._main_name].library
         libraries = [LibraryInfo(main.identifier, main.version, None,
-                                 self._library_path or main.identifier)]
+                                 self._library_path or main.identifier, None)]
         for lib_name in self._library_order()[1:]:
             lib = self._libs[lib_name].library
             alias = next(a for loaded in self._libs.values()
                          for a, t in loaded.aliases.items() if t == lib_name)
-            libraries.append(LibraryInfo(lib.identifier, lib.version, alias, alias))
+            # what the include statements asked for when that is not what loaded
+            declared = sorted({v for (owner, a), v in self._other_declared.items()
+                               if self._libs[owner].aliases.get(a) == lib_name})
+            libraries.append(LibraryInfo(
+                lib.identifier, lib.version, alias, alias, "; ".join(declared) or None))
 
         statuses = {"full": 0, "partial": 0, "unsupported": 0}
         for key in self._ordered_reachable():

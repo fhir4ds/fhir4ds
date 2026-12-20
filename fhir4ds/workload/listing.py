@@ -181,6 +181,14 @@ def _md(text: str) -> str:
     return "".join(f"\\{ch}" if ch in _MD_SPECIALS else ch for ch in text)
 
 
+def _library_note(lib: _t.Any) -> str:
+    """``(called X)`` and, when the include asked for another version, that too."""
+    note = f" (called {_md(lib.alias)})" if lib.alias and lib.alias != lib.name else ""
+    if lib.declared_version:
+        note += f" — include declared version {_md(lib.declared_version)}"
+    return note
+
+
 def _markdown(contract: WorkloadContract) -> str:
     lines = [
         f"# Workload requirements: {_md(contract.workload.id)}",
@@ -194,8 +202,7 @@ def _markdown(contract: WorkloadContract) -> str:
         "A requirement reached through two populations is listed under both.",
         "",
         "Libraries: " + ", ".join(
-            f"{_md(lib.name)} {_md(lib.version or '')}".rstrip()
-            + (f" (called {_md(lib.alias)})" if lib.alias and lib.alias != lib.name else "")
+            f"{_md(lib.name)} {_md(lib.version or '')}".rstrip() + _library_note(lib)
             for lib in contract.libraries
         ) + ".",
         "",
@@ -246,9 +253,7 @@ def _html_listing(contract: WorkloadContract) -> str:
         "<p>Generated from the workload contract; do not edit. A requirement reached through two "
         "populations is listed under both.</p>",
         "<ul>" + "".join(
-            f"<li>{_h(lib.name)} {_h(lib.version)}"
-            + (f" (called {_h(lib.alias)})" if lib.alias and lib.alias != lib.name else "")
-            + "</li>"
+            f"<li>{_h(lib.name)} {_h(lib.version)}{_h(_library_note(lib))}</li>"
             for lib in contract.libraries
         ) + "</ul>",
     ]
