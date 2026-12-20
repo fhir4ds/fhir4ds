@@ -1,0 +1,547 @@
+"""Extractor + contract tests (FEATURE_WORKLOAD_AWARE_QUALITY_REPORTING §5.1-5.3, §7, §8).
+
+Table-driven over small CQL snippets: one test per requirement kind and per gap
+reason; includes; non-fluent receiver binding; depth cap; choice expansion;
+`.value` stripping; conservation; determinism.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import typing as _t
+from pathlib import Path
+
+import pytest
+
+from fhir4ds.workload import extract_workload
+from fhir4ds.workload.contract import SCHEMA_VERSION
+from fhir4ds.workload.extract import ConservationError
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+PKG_DIR = REPO_ROOT / "fhir4ds" / "workload"
+
+HEADER = """library Main version '1.0.0'
+using QICore version '6.0.0'
+include Common version '2.0.0' called Common
+codesystem "CPT": 'http://www.ama-assn.org/go/cpt'
+valueset "Office Visit": 'http://x/vs-office'
+valueset "Versioned": 'http://x/vs-versioned' version '2020'
+code "C96112": '96112' from "CPT" display 'developmental test'
+parameter "Measurement Period" Interval<DateTime>
+context Patient
+"""
+
+COMMON = """library Common version '2.0.0'
+using QICore version '6.0.0'
+context Patient
+define function GetIds(list List<Task>): list.basedOn
+define function FirstId(task Task): task.basedOn Task return Task.reference
+define fluent function toInterval(period Period): Interval[start of period, end of period]
+define function Loop(task Task): Loop(task)
+define function Two(a Task, b Task): a.basedOn
+define "Shared Encounter": [Encounter: type in "Office Visit"] E
+"""
+
+
+def extract(
+    body: str, includes: dict[str, str] | None = None, declare: tuple[str, ...] = (), **kw: _t.Any,
+) -> _t.Any:
+    """``includes`` maps an alias to its source (``None`` = declared but unloadable).
+
+    Every alias in ``declare`` gets an include line (version ``1.0.0``)."""
+    sources = dict(includes or {})
+
+    def loader(alias: str, version: str | None = None) -> str | None:
+        return sources.get(alias)
+
+    header = HEADER + "".join(
+        f"include {alias} version '1.0.0' called {alias}\n" for alias in declare
+    )
+    defaults: dict[str, _t.Any] = {
+        "workload_id": "org.example:test",
+        "workload_version": "1",
+        "kind": "library",
+    }
+    defaults.update(kw)
+    return extract_workload(header + body, loader, **defaults)
+
+
+def by_kind(contract: _t.Any, kind: str) -> list[_t.Any]:
+    return [r for r in contract.requirements if r.kind.value == kind]
+
+
+def paths_of(contract: _t.Any, kind: str, resource_type: str) -> list[str]:
+    return sorted(r.element_path for r in by_kind(contract, kind) if r.resource_type == resource_type)
+
+
+def gaps(contract: _t.Any, reason: str) -> list[_t.Any]:
+    return [g for g in contract.gaps if g.reason.value == reason]
+
+
+# ---------------------------------------------------------------------------
+# Requirement kinds
+# ---------------------------------------------------------------------------
+def test_resource_requirement_from_plain_retrieve():
+    c = extract('define "A": [Encounter] E')
+    (r,) = by_kind(c, "resource")
+    assert r.resource_type == "Encounter"
+    assert r.profile is None and r.terminology is None
+    assert r.element_path is None and r.predicate is None
+    assert r.status.value == "supported"
+    assert r.source.library == "Main" and r.source.statement == "A"
+    assert r.source.path  # structural path into the AST
+    assert re.fullmatch(r"[0-9a-f]{40}", r.id)
+
+
+def test_profile_requirement_for_named_profile_with_registry_metadata():
+    c = extract('define "A": [ConditionEncounterDiagnosis] C')
+    (p,) = by_kind(c, "profile")
+    assert p.resource_type == "Condition"
+    assert p.profile is not None
+    assert p.profile.name == "ConditionEncounterDiagnosis"
+    assert p.profile.url == (
+        "http://hl7.org/fhir/us/qicore/StructureDefinition/"
+        "qicore-condition-encounter-diagnosis"
+    )
+    assert p.profile.base_type == "Condition"
+    assert p.profile.model == "QICore"
+    assert isinstance(p.profile.meta_profile_filter, bool)
+    assert [r.resource_type for r in by_kind(c, "resource")] == ["Condition"]
+
+
+def test_profile_requirement_for_model_qualified_retrieve_uses_that_model():
+    c = extract('define "A": [USCore.Procedure] P')
+    (p,) = by_kind(c, "profile")
+    assert p.profile is not None
+    assert p.profile.model == "USCore"
+    assert p.profile.url == "http://hl7.org/fhir/us/core/StructureDefinition/us-core-procedure"
+
+
+def test_unknown_profile_is_a_gap_and_base_type_in_a_profile_model_is_not():
+    c = extract('define "A": [NotARealProfile] X\n define "B": [QICore.Procedure] Y')
+    unknown = gaps(c, "unknown_profile")
+    assert len(unknown) == 1 and "NotARealProfile" in unknown[0].expression_kind
+    assert unknown[0].definition == "A"
+    # QICore does not name a Procedure profile: the base type is still a resource requirement.
+    assert {r.resource_type for r in by_kind(c, "resource")} == {"Procedure"}
+    assert by_kind(c, "profile") == []
+
+
+def test_terminology_requirement_valueset_code_and_additional_filter():
+    c = extract(
+        'define "A": ["Encounter": type in "Office Visit", class in "Versioned"] E\n'
+        'define "B": [Procedure: "C96112"] P'
+    )
+    terms = by_kind(c, "terminology")
+    office = [t for t in terms if t.terminology is not None and t.terminology.id == "Office Visit"]
+    assert len(office) == 1
+    t = office[0]
+    assert t.terminology.kind == "valueset"
+    assert t.terminology.url == "http://x/vs-office"
+    assert t.terminology.version is None
+    assert t.element_path == "type" and t.resource_type == "Encounter"
+    assert t.status.value == "supported"
+    versioned = [t for t in terms if t.terminology is not None and t.terminology.id == "Versioned"][0]
+    assert versioned.terminology.version == "2020" and versioned.element_path == "class"
+    code = [t for t in terms if t.terminology is not None and t.terminology.kind == "code"][0]
+    assert code.terminology.code == "96112"
+    assert code.terminology.system == "http://www.ama-assn.org/go/cpt"
+    assert code.terminology.display == "developmental test"
+    assert code.element_path is None  # implicit primary code path
+
+
+def test_undeclared_terminology_identifier_is_partial_with_null_url():
+    c = extract('define "A": [Encounter: "Never Declared"] E')
+    (t,) = by_kind(c, "terminology")
+    assert t.terminology is not None
+    assert t.terminology.id == "Never Declared" and t.terminology.url is None
+    assert t.status.value == "partial"
+
+
+def test_element_requirement_from_property_chain_on_retrieve_alias():
+    c = extract('define "A": [Encounter] E where E.status = \'finished\'')
+    assert paths_of(c, "element", "Encounter") == ["status"]
+    (e,) = by_kind(c, "element")
+    assert e.status.value == "supported"
+
+
+def test_choice_path_expands_to_one_concrete_path_per_choice_type():
+    c = extract('define "A": [Observation] O where O.value is not null')
+    paths = paths_of(c, "element", "Observation")
+    assert "valueQuantity" in paths and "valueCodeableConcept" in paths
+    assert "value" not in paths
+    assert all(p.startswith("value") for p in paths)
+
+
+def test_concrete_choice_spelling_and_cast_narrow_the_choice():
+    c = extract(
+        'define "A": [Observation] O where O.valueQuantity.value > 5\n'
+        'define "B": [Procedure] P where P.performed as FHIR.dateTime is not null'
+    )
+    obs = [r for r in by_kind(c, "element") if r.source.statement == "A"]
+    assert [r.element_path for r in obs] == ["valueQuantity.value"]
+    proc = [r for r in by_kind(c, "element") if r.source.statement == "B"]
+    assert [r.element_path for r in proc] == ["performedDateTime"]
+
+
+def test_trailing_value_on_a_primitive_is_stripped_but_kept_on_a_complex_type():
+    c = extract(
+        'define "A": Patient.birthDate.value >= @2020-01-01\n'
+        'define "B": Patient.active.value = true\n'
+        'define "C": [Observation] O where O.valueQuantity.value > 5'
+    )
+    patient = paths_of(c, "element", "Patient")
+    assert patient == ["active", "birthDate"]
+    assert "valueQuantity.value" in paths_of(c, "element", "Observation")
+
+
+def test_unknown_element_is_a_gap():
+    c = extract('define "A": [Encounter] E where E.notAnElement = 1')
+    (g,) = gaps(c, "unknown_element")
+    assert "Encounter.notAnElement" in g.expression_kind
+    assert g.definition == "A"
+
+
+def test_predicate_kinds_follow_the_element_and_the_operator():
+    c = extract(
+        'define "A": [ServiceRequest] R where R.status in {\'active\', \'completed\'}\n'
+        ' and R.intent = \'order\' and R.priority = \'routine\'\n'
+        '        and R.authoredOn during day of "Measurement Period"'
+    )
+    preds = {p.predicate.operator: p.predicate for p in by_kind(c, "predicate")}
+    status = [p for p in by_kind(c, "predicate") if p.element_path == "status"][0].predicate
+    intent = [p for p in by_kind(c, "predicate") if p.element_path == "intent"][0].predicate
+    priority = [p for p in by_kind(c, "predicate") if p.element_path == "priority"][0].predicate
+    authored = [p for p in by_kind(c, "predicate") if p.element_path == "authoredOn"][0].predicate
+    assert status.kind == "status" and status.operator == "in"
+    assert (status.value.type, status.value.text) == ("list", "{'active', 'completed'}")
+    assert intent.kind == "intent" and (intent.value.type, intent.value.text) == ("string", "'order'")
+    assert priority.kind == "comparison"
+    assert authored.kind == "temporal" and authored.operator == "during"
+    assert (authored.value.type, authored.value.text) == ("parameter", 'day of "Measurement Period"')
+    assert set(preds) == {"in", "=", "during"}
+
+
+def test_predicate_on_a_code_path_against_a_value_set_also_requires_the_terminology():
+    c = extract('define "A": [Encounter] E where E.type in "Office Visit"')
+    (p,) = by_kind(c, "predicate")
+    assert p.predicate.kind == "category"
+    assert (p.predicate.value.type, p.predicate.value.text) == ("valueset", '"Office Visit"')
+    assert [t.terminology.id for t in by_kind(c, "terminology")] == ["Office Visit"]
+
+
+def test_reference_requirements_from_resolve_references_reference_and_with():
+    c = extract(
+        'define "A": [Condition] C where exists (C.evidence E where E.detail.resolve() = Patient)\n'
+        'define "B": [Encounter] X without [Condition] C such that C.subject = X.subject\n'
+        '        and X.subject.references(Patient) is not null'
+    )
+    refs = by_kind(c, "reference")
+    got = sorted((r.resource_type, r.element_path) for r in refs)
+    assert ("Condition", "evidence.detail") in got      # resolve()
+    assert ("Encounter", "subject") in got              # references() and the with clause
+    assert all(r.predicate is None for r in refs)
+
+
+def test_context_requirement_is_emitted_once():
+    c = extract('define "A": [Encounter] E\n define "B": Patient.active')
+    ctx = by_kind(c, "context")
+    assert len(ctx) == 1
+    assert ctx[0].resource_type == "Patient"
+    assert {d.definition for d in ctx[0].dependency} == {"A", "B"}
+
+
+# ---------------------------------------------------------------------------
+# Gap reasons
+# ---------------------------------------------------------------------------
+def test_unsupported_expression_gap_for_tuple_case_and_list_operator():
+    c = extract(
+        'define "A": First([Encounter] E return { id: E.id })\n'
+        'define "B": Case when Patient.active then 1 else 2 end\n'
+        'define "C": exists (([Observation] union [Procedure]) O where O.status = \'final\')'
+    )
+    kinds = sorted(g.expression_kind for g in gaps(c, "unsupported_expression"))
+    assert "TupleExpression" in kinds and "CaseExpression" in kinds and "union" in kinds
+
+
+def test_function_unresolved_gap_for_unknown_callee_and_unknown_method():
+    c = extract('define "A": NoSuchFunction([Encounter] E)\n define "B": Patient.zzz()')
+    unresolved = gaps(c, "function_unresolved")
+    assert len(unresolved) == 2
+    assert {g.definition for g in unresolved} == {"A", "B"}
+    assert {g.expression_kind for g in unresolved} == {"NoSuchFunction", "zzz"}
+
+
+def test_argument_unbound_gap_when_a_parameter_is_used_as_a_path_root_on_a_plain_argument():
+    c = extract(
+        'define "A": FirstId(\'not a task\')',
+        {"Common": 'library Common version \'2.0.0\'\ncontext Patient\n'
+                  "define function FirstId(task): task.identifier"},
+    )
+    (g,) = gaps(c, "argument_unbound")
+    assert "'task'" in g.expression_kind
+
+
+def test_depth_exceeded_gap_on_recursive_function():
+    c = extract('define "A": Loop([Task] T)', {"Common": COMMON})
+    (g,) = gaps(c, "depth_exceeded")
+    assert g.expression_kind == "Loop"
+
+
+def test_valueset_unresolved_gap_for_a_non_reference_terminology_operand():
+    c = extract(
+        'define "A": [Encounter: type in ToConcept(Patient)] E\n'
+        'define "B": [Procedure: "Undeclared Selector"] P',
+    )
+    # A code selector whose code system is not declared cannot be resolved either.
+    (g,) = gaps(c, "valueset_unresolved")
+    assert g.definition == "A"
+
+
+def test_include_missing_gap_on_every_definition_that_names_the_missing_include():
+    c = extract(
+        'define "A": Missing."Helper"(Patient)\n define "B": [Encounter] E\n define "C": Missing."Value"',
+        {"Common": COMMON, "Missing": None}, declare=("Missing",),
+    )
+    missing = gaps(c, "include_missing")
+    assert {g.definition for g in missing} == {"A", "C"}
+    assert [lib.alias for lib in c.libraries] == [None, "Common"]
+
+
+# ---------------------------------------------------------------------------
+# Includes and calls
+# ---------------------------------------------------------------------------
+def test_include_is_loaded_and_listed_after_the_main_library():
+    c = extract('define "A": Common.GetIds([Task] T)', {"Common": COMMON})
+    assert [(lib.name, lib.version, lib.alias) for lib in c.libraries] == [
+        ("Main", "1.0.0", None), ("Common", "2.0.0", "Common"),
+    ]
+
+
+def test_non_fluent_receiver_is_bound_as_the_first_positional_argument():
+    # GetIds declares ONE parameter; the receiver is the only argument.
+    c = extract('define "A": [Task] T return Common.GetIds(T)', {"Common": COMMON})
+    assert paths_of(c, "element", "Task") == ["basedOn"]
+    (e,) = by_kind(c, "element")
+    via = {d.via for d in e.dependency}
+    assert ("GetIds",) in via
+
+
+def test_fluent_function_receiver_binds_to_its_first_parameter():
+    c = extract('define "A": [Encounter] E return E.toInterval()', {"Common": COMMON})
+    assert gaps(c, "function_unresolved") == [] and gaps(c, "argument_unbound") == []
+    # the body only applies ``start of`` / ``end of`` to the bound parameter: no element, no gap
+    assert by_kind(c, "element") == []
+
+
+def test_function_body_definitions_are_walked_under_the_call_sites_via():
+    c = extract('define "A": FirstId([Task] T)', {"Common": COMMON})
+    assert "basedOn" in {r.element_path for r in by_kind(c, "element")}
+    (r,) = [r for r in by_kind(c, "reference") if r.element_path == "basedOn.reference"]
+    assert [d.via for d in r.dependency] == [("FirstId",)]
+    assert r.source.library == "Common" and r.source.statement == "FirstId"
+
+
+def test_argument_bound_by_arity_when_two_parameters():
+    c = extract('define "A": Two([Task] T, [Task] U)', {"Common": COMMON})
+    assert paths_of(c, "element", "Task") == ["basedOn"]
+    assert gaps(c, "argument_unbound") == []
+
+
+def test_depth_cap_is_configurable():
+    body = 'define "A": Loop([Task] T)'
+    assert gaps(extract(body, {"Common": COMMON}, max_call_depth=2), "depth_exceeded")
+    assert len(gaps(extract(body, {"Common": COMMON}, max_call_depth=4), "depth_exceeded")) == 1
+
+
+# ---------------------------------------------------------------------------
+# Dependency paths
+# ---------------------------------------------------------------------------
+def test_dependency_paths_run_population_definition_callees():
+    body = (
+        'define "Pop": "Has E" and "Has T"\n'
+        'define "Has E": [Encounter: type in "Office Visit"] E where E.status = \'finished\'\n'
+        'define "Has T": FirstId([Task] T)'
+    )
+    c = extract(body, {"Common": COMMON}, kind="measure",
+                populations={"Initial Population": "Pop"})
+    enc = [r for r in by_kind(c, "predicate") if r.element_path == "status"][0]
+    assert [(d.library, d.definition, d.population, d.via) for d in enc.dependency] == [
+        ("Main", "Has E", "Initial Population", ()),
+    ]
+    task = [r for r in by_kind(c, "reference") if r.element_path == "basedOn.reference"][0]
+    assert [(d.library, d.definition, d.population, d.via) for d in task.dependency] == [
+        ("Main", "Has T", "Initial Population", ("FirstId",)),
+    ]
+    resource = by_kind(c, "resource")[0]
+    assert resource.dependency[0].population == "Initial Population"
+
+
+def test_same_requirement_reached_twice_has_one_id_and_two_dependency_paths():
+    body = (
+        'define "A": [Encounter: type in "Office Visit"] X\n'
+        'define "B": exists([Encounter: type in "Office Visit"] Y)'
+    )
+    c = extract(body)
+    resources = by_kind(c, "resource")
+    assert len(resources) == 1
+    assert sorted(d.definition for d in resources[0].dependency) == ["A", "B"]
+
+
+# ---------------------------------------------------------------------------
+# Conservation and determinism
+# ---------------------------------------------------------------------------
+def test_conservation_check_raises_when_a_node_is_not_accounted(monkeypatch: pytest.MonkeyPatch):
+    from fhir4ds.workload import extract as ex
+
+    def visit_retrieve(self: _t.Any, node: _t.Any, path: str, env: _t.Any, ctx: _t.Any) -> list[str]:
+        return []  # pretends to handle the Retrieve but records nothing
+
+    monkeypatch.setattr(ex._Extractor, "_visit_Retrieve", visit_retrieve)
+    with pytest.raises(ConservationError, match="Retrieve"):
+        extract('define "A": [Encounter] E')
+
+
+def test_contract_is_sorted_by_id_and_deterministic():
+    body = (
+        'define "A": [Encounter: type in "Office Visit"] E where E.status = \'finished\'\n'
+        '        and E.period during day of "Measurement Period"\n'
+        'define "B": FirstId([Task] T)\n'
+        'define "C": Patient.birthDate.value >= @2020-01-01'
+    )
+    first = extract(body, {"Common": COMMON})
+    second = extract(body, {"Common": COMMON})
+    assert first.to_json() == second.to_json()
+    ids = [r.id for r in first.requirements]
+    assert ids == sorted(ids) and len(set(ids)) == len(ids)
+    gids = [g.id for g in first.gaps]
+    assert gids == sorted(gids)
+
+
+def test_shuffled_include_order_gives_the_same_contract():
+    other = "library Other version '3.0.0'\ncontext Patient\ndefine \"N\": [Coverage] C\n"
+    body = 'define "A": Common.GetIds([Task] T) and Other."N" is not null'
+    sources = {"Common": COMMON, "Other": other}
+
+    def loader(alias: str, version: str | None = None) -> str | None:
+        return sources.get(alias)
+
+    inc_common = "include Common version '2.0.0' called Common\n"
+    inc_other = "include Other version '3.0.0' called Other\n"
+    base = HEADER.replace(inc_common, "")
+    src_a = base.replace('codesystem "CPT"', inc_common + inc_other + 'codesystem "CPT"', 1) + body
+    src_b = base.replace('codesystem "CPT"', inc_other + inc_common + 'codesystem "CPT"', 1) + body
+    assert src_a != src_b
+    kw = {"workload_id": "w", "kind": "library"}
+    ca = extract_workload(src_a, loader, **kw)
+    cb = extract_workload(src_b, loader, **kw)
+    assert ca.to_json() == cb.to_json()
+    assert [lib.alias for lib in ca.libraries] == [None, "Common", "Other"]
+    assert [lib.name for lib in ca.libraries] == ["Main", "Common", "Other"]
+    assert any(r.resource_type == "Coverage" for r in ca.requirements)
+
+
+def test_coverage_summary_counts():
+    c = extract(
+        'define "A": [Encounter: type in "Office Visit"] E where E.status = \'finished\'\n'
+        'define "B": First({ id: 1 })\n'
+        'define "C": [Encounter] E where E.period.start is not null',
+        {"Common": COMMON},
+    )
+    cov = c.coverage
+    assert cov.definitions_total == 3
+    assert cov.retrieves_total == 2
+    assert (cov.fully_supported, cov.partial, cov.unsupported) == (1, 1, 1)
+    assert cov.expressions_unsupported == 1
+
+
+def test_contract_serialises_with_schema_version_and_plain_types():
+    c = extract('define "A": [Encounter] E')
+    d = c.to_dict()
+    assert d["schema_version"] == SCHEMA_VERSION == "1"
+    assert d["workload"] == {
+        "id": "org.example:test", "version": "1", "canonical": None,
+        "kind": "library", "library_name": "Main",
+    }
+    assert json.loads(c.to_json()) == d
+    dumped = c.to_json()
+    for forbidden in ("patient_id", "SELECT ", "resources "):
+        assert forbidden not in dumped
+
+
+# ---------------------------------------------------------------------------
+# Invariants (plan §7)
+# ---------------------------------------------------------------------------
+def test_inv1_extractor_source_has_no_duckdb_and_no_connection():
+    src = (PKG_DIR / "extract.py").read_text()
+    assert not re.search(r"\bimport duckdb\b|\bfrom duckdb\b|\.connect\(|\.execute\(", src)
+    # and it imports nothing from the translator's SQL layer: only the two registries
+    tree = ast.parse(src)
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.add("." * node.level + (node.module or ""))
+    allowed = {
+        "fhir4ds.cql.parser", "fhir4ds.cql.parser.ast_nodes",
+        "fhir4ds.cql.translator.profile_registry", "fhir4ds.cql.translator.fhir_schema",
+        ".contract",
+    }
+    assert {m for m in imported if m.startswith("fhir4ds")} <= allowed
+
+
+def test_inv9_nothing_workload_specific_in_logic():
+    for f in PKG_DIR.glob("*.py"):
+        src = f.read_text()
+        assert not re.search(r"CMS\d+|ConditionEncounterDiagnosis|CMS50", src), f
+
+
+def test_inv10_no_fhir_knowledge_literals_in_logic():
+    src = (PKG_DIR / "extract.py").read_text()
+    for name in ("ConditionEncounterDiagnosis", "USCore.Procedure", "us-core-procedure",
+                 "qicore-condition", "Office Visit"):
+        assert name not in src
+
+
+# ---------------------------------------------------------------------------
+# End-to-end smoke on the tracked QI-Core 2025 corpus
+# ---------------------------------------------------------------------------
+QICORE_CQL = REPO_ROOT / "tests" / "data" / "ecqm-content-qicore-2025" / "input" / "cql"
+
+
+def _measure_contract(name: str) -> _t.Any:
+    if not QICORE_CQL.is_dir():
+        pytest.skip("QI-Core 2025 corpus not present")
+    return extract_workload(
+        (QICORE_CQL / f"{name}.cql").read_text(),
+        lambda alias, version=None: (QICORE_CQL / f"{alias}.cql").read_text()
+        if (QICORE_CQL / f"{alias}.cql").exists() else None,
+        workload_id=f"http://example.org/measure/{name}", workload_version="0",
+        kind="measure",
+    )
+
+
+@pytest.mark.parametrize("name", ["CMS125FHIRBreastCancerScreening", "CMS50FHIRCRLReceiptofSpecialistReport"])
+def test_real_measure_extracts_conserves_and_is_deterministic(name: str):
+    a = _measure_contract(name)
+    b = _measure_contract(name)
+    assert a.to_json() == b.to_json()
+    assert a.requirements, "a real measure must yield requirements"
+    assert a.coverage.retrieves_total > 0
+
+
+def test_chain_over_a_cast_narrows_the_choice_and_keeps_the_tail():
+    c = extract(
+        'define "A": [Observation] O where (O.value as FHIR.Quantity).value > 5\n'
+        'define "B": [Procedure] P where (P.performed as FHIR.dateTime) during "Measurement Period"'
+    )
+    obs = [r.element_path for r in by_kind(c, "element") if r.resource_type == "Observation"]
+    assert sorted(obs) == ["valueQuantity", "valueQuantity.value"]
+    proc = sorted(r.element_path for r in by_kind(c, "element") if r.resource_type == "Procedure")
+    assert proc == ["performedDateTime"]
+    kinds = {(p.element_path, p.predicate.kind) for p in by_kind(c, "predicate")}
+    assert ("valueQuantity.value", "comparison") in kinds
+    assert ("performedDateTime", "temporal") in kinds
