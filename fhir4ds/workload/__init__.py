@@ -25,17 +25,21 @@ from .contract import (
     WorkloadContract,
     WorkloadInfo,
 )
+from .compare import Comparison, Disagreement, Match, compare_requirements
 from .extract import ConservationError, LibraryLoader, extract_workload
 
 __all__ = [
     "SCHEMA_VERSION",
+    "Comparison",
     "ConservationError",
     "CoverageGap",
     "CoverageSummary",
     "Dependency",
+    "Disagreement",
     "GapReason",
     "LibraryInfo",
     "LibraryLoader",
+    "Match",
     "PredicateInfo",
     "PredicateValue",
     "ProfileInfo",
@@ -43,6 +47,7 @@ __all__ = [
     "RequirementKind",
     "RequirementStatus",
     "SourceRef",
+    "compare_requirements",
     "TerminologyInfo",
     "TerminologyKind",
     "WorkloadContract",
