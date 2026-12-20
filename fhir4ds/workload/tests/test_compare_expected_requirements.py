@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from fhir4ds.workload import extract_workload
-from fhir4ds.workload.compare import Disagreement, compare_requirements, requirement_key
+from fhir4ds.workload.compare import Disagreement, compare_requirements
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 QICORE = REPO_ROOT / "tests" / "data" / "ecqm-content-qicore-2025" / "input"
@@ -43,13 +43,26 @@ class Adjudicated:
     adjudication_id: str
     verdict: str
     selector: _t.Callable[[Disagreement], bool]
+    #: when set, every disagreement the selector admits must correspond to a
+    #: contract gap of this reason on the same resource type, whose element is
+    #: the expected path or its first unknown segment
+    gap_reason: str | None = None
+
+
+def _gap_path(gap: _t.Any) -> tuple[str, str] | None:
+    """``(resource type, element path)`` of an ``element T.p`` gap, else ``None``."""
+    kind = gap.expression_kind or ""
+    if not kind.startswith("element ") or "." not in kind:
+        return None
+    resource_type, _, path = kind[len("element "):].partition(".")
+    return resource_type, path
 
 
 def _key(d: Disagreement) -> tuple[_t.Any, ...]:
     return d.key
 
 
-def _missing(kind: str, resource_type: str, element_path: "str | None", predicate_kind: "str | None" = None):
+def _missing(kind: str, resource_type: str, element_path: str | None, predicate_kind: str | None = None):
     def select(d: Disagreement) -> bool:
         if d.side != "missing" or d.key[0] != kind or d.key[1] != resource_type:
             return False
@@ -60,7 +73,7 @@ def _missing(kind: str, resource_type: str, element_path: "str | None", predicat
     return select
 
 
-def _misleading(key0: str, resource_type: str, element_path: "str | None", *, predicate_kind: "str | None" = None,
+def _misleading(key0: str, resource_type: str, element_path: str | None, *, predicate_kind: str | None = None,
                 unjustified: str | None = None, library: str | None = None) -> _t.Callable[[Disagreement], bool]:
     def select(d: Disagreement) -> bool:
         if d.side != "misleading" or d.key[0] != key0 or d.key[1] != resource_type:
@@ -91,8 +104,9 @@ ALLOWLIST: dict[str, tuple[Adjudicated, ...]] = {
         Adjudicated("A-01", "not_expressible", _or(
             _missing("element", "Patient", "sex"),
             _missing("predicate", "Patient", "sex", "comparison"),
-        )),
-        # A-02: same for `Patient.ethnicity` / `Patient.race` (SDE library).
+        ), gap_reason="unknown_element"),
+        # A-02: same for `Patient.ethnicity` / `Patient.race` (SDE library): the
+        # gap names the first unknown segment, the expected file the whole path.
         Adjudicated("A-02", "not_expressible", _or(
             _missing("element", "Patient", "ethnicity.ombCategory"),
             _missing("element", "Patient", "ethnicity.detailed"),
@@ -100,15 +114,19 @@ ALLOWLIST: dict[str, tuple[Adjudicated, ...]] = {
             _missing("element", "Patient", "race.ombCategory"),
             _missing("element", "Patient", "race.detailed"),
             _missing("element", "Patient", "race.text"),
-        )),
+        ), gap_reason="unknown_element"),
         # A-03: a derived interval is not a FHIR element path.
         Adjudicated("A-03", "not_expressible", lambda d: (
             d.side == "missing" and d.key[0] == "predicate" and d.key[4] in PSEUDO
         )),
-        # A-04: "Hospice care [Minimum Data Set]" is a CODE in Hospice.cql:19.
+        # A-04: "Hospice care [Minimum Data Set]" is a CODE in Hospice.cql:19, so
+        # the expected file's value set with that oid and the contract's code
+        # `45755-6` are the same requirement.
         Adjudicated("A-04", "expected_inexact", _or(
-            _missing("terminology", "Observation", None),
-            _misleading("terminology", "Observation", "code", library="Hospice"),
+            lambda d: (_missing("terminology", "Observation", None)(d)
+                       and d.key[3] is not None and str(d.key[3][1]).endswith("1003")),
+            lambda d: (_misleading("terminology", "Observation", "code", library="Hospice")(d)
+                       and d.key[3] is not None and d.key[3][0] == "code" and str(d.key[3][1]) == "45755-6"),
         )),
         # A-05: the expected file swaps the URLs of Status Post Left / Right Mastectomy.
         Adjudicated("A-05", "expected_inexact", lambda d: (
@@ -146,11 +164,13 @@ ALLOWLIST: dict[str, tuple[Adjudicated, ...]] = {
             _missing("element", "Patient", "race.ombCategory"),
             _missing("element", "Patient", "race.detailed"),
             _missing("element", "Patient", "race.text"),
-        )),
+        ), gap_reason="unknown_element"),
         # B-02: the ServiceRequest requirements' chain omits the definition the
-        # Initial Population and the `with` join read (CMS50.cql:52 and :128).
+        # Initial Population and the `with` join read (CMS50.cql:52 and :128);
+        # only the `First Referral ...` chain is affected.
         Adjudicated("B-02", "expected_inexact", lambda d: (
             d.side == "misleading" and d.expected is not None and d.key[1] == "ServiceRequest"
+            and any("First Referral" in u for u in d.unjustified)
         )),
         # B-03: `[Coverage: type in "Payer Type"]` filters Coverage.type; the
         # expected file lists the value set and the element but no predicate.
@@ -227,10 +247,31 @@ def test_everything_the_populations_reach_is_justified(measure: str):
         assert any(entry.selector(disagreement) for entry in allowlist), disagreement.identifier()
     # INV-8: what the expected files cannot get from the contract is a gap with a reason
     for disagreement in comparison.missing:
-        assert any(entry.selector(disagreement) for entry in allowlist), disagreement.identifier()
+        entries = [entry for entry in allowlist if entry.selector(disagreement)]
+        assert entries, disagreement.identifier()
+        for entry in entries:
+            if entry.gap_reason is not None:
+                assert _has_gap(contract, entry.gap_reason, disagreement), (
+                    f"{entry.adjudication_id}: no {entry.gap_reason} gap for {disagreement.identifier()}"
+                )
     assert comparison.unreached == [] or measure == "CMS50"
     assert all(r.kind.value == "context" for r in comparison.outside_format)
     assert contract.gaps, "a real measure must surface what it could not express"
+
+
+def _has_gap(contract: _t.Any, reason: str, disagreement: Disagreement) -> bool:
+    """A gap of ``reason`` on the disagreement's resource type whose element is
+    the expected path or its first unknown segment (``Patient.ethnicity`` for
+    ``ethnicity.ombCategory``)."""
+    path = disagreement.key[4]
+    if path is None:
+        return False
+    return any(
+        gap.reason.value == reason and _gap_path(gap) is not None
+        and _gap_path(gap)[0] == disagreement.key[1]
+        and path.startswith(_gap_path(gap)[1])  # type: ignore[index]
+        for gap in contract.gaps
+    )
 
 
 def test_compare_helper_semantics_on_small_examples():
