@@ -6,6 +6,7 @@ yields byte-identical projects.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # imported for types only: project.py imports this module
@@ -14,17 +15,50 @@ if TYPE_CHECKING:  # imported for types only: project.py imports this module
 
 def model_sql(project: DbtProject, model: DbtModel) -> str:
     """Guard + declared dependencies + the composition's SQL body, verbatim."""
-    lines = ["{{ fhir4ds_require_engine('" + project.schema + "') }}"]
-    if model.kind == "view":
+    checks = (
+        [project.schema, project.source_schema, project.source_table]
+        if model.reads_source
+        else [
+            project.schema,
+            "",
+            "",
+        ]
+    )
+    lines = [
+        "{{ fhir4ds_require_engine(" + ", ".join("'" + value + "'" for value in checks) + ") }}"
+    ]
+    if model.reads_source:
         lines.append("-- depends_on: {{ source('fhir4ds', '" + project.source_table + "') }}")
     for dependency in model.depends_on:
         lines.append("-- depends_on: {{ ref('" + dependency + "') }}")
-    return "\n".join(lines) + "\n" + model.sql.rstrip() + "\n"
+    return "\n".join(lines) + "\n" + raw_sql(model.sql)
+
+
+_ENDRAW = re.compile(r"\{%-?\s*endraw\s*-?%\}")
+
+
+def raw_sql(sql: str) -> str:
+    """Wrap ``sql`` in a Jinja raw block so dbt renders it, never interprets it.
+
+    dbt compiles a model file as a Jinja template, so ``{{ … }}`` inside an SQL
+    string literal would silently become an empty value (PR121-R06). Inside
+    ``{% raw %}`` nothing is evaluated; a literal ``{% endraw %}`` in the SQL
+    would close the block early, so each one is re-emitted as a string literal
+    between two raw blocks. The rendered text equals ``sql`` exactly.
+    """
+    body = sql.rstrip()
+    pieces = _ENDRAW.split(body)
+    seams = _ENDRAW.findall(body)
+    out = pieces[:1]
+    for seam, piece in zip(seams, pieces[1:], strict=True):
+        out.append("{% endraw %}{{ '" + seam + "' }}{% raw %}")
+        out.append(piece)
+    return "{% raw %}\n" + "".join(out) + "\n{% endraw %}\n"
 
 
 def guard_macro() -> str:
     """Compile-time checks that turn dbt's raw catalog errors into explicit ones."""
-    return """{% macro fhir4ds_require_engine(schema) %}
+    return """{% macro fhir4ds_require_engine(schema, source_schema="", source_table="") %}
 {%- if execute -%}
 {%- set n = run_query(
       "select count(*) from duckdb_functions() where function_name = 'fhirpath'"
@@ -44,6 +78,20 @@ def guard_macro() -> str:
      ~ "model must be built there; this profile targets schema '" ~ target.schema ~ "'. "
      ~ "Set schema: " ~ schema ~ " in profiles.yml."
    ) }}
+{%- endif -%}
+{%- if source_table != "" -%}
+{#- both arguments are validated plain identifiers (no quotes possible) -#}
+{%- set s = run_query(
+      "select count(*) from information_schema.tables where table_schema = '"
+      ~ source_schema ~ "' and table_name = '" ~ source_table ~ "'"
+    ) -%}
+{%- if s.columns[0].values()[0] == 0 -%}
+{{ exceptions.raise_compiler_error(
+     "The FHIR source table " ~ source_schema ~ "." ~ source_table ~ " does not exist. "
+     ~ "It is staged by `dbt run` / `dbt build` when the profile plugin sets `source_ndjson`; "
+     ~ "if you manage the table yourself, point `source_table` at it. See README.md."
+   ) }}
+{%- endif -%}
 {%- endif -%}
 {%- endif -%}
 {% endmacro %}
@@ -108,11 +156,21 @@ def profiles_yml(project: DbtProject) -> str:
         - module: fhir4ds.dbt.plugin
           config:
             source_ndjson: 'data/*.ndjson'
+            source_table: '{project.source_schema}.{project.source_table}'
 """
 
 
 def gitignore() -> str:
-    return "target/\ndbt_packages/\n*.duckdb\n*.duckdb.wal\nlogs/\n.user.yml\n"
+    return (
+        "target/\n"
+        "dbt_packages/\n"
+        "logs/\n"
+        ".user.yml\n"
+        "# The database and the staged clinical input are never committed (PR121-R03).\n"
+        "*.duckdb\n"
+        "*.duckdb.wal\n"
+        "/data/\n"
+    )
 
 
 def readme(project: DbtProject) -> str:
@@ -158,11 +216,28 @@ configure that connection; the project's `profiles.yml` names
 
 1. calls `fhir4ds.register_fhirpath` on the connection (`engine: cql` in the plugin
    config registers the CQL engine too), and
-2. loads every file matched by `source_ndjson` into the `{project.source_table}` table
-   with `FHIRDataLoader` (dropped and reloaded on every run, so a run is reproducible).
+2. loads every file matched by `source_ndjson` into
+   `{project.source_schema}.{project.source_table}` with `FHIRDataLoader` — atomically,
+   and only for build and test commands (see "When the source is refreshed").
 
 `allow_unsigned_extensions: true` is required because the bundled extensions are not
 signed; without it fhir4ds silently falls back to Python UDFs (slower).
+
+## When the source is refreshed
+
+The plugin registers the engine on every dbt command but **reloads the NDJSON only
+for commands that build or test models** (`run`, `build`, `test`, `seed`,
+`snapshot`), never for `dbt debug`, `compile` or `docs`. A reload loads every
+matched file into a candidate table first and swaps it in within one transaction, so
+a malformed or missing file leaves the previous snapshot in place and fails the run.
+
+The source table is `{project.source_schema}.{project.source_table}`. To use a table
+you manage yourself, delete `source_ndjson` from the profile; nothing is then staged
+or dropped, and the models fail with an explicit error if the table is missing.
+
+With `table` materialization, `dbt run --select <model>` rebuilds only that model,
+while the source is still refreshed: the other tables then show an older snapshot.
+Rebuild everything (`dbt run`) after the source changes, or keep `view`.
 
 ## Materialization
 
@@ -200,6 +275,23 @@ models:
 
 fhir4ds's own test suite runs this generated project end to end and compares every
 table with the composition runner (`fhir4ds/dbt/tests/test_dbt_run.py`).
+
+## Patient data and Git
+
+FHIR NDJSON is clinical data. Keep it **outside this repository** (for example a
+customer-controlled storage path) and point the plugin at it:
+
+```yaml
+        - module: fhir4ds.dbt.plugin
+          config:
+            source_ndjson: '/srv/fhir-export/*.ndjson'
+```
+
+The local `data/` directory is a convenience for synthetic fixtures; it is ignored by
+the generated `.gitignore`, as are the DuckDB database files. If you set
+`FHIR4DS_DBT_PATH` to another location, make sure that location is not inside the
+repository either: the ignore rules only match `*.duckdb` and `*.duckdb.wal`. Nothing
+here rewrites Git history — data that was already committed must be removed by hand.
 
 ## If something fails
 

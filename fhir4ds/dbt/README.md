@@ -63,11 +63,28 @@ configure that connection; the project's `profiles.yml` names
 
 1. calls `fhir4ds.register_fhirpath` on the connection (`engine: cql` in the plugin
    config registers the CQL engine too), and
-2. loads every file matched by `source_ndjson` into the `resources` table
-   with `FHIRDataLoader` (dropped and reloaded on every run, so a run is reproducible).
+2. loads every file matched by `source_ndjson` into
+   `main.resources` with `FHIRDataLoader` — atomically,
+   and only for build and test commands (see "When the source is refreshed").
 
 `allow_unsigned_extensions: true` is required because the bundled extensions are not
 signed; without it fhir4ds silently falls back to Python UDFs (slower).
+
+## When the source is refreshed
+
+The plugin registers the engine on every dbt command but **reloads the NDJSON only
+for commands that build or test models** (`run`, `build`, `test`, `seed`,
+`snapshot`), never for `dbt debug`, `compile` or `docs`. A reload loads every
+matched file into a candidate table first and swaps it in within one transaction, so
+a malformed or missing file leaves the previous snapshot in place and fails the run.
+
+The source table is `main.resources`. To use a table
+you manage yourself, delete `source_ndjson` from the profile; nothing is then staged
+or dropped, and the models fail with an explicit error if the table is missing.
+
+With `table` materialization, `dbt run --select <model>` rebuilds only that model,
+while the source is still refreshed: the other tables then show an older snapshot.
+Rebuild everything (`dbt run`) after the source changes, or keep `view`.
 
 ## Materialization
 
@@ -128,6 +145,23 @@ models:
 
 fhir4ds's own test suite runs this generated project end to end and compares every
 table with the composition runner (`fhir4ds/dbt/tests/test_dbt_run.py`).
+
+## Patient data and Git
+
+FHIR NDJSON is clinical data. Keep it **outside this repository** (for example a
+customer-controlled storage path) and point the plugin at it:
+
+```yaml
+        - module: fhir4ds.dbt.plugin
+          config:
+            source_ndjson: '/srv/fhir-export/*.ndjson'
+```
+
+The local `data/` directory is a convenience for synthetic fixtures; it is ignored by
+the generated `.gitignore`, as are the DuckDB database files. If you set
+`FHIR4DS_DBT_PATH` to another location, make sure that location is not inside the
+repository either: the ignore rules only match `*.duckdb` and `*.duckdb.wal`. Nothing
+here rewrites Git history — data that was already committed must be removed by hand.
 
 ## If something fails
 
