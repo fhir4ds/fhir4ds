@@ -46,7 +46,7 @@ from .contract import (
     requirement_id,
 )
 
-__all__ = ["ConservationError", "LibraryLoader", "extract_workload"]
+__all__ = ["ConservationError", "LibraryLoader", "extract_workload", "iter_nodes"]
 
 #: ``(alias, declared version) -> CQL text``; ``None`` or ``LookupError`` means missing.
 LibraryLoader = _t.Callable[[str, "str | None"], "str | None"]
@@ -257,6 +257,14 @@ def _iter_subtree(node: CqlNode, path: str) -> _t.Iterator[tuple[CqlNode, str]]:
     yield node, path
     for child, child_path in iter_children(node, path):
         yield from _iter_subtree(child, child_path)
+
+
+def iter_nodes(root: CqlNode) -> _t.Iterator[ASTNode]:
+    """Every AST node at and under ``root``, the node itself first.
+
+    The public shape of ``_iter_subtree`` for callers outside the extractor."""
+    for node, _path in _iter_subtree(root, "root"):
+        yield node
 
 
 def _is_chain(node: CqlNode) -> bool:

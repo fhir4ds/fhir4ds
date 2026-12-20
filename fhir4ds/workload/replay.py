@@ -39,6 +39,11 @@ from pathlib import Path
 
 from ..sources.base import quote_identifier as quote_sql_identifier
 from ..sources.base import quote_sql_literal
+from .extract import iter_nodes
+
+if _t.TYPE_CHECKING:
+    from ..cql.parser.ast_nodes import Library
+    from ..cql.translator.context import LibraryInfo
 
 __all__ = [
     "EDIT_OPS",
@@ -46,6 +51,7 @@ __all__ = [
     "EditError",
     "PopulationRun",
     "ReplayError",
+    "ParsedLibraryLoader",
     "ReplayFinding",
     "ReplayResult",
     "load_valueset_resources",
@@ -67,6 +73,10 @@ _OP_KEYS: dict[str, frozenset[str]] = {
 }
 _SCRATCH = "fhir4ds_replay_scratch"
 _SNAPSHOT = "fhir4ds_replay_snapshot"
+
+
+#: ``(path, declared version) -> parsed Library`` or ``None`` when the library is missing
+ParsedLibraryLoader = _t.Callable[[str, "str | None"], "Library | None"]
 
 
 class EditError(ValueError):
@@ -186,7 +196,7 @@ class _Evaluator:
         connection,
         *,
         cql_text: str,
-        library_loader,
+        library_loader: ParsedLibraryLoader,
         populations: _t.Mapping[str, str | _t.Sequence[str]],
         parameters: _t.Mapping[str, _t.Any] | None,
         library_cache: dict | None = None,
@@ -213,12 +223,15 @@ class _Evaluator:
         self._cache: dict[tuple[str, ...], str] = {}
 
     @property
-    def library(self):
+    def library(self) -> Library:
+        """The parsed main library."""
         return self._library
 
     @property
-    def includes(self):
-        return self._translator._context.includes
+    def includes(self) -> dict[str, LibraryInfo]:
+        """The main library's direct includes, by local alias (the context's
+        own public accessor)."""
+        return self._translator.context.get_all_libraries()
 
     def sql(self, patient_ids: _t.Sequence[str]) -> str:
         key = tuple(sorted(patient_ids))
@@ -312,7 +325,9 @@ class _Session:
             self.loaded_valuesets.update(str(item["url"]) for item in from_files)
         self.allow_unloaded_valuesets = allow_unloaded_valuesets
 
-    def unloaded_valuesets(self, library, includes) -> list[str]:
+    def unloaded_valuesets(
+        self, library: Library, includes: _t.Mapping[str, LibraryInfo],
+    ) -> list[str]:
         """URLs of value sets the workload references that this connection was
         not given: their membership is unknown, so a population reading them
         is not ground truth."""
@@ -530,7 +545,7 @@ def run_baseline(
     snapshot: Path,
     *,
     cql_text: str,
-    library_loader,
+    library_loader: ParsedLibraryLoader,
     populations: _t.Mapping[str, str | _t.Sequence[str]],
     parameters: _t.Mapping[str, _t.Any] | None = None,
     source_table: str = "resources",
@@ -551,7 +566,7 @@ def run_baseline(
         return _baseline(session, evaluator, populations)
 
 
-def referenced_valueset_urls(library, includes) -> set[str]:
+def referenced_valueset_urls(library: Library, includes: _t.Mapping[str, LibraryInfo]) -> set[str]:
     """URLs of the value sets the libraries reference: every value-set
     declaration a retrieve's terminology or a membership operator names.
     Resolution is by name over each library's own declarations, as the
@@ -582,18 +597,17 @@ def _terminology_names(operand) -> list[str]:
     return []
 
 
-def _walk(root):
-    """Every AST node under ``root`` (the extractor's child iteration)."""
-    from .extract import _iter_subtree
-
-    for node, _path in _iter_subtree(root, "root"):
-        yield node
+def _walk(root: Library) -> _t.Iterator[_t.Any]:
+    """Every AST node under ``root``."""
+    yield from iter_nodes(root)
 
 
 @contextmanager
 def _session(
     snapshot: Path, source_table: str, value_set_paths: _t.Sequence[Path],
-    cql_text: str | None = None, library_loader=None, populations=None, parameters=None,
+    cql_text: str | None = None, library_loader: ParsedLibraryLoader | None = None,
+    populations: _t.Mapping[str, str | _t.Sequence[str]] | None = None,
+    parameters: _t.Mapping[str, _t.Any] | None = None,
     allow_unloaded_valuesets: bool = False,
 ) -> Iterator[tuple[_Session, _Evaluator | None]]:
     session = _Session(snapshot, source_table=source_table, value_set_paths=value_set_paths,
@@ -633,7 +647,7 @@ def run_replay(
     snapshot: Path,
     *,
     cql_text: str,
-    library_loader,
+    library_loader: ParsedLibraryLoader,
     populations: _t.Mapping[str, str | _t.Sequence[str]],
     findings: _t.Sequence[ReplayFinding],
     edits: _t.Mapping[str, _t.Sequence[_t.Mapping[str, _t.Any]]],
