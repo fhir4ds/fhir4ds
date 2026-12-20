@@ -427,11 +427,6 @@ def build_grouped_query(
     cte = (
         f"WITH {_ROWS} AS MATERIALIZED (\n  SELECT {row}"
         + (",\n  " + extracted if extracted else "")
-        + f",\n  {_ROWS}.0"  # placeholder, replaced below
-    )
-    cte = (
-        f"WITH {_ROWS} AS MATERIALIZED (\n  SELECT {row}"
-        + (",\n  " + extracted if extracted else "")
         + f",\n  {quote_identifier(patient_column)} AS {quote_identifier('patient')}\n"
         f"  FROM {table} AS {_ROWS} WHERE {_ROWS}.{quote_identifier('resourceType')} = "
         f"{quote_sql_literal(resource_type)}\n)"
