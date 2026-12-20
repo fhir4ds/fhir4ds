@@ -9,7 +9,6 @@ used read-only (invariant INV-6); the translator's SQL layer is not imported.
 from __future__ import annotations
 
 import dataclasses
-import re
 import typing as _t
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -24,6 +23,7 @@ from fhir4ds.cql.translator.profile_registry import (
 from fhir4ds.cql.translator.retrieve_config import TERMINOLOGY_PROPERTY_DEFAULTS
 
 from .contract import (
+    DECIMAL_TEXT,
     SCHEMA_VERSION,
     CoverageGap,
     CoverageSummary,
@@ -342,11 +342,8 @@ def _path_head(node: CqlNode, path: str) -> _Head:
 
 def _decimal_scalar(text: str) -> Scalar:
     """A decimal literal as text; a form outside ``-?d+(.d+)?`` has no typed value."""
-    return Scalar("decimal", text) if _DECIMAL_TEXT.fullmatch(text) else Scalar("null", None)
+    return Scalar("decimal", text) if DECIMAL_TEXT.fullmatch(text) else Scalar("null", None)
 
-
-#: the decimal text an assessed predicate compares numerically
-_DECIMAL_TEXT = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
 
 def _quote(value: str) -> str:

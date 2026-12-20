@@ -18,7 +18,9 @@ SCHEMA_VERSION = "2"
 #: schema 1 carried a predicate value as CQL text only; schema 2 adds the typed
 #: ``items`` the assessment reads (the text is kept for the listing)
 SCALAR_KINDS = frozenset({"string", "boolean", "integer", "decimal", "datetime", "time", "null", "symbol"})
-_DECIMAL_TEXT = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+#: the one decimal text of a typed predicate value: the extractors and the
+#: validators read the same pattern
+DECIMAL_TEXT = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 _ISO_DATETIME = re.compile(
     r"[0-9]{4}(-[0-9]{2}(-[0-9]{2}(T[0-9]{2}(:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?)?)?)?)?"
     r"(Z|[+-][0-9]{2}:[0-9]{2})?"
@@ -113,7 +115,7 @@ class Scalar:
             "string": isinstance(value, str),
             "boolean": isinstance(value, bool),
             "integer": isinstance(value, int) and not isinstance(value, bool),
-            "decimal": isinstance(value, str) and _DECIMAL_TEXT.fullmatch(value) is not None,
+            "decimal": isinstance(value, str) and DECIMAL_TEXT.fullmatch(value) is not None,
             "datetime": isinstance(value, str) and _ISO_DATETIME.fullmatch(value) is not None,
             "time": isinstance(value, str) and _ISO_TIME.fullmatch(value) is not None,
             "null": value is None,
