@@ -192,8 +192,9 @@ def test_coverage_generate_replay_round_trip(workspace, capsys):
     assert summary["verify_cases"] == 0, "v0 labels no expectations"
     assert (out / "candidates.json").exists() and (out / "tests.json").exists()
     written = sorted(p.name for p in (out / "fixtures").glob("*.ndjson"))
-    assert written and all(
-        name.endswith(tuple(f"{pid}.ndjson" for pid in ("tg1", "tg2", "tg3"))) for name in written
+    candidates = json.loads((out / "candidates.json").read_text())["candidates"]
+    assert written == sorted(
+        f"{c['patient_id']}.ndjson" for c in candidates if c["status"] == "needs_review"
     )
     assert json.loads((out / "tests.json").read_text(encoding="utf-8")) == {
         "schema": 1,

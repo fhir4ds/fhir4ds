@@ -24,8 +24,14 @@ from typing import Any
 from .coverage import compute
 from .decisionpoints import DecisionPointSet, extract_from_measure_workspace
 from .generate import GenerateOptions, RunEvaluator, generate_candidates, reidentify
-from .mutations import Edit, Fixture, apply_edits
-from .records import write_candidate_fixture, write_candidates_json, write_tests_json
+from .mutations import Edit, Fixture, apply_edits, reference_identity
+from .records import (
+    candidate_id,
+    fixture_digest,
+    write_candidate_fixture,
+    write_candidates_json,
+    write_tests_json,
+)
 
 _NON_DATA_TYPES = frozenset({"Bundle", "MeasureReport"})
 
@@ -33,52 +39,87 @@ _NON_DATA_TYPES = frozenset({"Bundle", "MeasureReport"})
 # -- loading --------------------------------------------------------------
 
 
-def _add_resource(fixture: dict[str, dict[str, Any]], resource: Any) -> None:
-    if not isinstance(resource, dict):
-        return
-    if resource.get("resourceType") in _NON_DATA_TYPES or not resource.get("id"):
-        return
-    fixture[str(resource["id"])] = resource
+def _add_resource(fixture: Fixture, resource: dict[str, Any]) -> None:
+    """Keep bare keys for unique ids and qualified keys for type collisions."""
+    rid, kind = str(resource["id"]), str(resource["resourceType"])
+    qualified = f"{kind}/{rid}"
+    if rid in fixture and fixture[rid]["resourceType"] != kind:
+        old = fixture.pop(rid)
+        fixture[f"{old['resourceType']}/{rid}"] = old
+    key = qualified if any(k.endswith(f"/{rid}") for k in fixture) else rid
+    if key in fixture and fixture[key] != resource:
+        raise ValueError(f"conflicting fixture resources for {qualified}")
+    fixture[key] = resource
 
 
-def _owner_patient_id(resource: Any) -> str | None:
-    """The patient a resource belongs to: itself for a Patient, else its subject."""
-    if not isinstance(resource, dict):
-        return None
+def _owner_patient_id(resource: dict[str, Any]) -> str | None:
     if resource.get("resourceType") == "Patient":
-        return str(resource.get("id")) if resource.get("id") else None
-    for key in ("subject", "patient", "beneficiary"):
-        reference = (
-            (resource.get(key) or {}).get("reference")
-            if isinstance(resource.get(key), dict)
-            else None
-        )
-        if isinstance(reference, str) and reference.startswith("Patient/"):
-            return reference.split("/", 1)[1]
+        return str(resource["id"])
+    from fhir4ds.cql.loader.fhir_loader import _patient_id_from_reference
+
+    for key in ("subject", "patient", "beneficiary", "for"):
+        value = resource.get(key)
+        for element in value if isinstance(value, list) else [value]:
+            reference = element.get("reference") if isinstance(element, dict) else None
+            if isinstance(reference, str) and (patient_id := _patient_id_from_reference(reference)):
+                return patient_id
     return None
 
 
-def _fixture_patient_id(fixture: Fixture) -> str | None:
-    for rid, resource in sorted(fixture.items()):
-        if resource.get("resourceType") == "Patient":
-            return str(resource.get("id") or rid)
-    return None
+def _references(node: Any):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "reference" and isinstance(value, str):
+                yield value
+            else:
+                yield from _references(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _references(value)
+
+
+def _bundle_resources(document: dict[str, Any]) -> list[dict[str, Any]]:
+    entries = document.get("entry") or []
+    aliases = {
+        entry["fullUrl"]: f"{entry['resource']['resourceType']}/{entry['resource']['id']}"
+        for entry in entries
+        if entry.get("fullUrl")
+        and isinstance(entry.get("resource"), dict)
+        and entry["resource"].get("resourceType")
+        and entry["resource"].get("id")
+    }
+
+    def rewrite(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {
+                key: (
+                    aliases.get(value, value)
+                    if key == "reference" and isinstance(value, str)
+                    else rewrite(value)
+                )
+                for key, value in node.items()
+            }
+        if isinstance(node, list):
+            return [rewrite(value) for value in node]
+        return node
+
+    return [rewrite(entry.get("resource")) for entry in entries]
 
 
 def load_fixtures(paths: list[str]) -> tuple[dict[str, Fixture], list[str]]:
-    """Load per-patient fixtures from files or directories.
-
-    Accepted layouts: NDJSON (one file = one or more patients, split by the
-    Patient each resource's ``subject`` names when several), transaction
-    Bundles (unpacked; Bundle and MeasureReport entries dropped), and
-    one-resource-per-file directories (MADiE ``tests/<patientId>/``).
-    """
+    """Assemble patients across files, preserving typed identity and shared references."""
     files: list[Path] = []
+    seen_dirs: set[Path] = set()
     for entry in paths:
         path = Path(entry)
         if path.is_dir():
-            # followlinks: fixture directories are often symlinked into a workspace
-            for root, _dirs, names in os.walk(path, followlinks=True):
+            for root, dirs, names in os.walk(path, followlinks=True):
+                resolved = Path(root).resolve()
+                if resolved in seen_dirs:
+                    dirs[:] = []
+                    continue
+                seen_dirs.add(resolved)
+                dirs.sort()
                 files.extend(
                     Path(root) / name
                     for name in sorted(names)
@@ -87,50 +128,97 @@ def load_fixtures(paths: list[str]) -> tuple[dict[str, Fixture], list[str]]:
         else:
             files.append(path)
 
-    groups: dict[str, Fixture] = {}
+    fixtures: dict[str, Fixture] = {}
+    group_owners: dict[str, set[str]] = {}
+    unowned: list[tuple[str, Path, dict[str, Any]]] = []
+    records: list[tuple[str, Path, dict[str, Any]]] = []
+    case_patients: dict[str, set[str]] = {}
     skipped: list[str] = []
-    for path in files:
+    for path in sorted(set(files)):
         if not path.is_file():
+            skipped.append(f"{path}: file not found")
             continue
         try:
             text = path.read_text(encoding="utf-8-sig")
+            group = str(path.parent)
             if path.suffix == ".ndjson":
-                buckets: dict[str, Fixture] = {}
-                for line in text.splitlines():
-                    if not line.strip():
-                        continue
-                    resource = json.loads(line)
-                    owner = _owner_patient_id(resource)
-                    if owner is None:
-                        skipped.append(
-                            f"{path}: {resource.get('resourceType', 'resource')}/"
-                            f"{resource.get('id', '?')} has no patient reference"
-                        )
-                        continue
-                    _add_resource(buckets.setdefault(owner, {}), resource)
-                for owner, fixture in buckets.items():
-                    groups[owner] = fixture
+                # NDJSON can be partitioned by resource type or patient.
+                group = str(path)
+                resources = [json.loads(line) for line in text.splitlines() if line.strip()]
             else:
                 document = json.loads(text)
                 if isinstance(document, dict) and document.get("resourceType") == "Bundle":
-                    fixture = {}
-                    for entry_resource in document.get("entry") or []:
-                        _add_resource(fixture, (entry_resource or {}).get("resource"))
-                    groups[path.stem] = fixture
+                    group = str(path)
+                    resources = _bundle_resources(document)
                 else:
-                    _add_resource(groups.setdefault(f"dir:{path.parent}", {}), document)
+                    resources = [document]
         except (OSError, json.JSONDecodeError, AttributeError, TypeError) as exc:
             skipped.append(f"{path}: {exc}")
+            continue
+        for resource in resources:
+            if (
+                not isinstance(resource, dict)
+                or not resource.get("resourceType")
+                or not resource.get("id")
+            ):
+                skipped.append(f"{path}: resource missing resourceType or id")
+                continue
+            if resource["resourceType"] in _NON_DATA_TYPES:
+                continue
+            records.append((group, path, resource))
+            if path.suffix != ".ndjson" and resource["resourceType"] == "Patient":
+                case_patients.setdefault(group, set()).add(str(resource["id"]))
 
-    fixtures: dict[str, Fixture] = {}
-    for key, fixture in groups.items():
-        if not fixture:
+    for group, path, resource in records:
+        # A single-patient authored case can intentionally contain resources
+        # referencing another patient. Keep that evidence in its input case.
+        patients = case_patients.get(group, set())
+        owner = next(iter(patients)) if len(patients) == 1 else _owner_patient_id(resource)
+        if owner is None:
+            unowned.append((group, path, resource))
+        else:
+            _add_resource(fixtures.setdefault(owner, {}), resource)
+            group_owners.setdefault(group, set()).add(owner)
+
+    # Ownerless rows in a single-patient fixture directory/bundle belong to
+    # that fixture. Other shared rows are pulled in via typed references.
+    used: set[int] = set()
+    shared: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for index, (group, _, resource) in enumerate(unowned):
+        owners = group_owners.get(group, set())
+        if len(owners) == 1:
+            _add_resource(fixtures[next(iter(owners))], resource)
+            used.add(index)
+        key = f"{resource['resourceType']}/{resource['id']}"
+        shared.setdefault(key, []).append((index, resource))
+    for owner, fixture in list(fixtures.items()):
+        if not any(
+            r.get("resourceType") == "Patient" and r.get("id") == owner for r in fixture.values()
+        ):
+            skipped.append(f"{owner}: no Patient resource")
+            del fixtures[owner]
             continue
-        patient_id = _fixture_patient_id(fixture)
-        if patient_id is None:
-            skipped.append(f"{key}: no Patient resource")
-            continue
-        fixtures[patient_id] = fixture
+        seen: set[str] = set()
+        pending = list(fixture.values())
+        while pending:
+            for reference in _references(pending.pop()):
+                identity = reference_identity(reference)
+                if identity is not None:
+                    reference = "/".join(identity)
+                if reference in seen:
+                    continue
+                seen.add(reference)
+                if any(f"{r['resourceType']}/{r['id']}" == reference for r in fixture.values()):
+                    continue
+                for index, resource in shared.get(reference, []):
+                    _add_resource(fixture, resource)
+                    pending.append(resource)
+                    used.add(index)
+    for index, (_, path, resource) in enumerate(unowned):
+        if index not in used:
+            skipped.append(
+                f"{path}: {resource['resourceType']}/{resource['id']} has no patient reference"
+            )
     return fixtures, skipped
 
 
@@ -382,7 +470,7 @@ def run_generate(args: argparse.Namespace) -> int:
             write_candidate_fixture(candidate, fixture, out / "fixtures")
     summary = {
         "schema": 1,
-        "ok": True,
+        "ok": not errors,
         "out": str(out),
         "stats": result.stats.to_dict(),
         "verify_cases": cases,
@@ -393,9 +481,9 @@ def run_generate(args: argparse.Namespace) -> int:
         "errors": [{"patient_id": pid, "diagnostics": d[:5]} for pid, d in result.errors],
     }
     print(json.dumps(summary, indent=2))
-    if errors and len(errors) == len(setup.fixtures):
+    if errors:
         print(
-            f"ERROR: every seed patient failed to evaluate ({len(errors)}); see 'errors'",
+            f"ERROR: {len(errors)} seed or candidate evaluations failed; see 'errors'",
             file=sys.stderr,
         )
         return 1
@@ -425,7 +513,7 @@ def run_replay(args: argparse.Namespace) -> int:
     report = {
         "schema": 1,
         "ok": mismatches == 0,
-        "replayed": len(outcomes),
+        "replayed": sum(outcome["result"] != "skipped" for outcome in outcomes),
         "mismatches": mismatches,
         "outcomes": outcomes,
     }
@@ -437,23 +525,35 @@ def run_replay(args: argparse.Namespace) -> int:
 def _replay_one(evaluator: RunEvaluator, setup: _Setup, raw: dict[str, Any]) -> dict[str, Any]:
     outcome: dict[str, Any] = {"id": raw.get("id"), "patient_id": raw.get("patient_id")}
     seed = setup.fixtures.get(raw.get("seed_patient_id"))
-    if seed is None or raw.get("status") != "needs_review":
+    if raw.get("status") == "blocked":
         outcome["result"] = "skipped"
         return outcome
-    edits = tuple(_edit(e) for e in raw.get("edits", []))
+    if seed is None or raw.get("status") != "needs_review":
+        outcome.update(
+            result="error", detail="missing seed fixture or unsupported candidate status"
+        )
+        return outcome
     try:
+        edits = tuple(_edit(e) for e in raw["edits"])
+        if candidate_id(fixture_digest(seed), raw["mutation"], edits) != raw["id"]:
+            raise ValueError("candidate seed or recorded edits changed")
         fixture = deepcopy(seed)
         apply_edits(fixture, edits)
         reidentify(fixture, raw["seed_patient_id"], raw["patient_id"])
-    except (KeyError, IndexError, ValueError) as exc:
+    except (KeyError, IndexError, ValueError, TypeError) as exc:
         outcome["result"] = "error"
         outcome["detail"] = str(exc)
         return outcome
-    observed, _, diagnostics = evaluator.observe(raw["patient_id"], fixture)
+    observed, observation, diagnostics = evaluator.observe(raw["patient_id"], fixture)
     if diagnostics:
         outcome["result"] = "error"
         outcome["detail"] = diagnostics[0]
-    elif observed == raw.get("observed"):
+    elif observed == raw.get("observed") and all(
+        dp_id in observation.statuses
+        and str(observation.statuses[dp_id]).startswith("exercised")
+        == raw.get("intended_exercised")
+        for dp_id in raw.get("intended_decision_ids", [])
+    ):
         outcome["result"] = "ok"
     else:
         outcome["result"] = "mismatch"

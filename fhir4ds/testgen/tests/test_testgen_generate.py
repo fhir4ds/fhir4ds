@@ -71,18 +71,13 @@ def test_gap_leads_to_bounded_minimal_pair_candidates(points, helpers_text, peri
     applied = [c for c in result.candidates if c.status == NEEDS_REVIEW]
     assert applied, "the unexercised temporal decision must attract candidates"
     assert all(len(c.edits) == 1 for c in applied), "candidates are minimal pairs"
-    assert all(
-        c.mutation
-        in {"shift_across_period_start", "shift_across_period_end", "remove_optional_value"}
-        for c in applied
-    )
     # shifting the only observation out of the period turns the population off
     shifted = [c for c in applied if c.mutation.startswith("shift_")]
     assert shifted and all(
         c.observed["HasMammo"] is False and c.seed_observed["HasMammo"] is True for c in shifted
     )
     assert all(c.status == NEEDS_REVIEW and c.proposed_expected is None for c in applied)
-    assert result.stats.useful == len(applied)
+    assert result.stats.useful == sum(bool(c.population_changes) for c in applied)
     # the candidate is a distinct synthetic identity: no id is shared with its
     # seed and every internal reference follows the rename (REV-001)
     seeds = fixtures()

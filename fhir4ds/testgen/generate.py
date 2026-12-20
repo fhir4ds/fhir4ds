@@ -7,8 +7,8 @@ candidates per gap, ``max_total`` overall, a seeded RNG, deterministic
 ordering) and it never labels an expectation: candidates are recorded with
 their *observed* results for review (INV-F).
 
-Evaluation purity (INV-A): every candidate is evaluated on its own fresh
-connection; seed fixtures are deep-copied before mutation and never modified.
+Evaluation purity (INV-A): each evaluation loads an isolated resource snapshot
+on the run connection; seed fixtures are deep-copied before mutation.
 """
 
 from __future__ import annotations
@@ -28,7 +28,14 @@ from .coverage import (
     observe_patient,
 )
 from .decisionpoints import DecisionPoint, DecisionPointSet
-from .mutations import MUTATION_NAMES, Fixture, MutationContext, apply_mutation
+from .mutations import (
+    MUTATION_NAMES,
+    Fixture,
+    MutationContext,
+    apply_mutation,
+    derived_id,
+    reference_identity,
+)
 from .records import (
     BLOCKED,
     NEEDS_REVIEW,
@@ -100,13 +107,7 @@ class GenerateResult:
 
 
 class RunEvaluator:
-    """One connection per run; fixtures are loaded once and explained by patient.
-
-    Isolation: every seed and candidate has a distinct patient id and
-    ``explain_patient`` pushes the patient id down, so patients never see each
-    other's rows. That relies on the library being ``context Patient``, which
-    the constructor enforces.
-    """
+    """One connection per run with a fresh, isolated resource snapshot per patient."""
 
     def __init__(
         self,
@@ -147,7 +148,12 @@ class RunEvaluator:
         self.valuesets = valuesets or []
         self.parameters = parameters
         self._conn = fhir4ds.create_connection()
-        self._load(self.valuesets, valuesets=True)
+        self._fixtures: dict[str, Fixture] = {}
+        try:
+            self._load(self.valuesets, valuesets=True)
+        except ValueError:
+            self._conn.close()
+            raise
 
     def close(self) -> None:
         self._conn.close()
@@ -162,16 +168,19 @@ class RunEvaluator:
         from fhir4ds.operations.capabilities.dataset_ops import load_dataset
         from fhir4ds.operations.envelopes import DatasetSpec
 
-        load_dataset(
+        result = load_dataset(
             DatasetSpec(
-                resources=resources or None,
+                resources=None if valuesets else resources,
                 valueset_resources=resources if valuesets else None,
             ),
             self._conn,
         )
+        if not result.ok:
+            details = "; ".join(str(getattr(d, "message", d)) for d in result.diagnostics)
+            raise ValueError(f"fixture load failed: {details}")
 
     def load(self, fixtures: dict[str, Fixture]) -> None:
-        self._load([resource for fixture in fixtures.values() for resource in fixture.values()])
+        self._fixtures = fixtures
 
     def observe(
         self, patient_id: str, fixture: Fixture | None = None
@@ -184,8 +193,20 @@ class RunEvaluator:
         from fhir4ds.operations.capabilities.evaluate import explain_patient
         from fhir4ds.operations.envelopes import DatasetSpec
 
-        if fixture is not None:
-            self._load(list(fixture.values()))
+        # Each evaluation has its own resource snapshot. Reusing the connection
+        # preserves terminology while preventing duplicate source identities or
+        # unfiltered references from leaking between patients.
+        selected = fixture if fixture is not None else self._fixtures.get(patient_id)
+        try:
+            if selected is None:
+                raise ValueError(f"no fixture for patient {patient_id!r}")
+            identities = [(str(r.get("resourceType")), str(r.get("id"))) for r in selected.values()]
+            if len(identities) != len(set(identities)):
+                raise ValueError("fixture contains duplicate typed resource identities")
+            self._conn.execute("DELETE FROM resources")
+            self._load(list(selected.values()))
+        except ValueError as exc:
+            return {}, observe_patient(patient_id, self.points, []), [str(exc)]
         # Ask for every definition: coverage needs the evidence of inner
         # defines too, not only of the populations a reviewer asked to observe.
         result = explain_patient(
@@ -202,10 +223,24 @@ class RunEvaluator:
             label: (bool(value) if value is not None else None)
             for label, value in result.populations.items()
         }
+        if not result.ok and not diagnostics:
+            diagnostics.append("patient evaluation failed")
+        missing = set(self.populations.values()) - set(values)
+        if missing and not diagnostics:
+            diagnostics.append(
+                f"population definitions did not produce Boolean results: {sorted(missing)}"
+            )
         observed = (
-            {label: values.get(label) for label in self.populations} if self.populations else values
+            {label: values.get(define) for label, define in self.populations.items()}
+            if self.populations
+            else values
         )
-        return observed, observe_patient(patient_id, self.points, result.definitions), diagnostics
+        definitions = list(result.definitions)
+        known = {d["column"] for d in definitions}
+        # Membership flags attest that a definition was evaluated, but their
+        # null-to-false boundary cannot attest to the original CQL outcome.
+        definitions.extend({"column": name, "evidence": []} for name in values if name not in known)
+        return observed, observe_patient(patient_id, self.points, definitions), diagnostics
 
 
 def observe_fixture(
@@ -272,7 +307,7 @@ def plan_mutations(
         period_start=options.period_start,
         period_end=options.period_end,
         code_pool=options.code_pool,
-        template=options.exclusion_template,
+        template=None,
     )
     op = (dp.operator or "").lower()
     attr = (pointer or "").lstrip("/")
@@ -289,7 +324,7 @@ def plan_mutations(
     if pointer and dp.resource_type:
         plan.append(("remove_optional_value", base))
     if options.exclusion_template is not None and is_presence:
-        plan.append(("add_exclusion_condition", base))
+        plan.append(("add_exclusion_condition", replace(base, template=options.exclusion_template)))
     ordered: list[tuple[str, MutationContext]] = []
     seen: set[str] = set()
     for name, ctx in plan:
@@ -364,10 +399,14 @@ def _generate(
     candidates: list[Candidate] = []
     candidate_fixtures: dict[str, Fixture] = {}
     observations: dict[str, CoverageObservation] = dict(seeds)
-    signatures: set[str] = set()
-    not_applicable: set[tuple[str, str, str | None]] = set()
+    signatures: set[tuple[str, str]] = set()
     per_gap: dict[str, int] = {}
     counter = 0
+    reserved = {
+        (str(r.get("resourceType")), str(r.get("id")))
+        for seed in fixtures.values()
+        for r in seed.values()
+    }
     exhausted = False
 
     def _blocked() -> bool:
@@ -385,8 +424,6 @@ def _generate(
             seed = fixtures[seed_id]
             gap = replace(dp, resource_type=_resource_type(points, dp))
             for name, ctx in plan_mutations(gap, seed, options):
-                if (seed_id, name, ctx.element) in not_applicable:
-                    continue  # known not applicable for this seed; no attempt spent
                 if per_gap.get(dp.id, 0) >= options.max_per_gap or _blocked():
                     if _blocked():
                         exhausted = True
@@ -398,12 +435,12 @@ def _generate(
                 )
                 if result is None:
                     stats.noop += 1
-                    # A not-applicable (seed, mutation, element) pair stays not
-                    # applicable for every other gap that plans it.
-                    not_applicable.add((seed_id, name, ctx.element))
                     continue
                 edits = tuple(result.edits)
-                signature = edit_signature(edits)
+                signature = (
+                    seed_id,
+                    edit_signature(edits) if edits else f"{name}:{dp.id}:{result.blocked_reason}",
+                )
                 if signature in signatures:
                     stats.duplicates += 1
                     continue
@@ -413,7 +450,7 @@ def _generate(
                     stats.blocked += 1
                     candidates.append(
                         Candidate(
-                            id=candidate_id(seed_digest, name, edits),
+                            id=candidate_id(seed_digest, f"{name}:{dp.id}", edits),
                             seed_patient_id=seed_id,
                             patient_id=seed_id,
                             mutation=name,
@@ -424,12 +461,20 @@ def _generate(
                             intended_exercised=False,
                             status=BLOCKED,
                             blocked_reason=result.blocked_reason,
-                            note="fixture unchanged; the deletion would break reference integrity",
+                            note="fixture unchanged; the proposed mutation was blocked",
                         )
                     )
                     continue
-                counter += 1
-                new_id = f"{seed_id}-tg{counter}"
+                while True:
+                    counter += 1
+                    suffix = f"-tg{counter}"
+                    new_id = derived_id(seed_id, suffix)
+                    identities = {
+                        (r["resourceType"], derived_id(r["id"], suffix)) for r in fixture.values()
+                    }
+                    if not identities & reserved:
+                        reserved.update(identities)
+                        break
                 reidentify(fixture, seed_id, new_id)
                 observed, observation, diagnostics = evaluator.observe(new_id, fixture)
                 if diagnostics:
@@ -472,33 +517,41 @@ def _generate(
 
 
 def reidentify(fixture: Fixture, old_patient_id: str, new_patient_id: str) -> None:
-    """Give a cloned fixture a distinct identity, in place.
-
-    ``new_patient_id`` must extend ``old_patient_id`` with a suffix (``-tg3``).
-    Every resource id gains that suffix and every internal ``Type/id``
-    reference is rewritten, so a candidate never shares an id with its seed:
-    seeds and candidates can be loaded into one dataset (REV-001).
-    """
-    if not new_patient_id.startswith(old_patient_id):
+    """Rename the fixture's typed resource identities and internal references."""
+    suffix = "-tg" + new_patient_id.rsplit("-tg", 1)[-1]
+    if not suffix[3:].isdigit() or derived_id(old_patient_id, suffix) != new_patient_id:
         raise ValueError(f"{new_patient_id!r} is not a derived id of {old_patient_id!r}")
-    suffix = new_patient_id[len(old_patient_id) :]
-    renamed = {rid: f"{rid}{suffix}" for rid in fixture}
+    renamed = {(r["resourceType"], r["id"]): derived_id(r["id"], suffix) for r in fixture.values()}
+    bare = {}
+    for (_, rid), target in renamed.items():
+        bare.setdefault(rid, []).append(target)
+
+    def rewrite_reference(value: str) -> str:
+        identity = reference_identity(value)
+        if identity in renamed:
+            return f"{identity[0]}/{renamed[identity]}"
+        if len(bare.get(value, [])) == 1:
+            return bare[value][0]
+        return value
 
     def rewrite(node: Any) -> Any:
         if isinstance(node, dict):
-            return {k: rewrite(v) for k, v in node.items()}
+            return {
+                k: rewrite_reference(v) if k == "reference" and isinstance(v, str) else rewrite(v)
+                for k, v in node.items()
+            }
         if isinstance(node, list):
             return [rewrite(v) for v in node]
-        if isinstance(node, str) and "/" in node:
-            resource_type, _, rid = node.rpartition("/")
-            if resource_type and rid in renamed:
-                return f"{resource_type}/{renamed[rid]}"
         return node
 
     reidentified: Fixture = {}
-    for rid, resource in fixture.items():
+    for key, resource in fixture.items():
+        kind, rid = resource["resourceType"], resource["id"]
         updated = rewrite(resource)
-        updated["id"] = renamed[rid]
-        reidentified[renamed[rid]] = updated
+        updated["id"] = renamed[(kind, rid)]
+        new_key = f"{kind}/{updated['id']}" if "/" in key else updated["id"]
+        if new_key in reidentified:
+            raise ValueError(f"candidate resource identity collision: {new_key}")
+        reidentified[new_key] = updated
     fixture.clear()
     fixture.update(reidentified)

@@ -23,10 +23,13 @@ identity-based. Contract:
 from __future__ import annotations
 
 import copy
+import hashlib
 import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import lru_cache
 from typing import Any
 
 MUTATION_NAMES = (
@@ -136,8 +139,10 @@ def pointer_delete(resource: dict[str, Any], pointer: str) -> None:
 
 
 def _tokens(pointer: str) -> list[str]:
-    if pointer == "":
-        raise ValueError("empty pointer addresses the whole resource")
+    if not pointer.startswith("/"):
+        raise ValueError(
+            "element pointer must start with /; empty pointer addresses the whole resource"
+        )
     return [t.replace("~1", "/").replace("~0", "~") for t in pointer.split("/")[1:]]
 
 
@@ -152,17 +157,41 @@ def _has_pointer(resource: dict[str, Any], pointer: str) -> bool:
 # -- reference integrity --------------------------------------------------
 
 
+_REFERENCE_IDENTITY = re.compile(
+    r"(?:https?://[^?#]+/)?([A-Z][A-Za-z0-9]*)/([A-Za-z0-9.-]{1,64})(?:/_history/[A-Za-z0-9.-]+)?\Z"
+)
+
+
+def reference_identity(reference: str) -> tuple[str, str] | None:
+    match = _REFERENCE_IDENTITY.fullmatch(reference)
+    return (match[1], match[2]) if match else None
+
+
 def inbound_references(fixture: Fixture, target_id: str) -> list[str]:
     """Ids of resources referencing ``target_id`` (``Type/id`` or bare id)."""
 
+    resource = fixture[target_id]
+    rid = str(resource["id"])
+    unique_bare = sum(r.get("id") == rid for r in fixture.values()) == 1
+
     def mentions(node: Any) -> bool:
         if isinstance(node, dict):
-            return any(mentions(v) for v in node.values())
+            return any(
+                (
+                    (
+                        reference_identity(value) == (resource["resourceType"], rid)
+                        or (unique_bare and value == rid)
+                    )
+                    if key == "reference" and isinstance(value, str)
+                    else mentions(value)
+                )
+                for key, value in node.items()
+            )
         if isinstance(node, list):
-            return any(mentions(v) for v in node)
-        return isinstance(node, str) and (node == target_id or node.endswith(f"/{target_id}"))
+            return any(mentions(value) for value in node)
+        return False
 
-    return sorted(rid for rid, res in fixture.items() if rid != target_id and mentions(res))
+    return sorted(key for key, res in fixture.items() if key != target_id and mentions(res))
 
 
 # -- dates ----------------------------------------------------------------
@@ -208,17 +237,28 @@ def _pick(
     return ctx.rng.choice(candidates)
 
 
+def derived_id(resource_id: str, suffix: str) -> str:
+    """Derive a valid, stable FHIR id even when the seed uses all 64 characters."""
+    if len(resource_id) + len(suffix) <= 64:
+        return resource_id + suffix
+    digest = hashlib.sha256(resource_id.encode()).hexdigest()[:12]
+    return resource_id[: 64 - len(suffix) - len(digest) - 1] + "-" + digest + suffix
+
+
 def _clone_id(fixture: Fixture, base_id: str) -> str:
     n = 1
-    while f"{base_id}-tg{n}" in fixture:
+    ids = {r.get("id") for r in fixture.values()}
+    while derived_id(base_id, f"-tg{n}") in ids:
         n += 1
-    return f"{base_id}-tg{n}"
+    return derived_id(base_id, f"-tg{n}")
 
 
 # -- the catalogue --------------------------------------------------------
 
 
 def _mut_status_flip(fixture: Fixture, ctx: MutationContext, target: str) -> MutationResult | None:
+    if ctx.resource_type not in (None, "Observation"):
+        return None
     picked = _pick(
         fixture,
         ctx,
@@ -265,6 +305,29 @@ def _mut_shift(
     return MutationResult(name, (Edit(rid, ctx.element, value, new_value),))
 
 
+@lru_cache(maxsize=128)
+def _resource_fields(resource_type: str) -> tuple[dict[str, Any], ...]:
+    from fhir4ds.operations.capabilities.schema import resource_schema
+
+    if not isinstance(resource_type, str) or not re.fullmatch(r"[A-Z][A-Za-z0-9]*", resource_type):
+        return ()
+    schema = resource_schema(resource_type)
+    return schema.fields if schema.ok else ()
+
+
+def _field_schema(resource: dict[str, Any], element: str) -> dict[str, Any] | None:
+    for field in _resource_fields(resource["resourceType"]):
+        name = field["name"]
+        if name == element or (
+            field["choice"]
+            and any(
+                element == name[:-3] + kind[0].upper() + kind[1:] for kind in field["types"] if kind
+            )
+        ):
+            return field
+    return None
+
+
 def _mut_remove_optional_value(fixture: Fixture, ctx: MutationContext) -> MutationResult | None:
     if ctx.resource_type is None or ctx.element is None:
         return None
@@ -272,6 +335,17 @@ def _mut_remove_optional_value(fixture: Fixture, ctx: MutationContext) -> Mutati
     if picked is None:
         return None
     rid, res = picked
+    tokens = _tokens(ctx.element)
+    schema = _field_schema(res, tokens[0]) if len(tokens) == 1 else None
+    if (
+        schema is None
+        or not schema["cardinality"].startswith("0..")
+        or tokens[0] in ("id", "resourceType")
+    ):
+        return MutationResult(
+            "remove_optional_value",
+            blocked_reason="element is required or its optional cardinality cannot be established",
+        )
     before = pointer_get(res, ctx.element)
     pointer_delete(res, ctx.element)
     edits = [Edit(rid, ctx.element, before, None)]
@@ -301,7 +375,7 @@ def _mut_delete_event(fixture: Fixture, ctx: MutationContext) -> MutationResult 
 
 
 def _mut_add_event(fixture: Fixture, ctx: MutationContext) -> MutationResult | None:
-    if ctx.resource_type is None:
+    if ctx.resource_type is None or ctx.resource_type == "Patient":
         return None
     source = ctx.template
     if source is None:
@@ -309,14 +383,32 @@ def _mut_add_event(fixture: Fixture, ctx: MutationContext) -> MutationResult | N
         if picked is None:
             return None
         source = picked[1]
+    if source.get("resourceType") != ctx.resource_type:
+        return MutationResult(
+            "add_qualifying_event",
+            blocked_reason="template resource type does not match the target retrieve",
+        )
     clone = copy.deepcopy(source)
+    if ctx.template is not None:
+        patient = next(
+            (r["id"] for r in fixture.values() if r.get("resourceType") == "Patient"), None
+        )
+        if patient is None:
+            return None
+        for key in ("subject", "patient", "beneficiary"):
+            if isinstance(clone.get(key), dict) and str(clone[key].get("reference", "")).startswith(
+                "Patient/"
+            ):
+                clone[key]["reference"] = f"Patient/{patient}"
     base_id = str(source.get("id") or f"tg-{ctx.resource_type}")
     new_id = _clone_id(fixture, base_id)
     clone["id"] = new_id
     # Land the added event inside the measurement period when the context
     # names both a date element and the period start (plan §5.3).
     if ctx.element and ctx.period_start and _has_pointer(clone, ctx.element):
-        pointer_set(clone, ctx.element, ctx.period_start.isoformat())
+        shifted = _shifted_value(pointer_get(clone, ctx.element), ctx.period_start)
+        if shifted is not None:
+            pointer_set(clone, ctx.element, shifted)
     fixture[new_id] = clone
     return MutationResult("add_qualifying_event", (Edit(new_id, "", None, clone),))
 
@@ -348,11 +440,15 @@ def _mut_add_exclusion(fixture: Fixture, ctx: MutationContext) -> MutationResult
     if ctx.template is None:
         return None
     patient_id = next(
-        (rid for rid, res in sorted(fixture.items()) if res.get("resourceType") == "Patient"),
+        (res["id"] for res in fixture.values() if res.get("resourceType") == "Patient"),
         None,
     )
     if patient_id is None:
         return None
+    if ctx.template.get("resourceType") not in (None, "Condition"):
+        return MutationResult(
+            "add_exclusion_condition", blocked_reason="exclusion template must be a Condition"
+        )
     clone = copy.deepcopy(ctx.template)
     clone["resourceType"] = "Condition"
     clone["subject"] = {"reference": f"Patient/{patient_id}"}
@@ -381,18 +477,28 @@ def apply_edits(fixture: Fixture, edits: tuple[Edit, ...]) -> None:
     Raises ``KeyError`` when the fixture lacks a resource or element an edit
     addresses — replay never invents state to make an edit fit.
     """
+    updated = copy.deepcopy(fixture)
     for edit in edits:
         if edit.pointer == "":
+            if edit.before is None:
+                if edit.resource_id in updated:
+                    raise ValueError(f"resource already exists: {edit.resource_id}")
+            elif updated[edit.resource_id] != edit.before:
+                raise ValueError(f"recorded original resource changed: {edit.resource_id}")
             if edit.after is None:
-                fixture.pop(edit.resource_id)  # recorded deletion
+                updated.pop(edit.resource_id)
             else:
-                fixture[edit.resource_id] = copy.deepcopy(edit.after)
+                updated[edit.resource_id] = copy.deepcopy(edit.after)
             continue
-        resource = fixture[edit.resource_id]
+        resource = updated[edit.resource_id]
+        if pointer_get(resource, edit.pointer) != edit.before:
+            raise ValueError(f"recorded original value changed: {edit.resource_id}{edit.pointer}")
         if edit.after is None:
             pointer_delete(resource, edit.pointer)
         else:
             pointer_set(resource, edit.pointer, copy.deepcopy(edit.after))
+    fixture.clear()
+    fixture.update(updated)
 
 
 def validate_fixture(fixture: Fixture) -> list[str]:
@@ -407,6 +513,48 @@ def validate_fixture(fixture: Fixture) -> list[str]:
             first = diagnostics[0] if diagnostics else None
             reason = getattr(first, "message", None) or str(first) or "invalid"
             problems.append(f"{rid}: {reason}")
+    return problems
+
+
+def _new_resource_problems(resource: dict[str, Any], fixture: Fixture) -> list[str]:
+    """Check base R4 required elements and newly introduced local references."""
+    fields = _resource_fields(resource["resourceType"])
+    if not fields:
+        return ["no R4 schema metadata for the added resource"]
+    missing = []
+    for field in fields:
+        if field["cardinality"].startswith("0.."):
+            continue
+        names = [field["name"]]
+        if field["choice"]:
+            names = [
+                field["name"][:-3] + kind[0].upper() + kind[1:] for kind in field["types"] if kind
+            ]
+        if not any(
+            resource.get(name) not in (None, "", [], {}) or resource.get("_" + name)
+            for name in names
+        ):
+            missing.append(field["name"])
+    problems = [f"required field missing: {name}" for name in missing]
+    identities = {f"{r.get('resourceType')}/{r.get('id')}" for r in fixture.values()}
+
+    def check_references(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if (
+                    key == "reference"
+                    and isinstance(value, str)
+                    and value.count("/") == 1
+                    and value not in identities
+                ):
+                    problems.append(f"unresolved local reference: {value}")
+                else:
+                    check_references(value)
+        elif isinstance(node, list):
+            for value in node:
+                check_references(value)
+
+    check_references(resource)
     return problems
 
 
@@ -425,8 +573,13 @@ def apply_mutation(name: str, fixture: Fixture, ctx: MutationContext) -> Mutatio
         fixture.update(snapshot)
         return None
     if result.blocked_reason is not None:
+        fixture.clear()
+        fixture.update(snapshot)
         return result
     problems = validate_fixture(fixture)
+    for edit in result.edits:
+        if edit.pointer == "" and edit.before is None and isinstance(edit.after, dict):
+            problems.extend(_new_resource_problems(edit.after, fixture))
     if problems:
         fixture.clear()
         fixture.update(snapshot)

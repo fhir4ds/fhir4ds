@@ -11,7 +11,6 @@ import pytest
 from fhir4ds.testgen import coverage as cov
 from fhir4ds.testgen.coverage import (
     EVALUATED,
-    EXERCISED,
     EXERCISED_FALSE,
     EXERCISED_TRUE,
     NOT_EVALUATED,
@@ -246,35 +245,37 @@ def test_scalar_comparison_leaf_is_decided_from_its_operands(points):
     observation_ = observe_patient("p1", points, definitions)
     (dp,) = _by_definition(points, "IsFinal", "comparison")
     assert observation_.statuses[dp.id] == EXERCISED_TRUE
+    definitions[0]["result"] = False
     definitions[0]["evidence"] = [_leaf("=", None, "status", "entered-in-error", "final")]
     assert observe_patient("p1", points, definitions).statuses[dp.id] == EXERCISED_FALSE
 
 
-def test_where_clause_predicates_are_never_labelled_false(points):
-    """Regression: a matched retrieve proves a row passed the where clause; it
-    says nothing about each predicate's operands, so the outcome stays unknown."""
+def test_other_definition_retrieve_is_not_evidence_of_where_predicates(points):
     definitions = [
         {"column": "HasMammo", "result": True, "evidence": [_leaf("exists", "Observation/o1")]}
     ]
-    observation_ = observe_patient("p1", points, definitions)
-    report = compute(points, [observation_])
-    for dp in _by_definition(points, "Mammo", "comparison"):
-        assert observation_.statuses[dp.id] == EXERCISED
-        assert observation_.bases[dp.id] == "qualifying-row"
-        assert report.per_point[dp.id]["status"] not in (EXERCISED_FALSE, EXERCISED_TRUE)
-    (arm,) = _by_definition(points, "Mammo", "connective_arm")
-    assert observation_.statuses[arm.id] == EXERCISED and observation_.bases[arm.id] == "structural"
+    observed = observe_patient("p1", points, definitions)
+    for dp in _by_definition(points, "Mammo"):
+        assert observed.statuses[dp.id] == NOT_EVALUATED
 
 
-def test_evaluated_is_not_exercised(points):
+def test_evaluated_is_not_exercised_for_nested_decisions():
+    source = CQL + "define \"Combined\": (First([Observation]).status = 'final') and true\n"
+    points = extract_decision_points(source, library_name="TestGenDemo")
+    definitions = [{"column": "Combined", "result": True, "evidence": []}]
+    observed = observe_patient("p1", points, definitions)
+    assert all(observed.statuses[dp.id] == EVALUATED for dp in _by_definition(points, "Combined"))
+    assert compute(points, [observed]).to_dict()["header"]["exercised"] == 0
+
+
+def test_root_decision_result_is_observable_without_a_leaf(points):
     definitions = [{"column": "InPeriod", "result": True, "evidence": []}]
-    observation_ = observe_patient("p1", points, definitions)
+    observed = observe_patient("p1", points, definitions)
     (dp,) = _by_definition(points, "InPeriod", "comparison")
-    assert observation_.statuses[dp.id] == EVALUATED
-    report = compute(points, [observation_]).to_dict()
-    assert report["decision_points"][0]["status"] in (EVALUATED, NOT_EVALUATED)
-    assert report["header"]["exercised"] == 0
-    assert report["header"]["evidence_match_rate"] == 0.0
+    assert observed.statuses[dp.id] == EXERCISED_TRUE
+    assert observed.bases[dp.id] == "definition-result"
+    definitions[0]["result"] = None
+    assert observe_patient("p1", points, definitions).statuses[dp.id] == cov.EXERCISED_NULL
 
 
 def test_unsupported_points_are_reported_not_counted():
@@ -301,9 +302,6 @@ def test_header_reports_the_evidence_match_rate(points):
     report = compute(points, [observe_patient("p1", points, definitions)]).to_dict()
     assert report["header"]["evidence_leaves"] == 2 and report["header"]["matched_leaves"] == 2
     assert report["header"]["evidence_match_rate"] == 1.0
-    assert cov._leaf_outcome(">", "3", "2") == EXERCISED_TRUE
-    assert cov._leaf_outcome("=", "a", "b") == EXERCISED_FALSE
-    assert cov._leaf_outcome("during", "x", "y") == EXERCISED
 
 
 # -- records --------------------------------------------------------------

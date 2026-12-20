@@ -117,10 +117,12 @@ class DecisionPointSet:
     points: tuple[DecisionPoint, ...] = ()
     # "library::definition" -> resource types its retrieves mention (static).
     definition_types: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    main_library: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema": self.schema,
+            "main_library": self.main_library,
             "count": len(self.points),
             "decision_points": [p.to_dict() for p in self.points],
             "definition_types": {k: list(v) for k, v in sorted(self.definition_types.items())},
@@ -248,6 +250,13 @@ class _Visitor:
                     arm_role="left",
                     resource_type=resource_type,
                 )
+                self._point(
+                    f"{path}.arm.right",
+                    kind="connective_arm",
+                    operator=operator,
+                    arm_role="right",
+                    resource_type=resource_type,
+                )
             self.visit(left, f"{path}.left")
             self.visit(right, f"{path}.right")
             return
@@ -371,7 +380,9 @@ def extract_decision_points(
         types = tuple(sorted(_retrieve_types(statement.expression)))
         if types:
             definition_types[f"{library_name}::{statement.name}"] = types
-    return DecisionPointSet(points=tuple(points), definition_types=definition_types)
+    return DecisionPointSet(
+        points=tuple(points), definition_types=definition_types, main_library=library_name
+    )
 
 
 def _retrieve_types(node: Any) -> set[str]:
@@ -417,4 +428,6 @@ def extract_from_measure_workspace(
         included = extract_decision_points(source, library_name=name)
         points.extend(included.points)
         definition_types.update(included.definition_types)
-    return DecisionPointSet(points=tuple(points), definition_types=definition_types)
+    return DecisionPointSet(
+        points=tuple(points), definition_types=definition_types, main_library=main_name
+    )

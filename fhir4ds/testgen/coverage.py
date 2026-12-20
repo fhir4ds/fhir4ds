@@ -33,12 +33,13 @@ SCHEMA = 1
 
 EXERCISED_TRUE = "exercised_true"
 EXERCISED_FALSE = "exercised_false"
+EXERCISED_NULL = "exercised_null"
 EXERCISED = "exercised"  # exercised, operand outcome not observable
 EVALUATED = "evaluated_only"
 NOT_EVALUATED = "not_evaluated"
 UNSUPPORTED = "unsupported"
 
-_EXERCISED_STATUSES = frozenset({EXERCISED_TRUE, EXERCISED_FALSE, EXERCISED})
+_EXERCISED_STATUSES = frozenset({EXERCISED_TRUE, EXERCISED_FALSE, EXERCISED_NULL, EXERCISED})
 
 _OP_SYNONYMS: dict[str, frozenset[str]] = {
     "on or after": frozenset({"on or after", ">=", "on-or-after"}),
@@ -78,10 +79,12 @@ def is_query_scoped(dp: DecisionPoint) -> bool:
     """
     if dp.kind != "comparison":
         return False
-    return bool(_ALIAS_PATH.fullmatch(_operand_text(dp.left)))
+    return ".where" in dp.path and bool(_ALIAS_PATH.fullmatch(_operand_text(dp.left)))
 
 
 def _literal_text(dp: DecisionPoint) -> str | None:
+    if getattr(dp.right, "kind", None) != "literal":
+        return None
     text = _operand_text(dp.right)
     if not text:
         return None
@@ -111,33 +114,6 @@ def _same_operator(dp_operator: str | None, leaf_operator: Any) -> bool:
         return False
     a, b = str(dp_operator), str(leaf_operator)
     return a == b or b in _OP_SYNONYMS.get(a, frozenset())
-
-
-def _numeric(value: Any) -> float | None:
-    try:
-        return float(str(value))
-    except (TypeError, ValueError):
-        return None
-
-
-def _leaf_outcome(operator: Any, value: Any, threshold: Any) -> str:
-    """Outcome of a matched comparison leaf, when it is decidable from operands."""
-    op = str(operator)
-    if op == "=":
-        return EXERCISED_TRUE if str(value) == str(threshold) else EXERCISED_FALSE
-    if op in {"!=", "<>"}:
-        return EXERCISED_FALSE if str(value) == str(threshold) else EXERCISED_TRUE
-    left, right = _numeric(value), _numeric(threshold)
-    if left is not None and right is not None:
-        decisive = {
-            ">": left > right,
-            "<": left < right,
-            ">=": left >= right,
-            "<=": left <= right,
-        }.get(op)
-        if decisive is not None:
-            return EXERCISED_TRUE if decisive else EXERCISED_FALSE
-    return EXERCISED
 
 
 # -- observation ----------------------------------------------------------
@@ -172,89 +148,147 @@ def observe_patient(
 
     ``definitions`` items are ``{column, result, evidence: [leaf...]}``.
     """
-    dps = list(points.points)
+    dps = points.points
     definitions = list(definitions)
-    evaluated = {str(d.get("column")) for d in definitions}
-    leaves: list[tuple[str, int, dict[str, Any]]] = []
-    for definition in definitions:
-        for index, leaf in enumerate(definition.get("evidence") or []):
-            leaves.append((str(definition.get("column")), index, leaf))
-
+    by_column = {str(d.get("column")): d for d in definitions}
+    leaf_count = sum(len(d.get("evidence") or []) for d in definitions)
     statuses: dict[str, str] = {}
     bases: dict[str, str] = {}
     matched: set[str] = set()
-    retrieve_types_present = {
-        _target_type(leaf)
-        for _, _, leaf in leaves
-        if leaf.get("operator") in ("exists", "absent") and _target_type(leaf)
-    }
+
+    def column_for(dp: DecisionPoint) -> str:
+        qualified = f"{dp.library}::{dp.definition}"
+        if qualified in by_column:
+            return qualified
+        if points.main_library is None or dp.library == points.main_library:
+            return dp.definition
+        return qualified
+
+    def result_status(value: Any) -> str | None:
+        if value is True:
+            return EXERCISED_TRUE
+        if value is False:
+            return EXERCISED_FALSE
+        if value is None:
+            return EXERCISED_NULL
+        return None
 
     for dp in dps:
         if not dp.supported:
             statuses[dp.id] = UNSUPPORTED
             continue
+        column = column_for(dp)
+        definition = by_column.get(column)
+        statuses[dp.id] = EVALUATED if definition is not None else NOT_EVALUATED
+        if definition is None or dp.kind == "connective_arm":
+            continue
+        leaves = list(enumerate(definition.get("evidence") or []))
         resource_type = _point_resource_type(points, dp)
-        if dp.kind == "connective_arm":
-            statuses[dp.id] = EVALUATED if dp.definition in evaluated else NOT_EVALUATED
-            bases[dp.id] = "structural"
-            continue
+        siblings = [
+            other
+            for other in dps
+            if (other.library, other.definition) == (dp.library, dp.definition)
+        ]
         if dp.kind == "exists":
-            # An ``exists`` over a retrieve is recognised by resource type; an
-            # ``exists "Other Define"`` has no static type, so it is recognised
-            # by an exists/absent leaf carried by its own definition's evidence.
             hits = [
-                key
-                for key, _, leaf in leaves
+                (i, leaf)
+                for i, leaf in leaves
                 if leaf.get("operator") in ("exists", "absent")
-                and (
-                    (resource_type is not None and _target_type(leaf) == resource_type)
-                    or key == dp.definition
-                )
+                and (resource_type is None or _target_type(leaf) in (None, resource_type))
             ]
-            if hits:
-                matched.update(hits)
-                first = next(leaf for key, _, leaf in leaves if key == hits[0])
-                statuses[dp.id] = (
-                    EXERCISED_TRUE if first.get("operator") == "exists" else EXERCISED_FALSE
-                )
-                bases[dp.id] = "evidence-leaf"
-            else:
-                statuses[dp.id] = EVALUATED if dp.definition in evaluated else NOT_EVALUATED
+            # A root decision's actual evaluated result is the sound outcome.
+            # Nested exists decisions lack a unique identity in the audit leaf.
+            if dp.path == "e" and dp.operator == "exists" and "result" in definition:
+                status = result_status(definition["result"])
+                if status is not None:
+                    statuses[dp.id] = status
+                    bases[dp.id] = "evidence-leaf" if hits else "definition-result"
+                    matched.update(f"{column}#{i}" for i, _ in hits)
+            elif hits and sum(other.kind == "exists" for other in siblings) == 1:
+                outcomes = {leaf["operator"] for _, leaf in hits}
+                if len(outcomes) == 1 and dp.operator == "exists":
+                    statuses[dp.id] = EXERCISED_TRUE if outcomes == {"exists"} else EXERCISED_FALSE
+                    bases[dp.id] = "evidence-leaf"
+                    matched.update(f"{column}#{i}" for i, _ in hits)
             continue
-        # comparison
-        attribute = _attribute(dp)
-        literal = _literal_text(dp)
-        direct: list[dict[str, Any]] = []
-        for _, _, leaf in leaves:
-            leaf_attribute = leaf.get("attribute")
-            by_attribute = attribute is not None and leaf_attribute == attribute
-            by_operand = literal is not None and str(leaf.get("threshold")) == literal
-            if (by_attribute or by_operand) and _same_operator(dp.operator, leaf.get("operator")):
-                direct.append(leaf)
-        if direct and not is_query_scoped(dp):
-            matched.update(
-                f"{definition}#{index}"
-                for definition, index, leaf in leaves
-                if any(leaf is d for d in direct)
-            )
-            leaf = direct[0]
-            statuses[dp.id] = _leaf_outcome(
-                leaf.get("operator"), leaf.get("value"), leaf.get("threshold")
-            )
-            bases[dp.id] = "evidence-leaf"
-        elif is_query_scoped(dp) and resource_type in retrieve_types_present:
-            statuses[dp.id] = EXERCISED
-            bases[dp.id] = "qualifying-row"
-        else:
-            statuses[dp.id] = EVALUATED if dp.definition in evaluated else NOT_EVALUATED
 
-    # Second pass: a connective arm is exercised when a comparison under the
-    # same definition is (the connective combined that comparison's result).
-    exercised_definitions = {
-        dp.definition for dp in dps if statuses.get(dp.id) in _EXERCISED_STATUSES
-    }
+        attribute, literal = _attribute(dp), _literal_text(dp)
+        direct = [
+            (i, leaf)
+            for i, leaf in leaves
+            if attribute is not None
+            and literal is not None
+            and leaf.get("attribute") == attribute
+            and str(leaf.get("threshold")) == literal
+            and _same_operator(dp.operator, leaf.get("operator"))
+            and (resource_type is None or _target_type(leaf) in (None, resource_type))
+        ]
+        if dp.path == "e" and "result" in definition:
+            status = result_status(definition["result"])
+            if status is not None:
+                statuses[dp.id] = status
+                bases[dp.id] = "evidence-leaf" if direct else "definition-result"
+                matched.update(f"{column}#{i}" for i, _ in direct)
+                continue
+        if direct and not is_query_scoped(dp):
+            # Duplicate authored comparisons cannot be told apart by these
+            # leaves. A unique signature can establish execution.
+            equivalent = [
+                other
+                for other in siblings
+                if other.kind == "comparison"
+                and (_attribute(other), _literal_text(other), other.operator)
+                == (attribute, literal, dp.operator)
+            ]
+            if len(equivalent) == 1:
+                # The audit operands are rendered strings, which omit CQL
+                # type/precision information. Only the matched execution is
+                # established here; a root decision uses its actual result.
+                statuses[dp.id] = EXERCISED
+                bases[dp.id] = "evidence-leaf"
+                matched.update(f"{column}#{i}" for i, _ in direct)
+        elif is_query_scoped(dp) and resource_type is not None:
+            # A positive result from the *same* root exists with a single
+            # retrieve can attest to a qualifying row. For OR/NOT and multiple
+            # retrieves it cannot attest to each predicate.
+            root_exists = any(
+                other.kind == "exists" and other.path == "e" and other.operator == "exists"
+                for other in siblings
+            )
+            disjunction = any(
+                other.kind == "connective_arm" and other.operator != "and" for other in siblings
+            )
+            hits = [
+                (i, leaf)
+                for i, leaf in leaves
+                if leaf.get("operator") == "exists" and _target_type(leaf) == resource_type
+            ]
+            if (
+                root_exists
+                and dp.path.startswith("e.source.where")
+                and definition.get("result") is True
+                and not disjunction
+                and hits
+                and len(points.definition_types.get(f"{dp.library}::{dp.definition}", ())) == 1
+            ):
+                statuses[dp.id] = EXERCISED
+                bases[dp.id] = "qualifying-row"
+                matched.update(f"{column}#{i}" for i, _ in hits)
+
+    # An arm requires evidence of that operand, not another operand or an
+    # unrelated comparison in the same definition.
     for dp in dps:
-        if dp.kind == "connective_arm" and dp.supported and dp.definition in exercised_definitions:
+        if dp.kind != "connective_arm" or not dp.supported:
+            continue
+        parent = dp.path.removesuffix(".arm.right") if dp.arm_role == "right" else dp.path
+        operand_path = f"{parent}.{dp.arm_role}"
+        if any(
+            other.library == dp.library
+            and other.definition == dp.definition
+            and other.path == operand_path
+            and statuses.get(other.id) in _EXERCISED_STATUSES
+            for other in dps
+        ):
             statuses[dp.id] = EXERCISED
             bases[dp.id] = "structural"
 
@@ -262,7 +296,7 @@ def observe_patient(
         patient_id=patient_id,
         statuses=statuses,
         bases=bases,
-        leaf_count=len(leaves),
+        leaf_count=leaf_count,
         matched_leaves=frozenset(matched),
     )
 
@@ -305,7 +339,13 @@ class CoverageReport:
                 ),
                 "bases": {
                     basis: sum(1 for dp in supported if self.per_point[dp.id]["basis"] == basis)
-                    for basis in ("evidence-leaf", "qualifying-row", "structural", None)
+                    for basis in (
+                        "evidence-leaf",
+                        "definition-result",
+                        "qualifying-row",
+                        "structural",
+                        None,
+                    )
                 },
                 "note": (
                     "exercised = the engine's audit evidence shows the decision fired "
@@ -335,6 +375,8 @@ def compute(
             status = EXERCISED  # outcome unobservable; never reported as false
         elif EXERCISED_FALSE in seen:
             status = EXERCISED_FALSE
+        elif EXERCISED_NULL in seen:
+            status = EXERCISED_NULL
         elif seen & {EVALUATED}:
             status = EVALUATED
         else:
